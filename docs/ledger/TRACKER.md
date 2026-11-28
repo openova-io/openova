@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-28T19:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-28T20:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-28T19:47 | [#9169](https://github.com/openova-io/openova/pull/9169) | #7087 | docs(ledger): plan update |
 | 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
 | 2026-11-28T19:03 | [#9163](https://github.com/openova-io/openova/pull/9163) | #7087 | docs(ledger): plan update |
 | 2026-11-28T18:05 | [#9160](https://github.com/openova-io/openova/pull/9160) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T08:47 | [#9106](https://github.com/openova-io/openova/pull/9106) | #7087 | docs(ledger): plan update |
 | 2026-11-28T09:07 | [#9105](https://github.com/openova-io/openova/pull/9105) | #9102 | feat(acceptance): gate check ACC-G15, session images start h |
 | 2026-11-28T08:57 | [#9104](https://github.com/openova-io/openova/pull/9104) | #9097 | fix(mimir): the metrics chart object-store password is gener |
-| 2026-11-28T01:56 | [#9103](https://github.com/openova-io/openova/pull/9103) | #9100 | fix(net): dnsdist forwards to port 53 of the powerdns Servic |
 
 ---
 
