@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-28T21:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-28T21:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,8 +308,12 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-11-28T19:47 | [#9169](https://github.com/openova-io/openova/pull/9169) | #7087 | docs(ledger): plan update |
+| 2026-11-28T21:25 | [#9168](https://github.com/openova-io/openova/pull/9168) | #9166 | fix(secrets-lib): a synced value of the library is seeded fr |
+| 2026-11-28T21:26 | [#9167](https://github.com/openova-io/openova/pull/9167) | #9164 | refactor(chargeback): the engine reads its master key from t |
 | 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
 | 2026-11-28T19:03 | [#9163](https://github.com/openova-io/openova/pull/9163) | #7087 | docs(ledger): plan update |
+| 2026-11-28T21:24 | [#9162](https://github.com/openova-io/openova/pull/9162) | #9061 | The secrets store's restore drill fails: the bucket path of  |
+| 2026-11-28T21:24 | [#9161](https://github.com/openova-io/openova/pull/9161) | #9112 | A new Organization stays at tenant_registered: the isolation |
 | 2026-11-28T18:05 | [#9160](https://github.com/openova-io/openova/pull/9160) | #7087 | docs(ledger): plan update |
 | 2026-11-28T16:53 | [#9155](https://github.com/openova-io/openova/pull/9155) | #7087 | docs(ledger): plan update |
 | 2026-11-28T17:41 | [#9154](https://github.com/openova-io/openova/pull/9154) | #9021 | The compliance scorecard is empty on a Sovereign: the API we |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-11-28T11:48 | [#9112](https://github.com/openova-io/openova/pull/9112) | #9111 | fix: repair the platform delete of a storefront Organization |
 | 2026-11-28T11:01 | [#9110](https://github.com/openova-io/openova/pull/9110) | #7087 | docs(ledger): plan update |
 | 2026-11-28T09:28 | [#9109](https://github.com/openova-io/openova/pull/9109) | #7087 | docs(ledger): plan update |
-| 2026-11-28T09:21 | [#9108](https://github.com/openova-io/openova/pull/9108) | #9107 | fix(compliance): the API cache holds the namespaced policy k |
-| 2026-11-28T08:47 | [#9106](https://github.com/openova-io/openova/pull/9106) | #7087 | docs(ledger): plan update |
-| 2026-11-28T09:07 | [#9105](https://github.com/openova-io/openova/pull/9105) | #9102 | feat(acceptance): gate check ACC-G15, session images start h |
-| 2026-11-28T08:57 | [#9104](https://github.com/openova-io/openova/pull/9104) | #9097 | fix(mimir): the metrics chart object-store password is gener |
 
 ---
 
