@@ -459,7 +459,7 @@ epics:
 - id: ACC-100
   title: 'Epic: kinds, controller and the fenced pod session (order: ACC-101, ACC-102, ACC-103, ACC-105 and ACC-106 in parallel, ACC-104, ACC-108, ACC-107)'
   wave: W2
-  packages: [ACC-101, ACC-102, ACC-103, ACC-113, ACC-106, ACC-114, ACC-105, ACC-109, ACC-104, ACC-108, ACC-107]
+  packages: [ACC-101, ACC-102, ACC-103, ACC-113, ACC-106, ACC-114, ACC-109, ACC-105, ACC-104, ACC-108, ACC-107]
 - id: ACC-110
   title: 'Epic: recording (order: ACC-111, ACC-112)'
   wave: W2
@@ -503,7 +503,7 @@ epics:
 - id: PRD-500
   title: 'Epic: open-banking slice B1, sandbox account information'
   wave: W4
-  packages: [PRD-503, PRD-502, PRD-501, PRD-508, PRD-513, PRD-509, PRD-506, PRD-512, PRD-504, PRD-511, PRD-505, PRD-507, PRD-510]
+  packages: [PRD-503, PRD-502, PRD-501, PRD-508, PRD-513, PRD-509, PRD-506, PRD-511, PRD-512, PRD-504, PRD-505, PRD-507, PRD-510]
 - id: PRD-600
   title: 'Epic: open-banking slice B2, domestic payments, funds confirmation, recurring payments, events'
   wave: W4
@@ -16493,7 +16493,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-219]
-  after: [SEC-228, FND-011, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-201, SEC-217, SEC-250, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
+  after: [SEC-228, FND-011, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-201, SEC-217, SEC-250, SEC-254, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
   touches:
   - platform/secrets-lib/chart/templates/**
   - platform/secrets-lib/chart/tests/**
@@ -16631,7 +16631,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-196, SEC-197, SEC-228]
-  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-250, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
+  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-250, SEC-254, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/**
@@ -17355,7 +17355,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-237, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
+  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-237, SEC-254, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -17428,27 +17428,38 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-226]
-  after: [SEC-228, FND-011, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-201, SEC-217, SEC-250, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
+  after: [SEC-228, FND-011]
   touches:
-  - platform/secrets-lib/chart/templates/**
-  - platform/secrets-lib/chart/tests/**
-  - platform/secrets-lib/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
-  - platform/openbao/chart/tests/**
+  - platform/openbao/chart/tests/peer-trust-render.sh
+  - platform/secrets-lib/README.md
+  - platform/secrets-lib/chart/templates/_generated-secrets.tpl
+  - platform/secrets-lib/chart/tests/birth-live.sh
+  - platform/secrets-lib/chart/tests/render.sh
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'seedFrom is only for delivery mounted' platform/secrets-lib/chart/templates/_generated-secrets.tpl"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/secrets-lib/chart/tests/render.sh platform/secrets-lib/chart > \"$d/render.txt\" && test \"$(grep -c -E '^  PASS  (R17 seedFrom on a synced value |F(45|6[78]) refused: )' \"$d/render.txt\")\" = 4 && test \"$(grep -c -E '^  FAIL  ' \"$d/render.txt\")\" = 0 && test \"$(grep -c -x -F '  PASS  R17 seedFrom on a synced value (SEC-254): no Password or PushSecret for it; Job secrets-seed-<hash> (mount secret, the API token, no Secret volume, the birth script of R14) writes openova/apps/acme/<name>/e<epoch> from seed:<Secret>/<key>, a shared value also to the peer; the birth Job keeps the mounted seed and the mounted copy; Role secrets-birth-seed names every seed; the ExternalSecrets are those of the unseeded values; the other region seeds only its own value; alone, only the seed Job' \"$d/render.txt\")\" = 1 && test \"$(grep -c -x -F '  PASS  F45 refused: a value given from outside (source external) is never generated or pushed here, so it takes no seedFrom' \"$d/render.txt\")\" = 1"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/secrets-lib/chart/tests/birth-live.sh platform/secrets-lib/chart > \"$d/live.txt\" && test \"$(grep -c -E '^  PASS  L([1-9]|1[01]) ' \"$d/live.txt\")\" = 11 && test \"$(grep -c -E '^  FAIL  ' \"$d/live.txt\")\" = 0 && test \"$(grep -c -F -e '  PASS  L11 seedFrom on a synced value: the seed Job (mount secret) writes openova/apps/acme/db-owner/e1 with the value of Secret app-db in A and B, openova/apps/acme/api-key/e1 a new value of 43 in A only (no Secret), openova/apps/acme/kept/e1 keeps its value unread; eso-ns reads the seed in A and B;' \"$d/live.txt\")\" = 1"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/openbao/chart/tests/peer-trust-render.sh platform/openbao/chart > \"$d/peer.txt\" && test \"$(grep -c -E '^  FAIL  ' \"$d/peer.txt\")\" = 0 && test \"$(grep -c -x -F '  PASS  P10 per namespace and peer a create-only role (claims region + namespace), its policy first; the identity token carries the namespace' \"$d/peer.txt\")\" = 1 && test \"$(grep -c -x -F '  PASS  P12 one region: role secrets-birth (create + metadata read below mounted/<ns>/ and openova/apps/<ns>/, audience openbao), no peer role and no identity token' \"$d/peer.txt\")\" = 1"
+  - id: A4
+    run: "f=platform/secrets-lib/README.md && test \"$(grep -c -F -e '- **synced, `seedFrom`** (SEC-254)' \"$f\")\" = 1 && test \"$(grep -c -F -e 'external of SEC-228; R17, F45, F67 and F68 the seedFrom of a synced value' \"$f\")\" = 1 && test \"$(grep -c -F -e 'value (SEC-254): its seed Job writes below `secret/` with the rights' \"$f\")\" = 1 && test \"$(grep -c -F -e '`seedFrom` on a synced value (its' \"$f\")\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'A synced value of the library takes seedFrom (a Secret and a key in the value''s namespace), as a mounted value does by SEC-226: the Secret''s value is written into the store where the path is absent, and the store''s chart (bp-openbao) grants what that needs; a value the store holds is never overwritten.'
+  delivers: 'A synced value of the library takes seedFrom (the name and key of a Secret of its namespace), as a mounted value does: the seed Job secrets-seed-<hash> is its one writer and writes the Secret''s key at openova/apps/<ns>/<name>/e<epoch> where that path is absent, create-only, in this region and, for a shared value of the primary, in every peer; bp-openbao grants role secrets-birth, and a peer''s secrets-birth-<ns>, the create right there; a value the store holds is never read against the Secret or overwritten.'
 - id: SEC-255
   title: 'The secrets-store driver''s Blueprint proves its function: a mounted value reaches a Pod'
   area: SEC
@@ -17522,7 +17533,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-261, SOV-720, SOV-721]
-  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-226, SEC-228, SVC-040, SVC-041]
+  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-226, SEC-228, SEC-254, SVC-040, SVC-041]
   touches:
   - platform/external-secrets/chart/Chart.yaml
   - platform/external-secrets/chart/values.yaml
@@ -17829,7 +17840,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-161, SEC-190, SEC-250]
-  after: [FND-011, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-344, SVC-040, SVC-041, SVC-270, CTL-172]
+  after: [FND-011, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-254, SEC-344, SVC-040, SVC-041, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
@@ -17857,7 +17868,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-226, SEC-228, SEC-237, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
+  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-226, SEC-228, SEC-237, SEC-254, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
@@ -36316,7 +36327,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [INF-132, INF-135, NET-150, SEC-190, SEC-211, SVC-275, INF-133]
-  after: [FND-011, SOV-151, SOV-175, SOV-322, SEC-080, SEC-104, SEC-180, SEC-181, SEC-196, SEC-200, SEC-218, SEC-250, SEC-344, NET-030, NET-040, CTL-041, CTL-172, CTL-346, AIP-116, INF-050]
+  after: [FND-011, SOV-151, SOV-175, SOV-322, SEC-080, SEC-104, SEC-180, SEC-181, SEC-196, SEC-200, SEC-218, SEC-250, SEC-254, SEC-344, NET-030, NET-040, CTL-041, CTL-172, CTL-346, AIP-116, INF-050]
   touches:
   - clusters/_template/bootstrap-kit/36-bp-machine-operations.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -36760,7 +36771,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [INF-160, SEC-190, SEC-310]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-196, SEC-200, SEC-344, CTL-172]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-196, SEC-200, SEC-254, SEC-344, CTL-172]
   touches:
   - platform/openbao/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
@@ -36965,7 +36976,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, SOV-760, SEC-180, SEC-181, SEC-196, CTL-231, CTL-232, CTL-345, BSS-040, AIP-120, AIP-227, INF-140]
+  after: [FND-011, SOV-760, SEC-180, SEC-181, SEC-196, SEC-254, CTL-231, CTL-232, CTL-345, BSS-040, AIP-120, AIP-227, INF-140]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -39656,7 +39667,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [ACC-030, ACC-103, SEC-190, SEC-211, SEC-250]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-344, SVC-270, CTL-172]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-254, SEC-344, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -40086,7 +40097,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-141, CLD-076, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-200, SVC-137, CTL-815]
+  after: [FND-011, FND-141, CLD-076, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-200, SEC-254, SVC-137, CTL-815]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -42531,7 +42542,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-190, SEC-250]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SVC-040, SVC-041]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-254, SVC-040, SVC-041]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
