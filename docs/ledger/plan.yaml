@@ -255,7 +255,7 @@ epics:
 - id: SEC-240
   title: 'EPIC: roll-out, remaining charts'
   wave: W1a
-  packages: [SEC-241, SEC-243, SEC-245, SEC-246, SEC-242, SEC-244, SEC-247, SEC-248]
+  packages: [SEC-241, SEC-243, SEC-245, SEC-246, SEC-242, SEC-244, SEC-257, SEC-247, SEC-248]
 - id: SEC-260
   title: 'EPIC: External Secrets upgrade'
   wave: W1a
@@ -16084,7 +16084,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-120, SEC-140, SEC-200, SEC-211, SEC-219, SEC-226, SEC-254]
-  after: [SEC-227, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-212, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-212, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/wordpress-tenant/chart/**
   - scripts/secret-guard-baselines/*.txt
@@ -16661,7 +16661,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-200, SEC-212, SEC-219, SEC-225, SEC-226, CLD-168, SEC-254]
-  after: [SEC-227, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, SVC-060, CTL-172, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, SVC-060, CTL-172, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/postgres/chart/**
   - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
@@ -16808,7 +16808,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-200, SEC-212, SEC-219, SEC-225, SEC-226, SEC-239, SEC-254]
-  after: [SEC-227, FND-011, FND-183, FND-184, CLD-023, CLD-106, CLD-113, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, NET-011, NET-187, SVC-040, SVC-041, SVC-090, SVC-136, SVC-190, CTL-172, CTL-347, CMP-020, BSS-040, AIP-120, AIP-153, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, CLD-023, CLD-106, CLD-113, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, NET-011, NET-187, SVC-040, SVC-041, SVC-090, SVC-136, SVC-190, CTL-172, CTL-347, CMP-020, BSS-040, AIP-120, AIP-153, ACC-102, PRD-201]
   touches:
   - platform/powerdns/chart/**
   - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
@@ -17010,7 +17010,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-200, SEC-212, SEC-219, SEC-226, SEC-254]
-  after: [SEC-227, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/stalwart-tenant/chart/**
   - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
@@ -17229,7 +17229,7 @@ packages:
   wave: W1a
   size: XS
   lane: RAILS
-  depends_on: [SEC-096, SEC-221, SEC-222, SEC-223, SEC-224, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-246, SEC-247]
+  depends_on: [SEC-096, SEC-221, SEC-222, SEC-223, SEC-224, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-257]
   after: [FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-153, SEC-154, SEC-181, SEC-253, SEC-344]
   touches:
   - scripts/secret-guard-baselines/secret-object-register.yaml
@@ -17491,6 +17491,97 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: 'A Helm test in platform/secrets-store-csi/chart/templates/tests/ mounts a value of the store through a SecretProviderClass into a test Pod and reads it (the driver and the store''s provider both answer; no value of a product is read: the test births its own), and the HelmRelease of slot 15b sets test: enable: true. It repairs SVC-G06 (1 of 37 foundation HelmReleases had no passing function test: flux-system/bp-secrets-store-csi, spec.test.enable is not true).'
+- id: SEC-256
+  title: The birth Job's variable for the peer role carries no name the secret policy refuses
+  area: SEC
+  epic: null
+  type: fix
+  wave: W1a
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: [SEC-254, FND-011, SEC-201, SEC-217, SVC-040, SVC-041]
+  touches:
+  - platform/secrets-lib/chart/templates/**
+  - platform/secrets-lib/chart/tests/**
+  - platform/secrets-lib/README.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: The birth Job's variable PEER_TOKEN_ROLE is renamed to a name the policy secret-not-in-env does not refuse, in platform/secrets-lib/chart/templates/_birth.tpl and wherever the library and its tests read it (no value changes).
+- id: SEC-257
+  title: 'Roll-out: the billing engine''s master key is mounted; its key Job is deleted'
+  area: SEC
+  epic: SEC-240
+  type: refactor
+  wave: W1a
+  size: S
+  lane: CHARTS
+  depends_on: [SEC-246, SEC-256]
+  after: [FND-011, SOV-151, SEC-095, SEC-181, SEC-250, SEC-344, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, BSS-141, AIP-116, ACC-102, PRD-201]
+  touches:
+  - clusters/_template/bootstrap-kit/08-openbao.yaml
+  - platform/plane-isolation/chart/values.yaml
+  - products/chargeback/chart/Chart.yaml
+  - products/chargeback/chart/templates/NOTES.txt
+  - products/chargeback/chart/templates/_helpers.tpl
+  - products/chargeback/chart/templates/app-key-job.yaml
+  - products/chargeback/chart/templates/deployment.yaml
+  - products/chargeback/chart/templates/generated-secrets.yaml
+  - products/chargeback/chart/tests/no-secret-material.sh
+  - products/chargeback/chart/tests/render-contract.sh
+  - products/chargeback/chart/values.yaml
+  - scripts/secret-guard-baselines/check-secret-object-register.txt
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: 'The second piece of SEC-246, the chart roll-out: the key-generating Job is deleted and the master key is mounted in the billing pod. The fresh-install value has length 43.'
+- id: SEC-258
+  title: The guard of the kit's birth namespaces counts shared synced values that are seeded
+  area: SEC
+  epic: null
+  type: guard
+  wave: W1a
+  size: XS
+  lane: SUBSTRATE
+  depends_on: []
+  after: [SEC-254, SEC-237]
+  touches:
+  - tools/guards/cmd/kit-birth-namespaces/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: The guard kit-birth-namespaces counts both a shared mounted value and a shared synced value with seedFrom as needing its namespace in peerTrust.birthNamespaces, with one passing and one failing case for each.
 - id: SEC-261
   title: Conformance test for External Secrets against OpenBao
   area: SEC
@@ -31350,7 +31441,7 @@ packages:
   wave: W2
   size: M
   lane: SUBSTRATE
-  depends_on: [CTL-045, CTL-300, FND-051, NET-163, SEC-246, SEC-300]
+  depends_on: [CTL-045, CTL-300, FND-051, NET-163, SEC-257, SEC-300]
   after: [FND-011, SOV-151, SVC-040, SVC-220, CTL-041, BSS-141]
   touches:
   - products/chargeback/internal/bus/**
