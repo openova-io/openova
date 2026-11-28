@@ -204,8 +204,9 @@ path "identity/oidc/token/openbao-peer-birth-{{ .ns }}" {
 
 {{- /* SEC-200 — what the birth Job of a PEER region may do here, one policy
 per namespace of peerTrust.birthNamespaces: create below that namespace of
-mounted/ and (SEC-254, a seeded synced value) of the apps prefix, nothing
-else (no read, no update, no list). */ -}}
+mounted/ and (SEC-254, a seeded synced value) of the apps prefix, and
+(SEC-225) at each reader path that birthReaders lists for that namespace,
+nothing else (no read, no update, no list). */ -}}
 {{- define "openbao.policy.secrets-birth-peer" -}}
 path "mounted/data/{{ .birthNs }}/*" {
   capabilities = ["create"]
@@ -213,7 +214,25 @@ path "mounted/data/{{ .birthNs }}/*" {
 path "{{ .kv }}/data/{{ .apps }}/{{ .birthNs }}/*" {
   capabilities = ["create"]
 }
+{{ range .readers -}}
+path "{{ $.kv }}/data/{{ $.apps }}/{{ . }}/*" {
+  capabilities = ["create"]
+}
 {{ end -}}
+{{ end -}}
+
+{{- /* SEC-225 — the write-through of a namespace's seed Job (ADR-0018 S20,
+the pattern of SEC-192 for the birth identity): create, and nothing else, at
+each reader path <reader namespace>/<Secret name> that birthReaders lists for
+it, below the apps prefix. The reader reads its own prefix (eso-ns); the Job
+reads nothing there. */ -}}
+{{- define "openbao.policy.secrets-birth-readers" -}}
+{{- range .readers -}}
+path "{{ $.kv }}/data/{{ $.apps }}/{{ . }}/*" {
+  capabilities = ["create"]
+}
+{{ end -}}
+{{- end -}}
 
 {{- /* The state key: what a minted token, or a Job that logs in itself, may do. */ -}}
 {{- define "openbao.policy.tofu-state" -}}
@@ -447,6 +466,32 @@ peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs = append $birthNs (toString .) -}}
 {{- end -}}
 {{- $birthNs = $birthNs | uniq | sortAlpha -}}
+{{- /* SEC-225: birthReaders, the readers in another namespace of the values a
+namespace's seed Job writes through (secrets-lib `readers`): a list of
+{namespace: <the producing namespace>, readers: [<reader namespace>/<Secret
+name>, ...]}. Each entry renders policy secrets-birth-readers-<ns> and role
+secrets-birth-readers-<ns> (service account secrets-birth of <ns>, policies
+secrets-birth and that one), and its reader paths in the peer policy
+secrets-birth-peer-<ns>. A reader path has one writer. */ -}}
+{{- $readerOf := dict -}}
+{{- $writerOf := dict -}}
+{{- $br := .Values.birthReaders | default list -}}
+{{- if not (kindIs "slice" $br) }}{{ fail "birthReaders must be a list of namespace and readers" }}{{ end -}}
+{{- range $br -}}
+{{- $bn := toString (. | default dict).namespace -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $bn) }}{{ fail (printf "birthReaders: %q is not a namespace name" $bn) }}{{ end -}}
+{{- if hasKey $readerOf $bn }}{{ fail (printf "birthReaders: %q is listed twice" $bn) }}{{ end -}}
+{{- $rl := .readers | default list -}}
+{{- if or (not (kindIs "slice" $rl)) (eq (len $rl) 0) }}{{ fail (printf "birthReaders: %q has no readers" $bn) }}{{ end -}}
+{{- range $rl -}}
+{{- $rp := toString . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9-]+$" $rp) }}{{ fail (printf "birthReaders: %q: reader %q is not <namespace>/<Secret name>" $bn $rp) }}{{ end -}}
+{{- if eq (first (splitList "/" $rp)) $bn }}{{ fail (printf "birthReaders: %q: reader %q is in its own namespace, which its seed Job writes as role secrets-birth" $bn $rp) }}{{ end -}}
+{{- if hasKey $writerOf $rp }}{{ fail (printf "birthReaders: reader %q is written by %q and %q: a reader path has one writer" $rp (index $writerOf $rp) $bn) }}{{ end -}}
+{{- $_ := set $writerOf $rp $bn -}}
+{{- end -}}
+{{- $_ := set $readerOf $bn (sortAlpha $rl) -}}
+{{- end -}}
 {{- $ns := .Release.Namespace -}}
 {{- /* SEC-192: the producer identities of the value `producers`, each pattern
 in the path grammar that values.yaml states; anything else fails the render. */ -}}
@@ -497,6 +542,10 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
 {{- /* SEC-200: the birth Job of any namespace (service account secrets-birth). */ -}}
 {{- $roles = append $roles (dict "name" "secrets-birth" "sa" "secrets-birth" "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- /* SEC-225: the seed Job of a namespace of birthReaders, which writes through. */ -}}
+{{- range $rn := keys $readerOf | sortAlpha -}}
+{{- $roles = append $roles (dict "name" (printf "secrets-birth-readers-%s" $rn) "sa" "secrets-birth" "ns" $rn "policies" (list "secrets-birth" (printf "secrets-birth-readers-%s" $rn)) "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- end -}}
 {{- /* SEC-180: the backup CronJob (templates/backup-snapshot.yaml), with a token
 for audience openbao; rendered with it, when backup.enabled. */ -}}
 {{- if $bk.enabled -}}
@@ -556,8 +605,11 @@ the PKI bootstrap Job. */ -}}
 {{- end -}}
 {{- if $pt.peers -}}
 {{- range $birthNs -}}
-{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-peer-%s" .) "payload" (dict "policy" (include "openbao.policy.secrets-birth-peer" (dict "birthNs" . "kv" $kv "apps" $apps)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-peer-%s" .) "payload" (dict "policy" (include "openbao.policy.secrets-birth-peer" (dict "birthNs" . "kv" $kv "apps" $apps "readers" (index $readerOf . | default list))))) -}}
 {{- end -}}
+{{- end -}}
+{{- range $rn := keys $readerOf | sortAlpha -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-readers-%s" $rn) "payload" (dict "policy" (include "openbao.policy.secrets-birth-readers" (dict "readers" (index $readerOf $rn) "kv" $kv "apps" $apps)))) -}}
 {{- end -}}
 {{- range $producers -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/producer-%s" .name) "payload" (dict "policy" (include "openbao.policy.producer" .))) -}}

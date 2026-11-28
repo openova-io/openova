@@ -6,7 +6,7 @@
 # B. Each is configured by bp-openbao's own reconciler
 # (platform/openbao/chart/files/openbao-config-reconcile.sh) from bp-openbao's
 # own desired state, rendered for its region of a two-region registry with
-# peerTrust.birthNamespaces [acme]. The birth script and plan are cut from the
+# peerTrust.birthNamespaces [acme] and the birthReaders of acme (L12). The birth script and plan are cut from the
 # render of a chart that uses this library in namespace acme, in region A:
 #
 #   L1  first run: exit 0; the shared value acme/shared/token/e1 is present
@@ -58,7 +58,21 @@
 #       role eso-ns of acme (the ExternalSecret's reader) reads the seed in A
 #       and B; the Job's token in A and in B reads no value there, overwrites
 #       none and is refused another namespace's path; a second run, its API
-#       token revoked, writes and reads nothing.
+#       token revoked, writes and reads nothing;
+#   L12 readers (SEC-225), the seed Job of a chart of two seeded synced values
+#       read in other namespaces, as the rendered role
+#       secrets-birth-readers-acme (bp-openbao birthReaders): the shared one
+#       gets the Secret's key at its path and at its readers' paths
+#       openova/apps/external-dns/... and openova/apps/powerdns-admin/... in A
+#       and B, the unshared one a new value at its path and its reader's in A
+#       only; role eso-ns of external-dns reads its own prefix and no other;
+#       the Job's token in A and B creates at a reader's path and is refused
+#       reading, its metadata, overwriting and an unlisted path, and role
+#       secrets-birth is refused the reader's path; a second run, its API
+#       token revoked, writes and reads nothing; a reader that lost its value
+#       in B, a reader's path another writer holds while the value's is
+#       absent, and a reader that birthReaders does not list fail the run
+#       (exit 1) with nothing written.
 #
 # The stand-ins: the Job and the reconciler log in through a `jwt` mount
 # (login-jwt) instead of Kubernetes TokenReview (there is no API server here;
@@ -115,7 +129,8 @@ host() { printf 'http://openbao-%s.openbao.svc.cluster.local:8200' "$1"; }
 REG='[{"cloudRegion":"'"$A"'"},{"cloudRegion":"'"$B"'"}]'
 for r in A B; do
   self="$A"; [ "$r" = B ] && self="$B"
-  jq -n --arg s "$self" --arg g "$REG" '{baoAddress: "http://x", peerTrust: {selfRegion: $s, regions: $g, birthNamespaces: ["acme", "other2"]}}' > "$TMP/ob-$r.json"
+  jq -n --arg s "$self" --arg g "$REG" '{baoAddress: "http://x", peerTrust: {selfRegion: $s, regions: $g, birthNamespaces: ["acme", "other2"]},
+    birthReaders: [{namespace: "acme", readers: ["external-dns/pdns-api", "powerdns-admin/pdns-api-credentials", "catalyst/acme-local"]}]}' > "$TMP/ob-$r.json"
   helm template openbao "$OB" --namespace openbao -f "$TMP/ob-$r.json" --show-only templates/config-reconciler.yaml > "$TMP/ob-$r.yaml"
   d="$TMP/desired-$r"; mkdir -p "$d"
   awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print }' "$TMP/ob-$r.yaml" > "$d/manifest"
@@ -190,6 +205,33 @@ EOF
 helm template fx "$FX11" --namespace acme > "$TMP/fx11.yaml" 2> "$TMP/fx11.err" || die "the chart of seeded synced values does not render: $(cat "$TMP/fx11.err")"
 block birth.sh "$TMP/fx11.yaml" > "$TMP/birth11.sh"
 block plan "$TMP/fx11.yaml" | grep . > "$TMP/plan11"
+# The same chart with seeded synced values read in other namespaces (L12).
+FX12="$TMP/fx12"; cp -R "$FX" "$FX12"
+cat > "$FX12/values.yaml" <<EOF
+self: $A
+peers: [$B]
+primary: true
+generatedSecrets:
+  pdns-key:
+    delivery: synced
+    registerId: r-pdns
+    epoch: 1
+    seedFrom: {name: pdns-old, key: api-key}
+    readers:
+      - {namespace: external-dns, name: pdns-api, keys: [api-key], chart: bp-external-dns}
+      - {namespace: powerdns-admin, name: pdns-api-credentials, keys: [api-key, url], chart: bp-powerdns-admin}
+  local-key:
+    delivery: synced
+    registerId: r-local
+    epoch: 1
+    sharedAcrossRegions: false
+    seedFrom: {name: never-made, key: token}
+    readers:
+      - {namespace: catalyst, name: acme-local, keys: [token], chart: bp-catalyst-platform}
+EOF
+helm template fx "$FX12" --namespace acme > "$TMP/fx12.yaml" 2> "$TMP/fx12.err" || die "the chart of values with readers does not render: $(cat "$TMP/fx12.err")"
+block birth.sh "$TMP/fx12.yaml" > "$TMP/birth12.sh"
+block plan "$TMP/fx12.yaml" | grep . > "$TMP/plan12"
 
 # ── the login stand-in ────────────────────────────────────────────────────
 openssl genrsa -out "$TMP/jwt.key" 2048 2>/dev/null
@@ -493,6 +535,97 @@ rc=0; FXY="$TMP/fx11.yaml" BIRTH="$TMP/birth11.sh" PLAN="$TMP/plan11" run acme "
   && [ "$(sver "$AURL" $D11)$(sver "$BURL" $D11)" = 11 ] && grep -qx "secrets-birth: $D11: present in $B" "$TMP/run11b.log" \
   || l11="$l11 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run11b.log"))"
 [ -z "$l11" ] && pass "L11 seedFrom on a synced value: the seed Job (mount secret) writes $D11 with the value of Secret app-db in A and B, $F11 a new value of 43 in A only (no Secret), $K11 keeps its value unread; eso-ns reads the seed in A and B; the Job's token reads no value, overwrites none and writes no other namespace, in A and B; a second run writes and reads nothing" || fail "L11:$l11"
+
+# ── L12 ───────────────────────────────────────────────────────────────────
+# readers (SEC-225): the seed Job of fx12 writes each value through to its
+# readers' paths as role secrets-birth-readers-acme, whose policies the
+# reconciler wrote from bp-openbao's birthReaders; in B through the peer
+# trust, whose policy secrets-birth-peer-acme carries the same reader paths.
+P12=openova/apps/acme/pdns-key/e1; X12=openova/apps/external-dns/pdns-api/e1; Y12=openova/apps/powerdns-admin/pdns-api-credentials/e1
+L12=openova/apps/acme/local-key/e1; C12=openova/apps/catalyst/acme-local/e1
+[ "$(cat "$TMP/plan12")" = "$(printf '%s\n' "$L12 32 0 seed:never-made/token self" "$C12 0 0 reader:bp-catalyst-platform:token self" \
+  "$P12 32 0 seed:pdns-old/api-key all" "$X12 0 0 reader:bp-external-dns:api-key all" "$Y12 0 0 reader:bp-powerdns-admin:api-key,url all")" ] \
+  || die "the rendered plan of L12: $(tr '\n' ';' < "$TMP/plan12")"
+[ "$(envof BAO_ROLE "$TMP/fx12.yaml")" = secrets-birth-readers-acme ] || die "the seed Job of L12 logs in as $(envof BAO_ROLE "$TMP/fx12.yaml")"
+# The stand-in of the rendered role: its policies, service account and namespace.
+rr="$TMP/desired-A/auth.kubernetes.role.secrets-birth-readers-acme.json"
+[ -s "$rr" ] || die "the desired state of A has no role secrets-birth-readers-acme"
+jq -c '{role_type: "jwt", user_claim: "sub", bound_audiences: ["openbao-live"], token_policies: .policies, token_ttl: "15m",
+  bound_claims: {"/kubernetes.io/sa": .bound_service_account_names, "/kubernetes.io/namespace": .bound_service_account_namespaces},
+  claim_mappings: {"/kubernetes.io/namespace": "service_account_namespace", "/kubernetes.io/sa": "service_account_name"}}' "$rr" \
+  | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/login-jwt/role/secrets-birth-readers-acme" || die "the stand-in role secrets-birth-readers-acme was refused"
+names12="$(sed -n 's/^    resourceNames: //p' "$TMP/fx12.yaml" | jq -r '.[]' | tr '\n' ' ')"
+[ "$names12" = "never-made pdns-old " ] || die "the rendered Role of L12 names: $names12"
+pol=""; for n in $names12; do pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done
+jq -n --arg p "$pol" '{policy: $p}' | curl -sf "${RT[@]}" -X PUT -o /dev/null -d @- "$AURL/v1/sys/policies/acl/kube-standin" || die "the stand-in policy of L12 was refused"
+kube_token
+SEED12="$(openssl rand -hex 20)"
+secret pdns-old "{\"api-key\":\"$(b64s "$SEED12")\"}"
+run12() { FXY="$TMP/fx12.yaml" BIRTH="$TMP/birth12.sh" PLAN="${2:-$TMP/plan12}" run acme "$1"; }
+l12=""
+rc=0; run12 "$TMP/run12.log" || rc=$?
+[ "$rc" = 0 ] || l12="$l12 rc=$rc($(tr '\n' ' ' < "$TMP/run12.log"))"
+for p in $P12 $X12 $Y12; do
+  [ "$(srd "$AURL" $p)$(srd "$BURL" $p)" = "$SEED12$SEED12" ] && [ "$(sver "$AURL" $p)$(sver "$BURL" $p)" = 11 ] || l12="$l12 seeded[$p]"
+done
+v12="$(srd "$AURL" $L12)"
+[ "${#v12}" = 32 ] && [ "$(srd "$AURL" $C12)" = "$v12" ] && [ "$(sver "$BURL" $L12)$(sver "$BURL" $C12)" = 00 ] || l12="$l12 local(${#v12})"
+for l in "$X12: written in $A for bp-external-dns (keys api-key)" "$X12: written in $B for bp-external-dns (keys api-key)" \
+         "$Y12: written in $B for bp-powerdns-admin (keys api-key,url)" "$C12: written in $A for bp-catalyst-platform (keys token)"; do
+  grep -qxF "secrets-birth: $l" "$TMP/run12.log" || l12="$l12 log[$l]"
+done
+! grep -qF -e "$SEED12" -e "$(b64s "$SEED12")" -e "${v12:-no-value}" "$TMP/run12.log" || l12="$l12 value-in-log"
+# Each reader reads its own prefix (role eso-ns of external-dns), never another's.
+for r in A B; do
+  u="$AURL"; [ "$r" = B ] && u="$BURL"
+  te="$(login "$u/v1/auth/login-jwt/login" eso-ns "$(mint external-dns eso-reader)")"
+  [ -n "$te" ] && [ "$(curl -s -H "X-Vault-Token: $te" "$u/v1/secret/data/$X12" | jq -r '.data.data.password // empty')" = "$SEED12" ] || l12="$l12 reader-reads-$r"
+  [ "$(code -H "X-Vault-Token: $te" "$u/v1/secret/data/$P12")$(code -H "X-Vault-Token: $te" "$u/v1/secret/data/$Y12")" = 403403 ] || l12="$l12 reader-reads-another-prefix-$r"
+done
+# The Job's rights at a reader's path: create, and nothing else; the grant is the reader role's alone.
+ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint acme secrets-birth)")"
+idt="$(curl -s -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-acme" | jq -r '.data.token // empty')"
+tb="$(login "$BURL/v1/auth/jwt-peer-$A/login" secrets-birth-acme "$idt")"
+tp="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birth)")"
+[ -n "$ta" ] && [ -n "$tb" ] && [ -n "$tp" ] || l12="$l12 login(A=${ta:+ok} B=${tb:+ok} plain=${tp:+ok})"
+[ -z "$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint other2 secrets-birth)")" ] || l12="$l12 another-namespace-logs-in"
+rights12() {  # $1 region $2 address $3 token
+  [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/data/$X12")" = 403 ] || l12="$l12 $1-reads"
+  [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/metadata/$X12")" = 403 ] || l12="$l12 $1-metadata"
+  [ "$(code -H "X-Vault-Token: $3" -X POST -d '{"data":{"password":"x"}}' "$2/v1/secret/data/$X12")" = 403 ] || l12="$l12 $1-overwrites"
+  [ "$(code -H "X-Vault-Token: $3" -X POST -d '{"data":{"password":"x"}}' "$2/v1/secret/data/openova/apps/external-dns/unlisted/e1")" = 403 ] || l12="$l12 $1-unlisted"
+}
+rights12 A "$AURL" "$ta"; rights12 B "$BURL" "$tb"
+[ "$(code -H "X-Vault-Token: $tp" -X POST -d '{"data":{"password":"x"}}' "$AURL/v1/secret/data/openova/apps/external-dns/pdns-api/e8")" = 403 ] || l12="$l12 plain-role-writes-through"
+[ "$(code -H "X-Vault-Token: $ta" -X POST -d '{"data":{"password":"x"}}' "$AURL/v1/secret/data/openova/apps/external-dns/pdns-api/e9")" = 200 ] || l12="$l12 reader-role-cannot-create"
+[ "$(srd "$AURL" $X12)$(srd "$BURL" $X12)" = "$SEED12$SEED12" ] || l12="$l12 value-changed"
+# The second run with the stand-in API token revoked: any read of a Secret fails the run.
+jq -n --arg t "$(cat "$TMP/kube/token")" '{token: $t}' | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/token/revoke" \
+  || die "revoking the stand-in API token of L12 failed"
+rc=0; run12 "$TMP/run12b.log" || rc=$?
+[ "$rc" = 0 ] && ! grep -q -e ': written in ' -e ' of Secret ' "$TMP/run12b.log" && [ "$(srd "$AURL" $C12)" = "$v12" ] \
+  && grep -qx "secrets-birth: $X12: present in $A" "$TMP/run12b.log" && grep -qx "secrets-birth: $Y12: present in $B" "$TMP/run12b.log" \
+  && grep -qx "secrets-birth: $C12: present in $A" "$TMP/run12b.log" && [ "$(sver "$AURL" $X12)$(sver "$BURL" $Y12)$(sver "$AURL" $C12)" = 111 ] \
+  || l12="$l12 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run12b.log"))"
+# A reader's path and the value's path disagree: exit 1, the path named, nothing written.
+curl -sf "${RT[@]}" -X DELETE -o /dev/null "$BURL/v1/secret/metadata/$Y12" || die "deleting $Y12 in B failed"
+rc=0; run12 "$TMP/run12c.log" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $B: secret/data/$Y12 is absent while $P12 is present in $A: raise the epoch" "$TMP/run12c.log" \
+  && [ "$(sver "$BURL" $Y12)" = 0 ] && ! grep -q ': written in ' "$TMP/run12c.log" || l12="$l12 lost-reader(rc=$rc: $(tr '\n' ' ' < "$TMP/run12c.log"))"
+sed 's|/e1 |/e2 |' "$TMP/plan12" > "$TMP/plan12e2"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"data":{"password":"another-writer"}}' "$AURL/v1/secret/data/openova/apps/external-dns/pdns-api/e2" \
+  || die "writing the reader's path at e2 first failed"
+kube_token
+rc=0; run12 "$TMP/run12d.log" "$TMP/plan12e2" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $A: secret/data/openova/apps/external-dns/pdns-api/e2 is present while openova/apps/acme/pdns-key/e2 is absent in $A: raise the epoch" "$TMP/run12d.log" \
+  && [ "$(sver "$AURL" openova/apps/acme/pdns-key/e2)$(sver "$BURL" openova/apps/acme/pdns-key/e2)$(sver "$AURL" openova/apps/acme/local-key/e2)$(sver "$AURL" openova/apps/catalyst/acme-local/e2)" = 0000 ] \
+  || l12="$l12 squatted-reader(rc=$rc: $(tr '\n' ' ' < "$TMP/run12d.log"))"
+# A reader that birthReaders does not list: the store refuses the create right, nothing written.
+printf '%s\n' "openova/apps/acme/fresh12/e1 32 0 - self" "openova/apps/external-dns/unlisted/e1 0 0 reader:bp-x:k self" > "$TMP/plan12u"
+rc=0; run12 "$TMP/run12u.log" "$TMP/plan12u" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $A: no create right on secret/data/openova/apps/external-dns/unlisted/e1" "$TMP/run12u.log" \
+  && [ "$(sver "$AURL" openova/apps/acme/fresh12/e1)" = 0 ] || l12="$l12 unlisted(rc=$rc: $(tr '\n' ' ' < "$TMP/run12u.log"))"
+[ -z "$l12" ] && pass "L12 readers: the seed Job (role secrets-birth-readers-acme) writes the value of Secret pdns-old to $P12 and its readers external-dns and powerdns-admin in A and B, a new value of 32 to $L12 and its reader in A only; each reader reads its own prefix and no other; the Job creates there and reads, overwrites and lists nothing, and role secrets-birth cannot; a second run writes and reads nothing; a reader that lost its value, a reader written by another, an unlisted reader: exit 1, nothing written" || fail "L12:$l12"
 
 if [ "$FAIL" -ne 0 ]; then tail -30 "$TMP/reconcile.log"; echo "FAIL: secrets-lib birth Job against two OpenBao servers"; exit 1; fi
 echo "PASS: secrets-lib birth Job — a shared tier B value in every region, a second run changes nothing"

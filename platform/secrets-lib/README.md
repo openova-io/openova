@@ -173,6 +173,25 @@ generatedSecrets:
   which mounts Secret `<name>`: it starts once that Secret exists, and
   copies its key `password` as it is then (on a Sovereign that runs the
   chart today, the Secret that existed before the store held the seed).
+- **synced, `seedFrom`, `readers`** (SEC-225) — a value read in another
+  namespace is written through by its producer (ADR-0018 S20, as SEC-192).
+  Each entry names the reader: `namespace` (not the value's own), `name`
+  (the reader's Secret, the name of its value there), `keys` (that Secret's
+  keys) and `chart` (the reader's chart). The seed Job writes the value,
+  create-only, at `openova/apps/<namespace>/<name>/e<epoch>` (key
+  `password`) in each region the value reaches, as role
+  `secrets-birth-readers-<ns>`; bp-openbao `birthReaders` lists those paths
+  for the namespace (its policy, role and peer policy). The reader reads its
+  own prefix: in its chart the value `<name>`, `source: external`, the same
+  epoch, its `template` giving `keys`; the log names chart and keys. No
+  namespace reads another's prefix, and the Job reads nothing at a
+  reader's path: it probes it with a create that cannot succeed (a
+  check-and-set version that is never current), so a path that the value's
+  own path here disagrees with (one holds a value, the other none) fails the
+  run before anything is written (exit 1): raise the epoch, and the readers'
+  with it. Only a seeded value takes readers (its seed Job is its one
+  writer); a region that writes no reader line logs in as `secrets-birth`,
+  as before.
 
 ```yaml
 generatedSecrets:
@@ -241,7 +260,12 @@ other than `generated` and `external`, `source` or `writer` on a mounted
 value, `writer` on a generated value or on a joined one, an external value
 without `writer` (or with one that is blank, not a string or not printable),
 with `length`, `symbols`, `sharedAcrossRegions`, `mountedCopies` or
-`seedFrom` (SEC-254), and a join of a value of the other source.
+`seedFrom` (SEC-254), and a join of a value of the other source; and
+(SEC-225) `readers` on a mounted, external or unseeded value, a list that
+is empty or not a list, an entry that is not a map or has another field, a
+reader namespace that is not a namespace name or is the value's own, a name
+outside `[a-z0-9-]+`, keys that are empty, not Secret keys or repeated, a
+chart that is not a chart name, and one reader path for two values.
 
 ## Configuration
 
@@ -251,7 +275,10 @@ with `length`, `symbols`, `sharedAcrossRegions`, `mountedCopies` or
 `curlimages/curl:8.10.1`).
 
 A namespace whose Job writes shared values into the peers is listed in
-bp-openbao `peerTrust.birthNamespaces` of every region.
+bp-openbao `peerTrust.birthNamespaces` of every region. A namespace whose
+seed Job writes through to readers (SEC-225) is an entry of bp-openbao
+`birthReaders` of every region, `{namespace: <ns>, readers:
+[<reader namespace>/<name>, ...]}`.
 
 ## Operations
 
@@ -301,7 +328,7 @@ bp-openbao `peerTrust.birthNamespaces` of every region.
   R11 to R13 and F25 to F44 the template, copies and join of SEC-219; R14 and
   F46 to F51 the seedFrom of SEC-226; R15, R16 and F52 to F66 the source
   external of SEC-228; R17, F45, F67 and F68 the seedFrom of a synced value
-  (SEC-254).
+  (SEC-254); R18 and F69 to F82 the readers of SEC-225.
 - `chart/tests/eso-takeover/run.sh <work directory>` — fact X3 (above):
   `x3_test.go` (T1 to T6) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again
@@ -319,4 +346,11 @@ bp-openbao `peerTrust.birthNamespaces` of every region.
   even an absent path before the seed): a Secret without the key, an empty
   value, a value with a trailing newline, a 403; L11 seedFrom on a synced
   value (SEC-254): its seed Job writes below `secret/` with the rights
-  bp-openbao renders, here and in the peer, and role `eso-ns` reads the seed.
+  bp-openbao renders, here and in the peer, and role `eso-ns` reads the seed;
+  L12 readers (SEC-225): the seed Job, as the rendered role
+  `secrets-birth-readers-acme`, writes the seed to its readers' paths here
+  and in the peer, a new value to an unshared one's reader here only; each
+  reader's `eso-ns` reads its own prefix and no other; the Job creates there
+  and reads nothing, and role `secrets-birth` cannot; a second run writes
+  and reads nothing; a reader that lost its value, a reader path another
+  wrote and a path `birthReaders` does not list fail with nothing written.
