@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-28T15:30:05Z` |
+| Last refreshed | `2026-11-28T23:30:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8762](https://github.com/openova-io/openova/issues/8762) | CMP-071 Policy files in every region's folder: scopes, the write functions, the  | Other |
-| [#8765](https://github.com/openova-io/openova/issues/8765) | CMP-041 ComplianceModel: definition, data files, chart template, exemptions, gua | Other |
 | [#8770](https://github.com/openova-io/openova/issues/8770) | SOV-721 The kit's k3s moves to v1.31.14+k3s1, whose node mirror gives up on a pe | Other |
 | [#8776](https://github.com/openova-io/openova/issues/8776) | CMP-075 Policy files in every region's folder: the alignment function at start-u | Other |
 | [#8779](https://github.com/openova-io/openova/issues/8779) | AIP-157 Nothing reads the long-lived bearer | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9138](https://github.com/openova-io/openova/issues/9138) | CTL-242 Catalogue edits are stored as the edited card fields only | Other |
 | [#9139](https://github.com/openova-io/openova/issues/9139) | SVC-261 A request with two reuse bindings of one capability on one instance is r | Other |
 | [#9145](https://github.com/openova-io/openova/issues/9145) | SEC-061 A sign-in succeeds while the node that runs a region's Keycloak is drain | Other |
+| [#9164](https://github.com/openova-io/openova/issues/9164) | SEC-246 Roll-out: products/chargeback master key | Other |
+| [#9166](https://github.com/openova-io/openova/issues/9166) | SEC-254 A synced value of the library is seeded from the Secret that holds it to | Other |
 
 ---
 
@@ -307,6 +307,22 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-28T21:44 | [#9170](https://github.com/openova-io/openova/pull/9170) | #7087 | docs(ledger): plan update |
+| 2026-11-28T19:47 | [#9169](https://github.com/openova-io/openova/pull/9169) | #7087 | docs(ledger): plan update |
+| 2026-11-28T21:25 | [#9168](https://github.com/openova-io/openova/pull/9168) | #9166 | fix(secrets-lib): a synced value of the library is seeded fr |
+| 2026-11-28T21:26 | [#9167](https://github.com/openova-io/openova/pull/9167) | #9164 | refactor(chargeback): the engine reads its master key from t |
+| 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
+| 2026-11-28T19:03 | [#9163](https://github.com/openova-io/openova/pull/9163) | #7087 | docs(ledger): plan update |
+| 2026-11-28T21:24 | [#9162](https://github.com/openova-io/openova/pull/9162) | #9061 | The secrets store's restore drill fails: the bucket path of  |
+| 2026-11-28T21:24 | [#9161](https://github.com/openova-io/openova/pull/9161) | #9112 | A new Organization stays at tenant_registered: the isolation |
+| 2026-11-28T18:05 | [#9160](https://github.com/openova-io/openova/pull/9160) | #7087 | docs(ledger): plan update |
+| 2026-11-28T16:53 | [#9155](https://github.com/openova-io/openova/pull/9155) | #7087 | docs(ledger): plan update |
+| 2026-11-28T17:41 | [#9154](https://github.com/openova-io/openova/pull/9154) | #9021 | The compliance scorecard is empty on a Sovereign: the API we |
+| 2026-11-28T17:45 | [#9152](https://github.com/openova-io/openova/pull/9152) | #9144 | feat(svc): the dialog offers the implementation; capabilitie |
+| 2026-11-28T18:07 | [#9151](https://github.com/openova-io/openova/pull/9151) | #9122 | fix(api): a request with two reuse bindings of one capabilit |
+| 2026-11-28T16:45 | [#9150](https://github.com/openova-io/openova/pull/9150) | #9138 | fix(catalyst-api): catalogue edits are stored as the edited  |
+| 2026-11-28T16:27 | [#9149](https://github.com/openova-io/openova/pull/9149) | #7087 | docs(ledger): plan update |
+| 2026-11-28T15:38 | [#9144](https://github.com/openova-io/openova/pull/9144) | #7087 | docs(ledger): plan update |
 | 2026-11-28T15:26 | [#9140](https://github.com/openova-io/openova/pull/9140) | #9121 | Main is red: a test of the release-set guard names the chart |
 | 2026-11-28T13:45 | [#9125](https://github.com/openova-io/openova/pull/9125) | #7087 | docs(ledger): plan update |
 | 2026-11-28T13:54 | [#9124](https://github.com/openova-io/openova/pull/9124) | A namespace's secret push is refused: the store's policy lac |  |
@@ -321,22 +337,6 @@ flowchart LR
 | 2026-11-28T11:14 | [#9113](https://github.com/openova-io/openova/pull/9113) | #7087 | docs(ledger): plan update |
 | 2026-11-28T11:48 | [#9112](https://github.com/openova-io/openova/pull/9112) | #9111 | fix: repair the platform delete of a storefront Organization |
 | 2026-11-28T11:01 | [#9110](https://github.com/openova-io/openova/pull/9110) | #7087 | docs(ledger): plan update |
-| 2026-11-28T09:28 | [#9109](https://github.com/openova-io/openova/pull/9109) | #7087 | docs(ledger): plan update |
-| 2026-11-28T09:21 | [#9108](https://github.com/openova-io/openova/pull/9108) | #9107 | fix(compliance): the API cache holds the namespaced policy k |
-| 2026-11-28T08:47 | [#9106](https://github.com/openova-io/openova/pull/9106) | #7087 | docs(ledger): plan update |
-| 2026-11-28T09:07 | [#9105](https://github.com/openova-io/openova/pull/9105) | #9102 | feat(acceptance): gate check ACC-G15, session images start h |
-| 2026-11-28T08:57 | [#9104](https://github.com/openova-io/openova/pull/9104) | #9097 | fix(mimir): the metrics chart object-store password is gener |
-| 2026-11-28T01:56 | [#9103](https://github.com/openova-io/openova/pull/9103) | #9100 | fix(net): dnsdist forwards to port 53 of the powerdns Servic |
-| 2026-11-28T01:35 | [#9101](https://github.com/openova-io/openova/pull/9101) | #7087 | docs(ledger): plan update |
-| 2026-11-28T01:13 | [#9099](https://github.com/openova-io/openova/pull/9099) | #7087 | docs(ledger): plan update |
-| 2026-11-28T11:36 | [#9098](https://github.com/openova-io/openova/pull/9098) | #9103 | fix(powerdns): powerdns-api-credentials carries helm.sh/reso |
-| 2026-11-28T00:25 | [#9094](https://github.com/openova-io/openova/pull/9094) | #7087 | docs(ledger): plan update |
-| 2026-11-28T00:41 | [#9093](https://github.com/openova-io/openova/pull/9093) | #9092 | refactor(valkey): the keyspace Context Secret mints no passw |
-| 2026-11-27T23:57 | [#9091](https://github.com/openova-io/openova/pull/9091) | #7087 | docs(ledger): plan update |
-| 2026-11-28T00:36 | [#9090](https://github.com/openova-io/openova/pull/9090) | #9089 | fix(secrets-lib): a mounted library value is seeded from the |
-| 2026-11-27T23:21 | [#9088](https://github.com/openova-io/openova/pull/9088) | #7087 | docs(ledger): plan update |
-| 2026-11-27T22:40 | [#9087](https://github.com/openova-io/openova/pull/9087) | #7087 | docs(ledger): plan update |
-| 2026-11-27T22:38 | [#9086](https://github.com/openova-io/openova/pull/9086) | #9085 | test(gate): CMP-G03 is required in the conformance pack (CMP |
 
 ---
 
