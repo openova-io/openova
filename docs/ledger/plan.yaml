@@ -17577,23 +17577,30 @@ packages:
   size: XS
   lane: SUBSTRATE
   depends_on: []
-  after: [SEC-254, SEC-237]
+  after: [SEC-254]
   touches:
-  - tools/guards/cmd/kit-birth-namespaces/**
+  - tools/guards/cmd/kit-birth-namespaces/main.go
+  - tools/guards/cmd/kit-birth-namespaces/main_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'delivery synced, seedFrom (SEC-254): no Password and no PushSecret. The seed' platform/secrets-lib/chart/templates/_generated-secrets.tpl"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "(cd tools/guards && go vet ./cmd/kit-birth-namespaces) && test \"$(gofmt -l tools/guards/cmd/kit-birth-namespaces)\" = \"\" && t=tools/guards/cmd/kit-birth-namespaces/main_test.go && test \"$(grep -c -E '^[[:space:]]+\\{\"[a-z]' \"$t\")\" = 17 && test \"$(grep -c -F '{\"a shared synced value with seedFrom in a namespace the list lacks\", seed, \"{}\", none, \"\", 1, ' \"$t\")\" = 1 && test \"$(grep -c -F ', seed, \"{}\", acme, \"\", 0, \"1 namespace(s) need a peer birth role; 0 finding(s).\"}' \"$t\")\" = 1 && test \"$(grep -c -F '{\"the slot seeds a synced value\", syn, \"{a: {seedFrom: {name: s, key: k}}}\", none, \"\", 1, ' \"$t\")\" = 1 && test \"$(grep -c -F '{\"a seeded value that is not shared needs no role\", ' \"$t\")\" = 1 && test \"$(grep -c -F '{\"a listed namespace whose synced value is not seeded\", syn, \"{}\", acme, \"\", 1, ' \"$t\")\" = 1"
+  - id: A2
+    run: "f=tools/guards/cmd/kit-birth-namespaces/main.go && test \"$(grep -c -F 'seeded := spec[\"delivery\"] == \"synced\" && spec[\"seedFrom\"] != nil' \"$f\")\" = 1 && test \"$(grep -c -F 'case (spec[\"delivery\"] != \"mounted\" && !seeded) || (isSet && isBool && !b):' \"$f\")\" = 1 && test \"$(grep -c -F 'case spec[\"delivery\"] != \"mounted\" ||' \"$f\")\" = 0 && test \"$(grep -c -F 'shared mounted or seeded value' \"$f\")\" = 2"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The guard kit-birth-namespaces counts both a shared mounted value and a shared synced value with seedFrom as needing its namespace in peerTrust.birthNamespaces, with one passing and one failing case for each.
+  delivers: The tree guard kit-birth-namespaces counts a secrets-lib value with sharedAcrossRegions true (the default) and delivery mounted, or delivery synced with seedFrom, as needing its namespace in kit slot 08's bp-openbao peerTrust.birthNamespaces, with a failing and a passing case for each in its test; a synced value without seedFrom, and a value that is not shared, need no entry.
 - id: SEC-261
   title: Conformance test for External Secrets against OpenBao
   area: SEC
