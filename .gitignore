@@ -20,6 +20,14 @@ products/*/chart/Chart.lock
 # repo index lists relative chart URLs Helm cannot resolve (Refs #7067).
 !platform/reflector/chart/charts/
 !platform/reflector/chart/charts/**
+# bp-keycloak vendors bitnami/keycloak 25.2.0 unmodified, as the archive Helm
+# pulls (sha256 572b6173…, the chart layer of
+# registry-1.docker.io/bitnamicharts/keycloak@sha256:3e12451e…): the bitnami
+# index gives an oci:// address, which a Flux source build of the chart
+# folder cannot fetch; Flux fetches only a dependency missing from charts/
+# (Refs #9147).
+!platform/keycloak/chart/charts/
+!platform/keycloak/chart/charts/**
 
 # Node + dev artifacts (untracked already, listed here for clarity).
 **/node_modules/
