@@ -23,6 +23,11 @@ maintainers:
 # Pinned to the upstream chart 1.6.2 (driver v1.6.2), the release spike SEC-140
 # measured (docs/ledger/plan/spikes/SEC-140.md).
 dependencies:
+  # The shared API access set-up of the test hook that runs kubectl
+  # (platform/kube-access-lib, vendored by `helm dependency build`).
+  - name: kube-access-lib
+    version: "0.1.0"
+    repository: "file://../../kube-access-lib/chart"
   - name: secrets-store-csi-driver
     version: "1.6.2"
     repository: "https://kubernetes-sigs.github.io/secrets-store-csi-driver/charts"
