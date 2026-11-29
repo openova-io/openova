@@ -168,6 +168,12 @@ components:
                                    # axon-credential). Without this carve-out the placeholder
                                    # is never written, the CSI mount fails and the Pod never
                                    # starts, on one region too.
+      - powerdns                   # SEC-235: the seed Job of kit slot 11 (bp-powerdns) writes
+                                   # the REST API key and the webserver password at
+                                   # openbao.openbao.svc:8200 (auth role secrets-birth). Without
+                                   # this carve-out nothing is written, and on a fresh install
+                                   # the Secret powerdns-api-credentials never exists, on one
+                                   # region too.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values
