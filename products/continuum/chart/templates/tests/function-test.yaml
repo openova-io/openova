@@ -1,0 +1,88 @@
+{{- /*
+Function test of bp-continuum (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
+
+It passes when, in its own region, GET /healthz of the Service continuum-controller
+on the health port answers 200, and GET /apis/dr.openova.io/v1 of the Kubernetes API,
+sent with the Pod's own token (discovery needs no binding), answers 200 and names the
+resource continuums: the definition the chart ships in crds/ is served at v1. It writes
+nothing and renders only when continuum.enabled. It asks both every 5 seconds until 60
+seconds before its bound T, functionTest.timeoutSeconds (default 300), the Pod's
+activeDeadlineSeconds. The image is the kubectl image the kit already pulls, which
+carries bash and curl; functionTest.image overrides it.
+*/ -}}
+{{- if .Values.continuum.enabled }}
+{{- $ft := .Values.functionTest | default dict }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  serviceAccountName: {{ .Release.Name }}-function-test
+  containers:
+    - name: function-test
+      image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests: {cpu: "10m", memory: "32Mi"}
+        limits: {cpu: "100m", memory: "128Mi"}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      env:
+        - name: HEALTH_URL
+          value: {{ printf "http://%s.%s.svc.cluster.local:%v/healthz" (include "continuum.fullname" .) .Release.Namespace (.Values.continuum.health.port | default 8081) | quote }}
+        - name: DISCOVERY_URL
+          value: "https://kubernetes.default.svc.cluster.local:443/apis/dr.openova.io/v1"
+      volumeMounts: [{name: tmp, mountPath: /tmp}]
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          sa=/var/run/secrets/kubernetes.io/serviceaccount
+          [ -s "${sa}/token" ] || fail "the Pod has no service-account token"
+          # status <url> [curl option ...]: the HTTP status of GET <url>, the body in /tmp/answer; 000 when nothing answers.
+          status() { url="$1"; shift; curl -sS -o /tmp/answer -w '%{http_code}' --connect-timeout 5 --max-time 10 "$@" "${url}" 2>/tmp/error || true; }
+          health="000"; discovery="000"; listed=no
+          while [ "${SECONDS}" -lt {{ $wait }} ]; do
+            health="$(status "${HEALTH_URL}")"
+            discovery="$(status "${DISCOVERY_URL}" --cacert "${sa}/ca.crt" -H "Authorization: Bearer $(cat "${sa}/token")")"
+            listed=no
+            [ "${discovery}" = "200" ] && grep -q -E '"name" *: *"continuums"' /tmp/answer && listed=yes
+            [ "${health}" = "200" ] && [ "${listed}" = yes ] && break
+            sleep 5
+          done
+          [ "${health}" = "200" ] || fail "GET ${HEALTH_URL} did not answer 200 within {{ $wait }} seconds (last answer '${health}')"
+          [ "${discovery}" = "200" ] || fail "GET ${DISCOVERY_URL} did not answer 200 within {{ $wait }} seconds (last answer '${discovery}'): $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+          [ "${listed}" = yes ] || fail "GET ${DISCOVERY_URL} names no resource continuums: $(tr '\n' ' ' < /tmp/answer | cut -c1-160)"
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the controller answered GET /healthz with 200 and the API serves continuums.dr.openova.io at v1"
+  volumes: [{name: tmp, emptyDir: {}}]
+{{- end }}

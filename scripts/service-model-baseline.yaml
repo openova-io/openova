@@ -16,7 +16,7 @@ counts:
   G5.label-category: 0
   G5.label-tier: 0
   G5.label-section: 1
-  G6.function-test-charts: 39
+  G6.function-test-charts: 40
   G7.seed-exclusions: 15
   G8.slots-without-ring: 0
   G8.ring-edges-outside: 0
@@ -27,7 +27,6 @@ counts:
 lists:
   G6.foundation-without-function-test:
   - bp-cnpg-pair
-  - bp-continuum
   - bp-kyverno
   - bp-reflector
   - bp-self-sovereign-cutover
