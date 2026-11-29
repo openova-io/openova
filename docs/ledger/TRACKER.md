@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T06:45:02Z` |
+| Last refreshed | `2026-11-29T07:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8797](https://github.com/openova-io/openova/issues/8797) | CTL-232 Operations audited; reconciler suspend and resume refused | Other |
 | [#8801](https://github.com/openova-io/openova/issues/8801) | CMP-062 Validate policies to ValidatingPolicy, batch 1 (7 policies) | Other |
 | [#8806](https://github.com/openova-io/openova/issues/8806) | AIP-158 The purchase funnel's install path wires no long-lived bearer | Other |
 | [#8814](https://github.com/openova-io/openova/issues/8814) | SOV-722 Spike: the k3s release that passes both registry-drain cases shared and  | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
 | [#9196](https://github.com/openova-io/openova/issues/9196) | SEC-235 Roll-out: platform/powerdns | Other |
 | [#9202](https://github.com/openova-io/openova/issues/9202) | SEC-264 A library value is named per release where a Blueprint has several insta | Other |
+| [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T06:49 | [#9204](https://github.com/openova-io/openova/pull/9204) | #9202 | fix(secrets-lib): a library value is named per release where |
 | 2026-11-29T06:02 | [#9201](https://github.com/openova-io/openova/pull/9201) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:48 | [#9200](https://github.com/openova-io/openova/pull/9200) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:28 | [#9198](https://github.com/openova-io/openova/pull/9198) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T21:26 | [#9167](https://github.com/openova-io/openova/pull/9167) | #9164 | refactor(chargeback): the engine reads its master key from t |
 | 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
 | 2026-11-28T19:03 | [#9163](https://github.com/openova-io/openova/pull/9163) | #7087 | docs(ledger): plan update |
-| 2026-11-28T21:24 | [#9162](https://github.com/openova-io/openova/pull/9162) | #9061 | The secrets store's restore drill fails: the bucket path of  |
 
 ---
 
