@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T05:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-29T05:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8792](https://github.com/openova-io/openova/issues/8792) | CLD-121 Providers routes | Other |
 | [#8793](https://github.com/openova-io/openova/issues/8793) | SVC-200 Catalogue edits may change card fields only | Other |
 | [#8797](https://github.com/openova-io/openova/issues/8797) | CTL-232 Operations audited; reconciler suspend and resume refused | Other |
 | [#8801](https://github.com/openova-io/openova/issues/8801) | CMP-062 Validate policies to ValidatingPolicy, batch 1 (7 policies) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9183](https://github.com/openova-io/openova/issues/9183) | SVC-275 Platform buckets: one kit instance of bp-object-bucket | Other |
 | [#9186](https://github.com/openova-io/openova/issues/9186) | SEC-256 The birth Job's variable for the peer role carries no name the secret po | Other |
 | [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
+| [#9196](https://github.com/openova-io/openova/issues/9196) | SEC-235 Roll-out: platform/powerdns | Other |
 
 ---
 
