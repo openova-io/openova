@@ -36,8 +36,9 @@ import (
 //
 //   - PriorityClass catalyst-org-platform (cluster-scoped, rendered by every
 //     Organization's boundary tree, identical bytes, never pruned).
-//   - Kyverno Policy org-platform-scope (namespaced, in the Org namespace)
-//     stamps that class onto every platform pod at CREATE — the long-running
+//   - Kyverno NamespacedMutatingPolicy org-platform-scope (in the Org
+//     namespace, with the NamespacedValidatingPolicy
+//     org-platform-scope-synced-pods beside it) stamps that class onto every platform pod at CREATE — the long-running
 //     stack, its hook Jobs, its CronJob runs, its surge replicas and its CNPG
 //     pods alike. A mutating admission policy is used, not chart values,
 //     because the hook that wedged hw307 is the bitnami subchart's
@@ -105,7 +106,9 @@ const orgPlatformPriorityValue = 1000000
 // PlatformResourceQuotaName is the platform-scope ResourceQuota.
 const PlatformResourceQuotaName = "platform-quota"
 
-// PlatformScopePolicyName is the Kyverno Policy that stamps the class.
+// PlatformScopePolicyName is the Kyverno NamespacedMutatingPolicy that stamps
+// the class; the NamespacedValidatingPolicy beside it carries this name with
+// the suffix -synced-pods.
 const PlatformScopePolicyName = "org-platform-scope"
 
 // Boundary-tree file names of the new objects.
@@ -547,8 +550,17 @@ spec:
 // JSON-patch removes cannot hit an absent path. The real-apiserver preflight
 // (.github/workflows/preflight-org-platform-scope.yaml) admits a pod through
 // this exact Policy.
-const platformScopePolicyTemplate = `apiVersion: kyverno.io/v1
-kind: Policy
+//
+// The kinds are the engine's current ones (group policies.kyverno.io): the
+// legacy namespaced kind Policy of group kyverno.io stops running on engine
+// 1.20, and gate check CMP-G06 refuses it. The stamp is a
+// NamespacedMutatingPolicy, the refusal a NamespacedValidatingPolicy, both
+// in this one file, so an Organization rendered before them has its legacy
+// Policy pruned by its boundary Kustomization (prune: true) on the first
+// reconcile that rewrites the file. Autogen is off (an empty controller
+// list): Pods only. The two removes are made only when the field is there.
+const platformScopePolicyTemplate = `apiVersion: policies.kyverno.io/v1
+kind: NamespacedMutatingPolicy
 metadata:
   name: {{ .PlatformScopePolicy }}
   namespace: {{ .Slug }}
@@ -556,99 +568,86 @@ metadata:
     openova.io/organization: {{ .Slug }}
     openova.io/managed-by: catalyst
   annotations:
-    pod-policies.kyverno.io/autogen-controllers: none
     policies.kyverno.io/title: Per-Organization platform admission scope
     policies.kyverno.io/description: >-
       Stamps PriorityClass {{ .PlatformPriorityClass }} on the Organization's
       platform pods so they are admitted against {{ .PlatformQuotaName }}, never
-      against the customer's {{ .ResourceQuotaName }}; refuses a pod synced
-      out of the vCluster that claims the class.
+      against the customer's {{ .ResourceQuotaName }}.
 spec:
-  background: false
-  rules:
-    - name: stamp-platform-scope
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              operations: [CREATE]
-              selector:
-                matchExpressions:
-                  - key: app.kubernetes.io/instance
-                    operator: In
-                    values: [{{ join .Scope.InstanceReleases }}]
-          - resources:
-              kinds: [Pod]
-              operations: [CREATE]
-              selector:
-                matchExpressions:
-                  - key: app.kubernetes.io/name
-                    operator: In
-                    values: [{{ join .Scope.ChartNames }}]
-          - resources:
-              kinds: [Pod]
-              operations: [CREATE]
-              selector:
-                matchExpressions:
-                  - key: catalyst.openova.io/blueprint
-                    operator: In
-                    values: [{{ join .Scope.Blueprints }}]
-          - resources:
-              kinds: [Pod]
-              operations: [CREATE]
-              selector:
-                matchLabels:
-                  cnpg.io/cluster: "*{{ .Scope.CNPGClusterSuffix }}"
-          - resources:
-              kinds: [Pod]
-              operations: [CREATE]
-              selector:
-                matchLabels:
-                  app: {{ .Scope.ControlPlaneApp }}
-      exclude:
-        any:
-          - resources:
-              selector:
-                matchExpressions:
-                  - key: vcluster.loft.sh/managed-by
-                    operator: Exists
-          - resources:
-              selector:
-                matchExpressions:
-                  - key: app.kubernetes.io/component
-                    operator: In
-                    values: [{{ join .Scope.ExcludeComponents }}]
-      mutate:
-        patchesJson6902: |-
-          - op: add
-            path: /spec/priorityClassName
-            value: {{ .PlatformPriorityClass }}
-          - op: remove
-            path: /spec/priority
-          - op: remove
-            path: /spec/preemptionPolicy
-    - name: synced-pods-stay-customer-scope
-      match:
-        any:
-          - resources:
-              kinds: [Pod]
-              operations: [CREATE]
-              selector:
-                matchExpressions:
-                  - key: vcluster.loft.sh/managed-by
-                    operator: Exists
-      validate:
-        failureAction: Enforce
-        message: >-
-          A pod synced out of the Organization vCluster is the customer's and is
-          admitted against {{ .ResourceQuotaName }}; it may not carry PriorityClass
-          {{ .PlatformPriorityClass }}.
-        deny:
-          conditions:
-            any:
-              - key: "{{"{{"}} request.object.spec.priorityClassName || '' {{"}}"}}"
-                operator: Equals
-                value: {{ .PlatformPriorityClass }}
+  autogen:
+    podControllers:
+      controllers: []
+  evaluation:
+    admission:
+      enabled: true
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  variables:
+    - name: labels
+      expression: "object.metadata.?labels.orValue({})"
+  matchConditions:
+    - name: not-synced-out-of-the-vcluster
+      expression: "!('vcluster.loft.sh/managed-by' in variables.labels)"
+    - name: not-the-customers-usage
+      expression: >-
+        !(variables.labels[?'app.kubernetes.io/component'].orValue('') in [{{ celList .Scope.ExcludeComponents }}])
+    - name: platform-pod
+      expression: >-
+        variables.labels[?'app.kubernetes.io/instance'].orValue('') in [{{ celList .Scope.InstanceReleases }}] ||
+        variables.labels[?'app.kubernetes.io/name'].orValue('') in [{{ celList .Scope.ChartNames }}] ||
+        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||
+        variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('{{ .Scope.CNPGClusterSuffix }}') ||
+        variables.labels[?'app'].orValue('') == '{{ .Scope.ControlPlaneApp }}'
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          [JSONPatch{op: 'add', path: '/spec/priorityClassName', value: '{{ .PlatformPriorityClass }}'}] +
+          (has(object.spec.priority) ? [JSONPatch{op: 'remove', path: '/spec/priority'}] : []) +
+          (has(object.spec.preemptionPolicy) ? [JSONPatch{op: 'remove', path: '/spec/preemptionPolicy'}] : [])
+---
+apiVersion: policies.kyverno.io/v1
+kind: NamespacedValidatingPolicy
+metadata:
+  name: {{ .PlatformScopePolicy }}-synced-pods
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+  annotations:
+    policies.kyverno.io/title: Pods synced out of the Organization vCluster stay in the customer scope
+    policies.kyverno.io/description: >-
+      Refuses a pod synced out of the vCluster that claims PriorityClass
+      {{ .PlatformPriorityClass }}.
+spec:
+  validationActions: [Deny]
+  autogen:
+    podControllers:
+      controllers: []
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: synced-out-of-the-vcluster
+      expression: "'vcluster.loft.sh/managed-by' in object.metadata.?labels.orValue({})"
+  validations:
+    - expression: "object.spec.?priorityClassName.orValue('') != '{{ .PlatformPriorityClass }}'"
+      message: >-
+        A pod synced out of the Organization vCluster is the customer's and is
+        admitted against {{ .ResourceQuotaName }}; it may not carry PriorityClass
+        {{ .PlatformPriorityClass }}.
 `
 
 // platformScopeRBACTemplate lets the org-controller read this namespace's pods
