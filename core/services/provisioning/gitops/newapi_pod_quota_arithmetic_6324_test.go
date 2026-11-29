@@ -258,25 +258,28 @@ func newapiCNPGCPUMillis(t *testing.T) int {
 	return m * n
 }
 
-// smallestPlanCPUFromController derives the plan-"s" figures from the ONE table
-// the org-controller drives the ResourceQuota off — planQuotaTable in
-// core/controllers/organization/internal/gitops/manifests.go. planQuota()
-// resolves an empty or unknown plan slug to "s", so this is what a fresh funnel
-// Org gets. Since #6971 the row carries two CPU figures: CPULimit, the package
-// HEADLINE (the ResourceQuota's limits.cpu plan term — what the customer may
-// burst to and pays for; S is 1 vCPU, NC-OO-Pricing.xlsx 2026-06-28), and
-// CPURequest, the GUARANTEED share the Sovereign provisions for it (the
-// requests.cpu plan term, headline ÷ 6). Restating either as a local constant
-// would let a LOWERED cap pass this guard unnoticed.
+// smallestPlanCPUFromController derives the plan-"s" figures from the
+// org-controller's rendered plan-quota of plan "s": its golden file
+// core/controllers/organization/internal/gitops/testdata/plan-quota/s-capped.yaml,
+// which TestRender_PlanQuotaGolden holds equal to the render of
+// planQuotaTable["s"] (built from the default offer since BSS-101).
+// planQuota() resolves an empty or unknown plan slug to "s", so this is what a
+// fresh funnel Org gets. Since #6971 the row carries two CPU figures: CPULimit,
+// the package HEADLINE (the ResourceQuota's limits.cpu plan term, annotation
+// openova.io/plan-cap — what the customer may burst to and pays for; S is 1
+// vCPU), and CPURequest, the GUARANTEED share the Sovereign provisions for it
+// (the requests.cpu plan term, openova.io/plan-guaranteed-cpu, headline ÷ 6).
+// Restating either as a local constant would let a LOWERED cap pass this guard
+// unnoticed.
 func smallestPlanCPUFromController(t *testing.T) (limitMillis, requestMillis int) {
 	t.Helper()
-	src := readRepoFile(t, "core", "controllers", "organization", "internal", "gitops", "manifests.go")
-	re := regexp.MustCompile(`"s":\s*\{Slug:\s*"s",\s*CPULimit:\s*"([^"]*)",\s*MemLimit:\s*"[^"]*",\s*CPURequest:\s*"([^"]*)"`)
+	src := readRepoFile(t, "core", "controllers", "organization", "internal", "gitops", "testdata", "plan-quota", "s-capped.yaml")
+	re := regexp.MustCompile(`openova\.io/plan-cap: "cpu=([^ "]*) memory=[^"]*"\n\s*openova\.io/plan-guaranteed-cpu: "([^"]*)"`)
 	m := re.FindStringSubmatch(src)
 	if m == nil {
-		t.Fatalf(`planQuotaTable["s"] not found in ` +
-			`core/controllers/organization/internal/gitops/manifests.go — the plan table was ` +
-			`restructured and this guard can no longer see the cap it asserts against. Re-point it.`)
+		t.Fatalf(`the plan-cap and plan-guaranteed-cpu annotations of plan s are not in ` +
+			`core/controllers/organization/internal/gitops/testdata/plan-quota/s-capped.yaml — the render ` +
+			`changed and this guard can no longer see the cap it asserts against. Re-point it.`)
 	}
 	limitMillis, err := cpuToMillis(m[1])
 	if err != nil {

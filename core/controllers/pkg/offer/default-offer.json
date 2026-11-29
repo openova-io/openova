@@ -1,0 +1,37 @@
+{
+  "schema": "openova.io/commerce-offer/v1",
+  "version": 0,
+  "content_hash": "sha256:3fc0a4505fe5c4f28ef455aeb04658f70af55036b34f73cd2aa810541597846a",
+  "published_at": "2026-11-12T00:00:00Z",
+  "seller": "",
+  "currency": "OMR",
+  "currency_decimals": 3,
+  "price_book": "default",
+  "prices_as_of": "2026-11-12",
+  "groups": [],
+  "floor": [],
+  "packages": [
+    {"sku": "plan.s", "name": "S", "tagline": "For a first site or a small team", "price_month": "2.490",
+     "recommended": false, "annual_months_free": 0,
+     "shape": {"vcpu": "1", "memory_gb": "2", "disk_gb": "25"}, "includes": {}},
+    {"sku": "plan.m", "name": "M", "tagline": "For a growing business", "price_month": "4.490",
+     "recommended": true, "annual_months_free": 0,
+     "shape": {"vcpu": "2", "memory_gb": "4", "disk_gb": "50"}, "includes": {}},
+    {"sku": "plan.l", "name": "L", "tagline": "For a busy business running several applications", "price_month": "7.990",
+     "recommended": false, "annual_months_free": 0,
+     "shape": {"vcpu": "4", "memory_gb": "8", "disk_gb": "100"}, "includes": {}},
+    {"sku": "plan.xl", "name": "XL", "tagline": "For the largest workloads, with backup and a domain included", "price_month": "13.990",
+     "recommended": false, "annual_months_free": 0,
+     "shape": {"vcpu": "8", "memory_gb": "16", "disk_gb": "250"}, "includes": {}}
+  ],
+  "features": [
+    {"key": "dr_topology", "name": "Resilience", "group": "resilience", "kind": "level",
+     "levels": ["single region", "active-passive"], "teaser": false,
+     "cells": {
+       "plan.s": {"state": "included", "level": 0, "next_level_addon": {"addon_sku": "addon.dr-active-passive", "price_month": "5.000"}},
+       "plan.m": {"state": "included", "level": 0, "next_level_addon": {"addon_sku": "addon.dr-active-passive", "price_month": "5.000"}},
+       "plan.l": {"state": "included", "level": 0, "next_level_addon": {"addon_sku": "addon.dr-active-passive", "price_month": "5.000"}},
+       "plan.xl": {"state": "included", "level": 0, "next_level_addon": {"addon_sku": "addon.dr-active-passive", "price_month": "5.000"}}
+     }}
+  ]
+}

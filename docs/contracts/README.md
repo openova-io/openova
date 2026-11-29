@@ -2,7 +2,8 @@
 
 A contract is an interface that more than one area builds against. It is fixed
 before the work that depends on it starts, and it is published as a file. This
-page is the index: one row for each of the nine contracts.
+page is the index: one row for each of the nine numbered contracts, C1 to C9,
+and one for each contract an area publishes beside them (no number).
 
 | Contract | Name | Owning area | File |
 |---|---|---|---|
@@ -15,6 +16,7 @@ page is the index: one row for each of the nine contracts.
 | C7 | Gate manifest | FND (foundation gate and hygiene) | `docs/ledger/gates.yaml` |
 | C8 | Seal provider | SEC (secrets and trust) | `docs/contracts/c8-seal-provider.md` |
 | C9 | Mutating-route table | CTL (control plane) | `docs/contracts/C9-mutating-routes.yaml` |
+| - | Commerce offer | BSS (commerce and billing) | `docs/contracts/commerce-offer.schema.json`; the default offer `core/controllers/pkg/offer/default-offer.json` is checked against it by `tools/guards/cmd/check-commerce-offer` (job tree-guards) |
 
 How to read the table:
 

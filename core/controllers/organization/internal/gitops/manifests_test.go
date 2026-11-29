@@ -1,6 +1,11 @@
 package gitops
 
 import (
+	"bytes"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -243,6 +248,74 @@ func TestPlanQuota_CatalogSlugMapping(t *testing.T) {
 		if q.CPULimit != c.cpuLim || q.MemLimit != c.memLim || q.CPURequest != c.cpuReq || q.MemRequest != c.memReq || q.Burstable != c.burstable {
 			t.Errorf("planQuota(%q) = {limit %s/%s, request %s/%s, burstable=%v}, want {limit %s/%s, request %s/%s, burstable=%v}",
 				c.slug, q.CPULimit, q.MemLimit, q.CPURequest, q.MemRequest, q.Burstable, c.cpuLim, c.memLim, c.cpuReq, c.memReq, c.burstable)
+		}
+	}
+}
+
+// planQuotaGoldenFiles are, per overage mode, the files of the render that a
+// plan or the mode changes. Not among them: the region-baseline copy of the
+// storage quota, which equals the apps one, and in grow mode the platform
+// quota, which equals the capped one. Every other file is the same for every
+// plan and mode. TestRender_PlanQuotaGolden checks all three.
+var planQuotaGoldenFiles = map[string][]string{
+	OverageModeCapped: {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/platformquota.yaml", "vcluster/apps/" + appStorageQuotaDoc},
+	OverageModeGrow:   {"vcluster/resourcequota.yaml", "vcluster/limitrange.yaml", "vcluster/apps/" + appStorageQuotaDoc},
+}
+
+// planQuotaGolden is the text of the golden file of one render: each of files
+// in that order, after a line with its path and its length in bytes, so a
+// changed byte, line end or file shows.
+func planQuotaGolden(t *testing.T, out map[string][]byte, files []string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	for _, f := range files {
+		body, ok := out[f]
+		if !ok {
+			t.Fatalf("no %s rendered", f)
+		}
+		fmt.Fprintf(&b, "# ==== %s (%d bytes)\n", f, len(body))
+		b.Write(body)
+		b.WriteByte('\n')
+	}
+	return b.Bytes()
+}
+
+// TestRender_PlanQuotaGolden holds the boundary of the four packages in
+// capped and in grow mode byte for byte against testdata/plan-quota, written
+// from the render before the quota table was built from the default offer
+// (BSS-101) and never written again. A missing golden file fails.
+func TestRender_PlanQuotaGolden(t *testing.T) {
+	t.Parallel()
+	const platform, apps = "vcluster/platformquota.yaml", "vcluster/apps/" + appStorageQuotaDoc
+	const copied = "vcluster/region-baseline/apps/" + appStorageQuotaDoc
+	goldenDir, base := os.DirFS(filepath.Join("testdata", "plan-quota")), renderOverage(t, "s", OverageModeCapped, "", "")
+	for _, plan := range []string{"s", "m", "l", "xl"} {
+		capped := renderOverage(t, plan, OverageModeCapped, "", "")
+		for _, mode := range []string{OverageModeCapped, OverageModeGrow} {
+			out := renderOverage(t, plan, mode, "", "")
+			name := plan + "-" + mode + ".yaml"
+			want, err := fs.ReadFile(goldenDir, name)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if got := planQuotaGolden(t, out, planQuotaGoldenFiles[mode]); !bytes.Equal(got, want) {
+				t.Errorf("plan %s mode %s differs from %s:\n--- got\n%s", plan, mode, name, got)
+			}
+			if len(out) != len(base) {
+				t.Errorf("plan %s mode %s renders %d files, plan s capped %d", plan, mode, len(out), len(base))
+			}
+			if !bytes.Equal(out[copied], out[apps]) || !bytes.Equal(out[platform], capped[platform]) {
+				t.Errorf("plan %s mode %s: %s is not the apps storage quota, or %s is not the capped one", plan, mode, copied, platform)
+			}
+			golden := map[string]bool{copied: true, platform: true}
+			for _, f := range planQuotaGoldenFiles[mode] {
+				golden[f] = true
+			}
+			for k, v := range out {
+				if !golden[k] && !bytes.Equal(v, base[k]) {
+					t.Errorf("plan %s mode %s changes %s, which has no golden file", plan, mode, k)
+				}
+			}
 		}
 	}
 }

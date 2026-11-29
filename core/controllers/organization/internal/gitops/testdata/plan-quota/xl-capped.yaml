@@ -1,0 +1,145 @@
+# ==== vcluster/resourcequota.yaml (3222 bytes)
+# The customer's quota. Scoped to every pod that is NOT PriorityClass
+# catalyst-org-platform - the website and mail server every Organization
+# is given, every Application the customer adds and every pod synced out of
+# the Organization vCluster. The per-Org vCluster control plane (vcluster-0)
+# and the per-Organization platform stack carry that class and are admitted
+# against platform-quota, so nothing OpenOva runs eats into what the
+# customer bought, and nothing the customer runs can starve OpenOva's pods.
+# The plan term is the headline on limits and the guaranteed share (headline
+# over the CPU 6x / memory 3x overcommit) on requests; the vCluster's synced
+# coredns and the given website and mail server are added on top, so the
+# plan's part is left as sold for what the customer adds.
+#   plan xl headline (limits): cpu=8 memory=16Gi
+#   plan xl guaranteed (requests): cpu=1334m memory=5462Mi
+#   vcluster coredns (synced): requests cpu=20m memory=64Mi; limits cpu=1 memory=170Mi
+#   given to every Organization (bp-wordpress-tenant, bp-stalwart-tenant): pods requests cpu=502m memory=1879Mi; limits cpu=3 memory=5632Mi; helm operations requests cpu=217m memory=811Mi; limits cpu=1250m memory=2304Mi
+#     (the website and mail server the funnel installs for every
+#     Organization, not chosen by the customer: their pods, the largest hook
+#     pod and one surge replica, so the plan's part stays as sold)
+#   classless platform credit: requests cpu=0 memory=0; limits cpu=0 memory=0; pods=0
+#     (platform pods admitted before the platform scope existed carry no
+#     class and are charged here; their usage is added back so they never eat
+#     the plan. It shrinks to zero as they are replaced - every new platform
+#     pod is stamped and charged to platform-quota)
+#   overage mode: capped
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: plan-quota
+  namespace: acme
+  labels:
+    openova.io/organization: acme
+    openova.io/plan: xl
+    openova.io/managed-by: catalyst
+    openova.io/quota-scope: customer
+  annotations:
+    openova.io/quota-formula: "purchased plan + the vCluster's synced coredns + what every Organization is given + the classless platform credit (every pod not in PriorityClass catalyst-org-platform)"
+    openova.io/included-applications-credit: "pods requests cpu=502m memory=1879Mi; limits cpu=3 memory=5632Mi; helm operations requests cpu=217m memory=811Mi; limits cpu=1250m memory=2304Mi"
+    openova.io/classless-platform-credit: "requests cpu=0 memory=0; limits cpu=0 memory=0; pods=0"
+    openova.io/plan-cap: "cpu=8 memory=16Gi"
+    openova.io/plan-guaranteed-cpu: "1334m"
+    openova.io/plan-guaranteed-memory: "5462Mi"
+    openova.io/plan-overcommit-cpu: "6"
+    openova.io/plan-overcommit-memory: "3"
+    openova.io/vcluster-coredns-overhead: "requests cpu=20m memory=64Mi; limits cpu=1 memory=170Mi"
+    openova.io/overage-mode: "capped"
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: NotIn
+        values:
+          - catalyst-org-platform
+  hard:
+    requests.cpu: "2073m"
+    requests.memory: "8216Mi"
+    limits.cpu: "13250m"
+    limits.memory: "24490Mi"
+
+# ==== vcluster/limitrange.yaml (615 bytes)
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: plan-limits
+  namespace: acme
+  labels:
+    openova.io/organization: acme
+    openova.io/plan: xl
+    openova.io/managed-by: catalyst
+  annotations:
+    openova.io/plan-cap: "cpu=8 memory=16Gi"
+    openova.io/plan-guaranteed-cpu: "1334m"
+    openova.io/plan-guaranteed-memory: "5462Mi"
+    openova.io/plan-overcommit-cpu: "6"
+    openova.io/plan-overcommit-memory: "3"
+    openova.io/overage-mode: "capped"
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        cpu: "167m"
+        memory: "683Mi"
+      default:
+        cpu: "1"
+        memory: "2Gi"
+
+# ==== vcluster/platformquota.yaml (1785 bytes)
+# OpenOva's own pods in this Organization namespace, and nothing else: the
+# per-Org vCluster control plane (vcluster-0), the per-Organization platform
+# stack, and room for the pods that exist only during a Helm operation (the
+# largest hook pod + one surge replica of the largest rolling Deployment).
+# Scoped to PriorityClass catalyst-org-platform, which Kyverno Policy
+# org-platform-scope stamps on those pods at admission. The customer's
+# pods are admitted against plan-quota and can never consume this.
+#   vcluster-0: requests cpu=500m memory=1Gi; limits cpu=500m memory=1Gi
+#   per-Organization platform stack: requests cpu=3820m memory=6016Mi; limits cpu=4010m memory=6880Mi
+#   transient headroom: requests cpu=760m memory=768Mi; limits cpu=950m memory=1408Mi
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: platform-quota
+  namespace: acme
+  labels:
+    openova.io/organization: acme
+    openova.io/plan: xl
+    openova.io/managed-by: catalyst
+    openova.io/quota-scope: platform
+  annotations:
+    openova.io/quota-formula: "vcluster-0 + per-Organization platform stack + transient headroom (largest hook pod + one surge replica)"
+    openova.io/vcluster-control-plane-overhead: "requests cpu=500m memory=1Gi; limits cpu=500m memory=1Gi"
+    openova.io/platform-stack-overhead: "requests cpu=3820m memory=6016Mi; limits cpu=4010m memory=6880Mi"
+    openova.io/platform-transient-headroom: "requests cpu=760m memory=768Mi; limits cpu=950m memory=1408Mi"
+    kustomize.toolkit.fluxcd.io/force: enabled
+spec:
+  scopeSelector:
+    matchExpressions:
+      - scopeName: PriorityClass
+        operator: In
+        values:
+          - catalyst-org-platform
+  hard:
+    requests.cpu: "5080m"
+    requests.memory: "7808Mi"
+    limits.cpu: "5460m"
+    limits.memory: "9312Mi"
+
+# ==== vcluster/apps/storagequota.yaml (467 bytes)
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: app-storage
+  namespace: apps
+  labels:
+    openova.io/organization: acme
+    openova.io/plan: xl
+    openova.io/managed-by: catalyst
+  annotations:
+    openova.io/quota-formula: "the customer's application storage only; the platform stack's volumes live on the host namespace and are not counted"
+    openova.io/plan-disk: "250Gi"
+    openova.io/overage-mode: "capped"
+spec:
+  hard:
+    requests.storage: "250Gi"
+
