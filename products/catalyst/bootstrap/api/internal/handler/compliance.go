@@ -17,7 +17,9 @@
 //	GET /api/v1/sovereigns/{id}/compliance/scorecard
 //	GET /api/v1/sovereigns/{id}/compliance/policies
 //	GET /api/v1/sovereigns/{id}/compliance/violations?app=<name>&policy=<name>
-//	GET /api/v1/sovereigns/{id}/compliance/stream  (SSE)
+//
+// The posture routes and the stream (SSE) are served by package compliance
+// (compliance.Register) from what CompliancePosture gives them.
 //
 // Outputs:
 //
@@ -46,7 +48,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
 	"net/http"
 	"slices"
@@ -413,10 +414,9 @@ type ComplianceHandler struct {
 	// informer kind}; during an in-place rewrite two kinds share a name.
 	policyObjects map[[3]string]policyMeta
 
-	// SSE subscribers — listeners on /compliance/stream.
-	subMu       sync.Mutex
-	subID       int64
-	subscribers map[int64]*complianceSubscriber
+	// stream — the frames of /compliance/stream (compliance.Stream): the
+	// score frames below and the change frames of every touched scope.
+	stream *compliance.Stream
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -429,13 +429,7 @@ type ComplianceHandler struct {
 	ready chan struct{}
 }
 
-type complianceSubscriber struct {
-	id      int64
-	cluster string // "" == all clusters
-	ch      chan complianceEvent
-}
-
-// complianceEvent is the SSE wire frame for /compliance/stream.
+// complianceEvent is the data of a score frame of /compliance/stream.
 type complianceEvent struct {
 	Type    string `json:"type"`           // "score" | "scorecard"
 	Cluster string `json:"cluster"`
@@ -477,7 +471,7 @@ func NewComplianceHandler(
 		model:            compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}).ReadModelsFrom(lister),
 		policyMetaByName: map[string]map[string]policyMeta{},
 		policyObjects:    map[[3]string]policyMeta{},
-		subscribers:      map[int64]*complianceSubscriber{},
+		stream:           compliance.NewStream(cfg.SSEEventBuffer),
 		stop:             make(chan struct{}),
 		ready:            make(chan struct{}),
 	}
@@ -565,17 +559,24 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 	if ev.Object == nil {
 		return
 	}
+	sovereign := []compliance.ScopeRef{{Scope: compliance.ScopeSovereign}}
 	switch {
 	case slices.Contains(enginePolicyKinds, ev.Kind) && ev.Type == k8scache.EventDeleted:
 		// The name leaves its cluster's list unless another kind holds it.
 		c.setPolicyObject(ev.Cluster, adapters.PolicyName(ev.Object), ev.Kind, nil)
+		c.stream.Changed(ev.Cluster, compliance.KindPolicy, sovereign)
 	case slices.Contains(enginePolicyKinds, ev.Kind):
 		if meta, ok := policyMetaFrom(ev.Object); ok {
 			c.setPolicyObject(ev.Cluster, adapters.PolicyName(ev.Object), ev.Kind, &meta)
+			c.stream.Changed(ev.Cluster, compliance.KindPolicy, sovereign)
 		}
 	case c.model.Handles(ev.Kind):
+		kind := compliance.KindFinding
+		if ev.Kind == k8scache.KindComplianceModel {
+			kind = compliance.KindModel
+		}
 		current, gone := c.model.Apply(ev)
-		c.publishChanges(ctx, ev.Cluster, current, gone)
+		c.publishChanges(ctx, ev.Cluster, kind, current, gone)
 	case c.isWorkloadKind(ev.Kind):
 		c.resolver.Observe(ev)
 		if ev.Type != k8scache.EventDeleted {
@@ -684,8 +685,9 @@ func (c *ComplianceHandler) isWorkloadKind(kind string) bool {
 
 // publishChanges drops the gauge series of every subject that lost its last
 // finding (#5352), publishes the resource score of every other subject the
-// event touched, and then the rollups of the cluster, once.
-func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID string, current, gone []compliance.Subject) {
+// event touched, then the rollups of the cluster, once, and notes every
+// scope of every touched subject for the next change frame of the kind.
+func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID, kind string, current, gone []compliance.Subject) {
 	for _, s := range gone {
 		metricComplianceScore.DeleteLabelValues("resource", subjectID(s.Key), s.Environment, clusterID)
 	}
@@ -700,6 +702,11 @@ func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID string
 	for _, s := range c.rollups(clusterID) {
 		c.publishScore(ctx, clusterID, s)
 	}
+	var scopes []compliance.ScopeRef
+	for _, s := range append(current, gone...) {
+		scopes = append(scopes, compliance.ScopesOf(s)...)
+	}
+	c.stream.Changed(clusterID, kind, scopes)
 }
 
 // subjectID is the id of a subject on the wire: "<kind>/<namespace>/<name>",
@@ -798,44 +805,13 @@ func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, 
 			cancel()
 		}
 	}
-	// SSE.
-	c.fanout(complianceEvent{
-		Type:    "score",
-		Cluster: clusterID,
-		Score:   s,
-		At:      s.UpdatedAt,
-	})
+	// SSE: a score frame, filtered by the stream's ?scope= on its scope.
+	ev := complianceEvent{Type: "score", Cluster: clusterID, Score: s, At: s.UpdatedAt}
+	if err := c.stream.Publish(clusterID, ev.Type, s.Scope, ev); err != nil {
+		c.log.Warn("compliance: score frame not encoded", "scope", s.Scope, "id", s.ID, "err", err)
+	}
 	// Prometheus.
 	complianceObserve(s, clusterID)
-}
-
-// fanout — non-blocking send to each subscriber. Same drop-oldest
-// policy as k8scache.Factory.fanout — a slow consumer never blocks
-// the producer.
-func (c *ComplianceHandler) fanout(ev complianceEvent) {
-	c.subMu.Lock()
-	subs := make([]*complianceSubscriber, 0, len(c.subscribers))
-	for _, s := range c.subscribers {
-		if s.cluster != "" && s.cluster != ev.Cluster {
-			continue
-		}
-		subs = append(subs, s)
-	}
-	c.subMu.Unlock()
-	for _, s := range subs {
-		select {
-		case s.ch <- ev:
-		default:
-			select {
-			case <-s.ch:
-			default:
-			}
-			select {
-			case s.ch <- ev:
-			default:
-			}
-		}
-	}
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -1317,160 +1293,55 @@ func (c *ComplianceHandler) SovereignAlertCount(clusterID string) int {
 	return len(c.violationsFor(clusterID, "", ""))
 }
 
-// HandleComplianceStream — GET /api/v1/sovereigns/{id}/compliance/stream
-//
-// SSE: real-time score updates. Each frame is a JSON document on a
-// single `data:` line. Heartbeat ping every SSEHeartbeatInterval.
-func (h *Handler) HandleComplianceStream(w http.ResponseWriter, r *http.Request) {
-	if h.compliance == nil {
-		http.Error(w, "compliance handler not wired", http.StatusServiceUnavailable)
-		return
+// CompliancePosture is what the posture routes and the stream of package
+// compliance read (CMP-045, registered by compliance.Register): the cluster
+// the request's Sovereign id resolves to, as for the routes above, and the
+// aggregator's read model, stream, policy modes and snapshot. It reads
+// h.compliance on every request, so the routes may be built before main
+// wires the aggregator; until then they answer 503.
+func (h *Handler) CompliancePosture() compliance.Deps {
+	return compliance.Deps{Target: func(r *http.Request) (compliance.Target, bool) {
+		c := h.compliance
+		if c == nil {
+			return compliance.Target{}, false
+		}
+		cluster := h.resolveChrootClusterID(chi.URLParam(r, "id"))
+		return compliance.Target{
+			Cluster:   cluster,
+			Model:     c.model,
+			Stream:    c.stream,
+			Modes:     func() map[string]string { return c.policyModes(cluster) },
+			Snapshot:  func() any { return c.snapshot(cluster) },
+			Heartbeat: c.cfg.SSEHeartbeatInterval,
+		}, true
+	}}
+}
+
+// policyModes returns the mode, enforce or audit, of each policy object of
+// the cluster's engine, by name.
+func (c *ComplianceHandler) policyModes(clusterID string) map[string]string {
+	out := map[string]string{}
+	for name, meta := range c.policyMetaOf(clusterID) {
+		out[name] = meta.mode
 	}
-	clusterID := chi.URLParam(r, "id")
-	if clusterID == "" {
-		http.Error(w, "missing sovereign id", http.StatusBadRequest)
-		return
-	}
-	clusterID = h.resolveChrootClusterID(clusterID)
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
+	return out
+}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	// ?scope=resource|application|environment|organization|sovereign
-	// Wave 5.47 (#2266) — audit finding #4 — per-Org/per-App consumers
-	// filter at server-side rather than client-side parse-then-discard.
-	// Empty = no filter (original behaviour, every scope).
-	scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
-
-	ch, unsub := h.compliance.subscribe(clusterID)
-	defer unsub()
-
-	_, _ = fmt.Fprintf(w, ": connected cluster=%s\n\n", clusterID)
-	flusher.Flush()
-
-	enc := json.NewEncoder(w)
-
-	// Emit an immediate snapshot `data:` frame on connect so subscribers
-	// (and probes / tests) see at least one event without waiting for
-	// the next score recompute or heartbeat. The snapshot reuses the
-	// existing /scorecard rollups; a fresh Sovereign with no
-	// PolicyReports yet will see an event with score=null which the UI
-	// renders as "no data yet" — same shape as the steady-state stream.
-	rolls := h.compliance.rollups(clusterID)
-	var snapScore Score
-	for _, s := range rolls {
-		if s.Scope == "sovereign" {
-			snapScore = s
+// snapshot is the data of the first frame of a new stream: the Sovereign
+// rollup of the cluster, or a Sovereign score with no value when no report
+// judged anything yet, so a quiet cluster answers at once.
+func (c *ComplianceHandler) snapshot(clusterID string) complianceEvent {
+	var s Score
+	for _, r := range c.rollups(clusterID) {
+		if r.Scope == compliance.ScopeSovereign {
+			s = r
 			break
 		}
 	}
-	if snapScore.Scope == "" {
-		snapScore = Score{Scope: "sovereign", ID: clusterID, UpdatedAt: time.Now().UTC()}
+	if s.Scope == "" {
+		s = Score{Scope: compliance.ScopeSovereign, ID: clusterID, UpdatedAt: time.Now().UTC()}
 	}
-	snapEv := complianceEvent{
-		Type:    "snapshot",
-		Cluster: clusterID,
-		Score:   snapScore,
-		At:      time.Now().UTC(),
-	}
-	// Per W3C SSE spec the `event:` prefix names the event type so
-	// EventSource consumers can register typed listeners (e.g.
-	// `es.addEventListener('snapshot', ...)`). Prior to this codemod
-	// the stream emitted only `data:` frames which fall through to
-	// the default 'message' listener and force consumers to dispatch
-	// on `payload.type` after JSON-decode. The matrix asserts the
-	// literal `event:` token (TC-023) so the stream is now spec-compliant.
-	if _, err := fmt.Fprintf(w, "event: %s\n", snapEv.Type); err != nil {
-		return
-	}
-	if _, err := w.Write([]byte("data: ")); err != nil {
-		return
-	}
-	if err := enc.Encode(snapEv); err != nil {
-		return
-	}
-	if _, err := w.Write([]byte("\n")); err != nil {
-		return
-	}
-	flusher.Flush()
-
-	pingT := time.NewTicker(h.compliance.cfg.SSEHeartbeatInterval)
-	defer pingT.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-pingT.C:
-			if _, err := fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix()); err != nil {
-				return
-			}
-			flusher.Flush()
-		case ev, ok := <-ch:
-			if !ok {
-				return
-			}
-			// Wave 5.47 (#2266) per-scope filter — when ?scope= was
-			// passed AND the event's score scope doesn't match, skip
-			// without writing. Events with no .Score.Scope pass
-			// through unfiltered (back-compat for non-Score event
-			// types like heartbeat).
-			if scopeFilter != "" && ev.Score.Scope != "" && ev.Score.Scope != scopeFilter {
-				continue
-			}
-			// SSE `event:` prefix — typed listener support per W3C
-			// spec; matrix asserts the literal `event:` token
-			// (TC-023). Default to "score" when the recompute path
-			// emits without setting Type explicitly.
-			evType := ev.Type
-			if evType == "" {
-				evType = "score"
-			}
-			if _, err := fmt.Fprintf(w, "event: %s\n", evType); err != nil {
-				return
-			}
-			if _, err := w.Write([]byte("data: ")); err != nil {
-				return
-			}
-			if err := enc.Encode(ev); err != nil {
-				return
-			}
-			if _, err := w.Write([]byte("\n")); err != nil {
-				return
-			}
-			flusher.Flush()
-		}
-	}
-}
-
-func (c *ComplianceHandler) subscribe(clusterID string) (<-chan complianceEvent, func()) {
-	ch := make(chan complianceEvent, c.cfg.SSEEventBuffer)
-	c.subMu.Lock()
-	c.subID++
-	id := c.subID
-	c.subscribers[id] = &complianceSubscriber{
-		id:      id,
-		cluster: clusterID,
-		ch:      ch,
-	}
-	c.subMu.Unlock()
-	// Unsub deletes the subscriber under the same lock the fanout
-	// uses to snapshot the subscriber set. The channel is NOT
-	// closed by unsub — Go GC reclaims it once both ends drop their
-	// references. Closing the channel under a producer race is the
-	// classic "send on closed channel" panic; the small GC trade is
-	// the correct one here.
-	return ch, func() {
-		c.subMu.Lock()
-		delete(c.subscribers, id)
-		c.subMu.Unlock()
-	}
+	return complianceEvent{Type: "snapshot", Cluster: clusterID, Score: s, At: time.Now().UTC()}
 }
 
 // ── Wiring on *Handler ──────────────────────────────────────────────────
