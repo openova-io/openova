@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T10:15:03Z` |
+| Last refreshed | `2026-11-29T10:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T10:29 | [#9236](https://github.com/openova-io/openova/pull/9236) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:03 | [#9233](https://github.com/openova-io/openova/pull/9233) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:45 | [#9231](https://github.com/openova-io/openova/pull/9231) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:02 | [#9229](https://github.com/openova-io/openova/pull/9229) | #9227 | feat(compliance): the posture routes, the change stream and  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T04:58 | [#9191](https://github.com/openova-io/openova/pull/9191) | An Organization's namespace still gets a legacy policy objec |  |
 | 2026-11-29T04:14 | [#9190](https://github.com/openova-io/openova/pull/9190) | #9186 | fix(secrets-lib): the birth Job reads the peer role from a v |
 | 2026-11-29T03:56 | [#9188](https://github.com/openova-io/openova/pull/9188) | #7087 | docs(ledger): plan update |
-| 2026-11-29T05:40 | [#9187](https://github.com/openova-io/openova/pull/9187) | A workload created while its dependency is away exits again  |  |
 
 ---
 
