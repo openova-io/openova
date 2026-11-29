@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T00:15:02Z` |
+| Last refreshed | `2026-11-29T00:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T00:15 | [#9177](https://github.com/openova-io/openova/pull/9177) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:58 | [#9174](https://github.com/openova-io/openova/pull/9174) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:48 | [#9172](https://github.com/openova-io/openova/pull/9172) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:40 | [#9171](https://github.com/openova-io/openova/pull/9171) | #9147 | The Keycloak Blueprint's chart carries its dependency in the |
@@ -325,6 +326,7 @@ flowchart LR
 | 2026-11-28T18:07 | [#9151](https://github.com/openova-io/openova/pull/9151) | #9122 | fix(api): a request with two reuse bindings of one capabilit |
 | 2026-11-28T16:45 | [#9150](https://github.com/openova-io/openova/pull/9150) | #9138 | fix(catalyst-api): catalogue edits are stored as the edited  |
 | 2026-11-28T16:27 | [#9149](https://github.com/openova-io/openova/pull/9149) | #7087 | docs(ledger): plan update |
+| 2026-11-29T00:19 | [#9147](https://github.com/openova-io/openova/pull/9147) | #9145 | fix(keycloak): a sign-in succeeds while the node that runs t |
 | 2026-11-28T15:38 | [#9144](https://github.com/openova-io/openova/pull/9144) | #7087 | docs(ledger): plan update |
 | 2026-11-28T15:26 | [#9140](https://github.com/openova-io/openova/pull/9140) | #9121 | Main is red: a test of the release-set guard names the chart |
 | 2026-11-28T13:45 | [#9125](https://github.com/openova-io/openova/pull/9125) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-28T12:41 | [#9120](https://github.com/openova-io/openova/pull/9120) | #9118 | fix(openbao): slot 08 lists the namespaces of shared mounted |
 | 2026-11-28T13:08 | [#9119](https://github.com/openova-io/openova/pull/9119) | #9080 | The live test of the secrets store's configuration fails at  |
 | 2026-11-28T12:10 | [#9117](https://github.com/openova-io/openova/pull/9117) | #7087 | docs(ledger): plan update |
-| 2026-11-28T11:49 | [#9116](https://github.com/openova-io/openova/pull/9116) | #7087 | docs(ledger): plan update |
-| 2026-11-28T11:49 | [#9115](https://github.com/openova-io/openova/pull/9115) | #9114 | fix(secrets-lib): a library value given from outside: source |
 
 ---
 
