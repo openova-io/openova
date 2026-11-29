@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T18:00:05Z` |
+| Last refreshed | `2026-11-29T18:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,11 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8865](https://github.com/openova-io/openova/issues/8865) | FND-042 An acceptance command of a ticket pipes a tested command only after set  | Other |
-| [#8870](https://github.com/openova-io/openova/issues/8870) | SEC-335 Spike: injection route for each upstream chart | Other |
-| [#8873](https://github.com/openova-io/openova/issues/8873) | CLD-122 The wizard renders providers, credentials, regions and flavors from the  | Other |
-| [#8876](https://github.com/openova-io/openova/issues/8876) | CMP-077 Mutate policies to MutatingPolicy: stamp-cilium-enforced-label | Other |
-| [#8879](https://github.com/openova-io/openova/issues/8879) | SOV-231 The settled-roll pre-flight no longer offers its annotation override for | Other |
 | [#8882](https://github.com/openova-io/openova/issues/8882) | SOV-171 Check SOV-G01 retries its reads of a settling Flux and reads the registr | Other |
 | [#8885](https://github.com/openova-io/openova/issues/8885) | FND-045 The pin-sync audit names the release writer for a drift of release-owned | Other |
 | [#8887](https://github.com/openova-io/openova/issues/8887) | FND-046 A chart version the release writer publishes is packaged from the chart  | Other |
@@ -300,6 +295,11 @@ flowchart LR
 | [#9245](https://github.com/openova-io/openova/issues/9245) | AIP-140 bp-model-gateway: chart and kit slot 81 | Other |
 | [#9247](https://github.com/openova-io/openova/issues/9247) | CLD-167 The disk driver's node Pods are replaced node by node, each at a drain | Other |
 | [#9251](https://github.com/openova-io/openova/issues/9251) | SEC-236 Roll-out: platform/powerdns-admin | Other |
+| [#9256](https://github.com/openova-io/openova/issues/9256) | AIP-160 Simulation credential routes | Other |
+| [#9257](https://github.com/openova-io/openova/issues/9257) | BSS-101 Package offer, the default offer, and the controller's table built from  | Other |
+| [#9258](https://github.com/openova-io/openova/issues/9258) | SEC-221 Roll-out: platform/keycloak | Other |
+| [#9259](https://github.com/openova-io/openova/issues/9259) | SEC-257 Roll-out: the billing engine's master key is mounted; its key Job is del | Other |
+| [#9260](https://github.com/openova-io/openova/issues/9260) | SOV-761 Kit keys are set at provisioning | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T18:15 | [#9255](https://github.com/openova-io/openova/pull/9255) | #7087 | docs(ledger): plan update |
 | 2026-11-29T17:38 | [#9254](https://github.com/openova-io/openova/pull/9254) | #7087 | docs(ledger): plan update |
 | 2026-11-29T17:48 | [#9253](https://github.com/openova-io/openova/pull/9253) | #7087 | docs(ledger): plan update |
 | 2026-11-29T13:09 | [#9252](https://github.com/openova-io/openova/pull/9252) | #9251 | refactor(powerdns-admin): the Flask key is a mounted value o |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T07:33 | [#9209](https://github.com/openova-io/openova/pull/9209) | #5617 | fix(organization): the namespace of an Organization may dial |
 | 2026-11-29T07:05 | [#9207](https://github.com/openova-io/openova/pull/9207) | #7087 | docs(ledger): plan update |
 | 2026-11-29T06:49 | [#9204](https://github.com/openova-io/openova/pull/9204) | #9202 | fix(secrets-lib): a library value is named per release where |
-| 2026-11-29T06:02 | [#9201](https://github.com/openova-io/openova/pull/9201) | #7087 | docs(ledger): plan update |
 
 ---
 
