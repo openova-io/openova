@@ -45,7 +45,7 @@ spec:
   chart:
     spec:
       chart: bp-axon
-      version: 0.1.18
+      version: 0.1.19
       sourceRef:
         kind: HelmRepository
         name: bp-flux
