@@ -381,6 +381,9 @@ spec:
        justification: "#4291 DE-VCLUSTER §C — shared cache is a platform plane, not a tenant boundary; native host ns + per-component default-deny CNP (Refs #4293)"}
     - {file: 18-seaweedfs.yaml, hr: bp-seaweedfs, vcluster: host, target: host, namespace: seaweedfs,
        justification: "#4291 DE-VCLUSTER §C — shared object store is a platform plane, not a tenant boundary; native host ns + per-component default-deny CNP (Refs #4293)"}
+    # ── bp-object-bucket (63, SVC-275) — the platform buckets ──
+    - {file: 63-bp-object-bucket.yaml, hr: bp-object-bucket, vcluster: host, target: host, namespace: seaweedfs,
+       justification: "SVC-275 — a key scoped to one bucket is made from the SeaweedFS namespace only (spike SVC-250, outcome 2), so the one object-storage instance runs beside the kit's SeaweedFS in its host namespace"}
     # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — harbor → native host ns ──
     # Inverse of the #3642 host-bridge: harbor runs natively in host ns
     # `harbor`, rendering its OWN HTTPRoute (registry.${SOVEREIGN_FQDN}) + SSO

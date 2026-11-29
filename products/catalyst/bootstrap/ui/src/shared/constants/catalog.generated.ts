@@ -5389,6 +5389,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "foundation"
   },
   {
+    "id": "bp-object-bucket",
+    "slug": "object-bucket",
+    "label": "object-bucket",
+    "file": "63-bp-object-bucket.yaml",
+    "order": 63,
+    "ring": "operations"
+  },
+  {
     "id": "bp-newapi",
     "slug": "newapi",
     "label": "newapi",

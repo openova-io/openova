@@ -129,6 +129,7 @@ export const RINGS: readonly KitRing[] = [
     required: false,
     releases: [
       { blueprint: "bp-vpa", title: "Vertical Pod Autoscaler", class: "platform-component", lifecycle: "experimental" },
+      { blueprint: "bp-object-bucket", title: "Object storage (in-cluster)", class: "data-service", lifecycle: "experimental" },
     ],
   },
 ]
