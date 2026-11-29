@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T12:15:04Z` |
+| Last refreshed | `2026-11-29T12:30:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8861](https://github.com/openova-io/openova/issues/8861) | CMP-065 Mutate policies to MutatingPolicy: inject-gitea-source-secretref | Other |
 | [#8865](https://github.com/openova-io/openova/issues/8865) | FND-042 An acceptance command of a ticket pipes a tested command only after set  | Other |
 | [#8870](https://github.com/openova-io/openova/issues/8870) | SEC-335 Spike: injection route for each upstream chart | Other |
 | [#8873](https://github.com/openova-io/openova/issues/8873) | CLD-122 The wizard renders providers, credentials, regions and flavors from the  | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9243](https://github.com/openova-io/openova/issues/9243) | BSS-121 Checkout books exact amounts in the wallet | Other |
 | [#9245](https://github.com/openova-io/openova/issues/9245) | AIP-140 bp-model-gateway: chart and kit slot 81 | Other |
 | [#9247](https://github.com/openova-io/openova/issues/9247) | CLD-167 The disk driver's node Pods are replaced node by node, each at a drain | Other |
+| [#9251](https://github.com/openova-io/openova/issues/9251) | SEC-236 Roll-out: platform/powerdns-admin | Other |
 
 ---
 
