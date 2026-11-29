@@ -17,7 +17,6 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_capabilities | - | - | - | - |
 | platform/_catalog | - | - | - | - |
 | platform/_schemas | - | - | - | - |
-| platform/alloy | bp-alloy | bp-alloy | unlisted | 21 |
 | platform/bge | bp-bge | bp-bge | listed | - |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |

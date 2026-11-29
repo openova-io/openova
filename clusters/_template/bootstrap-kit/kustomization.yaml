@@ -230,7 +230,6 @@ resources:
   # across Waves 5.36/5.38/5.39/5.40.
   - 19c-opentelemetry-operator.yaml
   - 20-opentelemetry.yaml
-  - 21-alloy.yaml
   - 22-loki.yaml
   - 23-mimir.yaml
   - 24-tempo.yaml

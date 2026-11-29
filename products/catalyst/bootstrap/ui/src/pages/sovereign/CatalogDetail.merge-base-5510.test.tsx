@@ -18,6 +18,10 @@
  *   action:     edit Summary only → Save     ("Saved to IaC ✓", PUT 200)
  *   defect:     name → "Alloy", icon_light → ".../alloy.svg" (the bundled asset)
  *
+ * bp-alloy has left the catalogue (FND-203, ADR-0035 O1), and with it its bundled
+ * logo, so the same shape is replayed on bp-opentelemetry, a Blueprint of the kit
+ * with a bundled logo; the store-row values are kept as they were observed.
+ *
  * Both destroyed values were UAT walk evidence, so this mechanism erased exactly
  * the durable state an acceptance walk establishes while reporting success.
  */
@@ -50,14 +54,14 @@ vi.mock('@/shared/lib/useResolvedDeploymentId', () => ({
 import { CatalogDetail } from './CatalogDetail'
 
 /**
- * The IaC card as the catalog read returns it: title "Alloy", NO iconLight.
+ * The IaC card as the catalog read returns it: title "OpenTelemetry Collector", NO iconLight.
  * This is the incomplete base the old code built its whole-record replace from.
  */
-const ALLOY_CATALOG = {
-  name: 'bp-alloy',
+const OTEL_CATALOG = {
+  name: 'bp-opentelemetry',
   version: '1.0.2',
   card: {
-    title: 'Alloy',
+    title: 'OpenTelemetry Collector',
     summary: 'Unified node agent for logs, metrics, and traces',
     category: 'observability',
   },
@@ -69,7 +73,7 @@ const ALLOY_CATALOG = {
 /** The live store row — `name` + `icon_light` exist ONLY in the store. */
 const NAMEPROOF_ROW = {
   id: 'b6ac3a3b-0000-4000-8000-000000000000',
-  slug: 'alloy',
+  slug: 'opentelemetry',
   name: 'Alloy-NAMEPROOF-1785352700',
   tagline: 'Unified node agent',
   icon_light: '/component-logos/cilium.svg',
@@ -112,7 +116,7 @@ function renderCatalog() {
   const tree = rootRoute.addChildren([catalogRoute, appRoute])
   const router = createRouter({
     routeTree: tree,
-    history: createMemoryHistory({ initialEntries: ['/catalog/alloy'] }),
+    history: createMemoryHistory({ initialEntries: ['/catalog/opentelemetry'] }),
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
   return render(
@@ -147,7 +151,7 @@ beforeEach(() => {
       if (method === 'GET') return jsonRes(storeRows.value)
       return jsonRes({ stored: true, committed: true, store: body })
     }
-    if (url.includes('/v1/catalog/')) return jsonRes(ALLOY_CATALOG)
+    if (url.includes('/v1/catalog/')) return jsonRes(OTEL_CATALOG)
     return jsonRes({})
   }) as typeof fetch
 })
@@ -182,8 +186,8 @@ describe('CatalogDetail — a single-field Save must not destroy siblings (#5510
     expect(sent.icon_light).toBe('/component-logos/cilium.svg')
     // Restated as the defect: the IaC title and the bundled console asset must
     // NOT be what goes on the wire for a field the operator never touched.
-    expect(sent.name).not.toBe('Alloy')
-    expect(sent.icon_light).not.toBe('/component-logos/alloy.svg')
+    expect(sent.name).not.toBe('OpenTelemetry Collector')
+    expect(sent.icon_light).not.toBe('/component-logos/opentelemetry.svg')
   })
 
   it('an icon-only Save preserves the store-only name (the reverse pairing)', async () => {
@@ -219,12 +223,12 @@ describe('CatalogDetail — a single-field Save must not destroy siblings (#5510
     renderCatalog()
     // The IaC card title renders — the store holds nothing to overlay.
     const titleEl = await screen.findByTestId('catalog-title')
-    expect(titleEl.textContent).toBe('Alloy')
+    expect(titleEl.textContent).toBe('OpenTelemetry Collector')
     // The hero icon falls back to the bundled console asset (resolveCatalogIcon
     // step 3) since the IaC declares no iconLight. Rendering it is correct;
     // PERSISTING it on an unrelated save is the defect.
     const heroLogo = document.querySelector('img.hero-logo') as HTMLImageElement | null
-    expect(heroLogo?.getAttribute('src')).toContain('/component-logos/alloy.svg')
+    expect(heroLogo?.getAttribute('src')).toContain('/component-logos/opentelemetry.svg')
 
     // A first Summary edit then CREATES the row, seeded from the IaC values —
     // and must not bake the bundled console asset into the store.
@@ -236,9 +240,9 @@ describe('CatalogDetail — a single-field Save must not destroy siblings (#5510
 
     await waitFor(() => expect(mutation().method).toBe('POST'))
     const sent = mutation().body!
-    expect(sent.slug).toBe('alloy')
+    expect(sent.slug).toBe('opentelemetry')
     expect(sent.tagline).toBe('First ever summary')
-    expect(sent.name).toBe('Alloy')
+    expect(sent.name).toBe('OpenTelemetry Collector')
     expect(sent.icon_light).toBe('')
   })
 })
