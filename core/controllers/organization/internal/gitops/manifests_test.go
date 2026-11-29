@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -676,10 +677,12 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 		var doc struct {
 			Spec struct {
 				Egress []struct {
-					ToEndpoints []map[string]map[string]string `json:"toEndpoints"`
-					ToCIDR      []string                       `json:"toCIDR"`
-					ToCIDRSet   []map[string]string            `json:"toCIDRSet"`
-					ToPorts     []struct {
+					ToEndpoints []struct {
+						MatchLabels map[string]string `json:"matchLabels"`
+					} `json:"toEndpoints"`
+					ToCIDR    []string            `json:"toCIDR"`
+					ToCIDRSet []map[string]string `json:"toCIDRSet"`
+					ToPorts   []struct {
 						Ports []struct {
 							Port     string `json:"port"`
 							Protocol string `json:"protocol"`
@@ -700,7 +703,7 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 			// at the Org's own namespace is not DNS coverage.
 			toDNS := false
 			for _, ep := range rule.ToEndpoints {
-				ml := ep["matchLabels"]
+				ml := ep.MatchLabels
 				if ml["k8s:io.kubernetes.pod.namespace"] == "kube-system" && ml["k8s-app"] == "kube-dns" {
 					toDNS = true
 				}
@@ -736,6 +739,68 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 				t.Errorf("plan %s: the per-Org CNP must express destinations as toEndpoints/"+
 					"toEntities — a toCIDR/ipBlock never matches a ClusterMesh remote identity "+
 					"(#4360/#4656)\n%s", slug, string(raw))
+			}
+		}
+	}
+}
+
+// SEC-265: the seed and birth Jobs of the secrets library in an Organization's
+// namespace dial OpenBao on 8200, in this region and at each peer, and the
+// host-side policy decides egress for every pod of the namespace. The policy
+// must allow exactly that and nothing wider: the whole egress list is compared
+// with the list written out below, so a missing store rule, a wider one (any
+// port, any pod of openbao, another namespace) or any further egress rule
+// fails. The list is decoded untyped, so a field the comparison does not name
+// (toCIDR, toFQDNs, toServices) cannot slip through either.
+func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *testing.T) {
+	t.Parallel()
+	type obj = map[string]any
+	type list = []any
+	ports := func(pp ...string) list {
+		out := list{}
+		for i := 0; i < len(pp); i += 2 {
+			out = append(out, obj{"port": pp[i], "protocol": pp[i+1]})
+		}
+		return list{obj{"ports": out}}
+	}
+	want := list{
+		obj{"toEndpoints": list{obj{"matchLabels": obj{"k8s:io.kubernetes.pod.namespace": "kube-system", "k8s-app": "kube-dns"}}},
+			"toPorts": ports("53", "UDP", "53", "TCP")},
+		obj{"toEntities": list{"kube-apiserver"}, "toPorts": ports("443", "TCP", "6443", "TCP")},
+		obj{"toEndpoints": list{obj{}}},
+		obj{"toEndpoints": list{obj{
+			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "openbao", "k8s:app.kubernetes.io/name": "openbao", "k8s:component": "server"},
+			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
+		}}, "toPorts": ports("8200", "TCP")},
+	}
+	for _, tier := range []string{"org", "corporate"} {
+		for _, plan := range []string{"s", "m"} {
+			out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: tier,
+				PlanSlug: plan, SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+			if err != nil {
+				t.Fatalf("Render(%s, %s): %v", tier, plan, err)
+			}
+			for _, tree := range []string{SharedHostAppsDir, RegionBaselineHostAppsDir} {
+				raw, ok := out[tree+"/"+ciliumNetworkPolicyDoc]
+				if !ok {
+					t.Fatalf("tier %s plan %s: no %s/%s", tier, plan, tree, ciliumNetworkPolicyDoc)
+				}
+				var doc struct {
+					Spec struct {
+						EndpointSelector obj  `json:"endpointSelector"`
+						Egress           list `json:"egress"`
+					} `json:"spec"`
+				}
+				if err := yaml.Unmarshal(raw, &doc); err != nil {
+					t.Fatalf("tier %s plan %s %s: %v", tier, plan, tree, err)
+				}
+				if len(doc.Spec.EndpointSelector) != 0 {
+					t.Fatalf("tier %s plan %s %s: the policy no longer selects every pod (%v): re-point this test", tier, plan, tree, doc.Spec.EndpointSelector)
+				}
+				if !reflect.DeepEqual(doc.Spec.Egress, want) {
+					t.Errorf("tier %s plan %s %s/%s egress:\n got %v\nwant %v (DNS, the API server, the namespace itself and "+
+						"the store's server Pods on TCP 8200 in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
+				}
 			}
 		}
 	}

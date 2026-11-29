@@ -233,7 +233,9 @@ slots:
     # bp-postgres-shared-c (#3370): the Organization mesh adopts shared-pg-c's
     # org_* Contexts when SOVEREIGN_ORG_PG_OWN_CLUSTER=false (one-flag
     # enable_shared_pg contract); harmless empty-Ready edge otherwise.
-    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c]
+    # bp-secrets-store-csi (SEC-218): the chart renders a SecretProviderClass
+    # (SEC-212), whose kind slot 15b installs (tools/guards/cmd/kit-spc-depends).
+    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi]
     wave: present
   - slot: 14
     name: bp-crossplane-claims
@@ -471,7 +473,9 @@ slots:
     # on the bp-mgmt-vcluster runtime (the vc-mgmt Secret doesn't exist until
     # it is Ready). Lockstep with the live 25-grafana.yaml edge (placement.yaml
     # vcluster: mgmt; render-slot-placement.py stamps the edge).
-    depends_on: [bp-cnpg, bp-loki, bp-mimir, bp-tempo, bp-keycloak, bp-gateway-api, bp-external-secrets, bp-postgres-shared-b]
+    # bp-secrets-store-csi (SEC-218): the chart renders SecretProviderClass
+    # grafana-sso (SEC-344), whose kind slot 15b installs.
+    depends_on: [bp-cnpg, bp-loki, bp-mimir, bp-tempo, bp-keycloak, bp-gateway-api, bp-external-secrets, bp-postgres-shared-b, bp-secrets-store-csi]
     wave: W2.K2
   - slot: 26
     name: bp-network-policies
@@ -828,6 +832,15 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 63 — bp-object-bucket, the platform buckets (SVC-275).
+  # bp-seaweedfs serves the master, filer and S3 gateway a Context's Job
+  # dials; bp-openbao holds the mounted/ mount and the role producer-binding
+  # the Job writes each binding as. No slot depends on it.
+  - slot: 63
+    name: bp-object-bucket
+    depends_on: [bp-seaweedfs, bp-openbao]
+    wave: present
+
   # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.
   # Sequenced past the W2.K4 numbering plan (slots 36-48) so it never
   # collides with the AI-runtime / observability / livekit cohort. The
@@ -852,6 +865,14 @@ slots:
     depends_on: [bp-openbao, bp-keycloak, bp-cnpg]
     wave: present
 
+  # ---- Slot 82 — bp-axon, the simulation back end of the model plane
+  # (AIP-116). bp-openbao holds the credential's mount and roles,
+  # bp-secrets-store-csi mounts it as a file, bp-cilium enforces the chart's
+  # CiliumNetworkPolicy and publishes its global Service. No slot depends on it.
+  - slot: 82
+    name: bp-axon
+    depends_on: [bp-openbao, bp-secrets-store-csi, bp-cilium]
+    wave: present
 
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It
   # sends the console's sign-in codes. The chart renders a cert-manager

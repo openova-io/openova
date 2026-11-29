@@ -1,0 +1,68 @@
+# bp-object-bucket — bootstrap-kit slot 63, the platform buckets (SVC-275):
+# the one instance of the in-cluster implementation of capability
+# object-storage, contract v1 (chart platform/object-bucket/chart, SVC-270).
+#
+# Spike SVC-250 recorded outcome 2: a key scoped to one bucket can be made
+# only from the SeaweedFS namespace, so the release runs in namespace
+# seaweedfs (declared by slot 18) and this one instance serves every
+# consumer. Its service account object-bucket there is the one the OpenBao
+# producer "binding" binds (platform/openbao/chart/values.yaml, producers),
+# and bp-plane-isolation admits namespace seaweedfs to OpenBao.
+#
+# buckets is empty: the release renders its service account and the
+# ConfigMap object-bucket-contexts, and no Job. A platform module that needs
+# a bucket adds one Context entry to this list (the canonical shape is in
+# platform/object-bucket/chart/values.yaml) and mounts the binding at the
+# entry's binding.path; each region's Job makes the bucket in that region's
+# SeaweedFS and writes the binding to that region's OpenBao.
+#
+# Ring operations, not foundation: the chart ships no function test, and
+# check SVC-G06 judges every HelmRelease of the foundation ring by its
+# function test.
+#
+# dependsOn: bp-seaweedfs (the master, filer and S3 gateway a Context's Job
+# dials) and bp-openbao (the mounted/ mount and the role producer-binding the
+# Job logs in as), each pinned to flux-system. The chart comes through the
+# HelmRepository bp-flux of slot 03 (the same OCI registry).
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-object-bucket
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "63"
+    catalyst.openova.io/ring: operations
+    catalyst.openova.io/component: object-bucket
+spec:
+  interval: 15m
+  releaseName: object-bucket
+  targetNamespace: seaweedfs
+  dependsOn:
+    - name: bp-seaweedfs
+      namespace: flux-system
+    - name: bp-openbao
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-object-bucket
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  # A Context's Job is an ordinary bounded Job; the release does not wait
+  # for it. The removal Job of a Context taken off the list is a pre-upgrade
+  # hook, which Helm runs to its end before the upgrade goes on.
+  install:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 3
+  values:
+    buckets: []

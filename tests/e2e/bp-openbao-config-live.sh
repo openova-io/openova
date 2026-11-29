@@ -31,7 +31,10 @@
 #   L8  SEC-190, on A: the state key is exportable, backup-able and not
 #       deletable, token role tofu-state is an orphan, not renewable, 1h;
 #       eso-ns of namespace a creates mounted/data/a/sa/x/t once, cannot
-#       rewrite or read it, cannot write below b; workload of a/x reads it
+#       rewrite or read it, cannot write below b; refused the metadata write
+#       of a push under the old eso-ns text, it makes every request of an
+#       External Secrets PushSecret after one reconciler tick and none below
+#       namespace b; workload of a/x reads it
 #       and a/shared, not a/sa/y nor b/shared; a token minted at
 #       auth/token/create/tofu-state by tofu-state-mint of crossplane-system
 #       uses the key and reaches nothing under secret/ nor the backup; a job
@@ -47,8 +50,30 @@
 #       robot token it wrote only through its own workload identity;
 #       axon-credential reads the model credential catalyst-api seeded,
 #       writes it back with check-and-set and reaches nothing else.
+#   L10 SEC-196, on A: the hand-over identity sovereign-ops (a stand-in with
+#       the policies of the rendered role) creates, updates and reads back the
+#       hand-over inputs below secret/data/catalyst/tofu/ and a cloud
+#       credential below catalyst/cloud/; reads the hand-over archive and
+#       cannot rewrite it; is refused every other catalyst/ value, the
+#       mothership cloud path, sso/, the metadata listing, the inputs'
+#       metadata delete, mounted/ and the key backup; uses the state key; and
+#       deletes the archive, after which it is gone.
+#   L11 SEC-259, against a REAL Kubernetes API (etcd and kube-apiserver of
+#       envtest, downloaded here) and the chart's own RBAC and admission
+#       policy: only kustomize-controller sets openova.io/tier on a
+#       Namespace (an identity that may write Namespaces and their status is
+#       refused adding, changing or creating with it, also through the status
+#       subresource, and may set another label); after one
+#       tick of each reconciler logged in through Kubernetes auth, the seed
+#       Job of a labelled namespace logs in as org-birth-<tier> by the label
+#       and creates only below its own namespace (orga is refused orgb's
+#       paths), its reader eso-ns reads the value, a namespace of the other
+#       tier or without the label is refused at login until the platform
+#       labels it, and the login needs the chart's namespace read; with the
+#       peer, orga's Job mints at B a token naming orga, creates its value at
+#       A below orga only, A's reader reads it, and A's own token is refused.
 #
-# The ONLY stand-ins: the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
 # apiserver here; the login request shape is identical). For L8 and L9 a
 # stand-in role per generic role carries the same policies and maps the token's
@@ -118,7 +143,7 @@ wait_up() {  # $1 port $2 what
 code() { "${CURL[@]}" -o /dev/null -w '%{http_code}' "$@"; }   # HTTP status only
 
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
-read -r PA PB < <(freeports 2)
+read -r PA PB PE PK < <(freeports 4)   # PE, PE+1: etcd; PK: kube-apiserver (L11)
 
 # ── render the chart once per region ──────────────────────────────────────
 helm dependency build "$CHART" >/dev/null 2>&1 || ls "$CHART"/charts/*.tgz >/dev/null 2>&1 || die "helm dependency build failed"
@@ -217,8 +242,12 @@ PYEOF
 }
 
 # ══ L1 / L2 / L5 / L6 — two dev servers ══════════════════════════════════
-bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PA" > "$TMP/devA.log" 2>&1 & PIDS+=($!)
-bao server -dev -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PB" > "$TMP/devB.log" 2>&1 & PIDS+=($!)
+# -dev-no-store-token: without it each dev server writes its root token to the
+# token helper's file ~/.vault-token through ~/.vault-token.tmp, the two
+# writes race and the loser exits with "rename … no such file or directory".
+# Every call below passes BAO_TOKEN, so nothing reads that file.
+bao server -dev -dev-no-store-token -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PA" > "$TMP/devA.log" 2>&1 & PIDS+=($!)
+bao server -dev -dev-no-store-token -dev-root-token-id=root -dev-listen-address="127.0.0.1:$PB" > "$TMP/devB.log" 2>&1 & PIDS+=($!)
 wait_up "$PA" "dev server A"; wait_up "$PB" "dev server B"
 setup_server "$PA"; setup_server "$PB"
 
@@ -233,7 +262,7 @@ else
   fail "L1 reconciler did not converge"; tail -15 "$TMP"/reconcile-*.log
 fi
 python3 - "$PA" "$TMP/desired-A" <<'PYEOF' && pass "L1 every desired policy reads back exactly; every desired role/mount exists" || fail "L1 desired state not applied exactly"
-import json, sys, urllib.request
+import json, re, sys, urllib.request
 port, d = sys.argv[1:]
 def call(path):
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/{path}", headers={"X-Vault-Token": "root"})
@@ -249,10 +278,10 @@ for line in open(f"{d}/manifest"):
         got = smounts[path[len("sys/mounts/"):] + "/"]
         assert got["type"] == body["type"] and got["options"] == body.get("options", {}), (path, got)
     elif path.startswith("sys/policies/acl/"):
-        assert call(path)["data"]["policy"] == body["policy"].replace("AUTH_ACCESSOR_KUBERNETES", mounts["login-jwt/"]["accessor"]), path
+        assert call(path)["data"]["policy"] == re.sub(r"AUTH_ACCESSOR_OF\(([a-z0-9-]+)\)", lambda m: mounts[m.group(1) + "/"]["accessor"], body["policy"].replace("AUTH_ACCESSOR_KUBERNETES", mounts["login-jwt/"]["accessor"])), path
     elif path.startswith("identity/oidc/role/"):
         got = call(path)["data"]
-        assert got["key"] == body["key"] and got["client_id"] == body["client_id"] and json.loads(got["template"]) == json.loads(body["template"]), (path, got)
+        assert got["key"] == body["key"] and got["client_id"] == body["client_id"] and (got["template"] == body["template"].replace("AUTH_ACCESSOR_KUBERNETES", mounts["login-jwt/"]["accessor"]) or json.loads(got["template"]) == json.loads(body["template"])), (path, got)
     elif path.startswith("auth/") and "/role/" in path:
         got = call(path)["data"]
         for k in ("bound_service_account_names", "bound_service_account_namespaces", "bound_audiences", "bound_claims", "audience"):
@@ -372,6 +401,26 @@ ESO="$(login_as eso-ns a eso-reader)"; E=(-H "X-Vault-Token: $ESO")
 [ "$(code "${E[@]}" -X POST -d '{"data":{"v":"again"}}' "$BAO_ADDR/v1/mounted/data/a/sa/x/t")" = 403 ] && pass "L8 eso-ns cannot rewrite a value (create only)" || fail "L8 eso-ns rewrote a value"
 [ "$(code "${E[@]}" "$BAO_ADDR/v1/mounted/data/a/sa/x/t")" = 403 ] && pass "L8 eso-ns cannot read the value it created" || fail "L8 eso-ns read a value below mounted/"
 [ "$(code "${E[@]}" -X POST -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/b/shared/t")" = 403 ] && pass "L8 eso-ns of a cannot write below namespace b" || fail "L8 eso-ns of a wrote below b"
+# A PushSecret through SecretStore openbao (External Secrets 0.10.7,
+# pkg/provider/vault client_get.go SecretExists, client_push.go PushSecret):
+# GET data (absent), PUT metadata custom_metadata, PUT data. The store first
+# carries the eso-ns text without the metadata write, as a running Sovereign
+# did; one tick of the chart's desired state replaces it, for the same token.
+PM="$BAO_ADDR/v1/secret/metadata/openova/apps/a/minio-password/e1"; PD="$BAO_ADDR/v1/secret/data/openova/apps/a/minio-password/e1"
+LBL='{"custom_metadata":{"managed-by":"external-secrets"}}'
+cp -r "$TMP/desired-A" "$TMP/desired-old"
+sed -i 's/\\"create\\", \\"update\\", \\"read\\", \\"list\\", \\"delete\\"/\\"read\\", \\"list\\", \\"delete\\"/' "$TMP/desired-old/sys.policies.acl.eso-ns.json"
+run_reconciler "$PA" "$TMP/desired-old" && [ "$(code "${E[@]}" "$PD")" = 404 ] && [ "$(code "${E[@]}" -X PUT -d "$LBL" "$PM")" = 403 ] \
+  && pass "L8 under the old eso-ns text the push's metadata write is refused (the 403 of the Sovereign)" || fail "L8 the old eso-ns text did not refuse the metadata write"
+run_reconciler "$PA" "$TMP/desired-A" || fail "L8 the tick of the chart's desired state did not converge"
+[ "$(code "${E[@]}" "$PD")" = 404 ] && [ "$(code "${E[@]}" -X PUT -d "$LBL" "$PM")" = 204 ] && [ "$(code "${E[@]}" -X PUT -d "$LBL" "$PM")" = 204 ] \
+  && [ "$(code "${E[@]}" -X PUT -d '{"data":{"password":"p1"}}' "$PD")" = 200 ] && has "$("${CURL[@]}" "${E[@]}" "$PD")" '"data":{"password":"p1"}' \
+  && has "$("${CURL[@]}" "${E[@]}" "$PM")" '"custom_metadata":{"managed-by":"external-secrets"}' \
+  && pass "L8 after one tick eso-ns of a pushes: metadata PUT on a new and an existing key, data PUT, value and managed-by read back" || fail "L8 eso-ns of a could not make the requests of a push"
+[ "$(code "${E[@]}" -X PUT -d "$LBL" "$BAO_ADDR/v1/secret/metadata/openova/apps/b/minio-password/e1")" = 403 ] \
+  && [ "$(code "${E[@]}" -X PUT -d '{"data":{"password":"x"}}' "$BAO_ADDR/v1/secret/data/openova/apps/b/minio-password/e1")" = 403 ] \
+  && [ "$(code "${E[@]}" -X PUT -d "$LBL" "$BAO_ADDR/v1/secret/metadata/openova/apps/ab/minio-password/e1")" = 403 ] \
+  && pass "L8 eso-ns of a is refused the metadata and the data of namespace b (and of ab)" || fail "L8 eso-ns of a wrote the push of another namespace"
 for p in b/shared/t a/sa/y/t a/shared/t; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"v":"root"}}' "$BAO_ADDR/v1/mounted/data/$p"; done
 WL="$(login_as workload a x)"; W=(-H "X-Vault-Token: $WL")
 [ -n "$WL" ] && [ "$(code "${W[@]}" "$BAO_ADDR/v1/mounted/data/a/sa/x/t")" = 200 ] && [ "$(code "${W[@]}" "$BAO_ADDR/v1/mounted/data/a/shared/t")" = 200 ] \
@@ -445,5 +494,200 @@ AX="$(login_as axon axon axon)"; AXH=(-H "X-Vault-Token: $AX")
   && [ "$(code "${AXH[@]}" -X DELETE "$BAO_ADDR/v1/mounted/metadata/axon/sa/axon/model-credential/e1")" = 403 ] && [ "$(code "${AXH[@]}" "$UV")" = 403 ] \
   && pass "L9 axon-credential reaches nothing beside its model-credential path and cannot delete it" || fail "L9 axon-credential reached too far"
 
+# ── L10 SEC-196: the hand-over identity sovereign-ops (on A) ──
+# The stand-in carries the policies of the rendered role sovereign-ops; L1
+# checked that role's bindings on auth/kubernetes against the same payload.
+SOP=""
+[ -f "$TMP/desired-A/auth.kubernetes.role.sovereign-ops.json" ] && SOP="$(sed -n 's/.*"policies":\[\([^]]*\)\].*/\1/p' "$TMP/desired-A/auth.kubernetes.role.sovereign-ops.json")"
+[ -n "$SOP" ] || fail "L10 the render has no role sovereign-ops with policies; the stand-in below carries none"
+"${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":[$SOP],\"token_ttl\":\"15m\"}" \
+  "$BAO_ADDR/v1/auth/login-jwt/role/sim-sovops"
+OPS="$(login_as sovops catalyst sovereign-ops)"; O=(-H "X-Vault-Token: $OPS")
+IN="$BAO_ADDR/v1/secret/data/catalyst/tofu/sovereign-base-inputs"
+CL="$BAO_ADDR/v1/secret/data/catalyst/cloud/p1/sovereign"
+AR="$BAO_ADDR/v1/secret/data/catalyst/tofu-phase0-archive"
+[ -n "$OPS" ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"v":"one"}}' "$IN")" = 200 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"v":"two"}}' "$IN")" = 200 ] \
+  && has "$("${CURL[@]}" "${O[@]}" "$IN")" '"data":{"v":"two"}' \
+  && pass "L10 sovereign-ops creates, updates and reads back the hand-over inputs at secret/data/catalyst/tofu/sovereign-base-inputs" || fail "L10 sovereign-ops could not write or read back the hand-over inputs"
+[ "$(code "${O[@]}" -X POST -d '{"data":{"k":"c1"}}' "$CL")" = 200 ] && has "$("${CURL[@]}" "${O[@]}" "$CL")" '"data":{"k":"c1"}' \
+  && pass "L10 sovereign-ops writes and reads back a cloud credential at secret/data/catalyst/cloud/p1/sovereign" || fail "L10 sovereign-ops could not write or read a cloud credential"
+for p in catalyst/tofu-phase0-archive catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
+has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR")" = 403 ] \
+  && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
+  && pass "L10 sovereign-ops reads the hand-over archive and its metadata and cannot rewrite it" || fail "L10 sovereign-ops archive read, or it rewrote the archive"
+[ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/other/x")" = 403 ] \
+  && [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"v"}}' "$BAO_ADDR/v1/secret/data/catalyst/mothership/cloud/p1")" = 403 ] && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/data/sso/x")" = 403 ] \
+  && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/catalyst")" = 403 ] && [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu/sovereign-base-inputs")" = 403 ] \
+  && [ "$(code "${O[@]}" "$BAO_ADDR/v1/mounted/data/a/shared/t")" = 403 ] && [ "$(code "${O[@]}" "$BAO_ADDR/v1/transit/backup/tofu-state")" = 403 ] \
+  && pass "L10 sovereign-ops is refused other catalyst/ values, the mothership cloud path, sso/, the listing, the inputs' metadata delete, mounted/ and the key backup" || fail "L10 sovereign-ops reached too far"
+CT2="$("${CURL[@]}" "${O[@]}" -X POST -d '{}' "$BAO_ADDR/v1/transit/datakey/plaintext/tofu-state" | sed -n 's/.*"ciphertext":"\([^"]*\)".*/\1/p')"
+[ -n "$CT2" ] && [ "$(code "${O[@]}" -X POST -d "{\"ciphertext\":\"$CT2\"}" "$BAO_ADDR/v1/transit/decrypt/tofu-state")" = 200 ] \
+  && pass "L10 sovereign-ops encrypts and decrypts with the state key" || fail "L10 sovereign-ops could not use the state key"
+[ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 204 ] && [ "$(code "${RT[@]}" "$AR")" = 404 ] \
+  && pass "L10 sovereign-ops deletes the hand-over archive, every version" || fail "L10 sovereign-ops could not delete the hand-over archive"
+
+# ══ L11 SEC-259: an Organization's namespaces, by their label, on a REAL
+# Kubernetes API (etcd and kube-apiserver of envtest; no cluster, no node) ══
+# Pinned here, as the bao image is in the workflow: the minor the platform
+# plans (the kind node of test-bp-openbao-fresh-prov is v1.33.1).
+ENVTEST_K8S=1.33.0
+mkdir -p "$TMP/kube"
+timeout 300 curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors --connect-timeout 15 -o "$TMP/envtest.tgz" \
+  "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v${ENVTEST_K8S}/envtest-v${ENVTEST_K8S}-linux-amd64.tar.gz" \
+  || die "L11 could not download the envtest binaries of Kubernetes $ENVTEST_K8S"
+tar -xzf "$TMP/envtest.tgz" -C "$TMP/kube"
+EB="$TMP/kube/controller-tools/envtest"
+"$EB/etcd" --data-dir "$TMP/kube/etcd" --listen-client-urls "http://127.0.0.1:$PE" --advertise-client-urls "http://127.0.0.1:$PE" \
+  --listen-peer-urls "http://127.0.0.1:$((PE+1))" --initial-advertise-peer-urls "http://127.0.0.1:$((PE+1))" \
+  --initial-cluster "default=http://127.0.0.1:$((PE+1))" > "$TMP/etcd.log" 2>&1 & PIDS+=($!)
+openssl genrsa -out "$TMP/kube/sa.key" 2048 2>/dev/null
+openssl rsa -in "$TMP/kube/sa.key" -pubout -out "$TMP/kube/sa.pub" 2>/dev/null
+ADMIN_TOKEN="$(openssl rand -hex 16)"
+echo "$ADMIN_TOKEN,admin,admin,system:masters" > "$TMP/kube/tokens.csv"
+"$EB/kube-apiserver" --etcd-servers "http://127.0.0.1:$PE" --cert-dir "$TMP/kube/certs" --secure-port "$PK" \
+  --bind-address 127.0.0.1 --advertise-address 127.0.0.1 --service-cluster-ip-range 10.0.0.0/24 \
+  --authorization-mode RBAC --token-auth-file "$TMP/kube/tokens.csv" \
+  --service-account-issuer https://kubernetes.default.svc.cluster.local \
+  --service-account-key-file "$TMP/kube/sa.pub" --service-account-signing-key-file "$TMP/kube/sa.key" \
+  --disable-admission-plugins ServiceAccount > "$TMP/apiserver.log" 2>&1 & PIDS+=($!)
+KCA="$TMP/kube/certs/apiserver.crt"
+K=("$EB/kubectl" --kubeconfig /dev/null --server "https://127.0.0.1:$PK" --token "$ADMIN_TOKEN" --certificate-authority "$KCA")
+for _ in $(seq 90); do "${K[@]}" get --raw /readyz >/dev/null 2>&1 && break; sleep 1; done
+"${K[@]}" get --raw /readyz >/dev/null 2>&1 || die "L11 kube-apiserver on :$PK did not become ready"
+KC=system:serviceaccount:flux-system:kustomize-controller   # the one writer of the label (labelWriters)
+INTRUDER=system:serviceaccount:orga:intruder                # may write Namespaces (RBAC), not the label
+"${K[@]}" create clusterrolebinding flux-kustomize-controller --clusterrole cluster-admin --serviceaccount flux-system:kustomize-controller >/dev/null
+"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces,namespaces/status >/dev/null
+"${K[@]}" create clusterrolebinding namespace-writer --clusterrole namespace-writer --serviceaccount orga:intruder >/dev/null
+# The chart's own objects, as it renders them: the store's namespace read and the label's writer lock.
+helm template openbao "$CHART" --namespace openbao --show-only templates/auth-delegator-rbac.yaml > "$TMP/rbac.yaml"
+helm template openbao "$CHART" --namespace openbao --show-only templates/organization-label-writers.yaml > "$TMP/vap.yaml"
+"${K[@]}" apply -f "$TMP/rbac.yaml" >/dev/null && "${K[@]}" apply -f "$TMP/vap.yaml" >/dev/null || die "L11 the chart's RBAC or admission policy was not accepted"
+# In force once a request of the intruder is refused (the policy plugin syncs
+# within seconds); a probe namespace that got through meanwhile is never used.
+# An expression that does not compile refuses every request (failurePolicy
+# Fail), which the admitted writes below would show.
+for i in $(seq 30); do
+  "${K[@]}" --as "$INTRUDER" create namespace "probe-$i" >/dev/null 2>&1 || break
+  "${K[@]}" --as "$INTRUDER" label namespace "probe-$i" openova.io/tier=org >/dev/null 2>&1 || break
+  sleep 1
+done
+for n in openbao flux-system orga orgb orgc plain; do "${K[@]}" --as "$KC" create namespace "$n" >/dev/null; done
+lbl() { "${K[@]}" --as "$1" label namespace "$2" "$3" --overwrite >/dev/null 2>"$TMP/label.err"; }   # $1 user $2 ns $3 k=v
+lbl "$KC" orga openova.io/tier=org && lbl "$KC" orgb openova.io/tier=org && lbl "$KC" orgc openova.io/tier=corporate \
+  && pass "L11 kustomize-controller sets openova.io/tier on orga, orgb (org) and orgc (corporate)" || fail "L11 kustomize-controller was refused the label: $(cat "$TMP/label.err")"
+for n in openbao/openbao openbao/openbao-config orga/secrets-birth orga/eso-reader orgb/secrets-birth orgc/secrets-birth plain/secrets-birth; do
+  "${K[@]}" -n "${n%/*}" create serviceaccount "${n#*/}" >/dev/null
+done
+
+# (c) only the platform sets the label.
+if ! lbl "$INTRUDER" plain openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
+  && ! lbl "$INTRUDER" orgc openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
+  && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p '{"metadata":{"labels":{"openova.io/tier":"org"}}}' >/dev/null 2>"$TMP/label.err" \
+  && grep -q 'marks an Organization' "$TMP/label.err" \
+  && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    openova.io/tier: org\n' | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
+  && grep -q 'marks an Organization' "$TMP/label.err"; then
+  pass "L11 an identity that may write Namespaces is refused the label: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
+else
+  fail "L11 the intruder set the label, or was refused for another reason: $(cat "$TMP/label.err")"
+fi
+[ "$("${K[@]}" get namespace plain -o jsonpath='{.metadata.labels.openova\.io/tier}')" = "" ] && [ "$("${K[@]}" get namespace orgc -o jsonpath='{.metadata.labels.openova\.io/tier}')" = corporate ] \
+  || fail "L11 a refused request changed a label"
+lbl "$INTRUDER" orga team=blue && "${K[@]}" --as "$INTRUDER" create namespace free >/dev/null 2>&1 \
+  && pass "L11 the same identity may set another label on orga and create a namespace without the label (the refusal is the policy's)" || fail "L11 the intruder could not write a Namespace at all: $(cat "$TMP/label.err")"
+
+# (b) the roles of the store, by the label, against this Kubernetes API.
+REVIEWER="$("${K[@]}" -n openbao create token openbao)"
+for port in "$PA" "$PB"; do
+  BAO_ADDR="http://127.0.0.1:$port" BAO_TOKEN=root timeout 20 bao write auth/kubernetes/config kubernetes_host="https://127.0.0.1:$PK" \
+    kubernetes_ca_cert=@"$KCA" token_reviewer_jwt="$REVIEWER" disable_local_ca_jwt=true >/dev/null
+  # The self-initialisation's role of the reconciler (templates/seal-config.yaml), now on this mount.
+  BAO_ADDR="http://127.0.0.1:$port" BAO_TOKEN=root timeout 20 bao write auth/kubernetes/role/openbao-config-admin \
+    bound_service_account_names=openbao-config bound_service_account_namespaces=openbao token_policies=openbao-config-admin token_ttl=15m token_max_ttl=1h >/dev/null
+done
+run_reconciler_k8s() {  # $1 port $2 desired dir: one tick, logged in through auth/kubernetes
+  local rc=0
+  "${K[@]}" -n openbao create token openbao-config > "$TMP/sa-config-k8s.jwt"
+  BAO_ADDR="http://127.0.0.1:$1" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin \
+    INTERVAL_SECONDS=0 MAX_TICKS=1 CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config-k8s.jwt" \
+    HEARTBEAT_FILE="$TMP/hb" timeout 120 sh "$TMP/reconcile.sh" >> "$TMP/reconcile-k8s-$1.log" 2>&1 || rc=$?
+  return "$rc"
+}
+if run_reconciler_k8s "$PB" "$TMP/desired-B" && run_reconciler_k8s "$PA" "$TMP/desired-A"; then
+  pass "L11 both reconcilers converge logged in through Kubernetes auth (policies carry that mount's accessor)"
+else
+  fail "L11 the reconciler did not converge through Kubernetes auth"; tail -15 "$TMP"/reconcile-k8s-*.log
+fi
+kube_login() {  # $1 port $2 role $3 namespace $4 service account [$5 audience] -> client token, or the error text
+  local aud=() jwt
+  [ -n "${5:-}" ] && aud=(--audience "$5")
+  jwt="$("${K[@]}" -n "$3" create token "$4" "${aud[@]}")"
+  "${CURL[@]}" -X POST -d "{\"role\":\"$2\",\"jwt\":\"$jwt\"}" "http://127.0.0.1:$1/v1/auth/kubernetes/login" > "$TMP/login.json"
+  sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p' "$TMP/login.json"
+}
+APPS=secret/data/openova/apps
+export BAO_ADDR="http://127.0.0.1:$PB"
+SA_="$(kube_login "$PB" org-birth-org orga secrets-birth openbao)"; SAH=(-H "X-Vault-Token: $SA_")
+SB_="$(kube_login "$PB" org-birth-org orgb secrets-birth openbao)"; SBH=(-H "X-Vault-Token: $SB_")
+[ -n "$SA_" ] && [ -n "$SB_" ] && pass "L11 the seed Jobs of orga and orgb (label org) log in as org-birth-org" || fail "L11 a labelled namespace was refused at org-birth-org: $(cat "$TMP/login.json")"
+[ "$(code "${SAH[@]}" -X POST -d '{"data":{"password":"a1"}}' "$BAO_ADDR/v1/$APPS/orga/db-password")" = 200 ] \
+  && [ "$(code "${SAH[@]}" -X POST -d '{"data":{"v":"a1"}}' "$BAO_ADDR/v1/mounted/data/orga/shared/db/e1")" = 200 ] \
+  && [ "$(code "${SBH[@]}" -X POST -d '{"data":{"password":"b1"}}' "$BAO_ADDR/v1/$APPS/orgb/db-password")" = 200 ] \
+  && pass "L11 each seed Job creates its own value below the apps prefix (and orga below mounted/)" || fail "L11 a seed Job could not create its own value"
+[ "$(code "${SAH[@]}" -X POST -d '{"data":{"password":"x"}}' "$BAO_ADDR/v1/$APPS/orgb/other")" = 403 ] \
+  && [ "$(code "${SAH[@]}" -X POST -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/orgb/shared/db/e1")" = 403 ] \
+  && [ "$(code "${SAH[@]}" -X POST -d '{"data":{"password":"a2"}}' "$BAO_ADDR/v1/$APPS/orga/db-password")" = 403 ] \
+  && [ "$(code "${SAH[@]}" "$BAO_ADDR/v1/$APPS/orga/db-password")" = 403 ] \
+  && pass "L11 orga's token is refused orgb's paths, a second write and a read of its own value (create only)" || fail "L11 orga's token reached too far"
+RA="$(kube_login "$PB" eso-ns orga eso-reader)"; RAH=(-H "X-Vault-Token: $RA")
+[ -n "$RA" ] && has "$("${CURL[@]}" "${RAH[@]}" "$BAO_ADDR/v1/$APPS/orga/db-password")" '"data":{"password":"a1"}' \
+  && [ "$(code "${RAH[@]}" "$BAO_ADDR/v1/$APPS/orgb/db-password")" = 403 ] \
+  && pass "L11 orga's reader (eso-ns) reads the value its seed Job wrote, and not orgb's" || fail "L11 orga's reader could not read its own value, or read orgb's"
+SC_="$(kube_login "$PB" org-birth-org orgc secrets-birth openbao)"
+has "$(cat "$TMP/login.json")" 'namespace not authorized' && [ -z "$SC_" ] && [ -n "$(kube_login "$PB" org-birth-corporate orgc secrets-birth openbao)" ] \
+  && pass "L11 orgc (label corporate) is refused org-birth-org and logs in as org-birth-corporate" || fail "L11 the tier roles do not follow the label's value"
+SP_="$(kube_login "$PB" org-birth-org plain secrets-birth openbao)"
+has "$(cat "$TMP/login.json")" 'namespace not authorized' && [ -z "$SP_" ] \
+  && pass "L11 a namespace without the label is refused at login" || fail "L11 the unlabelled namespace logged in: $(cat "$TMP/login.json")"
+lbl "$KC" plain openova.io/tier=org || fail "L11 kustomize-controller could not label plain"
+[ -n "$(kube_login "$PB" org-birth-org plain secrets-birth openbao)" ] \
+  && pass "L11 once the platform labels it, the same namespace logs in (the store reads the label at login)" || fail "L11 plain was refused after the platform labelled it: $(cat "$TMP/login.json")"
+can_read_ns() {  # $1 yes|no: wait (at most 10s) until the authorizer answers that for the store's account
+  for _ in $(seq 20); do
+    [ "$("${K[@]}" auth can-i get namespaces --as system:serviceaccount:openbao:openbao 2>/dev/null || true)" = "$1" ] && return 0; sleep 0.5
+  done; return 1
+}
+"${K[@]}" delete clusterrolebinding openbao-openbao-namespace-reader >/dev/null
+can_read_ns no || fail "L11 the store's account can still read namespaces without the chart's binding"
+[ -z "$(kube_login "$PB" org-birth-org orga secrets-birth openbao)" ] && has "$(cat "$TMP/login.json")" 'namespace not authorized' \
+  && pass "L11 without the chart's namespace read the labelled namespace is refused (the binding is needed)" || fail "L11 login without the namespace read: $(cat "$TMP/login.json")"
+"${K[@]}" apply -f "$TMP/rbac.yaml" >/dev/null
+can_read_ns yes || fail "L11 the chart's binding, applied again, does not let the store read namespaces"
+
+# With a peer: orga's seed Job of region B writes into A, below orga only.
+PJ="$(BAO_TOKEN="$SA_" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-org-birth 2>/dev/null || true)"
+b64url() { local s; s="$(printf '%s' "$1" | tr '_-' '/+')"; case $(( ${#s} % 4 )) in 2) s="$s==" ;; 3) s="$s=" ;; esac; printf '%s' "$s" | base64 -d 2>/dev/null; }
+PC="$(b64url "$(printf '%s' "$PJ" | cut -d. -f2)")"
+has "$PC" '"openova_namespace":"orga"' && has "$PC" "\"openova_region\":\"$B\"" && has "$PC" '"aud":"openbao-peer-org-birth"' \
+  && pass "L11 orga's seed Job mints at B a token that names orga and region B" || fail "L11 the org-birth token of orga: '$PC'"
+export BAO_ADDR="http://127.0.0.1:$PA"
+"${CURL[@]}" -X POST -d "{\"role\":\"org-birth\",\"jwt\":\"$PJ\"}" "$BAO_ADDR/v1/auth/jwt-peer-$B/login" > "$TMP/login.json"
+PT="$(sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p' "$TMP/login.json")"; PTH=(-H "X-Vault-Token: $PT")
+[ -n "$PT" ] && [ "$(code "${PTH[@]}" -X POST -d '{"data":{"password":"a1"}}' "$BAO_ADDR/v1/$APPS/orga/db-password")" = 200 ] \
+  && [ "$(code "${PTH[@]}" -X POST -d '{"data":{"v":"a1"}}' "$BAO_ADDR/v1/mounted/data/orga/shared/db/e1")" = 200 ] \
+  && pass "L11 at A, as role org-birth of jwt-peer-$B, the token creates orga's value in the apps prefix and below mounted/" || fail "L11 the peer token could not write orga's value at A: $(cat "$TMP/login.json")"
+[ "$(code "${PTH[@]}" -X POST -d '{"data":{"password":"x"}}' "$BAO_ADDR/v1/$APPS/orgb/db-password")" = 403 ] \
+  && [ "$(code "${PTH[@]}" -X POST -d '{"data":{"v":"x"}}' "$BAO_ADDR/v1/mounted/data/orgb/shared/db/e1")" = 403 ] \
+  && [ "$(code "${PTH[@]}" -X POST -d '{"data":{"password":"a2"}}' "$BAO_ADDR/v1/$APPS/orga/db-password")" = 403 ] \
+  && [ "$(code "${PTH[@]}" "$BAO_ADDR/v1/$APPS/orga/db-password")" = 403 ] && [ "$(code "${PTH[@]}" "$BAO_ADDR/v1/secret/data/x")" = 403 ] \
+  && pass "L11 at A the peer token is refused orgb's paths, a second write, a read and any other path" || fail "L11 the peer token reached too far at A"
+RAA="$(kube_login "$PA" eso-ns orga eso-reader)"
+[ -n "$RAA" ] && has "$("${CURL[@]}" -H "X-Vault-Token: $RAA" "$BAO_ADDR/v1/$APPS/orga/db-password")" '"data":{"password":"a1"}' \
+  && pass "L11 at A orga's reader reads the value the seed Job of B wrote" || fail "L11 orga's reader at A could not read the value written from B"
+SAA="$(kube_login "$PA" org-birth-org orga secrets-birth openbao)"
+SELF_PJ="$(BAO_TOKEN="$SAA" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-org-birth 2>/dev/null || true)"
+[ -n "$SELF_PJ" ] && [ "$(code -X POST -d "{\"role\":\"org-birth\",\"jwt\":\"$SELF_PJ\"}" "$BAO_ADDR/v1/auth/jwt-peer-$B/login")" = 400 ] \
+  && pass "L11 a token that A minted itself is refused at jwt-peer-$B" || fail "L11 A's own org-birth token was accepted as B's"
+
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao live config / peer trust"; exit 1; fi
-echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key and the producer identities"
+echo "PASS: bp-openbao against real OpenBao $("$BAO_BIN" version | awk '{print $2}') — reconciler converges + no-op round 2, config-admin scoped, peer trust A<-B, mounts, generic roles, the state key, the producer identities, the hand-over identity and the Organization namespaces by label on Kubernetes $ENVTEST_K8S"

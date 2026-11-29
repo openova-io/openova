@@ -6,7 +6,7 @@
 # B. Each is configured by bp-openbao's own reconciler
 # (platform/openbao/chart/files/openbao-config-reconcile.sh) from bp-openbao's
 # own desired state, rendered for its region of a two-region registry with
-# peerTrust.birthNamespaces [acme]. The birth script and plan are cut from the
+# peerTrust.birthNamespaces [acme] and the birthReaders of acme (L12). The birth script and plan are cut from the
 # render of a chart that uses this library in namespace acme, in region A:
 #
 #   L1  first run: exit 0; the shared value acme/shared/token/e1 is present
@@ -38,11 +38,51 @@
 #       namespace org-services; its Job, account and plan render there and
 #       the plan holds only org-services/sa/auth/auth-signing/e1. A birth Job
 #       of acme given that plan is refused the create right (exit 1, nothing
-#       written); the Job of org-services writes it (32 characters, version 1).
+#       written); the Job of org-services writes it (32 characters, version 1);
+#   L10 seedFrom (SEC-226), the plan and Role of a chart of five seeded
+#       values: a path that is absent gets the key of the Secret that exists
+#       (a shared one in A and B), a new random value of the stated length
+#       (43) when the Secret does not exist; a path that holds a value keeps
+#       it and its Secret, which differs, is not read (the stand-in token may
+#       not read it, so a read fails the run); no value reaches the log; a
+#       second run, its token revoked, writes and reads nothing; a Secret
+#       without the key, an empty value, a value with a trailing newline (not
+#       printable ASCII) and a Secret the token may not read (403) fail the
+#       run (exit 1) with nothing written, not even the absent path before
+#       the seed in the plan, never a random value;
+#   L11 seedFrom on a synced value (SEC-254), the seed Job of a chart of
+#       three seeded synced values (mount secret, the same API stand-in): a
+#       shared value gets the Secret's key at openova/apps/acme/<name>/e1 in
+#       A and B, an unshared one a new random value of 43 in A only (no
+#       Secret), one whose path holds a value keeps it, its Secret unread;
+#       role eso-ns of acme (the ExternalSecret's reader) reads the seed in A
+#       and B; the Job's token in A and in B reads no value there, overwrites
+#       none and is refused another namespace's path; a second run, its API
+#       token revoked, writes and reads nothing;
+#   L12 readers (SEC-225), the seed Job of a chart of two seeded synced values
+#       read in other namespaces, as the rendered role
+#       secrets-birth-readers-acme (bp-openbao birthReaders): the shared one
+#       gets the Secret's key at its path and at its readers' paths
+#       openova/apps/external-dns/... and openova/apps/powerdns-admin/... in A
+#       and B, the unshared one a new value at its path and its reader's in A
+#       only; role eso-ns of external-dns reads its own prefix and no other;
+#       the Job's token in A and B creates at a reader's path and is refused
+#       reading, its metadata, overwriting and an unlisted path, and role
+#       secrets-birth is refused the reader's path; a second run, its API
+#       token revoked, writes and reads nothing; a reader that lost its value
+#       in B, a reader's path another writer holds while the value's is
+#       absent, and a reader that birthReaders does not list fail the run
+#       (exit 1) with nothing written;
+#   L13 perRelease (SEC-264), releases blog-a and blog-b of one chart in acme:
+#       each birth Job writes its own shared value at
+#       acme/sa/wordpress/<release>-db-password/e1 in A and B, two values;
+#       a second run writes nothing; the Pod's account wordpress reads it as
+#       the rendered policy workload, another account is refused.
 #
-# The ONLY stand-in: the Job and the reconciler log in through a `jwt` mount
+# The stand-ins: the Job and the reconciler log in through a `jwt` mount
 # (login-jwt) instead of Kubernetes TokenReview (there is no API server here;
-# the login request has the same shape). The Job's stand-in role carries the
+# the login request has the same shape); L10 reads its Secrets from a KV
+# mount at the API's path (below), over plain HTTP, so the CA is not used. The Job's stand-in role carries the
 # policies of the rendered role secrets-birth and maps the token's claims to
 # the alias metadata service_account_namespace and service_account_name, as
 # Kubernetes auth does (the same stand-in as tests/e2e/bp-openbao-config-live.sh).
@@ -94,7 +134,8 @@ host() { printf 'http://openbao-%s.openbao.svc.cluster.local:8200' "$1"; }
 REG='[{"cloudRegion":"'"$A"'"},{"cloudRegion":"'"$B"'"}]'
 for r in A B; do
   self="$A"; [ "$r" = B ] && self="$B"
-  jq -n --arg s "$self" --arg g "$REG" '{baoAddress: "http://x", peerTrust: {selfRegion: $s, regions: $g, birthNamespaces: ["acme", "other2"]}}' > "$TMP/ob-$r.json"
+  jq -n --arg s "$self" --arg g "$REG" '{baoAddress: "http://x", peerTrust: {selfRegion: $s, regions: $g, birthNamespaces: ["acme", "other2"]},
+    birthReaders: [{namespace: "acme", readers: ["external-dns/pdns-api", "powerdns-admin/pdns-api-credentials", "catalyst/acme-local"]}]}' > "$TMP/ob-$r.json"
   helm template openbao "$OB" --namespace openbao -f "$TMP/ob-$r.json" --show-only templates/config-reconciler.yaml > "$TMP/ob-$r.yaml"
   d="$TMP/desired-$r"; mkdir -p "$d"
   awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print }' "$TMP/ob-$r.yaml" > "$d/manifest"
@@ -127,11 +168,11 @@ generatedSecrets:
 EOF
 helm dependency build "$FX" >/dev/null
 helm template fx "$FX" --namespace acme > "$TMP/fx.yaml"
-block() { awk -v k="$1" '$0 == "  " k ": |" { on = 1; next } on && (/^  [^ ]/ || /^[^ ]/) { exit } on { sub(/^    /, ""); print }' "$TMP/fx.yaml"; }
+block() { awk -v k="$1" '$0 == "  " k ": |" { on = 1; next } on && (/^  [^ ]/ || /^[^ ]/) { exit } on { sub(/^    /, ""); print }' "${2:-$TMP/fx.yaml}"; }
 block birth.sh > "$TMP/birth.sh"
 block plan | grep . > "$TMP/plan"
-envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "$TMP/fx.yaml" | head -n 1; }
-[ "$(envof PEER_TOKEN_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
+envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | head -n 1; }
+[ "$(envof PEER_OIDC_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
   || die "the rendered Job does not name roles secrets-birth, secrets-birth-acme and openbao-peer-birth-acme"
 [ "$(envof PEERS)" = "$B=$(host "$B")" ] || die "the rendered Job does not name peer $B: $(envof PEERS)"
 # The same chart, still released in acme, with the namespace input org-services (L9).
@@ -139,6 +180,71 @@ FX9="$TMP/fx9"; cp -R "$FX" "$FX9"
 printf 'namespace: org-services\ngeneratedSecrets:\n  auth-signing: {delivery: mounted, epoch: 1, serviceAccount: auth, sharedAcrossRegions: false}\n' > "$FX9/values.yaml"
 helm template fx "$FX9" --namespace acme > "$TMP/fx9.yaml"
 awk '/^  plan: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print }' "$TMP/fx9.yaml" > "$TMP/plan9"
+# The same chart with values seeded from Secrets (L10).
+FX10="$TMP/fx10"; cp -R "$FX" "$FX10"
+cat > "$FX10/values.yaml" <<EOF
+self: $A
+peers: [$B]
+primary: true
+generatedSecrets:
+  master-key: {delivery: mounted, epoch: 1, serviceAccount: app, sharedAcrossRegions: false, key: key, length: 43, seedFrom: {name: old-master, key: master-key}}
+  shared-seed: {delivery: mounted, epoch: 1, scope: shared, seedFrom: {name: old-master, key: master-key}}
+  fresh-key: {delivery: mounted, epoch: 1, serviceAccount: app, sharedAcrossRegions: false, length: 43, seedFrom: {name: never-made, key: master-key}}
+  kept-key: {delivery: mounted, epoch: 1, serviceAccount: app, sharedAcrossRegions: false, seedFrom: {name: changed, key: master-key}}
+  no-key: {delivery: mounted, epoch: 1, serviceAccount: app, sharedAcrossRegions: false, seedFrom: {name: no-key, key: master-key}}
+EOF
+helm template fx "$FX10" --namespace acme > "$TMP/fx10.yaml"
+block birth.sh "$TMP/fx10.yaml" > "$TMP/birth10.sh"
+block plan "$TMP/fx10.yaml" | grep . > "$TMP/plan10all"
+# The same chart with synced values seeded from Secrets (L11): its one Job is the seed Job.
+FX11="$TMP/fx11"; cp -R "$FX" "$FX11"
+cat > "$FX11/values.yaml" <<EOF
+self: $A
+peers: [$B]
+primary: true
+generatedSecrets:
+  db-owner: {delivery: synced, registerId: r-db, epoch: 1, seedFrom: {name: app-db, key: password}}
+  api-key: {delivery: synced, registerId: r-api, epoch: 1, sharedAcrossRegions: false, length: 43, seedFrom: {name: never-made, key: api-key}}
+  kept: {delivery: synced, registerId: r-kept, epoch: 1, sharedAcrossRegions: false, seedFrom: {name: changed, key: password}}
+EOF
+helm template fx "$FX11" --namespace acme > "$TMP/fx11.yaml" 2> "$TMP/fx11.err" || die "the chart of seeded synced values does not render: $(cat "$TMP/fx11.err")"
+block birth.sh "$TMP/fx11.yaml" > "$TMP/birth11.sh"
+block plan "$TMP/fx11.yaml" | grep . > "$TMP/plan11"
+# The same chart with seeded synced values read in other namespaces (L12).
+FX12="$TMP/fx12"; cp -R "$FX" "$FX12"
+cat > "$FX12/values.yaml" <<EOF
+self: $A
+peers: [$B]
+primary: true
+generatedSecrets:
+  pdns-key:
+    delivery: synced
+    registerId: r-pdns
+    epoch: 1
+    seedFrom: {name: pdns-old, key: api-key}
+    readers:
+      - {namespace: external-dns, name: pdns-api, keys: [api-key], chart: bp-external-dns}
+      - {namespace: powerdns-admin, name: pdns-api-credentials, keys: [api-key, url], chart: bp-powerdns-admin}
+  local-key:
+    delivery: synced
+    registerId: r-local
+    epoch: 1
+    sharedAcrossRegions: false
+    seedFrom: {name: never-made, key: token}
+    readers:
+      - {namespace: catalyst, name: acme-local, keys: [token], chart: bp-catalyst-platform}
+EOF
+helm template fx "$FX12" --namespace acme > "$TMP/fx12.yaml" 2> "$TMP/fx12.err" || die "the chart of values with readers does not render: $(cat "$TMP/fx12.err")"
+block birth.sh "$TMP/fx12.yaml" > "$TMP/birth12.sh"
+block plan "$TMP/fx12.yaml" | grep . > "$TMP/plan12"
+# Two releases of the same chart in acme, a per-release shared value (L13).
+FX13="$TMP/fx13"; cp -R "$FX" "$FX13"
+printf 'self: %s\npeers: [%s]\nprimary: true\ngeneratedSecrets:\n  db-password: {delivery: mounted, epoch: 1, serviceAccount: wordpress, perRelease: true}\n' "$A" "$B" > "$FX13/values.yaml"
+for rel in blog-a blog-b; do
+  helm template "$rel" "$FX13" --namespace acme > "$TMP/fx13-$rel.yaml" 2> "$TMP/fx13.err" || die "release $rel of the per-release chart does not render: $(cat "$TMP/fx13.err")"
+  block plan "$TMP/fx13-$rel.yaml" | grep . > "$TMP/plan13-$rel"
+  block birth.sh "$TMP/fx13-$rel.yaml" | cmp -s - "$TMP/birth.sh" || die "the birth script of release $rel is not the one of fx"
+done
 
 # ── the login stand-in ────────────────────────────────────────────────────
 openssl genrsa -out "$TMP/jwt.key" 2048 2>/dev/null
@@ -186,13 +292,14 @@ pols="$(jq -c .policies "$TMP/desired-A/auth.kubernetes.role.secrets-birth.json"
 curl -sf "${RT[@]}" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"bound_claims\":{\"/kubernetes.io/sa\":\"secrets-birth\"},\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":$pols,\"token_ttl\":\"15m\"}" \
   "$AURL/v1/auth/login-jwt/role/secrets-birth" || die "the stand-in role secrets-birth was refused"
 
-# run <namespace> <log> [PEERS] -> the exit code of one birth run in region A
+# run <namespace> <log> [PEERS] -> the exit code of one birth run in region A;
+# its role, region and mount are those of the Job of FXY (default fx.yaml)
 run() {
-  local rc=0 peers="${3:-$B=$BURL}"
+  local rc=0 peers="${3:-$B=$BURL}" fxy="${FXY:-$TMP/fx.yaml}"
   mkdir -p "$TMP/work"; mint "$1" secrets-birth > "$TMP/job.jwt"
-  BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE)" JWT_FILE="$TMP/job.jwt" \
-    SELF_REGION="$(envof SELF_REGION)" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_TOKEN_ROLE="openbao-peer-birth-$1" \
-    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT)" timeout 120 sh "$TMP/birth.sh" > "$2" 2>&1 || rc=$?
+  BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE "$fxy")" JWT_FILE="$TMP/job.jwt" \
+    SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_OIDC_ROLE="openbao-peer-birth-$1" \
+    PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
   return "$rc"
 }
 rd() { curl -s "${RT[@]}" "$1/v1/mounted/data/$2" | jq -r '.data.data.password // empty'; }
@@ -292,6 +399,268 @@ v9="$(rd "$AURL" $NS9)"
 [ "$rc" = 0 ] && [ "${#v9}" = 32 ] && [ "$(ver "$AURL" $NS9)" = 1 ] && grep -qx "secrets-birth: $NS9: written in $A" "$TMP/run9b.log" \
   || l9="$l9 org-services-job(rc=$rc len=${#v9} v$(ver "$AURL" $NS9): $(tr '\n' ' ' < "$TMP/run9b.log"))"
 [ -z "$l9" ] && pass "L9 namespace input org-services of a chart released in acme: the Job, its account and plan are in org-services; a Job of acme is refused $NS9 (exit 1, nothing written), the Job of org-services writes it (32 characters, version 1)" || fail "L9:$l9"
+
+# ── L10 ───────────────────────────────────────────────────────────────────
+# The Kubernetes API stand-in: KV v1 mount kapi of A's dev server, under the
+# API's path of a Secret. Where the script looks it answers as the API does:
+# 200 with the Secret's top-level data map, 404 for a Secret that does not
+# exist, 403 for a name the token may not read, the token read from
+# "Authorization: Bearer". The token's policy is the rendered Role less
+# Secret changed: read on the other Secrets it names, nothing else. changed
+# is the Secret of the path that holds a value, which the script must never
+# read: a read of it is a 403 and fails the run. Each stand-in Secret also
+# carries a last-applied annotation with another value under the same key.
+KS=kapi/api/v1/namespaces/acme/secrets
+M10=acme/sa/app/master-key/e1; S10=acme/shared/shared-seed/e1; F10=acme/sa/app/fresh-key/e1
+K10=acme/sa/app/kept-key/e1; N10=acme/sa/app/no-key/e1; P10=acme/sa/app/before-seed/e1
+for l in "$M10 43 0 seed:old-master/master-key self key" "$S10 32 0 seed:old-master/master-key all" \
+         "$F10 43 0 seed:never-made/master-key self" "$K10 32 0 seed:changed/master-key self" "$N10 32 0 seed:no-key/master-key self"; do
+  grep -qxF "$l" "$TMP/plan10all" || die "the rendered plan lacks the seed line '$l': $(tr '\n' ';' < "$TMP/plan10all")"
+done
+[ "$(envof KUBE_API "$TMP/fx10.yaml")" = https://kubernetes.default.svc ] && [ "$(envof KUBE_NAMESPACE "$TMP/fx10.yaml")" = acme ] \
+  || die "the rendered Job does not name the API and namespace acme"
+names="$(sed -n 's/^    resourceNames: //p' "$TMP/fx10.yaml" | jq -r '.[]' | tr '\n' ' ')"
+[ "$names" = "changed never-made no-key old-master " ] || die "the rendered Role names: $names"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"type":"kv","options":{"version":"1"}}' "$AURL/v1/sys/mounts/kapi" || die "mounting the API stand-in failed"
+pol=""; for n in $names; do [ "$n" = changed ] || pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done
+jq -n --arg p "$pol" '{policy: $p}' | curl -sf "${RT[@]}" -X PUT -o /dev/null -d @- "$AURL/v1/sys/policies/acl/kube-standin" || die "the stand-in policy was refused"
+mkdir -p "$TMP/kube"; : > "$TMP/kube/ca.crt"
+kube_token() {
+  curl -sf "${RT[@]}" -X POST -d '{"policies":["kube-standin"],"no_default_policy":true,"ttl":"1h"}' "$AURL/v1/auth/token/create" \
+    | jq -r '.auth.client_token // empty' > "$TMP/kube/token"
+  [ -s "$TMP/kube/token" ] || die "no stand-in API token"
+}
+kube_token
+kcode() { code -H "Authorization: Bearer $(cat "$TMP/kube/token")" "$AURL/v1/$KS/$1"; }
+b64s() { printf '%s' "$1" | openssl base64 -A; }
+secret() {  # $1 name $2 data map (JSON)
+  jq -n --arg n "$1" --argjson d "$2" --arg o "$(b64s from-the-annotation)" \
+    '{apiVersion: "v1", kind: "Secret", type: "Opaque", data: $d, metadata: {name: $n, annotations: {"kubectl.kubernetes.io/last-applied-configuration": ({apiVersion: "v1", data: {"master-key": $o}} | tojson)}}}' \
+    | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/$KS/$1" || die "writing the stand-in Secret $1 failed"
+}
+SEEDV="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=')"; NEWV="$(openssl rand -hex 16)"; OLDV="$(openssl rand -hex 16)"
+secret old-master "{\"master-key\":\"$(b64s "$SEEDV")\"}"
+secret changed "{\"master-key\":\"$(b64s "$NEWV")\"}"
+secret no-key "{\"other\":\"$(b64s "$NEWV")\"}"
+secret not-granted "{\"master-key\":\"$(b64s "$NEWV")\"}"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d "{\"data\":{\"password\":\"$OLDV\"}}" "$AURL/v1/mounted/data/$K10" || die "writing $K10 first failed"
+export KUBE_API="$AURL/v1/kapi" KUBE_NAMESPACE=acme KUBE_DIR="$TMP/kube"
+[ "$(kcode old-master)$(kcode changed)" = 200403 ] || die "the stand-in token does not read old-master and only that: $(kcode old-master) $(kcode changed)"
+grep -v "^$N10 " "$TMP/plan10all" > "$TMP/plan10"
+l10=""
+rc=0; BIRTH="$TMP/birth10.sh" PLAN="$TMP/plan10" run acme "$TMP/run10.log" || rc=$?
+[ "$rc" = 0 ] || l10="$l10 rc=$rc"
+[ "$(docof "$AURL" $M10)" = "{\"key\":\"$SEEDV\"}" ] && [ "$(ver "$AURL" $M10)" = 1 ] || l10="$l10 seeded($(ver "$AURL" $M10))"
+[ "$(rd "$AURL" $S10)" = "$SEEDV" ] && [ "$(rd "$BURL" $S10)" = "$SEEDV" ] || l10="$l10 shared-seed"
+vf="$(rd "$AURL" $F10)"
+[ "${#vf}" = 43 ] && [ -z "$(printf '%s' "$vf" | tr -d 'A-Za-z0-9')" ] && [ "$vf" != "$SEEDV" ] || l10="$l10 fresh(${#vf})"
+grep -qx "secrets-birth: $F10: Secret never-made does not exist: a new random value" "$TMP/run10.log" || l10="$l10 fresh-log"
+grep -qx "secrets-birth: $M10: the value of key master-key of Secret old-master" "$TMP/run10.log" || l10="$l10 seed-log"
+[ "$(docof "$AURL" $K10)" = "{\"password\":\"$OLDV\"}" ] && [ "$(ver "$AURL" $K10)" = 1 ] || l10="$l10 kept($(ver "$AURL" $K10))"
+grep -qx "secrets-birth: $K10: present in $A" "$TMP/run10.log" && ! grep -q "of Secret changed" "$TMP/run10.log" || l10="$l10 kept-log"
+! grep -qF -e "$SEEDV" -e "$NEWV" -e "$(b64s "$SEEDV")" "$TMP/run10.log" || l10="$l10 value-in-log"
+# The second run with the stand-in token revoked: any read of a Secret is a
+# 403 and fails the run, so exit 0 shows that it reads nothing.
+jq -n --arg t "$(cat "$TMP/kube/token")" '{token: $t}' | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/token/revoke" \
+  || die "revoking the stand-in API token failed"
+[ "$(kcode old-master)" = 403 ] || die "the revoked stand-in token still reads old-master"
+rc=0; BIRTH="$TMP/birth10.sh" PLAN="$TMP/plan10" run acme "$TMP/run10b.log" || rc=$?
+[ "$rc" = 0 ] && ! grep -q -e ': written in ' -e ' of Secret ' "$TMP/run10b.log" && [ "$(rd "$AURL" $F10)" = "$vf" ] \
+  || l10="$l10 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run10b.log"))"
+kube_token
+# refused10 <plan> <log> <line> <name>: exit 1, the log holds <line> and no
+# value, and neither the absent path before the seed (P10) nor N10 is written.
+refused10() {
+  local rc=0
+  BIRTH="$TMP/birth10.sh" PLAN="$1" run acme "$2" || rc=$?
+  [ "$rc" = 1 ] && [ "$(ver "$AURL" $P10)$(ver "$AURL" $N10)" = 00 ] && grep -qxF "$3" "$2" && ! grep -qF "$NEWV" "$2" \
+    || l10="$l10 $4(rc=$rc v$(ver "$AURL" $P10)$(ver "$AURL" $N10): $(tr '\n' ' ' < "$2"))"
+}
+printf '%s 32 0 - self\n' "$P10" > "$TMP/plan10n"
+grep "^$N10 " "$TMP/plan10all" >> "$TMP/plan10n"
+refused10 "$TMP/plan10n" "$TMP/run10n.log" "secrets-birth: Secret no-key holds no key master-key" no-key
+sed 's|seed:no-key/|seed:not-granted/|' "$TMP/plan10n" > "$TMP/plan10d"
+refused10 "$TMP/plan10d" "$TMP/run10d.log" "secrets-birth: reading Secret not-granted failed (HTTP 403)" denied
+secret no-key '{"master-key":""}'
+refused10 "$TMP/plan10n" "$TMP/run10e.log" "secrets-birth: key master-key of Secret no-key is empty" empty
+secret no-key "{\"master-key\":\"$(printf '%s\n' "$NEWV" | openssl base64 -A)\"}"
+refused10 "$TMP/plan10n" "$TMP/run10u.log" "secrets-birth: key master-key of Secret no-key is not printable ASCII" newline
+[ -z "$l10" ] && pass "L10 seedFrom: $M10 holds the value of Secret old-master (43, not the annotation's), $S10 the same in A and B; $F10 is a new value of 43 (no Secret); $K10 keeps its value though Secret changed differs, unread; no value in the log; a second run writes and reads nothing; a Secret without the key and a 403 are refused (exit 1, nothing written)" || fail "L10:$l10"
+
+# ── L11 ───────────────────────────────────────────────────────────────────
+# seedFrom on a synced value (SEC-254): the seed Job of fx11 writes below
+# secret/ with the rights bp-openbao renders, through the API stand-in of
+# L10. Its token's policy is the rendered Role less Secret changed, the
+# Secret of the path that holds a value, which must never be read.
+D11=openova/apps/acme/db-owner/e1; F11=openova/apps/acme/api-key/e1; K11=openova/apps/acme/kept/e1
+for l in "$D11 32 0 seed:app-db/password all" "$F11 43 0 seed:never-made/api-key self" "$K11 32 0 seed:changed/password self"; do
+  grep -qxF "$l" "$TMP/plan11" || die "the rendered seed plan lacks the line '$l': $(tr '\n' ';' < "$TMP/plan11")"
+done
+[ "$(wc -l < "$TMP/plan11" | tr -d ' ')" = 3 ] && grep -qE '^  name: secrets-seed-[0-9a-f]{10}$' "$TMP/fx11.yaml" && [ "$(envof MOUNT "$TMP/fx11.yaml")" = secret ] \
+  && [ "$(envof PEERS "$TMP/fx11.yaml")" = "$B=$(host "$B")" ] || die "the rendered seed Job is not secrets-seed-<hash> on mount secret with peer $B and three lines"
+names11="$(sed -n 's/^    resourceNames: //p' "$TMP/fx11.yaml" | jq -r '.[]' | tr '\n' ' ')"
+[ "$names11" = "app-db changed never-made " ] || die "the rendered Role of L11 names: $names11"
+pol=""; for n in $names11; do [ "$n" = changed ] || pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done
+jq -n --arg p "$pol" '{policy: $p}' | curl -sf "${RT[@]}" -X PUT -o /dev/null -d @- "$AURL/v1/sys/policies/acl/kube-standin" || die "the stand-in policy of L11 was refused"
+kube_token
+SEED11="$(openssl rand -hex 20)"; OLD11="$(openssl rand -hex 16)"
+secret app-db "{\"password\":\"$(b64s "$SEED11")\"}"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d "{\"data\":{\"password\":\"$OLD11\"}}" "$AURL/v1/secret/data/$K11" || die "writing $K11 first failed"
+[ "$(kcode app-db)$(kcode changed)" = 200403 ] || die "the stand-in token of L11 does not read app-db and only that: $(kcode app-db) $(kcode changed)"
+srd() { curl -s "${RT[@]}" "$1/v1/secret/data/$2" | jq -r '.data.data.password // empty'; }
+sver() { curl -s "${RT[@]}" "$1/v1/secret/metadata/$2" | jq -r '.data.current_version // 0'; }
+l11=""
+rc=0; FXY="$TMP/fx11.yaml" BIRTH="$TMP/birth11.sh" PLAN="$TMP/plan11" run acme "$TMP/run11.log" || rc=$?
+[ "$rc" = 0 ] || l11="$l11 rc=$rc($(tr '\n' ' ' < "$TMP/run11.log"))"
+[ "$(srd "$AURL" $D11)" = "$SEED11" ] && [ "$(srd "$BURL" $D11)" = "$SEED11" ] && [ "$(sver "$AURL" $D11)$(sver "$BURL" $D11)" = 11 ] || l11="$l11 seeded"
+grep -qx "secrets-birth: $D11: the value of key password of Secret app-db" "$TMP/run11.log" && grep -qx "secrets-birth: $D11: written in $B" "$TMP/run11.log" || l11="$l11 seed-log"
+v11="$(srd "$AURL" $F11)"
+[ "${#v11}" = 43 ] && [ -z "$(printf '%s' "$v11" | tr -d 'A-Za-z0-9')" ] && [ "$(sver "$BURL" $F11)" = 0 ] || l11="$l11 fresh(${#v11})"
+[ "$(srd "$AURL" $K11)" = "$OLD11" ] && [ "$(sver "$AURL" $K11)" = 1 ] && grep -qx "secrets-birth: $K11: present in $A" "$TMP/run11.log" \
+  && ! grep -q "of Secret changed" "$TMP/run11.log" || l11="$l11 kept"
+! grep -qF -e "$SEED11" -e "$(b64s "$SEED11")" "$TMP/run11.log" || l11="$l11 value-in-log"
+# The value's reader: role eso-ns (its rendered policies) of namespace acme, as the ExternalSecret reads it.
+for r in A B; do
+  u="$AURL"; [ "$r" = B ] && u="$BURL"
+  ep="$(jq -c .policies "$TMP/desired-$r/auth.kubernetes.role.eso-ns.json")"
+  curl -sf "${RT[@]}" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"bound_claims\":{\"/kubernetes.io/sa\":\"eso-reader\"},\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":$ep,\"token_ttl\":\"15m\"}" \
+    "$u/v1/auth/login-jwt/role/eso-ns" || die "the stand-in role eso-ns was refused in $r"
+  te="$(login "$u/v1/auth/login-jwt/login" eso-ns "$(mint acme eso-reader)")"
+  [ -n "$te" ] && [ "$(curl -s -H "X-Vault-Token: $te" "$u/v1/secret/data/$D11" | jq -r '.data.data.password // empty')" = "$SEED11" ] || l11="$l11 eso-read-$r"
+done
+# The Job's rights below secret/: in A its own token, in B the peer trust's.
+ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birth)")"
+idt="$(curl -s -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-acme" | jq -r '.data.token // empty')"
+tb="$(login "$BURL/v1/auth/jwt-peer-$A/login" secrets-birth-acme "$idt")"
+[ -n "$ta" ] && [ -n "$tb" ] || l11="$l11 login(A=${ta:+ok} B=${tb:+ok})"
+rights11() {  # $1 region $2 address $3 token
+  [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/data/$D11")" = 403 ] || l11="$l11 $1-reads"
+  [ "$(code -H "X-Vault-Token: $3" -X POST -d '{"data":{"password":"x"}}' "$2/v1/secret/data/$D11")" = 403 ] || l11="$l11 $1-overwrites"
+  [ "$(code -H "X-Vault-Token: $3" -X POST -d '{"data":{"password":"x"}}' "$2/v1/secret/data/openova/apps/other/x/e1")" = 403 ] || l11="$l11 $1-other-namespace"
+}
+rights11 A "$AURL" "$ta"; rights11 B "$BURL" "$tb"
+[ "$(srd "$AURL" $D11)$(srd "$BURL" $D11)" = "$SEED11$SEED11" ] || l11="$l11 value-changed"
+# The second run with the stand-in token revoked: any read of a Secret fails the run.
+jq -n --arg t "$(cat "$TMP/kube/token")" '{token: $t}' | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/token/revoke" \
+  || die "revoking the stand-in API token of L11 failed"
+rc=0; FXY="$TMP/fx11.yaml" BIRTH="$TMP/birth11.sh" PLAN="$TMP/plan11" run acme "$TMP/run11b.log" || rc=$?
+[ "$rc" = 0 ] && ! grep -q -e ': written in ' -e ' of Secret ' "$TMP/run11b.log" && [ "$(srd "$AURL" $F11)" = "$v11" ] \
+  && [ "$(sver "$AURL" $D11)$(sver "$BURL" $D11)" = 11 ] && grep -qx "secrets-birth: $D11: present in $B" "$TMP/run11b.log" \
+  || l11="$l11 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run11b.log"))"
+[ -z "$l11" ] && pass "L11 seedFrom on a synced value: the seed Job (mount secret) writes $D11 with the value of Secret app-db in A and B, $F11 a new value of 43 in A only (no Secret), $K11 keeps its value unread; eso-ns reads the seed in A and B; the Job's token reads no value, overwrites none and writes no other namespace, in A and B; a second run writes and reads nothing" || fail "L11:$l11"
+
+# ── L12 ───────────────────────────────────────────────────────────────────
+# readers (SEC-225): the seed Job of fx12 writes each value through to its
+# readers' paths as role secrets-birth-readers-acme, whose policies the
+# reconciler wrote from bp-openbao's birthReaders; in B through the peer
+# trust, whose policy secrets-birth-peer-acme carries the same reader paths.
+P12=openova/apps/acme/pdns-key/e1; X12=openova/apps/external-dns/pdns-api/e1; Y12=openova/apps/powerdns-admin/pdns-api-credentials/e1
+L12=openova/apps/acme/local-key/e1; C12=openova/apps/catalyst/acme-local/e1
+[ "$(cat "$TMP/plan12")" = "$(printf '%s\n' "$L12 32 0 seed:never-made/token self" "$C12 0 0 reader:bp-catalyst-platform:token self" \
+  "$P12 32 0 seed:pdns-old/api-key all" "$X12 0 0 reader:bp-external-dns:api-key all" "$Y12 0 0 reader:bp-powerdns-admin:api-key,url all")" ] \
+  || die "the rendered plan of L12: $(tr '\n' ';' < "$TMP/plan12")"
+[ "$(envof BAO_ROLE "$TMP/fx12.yaml")" = secrets-birth-readers-acme ] || die "the seed Job of L12 logs in as $(envof BAO_ROLE "$TMP/fx12.yaml")"
+# The stand-in of the rendered role: its policies, service account and namespace.
+rr="$TMP/desired-A/auth.kubernetes.role.secrets-birth-readers-acme.json"
+[ -s "$rr" ] || die "the desired state of A has no role secrets-birth-readers-acme"
+jq -c '{role_type: "jwt", user_claim: "sub", bound_audiences: ["openbao-live"], token_policies: .policies, token_ttl: "15m",
+  bound_claims: {"/kubernetes.io/sa": .bound_service_account_names, "/kubernetes.io/namespace": .bound_service_account_namespaces},
+  claim_mappings: {"/kubernetes.io/namespace": "service_account_namespace", "/kubernetes.io/sa": "service_account_name"}}' "$rr" \
+  | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/login-jwt/role/secrets-birth-readers-acme" || die "the stand-in role secrets-birth-readers-acme was refused"
+names12="$(sed -n 's/^    resourceNames: //p' "$TMP/fx12.yaml" | jq -r '.[]' | tr '\n' ' ')"
+[ "$names12" = "never-made pdns-old " ] || die "the rendered Role of L12 names: $names12"
+pol=""; for n in $names12; do pol="$pol path \"$KS/$n\" { capabilities = [\"read\"] }"; done
+jq -n --arg p "$pol" '{policy: $p}' | curl -sf "${RT[@]}" -X PUT -o /dev/null -d @- "$AURL/v1/sys/policies/acl/kube-standin" || die "the stand-in policy of L12 was refused"
+kube_token
+SEED12="$(openssl rand -hex 20)"
+secret pdns-old "{\"api-key\":\"$(b64s "$SEED12")\"}"
+run12() { FXY="$TMP/fx12.yaml" BIRTH="$TMP/birth12.sh" PLAN="${2:-$TMP/plan12}" run acme "$1"; }
+l12=""
+rc=0; run12 "$TMP/run12.log" || rc=$?
+[ "$rc" = 0 ] || l12="$l12 rc=$rc($(tr '\n' ' ' < "$TMP/run12.log"))"
+for p in $P12 $X12 $Y12; do
+  [ "$(srd "$AURL" $p)$(srd "$BURL" $p)" = "$SEED12$SEED12" ] && [ "$(sver "$AURL" $p)$(sver "$BURL" $p)" = 11 ] || l12="$l12 seeded[$p]"
+done
+v12="$(srd "$AURL" $L12)"
+[ "${#v12}" = 32 ] && [ "$(srd "$AURL" $C12)" = "$v12" ] && [ "$(sver "$BURL" $L12)$(sver "$BURL" $C12)" = 00 ] || l12="$l12 local(${#v12})"
+for l in "$X12: written in $A for bp-external-dns (keys api-key)" "$X12: written in $B for bp-external-dns (keys api-key)" \
+         "$Y12: written in $B for bp-powerdns-admin (keys api-key,url)" "$C12: written in $A for bp-catalyst-platform (keys token)"; do
+  grep -qxF "secrets-birth: $l" "$TMP/run12.log" || l12="$l12 log[$l]"
+done
+! grep -qF -e "$SEED12" -e "$(b64s "$SEED12")" -e "${v12:-no-value}" "$TMP/run12.log" || l12="$l12 value-in-log"
+# Each reader reads its own prefix (role eso-ns of external-dns), never another's.
+for r in A B; do
+  u="$AURL"; [ "$r" = B ] && u="$BURL"
+  te="$(login "$u/v1/auth/login-jwt/login" eso-ns "$(mint external-dns eso-reader)")"
+  [ -n "$te" ] && [ "$(curl -s -H "X-Vault-Token: $te" "$u/v1/secret/data/$X12" | jq -r '.data.data.password // empty')" = "$SEED12" ] || l12="$l12 reader-reads-$r"
+  [ "$(code -H "X-Vault-Token: $te" "$u/v1/secret/data/$P12")$(code -H "X-Vault-Token: $te" "$u/v1/secret/data/$Y12")" = 403403 ] || l12="$l12 reader-reads-another-prefix-$r"
+done
+# The Job's rights at a reader's path: create, and nothing else; the grant is the reader role's alone.
+ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint acme secrets-birth)")"
+idt="$(curl -s -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-acme" | jq -r '.data.token // empty')"
+tb="$(login "$BURL/v1/auth/jwt-peer-$A/login" secrets-birth-acme "$idt")"
+tp="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birth)")"
+[ -n "$ta" ] && [ -n "$tb" ] && [ -n "$tp" ] || l12="$l12 login(A=${ta:+ok} B=${tb:+ok} plain=${tp:+ok})"
+[ -z "$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint other2 secrets-birth)")" ] || l12="$l12 another-namespace-logs-in"
+rights12() {  # $1 region $2 address $3 token
+  [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/data/$X12")" = 403 ] || l12="$l12 $1-reads"
+  [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/metadata/$X12")" = 403 ] || l12="$l12 $1-metadata"
+  [ "$(code -H "X-Vault-Token: $3" -X POST -d '{"data":{"password":"x"}}' "$2/v1/secret/data/$X12")" = 403 ] || l12="$l12 $1-overwrites"
+  [ "$(code -H "X-Vault-Token: $3" -X POST -d '{"data":{"password":"x"}}' "$2/v1/secret/data/openova/apps/external-dns/unlisted/e1")" = 403 ] || l12="$l12 $1-unlisted"
+}
+rights12 A "$AURL" "$ta"; rights12 B "$BURL" "$tb"
+[ "$(code -H "X-Vault-Token: $tp" -X POST -d '{"data":{"password":"x"}}' "$AURL/v1/secret/data/openova/apps/external-dns/pdns-api/e8")" = 403 ] || l12="$l12 plain-role-writes-through"
+[ "$(code -H "X-Vault-Token: $ta" -X POST -d '{"data":{"password":"x"}}' "$AURL/v1/secret/data/openova/apps/external-dns/pdns-api/e9")" = 200 ] || l12="$l12 reader-role-cannot-create"
+[ "$(srd "$AURL" $X12)$(srd "$BURL" $X12)" = "$SEED12$SEED12" ] || l12="$l12 value-changed"
+# The second run with the stand-in API token revoked: any read of a Secret fails the run.
+jq -n --arg t "$(cat "$TMP/kube/token")" '{token: $t}' | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/token/revoke" \
+  || die "revoking the stand-in API token of L12 failed"
+rc=0; run12 "$TMP/run12b.log" || rc=$?
+[ "$rc" = 0 ] && ! grep -q -e ': written in ' -e ' of Secret ' "$TMP/run12b.log" && [ "$(srd "$AURL" $C12)" = "$v12" ] \
+  && grep -qx "secrets-birth: $X12: present in $A" "$TMP/run12b.log" && grep -qx "secrets-birth: $Y12: present in $B" "$TMP/run12b.log" \
+  && grep -qx "secrets-birth: $C12: present in $A" "$TMP/run12b.log" && [ "$(sver "$AURL" $X12)$(sver "$BURL" $Y12)$(sver "$AURL" $C12)" = 111 ] \
+  || l12="$l12 second-run(rc=$rc: $(tr '\n' ' ' < "$TMP/run12b.log"))"
+# A reader's path and the value's path disagree: exit 1, the path named, nothing written.
+curl -sf "${RT[@]}" -X DELETE -o /dev/null "$BURL/v1/secret/metadata/$Y12" || die "deleting $Y12 in B failed"
+rc=0; run12 "$TMP/run12c.log" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $B: secret/data/$Y12 is absent while $P12 is present in $A: raise the epoch" "$TMP/run12c.log" \
+  && [ "$(sver "$BURL" $Y12)" = 0 ] && ! grep -q ': written in ' "$TMP/run12c.log" || l12="$l12 lost-reader(rc=$rc: $(tr '\n' ' ' < "$TMP/run12c.log"))"
+sed 's|/e1 |/e2 |' "$TMP/plan12" > "$TMP/plan12e2"
+curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"data":{"password":"another-writer"}}' "$AURL/v1/secret/data/openova/apps/external-dns/pdns-api/e2" \
+  || die "writing the reader's path at e2 first failed"
+kube_token
+rc=0; run12 "$TMP/run12d.log" "$TMP/plan12e2" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $A: secret/data/openova/apps/external-dns/pdns-api/e2 is present while openova/apps/acme/pdns-key/e2 is absent in $A: raise the epoch" "$TMP/run12d.log" \
+  && [ "$(sver "$AURL" openova/apps/acme/pdns-key/e2)$(sver "$BURL" openova/apps/acme/pdns-key/e2)$(sver "$AURL" openova/apps/acme/local-key/e2)$(sver "$AURL" openova/apps/catalyst/acme-local/e2)" = 0000 ] \
+  || l12="$l12 squatted-reader(rc=$rc: $(tr '\n' ' ' < "$TMP/run12d.log"))"
+# A reader that birthReaders does not list: the store refuses the create right, nothing written.
+printf '%s\n' "openova/apps/acme/fresh12/e1 32 0 - self" "openova/apps/external-dns/unlisted/e1 0 0 reader:bp-x:k self" > "$TMP/plan12u"
+rc=0; run12 "$TMP/run12u.log" "$TMP/plan12u" || rc=$?
+[ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $A: no create right on secret/data/openova/apps/external-dns/unlisted/e1" "$TMP/run12u.log" \
+  && [ "$(sver "$AURL" openova/apps/acme/fresh12/e1)" = 0 ] || l12="$l12 unlisted(rc=$rc: $(tr '\n' ' ' < "$TMP/run12u.log"))"
+[ -z "$l12" ] && pass "L12 readers: the seed Job (role secrets-birth-readers-acme) writes the value of Secret pdns-old to $P12 and its readers external-dns and powerdns-admin in A and B, a new value of 32 to $L12 and its reader in A only; each reader reads its own prefix and no other; the Job creates there and reads, overwrites and lists nothing, and role secrets-birth cannot; a second run writes and reads nothing; a reader that lost its value, a reader written by another, an unlisted reader: exit 1, nothing written" || fail "L12:$l12"
+
+# ── L13 ───────────────────────────────────────────────────────────────────
+P13A=acme/sa/wordpress/blog-a-db-password/e1; P13B=acme/sa/wordpress/blog-b-db-password/e1
+l13=""
+[ "$(cat "$TMP/plan13-blog-a")" = "$P13A 32 0 - all" ] && [ "$(cat "$TMP/plan13-blog-b")" = "$P13B 32 0 - all" ] \
+  || l13="$l13 plans($(cat "$TMP/plan13-blog-a" "$TMP/plan13-blog-b" | tr '\n' ';'))"
+for rel in blog-a blog-b; do
+  rc=0; PLAN="$TMP/plan13-$rel" run acme "$TMP/run13-$rel.log" || rc=$?
+  [ "$rc" = 0 ] || l13="$l13 $rel(rc=$rc: $(tr '\n' ' ' < "$TMP/run13-$rel.log"))"
+done
+a13="$(rd "$AURL" $P13A)"; b13="$(rd "$AURL" $P13B)"
+[ "${#a13}" = 32 ] && [ "${#b13}" = 32 ] && [ "$a13" != "$b13" ] && [ "$(rd "$BURL" $P13A)" = "$a13" ] && [ "$(rd "$BURL" $P13B)" = "$b13" ] \
+  && [ "$(ver "$AURL" $P13A)$(ver "$BURL" $P13A)$(ver "$AURL" $P13B)$(ver "$BURL" $P13B)" = 1111 ] || l13="$l13 values(${#a13}/${#b13})"
+rc=0; PLAN="$TMP/plan13-blog-a" run acme "$TMP/run13-again.log" || rc=$?
+[ "$rc" = 0 ] && ! grep -q ': written in ' "$TMP/run13-again.log" && [ "$(rd "$AURL" $P13A)$(rd "$AURL" $P13B)" = "$a13$b13" ] || l13="$l13 second-run(rc=$rc)"
+# The Pod's read, as the policy workload that bp-openbao renders: its own account's path, not another's.
+curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"role_type":"jwt","user_claim":"sub","bound_audiences":["openbao-live"],"claim_mappings":{"/kubernetes.io/namespace":"service_account_namespace","/kubernetes.io/sa":"service_account_name"},"token_policies":["workload"],"token_ttl":"15m"}' \
+  "$AURL/v1/auth/login-jwt/role/workload" || l13="$l13 workload-role"
+tw="$(login "$AURL/v1/auth/login-jwt/login" workload "$(mint acme wordpress)")"; to="$(login "$AURL/v1/auth/login-jwt/login" workload "$(mint acme other)")"
+[ -n "$tw" ] && [ -n "$to" ] && [ "$(curl -s -H "X-Vault-Token: $tw" "$AURL/v1/mounted/data/$P13B" | jq -r '.data.data.password // empty')" = "$b13" ] \
+  && [ "$(code -H "X-Vault-Token: $to" "$AURL/v1/mounted/data/$P13B")" = 403 ] || l13="$l13 pod-read"
+[ -z "$l13" ] && pass "L13 perRelease: releases blog-a and blog-b of one chart in acme write their own value at $P13A and $P13B in A and B (version 1, 32 characters, two values); a second run writes nothing; account wordpress reads it as policy workload, account other is refused" || fail "L13:$l13"
 
 if [ "$FAIL" -ne 0 ]; then tail -30 "$TMP/reconcile.log"; echo "FAIL: secrets-lib birth Job against two OpenBao servers"; exit 1; fi
 echo "PASS: secrets-lib birth Job — a shared tier B value in every region, a second run changes nothing"

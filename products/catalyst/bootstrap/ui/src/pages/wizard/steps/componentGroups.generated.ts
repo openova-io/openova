@@ -113,6 +113,7 @@ export const RINGS: readonly KitRing[] = [
     releases: [
       { blueprint: "bp-vllm", title: "vLLM", class: "ai-service", lifecycle: "experimental" },
       { blueprint: "bp-newapi", title: "NewAPI", class: "ai-service", lifecycle: "experimental" },
+      { blueprint: "bp-axon", title: "Axon", class: "ai-service", lifecycle: "experimental" },
     ],
   },
   {
@@ -128,6 +129,7 @@ export const RINGS: readonly KitRing[] = [
     required: false,
     releases: [
       { blueprint: "bp-vpa", title: "Vertical Pod Autoscaler", class: "platform-component", lifecycle: "experimental" },
+      { blueprint: "bp-object-bucket", title: "Object storage (in-cluster)", class: "data-service", lifecycle: "experimental" },
     ],
   },
 ]

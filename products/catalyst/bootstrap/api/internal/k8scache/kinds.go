@@ -82,11 +82,20 @@ type Kind struct {
 }
 
 // The informer kind names of the engine's two cluster-scoped policy kinds of
-// group policies.kyverno.io (CMP-061).
+// group policies.kyverno.io (CMP-061), and of the legacy namespaced kind
+// Policy of group kyverno.io (CMP-024), and of the two namespaced kinds of
+// group policies.kyverno.io that replace it.
 const (
-	KindValidatingPolicy = "validatingpolicy"
-	KindMutatingPolicy   = "mutatingpolicy"
+	KindValidatingPolicy           = "validatingpolicy"
+	KindMutatingPolicy             = "mutatingpolicy"
+	KindPolicy                     = "policy"
+	KindNamespacedValidatingPolicy = "namespacedvalidatingpolicy"
+	KindNamespacedMutatingPolicy   = "namespacedmutatingpolicy"
 )
+
+// KindComplianceModel is the registry name of the ComplianceModel kind
+// (CMP-042).
+const KindComplianceModel = "compliancemodel"
 
 // DefaultKinds is the built-in registry — every Sovereign starts with
 // these GVRs registered. Per ADR-0001 §5 these are the K8s objects the
@@ -203,6 +212,16 @@ var DefaultKinds = []Kind{
 	// SubscribeKinds defaults include `clusterpolicy` so the Factory
 	// fanout streams these too. ClusterPolicy is cluster-scoped.
 	{Name: "clusterpolicy", GVR: schema.GroupVersionResource{Group: "kyverno.io", Version: "v1", Resource: "clusterpolicies"}, Namespaced: false},
+	// CMP-024 — the legacy namespaced kind Policy of the same group: the
+	// per-Organization policy of the kit (org-platform-scope in each
+	// Organization namespace). The engine's reports name such a policy
+	// <namespace>/<name>; with no informer of the kind the policies route
+	// found no object for that name and showed the policy permissive while
+	// its object enforced (CMP-G02). Optional: a cluster without the engine
+	// does not serve the kind, and an informer for an absent GVR hot-loops
+	// (#5352). The read verbs of kyverno.io policies are on the
+	// catalyst-api-cutover-driver ClusterRole already.
+	{Name: KindPolicy, GVR: schema.GroupVersionResource{Group: "kyverno.io", Version: "v1", Resource: "policies"}, Namespaced: true, Optional: true},
 	// CMP-061 — the policy kinds of the 1.19 engine line that replace the
 	// legacy ClusterPolicy. Group policies.kyverno.io, version v1: spike
 	// CMP-S1 measured v1 served (v1beta1 storage, v1alpha1 deprecated) on
@@ -211,6 +230,23 @@ var DefaultKinds = []Kind{
 	// starts it when the definition arrives.
 	{Name: KindValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "validatingpolicies"}, Namespaced: false, Optional: true},
 	{Name: KindMutatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "mutatingpolicies"}, Namespaced: false, Optional: true},
+	// The namespaced kinds of the same group, which replace the legacy kind
+	// Policy: the per-Organization platform scope of the organization
+	// controller (org-platform-scope and org-platform-scope-synced-pods in
+	// each Organization namespace). Gate check CMP-G02 reads them and fails
+	// on an object the policies route does not list. Optional, as above.
+	{Name: KindNamespacedValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedvalidatingpolicies"}, Namespaced: true, Optional: true},
+	{Name: KindNamespacedMutatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedmutatingpolicies"}, Namespaced: true, Optional: true},
+
+	// CMP-042 — compliance.openova.io/v1alpha1 ComplianceModel, the score
+	// model of the compliance plane: one cluster-scoped object named
+	// `default` per cluster, rendered by the policy chart. A module kind of
+	// the Blueprint bp-kyverno-policies: its definition arrives with that
+	// chart (platform/kyverno-policies/chart/crds/compliancemodel.yaml), so
+	// the kind is Optional and its informer starts when the definition does
+	// (CMP-016). The read model of internal/compliance loads each cluster's
+	// object; without it every score of the cluster is null.
+	{Name: KindComplianceModel, GVR: schema.GroupVersionResource{Group: "compliance.openova.io", Version: "v1alpha1", Resource: "compliancemodels"}, Namespaced: false, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//

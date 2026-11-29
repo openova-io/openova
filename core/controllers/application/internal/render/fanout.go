@@ -17,6 +17,8 @@
 //   - spec.kubeConfig.secretRef following the G92.1 pivot pattern
 //     (PR #2674) so Flux helm-controller pivots into the per-cluster
 //     vCluster apiserver
+//   - spec.test {enable: true, ignoreFailures: true} so Flux runs the
+//     chart's function test on every HR (SVC-140, ADR-0020)
 //
 // The output is the per-cluster `*unstructured.Unstructured` slice. ADR-0015
 // D1: the reconciler never applies these itself — RegionFiles groups them by
@@ -424,6 +426,18 @@ func renderOneHR(in FanoutInputs, cluster string, contract TopologyContract) *un
 		spec["upgrade"] = upgrade
 	}
 
+	// SVC-140 (ADR-0020) — the test stanza of the kit slots
+	// (clusters/_template/bootstrap-kit) on
+	// every HelmRelease rendered for an Application, whatever its role or
+	// input: Flux runs the chart's helm test hooks after each install and
+	// upgrade, and ignoreFailures keeps a failed test from changing the
+	// release's Ready condition or triggering remediation. The result is
+	// read from status.history[0].testHooks.
+	spec["test"] = map[string]interface{}{
+		"enable":         true,
+		"ignoreFailures": true,
+	}
+
 	// Values — `values` is `in.Values` for active/singleton, or the
 	// standby-overlaid copy for a passive cluster (#3375 DoD-2).
 	if len(values) > 0 {
@@ -489,8 +503,8 @@ func renderOneHR(in FanoutInputs, cluster string, contract TopologyContract) *un
 
 // remediationBlock builds one `spec.install` / `spec.upgrade` map. Returns
 // an EMPTY map when neither knob is set, so the caller can omit the field
-// entirely and keep the pre-#3988 render byte-identical for callers that
-// pass nothing.
+// entirely and a caller that passes nothing gets no install/upgrade block,
+// as before #3988.
 func remediationBlock(disableWait bool, retries *int) map[string]interface{} {
 	block := map[string]interface{}{}
 	if disableWait {

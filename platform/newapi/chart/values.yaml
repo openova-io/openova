@@ -377,6 +377,14 @@ valkey:
   # Required key: REDIS_CONN_STRING (full URL with credentials).
   existingSecret: "" # e.g. "newapi-valkey-conn"
   existingSecretKey: "REDIS_CONN_STRING"
+# wait-for-redis (FND-G04): when valkey.enabled, an init container holds NewAPI's
+# start until the Redis of REDIS_CONN_STRING answers PING with +PONG (NewAPI
+# pings it once at start and stops with FATAL otherwise). At the budget it exits
+# 1 with a message. attemptSeconds bounds one connect + reply.
+valkeyGate:
+  timeoutSeconds: 900
+  intervalSeconds: 2
+  attemptSeconds: 5
 # ─── App credentials (NewAPI-internal) ───────────────────────────────────
 # SESSION_SECRET (random 32+ bytes) and CRYPTO_SECRET (random 32+ bytes)
 # are NewAPI-internal cryptographic material.

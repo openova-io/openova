@@ -27,17 +27,38 @@
 #   C7  the first op writes sys/policies/acl/openbao-config-admin with the
 #       policy text the self-initialisation writes; the second is
 #       `secrets-mount sys/mounts/secret` with a kv version 2 payload;
-#   C8  SEC-192 (shell, yq and jq): the default renders exactly two producer
+#   C8  SEC-192 (shell, yq and jq): the default renders exactly three producer
 #       identities: catalyst-api, whose policy has create + update on its five
 #       patterns and read + delete on their metadata and no read of a value,
 #       and whose role binds the catalyst-api service account with audience
-#       openbao, and sso-bridge (SEC-344), the same on +/shared/sso-oidc/e1 for
-#       the bp-sso-bridge reconciler; the simulation back end's own policy and
+#       openbao, sso-bridge (SEC-344), the same on +/shared/sso-oidc/e1 for
+#       the bp-sso-bridge reconciler, and binding (SVC-270), the same on
+#       +/shared/binding-* for the Jobs of bp-object-bucket (object-bucket of
+#       seaweedfs); the simulation back end's own policy and
 #       role axon-credential;
 #       an entry of `producers` renders its own pair and replaces the default,
 #       an empty list renders none; the render refuses a pattern outside the
 #       path grammar, a bad or repeated name, an entry without paths or
 #       without a service account, each with its own message.
+#   C9  SEC-196 (shell, yq and jq): policy sovereign-ops has exactly create,
+#       update and read below catalyst/tofu/ and catalyst/cloud/ of the kv
+#       mount, read of the hand-over archive and read + delete of its
+#       metadata; role sovereign-ops binds service account sovereign-ops in
+#       the namespace of the FIRST stateKey.jobIdentities entry, audience
+#       openbao, policies sovereign-ops and tofu-state, 15m / 1h, written after
+#       its policy; no job identity renders the policy and no role; a first
+#       entry without a namespace fails the render.
+#   C10 SEC-225 (shell, yq and jq): each entry of birthReaders renders policy
+#       secrets-birth-readers-<ns> (create, nothing else, at each reader path
+#       below openova/apps/) before role secrets-birth-readers-<ns> (service
+#       account secrets-birth of <ns>, audience openbao, policies
+#       secrets-birth and that one, 15m / 1h); role secrets-birth is
+#       unchanged; with peers, secrets-birth-peer-<ns> also creates at those
+#       paths and a namespace without readers keeps its two lines; the
+#       default renders none; the render refuses a value that is not a list,
+#       a bad or repeated namespace, an entry without readers, a reader that
+#       is not <namespace>/<Secret name>, one in the producing namespace and
+#       one path of two writers, each with its own message.
 #
 # Vacuity: C3's checker must reject a policy granting secret/* and sys/seal,
 # and the self-locked policy that has no grant on sys/mounts/secret.
@@ -251,6 +272,7 @@ producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'ax
   '+/shared/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
+producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
 cat > "$TMP/want-axon.hcl" <<'EOF'
 path "mounted/data/axon/sa/axon/model-credential/*" {
   capabilities = ["create", "update", "read"]
@@ -269,10 +291,14 @@ check "C8 axon-credential: create, update and read on its own model-credential p
   same_policy "$TMP/default.yaml" axon-credential "$TMP/want-axon.hcl"
 check "C8 role axon-credential binds axon of axon, audience openbao, 15m / 15m" \
   same_role "$TMP/default.yaml" axon-credential '{"audience":"openbao","bound_service_account_names":["axon"],"bound_service_account_namespaces":["axon"],"max_ttl":"15m","policies":["axon-credential"],"ttl":"15m"}'
-check "C8 the default renders two producer identities, catalyst-api and sso-bridge (create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
-  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge')" \
+check "C8 the default renders three producer identities, catalyst-api, sso-bridge and binding (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
+  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
+check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, no read" \
+  same_policy "$TMP/default.yaml" producer-binding "$TMP/want-object-bucket.hcl"
+check "C8 default role producer-binding binds object-bucket of seaweedfs, the Jobs of bp-object-bucket, audience openbao, 15m / 1h" \
+  same_role "$TMP/default.yaml" producer-binding '{"audience":"openbao","bound_service_account_names":["object-bucket"],"bound_service_account_namespaces":["seaweedfs"],"max_ttl":"1h","policies":["producer-binding"],"ttl":"15m"}'
 check "C8 an entry of producers renders its own policy producer-binding" \
   same_policy "$TMP/binding.yaml" producer-binding "$TMP/want-binding.hcl"
 check "C8 role producer-binding binds the entry's service account and namespace" \
@@ -293,5 +319,68 @@ check "C8 the render refuses an entry without paths" refused 'producers: "x" has
 check "C8 the render refuses an entry without a service account" \
   refused 'producers: "x" needs a serviceAccount and a namespace' --set-json 'producers=[{"name":"x","namespace":"n","paths":["+/shared/x-*"]}]'
 
+# ── C9 the hand-over identity sovereign-ops (SEC-196) ─────────────────────
+cat > "$TMP/want-sovops.hcl" <<'EOF'
+path "secret/data/catalyst/tofu/*" {
+  capabilities = ["create", "update", "read"]
+}
+path "secret/data/catalyst/cloud/*" {
+  capabilities = ["create", "update", "read"]
+}
+path "secret/data/catalyst/tofu-phase0-archive" {
+  capabilities = ["read"]
+}
+path "secret/metadata/catalyst/tofu-phase0-archive" {
+  capabilities = ["read", "delete"]
+}
+EOF
+"${R[@]}" --set-json 'stateKey.jobIdentities=[{"serviceAccount":"handover","namespace":"hand-over"},{"serviceAccount":"provider","namespace":"crossplane-system"}]' > "$TMP/sovops-first.yaml"
+"${R[@]}" --set-json 'stateKey.jobIdentities=[]' > "$TMP/sovops-none.yaml"
+check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/ and catalyst/cloud/, read of the hand-over archive, read + delete of its metadata, nothing else" \
+  same_policy "$TMP/default.yaml" sovereign-ops "$TMP/want-sovops.hcl"
+check "C9 role sovereign-ops binds sovereign-ops of catalyst, audience openbao, policies sovereign-ops and tofu-state, 15m / 1h" \
+  same_role "$TMP/default.yaml" sovereign-ops '{"audience":"openbao","bound_service_account_names":["sovereign-ops"],"bound_service_account_namespaces":["catalyst"],"max_ttl":"1h","policies":["sovereign-ops","tofu-state"],"ttl":"15m"}'
+check "C9 the default writes the policy sovereign-ops, then the role, once each" \
+  test "$(ops_named "$TMP/default.yaml" sovereign-ops)" = "$(printf 'write sys/policies/acl/sovereign-ops\nwrite auth/kubernetes/role/sovereign-ops')"
+check "C9 role sovereign-ops keeps its service account and takes the namespace of the first job identity only" \
+  same_role "$TMP/sovops-first.yaml" sovereign-ops '{"audience":"openbao","bound_service_account_names":["sovereign-ops"],"bound_service_account_namespaces":["hand-over"],"max_ttl":"1h","policies":["sovereign-ops","tofu-state"],"ttl":"15m"}'
+check "C9 no job identity: the policy sovereign-ops and no role" \
+  test "$(ops_named "$TMP/sovops-none.yaml" sovereign-ops)" = "write sys/policies/acl/sovereign-ops"
+check "C9 the render refuses a first job identity without a namespace" \
+  refused 'stateKey.jobIdentities: the first entry has no namespace for role sovereign-ops' --set-json 'stateKey.jobIdentities=[{"serviceAccount":"sovereign-ops"}]'
+
+# ── C10 the write-through of a seed Job to its readers (SEC-225) ──────────
+BR='birthReaders=[{"namespace":"powerdns","readers":["external-dns/powerdns-api-credentials","catalyst/powerdns-api-credentials"]},{"namespace":"keycloak","readers":["org-a/sso-client"]}]'
+"${R[@]}" --set-json "$BR" > "$TMP/readers.yaml"
+jq -n '{peerTrust: {selfRegion: "hw-a", regions: ([{cloudRegion: "hw-a"}, {cloudRegion: "hw-b"}] | tojson), birthNamespaces: ["powerdns", "acme"]}}' > "$TMP/readers2.json"
+"${R[@]}" --set-json "$BR" -f "$TMP/readers2.json" > "$TMP/readers2.yaml"
+printf 'path "secret/data/openova/apps/catalyst/powerdns-api-credentials/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/external-dns/powerdns-api-credentials/*" {\n  capabilities = ["create"]\n}\n' > "$TMP/want-readers.hcl"
+{ printf 'path "mounted/data/powerdns/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/powerdns/*" {\n  capabilities = ["create"]\n}\n'; cat "$TMP/want-readers.hcl"; } > "$TMP/want-peer-readers.hcl"
+printf 'path "mounted/data/acme/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/acme/*" {\n  capabilities = ["create"]\n}\n' > "$TMP/want-peer-acme.hcl"
+check "C10 policy secrets-birth-readers-powerdns: create, and nothing else, at each of its reader paths" \
+  same_policy "$TMP/readers.yaml" secrets-birth-readers-powerdns "$TMP/want-readers.hcl"
+check "C10 role secrets-birth-readers-powerdns binds secrets-birth of powerdns, audience openbao, policies secrets-birth and secrets-birth-readers-powerdns, 15m / 1h" \
+  same_role "$TMP/readers.yaml" secrets-birth-readers-powerdns '{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespaces":["powerdns"],"max_ttl":"1h","policies":["secrets-birth","secrets-birth-readers-powerdns"],"ttl":"15m"}'
+check "C10 one policy and one role per producing namespace, each policy before the roles" \
+  test "$(ops_named "$TMP/readers.yaml" secrets-birth-readers-)" = "$(printf 'write sys/policies/acl/secrets-birth-readers-keycloak\nwrite sys/policies/acl/secrets-birth-readers-powerdns\nwrite auth/kubernetes/role/secrets-birth-readers-keycloak\nwrite auth/kubernetes/role/secrets-birth-readers-powerdns')"
+check "C10 role secrets-birth keeps every namespace and its one policy" \
+  same_role "$TMP/readers.yaml" secrets-birth '{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}'
+check "C10 two regions: the peer policy secrets-birth-peer-powerdns also creates at its reader paths; acme, without readers, keeps its two lines" \
+  test "$(same_policy "$TMP/readers2.yaml" secrets-birth-peer-powerdns "$TMP/want-peer-readers.hcl" && echo y)$(same_policy "$TMP/readers2.yaml" secrets-birth-peer-acme "$TMP/want-peer-acme.hcl" && echo y)" = yy
+check "C10 the default renders no reader policy or role" test -z "$(ops_named "$TMP/default.yaml" secrets-birth-readers)"
+check "C10 the render refuses birthReaders that is not a list" refused 'birthReaders must be a list of namespace and readers' --set-json 'birthReaders={"namespace":"powerdns"}'
+check "C10 the render refuses a producing namespace that is not a namespace name" \
+  refused 'birthReaders: "Power_DNS" is not a namespace name' --set-json 'birthReaders=[{"namespace":"Power_DNS","readers":["a/b"]}]'
+check "C10 the render refuses a namespace listed twice" \
+  refused 'birthReaders: "powerdns" is listed twice' --set-json 'birthReaders=[{"namespace":"powerdns","readers":["a/b"]},{"namespace":"powerdns","readers":["a/c"]}]'
+check "C10 the render refuses an entry without readers" refused 'birthReaders: "powerdns" has no readers' --set-json 'birthReaders=[{"namespace":"powerdns","readers":[]}]'
+for c in 'external-dns' 'external-dns/a/b' 'external-dns/*' 'Ext/a' '+/a'; do
+  check "C10 the render refuses the reader $c" refused "birthReaders: \"powerdns\": reader \"$c\" is not <namespace>/<Secret name>" --set-json "birthReaders=[{\"namespace\":\"powerdns\",\"readers\":[\"$c\"]}]"
+done
+check "C10 the render refuses a reader in the producing namespace" \
+  refused 'birthReaders: "powerdns": reader "powerdns/a" is in its own namespace' --set-json 'birthReaders=[{"namespace":"powerdns","readers":["powerdns/a"]}]'
+check "C10 the render refuses a reader path of two writers" \
+  refused 'birthReaders: reader "a/b" is written by "keycloak" and "powerdns": a reader path has one writer' --set-json 'birthReaders=[{"namespace":"keycloak","readers":["a/b"]},{"namespace":"powerdns","readers":["a/b"]}]'
+
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
-echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities"
+echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers"

@@ -45,6 +45,10 @@ serviceCIDR: 10.96.0.0/12
 #   * an ingress rule that admits EVERY namespace of this cluster on the TCP
 #     port(s) of `allowIngressFromAnyNamespaceOnPorts`, for a service whose
 #     callers are not a fixed list (NET-135), and
+#   * an ingress rule that admits, on the TCP port(s) of
+#     `allowIngressFromLabelledNamespaces.ports`, every namespace whose label
+#     `.key` has one of `.values`: namespaces created at run time that only
+#     the platform labels (SEC-259), and
 #   * in the crossregion-db-egress CiliumNetworkPolicy, ingress from and egress
 #     to the SAME namespace in the peer region on the TCP port(s) of
 #     `crossRegionPeerPorts` (NET-135).
@@ -143,6 +147,38 @@ components:
                                    # the dial and neither issuer becomes Ready. Same class as
                                    # sso-bridge and catalyst-system above
                                    # (tests/openbao-ingress.sh).
+      - org-services               # SEC-212: the birth Job of platform/secrets-lib that
+                                   # bp-catalyst-platform runs in org-services
+                                   # (templates/org-services/org-services-secrets.yaml) writes
+                                   # the auth service's refresh-token signing secret at
+                                   # openbao.openbao.svc:8200, logging in as auth role
+                                   # secrets-birth. bp-openbao's peer trust admits a birth Job
+                                   # only with peers, so without this carve-out the value is
+                                   # never born on a Sovereign of one region and the auth Pod
+                                   # never mounts it (tests/openbao-birth-ingress.sh).
+      - seaweedfs                  # SVC-270: the Jobs of bp-object-bucket run in the SeaweedFS
+                                   # namespace, where they reach its master and filer, and log
+                                   # in at openbao.openbao.svc:8200 as auth role producer-binding
+                                   # to write the binding of each object-storage Context. Without
+                                   # this carve-out the dial is dropped and no consumer gets keys.
+      - axon                       # AIP-116: the birth Job of kit slot 82 (bp-axon) writes the
+                                   # empty placeholder of the simulation credential at
+                                   # openbao.openbao.svc:8200 (auth role secrets-birth), and
+                                   # Axon writes each refreshed credential back there (role
+                                   # axon-credential). Without this carve-out the placeholder
+                                   # is never written, the CSI mount fails and the Pod never
+                                   # starts, on one region too.
+    allowIngressFromLabelledNamespaces:
+      # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
+      # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values
+      # organizationNamespaces), and those namespaces are created at run time, so
+      # no list above can name them. Admitted on 8200 by the label that both
+      # paths creating one set (the Organization controller and the catalyst
+      # API) and only kustomize-controller may set (bp-openbao admission policy
+      # organization-namespace-label). tests/openbao-org-ingress.sh.
+      key: openova.io/tier
+      values: [org, corporate]
+      ports: [8200]
   - namespace: guacamole           # remote-desktop gateway (was catalyst-system in vc-mgmt)
     gatewayIngress: true           # guacamole.<fqdn> public route
     allowIngressFrom:

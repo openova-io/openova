@@ -6,7 +6,7 @@ architect changes those two files. The state of a package is derived from the re
 markers and the wrong reports on origin/main, and the remote branches wp/<ID>) and is stored nowhere.
 
     python3 scripts/plan.py validate                   one line per violation of the plan file and of its ticket files
-    python3 scripts/plan.py state [ID]                 the state of one package, or of every package
+    python3 scripts/plan.py state [ID]                 the state of one package, or of every package, and the proof of a merged one (Model.proof)
     python3 scripts/plan.py ready [--lane L]           the packages that may be started now
     python3 scripts/plan.py parallel A B               "yes", or "no: <reason>"
     python3 scripts/plan.py batch --max N [--lane L]   at most N ready packages that may all run together
@@ -580,7 +580,7 @@ class Model:
         return self._green[check]
 
     def state(self, i):
-        """dropped, merged, wrong, in_progress, blocked or planned. The first that applies, in this order."""
+        """dropped, merged, wrong, in_progress, blocked or planned: the first that applies. Blocked: a package of depends_on or after is not merged."""
         if i not in self._state:
             p = self.pk[i]
             if p["dropped"]:
@@ -593,12 +593,14 @@ class Model:
                 s = "in_progress"
             elif any(not self.merged(d) for d in p["depends_on"] + p["after"]):
                 s = "blocked"                                  # a dropped package is never merged, so what depends on it waits
-            elif any(not self.green(c) for d in p["depends_on"] for c in self.pk[d]["flips"]):
-                s = "blocked"
             else:
                 s = "planned"
             self._state[i] = s
         return self._state[i]
+
+    def proof(self, i):                                        # of a merged package that flips a check: "and proven", or the checks not yet green
+        red = [c for c in self.pk[i]["flips"] if self.state(i) == "merged" and not self.green(c)]
+        return "" if self.state(i) != "merged" or not self.pk[i]["flips"] else "(check not yet green: %s)" % ", ".join(red) if red else "and proven"
 
     def expand(self, i):
         """The files on main that a glob of the package matches, and every entry of its touches that has no wildcard."""
@@ -747,7 +749,7 @@ class Model:
             if not rows:
                 continue
             out += ["## %s" % wave, "", "| Package | Title | State | Lane |", "|---|---|---|---|"]
-            out += ["| %s | %s | %s | %s |" % (i, self.pk[i]["title"].replace("|", "\\|"), self.state(i), self.pk[i]["lane"]) for i in rows]
+            out += ["| %s | %s | %s | %s |" % (i, self.pk[i]["title"].replace("|", "\\|"), " ".join(filter(None, (self.state(i), self.proof(i)))), self.pk[i]["lane"]) for i in rows]
             out.append("")
         return "\n".join(out + ["## Gate verdict", "", fence + "text", verdict_text.strip("\n"), fence, ""])
 
@@ -893,8 +895,7 @@ def check_pr(model, change, body, author=None, branch=None):
             out.append("rule 2: %s is outside the allowed paths of %s" % (f, i))
     if kind == "wrong":
         return out                                             # a wrong report is never held back by the rules on the work
-    out += ["rule 4: %s is not merged" % d for d in p["depends_on"] + p["after"] if not model.merged(d)]
-    out += ["rule 4: check %s, flipped by %s, is not green" % (c, d) for d in p["depends_on"] if d in model.pk for c in model.pk[d]["flips"] if not model.green(c)]
+    out += ["rule 4: %s is not merged" % d for d in p["depends_on"] + p["after"] if not model.merged(d)]     # merged is enough; see Model.state
     added = any(f == marker and st != "D" for st, f, n in change.files)
     if p["repeatable"]:
         if added:
@@ -1133,11 +1134,12 @@ def cmd_state(root, a):
     m = open_model(root)
     if a.id:
         known(m, a.id)
-        print(m.state(a.id))
+        print(m.state(a.id))                                   # alone on stdout: a precondition compares it with "merged"
+        sys.stderr.write(m.proof(a.id) + "\n" if m.proof(a.id) else "")
     else:
         for i in m.order:
             if not m.pk[i]["dropped"]:
-                print("%s %s" % (i, m.state(i)))
+                print(" ".join(filter(None, (i, m.state(i), m.proof(i)))))
     return 0
 
 
@@ -1458,7 +1460,7 @@ def test_state(t):
         t_pkg("AAA-001"), t_pkg("AAA-002"), t_pkg("AAA-003"), t_pkg("AAA-004", dropped=True),
         t_pkg("AAA-005", depends_on=["AAA-004"]), t_pkg("AAA-006", after=["AAA-003"]), t_pkg("AAA-007"),
         t_pkg("AAA-008", flips=["AAA-G01", "AAA-G02", "AAA-G03"]), t_pkg("AAA-009", depends_on=["AAA-008"]), t_pkg("AAA-010", after=["AAA-008"]),
-        t_pkg("AAA-011", ticket_rev=2))
+        t_pkg("AAA-011", ticket_rev=2), t_pkg("AAA-012", depends_on=["AAA-003"]))
     gates = t_gates(("AAA-G01", "required", ["local"], "AAA-008", None), ("AAA-G02", "required", ["local", "cloud"], "AAA-008", None),
                     ("AAA-G03", "expected-fail", ["local"], "AAA-008", None))
     texts = dict(t_done("AAA-001"), **t_done("AAA-008"))
@@ -1470,16 +1472,14 @@ def test_state(t):
         return Model(plan, gates, t_world(branches=["AAA-003", "AAA-001"], texts=texts, green=green))
     m = model(green=["AAA-G02"])
     want = {"AAA-001": "merged", "AAA-002": "wrong", "AAA-003": "in_progress", "AAA-004": "dropped", "AAA-005": "blocked", "AAA-006": "blocked",
-            "AAA-007": "planned", "AAA-010": "planned", "AAA-011": "planned"}
+            "AAA-007": "planned", "AAA-009": "planned", "AAA-010": "planned", "AAA-011": "planned", "AAA-012": "blocked"}
     for i, s in sorted(want.items()):
         t.ok(m.state(i) == s, "state: %s is %s" % (i, s))
     t.ok(m.state("AAA-011") != "merged", "state: a done marker with an older ticket_rev is not merged; the rule can fail")
     t.ok(m.state("AAA-005") == "blocked", "state: a package that depends on a dropped one is blocked, even when a done marker exists; the rule can fail")
     t.ok(m.green("AAA-G01") and not m.green("AAA-G03"), "green: a check that does not run on the cloud is green only when it is required; the rule can fail")
     t.ok(m.green("AAA-G02") and not model().green("AAA-G02"), "green: a cloud check is green only when the gate tool exits 0; the rule can fail")
-    t.ok(m.state("AAA-009") == "blocked", "state: a dependency whose flipped check is not green blocks; the rule can fail")
-    gates["checks"][2]["state"] = "required"
-    t.ok(model(green=["AAA-G02"]).state("AAA-009") == "planned", "state: with every flipped check green the package is planned")
+    t.ok(m.ready() == ["AAA-007", "AAA-009", "AAA-010", "AAA-011"] and m.claim("AAA-009") == "keep" != m.claim("AAA-012"), "ready and claim-check: a merged dependency counts while its check is red; one not merged holds back; the rule can fail")
 
 
 def test_parallel(t):
@@ -1650,11 +1650,11 @@ def test_repository(t):
         run("push", "-q", "origin", "main", "main:wp/AAA-002")
         run("fetch", "-q", "origin")
         m = Model(plan, read_yaml(os.path.join(work, GATES))[0], real_world(work))
-        t.ok([m.state(i) for i in m.order] == ["merged", "in_progress", "merged", "planned"], "repository: markers, a branch wp/<ID> and the gate tool give merged, in_progress, merged, planned")
+        t.ok([m.state(i) for i in m.order] == ["merged", "in_progress", "merged", "planned"] and m.proof("AAA-003") == "and proven", "repository: merged, in_progress, merged, planned; green on the pair: proven")
         t.ok(m.expand("AAA-001") == {"src/a.go"} and m.why_not("AAA-001", "AAA-003") is None, "repository: a glob is expanded over the files on main")
         put(GATE_TOOL, "import sys\nsys.exit(2)\n")
         m = Model(plan, read_yaml(os.path.join(work, GATES))[0], real_world(work))
-        t.ok(m.state("AAA-004") == "blocked", "repository: a gate tool that exits with another code than 0 means not green; the rule can fail")
+        t.ok(m.state("AAA-004") == "planned" and m.proof("AAA-003") == "(check not yet green: AAA-G01)", "repository: a gate tool that exits with another code than 0 means not green, reported and not waited for; the rule can fail")
         os.remove(os.path.join(work, GATE_TOOL))
         t.ok(not gate_verdict(work)("AAA-G01"), "repository: without the gate tool no cloud check is green; the rule can fail")
         v = validate(plan, read_yaml(os.path.join(work, GATES))[0], lambda i: os.path.exists(os.path.join(work, TICKETS, i + ".md")))
@@ -1673,7 +1673,7 @@ def test_repository(t):
         good = t_plan(t_pkg("XXX-001", **{k: entry[k] for k in ("title", "ticket_rev", "lane", "type", "size", "touches", "precondition", "acceptance")}))
         t.ok(validate(good, t_gates(), lambda i: True, ticket_linter(work, good, tool)) == [], "repository: a ticket file that keeps the rules of scripts/ticket-lint.py passes validate")
         text = m.tracker("no verdict")
-        t.ok("| AAA-001 | A title | merged | RAILS |" in text.split("\n") and text.endswith("## Gate verdict\n\n%stext\nno verdict\n%s\n" % ("`" * 3, "`" * 3)),
+        t.ok({"| AAA-001 | A title | merged | RAILS |", "| AAA-003 | A title | merged (check not yet green: AAA-G01) | RAILS |"} <= set(text.split("\n")) and text.endswith("## Gate verdict\n\n%stext\nno verdict\n%s\n" % ("`" * 3, "`" * 3)),
              "render: one table row per package with its state, then the gate verdict")
 
 
@@ -1682,7 +1682,7 @@ def test_check_pr(t):
         t_pkg("AAA-001"), t_pkg("AAA-002", depends_on=["AAA-001"], touches=["src/a.go", "src/sub/"], flips=["AAA-G01"]),
         t_pkg("AAA-003", depends_on=["AAA-004"]), t_pkg("AAA-004"), t_pkg("AAA-005", depends_on=["AAA-006"]), t_pkg("AAA-006", flips=["AAA-G02"]),
         t_pkg("AAA-007", dropped=True), t_pkg("AAA-008", repeatable=True), t_pkg("AAA-009", type="delete", touches=["old/"], budget={"files": 1, "lines": 5}),
-        t_pkg("FND-910", repeatable=True, touches=["**/go.mod"]))
+        t_pkg("FND-910", repeatable=True, touches=["**/go.mod"]), t_pkg("AAA-010", after=["AAA-006"]))
     gates = t_gates(("AAA-G01", "not-built", ["local"], "AAA-002", None), ("AAA-G02", "expected-fail", ["local"], "AAA-006", None))
     model = Model(plan, gates, t_world(texts=dict(t_done("AAA-001"), **t_done("AAA-006"))))
     markers = {}
@@ -1728,7 +1728,7 @@ def test_check_pr(t):
     t.ok(lines("AAA-009", d, {DELETED: "a\n"}, {DELETED: "a\nb\n"}) == [], "check-pr: a package of type delete may add lines to the list of deleted paths")
     t.refused(lines("AAA-009", d, {DELETED: "a\n"}, {DELETED: "b\n"}), "may only gain lines at its end", "check-pr rule 2: a rewritten list of deleted paths")
     t.refused(lines("AAA-003", [("M", "src/AAA-003.txt", 1), done("AAA-003")]), "rule 4: AAA-004 is not merged", "check-pr rule 4: a dependency that is not merged")
-    t.refused(lines("AAA-005", [("M", "src/AAA-005.txt", 1), done("AAA-005")]), "rule 4: check AAA-G02, flipped by AAA-006, is not green", "check-pr rule 4: a dependency whose check is not green")
+    t.ok(lines("AAA-005", [done("AAA-005")]) == [] == lines("AAA-010", [done("AAA-010")]), "check-pr rule 4: a merged dependency counts while the check it flips (AAA-G02) is red, in depends_on and in after")
     t.refused(lines("AAA-002", good[:2]), "rule 5: the pull request must add", "check-pr rule 5: a pull request without the done marker")
     t.refused(lines("AAA-002", good, new={good[2][1]: "schema: %s\nid: AAA-002\nticket_rev: 7\n" % DONE_SCHEMA}), "rule 5", "check-pr rule 5: a marker with another ticket_rev")
     t.ok(lines("AAA-008", [("M", "src/AAA-008.txt", 1)]) == [], "check-pr: a repeatable package needs no marker")

@@ -401,9 +401,18 @@ rules:
     verbs: ["get", "list", "watch"]
   # CMP-061: the informer kinds validatingpolicy and mutatingpolicy
   # (k8scache/kinds.go), the policy kinds that replace ClusterPolicy on the
-  # 1.19 engine line. Read-only, like the legacy kind above.
+  # 1.19 engine line, and their namespaced kinds (the per-Organization platform
+  # scope of the organization controller). Read-only, like the legacy kind above.
   - apiGroups: ["policies.kyverno.io"]
-    resources: ["validatingpolicies", "mutatingpolicies"]
+    resources: ["validatingpolicies", "mutatingpolicies", "namespacedvalidatingpolicies", "namespacedmutatingpolicies"]
+    verbs: ["get", "list", "watch"]
+  # CMP-042 — the ComplianceModel object of each cluster (k8scache kind
+  # `compliancemodel`, a module kind of bp-kyverno-policies). The read model
+  # scores a cluster only with that cluster's object; without this rule the
+  # informer is refused and every score stays null. Read-only: the policy
+  # chart renders the object and nothing in the cluster edits it.
+  - apiGroups: ["compliance.openova.io"]
+    resources: ["compliancemodels"]
     verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────

@@ -3,6 +3,7 @@ package main
 import (
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/topologyread"
 )
 
@@ -124,7 +125,8 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// detail view's Compliance tab (kind+ns+name → its own policy
 	// pass/fail/skip table).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/resource", h.HandleComplianceResource)
-	rg.Get("/api/v1/sovereigns/{id}/compliance/stream", h.HandleComplianceStream)
+	// The posture routes R1 to R5 and the stream R19 (CMP-045).
+	compliance.Register(rg, h.CompliancePosture())
 	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
 	// compliance aggregators. Falco runtime alerts (C11-008),
 	// Trivy SBOM + CVE reports (C11-010), per-Pod + cluster-wide.
