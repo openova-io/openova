@@ -118,6 +118,69 @@ spec:
     remediation:
       retries: 5
       remediateLastFailure: true
+  # The scheduler pings its redis once at start and exits when it does not
+  # answer. After a node restart its Pod is created again while the redis
+  # master is still away (hw307 region a, 29 Nov 2026: 4 restarts in 100 s,
+  # gate check FND-G04). The upstream chart has one init container for it
+  # (wait-for-manager) and no seam for another, so this patch appends
+  # wait-for-redis after the render: the redis image the chart already runs,
+  # pinned by digest, asking the master Service for PONG with the redis
+  # password, as the scheduler itself does, for at most 15 minutes. A
+  # restart of the running scheduler does not run it again, and needs not:
+  # the scheduler exits only at start (region b, same night: its redis
+  # master moved and the scheduler kept running, 0 restarts). The script
+  # writes $VAR, never the braced form, which Flux would substitute.
+  # Test: platform/dragonfly/chart/tests/scheduler-waits-for-redis.sh.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: StatefulSet
+              name: dragonfly-scheduler
+            patch: |
+              - op: add
+                path: /spec/template/spec/initContainers/-
+                value:
+                  name: wait-for-redis
+                  image: docker.io/bitnamilegacy/redis:7.2.5-debian-12-r0@sha256:5261cae9e4076b75d114e6bb032a0699c50b004ea06a680a5304c4c08d286adb
+                  imagePullPolicy: IfNotPresent
+                  env:
+                    - name: REDIS_HOST
+                      value: dragonfly-redis-master.dragonfly.svc.cluster.local
+                    - name: REDIS_PORT
+                      value: "6379"
+                    - name: WAIT_BUDGET_SECONDS
+                      value: "900"
+                    - name: REDISCLI_AUTH
+                      valueFrom:
+                        secretKeyRef:
+                          name: dragonfly-redis
+                          key: redis-password
+                  command:
+                    - /bin/sh
+                    - -c
+                    - |
+                      deadline=$(( $(date +%s) + WAIT_BUDGET_SECONDS ))
+                      until answer="$(timeout 5 redis-cli -h "$REDIS_HOST" -p "$REDIS_PORT" ping 2>&1)" && [ "$answer" = PONG ]; do
+                        if [ "$(date +%s)" -ge "$deadline" ]; then
+                          echo "[wait-for-redis] $REDIS_HOST:$REDIS_PORT did not answer PONG within $WAIT_BUDGET_SECONDS s: $answer" >&2
+                          exit 1
+                        fi
+                        echo "[wait-for-redis] waiting for redis $REDIS_HOST:$REDIS_PORT: $answer"
+                        sleep 2
+                      done
+                      echo "[wait-for-redis] $REDIS_HOST:$REDIS_PORT answers PONG"
+                  resources:
+                    requests:
+                      cpu: 50m
+                      memory: 64Mi
+                    limits:
+                      cpu: 50m
+                      memory: 64Mi
+                  securityContext:
+                    runAsNonRoot: true
+                    runAsUser: 1001
+                    allowPrivilegeEscalation: false
   values:
     dragonfly:
       # G87 #2634 idiom: single-region default 1, multi-region bump via the

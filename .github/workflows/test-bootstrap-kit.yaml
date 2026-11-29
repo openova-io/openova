@@ -250,6 +250,17 @@ jobs:
         # fires on push to main — a regression would already be merged.
         run: bash platform/cilium/chart/tests/6255-gateway-api-controller-watchdog-slow-apiserver.sh
 
+      - name: dragonfly scheduler waits for its redis in the SHIPPING slot (FND-G04)
+        # The scheduler's wait-for-redis init container is not in the chart: the
+        # HelmRelease of kit slot 06 (clusters/_template/bootstrap-kit/
+        # 06-bp-dragonfly.yaml) appends it with spec.postRenderers. The chart test
+        # reads that slot file, but chart/tests/*.sh run only for chart paths
+        # (chart-tests-pr.yaml, blueprint-release.yaml), so an edit of the slot
+        # alone (postRenderers dropped, a braced variable, another Secret) would
+        # merge green. This workflow runs on clusters/**, so the test runs here
+        # too, as the slot-80 newapi test above does.
+        run: bash platform/dragonfly/chart/tests/scheduler-waits-for-redis.sh
+
   pin-sync-audit:
     # TBD-A6 regression test. Asserts every Chart.yaml in platform/* or
     # products/* whose chart is pinned in clusters/_template/bootstrap-
