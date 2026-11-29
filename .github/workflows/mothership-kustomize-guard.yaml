@@ -36,6 +36,12 @@ env:
   KUSTOMIZE_VERSION: v5.4.3
   KUSTOMIZE_SHA256: 3669470b454d865c8184d6bce78df05e977c9aea31c30df3c669317d43bcc7a7
 
+# A new push to the pull request cancels the run of its earlier head; a run of any other
+# event has a group of its own and is never cancelled (tools/guards/cmd/runs-nobody-reads).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   guard:
     name: mothership raw-kustomize build must succeed

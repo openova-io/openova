@@ -18,8 +18,10 @@
 #
 # A step keeps the events of its old workflow: pull requests and merge groups for every
 # step, pushes to main where the old workflow had them, a start by hand only for the
-# conflict markers. No path filter, on purpose: a check that a path filter skips never
-# reports. A new guard of this kind is a new group of steps at the end of the job, before
+# conflict markers. No path filter on pull requests and merge groups, on purpose: a check that
+# a path filter skips never reports; a push to main leaves out only the files the ledger bots
+# write (paths-ignore). A new push to a pull request cancels the run of its earlier head.
+# A new guard of this kind is a new group of steps at the end of the job, before
 # the two steps that change the tree, never a new workflow. A new guard is written in Go,
 # as a command of tools/guards (docs/PRINCIPLES.md IV.4): one step runs its tests, one runs
 # the command with `cd tools/guards && go run ./cmd/<name>`.
@@ -34,10 +36,25 @@ on:
   merge_group:
   push:
     branches: [main]
+    # A commit of the ledger bots (docs(tracker): auto-refresh, the north-star dashboard)
+    # changes only these files and starts no run on main; the next run judges the whole
+    # tree again, and the privacy guard (redact-guard.yml) judges the bot commit itself.
+    # Pull requests and merge groups keep no path filter (tools/guards/cmd/runs-nobody-reads).
+    paths-ignore:
+      - 'docs/ledger/TRACKER.md'
+      - 'docs/ledger/north-star-dashboard.md'
+      - 'docs/ledger/north-star-dashboard.html'
+      - 'docs/ledger/dashboard/**'
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# A new push to the pull request cancels the run of its earlier head; a run of any other
+# event has a group of its own and is never cancelled (tools/guards/cmd/runs-nobody-reads).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   tree-guards:
@@ -591,6 +608,12 @@ jobs:
       - name: 'kit-birth-namespaces | Kit slot 08 lists in peerTrust.birthNamespaces exactly the namespaces of the kit charts shared mounted values'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/kit-birth-namespaces
+      - name: 'runs-nobody-reads | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/runs-nobody-reads
+      - name: 'runs-nobody-reads | A new push to a pull request cancels its earlier runs, no run of another event or of a release, build or gate is cancelled, and a ledger bot commit starts no tree-guards or go-lint run'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/runs-nobody-reads
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

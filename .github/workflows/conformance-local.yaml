@@ -92,7 +92,7 @@ permissions:
   packages: read
 
 concurrency:
-  group: conformance-local-${{ github.event.pull_request.number || github.ref }}
+  group: conformance-local-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

@@ -108,7 +108,7 @@ permissions:
 concurrency:
   # Supersede an in-flight run when the PR is re-pushed. Actions is saturated;
   # a stale run of an overwritten commit has no signal left in it.
-  group: chart-tests-pr-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: chart-tests-pr-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

@@ -59,6 +59,12 @@ env:
   # owner fixes that. Space-separated blueprint dir names.
   GATE_EXEMPT_BLUEPRINTS: 'sandbox'
 
+# A new push to the pull request cancels the run of its earlier head; a run of any other
+# event has a group of its own and is never cancelled (tools/guards/cmd/runs-nobody-reads).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   validate:
     name: validate all blueprint.yaml against schema

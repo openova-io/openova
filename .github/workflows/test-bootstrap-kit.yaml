@@ -79,6 +79,12 @@ on:
   schedule:
     - cron: '17 * * * *'
 
+# A new push to the pull request cancels the run of its earlier head; a run of any other
+# event has a group of its own and is never cancelled (tools/guards/cmd/runs-nobody-reads).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   dependency-graph-audit:
     # Audit the bootstrap-kit dependency graph against the expected DAG declared
