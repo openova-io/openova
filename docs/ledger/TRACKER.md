@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T05:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-29T06:00:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8793](https://github.com/openova-io/openova/issues/8793) | SVC-200 Catalogue edits may change card fields only | Other |
 | [#8797](https://github.com/openova-io/openova/issues/8797) | CTL-232 Operations audited; reconciler suspend and resume refused | Other |
 | [#8801](https://github.com/openova-io/openova/issues/8801) | CMP-062 Validate policies to ValidatingPolicy, batch 1 (7 policies) | Other |
 | [#8806](https://github.com/openova-io/openova/issues/8806) | AIP-158 The purchase funnel's install path wires no long-lived bearer | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9186](https://github.com/openova-io/openova/issues/9186) | SEC-256 The birth Job's variable for the peer role carries no name the secret po | Other |
 | [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
 | [#9196](https://github.com/openova-io/openova/issues/9196) | SEC-235 Roll-out: platform/powerdns | Other |
+| [#9202](https://github.com/openova-io/openova/issues/9202) | SEC-264 A library value is named per release where a Blueprint has several insta | Other |
 
 ---
 
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T05:48 | [#9200](https://github.com/openova-io/openova/pull/9200) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:28 | [#9198](https://github.com/openova-io/openova/pull/9198) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:15 | [#9195](https://github.com/openova-io/openova/pull/9195) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:46 | [#9194](https://github.com/openova-io/openova/pull/9194) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:30 | [#9193](https://github.com/openova-io/openova/pull/9193) | #7087 | docs(ledger): plan update |
+| 2026-11-29T05:56 | [#9192](https://github.com/openova-io/openova/pull/9192) | #9189 | feat(openbao): Organization namespaces reach the secrets sto |
 | 2026-11-29T04:58 | [#9191](https://github.com/openova-io/openova/pull/9191) | An Organization's namespace still gets a legacy policy objec |  |
 | 2026-11-29T04:14 | [#9190](https://github.com/openova-io/openova/pull/9190) | #9186 | fix(secrets-lib): the birth Job reads the peer role from a v |
 | 2026-11-29T03:56 | [#9188](https://github.com/openova-io/openova/pull/9188) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-28T21:24 | [#9162](https://github.com/openova-io/openova/pull/9162) | #9061 | The secrets store's restore drill fails: the bucket path of  |
 | 2026-11-28T21:24 | [#9161](https://github.com/openova-io/openova/pull/9161) | #9112 | A new Organization stays at tenant_registered: the isolation |
 | 2026-11-28T18:05 | [#9160](https://github.com/openova-io/openova/pull/9160) | #7087 | docs(ledger): plan update |
-| 2026-11-28T16:53 | [#9155](https://github.com/openova-io/openova/pull/9155) | #7087 | docs(ledger): plan update |
-| 2026-11-28T17:41 | [#9154](https://github.com/openova-io/openova/pull/9154) | #9021 | The compliance scorecard is empty on a Sovereign: the API we |
 
 ---
 
