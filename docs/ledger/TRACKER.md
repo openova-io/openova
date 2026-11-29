@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T21:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-29T22:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
 | 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
+| 2026-11-29T21:57 | [#9270](https://github.com/openova-io/openova/pull/9270) | #9257 | refactor(controllers): package offer, the default offer, and |
 | 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
 | 2026-11-29T20:05 | [#9266](https://github.com/openova-io/openova/pull/9266) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:48 | [#9265](https://github.com/openova-io/openova/pull/9265) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-29T19:34 | [#9222](https://github.com/openova-io/openova/pull/9222) | #9218 | fix(axon): data-URL image parts and json_schema response for |
 | 2026-11-29T09:25 | [#9221](https://github.com/openova-io/openova/pull/9221) | #9205 | fix(plan): a dependency counts as done when it is merged (FN |
 | 2026-11-29T09:31 | [#9220](https://github.com/openova-io/openova/pull/9220) | #9216 | test(application): every HelmRelease rendered for an Applica |
-| 2026-11-29T08:39 | [#9217](https://github.com/openova-io/openova/pull/9217) | #7087 | docs(ledger): plan update |
-| 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
 
 ---
 
