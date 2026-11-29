@@ -1,0 +1,105 @@
+# bp-model-gateway — bootstrap-kit slot 81, the model gateway: the one front
+# door of the model plane (chart platform/model-gateway/chart, AIP-140;
+# docs/contracts/model-contract.md). The gateway verifies the caller's agent
+# token, maps the alias to its back end, sets the identity headers and sends
+# the request through the meter model-meter, which publishes one usage event
+# per answered request. ClusterIP only, never a route, never a node port.
+#
+# This release is the gateway part of the chart (crdsAndController false). The
+# agentgateway CRDs and controller come from the same chart in slot 81a, on
+# which this slot depends: one release cannot render the CRDs and objects of
+# their kinds.
+#
+# Every region installs it. The primary region runs the gateway, the meter and
+# the stub; every other region renders only the Service model-gateway
+# (secondary renders "true" there from SECONDARY_HR_SUSPEND), published to the
+# mesh, which reaches the primary's gateway: one model plane per Sovereign.
+#
+# The values below are the alias document. A change of back end or alias is a
+# commit to this file (the switch-over to self-hosted serving is one).
+#
+# dependsOn: bp-cilium (the CiliumNetworkPolicies and the global Service),
+# bp-nats-jetstream (the bus the meter publishes to), bp-catalyst-platform
+# (catalyst-api, which serves the signer key set), bp-axon (the simulation
+# back end) and bp-model-gateway-controller (slot 81a: the CRDs, the
+# controller and the Namespace), each pinned to flux-system. The chart comes
+# through the HelmRepository bp-flux of slot 03 (the same OCI registry).
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-model-gateway
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "81"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: model-gateway
+spec:
+  interval: 15m
+  releaseName: model-gateway
+  targetNamespace: model-gateway
+  dependsOn:
+    - name: bp-cilium
+      namespace: flux-system
+    - name: bp-nats-jetstream
+      namespace: flux-system
+    - name: bp-catalyst-platform
+      namespace: flux-system
+    - name: bp-axon
+      namespace: flux-system
+    - name: bp-model-gateway-controller
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-model-gateway
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    timeout: 10m
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 10m
+    remediation:
+      retries: 3
+  values:
+    crdsAndController: false
+    secondary: ${SECONDARY_HR_SUSPEND:=false}
+    auth:
+      issuer: https://console.${SOVEREIGN_FQDN}
+      audience: model-gateway
+      jwksURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
+    backends:
+      simulation:
+        url: http://axon.axon.svc.cluster.local:3000
+        enabled: true
+      selfhosted:
+        url: http://vllm.vllm.svc.cluster.local:8000
+        enabled: false
+      stub:
+        url: http://model-stub.model-gateway.svc.cluster.local:8081
+        enabled: true
+    aliases:
+      - name: agent-default
+        backend: simulation
+        upstreamModel: sim-default
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: agent-fast
+        backend: simulation
+        upstreamModel: sim-fast
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 600
+      - name: conformance-echo
+        backend: stub
+        upstreamModel: echo
+        firstByteTimeoutSeconds: 10
+        requestTimeoutSeconds: 30
+    meter:
+      replicas: 2
+      spoolSize: 1Gi
+      natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+      eventSource: model-gateway/${SOVEREIGN_FQDN}/${SOVEREIGN_REGION_KEY:-}

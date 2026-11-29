@@ -1,0 +1,20 @@
+{{- /*
+The namespace of the model plane (both kit slots install into model-gateway).
+The release of slot 81a creates it, in every region; slot 81 depends on that
+release. Flux keeps the release record in the HelmRelease's own namespace, so
+the chart may create the namespace it installs into. The upstream controller
+and proxy Pods meet the baseline Pod Security Standard; the meter and the stub
+meet the restricted one, which is audited and warned for every Pod.
+*/ -}}
+{{- include "model-gateway.validate" . }}
+{{- if .Values.crdsAndController }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-model-gateway
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
+{{- end }}

@@ -1,0 +1,41 @@
+{{- /*
+One model of the gateway per alias, primary region only. A caller names the
+alias as model; the gateway sends the request to the meter Service of the
+alias's back end (meter-<backend>) with model rewritten to upstreamModel.
+providerOverride is the back-end key, so GET /v1/models lists the alias with
+owned_by equal to it; that holds only while the rename is a final
+transformation (spike AIP-010 T14). The meter sends the request on to the back
+end by the Host the gateway rewrites to that Service's name.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+{{- range .Values.aliases }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayModel
+metadata:
+  name: {{ .name }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" $) | nindent 4 }}
+    catalyst.openova.io/model-backend: {{ .backend }}
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+      sectionName: llm
+  provider: Custom
+  custom:
+    providerOverride: {{ .backend }}
+    backendRef:
+      kind: Service
+      name: meter-{{ .backend }}
+      port: 8080
+    formats:
+      - type: Completions
+  policies:
+    finalTransformations:
+      - field: model
+        expression: {{ printf "%q" .upstreamModel | squote }}
+{{- end }}
+{{- end }}

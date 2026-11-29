@@ -1,0 +1,154 @@
+{{- /*
+model-meter, primary region only: the reverse proxy between the gateway and
+every back end (core/services/model-meter, subcommand serve). It takes the
+identity of a request from the headers the gateway sets, picks the back end by
+the Host the gateway rewrites to the meter Service of the alias's back end,
+and publishes one usage event per answered request to the bus; an event it
+cannot publish waits in its spool, on a claim of its own per Pod.
+
+Port 8080 is the proxy; port 9090 the admin listener (/healthz, /readyz,
+/metrics, /internal/events/{requestId}). meter-<backend> is one Service per
+enabled back end, each selecting every meter Pod; model-meter is the headless
+Service of the StatefulSet, on the admin port.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: model-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: admin
+      port: 9090
+      targetPort: admin
+      protocol: TCP
+  selector:
+    {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+{{- range (include "model-gateway.enabledBackends" . | fromJsonArray) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .service }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" $) | nindent 4 }}
+    catalyst.openova.io/model-backend: {{ .key }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: proxy
+      port: 8080
+      targetPort: proxy
+      protocol: TCP
+  selector:
+    {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" $) | nindent 4 }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: model-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+spec:
+  serviceName: model-meter
+  replicas: {{ int .Values.meter.replicas }}
+  podManagementPolicy: Parallel
+  selector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 8 }}
+        policy.cilium.io/enforced: "true"
+    spec:
+      serviceAccountName: model-meter
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: model-meter
+          image: "{{ .Values.meter.image.repository }}@{{ .Values.meter.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          args: [serve]
+          ports:
+            - name: proxy
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 9090
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: ADMIN_ADDR
+              value: ":9090"
+            - name: BACKENDS
+              value: {{ include "model-gateway.meterBackends" . | quote }}
+            - name: NATS_URL
+              value: {{ .Values.meter.natsURL | quote }}
+            - name: SPOOL_DIR
+              value: /var/lib/model-meter/spool
+            - name: EVENT_SOURCE
+              value: {{ .Values.meter.eventSource | quote }}
+          volumeMounts:
+            - name: spool
+              mountPath: /var/lib/model-meter
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+  volumeClaimTemplates:
+    - metadata:
+        name: spool
+        labels:
+          {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: {{ .Values.meter.spoolSize }}
+{{- end }}

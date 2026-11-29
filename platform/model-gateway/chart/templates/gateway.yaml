@@ -1,0 +1,119 @@
+{{- /*
+The gateway (agentgateway), primary region only: one Gateway with one listener,
+llm, on port 8080, whose models are the AgentgatewayModel objects of this
+namespace. The controller of slot 81a creates the proxy's Deployment and its
+Service model-gateway from the parameters object below; Helm installs that
+object before the Gateway (Helm orders kinds it does not know by name), so the
+proxy's Service is ClusterIP from its first version, never a load balancer and
+never a node port (spike AIP-010 T1).
+
+The parameters: the proxy image by digest; its resources; a liveness probe on
+the proxy's health port 15021; the label the meter admits; the Cilium label
+of the L7 policy; the Flux labels of slot 81's HelmRelease on the Deployment
+and Service the controller creates (the flux-managed policy); and on the
+Service the annotation that publishes it to the ClusterMesh, so every region
+reaches it.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayParameters
+metadata:
+  name: model-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  image:
+    registry: {{ .Values.proxy.image.registry }}
+    repository: {{ .Values.proxy.image.repository }}
+    tag: {{ .Values.proxy.image.tag }}
+    digest: {{ .Values.proxy.image.digest }}
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
+  deployment:
+    metadata:
+      labels:
+        helm.toolkit.fluxcd.io/name: {{ .Values.fluxRelease.name }}
+        helm.toolkit.fluxcd.io/namespace: {{ .Values.fluxRelease.namespace }}
+    spec:
+      template:
+        metadata:
+          labels:
+            policy.cilium.io/enforced: "true"
+            {{- include "model-gateway.proxyLabel" . | nindent 12 }}
+        spec:
+          containers:
+            - name: agentgateway
+              livenessProbe:
+                tcpSocket:
+                  port: 15021
+                periodSeconds: 10
+                failureThreshold: 6
+  service:
+    metadata:
+      labels:
+        helm.toolkit.fluxcd.io/name: {{ .Values.fluxRelease.name }}
+        helm.toolkit.fluxcd.io/namespace: {{ .Values.fluxRelease.namespace }}
+      annotations:
+        # single-region backend: only the primary region runs the gateway, so
+        # every other region's Service reaches it through the mesh; no affinity to choose.
+        service.cilium.io/global: "true"
+    spec:
+      type: ClusterIP
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: model-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  gatewayClassName: agentgateway
+  infrastructure:
+    parametersRef:
+      group: agentgateway.dev
+      kind: AgentgatewayParameters
+      name: model-gateway
+  listeners:
+    - name: llm
+      port: 8080
+      protocol: HTTP
+      allowedRoutes:
+        namespaces:
+          from: Same
+        kinds:
+          - group: agentgateway.dev
+            kind: AgentgatewayModel
+{{- end }}
+{{- if and (not .Values.crdsAndController) .Values.secondary }}
+{{- /*
+Every region but the primary: the Service model-gateway alone, ClusterIP,
+published to the mesh with the ports of the primary's. It has no local
+endpoint, so Cilium sends its callers to the primary region's gateway.
+*/}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: model-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+  annotations:
+    # single-region backend: this region has no gateway of its own; the
+    # primary region's is the one endpoint; no affinity to choose.
+    service.cilium.io/global: "true"
+spec:
+  type: ClusterIP
+  ports:
+    - name: llm
+      port: 8080
+      targetPort: 8080
+      protocol: TCP
+  selector:
+    {{- include "model-gateway.proxyLabel" . | nindent 4 }}
+{{- end }}

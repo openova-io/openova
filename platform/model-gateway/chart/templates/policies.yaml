@@ -1,0 +1,112 @@
+{{- /*
+The policies of the gateway, primary region only (spike AIP-010 values
+jwtPolicyYAML, headerPolicyYAML and timeoutFields).
+
+model-auth, on the listener llm:
+  - the agent token: RS256 against the signer key set of catalyst-api, which
+    the controller fetches through a reference to its Service and keeps for 5
+    minutes; iss equal to auth.issuer; aud containing auth.audience; expiry. A
+    request without a valid token gets 401 and never reaches a meter;
+  - Host rewritten to the meter Service (the meter picks its back end by it);
+  - the identity headers of the contract, set from the verified token, which
+    replaces a value the caller sent: organization from org_id, principal
+    from agent, principal kind agent, alias the model the caller named;
+  - x-request-id: the caller's value when it matches ^[A-Za-z0-9._-]{8,64}$,
+    else a new one, and the same value on the response.
+model-timeouts, on the Gateway: until the response headers, the largest
+firstByteTimeoutSeconds of the aliases; between two frames of the body, the
+largest requestTimeoutSeconds.
+backend-timeout-<backend>, on each meter Service: the request, the largest
+requestTimeoutSeconds of the aliases of that back end. The gateway has no
+timeout per model, so aliases that share a back end share its timeouts.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+{{- $jwks := include "model-gateway.address" .Values.auth.jwksURL | fromJson }}
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: model-auth
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+      sectionName: llm
+  traffic:
+    jwtAuthentication:
+      mode: Strict
+      providers:
+        - issuer: {{ .Values.auth.issuer | quote }}
+          audiences:
+            - {{ .Values.auth.audience | quote }}
+          jwks:
+            remote:
+              backendRef:
+                group: ""
+                kind: Service
+                name: {{ $jwks.service }}
+                namespace: {{ $jwks.namespace }}
+                port: {{ $jwks.port }}
+              jwksPath: {{ $jwks.path }}
+              cacheDuration: 5m
+    hostRewrite:
+      mode: Auto
+    transformation:
+      request:
+        set:
+          - name: x-openova-organization
+            value: jwt.org_id
+          - name: x-openova-principal
+            value: jwt.agent
+          - name: x-openova-principal-kind
+            value: "'agent'"
+          - name: x-openova-alias
+            value: "default(llm.requestModel, 'unknown')"
+          - name: x-request-id
+            value: '("x-request-id" in request.headers && request.headers["x-request-id"].matches("^[A-Za-z0-9._-]{8,64}$")) ? request.headers["x-request-id"] : uuid()'
+      response:
+        set:
+          - name: x-request-id
+            value: 'request.headers["x-request-id"]'
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: model-timeouts
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: model-gateway
+  traffic:
+    timeouts:
+      request: {{ include "model-gateway.maxTimeout" (dict "ctx" . "backend" "" "field" "firstByteTimeoutSeconds") }}s
+      responseIdle: {{ include "model-gateway.maxTimeout" (dict "ctx" . "backend" "" "field" "requestTimeoutSeconds") }}s
+{{- range (include "model-gateway.enabledBackends" . | fromJsonArray) }}
+{{- $t := include "model-gateway.maxTimeout" (dict "ctx" $ "backend" .key "field" "requestTimeoutSeconds") }}
+{{- if ne $t "0" }}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: backend-timeout-{{ .key }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" $) | nindent 4 }}
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ .service }}
+  backend:
+    http:
+      requestTimeout: {{ $t }}s
+{{- end }}
+{{- end }}
+{{- end }}

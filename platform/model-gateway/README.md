@@ -1,0 +1,55 @@
+# bp-model-gateway
+
+The model gateway: the one front door of the model plane of a Sovereign, built on agentgateway v1.7.0.
+
+**Role in Catalyst.** Platform service of the control plane, for the bootstrap kit (slots 81a and 81), never from the catalogue. Every caller of a model (agents, platform services) uses one base URL, `http://model-gateway.model-gateway.svc.cluster.local:8080/v1`, with an agent token and an alias; a back-end change never changes a caller. The contract is [`docs/contracts/model-contract.md`](../../docs/contracts/model-contract.md); the place of the model plane in the platform is in [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md). Design notes: [`DESIGN.md`](DESIGN.md).
+
+## What it does
+
+1. Verifies the agent token of every request (RS256 against the signer key set of catalyst-api, `iss` equal to `https://console.<sovereign-fqdn>`, `aud` containing `model-gateway`, expiry). A request without a valid token gets 401 and reaches no meter.
+2. Maps the alias the caller names as `model` to its back end and its upstream model name. `GET /v1/models` lists each alias with `owned_by` equal to its back-end key (`simulation`, `selfhosted` or `stub`).
+3. Sets the identity headers `x-openova-organization`, `x-openova-principal`, `x-openova-principal-kind` and `x-openova-alias` from the verified token, replacing what the caller sent, and keeps or makes `x-request-id`, which the answer carries too.
+4. Sends the request through the meter `model-meter` (`core/services/model-meter`), which publishes one usage event `catalyst.usage.recorded.v1` per answered request and spools it on its own claim when the bus is away.
+
+## Two kit slots, one chart
+
+| Slot | HelmRelease | `crdsAndController` | Renders |
+|---|---|---|---|
+| 81a | `bp-model-gateway-controller` | `true` | the Namespace `model-gateway`, the agentgateway CRDs and controller (every region) |
+| 81 | `bp-model-gateway` | `false` | primary region: the Gateway and its parameters, one `AgentgatewayModel` per alias, the token, identity and time-out policies, the StatefulSet `model-meter`, one Service `meter-<backend>` per enabled back end, the stub `model-stub`, the CiliumNetworkPolicies, the ServiceMonitor; every other region: the Service `model-gateway` alone, published to the mesh |
+
+The upstream CRDs chart keeps its CRDs in `templates/`, and one Helm release cannot render a CRD and an object of its kind, so the chart is installed twice; slot 81 depends on slot 81a. The default values render the part of slot 81a.
+
+**Not installed yet.** The chart has never been published, so its slots, its Blueprint file and its catalogue entry follow the release that first publishes it, as bp-axon's did. Until then the two slot files live, exactly as they will be in `clusters/_template/bootstrap-kit/`, in `chart/tests/kit/`, where the render test reads them.
+
+## Configuration (values; the alias document)
+
+Slot 81 carries the alias document; it changes only by a commit to that slot (the switch-over to self-hosted serving is one: `backend: selfhosted` for each agent alias).
+
+| Value | Meaning |
+|---|---|
+| `secondary` | `true` in every region but the primary (from `SECONDARY_HR_SUSPEND`) |
+| `auth.issuer` | `https://console.<sovereign-fqdn>`; required in the primary region |
+| `auth.audience` | the constant `model-gateway` |
+| `auth.jwksURL` | the key set of catalyst-api, `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks` |
+| `backends.<simulation\|selfhosted\|stub>` | `url` (base URL without `/v1`) and `enabled` |
+| `aliases[]` | `name`, `backend`, `upstreamModel`, `firstByteTimeoutSeconds` (10..1800), `requestTimeoutSeconds` (30..3600); 1 to 16 |
+| `meter.replicas`, `meter.spoolSize`, `meter.natsURL` | meter Pods (1..5), spool claim per Pod, the bus |
+| `meter.eventSource` | `model-gateway/<sovereign-fqdn>/<region-id>`; required in the primary region |
+| `meter.image`, `proxy.image`, `agentgateway.controller.image` | every image by digest |
+
+The render fails, naming the value, when an alias names a disabled back end, when two aliases share a name, when `auth.issuer` is empty in the primary region, and for every other value out of its range (`chart/tests/render.sh`).
+
+## Operational notes
+
+- **Placement.** One model plane per Sovereign, in the host cluster of the primary region; other regions reach it through the global Service, Organization vclusters through a replicated host Service (AIP-170).
+- **Fence.** The gateway admits port 8080 from every Pod of the mesh; the meter admits its proxy port from the gateway's Pods only (so no other Pod can assert an identity to it) and its admin port 9090 from Prometheus only; the stub admits the meter only. The meter dials DNS, its back ends and the bus, nothing else.
+- **Images.** The meter and the stub run `ghcr.io/openova-io/openova/services-model-meter` by digest (built by `services-build.yaml`; `build-bp-model-gateway.yaml` writes each new digest of main into `chart/values.yaml` and releases the chart). The proxy and the controller come from `ghcr.io/agentgateway` through the Harbor proxy, by digest.
+- **Backups.** No state to back up: the meter's spool holds events not yet acknowledged by the bus and drains itself.
+- **No Secret.** The chart renders no Secret object and holds no provider credential.
+
+## Limits
+
+- Time-outs are per back end, not per alias: the gateway has no time-out per model, so aliases that share a back end share the largest `firstByteTimeoutSeconds` and `requestTimeoutSeconds` among them (spike AIP-010, point 6).
+- The Anthropic Messages route is not offered (AIP-260 adds it with its first caller); virtual keys are not built (AIP-270).
+- A secondary region keeps the controller of slot 81a running idle: the chart's dependency cannot follow `secondary`.

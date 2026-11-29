@@ -1,0 +1,194 @@
+{{/*
+Common labels of one component (meter, stub, gateway).
+*/}}
+{{- define "model-gateway.labels" -}}
+app.kubernetes.io/name: {{ .name }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+app.kubernetes.io/managed-by: {{ .ctx.Release.Service }}
+catalyst.openova.io/blueprint: bp-model-gateway
+{{- end }}
+
+{{/*
+Selector labels of one component.
+*/}}
+{{- define "model-gateway.selectorLabels" -}}
+app.kubernetes.io/name: {{ .name }}
+app.kubernetes.io/instance: {{ .ctx.Release.Name }}
+{{- end }}
+
+{{/*
+The label the parameters object puts on the gateway's proxy Pods. The meter
+admits its proxy port from these Pods only.
+*/}}
+{{- define "model-gateway.proxyLabel" -}}
+catalyst.openova.io/model-plane: gateway
+{{- end }}
+
+{{/*
+The parts of a cluster address http://<service>.<namespace>.svc.cluster.local:<port>[/<path>]:
+a dict with service, namespace, port and path (path without its leading /).
+*/}}
+{{- define "model-gateway.address" -}}
+{{- $re := "^[a-z]+://([a-z0-9]([-a-z0-9]*[a-z0-9])?)[.]([a-z0-9]([-a-z0-9]*[a-z0-9])?)[.]svc[.]cluster[.]local:([0-9]+)(/(.*))?$" -}}
+{{- toJson (dict "service" (regexReplaceAll $re . "${1}") "namespace" (regexReplaceAll $re . "${3}") "port" (regexReplaceAll $re . "${5}") "path" (regexReplaceAll $re . "${7}")) -}}
+{{- end }}
+
+{{/*
+The enabled back ends, in the order of their keys: a list of dicts with key,
+service (the meter Service, meter-<key>), url and the parts of url.
+*/}}
+{{- define "model-gateway.enabledBackends" -}}
+{{- $out := list -}}
+{{- range $key := keys .Values.backends | sortAlpha -}}
+{{- $b := index $.Values.backends $key -}}
+{{- if $b.enabled -}}
+{{- $out = append $out (dict "key" $key "service" (printf "meter-%s" $key) "url" $b.url "address" (include "model-gateway.address" $b.url | fromJson)) -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{/*
+The meter's BACKENDS: the Host the gateway sends (traffic.hostRewrite Auto:
+<meter Service>.<namespace>.svc.cluster.local, no port) to the back end.
+*/}}
+{{- define "model-gateway.meterBackends" -}}
+{{- $m := dict -}}
+{{- range (include "model-gateway.enabledBackends" . | fromJsonArray) -}}
+{{- $_ := set $m (printf "%s.%s.svc.cluster.local" .service $.Release.Namespace) (dict "backend" .key "url" .url) -}}
+{{- end -}}
+{{- toJson $m -}}
+{{- end }}
+
+{{/*
+The largest value of field over the aliases whose backend is key ("" for every alias).
+*/}}
+{{- define "model-gateway.maxTimeout" -}}
+{{- $max := 0 -}}
+{{- range .ctx.Values.aliases -}}
+{{- if or (eq $.backend "") (eq .backend $.backend) -}}
+{{- $max = max $max (int (index . $.field)) -}}
+{{- end -}}
+{{- end -}}
+{{- $max -}}
+{{- end }}
+
+{{/*
+Every value the gateway part reads is checked here; a wrong one fails the
+render with the name of the value. The rule of the model contract (section 2):
+an alias that names a disabled back end, two aliases of one name, and an empty
+auth.issuer while secondary is false each fail the render.
+*/}}
+{{- define "model-gateway.validate" -}}
+{{- if not (kindIs "bool" .Values.crdsAndController) }}
+{{- fail (printf "crdsAndController must be true or false, not %q" (toString .Values.crdsAndController)) }}
+{{- end }}
+{{- if not .Values.crdsAndController }}
+{{- if not (kindIs "bool" .Values.secondary) }}
+{{- fail (printf "secondary must be true or false, not %q" (toString .Values.secondary)) }}
+{{- end }}
+{{- $addr := "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+$" }}
+{{- if and (not .Values.secondary) (not .Values.auth.issuer) }}
+{{- fail "auth.issuer is required when secondary is false: the iss claim of agent tokens, https://console.<sovereign-fqdn>" }}
+{{- end }}
+{{- if and .Values.auth.issuer (not (regexMatch "^https://[^/ ]+$" (toString .Values.auth.issuer))) }}
+{{- fail (printf "auth.issuer must be https://<host>, not %q" (toString .Values.auth.issuer)) }}
+{{- end }}
+{{- if ne (toString .Values.auth.audience) "model-gateway" }}
+{{- fail (printf "auth.audience is the constant model-gateway, not %q" (toString .Values.auth.audience)) }}
+{{- end }}
+{{- if not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+/[^ ]+$" (toString .Values.auth.jwksURL)) }}
+{{- fail (printf "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not %q" (toString .Values.auth.jwksURL)) }}
+{{- end }}
+{{- if or (not (kindIs "map" .Values.backends)) (not .Values.backends) }}
+{{- fail "backends must map simulation, selfhosted and stub to a back end" }}
+{{- end }}
+{{- range $key, $b := .Values.backends }}
+{{- if not (has $key (list "simulation" "selfhosted" "stub")) }}
+{{- fail (printf "backends.%s: the keys of backends are simulation, selfhosted and stub" $key) }}
+{{- end }}
+{{- if not (kindIs "map" $b) }}
+{{- fail (printf "backends.%s must be {url, enabled}" $key) }}
+{{- end }}
+{{- range $field, $_ := $b }}
+{{- if not (has $field (list "url" "enabled")) }}
+{{- fail (printf "backends.%s.%s is not a field of a back end (url, enabled)" $key $field) }}
+{{- end }}
+{{- end }}
+{{- if not (kindIs "bool" $b.enabled) }}
+{{- fail (printf "backends.%s.enabled must be true or false" $key) }}
+{{- end }}
+{{- if not (regexMatch $addr (toString $b.url)) }}
+{{- fail (printf "backends.%s.url must be http://<service>.<namespace>.svc.cluster.local:<port>, not %q" $key (toString $b.url)) }}
+{{- end }}
+{{- end }}
+{{- if or (not (kindIs "slice" .Values.aliases)) (lt (len .Values.aliases) 1) (gt (len .Values.aliases) 16) }}
+{{- fail "aliases must list 1 to 16 aliases" }}
+{{- end }}
+{{- $seen := dict }}
+{{- range .Values.aliases }}
+{{- if not (kindIs "map" .) }}
+{{- fail "aliases: every entry must be {name, backend, upstreamModel, firstByteTimeoutSeconds, requestTimeoutSeconds}" }}
+{{- end }}
+{{- $name := toString .name }}
+{{- range $field, $_ := . }}
+{{- if not (has $field (list "name" "backend" "upstreamModel" "firstByteTimeoutSeconds" "requestTimeoutSeconds")) }}
+{{- fail (printf "aliases[%s].%s is not a field of an alias" $name $field) }}
+{{- end }}
+{{- end }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{1,31}$" $name) }}
+{{- fail (printf "aliases: the name %q does not match ^[a-z][a-z0-9-]{1,31}$" $name) }}
+{{- end }}
+{{- if hasKey $seen $name }}
+{{- fail (printf "aliases: two aliases are named %s" $name) }}
+{{- end }}
+{{- $_ := set $seen $name true }}
+{{- $b := index $.Values.backends (toString .backend) }}
+{{- if not $b }}
+{{- fail (printf "aliases[%s].backend %q is not a back end (simulation, selfhosted, stub)" $name (toString .backend)) }}
+{{- end }}
+{{- if not $b.enabled }}
+{{- fail (printf "aliases[%s] names the disabled back end %s" $name (toString .backend)) }}
+{{- end }}
+{{- if or (not (kindIs "string" .upstreamModel)) (eq .upstreamModel "") (regexMatch "[\"\\\\]" (toString .upstreamModel)) }}
+{{- fail (printf "aliases[%s].upstreamModel must be a model name" $name) }}
+{{- end }}
+{{- $fb := toString .firstByteTimeoutSeconds }}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $fb)) (lt (int $fb) 10) (gt (int $fb) 1800) }}
+{{- fail (printf "aliases[%s].firstByteTimeoutSeconds must be a whole number from 10 to 1800, not %q" $name $fb) }}
+{{- end }}
+{{- $rt := toString .requestTimeoutSeconds }}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $rt)) (lt (int $rt) 30) (gt (int $rt) 3600) }}
+{{- fail (printf "aliases[%s].requestTimeoutSeconds must be a whole number from 30 to 3600, not %q" $name $rt) }}
+{{- end }}
+{{- end }}
+{{- $r := toString .Values.meter.replicas }}
+{{- if or (not (regexMatch "^[1-9][0-9]*$" $r)) (gt (int $r) 5) }}
+{{- fail (printf "meter.replicas must be a whole number from 1 to 5, not %q" $r) }}
+{{- end }}
+{{- if not (regexMatch "^[1-9][0-9]*(Mi|Gi)$" (toString .Values.meter.spoolSize)) }}
+{{- fail (printf "meter.spoolSize must be a quantity in Mi or Gi, not %q" (toString .Values.meter.spoolSize)) }}
+{{- end }}
+{{- if not (regexMatch "^nats://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+$" (toString .Values.meter.natsURL)) }}
+{{- fail (printf "meter.natsURL must be nats://<service>.<namespace>.svc.cluster.local:<port>, not %q" (toString .Values.meter.natsURL)) }}
+{{- end }}
+{{- if and (not .Values.secondary) (not (regexMatch "^model-gateway/[a-z0-9]([-a-z0-9.]*[a-z0-9])?/[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString .Values.meter.eventSource))) }}
+{{- fail (printf "meter.eventSource must be model-gateway/<sovereign-fqdn>/<region-id> when secondary is false, not %q" (toString .Values.meter.eventSource)) }}
+{{- end }}
+{{- if not .Values.meter.image.repository }}
+{{- fail "meter.image.repository is required" }}
+{{- end }}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.meter.image.digest)) }}
+{{- fail (printf "meter.image.digest must be sha256:<64 hex digits>, not %q" (toString .Values.meter.image.digest)) }}
+{{- end }}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" (toString .Values.proxy.image.digest)) }}
+{{- fail (printf "proxy.image.digest must be sha256:<64 hex digits>, not %q" (toString .Values.proxy.image.digest)) }}
+{{- end }}
+{{- if or (not (kindIs "slice" .Values.imagePullSecrets)) (not .Values.imagePullSecrets) }}
+{{- fail "imagePullSecrets must name at least one pull secret: the meter image is on a registry the node has no login for" }}
+{{- end }}
+{{- if or (not .Values.fluxRelease.name) (not .Values.fluxRelease.namespace) }}
+{{- fail "fluxRelease.name and fluxRelease.namespace name the HelmRelease of slot 81" }}
+{{- end }}
+{{- end }}
+{{- end }}
