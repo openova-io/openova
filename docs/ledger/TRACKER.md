@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T03:45:04Z` |
+| Last refreshed | `2026-11-29T04:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8790](https://github.com/openova-io/openova/issues/8790) | SEC-192 Producer identities and the simulation back end's own-path role | Other |
 | [#8792](https://github.com/openova-io/openova/issues/8792) | CLD-121 Providers routes | Other |
 | [#8793](https://github.com/openova-io/openova/issues/8793) | SVC-200 Catalogue edits may change card fields only | Other |
 | [#8797](https://github.com/openova-io/openova/issues/8797) | CTL-232 Operations audited; reconciler suspend and resume refused | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9178](https://github.com/openova-io/openova/issues/9178) | SEC-255 The secrets-store driver's Blueprint proves its function: a mounted valu | Other |
 | [#9183](https://github.com/openova-io/openova/issues/9183) | SVC-275 Platform buckets: one kit instance of bp-object-bucket | Other |
 | [#9186](https://github.com/openova-io/openova/issues/9186) | SEC-256 The birth Job's variable for the peer role carries no name the secret po | Other |
+| [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T03:56 | [#9188](https://github.com/openova-io/openova/pull/9188) | #7087 | docs(ledger): plan update |
+| 2026-11-29T03:45 | [#9185](https://github.com/openova-io/openova/pull/9185) | #7087 | docs(ledger): plan update |
+| 2026-11-29T03:57 | [#9184](https://github.com/openova-io/openova/pull/9184) | #9183 | feat(svc): kit slot 63 installs the one platform instance of |
 | 2026-11-29T03:21 | [#9182](https://github.com/openova-io/openova/pull/9182) | #7087 | docs(ledger): plan update |
 | 2026-11-29T01:23 | [#9181](https://github.com/openova-io/openova/pull/9181) | #7087 | docs(ledger): plan update |
 | 2026-11-29T00:45 | [#9180](https://github.com/openova-io/openova/pull/9180) | #9178 | test(secrets): the secrets-store driver Blueprint proves its |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-11-29T00:19 | [#9147](https://github.com/openova-io/openova/pull/9147) | #9145 | fix(keycloak): a sign-in succeeds while the node that runs t |
 | 2026-11-29T01:51 | [#9146](https://github.com/openova-io/openova/pull/9146) | #5734 | feat(axon): kit slot 82 installs bp-axon at its published ve |
 | 2026-11-28T15:38 | [#9144](https://github.com/openova-io/openova/pull/9144) | #7087 | docs(ledger): plan update |
-| 2026-11-28T15:26 | [#9140](https://github.com/openova-io/openova/pull/9140) | #9121 | Main is red: a test of the release-set guard names the chart |
-| 2026-11-28T13:45 | [#9125](https://github.com/openova-io/openova/pull/9125) | #7087 | docs(ledger): plan update |
-| 2026-11-28T13:54 | [#9124](https://github.com/openova-io/openova/pull/9124) | A namespace's secret push is refused: the store's policy lac |  |
 
 ---
 
