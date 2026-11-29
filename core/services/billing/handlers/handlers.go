@@ -313,9 +313,9 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.JSON(w, status, body)
 		return
 	}
-	// totalOMR is the whole-OMR view the credit ledger settles in (see
+	// totalOMR is the whole-OMR view orders.amount_omr keeps (see
 	// pricedOrder.WholeOMR for the rounding rule); priced.TotalBaisa is the
-	// exact total the order row and the response carry.
+	// exact total the order row, the response and the ledger debit carry.
 	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
 
@@ -325,7 +325,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	//
 	// TBD-V9 (#2000): voucher redemption MUST be transactionally tied to
 	// order placement. Track `voucherRedeemed` so any downstream failure
-	// (GetCreditBalance error, "payment processor not configured" 503,
+	// (credit balance read error, "payment processor not configured" 503,
 	// CreateOrder failure, Stripe customer / session creation failure)
 	// compensates by calling RollbackPromoCodeRedemption — undoing the
 	// times_redeemed bump, the promo_redemptions row, and the credit
@@ -360,8 +360,8 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			"customer_id", cust.ID, "code", req.PromoCode, "credit_omr", credit)
 	}
 
-	// Check available credit balance.
-	creditBalance, err := h.Store.GetCreditBalance(ctx, cust.ID)
+	// Check available credit balance, exactly (micro-OMR).
+	balanceMicro, err := h.Store.GetCreditBalanceMicroOMR(ctx, cust.ID)
 	if err != nil {
 		slog.Error("checkout: credit balance", "error", err)
 		rollbackVoucher("get-credit-balance-failed")
@@ -386,11 +386,13 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// leave the customer with debited credit and no subscription (or
 	// vice-versa).
 	//
-	// #6971 — compared in baisa: a BSS-priced order can carry a sub-OMR total
-	// (plan M + backup = 10.500) and the whole-OMR ledger balance covers it
-	// only when balance × 1000 ≥ total.
-	remainingBaisa := priced.TotalBaisa - store.OMRToBaisa(creditBalance)
-	if remainingBaisa <= 0 {
+	// #6971 — compared exactly: a BSS-priced order can carry a sub-OMR total
+	// (plan M + backup = 10.500); the balance covers it only when the exact
+	// balance in micro-OMR is at least total × 1000, and the debit is that
+	// exact total, so 11 against 10.500 leaves 0.500. The balance can never
+	// go negative here: an order the balance does not cover goes to Stripe.
+	totalMicro := priced.TotalBaisa * store.MicroPerBaisa
+	if totalMicro <= balanceMicro {
 		order := &store.Order{
 			CustomerID: cust.ID, TenantID: req.TenantID, PlanID: req.PlanID,
 			Apps: appsJSON, Addons: addonsJSON, Topology: topology,
@@ -415,15 +417,20 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 
 		slog.Info("checkout: settled from credit (no Stripe)",
 			"customer_id", cust.ID, "order_id", order.ID,
-			"total_omr", totalOMR, "credit_omr", creditBalance,
+			"total_baisa", priced.TotalBaisa, "credit_micro_omr", balanceMicro,
 			"promo_code", req.PromoCode)
 
+		// credit_balance is the whole-OMR view of what is left, rounded down.
 		respond.OK(w, checkoutResponse{
-			OrderID: order.ID, PaidByCredit: true, CreditBalance: creditBalance - totalOMR,
+			OrderID: order.ID, PaidByCredit: true,
+			CreditBalance: int(store.FloorDiv(balanceMicro-totalMicro, store.MicroPerOMR)),
 			QuoteResponse: quote,
 		})
 		return
 	}
+	// The whole-OMR view of the balance, rounded down, for the Stripe
+	// metadata and the response below.
+	creditBalance := int(store.FloorDiv(balanceMicro, store.MicroPerOMR))
 
 	// Not covered — need Stripe. Load settings.
 	settings, err := h.Store.GetSettings(ctx)
@@ -881,11 +888,12 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		respond.OK(w, map[string]any{
 			"credit_omr":   0,
 			"credit_baisa": 0,
+			"credit_micro": 0,
 			"entries":      []any{},
 		})
 		return
 	}
-	bal, err := h.Store.GetCreditBalance(ctx, cust.ID)
+	bal, err := h.Store.GetCreditBalanceMicroOMR(ctx, cust.ID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get balance")
 		return
@@ -896,11 +904,12 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 		entries = nil
 	}
 	// #85 — emit per-entry amount_baisa alongside the legacy amount_omr so UI
-	// clients can normalize to the canonical unit. The credit_ledger currently
-	// stores only whole OMR; multiplying by 1000 is safe (no precision loss).
+	// clients can normalize to the canonical unit. A row's value is its whole
+	// units plus its exact micro-OMR amount (a checkout debit carries only the
+	// latter); both views are that value rounded down.
 	type legacyEntry struct {
 		ID          string    `json:"id"`
-		AmountOMR   int       `json:"amount_omr"`
+		AmountOMR   int64     `json:"amount_omr"`
 		AmountBaisa int64     `json:"amount_baisa"`
 		Reason      string    `json:"reason"`
 		OrderID     string    `json:"order_id,omitempty"`
@@ -910,16 +919,19 @@ func (h *Handler) GetBalance(w http.ResponseWriter, r *http.Request) {
 	for _, e := range entries {
 		view = append(view, legacyEntry{
 			ID:          e.ID,
-			AmountOMR:   e.AmountOMR,
-			AmountBaisa: store.OMRToBaisa(e.AmountOMR),
+			AmountOMR:   store.FloorDiv(e.Micro(), store.MicroPerOMR),
+			AmountBaisa: store.FloorDiv(e.Micro(), store.MicroPerBaisa),
 			Reason:      e.Reason,
 			OrderID:     e.OrderID,
 			CreatedAt:   e.CreatedAt,
 		})
 	}
+	// credit_micro is the exact balance; credit_omr and credit_baisa are it
+	// rounded down to whole units and to baisa.
 	respond.OK(w, map[string]any{
-		"credit_omr":   bal,
-		"credit_baisa": store.OMRToBaisa(bal),
+		"credit_omr":   store.FloorDiv(bal, store.MicroPerOMR),
+		"credit_baisa": store.FloorDiv(bal, store.MicroPerBaisa),
+		"credit_micro": bal,
 		"entries":      view,
 	})
 }
@@ -1328,12 +1340,11 @@ type overageRateJSON struct {
 	PriceMonth string `json:"price_month"`
 }
 
-// WholeOMR is the legacy whole-OMR view of the total. orders.amount_omr and
-// the credit ledger (credit_omr INT, whole OMR per row) predate sub-OMR
-// prices; a BSS total can be fractional (plan M + backup = 10.500). It is
-// rounded UP so a credit balance that covers the order in whole OMR can never
-// fall short of it in baisa. The exact figure is TotalBaisa — what the order
-// row (amount_baisa) and the response (amount_baisa) carry.
+// WholeOMR is the legacy whole-OMR view of the total. orders.amount_omr
+// predates sub-OMR prices; a BSS total can be fractional (plan M + backup =
+// 10.500), and its whole-OMR view is rounded UP. The exact figure is
+// TotalBaisa — what the order row (amount_baisa), the response (amount_baisa)
+// and the credit-ledger debit (amount_micro_omr = TotalBaisa × 1000) carry.
 func (p *pricedOrder) WholeOMR() int { return int((p.TotalBaisa + 999) / 1000) }
 
 // linesJSON is the add-on lines as the orders.addon_lines JSONB column takes them.

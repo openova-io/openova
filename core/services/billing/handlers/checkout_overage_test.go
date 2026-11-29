@@ -337,9 +337,9 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 
 	const wantCeiling = `{"vcpu":4,"memory_gb":16,"disk_gb":250,"bandwidth_mbps":1000}`
 	expectCustomer(mock, "user-grow", "cust-grow", tenantID)
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)")).
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000")).
 		WithArgs("cust-grow").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(5)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(5000000)))
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WithArgs("cust-grow", tenantID, "m",
@@ -351,8 +351,8 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 			int64(4490), // prepaid_baisa: M 4.490; the grow-only DR standby is 0 upfront
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-grow", time.Now()))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)")).
-		WithArgs("cust-grow", -5, "order-payment", "order-grow").
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)")).
+		WithArgs("cust-grow", int64(-4490000), "order-payment", "order-grow").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-grow", time.Now(), time.Now()))

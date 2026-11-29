@@ -375,9 +375,9 @@ func checkoutFromCatalog(t *testing.T, bss *httptest.Server) {
 
 	expectCustomer(mock, "user-legacy", "cust-legacy", "org-legacy")
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)",
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-legacy").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(200)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(200000000)))
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WithArgs("cust-legacy", "org-legacy", "plan-pro",
@@ -390,8 +390,8 @@ func checkoutFromCatalog(t *testing.T, bss *httptest.Server) {
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-legacy", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)",
-	)).WithArgs("cust-legacy", -100, "order-payment", "order-legacy").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
+	)).WithArgs("cust-legacy", int64(-100000000), "order-payment", "order-legacy").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-legacy", time.Now(), time.Now()))
@@ -420,7 +420,9 @@ func checkoutFromCatalog(t *testing.T, bss *httptest.Server) {
 // The full credit-only settlement of a BSS-priced order: plan M + backup
 // (10.500) against 11 OMR of standing credit. The order row carries the exact
 // baisa total, the whole-OMR view rounded up, the package sku, the price
-// source and the lines; the response carries the same.
+// source and the lines; the response carries the same. The ledger debit is
+// the exact 10.500 (-10500000 micro-OMR), so 0.500 is left (credit_balance,
+// the whole-OMR view rounded down, is 0).
 func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -433,9 +435,9 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 
 	expectCustomer(mock, "user-bss", "cust-bss", "org-bss")
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)",
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-bss").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(11)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(11000000)))
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
 		WithArgs("cust-bss", "org-bss", "m",
@@ -449,8 +451,8 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-bss", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)",
-	)).WithArgs("cust-bss", -11, "order-payment", "order-bss").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
+	)).WithArgs("cust-bss", int64(-10500000), "order-payment", "order-bss").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-bss", time.Now(), time.Now()))
@@ -486,7 +488,7 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 }
 
 // Credit of 10 OMR against a 10.500 order does NOT cover it: the comparison
-// is in baisa, and the handler moves on to the Stripe path (unconfigured here
+// is exact, and the handler moves on to the Stripe path (unconfigured here
 // → 503 payment processor), rather than settling a short order from credit.
 func TestCheckout_CreditShortByBaisa_IsNotCovered(t *testing.T) {
 	db, mock, err := sqlmock.New()
@@ -500,9 +502,9 @@ func TestCheckout_CreditShortByBaisa_IsNotCovered(t *testing.T) {
 
 	expectCustomer(mock, "user-short", "cust-short", "org-short")
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)",
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-short").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(10)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(10000000)))
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"SELECT stripe_secret_key, stripe_webhook_secret, stripe_public_key, updated_at",
 	)).WillReturnRows(sqlmock.NewRows([]string{
@@ -514,6 +516,53 @@ func TestCheckout_CreditShortByBaisa_IsNotCovered(t *testing.T) {
 	}, "user-short")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "payment processor") {
 		t.Fatalf("want 503 payment-processor (credit short by 0.500), got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unexpected store interactions: %v", err)
+	}
+}
+
+// A balance of exactly 10.500 — whole-unit 10 plus 0.500 held in micro-OMR —
+// covers a 10.500 order: it settles from credit, the debit is -10500000
+// micro-OMR, and nothing is left.
+func TestCheckout_ExactBalance_CoversSubOMRTotal(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	bss := fakeBSS(t, http.StatusOK)
+	defer bss.Close()
+	h := &Handler{Store: store.New(db), Packages: packages.NewClient(bss.URL, nil)}
+
+	expectCustomer(mock, "user-exact", "cust-exact", "org-exact")
+	mock.ExpectQuery(regexp.QuoteMeta(
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
+	)).WithArgs("cust-exact").
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(10500000)))
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO orders")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-exact", time.Now()))
+	mock.ExpectExec(regexp.QuoteMeta(
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
+	)).WithArgs("cust-exact", int64(-10500000), "order-payment", "order-exact").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-exact", time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	rec := postCheckout(t, h, checkoutRequest{
+		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-exact", Addons: []string{"addon.backup"},
+	}, "user-exact")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200 (10.500 covers 10.500), got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	var resp checkoutResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if !resp.PaidByCredit || resp.OrderID != "order-exact" || resp.CreditBalance != 0 {
+		t.Errorf("settlement: %+v", resp)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("unexpected store interactions: %v", err)

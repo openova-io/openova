@@ -232,8 +232,8 @@ func (c *TenantConsumer) voidOpenInvoices(ctx context.Context, tenantID string) 
 }
 
 // markCreditLedger flips all ledger entries for the tenant's customers to
-// the 'tenant_deleted' status. Balances are unaffected (GetCreditBalance
-// sums amount_omr regardless of status) — this is strictly an audit marker.
+// the 'tenant_deleted' status. Balances are unaffected (GetCreditBalanceMicroOMR
+// sums the rows regardless of status) — this is strictly an audit marker.
 func (c *TenantConsumer) markCreditLedger(ctx context.Context, tenantID string) error {
 	n, err := c.Store.MarkCreditLedgerTenantDeleted(ctx, tenantID)
 	if err != nil {

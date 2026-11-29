@@ -89,13 +89,27 @@ table, the review, the checkout and the receipt therefore show one number.
 
 ### Amounts on the row
 
-`orders.amount_baisa` is the exact total. `orders.amount_omr` and the credit
-ledger (`credit_ledger.amount_omr`, whole OMR per row) predate sub-OMR
-prices; a BSS total can be fractional (plan M 9.000 + backup 1.500 =
-10.500), so the whole-OMR view is rounded UP (`pricedOrder.WholeOMR`) — a
-credit balance that covers the order in whole OMR can never fall short of it
-in baisa, and the credit comparison itself is done in baisa. Carrying the
-ledger to baisa precision is the open seam; it is not changed here.
+`orders.amount_baisa` is the exact total. `orders.amount_omr` predates
+sub-OMR prices; a BSS total can be fractional (plan M 9.000 + backup 1.500 =
+10.500), so that whole-OMR view is rounded UP (`pricedOrder.WholeOMR`).
+
+The credit ledger is exact. A row's value is `amount_omr × 1000000 +
+amount_micro_omr` (millionths of one unit); a customer's balance is the sum
+over the customer's rows (`Store.GetCreditBalanceMicroOMR`). Voucher grants
+still write whole units into `amount_omr`. A checkout settled from credit
+(`Store.CreditOnlyCheckout`, `Store.SpendCredit`) writes `amount_omr = 0` and
+`amount_micro_omr = -(amount_baisa × 1000)`: an order of 10.500 against a
+balance of 11 leaves 0.500. The checkout compares the order total with the
+exact balance and sends an order the balance does not cover to Stripe, so a
+checkout never takes the balance below zero. Rows written before this rule
+(whole-unit debits) are not rewritten.
+
+`GET /billing/balance` returns `credit_micro` (the exact balance, an
+integer), `credit_baisa` (it divided by 1000, rounded down) and `credit_omr`
+(it divided by 1000000, rounded down); each entry's `amount_baisa` and
+`amount_omr` are the row's value rounded down the same way. The checkout
+response's `credit_balance` is the whole-OMR view of what is left, rounded
+down.
 
 ### Overage mode — capped or grow
 
