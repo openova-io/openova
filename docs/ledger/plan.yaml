@@ -23237,16 +23237,20 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F 'Unfreezes: application-controller' docs/adr/0020-service-model-classes-and-capability-contracts.md"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(mktemp)\" && cd core/controllers && NO_COLOR=1 go test -count=1 -v ./application/internal/render/ > \"$out\" 2>&1 && test \"$(grep -c -E '^--- PASS: TestFanoutHRs_SVC140_EveryHRCarriesTheTestStanza ' \"$out\")\" = 1 && test \"$(grep -c -E '^    --- PASS: TestFanoutHRs_SVC140_EveryHRCarriesTheTestStanza/' \"$out\")\" = 3 && test \"$(grep -c -E '^--- FAIL' \"$out\")\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Every HelmRelease rendered for an Application runs its function test. Precondition: python3 scripts/plan.py state FND-120 --no-fetch prints merged. Trailer Decision: ADR-0020.'
+  delivers: Every HelmRelease that the application controller renders for an Application carries spec.test with enable true and ignoreFailures true, on every leg of every topology and in the region file each region applies, so Flux runs the chart's function test after each install and upgrade and a failed test changes neither the release's Ready condition nor its remediation.
 - id: SVC-150
   title: 'One generator, part 1: embedded and console catalogue'
   area: SVC
