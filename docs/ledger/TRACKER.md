@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T06:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-29T06:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T06:02 | [#9201](https://github.com/openova-io/openova/pull/9201) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:48 | [#9200](https://github.com/openova-io/openova/pull/9200) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:28 | [#9198](https://github.com/openova-io/openova/pull/9198) | #7087 | docs(ledger): plan update |
+| 2026-11-29T06:07 | [#9197](https://github.com/openova-io/openova/pull/9197) | #9187 | The LLM gateway waits for its Redis before it starts (the th |
 | 2026-11-29T05:15 | [#9195](https://github.com/openova-io/openova/pull/9195) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:46 | [#9194](https://github.com/openova-io/openova/pull/9194) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:30 | [#9193](https://github.com/openova-io/openova/pull/9193) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
 | 2026-11-28T19:03 | [#9163](https://github.com/openova-io/openova/pull/9163) | #7087 | docs(ledger): plan update |
 | 2026-11-28T21:24 | [#9162](https://github.com/openova-io/openova/pull/9162) | #9061 | The secrets store's restore drill fails: the bucket path of  |
-| 2026-11-28T21:24 | [#9161](https://github.com/openova-io/openova/pull/9161) | #9112 | A new Organization stays at tenant_registered: the isolation |
-| 2026-11-28T18:05 | [#9160](https://github.com/openova-io/openova/pull/9160) | #7087 | docs(ledger): plan update |
 
 ---
 
