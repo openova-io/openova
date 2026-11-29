@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T09:45:03Z` |
+| Last refreshed | `2026-11-29T10:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8831](https://github.com/openova-io/openova/issues/8831) | ACC-101 Delete the fabricated session surface in the API and the console | Other |
 | [#8838](https://github.com/openova-io/openova/issues/8838) | AIP-109 The old gateway's values drop a commented channel example that names the | Other |
 | [#8842](https://github.com/openova-io/openova/issues/8842) | SOV-170 The Sovereign repository is seeded at bootstrap and serves the root | Other |
 | [#8845](https://github.com/openova-io/openova/issues/8845) | CMP-064 Validate policies to ValidatingPolicy, batch 3 (7 policies) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9224](https://github.com/openova-io/openova/issues/9224) | CTL-120 Fleet intent path and its Kustomization | Other |
 | [#9227](https://github.com/openova-io/openova/issues/9227) | CMP-045 Posture routes and the change stream | Other |
 | [#9228](https://github.com/openova-io/openova/issues/9228) | SEC-242 Roll-out: platform/stalwart-tenant | Other |
+| [#9234](https://github.com/openova-io/openova/issues/9234) | INF-160 Install bp-machine-operations; flip INF-G02 | Other |
 
 ---
 
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T09:45 | [#9231](https://github.com/openova-io/openova/pull/9231) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:23 | [#9226](https://github.com/openova-io/openova/pull/9226) | #7087 | docs(ledger): plan update |
+| 2026-11-29T09:49 | [#9225](https://github.com/openova-io/openova/pull/9225) | #9224 | feat(controllers): add the fleet intent path and its Kustomi |
 | 2026-11-29T09:10 | [#9223](https://github.com/openova-io/openova/pull/9223) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:25 | [#9221](https://github.com/openova-io/openova/pull/9221) | #9205 | fix(plan): a dependency counts as done when it is merged (FN |
 | 2026-11-29T09:31 | [#9220](https://github.com/openova-io/openova/pull/9220) | #9216 | test(application): every HelmRelease rendered for an Applica |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-29T03:45 | [#9185](https://github.com/openova-io/openova/pull/9185) | #7087 | docs(ledger): plan update |
 | 2026-11-29T03:57 | [#9184](https://github.com/openova-io/openova/pull/9184) | #9183 | feat(svc): kit slot 63 installs the one platform instance of |
 | 2026-11-29T03:21 | [#9182](https://github.com/openova-io/openova/pull/9182) | #7087 | docs(ledger): plan update |
-| 2026-11-29T01:23 | [#9181](https://github.com/openova-io/openova/pull/9181) | #7087 | docs(ledger): plan update |
-| 2026-11-29T00:45 | [#9180](https://github.com/openova-io/openova/pull/9180) | #9178 | test(secrets): the secrets-store driver Blueprint proves its |
 
 ---
 
