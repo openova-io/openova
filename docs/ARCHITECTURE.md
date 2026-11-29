@@ -608,13 +608,14 @@ post-upgrade hook was refused `exceeded quota: plan-quota` for 14h+, wedging
 every release that depends on `bp-keycloak`. The organization-controller now
 renders, with the boundary: PriorityClass `catalyst-org-platform` (value
 1000000, `preemptionPolicy: Never`, identical in every Organization's tree,
-never pruned); a namespaced Kyverno Policy `org-platform-scope` that stamps it
+never pruned); a Kyverno `NamespacedMutatingPolicy` `org-platform-scope` that stamps it
 at Pod CREATE on every platform pod by the labels the charts already carry
 (`vcluster-0`, `bp-keycloak` incl. its bitnami `keycloak-config-cli` hook —
 which has no `priorityClassName` knob, and Helm 3 post-renders no hook — the
 bp-newapi / bp-openclaw / bp-agenity / oidc-gate pods and hook Jobs, the
 newapi CNPG pods), excluding every pod synced out of the vCluster and the
-openclaw per-user pods, and refusing a synced pod that claims the class;
+openclaw per-user pods, and a `NamespacedValidatingPolicy`
+`org-platform-scope-synced-pods` refusing a synced pod that claims the class;
 `platform-quota` scoped `PriorityClass In [catalyst-org-platform]` = vcluster-0
 + platform stack + transient headroom (largest hook pod + one surge replica):
 5080m / 7808Mi requests, 5460m / 9312Mi limits on every plan; and `plan-quota`

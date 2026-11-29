@@ -2370,6 +2370,8 @@ func funcs() template.FuncMap {
 		"quote": func(s string) string { return fmt.Sprintf("%q", s) },
 		// join renders a string list as a YAML flow sequence body.
 		"join": func(ss []string) string { return strings.Join(ss, ", ") },
+		// celList renders a string list as the body of a CEL list literal.
+		"celList": func(ss []string) string { return "'" + strings.Join(ss, "', '") + "'" },
 	}
 }
 
