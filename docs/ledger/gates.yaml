@@ -331,7 +331,7 @@ checks:
 - id: AIP-G06
   title: Simulation back end installed, truthful and fenced
   owner: AIP
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
@@ -394,12 +394,13 @@ checks:
 - id: AIP-G13
   title: Simulation credential route
   owner: AIP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Simulation credential route
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g13.go
   delivered_by: AIP-135
 - id: AIP-G14
   title: Incident screens
