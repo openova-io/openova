@@ -19,11 +19,18 @@
 # commit to this file (the switch-over to self-hosted serving is one).
 #
 # dependsOn: bp-cilium (the CiliumNetworkPolicies and the global Service),
-# bp-nats-jetstream (the bus the meter publishes to), bp-catalyst-platform
-# (catalyst-api, which serves the signer key set), bp-axon (the simulation
+# bp-nats-jetstream (the bus the meter publishes to), bp-axon (the simulation
 # back end) and bp-model-gateway-controller (slot 81a: the CRDs, the
-# controller and the Namespace), each pinned to flux-system. The chart comes
-# through the HelmRepository bp-flux of slot 03 (the same OCI registry).
+# controller and the Namespace), each pinned to flux-system. Every one of
+# them is Ready in every region. Not bp-catalyst-platform, although
+# catalyst-api serves the signer key set: that release is suspended in every
+# other region (SECONDARY_HR_SUSPEND), so this one would never be Ready there
+# and the global Service model-gateway would never be made (the trap
+# 13d-bp-openova-mcp.yaml records). The install does not need catalyst-api: the
+# controller fetches the key set at run time and keeps it 5 minutes. The render
+# test (R11) fails on a dependency, direct or through another release, that the
+# kit suspends in some region or does not hold. The chart comes through the
+# HelmRepository bp-flux of slot 03 (the same OCI registry).
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -42,8 +49,6 @@ spec:
     - name: bp-cilium
       namespace: flux-system
     - name: bp-nats-jetstream
-      namespace: flux-system
-    - name: bp-catalyst-platform
       namespace: flux-system
     - name: bp-axon
       namespace: flux-system

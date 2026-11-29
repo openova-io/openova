@@ -77,7 +77,9 @@ The largest value of field over the aliases whose backend is key ("" for every a
 Every value the gateway part reads is checked here; a wrong one fails the
 render with the name of the value. The rule of the model contract (section 2):
 an alias that names a disabled back end, two aliases of one name, and an empty
-auth.issuer while secondary is false each fail the render.
+auth.issuer while secondary is false each fail the render. Every template
+includes it first: Helm renders the templates one by one and stops at the
+first error, so a wrong value is named before a template trips over it.
 */}}
 {{- define "model-gateway.validate" -}}
 {{- if not (kindIs "bool" .Values.crdsAndController) }}
@@ -100,7 +102,7 @@ auth.issuer while secondary is false each fail the render.
 {{- if not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+/[^ ]+$" (toString .Values.auth.jwksURL)) }}
 {{- fail (printf "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not %q" (toString .Values.auth.jwksURL)) }}
 {{- end }}
-{{- if or (not (kindIs "map" .Values.backends)) (not .Values.backends) }}
+{{- if or (not (kindIs "map" .Values.backends)) (not (hasKey (.Values.backends | default dict) "simulation")) (not (hasKey (.Values.backends | default dict) "selfhosted")) (not (hasKey (.Values.backends | default dict) "stub")) }}
 {{- fail "backends must map simulation, selfhosted and stub to a back end" }}
 {{- end }}
 {{- range $key, $b := .Values.backends }}
@@ -122,6 +124,9 @@ auth.issuer while secondary is false each fail the render.
 {{- fail (printf "backends.%s.url must be http://<service>.<namespace>.svc.cluster.local:<port>, not %q" $key (toString $b.url)) }}
 {{- end }}
 {{- end }}
+{{- if and .Values.backends.stub (not (regexMatch "^http://model-stub[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:8081$" (toString .Values.backends.stub.url))) }}
+{{- fail (printf "backends.stub.url must be http://model-stub.<namespace>.svc.cluster.local:8081, the Service and port of the stub this chart renders, not %q" (toString .Values.backends.stub.url)) }}
+{{- end }}
 {{- if or (not (kindIs "slice" .Values.aliases)) (lt (len .Values.aliases) 1) (gt (len .Values.aliases) 16) }}
 {{- fail "aliases must list 1 to 16 aliases" }}
 {{- end }}
@@ -136,8 +141,8 @@ auth.issuer while secondary is false each fail the render.
 {{- fail (printf "aliases[%s].%s is not a field of an alias" $name $field) }}
 {{- end }}
 {{- end }}
-{{- if not (regexMatch "^[a-z][a-z0-9-]{1,31}$" $name) }}
-{{- fail (printf "aliases: the name %q does not match ^[a-z][a-z0-9-]{1,31}$" $name) }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{0,30}[a-z0-9]$" $name) }}
+{{- fail (printf "aliases: the name %q does not match ^[a-z][a-z0-9-]{0,30}[a-z0-9]$" $name) }}
 {{- end }}
 {{- if hasKey $seen $name }}
 {{- fail (printf "aliases: two aliases are named %s" $name) }}
@@ -150,8 +155,8 @@ auth.issuer while secondary is false each fail the render.
 {{- if not $b.enabled }}
 {{- fail (printf "aliases[%s] names the disabled back end %s" $name (toString .backend)) }}
 {{- end }}
-{{- if or (not (kindIs "string" .upstreamModel)) (eq .upstreamModel "") (regexMatch "[\"\\\\]" (toString .upstreamModel)) }}
-{{- fail (printf "aliases[%s].upstreamModel must be a model name" $name) }}
+{{- if or (not (kindIs "string" .upstreamModel)) (not (regexMatch "^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$" (toString .upstreamModel))) }}
+{{- fail (printf "aliases[%s].upstreamModel must be a model name of ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$ (no quote, backslash or space), not %q" $name (toString .upstreamModel)) }}
 {{- end }}
 {{- $fb := toString .firstByteTimeoutSeconds }}
 {{- if or (not (regexMatch "^[1-9][0-9]*$" $fb)) (lt (int $fb) 10) (gt (int $fb) 1800) }}

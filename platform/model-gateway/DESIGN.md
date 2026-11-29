@@ -26,7 +26,7 @@ Each `AgentgatewayModel` (one per alias) has the Custom provider with `providerO
 
 ## Time-outs
 
-`AgentgatewayModel` has no time-out field. The Gateway's policy sets the time until response headers (the largest `firstByteTimeoutSeconds`) and the gap between body frames (the largest `requestTimeoutSeconds`); a policy on each meter Service sets the request time-out of that back end (the largest `requestTimeoutSeconds` of its aliases). Aliases that share a back end share its time-outs; one meter Service per alias would lift that and was not chosen, because the contract names one meter Service per back end.
+`AgentgatewayModel` has no time-out field, and the policy field of the time until response headers (`traffic.timeouts.request`) may target a Gateway, a listener or a route but not a Service. So the Gateway's policy sets that time for the whole gateway (the largest `firstByteTimeoutSeconds` of all aliases) and the gap between body frames (the largest `requestTimeoutSeconds` of all aliases); a policy on each meter Service sets the request deadline of that back end (`backend.http.requestTimeout`, the largest `requestTimeoutSeconds` of its aliases). A first-byte time-out per back end or per alias is not offered by the API; one meter Service per alias would only split the deadline and was not chosen, because the contract names one meter Service per back end.
 
 ## Images
 

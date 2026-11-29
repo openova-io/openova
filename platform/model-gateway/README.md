@@ -8,7 +8,7 @@ The model gateway: the one front door of the model plane of a Sovereign, built o
 
 1. Verifies the agent token of every request (RS256 against the signer key set of catalyst-api, `iss` equal to `https://console.<sovereign-fqdn>`, `aud` containing `model-gateway`, expiry). A request without a valid token gets 401 and reaches no meter.
 2. Maps the alias the caller names as `model` to its back end and its upstream model name. `GET /v1/models` lists each alias with `owned_by` equal to its back-end key (`simulation`, `selfhosted` or `stub`).
-3. Sets the identity headers `x-openova-organization`, `x-openova-principal`, `x-openova-principal-kind` and `x-openova-alias` from the verified token, replacing what the caller sent, and keeps or makes `x-request-id`, which the answer carries too.
+3. Sets the identity headers `x-openova-organization`, `x-openova-principal`, `x-openova-principal-kind` and `x-openova-alias` from the verified token, replacing what the caller sent, and keeps or makes `x-request-id`, which the answer carries too. A request that names no model gets an empty `x-openova-alias`, never a made-up name, and the meter refuses it (400 `missing_identity`) without a usage event.
 4. Sends the request through the meter `model-meter` (`core/services/model-meter`), which publishes one usage event `catalyst.usage.recorded.v1` per answered request and spools it on its own claim when the bus is away.
 
 ## Two kit slots, one chart
@@ -43,13 +43,13 @@ The render fails, naming the value, when an alias names a disabled back end, whe
 ## Operational notes
 
 - **Placement.** One model plane per Sovereign, in the host cluster of the primary region; other regions reach it through the global Service, Organization vclusters through a replicated host Service (AIP-170).
-- **Fence.** The gateway admits port 8080 from every Pod of the mesh; the meter admits its proxy port from the gateway's Pods only (so no other Pod can assert an identity to it) and its admin port 9090 from Prometheus only; the stub admits the meter only. The meter dials DNS, its back ends and the bus, nothing else.
+- **Fence.** The gateway admits port 8080 from every Pod of the mesh; the meter admits its proxy port from the gateway's Pods only (so no other Pod can assert an identity to it) and its admin port 9090 from Prometheus only; the stub admits the meter only. The meter dials DNS, its back ends and the bus, nothing else. Cilium judges the Pod port after the Service is translated, so the meter's rule for a back end holds the port of its `url`, which must be the port its Pods listen on: the stub's is fixed at 8081 (the render refuses another), Axon's Service port 3000 is its Pod port.
 - **Images.** The meter and the stub run `ghcr.io/openova-io/openova/services-model-meter` by digest (built by `services-build.yaml`; `build-bp-model-gateway.yaml` writes each new digest of main into `chart/values.yaml` and releases the chart). The proxy and the controller come from `ghcr.io/agentgateway` through the Harbor proxy, by digest.
 - **Backups.** No state to back up: the meter's spool holds events not yet acknowledged by the bus and drains itself.
 - **No Secret.** The chart renders no Secret object and holds no provider credential.
 
 ## Limits
 
-- Time-outs are per back end, not per alias: the gateway has no time-out per model, so aliases that share a back end share the largest `firstByteTimeoutSeconds` and `requestTimeoutSeconds` among them (spike AIP-010, point 6).
+- Time-outs are not per alias: the gateway has no time-out per model (spike AIP-010, point 6). The time until the response headers is one value for the whole gateway, the largest `firstByteTimeoutSeconds` of all aliases: the gateway sets that time-out only on a Gateway, a listener or a route, never on a back end. The gap between two frames of the body is one value for the whole gateway too, the largest `requestTimeoutSeconds` of all aliases. Each back end has its own request deadline, the largest `requestTimeoutSeconds` of the aliases of that back end.
 - The Anthropic Messages route is not offered (AIP-260 adds it with its first caller); virtual keys are not built (AIP-270).
 - A secondary region keeps the controller of slot 81a running idle: the chart's dependency cannot follow `secondary`.

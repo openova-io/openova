@@ -1,3 +1,4 @@
+{{- include "model-gateway.validate" . }}
 {{- /*
 One model of the gateway per alias, primary region only. A caller names the
 alias as model; the gateway sends the request to the meter Service of the

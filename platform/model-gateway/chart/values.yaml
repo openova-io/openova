@@ -42,14 +42,19 @@ backends:
     url: http://vllm.vllm.svc.cluster.local:8000
     enabled: false
   stub:
+    # The stub this chart renders: Service model-stub, port 8081.
     url: http://model-stub.model-gateway.svc.cluster.local:8081
     enabled: true
 
-# 1 to 16 aliases, each a model of the gateway. name: ^[a-z][a-z0-9-]{1,31}$,
+# 1 to 16 aliases, each a model of the gateway. name: ^[a-z][a-z0-9-]{0,30}[a-z0-9]$,
 # unique. backend: a key of backends that is enabled. upstreamModel: the model
-# name sent to the back end. firstByteTimeoutSeconds 10..1800 and
-# requestTimeoutSeconds 30..3600: the gateway applies them per back end, the
-# largest value of the aliases that share it (README.md, Limits).
+# name sent to the back end, ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$.
+# firstByteTimeoutSeconds 10..1800 and requestTimeoutSeconds 30..3600: the
+# gateway has no time-out per alias. The time until the response headers is
+# one value for the whole gateway, the largest firstByteTimeoutSeconds of all
+# aliases; the gap between two frames of the body is the largest
+# requestTimeoutSeconds of all aliases; and each back end's request deadline
+# is the largest requestTimeoutSeconds of its aliases (README.md, Limits).
 aliases:
   - name: agent-default
     backend: simulation

@@ -1,3 +1,4 @@
+{{- include "model-gateway.validate" . }}
 {{- /*
 model-meter, primary region only: the reverse proxy between the gateway and
 every back end (core/services/model-meter, subcommand serve). It takes the

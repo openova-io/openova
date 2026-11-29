@@ -1,3 +1,4 @@
+{{- include "model-gateway.validate" . }}
 {{- /*
 The meter's metrics (/metrics on the admin port: requests, tokens per
 principal, events published, spooled and dropped), primary region only.

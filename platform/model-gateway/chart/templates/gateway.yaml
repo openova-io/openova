@@ -1,3 +1,4 @@
+{{- include "model-gateway.validate" . }}
 {{- /*
 The gateway (agentgateway), primary region only: one Gateway with one listener,
 llm, on port 8080, whose models are the AgentgatewayModel objects of this

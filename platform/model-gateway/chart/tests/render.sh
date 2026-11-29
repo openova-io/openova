@@ -11,20 +11,23 @@
 #
 #   R1  the kinds of each part and region; no Secret, route or node port; the
 #       CRDs only in the release of 81a, objects of their kinds only in 81
-#   R2  the refusals, among them the rule of the model contract section 2: an
-#       alias naming a disabled back end, two aliases of one name, auth.issuer
-#       empty while secondary is false
+#   R2  the refusals, every one of templates/_helpers.tpl (the test fails when
+#       one has no case here), among them the rule of the model contract
+#       section 2: an alias naming a disabled back end, two aliases of one
+#       name, auth.issuer empty while secondary is false
 #   R3  one model per alias: owned_by (providerOverride) the back-end key, the
-#       meter Service of that back end, model renamed to upstreamModel
+#       meter Service of that back end, the one format Completions, model
+#       renamed to upstreamModel
 #   R4  the token policy: issuer, audience, the key set of catalyst-api
-#   R5  the identity headers and x-request-id
+#   R5  the identity headers and x-request-id; no made-up alias
 #   R6  the meter: replicas, spool claim, image, BACKENDS, bus, event source
 #   R7  the Services: one meter Service per enabled back end, the stub, and in
 #       every other region the global Service model-gateway alone
 #   R8  the parameters object and the Gateway
 #   R9  the timeouts
-#   R10 the CiliumNetworkPolicies
-#   R11 the controller part and the two slots
+#   R10 the CiliumNetworkPolicies, and the render the DNS guard makes of them
+#   R11 the controller part and the two slots: each slot waits only for
+#       releases of the kit that are Ready in every region
 #   R12 the ServiceMonitor only where its kind is served
 #   R13 every image by digest, through the Harbor proxy or from openova-io
 #
@@ -33,6 +36,9 @@
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+REPO="$(cd "$CHART_DIR/../../.." && pwd)"
+# The kit the slots join: R11 reads every HelmRelease of it.
+KIT_DIR="$REPO/clusters/_template/bootstrap-kit"
 KIT="$CHART_DIR/tests/kit"
 SLOT="$KIT/81-bp-model-gateway.yaml"
 SLOT_A="$KIT/81a-bp-model-gateway-controller.yaml"
@@ -45,6 +51,7 @@ die() { echo "FAIL: $1" >&2; exit 1; }
 # is <what> <got> <want>
 is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: got '$2', want '$3'"; fi; }
 [ -f "$SLOT" ] && [ -f "$SLOT_A" ] || die "the slot files $SLOT and $SLOT_A must exist"
+[ -f "$KIT_DIR/kustomization.yaml" ] || die "the kit $KIT_DIR must exist"
 
 # The chart needs its dependencies built; a lock this build wrote is removed
 # again, so the chart is left as found.
@@ -85,6 +92,8 @@ doc() { K="$2" N="${3:-}" yq 'select(.kind == strenv(K) and (strenv(N) == "" or 
 count() { K="$2" yq -N 'select(.kind == strenv(K)) | .kind' "$1" | grep -c -x -F -- "$2" || true; }
 kinds() { yq -N '.kind' "$1" | grep -v -x null | sort | tr '\n' ' '; }
 # refuses <message part> <values file> [<helm args...>]: the gateway part fails and names the reason.
+# Every refusal seen is kept in refusals.err, where R2 looks up each refusal of _helpers.tpl.
+: > "$TMP/refusals.err"
 refuses() {
   local want=$1 values=$2
   shift 2
@@ -92,6 +101,7 @@ refuses() {
     fail "the render passed (want a refusal naming: $want)"
   elif grep -q -F -- "$want" "$TMP/refused.err"; then
     pass "refused: $want"
+    cat "$TMP/refused.err" >> "$TMP/refusals.err"
   else
     fail "the refusal does not name '$want': $(cat "$TMP/refused.err")"
   fi
@@ -107,12 +117,13 @@ is "slot 81 in the primary region renders the gateway, the meter and the stub" "
   "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
+exposed=0
 for f in "$TMP/ctl.yaml" "$G" "$TMP/sec.yaml"; do
-  if grep -q -x -E 'kind: (Secret|Ingress|HTTPRoute|GRPCRoute)' "$f"; then fail "$(basename "$f") renders a Secret or a route"; fi
-  if grep -q -E '^ *nodePort:' "$f"; then fail "$(basename "$f") renders a node port"; fi
+  if grep -q -x -E 'kind: (Secret|Ingress|HTTPRoute|GRPCRoute)' "$f"; then fail "$(basename "$f") renders a Secret or a route"; exposed=1; fi
+  if grep -q -E '^ *nodePort:' "$f"; then fail "$(basename "$f") renders a node port"; exposed=1; fi
   is "every Service of $(basename "$f") is ClusterIP" "$(doc "$f" Service | yq -N '.spec.type' | sort -u | tr '\n' ' ')" "ClusterIP "
 done
-pass "no render holds a Secret object, a route or a node port"
+[ "$exposed" = 1 ] || pass "no render holds a Secret object, a route or a node port"
 is "the CRDs are in no render of slot 81" "$(count "$G" CustomResourceDefinition) $(count "$TMP/sec.yaml" CustomResourceDefinition)" "0 0"
 is "no object of an agentgateway kind is in the render of slot 81a" "$(yq -N '.apiVersion' "$TMP/ctl.yaml" | grep -c '^agentgateway.dev/' || true)" "0"
 is "the CRDs of slot 81a are the four of agentgateway, among them the three kinds slot 81 uses" \
@@ -120,6 +131,11 @@ is "the CRDs of slot 81a are the four of agentgateway, among them the three kind
   "AgentgatewayBackend AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy "
 
 echo "[bp-model-gateway] R2: the refusals"
+# Every image by digest: the two digests the gateway part reads.
+refuses "meter.image.digest must be sha256:<64 hex digits>, not \"sha256:abc\"" "$(edited '.meter.image.digest = "sha256:abc"')"
+refuses "meter.image.digest must be sha256:<64 hex digits>, not \"\"" "$(edited '.meter.image.digest = ""')"
+refuses "proxy.image.digest must be sha256:<64 hex digits>, not \"v1.7.0\"" "$(edited '.proxy.image.digest = "v1.7.0"')"
+refuses "meter.image.repository is required" "$(edited '.meter.image.repository = ""')"
 refuses "names the disabled back end selfhosted" "$(edited '.aliases[2].backend = "selfhosted"')"
 refuses "two aliases are named agent-default" "$(edited '.aliases[1].name = "agent-default"')"
 refuses "auth.issuer is required when secondary is false" "$(edited '.auth.issuer = ""')"
@@ -138,6 +154,38 @@ refuses "auth.audience is the constant model-gateway" "$(edited '.auth.audience 
 refuses "meter.replicas must be a whole number from 1 to 5" "$(edited '.meter.replicas = 6')"
 refuses "secondary must be true or false" "$(edited '.secondary = "maybe"')"
 refuses "crdsAndController must be true or false" "$(edited '.crdsAndController = "maybe"')"
+refuses "auth.issuer must be https://<host>, not \"http://console.$FQDN\"" "$(edited ".auth.issuer = \"http://console.$FQDN\"")"
+refuses "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not \"https://catalyst-api/jwks\"" "$(edited '.auth.jwksURL = "https://catalyst-api/jwks"')"
+refuses "backends must map simulation, selfhosted and stub to a back end" "$(edited '.backends = null')"
+refuses "backends must map simulation, selfhosted and stub to a back end" "$(edited '.backends.stub = null')"
+refuses "backends.stub must be {url, enabled}" "$(edited '.backends.stub = "model-stub"')"
+refuses "backends.stub.port is not a field of a back end (url, enabled)" "$(edited '.backends.stub.port = 8081')"
+refuses "backends.simulation.enabled must be true or false" "$(edited '.backends.simulation.enabled = "maybe"')"
+refuses "backends.simulation.url must be http://<service>.<namespace>.svc.cluster.local:<port>, not \"http://axon:3000\"" "$(edited '.backends.simulation.url = "http://axon:3000"')"
+refuses "backends.stub.url must be http://model-stub.<namespace>.svc.cluster.local:8081, the Service and port of the stub this chart renders, not \"http://model-stub.model-gateway.svc.cluster.local:9000\"" "$(edited '.backends.stub.url = "http://model-stub.model-gateway.svc.cluster.local:9000"')"
+refuses "aliases must list 1 to 16 aliases" "$(edited '.aliases = []')"
+refuses "aliases must list 1 to 16 aliases" "$(edited '.aliases = .aliases + .aliases + .aliases + .aliases + .aliases + .aliases')"
+refuses "aliases: every entry must be {name, backend, upstreamModel, firstByteTimeoutSeconds, requestTimeoutSeconds}" "$(edited '.aliases[0] = "agent-default"')"
+refuses "aliases: the name \"agent-\" does not match" "$(edited '.aliases[0].name = "agent-"')"
+refuses "aliases[agent-default].backend \"other\" is not a back end (simulation, selfhosted, stub)" "$(edited '.aliases[0].backend = "other"')"
+# A quote character in upstreamModel would end the quoted CEL string of models.yaml: refused by name.
+refuses "aliases[agent-default].upstreamModel must be a model name of ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}\$ (no quote, backslash or space), not \"sim'default\"" "$(edited ".aliases[0].upstreamModel = \"sim'default\"")"
+refuses "aliases[agent-fast].upstreamModel must be a model name" "$(edited '.aliases[1].upstreamModel = "sim\"fast"')"
+refuses "aliases[agent-fast].upstreamModel must be a model name" "$(edited '.aliases[1].upstreamModel = "sim\\fast"')"
+refuses "aliases[conformance-echo].upstreamModel must be a model name" "$(edited '.aliases[2].upstreamModel = ""')"
+refuses "meter.spoolSize must be a quantity in Mi or Gi, not \"1G\"" "$(edited '.meter.spoolSize = "1G"')"
+refuses "meter.natsURL must be nats://<service>.<namespace>.svc.cluster.local:<port>, not \"nats://nats:4222\"" "$(edited '.meter.natsURL = "nats://nats:4222"')"
+refuses "imagePullSecrets must name at least one pull secret" "$(edited '.imagePullSecrets = []')"
+refuses "fluxRelease.name and fluxRelease.namespace name the HelmRelease of slot 81" "$(edited '.fluxRelease.name = ""')"
+# Every refusal of _helpers.tpl has a case above: the longest literal part of its message is in a refusal seen.
+sed -n -e 's/^.*{{- fail (printf "\([^"]*\)".*$/\1/p' -e 's/^.*{{- fail "\([^"]*\)".*$/\1/p' "$CHART_DIR/templates/_helpers.tpl" > "$TMP/formats.txt"
+is "every refusal of _helpers.tpl is read as one message" "$(wc -l < "$TMP/formats.txt" | tr -d ' ')" "$(grep -c -F '{{- fail ' "$CHART_DIR/templates/_helpers.tpl")"
+awk -F '%[sqd]' '{ best = ""; for (i = 1; i <= NF; i++) if (length($i) > length(best)) best = $i; print best }' "$TMP/formats.txt" > "$TMP/parts.txt"
+untested=0
+while IFS= read -r part; do
+  if ! grep -q -F -- "$part" "$TMP/refusals.err"; then fail "the refusal of _helpers.tpl with '$part' has no case in R2"; untested=1; fi
+done < "$TMP/parts.txt"
+[ "$untested" = 1 ] || pass "each of the $(wc -l < "$TMP/formats.txt" | tr -d ' ') refusals of _helpers.tpl has a case in R2"
 
 echo "[bp-model-gateway] R3: one model per alias"
 n_alias="$(yq '.aliases | length' "$V")"
@@ -148,9 +196,9 @@ while [ "$i" -lt "$n_alias" ]; do
   backend="$(yq ".aliases[$i].backend" "$V")"
   upstream="$(yq ".aliases[$i].upstreamModel" "$V")"
   doc "$G" AgentgatewayModel "$name" > "$TMP/model.yaml"
-  is "model $name: owned_by is its back end, through the meter Service of it on 8080" \
-    "$(yq '.spec.provider + " " + .spec.custom.providerOverride + " " + .spec.custom.backendRef.name + " " + (.spec.custom.backendRef.port | tostring) + " " + .spec.custom.formats[0].type' "$TMP/model.yaml")" \
-    "Custom $backend meter-$backend 8080 Completions"
+  is "model $name: owned_by is its back end, through the meter Service of it on 8080, one format Completions (no Anthropic Messages)" \
+    "$(yq '.spec.provider + " " + .spec.custom.providerOverride + " " + .spec.custom.backendRef.name + " " + (.spec.custom.backendRef.port | tostring) + " " + (.spec.custom.formats | length | tostring) + " " + .spec.custom.formats[0].type' "$TMP/model.yaml")" \
+    "Custom $backend meter-$backend 8080 1 Completions"
   is "model $name: model is renamed to $upstream by a final transformation" \
     "$(yq '.spec.policies.finalTransformations[0].field + " " + .spec.policies.finalTransformations[0].expression + " " + (.spec.policies | has("transformations") | tostring)' "$TMP/model.yaml")" \
     "model \"$upstream\" false"
@@ -177,7 +225,9 @@ hdr() { H="$1" yq '.spec.traffic.transformation.request.set[] | select(.name == 
 is "x-openova-organization from org_id" "$(hdr x-openova-organization)" "jwt.org_id"
 is "x-openova-principal from agent" "$(hdr x-openova-principal)" "jwt.agent"
 is "x-openova-principal-kind is agent" "$(hdr x-openova-principal-kind)" "'agent'"
-is "x-openova-alias is the model the caller named" "$(hdr x-openova-alias)" "default(llm.requestModel, 'unknown')"
+# No made-up alias: a request that names no model gets an empty header, which the meter refuses
+# (core/services/model-meter/meter/meter_test.go, TestEmptyIdentityHeaderGets400).
+is "x-openova-alias is the model the caller named, else empty" "$(hdr x-openova-alias)" "default(llm.requestModel, '')"
 rid="$(hdr x-request-id)"
 case "$rid" in
   *'matches("^[A-Za-z0-9._-]{8,64}$")'*'request.headers["x-request-id"] : uuid()') pass "x-request-id keeps a valid caller value, else a new one" ;;
@@ -256,9 +306,9 @@ is "the Gateway: class agentgateway, the parameters object, one listener llm on 
 
 echo "[bp-model-gateway] R9: the timeouts"
 maxof() { sort -n | tail -n 1; }
-is "until the headers the largest first-byte time-out, between frames the largest request time-out" \
-  "$(doc "$G" AgentgatewayPolicy model-timeouts | yq '.spec.traffic.timeouts.request + " " + .spec.traffic.timeouts.responseIdle')" \
-  "$(yq '.aliases[].firstByteTimeoutSeconds' "$V" | maxof)s $(yq '.aliases[].requestTimeoutSeconds' "$V" | maxof)s"
+is "one value each for the whole gateway: until the headers the largest first-byte time-out of all aliases, between frames the largest request time-out" \
+  "$(doc "$G" AgentgatewayPolicy model-timeouts | yq '.spec.targetRefs[0].kind + "/" + .spec.targetRefs[0].name + " " + (.spec.targetRefs[0] | has("sectionName") | tostring) + " " + (.spec.targetRefs | length | tostring) + " " + .spec.traffic.timeouts.request + " " + .spec.traffic.timeouts.responseIdle')" \
+  "Gateway/model-gateway false 1 $(yq '.aliases[].firstByteTimeoutSeconds' "$V" | maxof)s $(yq '.aliases[].requestTimeoutSeconds' "$V" | maxof)s"
 for b in $(yq '.backends | to_entries | .[] | select(.value.enabled == true) | .key' "$V"); do
   is "back end $b: the largest request time-out of its aliases, on its meter Service" \
     "$(doc "$G" AgentgatewayPolicy "backend-timeout-$b" | yq '.spec.targetRefs[0].kind + "/" + .spec.targetRefs[0].name + " " + .spec.backend.http.requestTimeout')" \
@@ -283,6 +333,18 @@ is "the meter dials DNS, the namespace and port of each enabled back end, and th
 is "the stub: port 8081 from the meter Pods only" \
   "$(doc "$G" CiliumNetworkPolicy model-stub | yq '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + ":" + .spec.ingress[0].toPorts[0].ports[0].port + " " + (.spec.ingress | length | tostring)')" \
   "model-stub model-meter:8081 1"
+# The DNS guard (scripts/check-netpol-egress-completeness.py) renders the chart with three values over
+# the defaults, its entry of RENDER_VALUES; with them the chart renders what slot 81 gives the primary region.
+guard="$REPO/scripts/check-netpol-egress-completeness.py"
+is "the DNS guard renders this chart with crdsAndController, auth.issuer and meter.eventSource" \
+  "$(grep -c -F '    "platform/model-gateway/chart": ["crdsAndController=false", "auth.issuer=https://console.' "$guard" || true)" "1"
+render model-gateway --set crdsAndController=false --set "auth.issuer=https://console.$FQDN" \
+  --set "meter.eventSource=model-gateway/$FQDN/$REGION" > "$TMP/gw-guard.yaml"
+if cmp -s "$G" "$TMP/gw-guard.yaml"; then
+  pass "with those three values the chart renders the policies of slot 81 in the primary region, and all else of it"
+else
+  fail "the three values of the DNS guard do not render what slot 81 renders: $(diff "$G" "$TMP/gw-guard.yaml" | head -n 5)"
+fi
 
 echo "[bp-model-gateway] R11: the controller part and the two slots"
 doc "$TMP/ctl.yaml" Deployment > "$TMP/ctl-dep.yaml"
@@ -298,6 +360,41 @@ is "the Namespace model-gateway, baseline enforced" \
 is "slot 81 depends on slot 81a" \
   "$(A="$(yq ea 'select(.kind == "HelmRelease") | .metadata.name' "$SLOT_A")" yq ea 'select(.kind == "HelmRelease") | .spec.dependsOn[] | select(.name == strenv(A)) | .name' "$SLOT")" \
   "$(yq ea 'select(.kind == "HelmRelease") | .metadata.name' "$SLOT_A")"
+# Each slot is installed in every region, so it may wait only for releases that are Ready in every
+# region: none the kit suspends anywhere (suspend set, SECONDARY_HR_SUSPEND among the values: such a
+# release is never Ready where it is suspended), and none the kit does not hold; directly or through
+# another release. releases <files...>: one line per HelmRelease, "<name> <suspended> <dependency,...>".
+releases() {
+  yq -N 'select(.kind == "HelmRelease") | .metadata.name + " " + ((.spec.suspend // false) != false | tostring) + " " + ([.spec.dependsOn[].name] | join(","))' "$@" | sort -u
+}
+# unready <release> <releases file>: every release it waits for that is not Ready in every region, with the reason.
+unready() {
+  local seen=" " queue d row
+  queue="$(awk -v n="$1" '$1 == n { gsub(",", " ", $3); print $3 }' "$2")"
+  while [ -n "$(echo $queue)" ]; do
+    queue="$(echo $queue)"
+    d="${queue%% *}"
+    [ "$d" = "$queue" ] && queue="" || queue="${queue#* }"
+    case "$seen" in *" $d "*) continue ;; esac
+    seen="$seen$d "
+    row="$(awk -v n="$d" '$1 == n' "$2")"
+    if [ -z "$row" ]; then echo "$d (not a HelmRelease of the kit)"; continue; fi
+    [ "$(echo "$row" | awk '{ print $2 }')" != true ] || echo "$d (suspended in some region)"
+    queue="$queue $(echo "$row" | awk '{ gsub(",", " ", $3); print $3 }')"
+  done
+}
+releases "$KIT_DIR"/*.yaml "$SLOT" "$SLOT_A" > "$TMP/releases.txt"
+is "the kit names its releases suspended in some region, bp-catalyst-platform among them" \
+  "$(awk '$1 == "bp-catalyst-platform" { print $2 }' "$TMP/releases.txt")" "true"
+for s in "$SLOT" "$SLOT_A"; do
+  name="$(yq ea 'select(.kind == "HelmRelease") | .metadata.name' "$s")"
+  is "$name waits only for releases of the kit that are Ready in every region" "$(unready "$name" "$TMP/releases.txt" | tr '\n' ';')" ""
+done
+# The check sees the trap of 13d-bp-openova-mcp.yaml: slot 81 waiting for bp-catalyst-platform.
+yq '(select(.kind == "HelmRelease") | .spec.dependsOn) += [{"name": "bp-catalyst-platform", "namespace": "flux-system"}]' "$SLOT" > "$TMP/slot-trap.yaml"
+releases "$KIT_DIR"/*.yaml "$TMP/slot-trap.yaml" "$SLOT_A" > "$TMP/releases-trap.txt"
+is "a slot 81 that waits for bp-catalyst-platform is refused" \
+  "$(unready bp-model-gateway "$TMP/releases-trap.txt" | grep -c -x -F 'bp-catalyst-platform (suspended in some region)' || true)" "1"
 chart_name="$(yq '.name' "$CHART_DIR/Chart.yaml")"
 is "both slots install this chart, into model-gateway" \
   "$(yq ea 'select(.kind == "HelmRelease") | .spec.chart.spec.chart + " " + .spec.targetNamespace' "$SLOT_A") $(yq ea 'select(.kind == "HelmRelease") | .spec.chart.spec.chart + " " + .spec.targetNamespace' "$SLOT")" \

@@ -1,3 +1,4 @@
+{{- include "model-gateway.validate" . }}
 {{- /*
 The fence of the model plane, primary region only. Cilium (kit slot 01) is a
 dependency of slot 81.

@@ -1,3 +1,4 @@
+{{- include "model-gateway.validate" . }}
 {{- /*
 model-stub, primary region only and only while the back end stub is enabled:
 the scripted back end of the alias conformance-echo, for the gate checks that
