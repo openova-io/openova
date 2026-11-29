@@ -2,11 +2,11 @@
 
 | Merged to main | Deployed: running on hw307, not yet tested | Validated: passed the acceptance gate twice |
 |---|---|---|
-| **628** of 1,085 tasks · 1,740 of 3,231 points (54%) | **610** tasks · 1,692 points; 0 needed a hand change to run there | **3** tasks · 9 points |
+| **628** of 1,085 tasks · 1,740 of 3,234 points (54%) | **610** tasks · 1,692 points; 0 needed a hand change to run there | **3** tasks · 9 points |
 
 <sub>Gate coverage: 72 of 628 merged tasks are covered by a check.</sub>
 
-Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673) on candidate `rc/20261128T193956Z-2a14ae1`, was not made while the environment ran that candidate, so it counts for nothing here; the last gate run on candidate `rc/20261128T193956Z-2a14ae1`, [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673), ended failure.
+Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673) on candidate `rc/20261128T193956Z-2a14ae1`, was not made while the environment ran that candidate, so it counts for nothing here; the last gate run on candidate `rc/20261128T193956Z-2a14ae1`, [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784), ended failure.
 
 **Environment:** hw307 runs candidate `2a14ae1` since 28 Nov 21:22 UTC, installed with 0 hand changes, fired at 21:22, not ready yet.
 
@@ -25,7 +25,7 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 10:31 UTC on 29 Nov):
+**Today in five lines** (the 24 hours to 11:01 UTC on 29 Nov):
 
 1. **Fires: 1**, 0 could not finish by itself. hw307 (candidate 20261128T193956Z-2a14ae1) read ready by the engine API: 2026-11-28T22:38:22Z (02:38 Muscat) by the engine API: startedAt 2026-11-28T21:23:46Z, time to ready 1 h 14 min 36 s; retryCalls []; me-east-215-a 65/65, me-east-215-b-1 65/65
 2. **Installation:** A gate run on hw307 ended FAIL: J1 to J5 pass, 43 of 71 checks passed; it names candidate 20261128T111058Z-e9c89fc. A gate run on hw307 ended FAIL: J1 to J5 pass, 45 of 71 checks passed; it names candidate 20261128T143131Z-5aa9ca3. hw307 (candidate 20261128T193956Z-2a14ae1) read ready by the engine API: 2026-11-28T22:38:22Z (02:38 Muscat) by the engine API: startedAt 2026-11-28T21:23:46Z, time to ready 1 h 14 min 36 s; retryCalls []; me-east-215-a 65/65, me-east-215-b-1 65/65 A gate run on hw307 ended FAIL: J1 to J5 pass, 50 of 71 checks passed; it names candidate 20261128T193956Z-2a14ae1. A gate run on hw307 ended FAIL: J1 to J5 pass, 51 of 71 checks passed; it names candidate 20261128T193956Z-2a14ae1.
@@ -37,7 +37,7 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 10:31 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 11:01 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
@@ -685,20 +685,20 @@ hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov
 
 ## Right now
 
-Measured from GitHub at 10:31 UTC on 29 November 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 11:01 UTC on 29 November 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
-| **Overall completion** | **57.9%** of the tasks are merged (628 of 1085). By effort that is 56.4% (451 of 800 agent-hours). Proven on a live environment: 3 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
-| **Estimated time still needed** | About **343 running hours** until every task is merged (about 14 days if the agents run day and night). About **343 running hours** until every task is also proven on an environment. Agent effort still to spend: about 349 agent-hours. |
+| **Overall completion** | **57.9%** of the tasks are merged (628 of 1085). By effort that is 56.3% (451 of 801 agent-hours). Proven on a live environment: 3 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
+| **Estimated time still needed** | About **343 running hours** until every task is merged (about 14 days if the agents run day and night). About **343 running hours** until every task is also proven on an environment. Agent effort still to spend: about 350 agent-hours. |
 | How the estimate is made | Merged: 457 tasks are left; the last 12 hours merged 1.3 tasks an hour, lab results not counted, which gives 343 hours; the longest row of tasks that must follow one another is 24 long, at about 2 hours each, which gives 48 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
-| **Tokens used so far** | **52.3 billion** tokens, nearly all of them since 11 November: 3.2 billion to design the plan and 49.1 billion to carry it out so far. Of the total, 50.4 billion are re-reads of text the models had already read once, which is the cheap kind; 1687 million are text read for the first time and 222 million are text the models wrote. By model: Opus 5.5 41.9 billion, Fable 5.2 10.3 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $24,800. |
-| **Tokens still expected** | About **38 billion** more until every task is merged, which makes about 90 billion in all; 58% of that is spent. Basis: carrying out the plan has used 109 million tokens for each agent-hour of merged work, and 349 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **82%** of this week's allowance, 95 hours into the week (the week runs from 25 Nov 12:00 to 2 Dec 12:00 UTC). Over the last 6.0 hours the usage meter rose by 37 points. At that rise this account's allowance is used up around **29 Nov 13:00 UTC**, 3 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **11 accounts**; measured from the tokens of the last 24 hours it is 2.2. The two do not agree: the tokens counted on this machine explain about 39% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 3.5 weekly allowances by the token measure. |
+| **Tokens used so far** | **52.4 billion** tokens, nearly all of them since 11 November: 3.2 billion to design the plan and 49.2 billion to carry it out so far. Of the total, 50.5 billion are re-reads of text the models had already read once, which is the cheap kind; 1695 million are text read for the first time and 222 million are text the models wrote. By model: Opus 5.5 42.0 billion, Fable 5.2 10.3 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $24,900. |
+| **Tokens still expected** | About **38 billion** more until every task is merged, which makes about 91 billion in all; 58% of that is spent. Basis: carrying out the plan has used 109 million tokens for each agent-hour of merged work, and 350 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **86%** of this week's allowance, 95 hours into the week (the week runs from 25 Nov 12:00 to 2 Dec 12:00 UTC). Over the last 6.0 hours the usage meter rose by 40 points. At that rise this account's allowance is used up around **29 Nov 13:00 UTC**, 3 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **12 accounts**; measured from the tokens of the last 24 hours it is 2.3. The two do not agree: the tokens counted on this machine explain about 38% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 3.6 weekly allowances by the token measure. |
 | How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 9 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
 | Tasks merged to the main branch | **628 of 1085** |
-| Tasks with a written ticket | 602 |
-| Being worked on by an agent now | AIP-107 ([#9222](https://github.com/openova-io/openova/pull/9222)), AIP-140, AIP-160, BSS-070 ([#8622](https://github.com/openova-io/openova/pull/8622)), BSS-101, BSS-121, CLD-122 ([#8874](https://github.com/openova-io/openova/pull/8874)), CLD-123, CLD-167, FND-038 ([#9153](https://github.com/openova-io/openova/pull/9153)), FND-107, FND-141 ([#9148](https://github.com/openova-io/openova/pull/9148)), FND-192, FND-203, INF-160 ([#9235](https://github.com/openova-io/openova/pull/9235)), NET-055, NET-223 ([#9232](https://github.com/openova-io/openova/pull/9232)), PRD-207, PRD-800, SEC-127, SEC-221, SEC-242 ([#9230](https://github.com/openova-io/openova/pull/9230)), SEC-257, SOV-338, SOV-760 ([#9006](https://github.com/openova-io/openova/pull/9006)), SOV-761, SVC-110 ([#9238](https://github.com/openova-io/openova/pull/9238)), SVC-185 ([#9142](https://github.com/openova-io/openova/pull/9142)) |
+| Tasks with a written ticket | 603 |
+| Being worked on by an agent now | AIP-107 ([#9222](https://github.com/openova-io/openova/pull/9222)), AIP-140, AIP-160, BSS-070 ([#8622](https://github.com/openova-io/openova/pull/8622)), BSS-101, BSS-121, CLD-122 ([#8874](https://github.com/openova-io/openova/pull/8874)), CLD-123, CLD-167, CMP-081, CMP-091, FND-038 ([#9153](https://github.com/openova-io/openova/pull/9153)), FND-107, FND-141 ([#9148](https://github.com/openova-io/openova/pull/9148)), FND-192, FND-203, INF-160 ([#9235](https://github.com/openova-io/openova/pull/9235)), NET-055, NET-223 ([#9232](https://github.com/openova-io/openova/pull/9232)), NET-226, PRD-207, PRD-800, SEC-127, SEC-221, SEC-242 ([#9230](https://github.com/openova-io/openova/pull/9230)), SEC-257, SOV-338, SOV-760 ([#9006](https://github.com/openova-io/openova/pull/9006)), SOV-761, SVC-110 ([#9238](https://github.com/openova-io/openova/pull/9238)), SVC-185 ([#9142](https://github.com/openova-io/openova/pull/9142)) |
 | Lab-test results waiting to merge | none |
 | Lab tests started, each on its own branch in CI | 32: ACC-020, ACC-030, AIP-010, AIP-020, AIP-030, CLD-050, CLD-055, CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, CTL-050, CTL-055, INF-030, MIG-020, MIG-050, NET-270, PRD-040, PRD-060, PRD-070, PRD-080, SEC-130, SEC-140, SEC-280, SEC-335, SOV-060, SOV-722, SVC-120, SVC-210, SVC-340 |
 | Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 54, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 21 |
@@ -714,14 +714,14 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 
 | | |
 |---|---|
-| **Work left** | **1,491 points**. Not yet merged, of 3,231 points in the plan; 1,740 merged. |
+| **Work left** | **1,494 points**. Not yet merged, of 3,234 points in the plan; 1,740 merged. |
 | **Tasks not yet merged** | **457**. Of 1,085 tasks in the plan; 628 merged. |
-| **Scope growth** | **+30% in 17 days**. +744 points since the start, from 2,487 to 3,231; 255 tasks added, +665 points; 13 dropped, -38 points; 63 open tasks re-sized, +117 points; 32 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,222 points**. 1,082 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 29 Nov 10:31 UTC; not merged: 457 tasks, 1,491 points; merged, not deployed: 18 tasks, 48 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
+| **Scope growth** | **+30% in 17 days**. +747 points since the start, from 2,487 to 3,234; 255 tasks added, +665 points; 13 dropped, -38 points; 64 open tasks re-sized, +120 points; 32 rises of 10 points or more are marked on the chart. |
+| **Not yet validated on the environment** | **3,225 points**. 1,082 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 29 Nov 11:01 UTC; not merged: 457 tasks, 1,494 points; merged, not deployed: 18 tasks, 48 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
 | **Projected end** | **17 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
 | **Velocity, last 3 days** | **85 points a day**. 254 points (91 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
-| **Not yet merged, by size** | **41 XS, 210 S, 206 M**. XS: 41 tasks, 41 points; S: 210 tasks, 420 points; M: 206 tasks, 1,030 points. |
+| **Not yet merged, by size** | **41 XS, 209 S, 207 M**. XS: 41 tasks, 41 points; S: 209 tasks, 418 points; M: 207 tasks, 1,035 points. |
 
 | Day (UTC) | Scope, points | Work left, points | Ideal, points | Tasks merged | Points merged | Tasks added | Scope change, points |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -743,7 +743,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 26 Nov | 3,096 | 1,561 | 0 | 19 | 54 | 17 | +33 |
 | 27 Nov | 3,205 | 1,555 | 0 | 39 | 115 | 39 | +109 |
 | 28 Nov | 3,215 | 1,519 | 0 | 18 | 46 | 5 | +10 |
-| 29 Nov, to 10:31 | 3,231 | 1,491 | 0 | 16 | 44 | 7 | +16 |
+| 29 Nov, to 11:01 | 3,234 | 1,494 | 0 | 16 | 44 | 7 | +19 |
 
 <details><summary>Rises of the scope by 10 points or more: 32 (the dots on the grey line)</summary>
 
@@ -809,15 +809,15 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 26 Nov | 24 | 19 | 54 | 1.198 | 6,176 | 63.1 | 22.2 |
 | 27 Nov | 24 | 39 | 115 | 2.764 | 14,152 | 70.9 | 24.0 |
 | 28 Nov | 24 | 18 | 46 | 1.516 | 8,325 | 84.2 | 32.9 |
-| 29 Nov, so far | 11 | 16 | 44 | 1.522 | 7,838 | 95.1 | 34.6 |
+| 29 Nov, so far | 11 | 16 | 44 | 1.614 | 8,268 | 100.9 | 36.7 |
 | Average of the last 72 hours | 72 | 91 | 85 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
-How it is measured. Scope is the published plan on main as it stood at each of its 446 commits so far, the last at 29 Nov 10:29 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
+How it is measured. Scope is the published plan on main as it stood at each of its 447 commits so far, the last at 29 Nov 10:59 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 10:31 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 10:31 UTC on 29 November.
+Read from git and the gate records on main at 11:01 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 11:01 UTC on 29 November.
 
 | | Tasks |
 |---|---|
@@ -849,8 +849,8 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 
 | Stage | Tasks | Agent-hours |
 |---|---|---|
-| In the plan | 1085 | 800 |
-| Ticket written | 642 | 461 |
+| In the plan | 1085 | 801 |
+| Ticket written | 643 | 462 |
 | Merged to main | 628 | 451 |
 | — of these: final at merge (a document, a guard, a check) | 136 | 90 |
 | — of these: need proof on an environment | 492 | 361 |
@@ -872,9 +872,9 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 |---|---|---|
 | The plan's own checks (242) by state | 166 not-built, 24 expected-fail, 52 required | A check is the plan's definition of done for a capability. "required" means it must pass on a fresh install; none has been run on one yet. |
 | Acceptance commands of merged tasks, run again on main (2026-11-13 19:00 UTC, commit b44ef5300) | **842 of 891** still pass. 49 do not: 45 replaced on purpose by a later task, 4 broken by a later merge, 0 not yet explained. 30 more compare a change with its base and can only run on the pull request. | A command that passed on its pull request and fails on today's main was either replaced by plan or broken by a later merge. Each failure is explained by name. |
-| Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 4 red of 717 (0.6%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
+| Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 5 red of 739 (0.7%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
 | Times an executor stopped and reported a ticket or main as wrong | 69 reports on 58 tasks, against 628 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
-| Lines changed on main since the plan started | Product code and configuration: +229,299 −138,581; Tests: +190,815 −33,575; Checks and tooling: +60,016 −6,193; Plan, tickets and documents: +1,129,675 −8,833; Other: +22,138 −2,527 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
+| Lines changed on main since the plan started | Product code and configuration: +229,299 −138,581; Tests: +190,815 −33,575; Checks and tooling: +60,016 −6,193; Plan, tickets and documents: +1,130,800 −8,774; Other: +22,138 −2,527 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
 | Fresh install from main: did it start, how long, how many releases ready | **11 fires from candidates of main**: fire 1 at 14 Nov 22:19 UTC, fire 1 failed at 22:22; fire 2 at 15 Nov 04:53 UTC, fire 2 stuck at 05:42; fire 3 at 15 Nov 15:58 UTC; fire 4 at 19 Nov 17:36 UTC, fire 4 chain stuck at 20:28; test install 1 (hw308) at 20 Nov 09:20 UTC, hw308 cutover stopped at step 3 at 11:30; test install 2 (hw309) at 20 Nov 14:21 UTC; test install 3 (hw310) at 20 Nov 19:51 UTC, hw310 chain stopped at step 8 at 22:31; test install 4 (hw311) at 21 Nov 00:40 UTC; test install 5 (hw312) at 21 Nov 09:38 UTC, hw312 cutover stuck at step 3 at 12:06; hw307 fresh install (candidate 22) at 21 Nov 15:38 UTC; hw307 fresh install (candidate 34) at 28 Nov 21:22 UTC. None finished by itself; the events are at the top of this page. | The only proof that the merged first-boot changes work together. |
 | Acceptance suite and walk on that install | **not run twice on the running installation yet** | That a person can do the thing: the five pillars. |
 
@@ -1101,7 +1101,7 @@ Against the target of this plan, that work stands at **24% built** across the 14
 | Built before the baseline | **24%** of the target, by the code audit |
 | Tasks of the plan delivered since | **628 of 1085** |
 | Epics in the backlog | 101, plus single fixes in 14 areas |
-| Still to spend | about 350 agent-hours and 350 million tokens |
+| Still to spend | about 350 agent-hours and 351 million tokens |
 | Last feature done, six agents in parallel | about 30 Nov (268 running hours at 16 a day) |
 | Releases | 58 updates of the environment and 11 fresh installs |
 
@@ -1216,7 +1216,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Third-party charts moved to injection | 5 | 1 | 2.7 | 2.6 | 14 Nov | 15 Nov |
 | Injection rolled out: identity | 4 | 0 | 3.0 | 3.0 | 15 Nov | 15 Nov |
 | Vault upgraded, its seal out of etcd | 6 | 5 | 0.9 | 0.9 | 19 Nov | 19 Nov |
-| Injection rolled out: remaining charts | 6 | 1 | 3.0 | 2.9 | 13 Nov | 22 Nov |
+| Injection rolled out: remaining charts | 6 | 1 | 3.2 | 3.2 | 13 Nov | 22 Nov |
 | External Secrets upgrade | 3 | 1 | 1.6 | 1.6 | 25 Nov | 25 Nov |
 | Security: urgent fixes and hardening, one by one | 72 | 54 | 13.3 | 13.3 | 13 Nov | 29 Nov |
 
@@ -1827,7 +1827,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-028</b> Update of hw312 · 2 tickets · about 21 Nov · waits for F-02, F-05, R-001, R-026, R-027</summary>
+<details><summary><b>R-028</b> Update of hw312 · 2 tickets · about 21 Nov · waits for F-02, F-05, R-001, R-002, R-026, R-027</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1836,7 +1836,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-029</b> Update of hw312 · 5 tickets · about 21 Nov · waits for F-02, R-028</summary>
+<details><summary><b>R-029</b> Update of hw312 · 5 tickets · about 21 Nov · waits for F-02, R-002, R-028</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
