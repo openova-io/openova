@@ -234,6 +234,45 @@ path "{{ $.kv }}/data/{{ $.apps }}/{{ . }}/*" {
 {{ end -}}
 {{- end -}}
 
+{{- /* SEC-259 — the seed Job of an Organization's namespace, with peers: it
+mints the identity token that names its own namespace, which role org-birth
+of every peer accepts. */ -}}
+{{- define "openbao.policy.org-birth" -}}
+path "identity/oidc/token/openbao-peer-org-birth" {
+  capabilities = ["read"]
+}
+{{ end -}}
+
+{{- /* SEC-259 — what the seed Job of an Organization's namespace in peer
+region .peer may do here: create below the namespace that its token names
+(alias metadata openova_namespace of mount jwt-peer-<peer>; the reconciler
+puts that mount's accessor in place of AUTH_ACCESSOR_OF(...)), in mounted/
+and in the apps prefix, and nothing else (no read, no update, no list). */ -}}
+{{- define "openbao.policy.org-birth-peer" -}}
+{{- $n := printf "{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-%s).metadata.openova_namespace}}" .peer -}}
+path "mounted/data/{{ $n }}/*" {
+  capabilities = ["create"]
+}
+path "{{ .kv }}/data/{{ .apps }}/{{ $n }}/*" {
+  capabilities = ["create"]
+}
+{{ end -}}
+
+{{- /* SEC-259 — the label that marks an Organization's namespaces and the
+values it takes (values.yaml organizationNamespaces), checked. */ -}}
+{{- define "openbao.organizationNamespaces" -}}
+{{- $o := .Values.organizationNamespaces | default dict -}}
+{{- $label := toString ($o.label | default "") -}}
+{{- if not (regexMatch `^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?[a-z0-9]([-a-z0-9_.]*[a-z0-9])?$` $label) }}{{ fail (printf "organizationNamespaces.label: %q is not a label key" $label) }}{{ end -}}
+{{- $tiers := $o.tiers | default list -}}
+{{- if or (not (kindIs "slice" $tiers)) (eq (len $tiers) 0) }}{{ fail "organizationNamespaces.tiers: a list of at least one value" }}{{ end -}}
+{{- range $tiers }}{{ if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString .)) }}{{ fail (printf "organizationNamespaces.tiers: %q is not a value a role name can carry" (toString .)) }}{{ end }}{{ end -}}
+{{- $w := $o.labelWriters | default list -}}
+{{- if or (not (kindIs "slice" $w)) (eq (len $w) 0) }}{{ fail "organizationNamespaces.labelWriters: a list of at least one identity" }}{{ end -}}
+{{- range $w }}{{ if not (regexMatch "^[a-zA-Z0-9:._@-]+$" (toString .)) }}{{ fail (printf "organizationNamespaces.labelWriters: %q is not a user name" (toString .)) }}{{ end }}{{ end -}}
+{{- dict "label" $label "tiers" (uniq $tiers) "writers" $w | toJson -}}
+{{- end -}}
+
 {{- /* The state key: what a minted token, or a Job that logs in itself, may do. */ -}}
 {{- define "openbao.policy.tofu-state" -}}
 path "transit/datakey/plaintext/{{ .key }}" {
@@ -516,6 +555,8 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
 {{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth") -}}
+{{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
+{{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
 {{- if $bk.enabled }}{{ $policies = append $policies "openbao-snapshot" }}{{ end -}}
 {{- $drill := (.Values.restoreDrill | default dict).enabled -}}
@@ -542,6 +583,13 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
 {{- /* SEC-200: the birth Job of any namespace (service account secrets-birth). */ -}}
 {{- $roles = append $roles (dict "name" "secrets-birth" "sa" "secrets-birth" "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- /* SEC-259: the birth and seed Jobs of an Organization's namespace, bound
+by its label (a selector, never a list of namespaces): one role per tier. */ -}}
+{{- $orgPolicies := list "secrets-birth" -}}
+{{- if $pt.peers }}{{ $orgPolicies = append $orgPolicies "org-birth" }}{{ end -}}
+{{- range $on.tiers -}}
+{{- $roles = append $roles (dict "name" (printf "org-birth-%s" .) "sa" "secrets-birth" "selector" (dict "matchLabels" (dict $on.label .)) "policies" $orgPolicies "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- end -}}
 {{- /* SEC-225: the seed Job of a namespace of birthReaders, which writes through. */ -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}
 {{- $roles = append $roles (dict "name" (printf "secrets-birth-readers-%s" $rn) "sa" "secrets-birth" "ns" $rn "policies" (list "secrets-birth" (printf "secrets-birth-readers-%s" $rn)) "ttl" "15m" "max" "1h" "aud" "openbao") -}}
@@ -637,7 +685,8 @@ the side that agrees. */ -}}
 {{- range $roles -}}
 {{- $sas := .sa }}{{ if kindIs "string" .sa }}{{ $sas = list .sa }}{{ end -}}
 {{- $nss := .ns }}{{ if kindIs "string" .ns }}{{ $nss = list .ns }}{{ end -}}
-{{- $body := dict "bound_service_account_names" $sas "bound_service_account_namespaces" $nss "policies" .policies "ttl" .ttl "max_ttl" .max -}}
+{{- $body := dict "bound_service_account_names" $sas "policies" .policies "ttl" .ttl "max_ttl" .max -}}
+{{- if .selector }}{{ $_ := set $body "bound_service_account_namespace_selector" (toJson .selector) }}{{ else }}{{ $_ := set $body "bound_service_account_namespaces" $nss }}{{ end -}}
 {{- if .aud }}{{ $_ := set $body "audience" .aud }}{{ end -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $mount .name) "payload" $body) -}}
 {{- end -}}
@@ -654,6 +703,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $self := $pt.self -}}
 {{- $clients := list $aud -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
+{{- $clients = append $clients "openbao-peer-org-birth" -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (printf "http://%s:8200" (index $pt.hosts $self)))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
@@ -662,6 +712,11 @@ namespace and this region, and only that namespace's Job may mint it. */ -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/openbao-peer-birth-%s" .) "payload" (dict "key" $aud "client_id" (printf "openbao-peer-birth-%s" .) "ttl" "15m" "template" (dict "openova_namespace" . "openova_region" $self | toJson))) -}}
 {{- end -}}
+{{- /* SEC-259: one identity role for every Organization's namespace; the token
+names the caller's own namespace (the identity template, unquoted: OpenBao
+quotes a string it puts into a JSON template) and this region. Only policy
+org-birth reads it. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
 {{- range $pt.peers -}}
 {{- $issuer := printf "http://%s:8200/v1/identity/oidc" (index $pt.hosts .) -}}
 {{- $probe := printf "%s/.well-known/openid-configuration" $issuer -}}
@@ -669,6 +724,11 @@ namespace and this region, and only that namespace's Job may mint it. */ -}}
 {{- $ops = append $ops (dict "kind" "mount" "path" (printf "sys/auth/%s" $m) "probe" $probe "payload" (dict "type" "jwt" "description" "ADR-0015 peer-region ESO push (bp-openbao)")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/config" $m) "probe" $probe "payload" (dict "oidc_discovery_url" $issuer)) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/%s" $m $aud) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list $aud) "user_claim" "sub" "bound_claims" (dict "openova_region" .) "token_policies" (list $aud) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- /* SEC-259: the seed Jobs of the peer's Organization namespaces. The
+token's namespace becomes alias metadata openova_namespace, on which the
+policy's paths are templated. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/org-birth-peer-%s" .) "probe" $probe "payload" (dict "policy" (include "openbao.policy.org-birth-peer" (dict "peer" . "kv" $kv "apps" $apps)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/org-birth" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-org-birth") "user_claim" "sub" "bound_claims" (dict "openova_region" .) "claim_mappings" (dict "openova_namespace" "openova_namespace") "token_policies" (list (printf "org-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- $peer := . -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/secrets-birth-%s" $m .) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list (printf "openbao-peer-birth-%s" .)) "user_claim" "sub" "bound_claims" (dict "openova_region" $peer "openova_namespace" .) "token_policies" (list (printf "secrets-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}

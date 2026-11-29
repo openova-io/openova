@@ -122,7 +122,7 @@ if mode == "peers":
             c = pl(f"auth/jwt-peer-{p}/config")
             ok(c.get("oidc_discovery_url") == disc, f"P2 jwt-peer-{p} must discover the PEER issuer, got {c}")
             ops = [o for o in man if f"jwt-peer-{p}" in o[1]]
-            ok(len(ops) == 3 and all(len(o) == 3 and o[2] == disc + "/.well-known/openid-configuration" for o in ops), f"P2 jwt-peer-{p} ops must wait on the peer's discovery URL: {ops}")
+            ok(len(ops) == 4 and all(len(o) == 3 and o[2] == disc + "/.well-known/openid-configuration" for o in ops), f"P2 jwt-peer-{p} ops must wait on the peer's discovery URL: {ops}")
             r = pl(f"auth/jwt-peer-{p}/role/openbao-peer-push")
             ok(r.get("bound_claims") == {"openova_region": p}, f"P2 jwt-peer-{p} role must bind openova_region={p}")
             ok(r.get("bound_audiences") == ["openbao-peer-push"] and r.get("token_policies") == ["openbao-peer-push"], f"P2 jwt-peer-{p} role aud/policy")
@@ -219,7 +219,7 @@ want='{"bound_audiences":["openbao-peer-birth-acme"],"bound_claims":{"openova_na
 pos() { man "$TMP/ba.yaml" | grep -n -x -F "$1" | cut -d: -f1; }
 [ "$(pos sys/policies/acl/secrets-birth-peer-kube-x)" -lt "$(pos "auth/jwt-peer-$B/role/secrets-birth-kube-x")" ] || p10="$p10 order"
 [ "$(pl "$TMP/ba.yaml" identity/oidc/role/openbao-peer-birth-acme | jq -cS .)" = '{"client_id":"openbao-peer-birth-acme","key":"openbao-peer-push","template":"{\"openova_namespace\":\"acme\",\"openova_region\":\"'"$A"'\"}","ttl":"15m"}' ] || p10="$p10 identity-role"
-[ "$(pl "$TMP/ba.yaml" identity/oidc/key/openbao-peer-push | jq -c .allowed_client_ids)" = '["openbao-peer-push","openbao-peer-birth-acme","openbao-peer-birth-kube-x"]' ] || p10="$p10 key-clients"
+[ "$(pl "$TMP/ba.yaml" identity/oidc/key/openbao-peer-push | jq -c .allowed_client_ids)" = '["openbao-peer-push","openbao-peer-birth-acme","openbao-peer-birth-kube-x","openbao-peer-org-birth"]' ] || p10="$p10 key-clients"
 [ "$(pl "$TMP/ba.yaml" sys/policies/acl/secrets-birth | jq -r .policy | grep -c -F 'identity/oidc/token/openbao-peer-birth-{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}')" = 1 ] || p10="$p10 local-mint"
 [ -z "$p10" ] && pass "P10 per namespace and peer a create-only role (claims region + namespace), its policy first; the identity token carries the namespace" || { echo "  FAIL  P10:$p10"; FAIL=1; }
 awk '/^kind: CiliumNetworkPolicy/ { on = 1 } on && /^  name: openbao-allow-peer-region-ingress/ { take = 1 } /^---/ { on = 0; take = 0 } take' "$TMP/ba.yaml" > "$TMP/ing.yaml"
