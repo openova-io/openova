@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T04:30:08Z` |
+| Last refreshed | `2026-11-29T04:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T04:30 | [#9193](https://github.com/openova-io/openova/pull/9193) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:14 | [#9190](https://github.com/openova-io/openova/pull/9190) | #9186 | fix(secrets-lib): the birth Job reads the peer role from a v |
 | 2026-11-29T03:56 | [#9188](https://github.com/openova-io/openova/pull/9188) | #7087 | docs(ledger): plan update |
 | 2026-11-29T03:45 | [#9185](https://github.com/openova-io/openova/pull/9185) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T16:45 | [#9150](https://github.com/openova-io/openova/pull/9150) | #9138 | fix(catalyst-api): catalogue edits are stored as the edited  |
 | 2026-11-28T16:27 | [#9149](https://github.com/openova-io/openova/pull/9149) | #7087 | docs(ledger): plan update |
 | 2026-11-29T00:19 | [#9147](https://github.com/openova-io/openova/pull/9147) | #9145 | fix(keycloak): a sign-in succeeds while the node that runs t |
-| 2026-11-29T01:51 | [#9146](https://github.com/openova-io/openova/pull/9146) | #5734 | feat(axon): kit slot 82 installs bp-axon at its published ve |
 
 ---
 
