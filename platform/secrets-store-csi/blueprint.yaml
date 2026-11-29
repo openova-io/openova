@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-secrets-store-csi
 spec:
-  version: 0.1.0
+  version: 0.1.1
   card:
     title: Secrets Store CSI driver
     summary: Mounts values from OpenBao into a Pod as memory-backed files. Secret sync is off, so a mounted value never becomes a Secret object.

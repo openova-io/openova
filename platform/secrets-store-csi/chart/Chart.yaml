@@ -13,7 +13,7 @@ description: |
   create a Secret object, so a mounted value never becomes one (gate check
   SEC-G08).
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "v1.6.2"
 keywords: [catalyst, blueprint, secrets-store-csi, csi, openbao, secrets, security]
 maintainers:
