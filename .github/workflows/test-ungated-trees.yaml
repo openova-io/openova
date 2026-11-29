@@ -95,7 +95,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: test-ungated-trees-${{ github.ref }}
+  group: test-ungated-trees-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

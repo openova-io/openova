@@ -28,19 +28,29 @@ name: go-lint
 # finding nor a red guard hides another guard. They keep the events of their old
 # workflows: the provider contract also runs on every push to main, which is why
 # this workflow has that trigger; the lint finds no changed module there. A push
-# to main is never cancelled by the next one.
+# to main is never cancelled by the next one, and a commit of the ledger bots that
+# changes only their files starts no run (paths-ignore of push).
 
 on:
   pull_request:
   merge_group:
   push:
     branches: [main]
+    # A commit of the ledger bots (docs(tracker): auto-refresh, the north-star dashboard)
+    # changes only these files and starts no run on main; the next run judges the whole
+    # tree again, and the privacy guard (redact-guard.yml) judges the bot commit itself.
+    # Pull requests and merge groups keep no path filter (tools/guards/cmd/runs-nobody-reads).
+    paths-ignore:
+      - 'docs/ledger/TRACKER.md'
+      - 'docs/ledger/north-star-dashboard.md'
+      - 'docs/ledger/north-star-dashboard.html'
+      - 'docs/ledger/dashboard/**'
 
 permissions:
   contents: read
 
 concurrency:
-  group: go-lint-${{ github.ref }}
+  group: go-lint-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:

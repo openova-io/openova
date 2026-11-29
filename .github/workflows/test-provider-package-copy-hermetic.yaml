@@ -57,7 +57,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: test-provider-package-copy-hermetic-${{ github.event.pull_request.number || github.ref }}
+  group: test-provider-package-copy-hermetic-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

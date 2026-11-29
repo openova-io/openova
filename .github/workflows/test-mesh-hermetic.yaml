@@ -41,7 +41,7 @@ permissions:
   packages: read
 
 concurrency:
-  group: test-mesh-hermetic-${{ github.event.pull_request.number || github.ref }}
+  group: test-mesh-hermetic-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

@@ -50,7 +50,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: delivery-workflow-health-${{ github.ref }}
+  group: delivery-workflow-health-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

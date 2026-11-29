@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: fingate-ci-${{ github.ref }}
+  group: fingate-ci-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 jobs:

@@ -38,6 +38,12 @@ env:
   GROUP_BASE: ${{ github.event.merge_group.base_sha }}
   GROUP_HEAD: ${{ github.event.merge_group.head_sha }}
 
+# A new push to the pull request cancels the run of its earlier head; a run of any other
+# event has a group of its own and is never cancelled (tools/guards/cmd/runs-nobody-reads).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   scope:
     runs-on: ubuntu-latest
