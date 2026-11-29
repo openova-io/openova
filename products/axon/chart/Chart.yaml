@@ -9,7 +9,7 @@ description: |
   no Secret object. See README.md.
 type: application
 version: 0.1.17
-appVersion: "0.1.8"
+appVersion: "0.1.9"
 
 # The library of the platform's secrets (SEC-200, SEC-201): its birth Job
 # creates the empty placeholder of the credential that the SecretProviderClass

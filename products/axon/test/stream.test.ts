@@ -225,3 +225,15 @@ test("a caller that disconnects mid-stream closes the run", async (t) => {
   assert.equal(upstream.runs[0].closed, true);
   assert.deepEqual(turns.stats(), { active: 0, parked: 0, queued: 0 });
 });
+
+test("a structured answer streams as one content delta of its JSON, without the model's text", async () => {
+  const schema = { type: "object", properties: { ok: { type: "boolean" } } };
+  const { app } = await server([{ steps: [{ deltas: ["Here ", "it is."], stop: "tool_use" }], structured: { ok: true } }]);
+  const res = await app.inject(post({ messages: ASK, response_format: { type: "json_schema", json_schema: { name: "r", schema } } }));
+  assert.equal(res.statusCode, 200);
+  const { chunks, done } = events(res.body);
+  assert.equal(done, true);
+  assert.equal(chunks.length, 3);
+  assert.deepEqual(deltas(chunks), [ROLE, { content: '{"ok":true}' }]);
+  assert.deepEqual(chunks[2].choices, [{ index: 0, delta: {}, logprobs: null, finish_reason: "stop" }]);
+});

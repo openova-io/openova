@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HttpError, NOT_EXECUTED, Turns } from "../src/turns.js";
 import { render } from "../src/transcript.js";
-import type { ChatCompletionRequest, ChatMessage, Tool } from "../src/types/openai.js";
+import type { ChatCompletionRequest, ChatMessage, ContentPart, Tool } from "../src/types/openai.js";
 import { FakeUpstream, type FakeScript } from "./fake-upstream.js";
 
 const MAP = { "sim-default": "claude-sonnet-4-6", "sim-fast": "claude-haiku-4-5-20251001" };
@@ -26,6 +26,12 @@ function req(messages: ChatMessage[], extra: Partial<ChatCompletionRequest> = {}
 }
 
 const ASK: ChatMessage = { role: "user", content: "What is the weather in Muscat?" };
+const PNG = "iVBORw0KGgo=";
+const JPEG = "/9j/4AAQ";
+const WEBP = "UklGRg==";
+const image = (url: string): ContentPart => ({ type: "image_url", image_url: { url } });
+const SCHEMA = { type: "object", properties: { city: { type: "string" }, celsius: { type: "number" } }, required: ["city", "celsius"] };
+const JSON_SCHEMA = { type: "json_schema" as const, json_schema: { name: "weather", schema: SCHEMA } };
 
 function answered(calls: { id: string; name: string; input: unknown }[], results: [string, string][]): ChatMessage[] {
   return [
@@ -274,12 +280,12 @@ test("no run object is handed to two requests", async () => {
   assert.ok(upstream.runs.every((r) => r.closed));
 });
 
-test("a model outside the map gets 404 and an image part gets 400", async () => {
+test("a model outside the map gets 404 and a remote image URL gets 400", async () => {
   const { upstream, turns } = setup([]);
   await rejects(turns.step(req([ASK], { model: "gpt-4o" }), ""), 404, "model_not_found");
   await rejects(turns.step(req([ASK], { model: undefined }), ""), 404, "model_not_found");
-  const image: ChatMessage = { role: "user", content: [{ type: "text", text: "what is this" }, { type: "image_url", image_url: { url: "data:image/png;base64,AA==" } }] };
-  await rejects(turns.step(req([image]), ""), 400, "unsupported_content");
+  const remote: ChatMessage = { role: "user", content: [{ type: "text", text: "what is this" }, image("https://example.com/cat.png")] };
+  await rejects(turns.step(req([remote]), ""), 400, "unsupported_content");
   await rejects(turns.step(req([]), ""), 400, "invalid_request");
   await rejects(turns.step(req([ASK], { tools: [{ type: "function" } as Tool] }), ""), 400, "invalid_request");
   assert.equal(upstream.runs.length, 0);
@@ -292,4 +298,113 @@ test("text parts are joined and reasoning_effort sets the effort", async () => {
   assert.equal(upstream.runs[0].options.effort, "high");
   await turns.step(req([ASK], { reasoning_effort: "max" }), "");
   assert.equal(upstream.runs[1].options.effort, undefined);
+});
+
+test("a single user message with data-URL images reaches the run as one message of text and image parts", async () => {
+  const { upstream, turns } = setup([{ steps: [{ text: "Three logos." }] }]);
+  const ask: ChatMessage = {
+    role: "user",
+    content: [{ type: "text", text: "What are these?" }, image(`data:image/png;base64,${PNG}`), image(`data:image/jpeg;base64,${JPEG}`), image(`data:image/webp;base64,${WEBP}`)],
+  };
+  const r = await turns.step(req([{ role: "system", content: "Be brief." }, ask]), "");
+  assert.equal(r.text, "Three logos.");
+  assert.deepEqual(upstream.runs[0].options.prompt, [
+    { type: "text", text: "What are these?" },
+    { type: "image", mediaType: "image/png", data: PNG },
+    { type: "image", mediaType: "image/jpeg", data: JPEG },
+    { type: "image", mediaType: "image/webp", data: WEBP },
+  ]);
+  assert.equal(upstream.runs[0].options.systemPrompt, "Be brief.");
+});
+
+test("an image in a multi-message request without a parked chain gets 400 unsupported_content", async () => {
+  const { upstream, turns } = setup([{ steps: [{ text: "A logo." }] }]);
+  const ask: ChatMessage = { role: "user", content: [{ type: "text", text: "What is this?" }, image(`data:image/png;base64,${PNG}`)] };
+  assert.equal((await turns.step(req([ask]), "")).text, "A logo.");
+  const followUp = req([ask, { role: "assistant", content: "A logo." }, { role: "user", content: "Whose?" }]);
+  const err = await rejects(turns.step(followUp, ""), 400, "unsupported_content");
+  assert.equal(err.message, "an image is supported only in a request that is one user message");
+  assert.equal(upstream.runs.length, 1);
+});
+
+test("an image in the history of a parked chain does not stop its resume", async () => {
+  const { upstream, turns } = setup([{ steps: [{ tools: [LOOKUP] }, { text: "Sunny, as in the picture." }] }]);
+  const ask: ChatMessage = { role: "user", content: [{ type: "text", text: "Is it like this in Muscat?" }, image(`data:image/jpeg;base64,${JPEG}`)] };
+  await turns.step(req([ask], { tools: TOOLS }), "");
+  const messages = [ask, ...answered([LOOKUP], [["toolu_1", "sunny"]]).slice(1)];
+  const r = await turns.step(req(messages, { tools: TOOLS }), "");
+  assert.equal(r.text, "Sunny, as in the picture.");
+  assert.equal(upstream.runs.length, 1);
+  assert.deepEqual(upstream.runs[0].delivered, [{ id: "toolu_1", text: "sunny" }]);
+});
+
+test("an image that cannot be passed as it is gets 400 unsupported_content and starts no run", async () => {
+  const { upstream, turns } = setup([]);
+  const one = (part: unknown, role: ChatMessage["role"] = "user"): ChatCompletionRequest =>
+    req([{ role, content: [{ type: "text", text: "look" }, part as ContentPart] }]);
+  const types = "an image must be base64 data of type image/png, image/jpeg or image/webp";
+  const cases: [ChatCompletionRequest, string][] = [
+    [one(image("https://example.com/cat.png")), "an image must be a data: URL; remote images are not fetched"],
+    [one(image(`data:image/gif;base64,${PNG}`)), types],
+    [one(image(`data:image/jpg;base64,${JPEG}`)), types],
+    [one(image(`data:image/png,${PNG}`)), types],
+    [one(image(`data:image/png;base64,${PNG.slice(1)}`)), "the data of an image is not base64"],
+    [one(image("data:image/png;base64,ab$d")), "the data of an image is not base64"],
+    [one(image(`data:image/png;base64,${"A".repeat(5242884)}`)), "an image may have at most 5242880 characters of base64 data"],
+    [one({ type: "input_audio", input_audio: { data: "AA==", format: "wav" } }), "only text and image_url parts are supported"],
+    [one(image(`data:image/png;base64,${PNG}`), "system"), "an image is supported only in a user message"],
+    [req([{ role: "user", content: Array.from({ length: 17 }, () => image(`data:image/png;base64,${PNG}`)) }]), "a request may carry at most 16 images"],
+  ];
+  for (const [request, message] of cases) {
+    const err = await rejects(turns.step(request, ""), 400, "unsupported_content");
+    assert.equal(err.message, message);
+  }
+  assert.equal(upstream.runs.length, 0);
+});
+
+test("json_schema without tools passes its schema as the output schema and answers the structured result", async () => {
+  const { upstream, turns } = setup([
+    { steps: [{ text: "Let me use the format.", stop: "end_turn" }, { stop: "tool_use" }], structured: { city: "Muscat", celsius: 31 } },
+  ]);
+  const r = await turns.step(req([ASK], { response_format: JSON_SCHEMA }), "");
+  assert.equal(r.text, '{"city":"Muscat","celsius":31}');
+  assert.equal(r.finishReason, "stop");
+  assert.deepEqual(r.toolCalls, []);
+  assert.equal(r.usage.prompt_tokens, 2);
+  assert.equal(r.usage.completion_tokens, 2);
+  assert.deepEqual(upstream.runs[0].options.outputSchema, SCHEMA);
+  assert.equal(upstream.runs[0].options.systemPrompt, "You are a helpful assistant.");
+  assert.equal(upstream.runs[0].closed, true);
+  assert.deepEqual(turns.stats(), { active: 0, parked: 0, queued: 0 });
+});
+
+test("json_schema beside tools stays an instruction; with tool_choice none it is the output schema", async () => {
+  const answer = '{"city":"Muscat","celsius":31}';
+  const { upstream, turns } = setup([{ steps: [{ text: answer }] }, { steps: [{ stop: "tool_use" }], structured: { city: "Muscat", celsius: 31 } }]);
+  const withTools = await turns.step(req([ASK], { tools: TOOLS, response_format: JSON_SCHEMA }), "");
+  assert.equal(withTools.text, answer);
+  assert.equal(upstream.runs[0].options.outputSchema, undefined);
+  assert.ok(upstream.runs[0].options.systemPrompt.includes(`matching this schema:\n${JSON.stringify(JSON_SCHEMA.json_schema, null, 2)}\n`));
+  const none = await turns.step(req([ASK], { tools: TOOLS, tool_choice: "none", response_format: JSON_SCHEMA }), "");
+  assert.equal(none.text, answer);
+  assert.deepEqual(upstream.runs[1].options.outputSchema, SCHEMA);
+  assert.deepEqual(upstream.runs[1].options.tools, []);
+});
+
+test("a run with an output schema that ends without a structured result answers 502; a run error keeps its own status", async () => {
+  const { upstream, turns } = setup([{ steps: [{ text: "No." }] }, { steps: [], error: { status: 429, message: "limited" } }]);
+  await rejects(turns.step(req([ASK], { response_format: JSON_SCHEMA }), ""), 502, "backend_error");
+  assert.equal(upstream.runs[0].closed, true);
+  assert.equal(turns.counters().upstreamErrors, 1);
+  await rejects(turns.step(req([ASK], { response_format: JSON_SCHEMA }), ""), 429, "rate_limit_exceeded");
+});
+
+test("a json_schema format without a schema object gets 400 invalid_request", async () => {
+  const { upstream, turns } = setup([]);
+  for (const json_schema of [undefined, { name: "weather" }, { name: "weather", schema: [] }, { name: "weather", schema: "object" }]) {
+    const format = { type: "json_schema", json_schema } as ChatCompletionRequest["response_format"];
+    const err = await rejects(turns.step(req([ASK], { response_format: format }), ""), 400, "invalid_request");
+    assert.equal(err.message, "response_format json_schema needs json_schema.schema, a JSON Schema object");
+  }
+  assert.equal(upstream.runs.length, 0);
 });

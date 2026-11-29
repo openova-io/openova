@@ -5,8 +5,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { createSdkMcpServer, query } from "@anthropic-ai/claude-agent-sdk";
-import type { McpSdkServerConfigWithInstance, Options, Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  McpSdkServerConfigWithInstance,
+  Options,
+  OutputFormat,
+  Query,
+  SDKMessage,
+  SDKUserMessage,
+} from "@anthropic-ai/claude-agent-sdk";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+
+/** The image types a prompt may carry. */
+export type ImageType = "image/png" | "image/jpeg" | "image/webp";
+
+/** One part of a prompt that carries images: text, or an image as its base64 data. */
+export type PromptPart = { type: "text"; text: string } | { type: "image"; mediaType: ImageType; data: string };
 
 export interface ToolUse {
   id: string;
@@ -27,7 +40,8 @@ export type UpstreamEvent =
   | { kind: "tool_args_delta"; index: number; json: string }
   // emitted at the raw message_stop event, once per model message
   | { kind: "message_end"; stopReason: string; toolUses: ToolUse[]; usage: Usage }
-  | { kind: "run_end"; error?: { status?: number; message: string } };
+  // structured: the result of a run started with an output schema, when the run gave one
+  | { kind: "run_end"; error?: { status?: number; message: string }; structured?: unknown };
 
 export interface UpstreamRun {
   /** Resolves with the next event; after run_end, with run_end again. */
@@ -47,9 +61,12 @@ export interface UpstreamTool {
 export interface UpstreamOptions {
   model: string;
   systemPrompt: string;
-  prompt: string;
+  /** One user message: its text, or its parts when it carries images. */
+  prompt: string | PromptPart[];
   tools: UpstreamTool[];
   effort?: "low" | "medium" | "high";
+  /** A JSON Schema: the run answers with a structured result that matches it. */
+  outputSchema?: Record<string, unknown>;
   /** The access token for the child, its only credential. The refresh token never reaches a child. */
   accessToken: string;
 }
@@ -145,7 +162,9 @@ export class EventMapper {
   map(msg: SDKMessage): UpstreamEvent[] {
     if (msg.type === "result") {
       const status = (msg as { api_error_status?: number | null }).api_error_status ?? undefined;
-      if (msg.subtype === "success" && !msg.is_error) return [{ kind: "run_end" }];
+      if (msg.subtype === "success" && !msg.is_error) {
+        return [msg.structured_output === undefined ? { kind: "run_end" } : { kind: "run_end", structured: msg.structured_output }];
+      }
       const message = msg.subtype === "success" ? msg.result : msg.errors.join("; ") || msg.subtype;
       return [{ kind: "run_end", error: { status, message } }];
     }
@@ -233,6 +252,27 @@ export function childEnv(parent: NodeJS.ProcessEnv, accessToken: string, home: s
   return env;
 }
 
+/**
+ * The prompt and the output format of one run as the kit takes them. Parts go in the
+ * kit's streaming-input form, as one user message of text and image blocks.
+ */
+export function kitInput(o: Pick<UpstreamOptions, "prompt" | "outputSchema">): {
+  prompt: string | AsyncIterable<SDKUserMessage>;
+  outputFormat?: OutputFormat;
+} {
+  const prompt = typeof o.prompt === "string" ? o.prompt : userMessage(o.prompt);
+  return o.outputSchema ? { prompt, outputFormat: { type: "json_schema", schema: o.outputSchema } } : { prompt };
+}
+
+async function* userMessage(parts: PromptPart[]): AsyncGenerator<SDKUserMessage> {
+  const content = parts.map((p) =>
+    p.type === "text"
+      ? { type: "text" as const, text: p.text }
+      : { type: "image" as const, source: { type: "base64" as const, media_type: p.mediaType, data: p.data } },
+  );
+  yield { type: "user", message: { role: "user", content }, parent_tool_use_id: null };
+}
+
 /** One empty HOME for every child of this process, made at the first run. */
 let childHome: string | undefined;
 const emptyHome = () => (childHome ??= mkdtempSync(join(tmpdir(), "axon-child-")));
@@ -264,7 +304,9 @@ class KitRun implements UpstreamRun {
       abortController: this.abort,
     };
     if (o.effort) options.effort = o.effort;
-    this.q = query({ prompt: o.prompt, options });
+    const input = kitInput(o);
+    if (input.outputFormat) options.outputFormat = input.outputFormat;
+    this.q = query({ prompt: input.prompt, options });
     void this.pump();
   }
 
