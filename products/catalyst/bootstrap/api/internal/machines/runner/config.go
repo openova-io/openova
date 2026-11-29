@@ -124,7 +124,7 @@ func ParseArgs(args []string) (Config, error) {
 	fs.StringVar(&profiles, "test-profile", "", "test: comma-separated profiles, web-passive and network-passive")
 	fs.StringVar(&ports, "ports", "", "test: comma-separated destination ports of the target")
 	fs.StringVar(&rate, "requests-per-second", "", "test: the rate limit of the tool, 1 to 50; default 10")
-	fs.StringVar(&c.Evidence.Endpoint, "evidence-endpoint", "", "the S3 endpoint, https://host[:port]")
+	fs.StringVar(&c.Evidence.Endpoint, "evidence-endpoint", "", "the S3 endpoint, https://host[:port], or http:// for a host that ends in .svc or .svc.cluster.local")
 	fs.StringVar(&c.Evidence.Region, "evidence-region", "", "the region of the S3 endpoint")
 	fs.StringVar(&c.Evidence.Bucket, "evidence-bucket", "", "the evidence bucket")
 	fs.StringVar(&c.Evidence.Prefix, "evidence-prefix", "", "the key prefix <namespace>/<machine>/<run>/")
@@ -215,7 +215,7 @@ func ParseArgs(args []string) (Config, error) {
 	} else if profiles != "" || ports != "" || rate != "" {
 		bad("--test-profile, --ports and --requests-per-second belong to the task test")
 	}
-	if err := checkEndpoint(c.Evidence.Endpoint); err != nil {
+	if _, err := CheckEndpoint(c.Evidence.Endpoint); err != nil {
 		bad("--evidence-endpoint %s", err)
 	}
 	if !regionRE.MatchString(c.Evidence.Region) {
@@ -269,18 +269,33 @@ func parseRef(s string) (Ref, bool) {
 	return Ref{Namespace: ns, Name: name}, true
 }
 
-// checkEndpoint accepts https://host[:port] with no path, query or user part.
-func checkEndpoint(s string) error {
+// CheckEndpoint accepts https://host[:port], and http://host[:port] only for a host
+// whose traffic stays inside the cluster's network (a name that ends in .svc or
+// .svc.cluster.local), with no path, query or user part. secure says whether the
+// endpoint uses TLS.
+func CheckEndpoint(s string) (secure bool, err error) {
 	u, err := url.Parse(s)
 	switch {
 	case err != nil || u.Host == "":
-		return errors.New("must be https://host[:port]")
-	case u.Scheme != "https":
-		return errors.New("must use https")
+		return false, errors.New("must be https://host[:port]")
 	case u.User != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "":
-		return errors.New("must be https://host[:port] with nothing after the port")
+		return false, errors.New("must be https://host[:port] with nothing after the port")
+	case u.Scheme == "https":
+		return true, nil
+	case u.Scheme == "http" && inCluster(u.Hostname()):
+		return false, nil
 	}
-	return nil
+	return false, errors.New("must use https; http only for a host that ends in .svc or .svc.cluster.local")
+}
+
+// inCluster is true for a service name of the cluster: <name>.svc or <name>.svc.cluster.local.
+func inCluster(host string) bool {
+	for _, suffix := range []string{".svc", ".svc.cluster.local"} {
+		if name, ok := strings.CutSuffix(host, suffix); ok && name != "" && !strings.HasSuffix(name, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func contains(list []string, s string) bool {

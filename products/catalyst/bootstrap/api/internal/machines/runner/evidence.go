@@ -82,8 +82,8 @@ func store(ctx context.Context, cfg Config, env Env, files []file) ([]runresult.
 	return out, nil
 }
 
-// bucket is the client of the evidence bucket: HTTPS with certificate validation and the
-// key pair of the binding.
+// bucket is the client of the evidence bucket: HTTPS with certificate validation (plain
+// HTTP only for a service of the cluster, CheckEndpoint) and the key pair of the binding.
 func bucket(cfg Config, env Env) (*minio.Client, error) {
 	b, err := readBinding(env.BindingDir)
 	if err != nil {
@@ -98,13 +98,17 @@ func bucket(cfg Config, env Env) (*minio.Client, error) {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	secure, err := CheckEndpoint(cfg.Evidence.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("the evidence endpoint %q %w", cfg.Evidence.Endpoint, err)
+	}
 	endpoint, err := url.Parse(cfg.Evidence.Endpoint)
 	if err != nil {
 		return nil, err
 	}
 	return minio.New(endpoint.Host, &minio.Options{
 		Creds:     credentials.NewStaticV4(b.accessKeyID, b.secretAccessKey, ""),
-		Secure:    true,
+		Secure:    secure,
 		Region:    cfg.Evidence.Region,
 		Transport: transport,
 	})

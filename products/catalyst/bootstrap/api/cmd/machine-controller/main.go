@@ -64,7 +64,8 @@ func parseControllers(value string) ([]string, error) {
 }
 
 // checkSettings refuses the settings of the operations controller when a required flag
-// is empty, the endpoint is not https or the retention is not above zero.
+// is empty, the endpoint is neither https nor http of a service of the cluster
+// (runner.CheckEndpoint), or the retention is not above zero.
 func checkSettings(s operations.Settings) error {
 	for _, f := range [][2]string{
 		{"--job-namespace", s.JobNamespace}, {"--runner-image", s.RunnerImage}, {"--evidence-endpoint", s.EvidenceEndpoint},
@@ -74,8 +75,8 @@ func checkSettings(s operations.Settings) error {
 			return fmt.Errorf("the controller operations needs %s", f[0])
 		}
 	}
-	if !strings.HasPrefix(s.EvidenceEndpoint, "https://") {
-		return fmt.Errorf("--evidence-endpoint %q must start with https://", s.EvidenceEndpoint)
+	if _, err := runner.CheckEndpoint(s.EvidenceEndpoint); err != nil {
+		return fmt.Errorf("--evidence-endpoint %q %w", s.EvidenceEndpoint, err)
 	}
 	if s.Retention <= 0 {
 		return fmt.Errorf("--runs-retention must be above zero")
@@ -105,7 +106,7 @@ func run(args []string) error {
 	var s operations.Settings
 	flags.StringVar(&s.JobNamespace, "job-namespace", "", "operations: the namespace of the runner Jobs, the controller's own")
 	flags.StringVar(&s.RunnerImage, "runner-image", "", "operations: the machine-runner image, by digest")
-	flags.StringVar(&s.EvidenceEndpoint, "evidence-endpoint", "", "operations: the S3 endpoint of the evidence bucket, https://host[:port]")
+	flags.StringVar(&s.EvidenceEndpoint, "evidence-endpoint", "", "operations: the S3 endpoint of the evidence bucket, https://host[:port], or http:// for a host that ends in .svc or .svc.cluster.local")
 	flags.StringVar(&s.EvidenceRegion, "evidence-region", "", "operations: the region of the evidence endpoint")
 	flags.StringVar(&s.EvidenceBucket, "evidence-bucket", "", "operations: the evidence bucket")
 	flags.DurationVar(&s.Retention, "runs-retention", 720*time.Hour, "operations: how long a finished MachineRun is kept")
