@@ -801,8 +801,8 @@ func (s *Store) VoidOpenInvoicesByTenant(ctx context.Context, tenantID string) (
 // MarkCreditLedgerTenantDeleted flips every credit-ledger entry belonging to
 // the tenant's customers to status='tenant_deleted'. Entries stay in the
 // table so financial reporting can still trace historical grants/spends; the
-// balance query (GetCreditBalance) continues to sum amount_omr irrespective
-// of status, matching the audit-preserve intent of issue #94.
+// balance query (GetCreditBalanceMicroOMR) continues to sum the rows
+// irrespective of status, matching the audit-preserve intent of issue #94.
 //
 // Returns the number of rows updated.
 func (s *Store) MarkCreditLedgerTenantDeleted(ctx context.Context, tenantID string) (int64, error) {
@@ -1334,42 +1334,38 @@ func (s *Store) RollbackPromoCodeRedemption(ctx context.Context, customerID, cod
 // Credit Ledger
 // ---------------------------------------------------------------------------
 
-// GetCreditBalance returns a customer's current credit balance in OMR.
-//
-// #798 — sub-baisa metering rows store their value in amount_micro_omr
-// (1 OMR = 1,000,000 micro-OMR). The whole-OMR view returned here MUST
-// reflect the running total of both shapes, so we project the micro-OMR
-// rows down to whole OMR with truncation toward zero (negative spends
-// stay negative). For accounting precision use GetCreditBalanceMicroOMR.
-//
-// The CAST(... AS BIGINT) wrapper is required because Postgres returns
-// SUM(int) + SUM(bigint)/integer as `numeric`, which lib/pq presents as
-// a `[]uint8` decimal string that does not Scan directly into int64.
-// Casting at the SQL layer keeps the Go scan target uniform across
-// pre-#798 rows (whose only column was amount_omr) and post-#798 rows.
-func (s *Store) GetCreditBalance(ctx context.Context, customerID string) (int, error) {
-	var balance sql.NullInt64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)
-		                + CAST(SUM(amount_micro_omr) / 1000000 AS BIGINT), 0)
-		 FROM credit_ledger WHERE customer_id = $1`,
-		customerID,
-	).Scan(&balance)
-	if err != nil {
-		return 0, fmt.Errorf("store: credit balance: %w", err)
+// MicroPerOMR and MicroPerBaisa are the factors between the ledger's exact
+// unit (amount_micro_omr, millionths of one unit) and the whole and baisa
+// views of it.
+const (
+	MicroPerOMR   int64 = 1000000
+	MicroPerBaisa int64 = 1000
+)
+
+// FloorDiv divides a by b (b > 0) and rounds DOWN, also for a negative a:
+// FloorDiv(-1, 1000) is -1, where Go's a/b gives 0. The whole and baisa
+// views of an exact balance are rounded down, so a view never shows more
+// than the customer has.
+func FloorDiv(a, b int64) int64 {
+	q := a / b
+	if a%b != 0 && a < 0 {
+		q--
 	}
-	return int(balance.Int64), nil
+	return q
 }
 
-// GetCreditBalanceMicroOMR returns the canonical balance in micro-OMR
-// (1 OMR = 1,000,000 micro-OMR). Per #798, NewAPI metering writes
-// fractional-baisa amounts into amount_micro_omr; the legacy whole-OMR
-// rows are projected upward via amount_omr * 1,000,000. The sum is what
-// the synchronous HTTP handler returns as `balance_after_micro_omr` so
-// Organization-admin pre-flight checks have full precision. Negative balances are
-// permitted (post-paid Organization tier may be charged before top-up).
+// GetCreditBalanceMicroOMR returns the balance of a customer exactly, in
+// micro-OMR (1 OMR = 1,000,000 micro-OMR): SUM(amount_omr) * 1,000,000 +
+// SUM(amount_micro_omr) over the customer's rows. Whole-unit rows (voucher
+// grants, checkouts before exact amounts) count through amount_omr; checkout
+// debits and metering rows carry their exact amount in amount_micro_omr. The
+// checkout compares the order total with this figure, and GET
+// /billing/balance reports it. Negative balances are permitted (post-paid
+// Organization tier may be charged before top-up).
 //
-// CAST(... AS BIGINT) — see GetCreditBalance comment.
+// The CAST(... AS BIGINT) wrapper is required because Postgres returns
+// SUM(int) * integer + SUM(bigint) as `numeric`, which lib/pq presents as a
+// `[]uint8` decimal string that does not Scan directly into int64.
 func (s *Store) GetCreditBalanceMicroOMR(ctx context.Context, customerID string) (int64, error) {
 	var balance sql.NullInt64
 	err := s.db.QueryRowContext(ctx,
@@ -1384,13 +1380,21 @@ func (s *Store) GetCreditBalanceMicroOMR(ctx context.Context, customerID string)
 	return balance.Int64, nil
 }
 
-// CreditEntry is a single row of the credit ledger.
+// CreditEntry is a single row of the credit ledger. A row carries its amount
+// in AmountOMR (whole units) or in AmountMicroOMR (exact), or both: its value
+// is AmountOMR * MicroPerOMR + AmountMicroOMR.
 type CreditEntry struct {
-	ID        string    `json:"id"`
-	AmountOMR int       `json:"amount_omr"`
-	Reason    string    `json:"reason"`
-	OrderID   string    `json:"order_id,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID             string    `json:"id"`
+	AmountOMR      int       `json:"amount_omr"`
+	AmountMicroOMR int64     `json:"amount_micro_omr"`
+	Reason         string    `json:"reason"`
+	OrderID        string    `json:"order_id,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// Micro is the exact value of the row in micro-OMR.
+func (e CreditEntry) Micro() int64 {
+	return int64(e.AmountOMR)*MicroPerOMR + e.AmountMicroOMR
 }
 
 // ListCreditEntries returns the most recent credit ledger entries for a customer.
@@ -1399,7 +1403,7 @@ func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit 
 		limit = 20
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, amount_omr, reason, COALESCE(order_id, ''), created_at
+		`SELECT id, amount_omr, amount_micro_omr, reason, COALESCE(order_id, ''), created_at
 		 FROM credit_ledger WHERE customer_id = $1
 		 ORDER BY created_at DESC LIMIT $2`,
 		customerID, limit,
@@ -1412,7 +1416,7 @@ func (s *Store) ListCreditEntries(ctx context.Context, customerID string, limit 
 	entries := []CreditEntry{}
 	for rows.Next() {
 		var e CreditEntry
-		if err := rows.Scan(&e.ID, &e.AmountOMR, &e.Reason, &e.OrderID, &e.CreatedAt); err != nil {
+		if err := rows.Scan(&e.ID, &e.AmountOMR, &e.AmountMicroOMR, &e.Reason, &e.OrderID, &e.CreatedAt); err != nil {
 			return nil, fmt.Errorf("store: scan credit entry: %w", err)
 		}
 		entries = append(entries, e)
@@ -1514,15 +1518,17 @@ func (s *Store) RecordUsage(ctx context.Context, entry UsageEntry) (ledgerID str
 	return ledgerID, bal.Int64, existed, nil
 }
 
-// SpendCredit records a negative credit entry against a customer, tied to an order.
-func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amountOMR int) error {
-	if amountOMR <= 0 {
+// SpendCredit records a negative credit entry against a customer, tied to an
+// order, for the exact amount: amount_omr 0 and amount_micro_omr
+// -(amountBaisa * 1000).
+func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amountBaisa int64) error {
+	if amountBaisa <= 0 {
 		return nil
 	}
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)
-		 VALUES ($1, $2, $3, $4)`,
-		customerID, -amountOMR, "order-payment", orderID,
+		`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
+		 VALUES ($1, 0, $2, $3, $4)`,
+		customerID, -amountBaisa*MicroPerBaisa, "order-payment", orderID,
 	)
 	if err != nil {
 		return fmt.Errorf("store: spend credit: %w", err)
@@ -1546,8 +1552,9 @@ func (s *Store) SpendCredit(ctx context.Context, customerID, orderID string, amo
 // events with real IDs after Commit.
 //
 // Amounts follow the same convention as CreateOrder: AmountBaisa is
-// authoritative, AmountOMR derived. The ledger write uses whole OMR (matching
-// SpendCredit) to keep the existing credit_ledger schema stable.
+// authoritative, AmountOMR derived. The ledger debit is exact, as in
+// SpendCredit: amount_omr 0 and amount_micro_omr -(AmountBaisa * 1000), so an
+// order of 10.500 takes 10.500 from the balance, not the whole-unit 11.
 func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, sub *Subscription) error {
 	if order == nil || sub == nil {
 		return fmt.Errorf("store: credit-only checkout: order and subscription are required")
@@ -1590,11 +1597,11 @@ func (s *Store) CreditOnlyCheckout(ctx context.Context, order *Order, sub *Subsc
 	// 2. Record the credit spend against the fresh order. Zero-total orders
 	//    (promo fully covers free plan + free addons) skip this step, same as
 	//    SpendCredit's own no-op path.
-	if order.AmountOMR > 0 {
+	if order.AmountBaisa > 0 {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)
-			 VALUES ($1, $2, $3, $4)`,
-			order.CustomerID, -order.AmountOMR, "order-payment", order.ID,
+			`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)
+			 VALUES ($1, 0, $2, $3, $4)`,
+			order.CustomerID, -order.AmountBaisa*MicroPerBaisa, "order-payment", order.ID,
 		); err != nil {
 			return fmt.Errorf("store: credit-only spend credit: %w", err)
 		}

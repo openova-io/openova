@@ -7,9 +7,9 @@ package handlers
 // settle the order from credit. Before the fix the handler fell
 // through to the "payment processor not configured" 503 because the
 // `creditBalance >= totalOMR` branch was being side-stepped on some
-// settings-paths. The explicit `remainingOMR := totalOMR -
-// creditBalance; if remainingOMR <= 0` guard makes the short-circuit
-// unconditional and order-independent of Stripe settings.
+// settings-paths. The explicit guard — the exact total in micro-OMR is
+// at most the exact balance — makes the short-circuit unconditional and
+// order-independent of Stripe settings.
 
 import (
 	"bytes"
@@ -119,11 +119,11 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	// 4. GetCreditBalance — returns 50 (the just-redeemed credit).
+	// 4. GetCreditBalanceMicroOMR — returns 50 OMR (the just-redeemed credit).
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)",
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-acme").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(50)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(50000000)))
 
 	// 5. CreditOnlyCheckout — the short-circuit path. Order INSERT,
 	//    credit-spend ledger row, subscription INSERT, COMMIT. NO
@@ -134,8 +134,8 @@ func TestCheckout_VoucherCoversFullTotal_SkipsStripe(t *testing.T) {
 	)).WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).
 		AddRow("order-acme-1", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)",
-	)).WithArgs("cust-acme", -50, "order-payment", "order-acme-1").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
+	)).WithArgs("cust-acme", int64(-50000000), "order-payment", "order-acme-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta(
 		"INSERT INTO subscriptions",
@@ -215,11 +215,11 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 
 	// No promo code in request → no RedeemPromoCode queries.
 
-	// GetCreditBalance — 200 OMR standing balance, totalOMR is 100.
+	// GetCreditBalanceMicroOMR — 200 OMR standing balance, the order is 100.
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)",
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-acme-2").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(200)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(200000000)))
 
 	// CreditOnlyCheckout.
 	mock.ExpectBegin()
@@ -227,8 +227,8 @@ func TestCheckout_PreExistingCreditCoversTotal_SkipsStripe(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).
 			AddRow("order-acme-2", time.Now()))
 	mock.ExpectExec(regexp.QuoteMeta(
-		"INSERT INTO credit_ledger (customer_id, amount_omr, reason, order_id)",
-	)).WithArgs("cust-acme-2", -100, "order-payment", "order-acme-2").
+		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
+	)).WithArgs("cust-acme-2", int64(-100000000), "order-payment", "order-acme-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta("INSERT INTO subscriptions")).
 		WillReturnRows(sqlmock.NewRows([]string{
@@ -323,11 +323,11 @@ func TestCheckout_VoucherPartialCover_StripeUnconfigured_RollsBackRedemption(t *
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
-	// 3. GetCreditBalance returns 10.
+	// 3. GetCreditBalanceMicroOMR returns 10 OMR.
 	mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT)",
+		"SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000",
 	)).WithArgs("cust-t38").
-		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(10)))
+		WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(10000000)))
 
 	// 4. GetSettings → StripeSecretKey empty (the t38 walk scenario).
 	mock.ExpectQuery(regexp.QuoteMeta(

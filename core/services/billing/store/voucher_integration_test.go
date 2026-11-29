@@ -146,7 +146,7 @@ func mkPromo(t *testing.T, s *Store, code string, credit, maxRedemptions int) {
 // path: admin issues a voucher, customer redeems it, credit lands in the
 // ledger, and the balance is exactly the voucher value. Asserting the
 // balance closes the loop with the checkout flow — Checkout() reads
-// GetCreditBalance() to settle orders from credit, so a redeemed voucher
+// GetCreditBalanceMicroOMR() to settle orders from credit, so a redeemed voucher
 // directly funds the next Order (which on completion publishes
 // tenant.created and produces an Org).
 func TestVoucherLifecycle_IssueRedeemAndCreditApplied(t *testing.T) {
@@ -182,7 +182,7 @@ func TestVoucherLifecycle_IssueRedeemAndCreditApplied(t *testing.T) {
 	}
 
 	// 2. Pre-redemption balance is zero.
-	bal, err := s.GetCreditBalance(ctx, cust.ID)
+	bal, err := s.GetCreditBalanceMicroOMR(ctx, cust.ID)
 	if err != nil {
 		t.Fatalf("get balance: %v", err)
 	}
@@ -199,13 +199,13 @@ func TestVoucherLifecycle_IssueRedeemAndCreditApplied(t *testing.T) {
 		t.Errorf("expected credit=50, got %d", credit)
 	}
 
-	// 4. Balance is now 50 OMR.
-	bal, err = s.GetCreditBalance(ctx, cust.ID)
+	// 4. Balance is now 50 OMR (50000000 micro-OMR).
+	bal, err = s.GetCreditBalanceMicroOMR(ctx, cust.ID)
 	if err != nil {
 		t.Fatalf("get balance post-redeem: %v", err)
 	}
-	if bal != 50 {
-		t.Errorf("expected balance=50 after redemption, got %d", bal)
+	if bal != 50000000 {
+		t.Errorf("expected balance=50000000 (50 OMR) after redemption, got %d", bal)
 	}
 
 	// 5. Credit ledger has the right entry.
@@ -257,9 +257,9 @@ func TestVoucherLifecycle_DoubleRedemptionBlocked(t *testing.T) {
 	if !contains(err.Error(), "already redeemed") {
 		t.Errorf("error should mention already-redeemed, got %q", err.Error())
 	}
-	bal, _ := s.GetCreditBalance(ctx, cust.ID)
-	if bal != 25 {
-		t.Errorf("balance after double-attempt should be 25 (single grant), got %d", bal)
+	bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID)
+	if bal != 25000000 {
+		t.Errorf("balance after double-attempt should be 25000000 (25 OMR, single grant), got %d", bal)
 	}
 }
 
@@ -392,8 +392,8 @@ func TestVoucherLifecycle_DifferentCustomersIndependent(t *testing.T) {
 		if credit != 15 {
 			t.Errorf("credit wrong for %s: %d", c.UserID, credit)
 		}
-		bal, _ := s.GetCreditBalance(ctx, c.ID)
-		if bal != 15 {
+		bal, _ := s.GetCreditBalanceMicroOMR(ctx, c.ID)
+		if bal != 15000000 {
 			t.Errorf("balance wrong for %s: %d", c.UserID, bal)
 		}
 	}
@@ -437,9 +437,65 @@ func TestVoucherLifecycle_OrgPathPrerequisitesMet(t *testing.T) {
 
 	// Precondition 2: balance covers the cheapest plan (used by Checkout to
 	// short-circuit Stripe). 100 OMR is enough for any seed plan.
-	bal, _ := s.GetCreditBalance(ctx, cust.ID)
-	if bal < 1 {
+	bal, _ := s.GetCreditBalanceMicroOMR(ctx, cust.ID)
+	if bal < MicroPerOMR {
 		t.Errorf("balance must be > 0 to fund the Org-creating Order, got %d", bal)
+	}
+}
+
+// TestCreditOnlyCheckout_ExactDebitLeavesFraction: a voucher of 11 OMR (a
+// whole-unit row) pays an order of 10.500 (plan M 9.000 + backup 1.500). The
+// debit is exact, so the balance left is 0.500 (500000 micro-OMR), and the
+// ledger row of the debit carries -10500000 in amount_micro_omr and 0 in
+// amount_omr; the grant row keeps its whole-unit 11.
+func TestCreditOnlyCheckout_ExactDebitLeavesFraction(t *testing.T) {
+	// integration: real Postgres via BILLING_TEST_PG_URL
+	s, _, cleanup := freshSchema(t)
+	defer cleanup()
+
+	ctx := context.Background()
+	cust := mkCustomer(t, s, "eta")
+	mkPromo(t, s, "ELEVEN", 11, 0)
+	if _, err := s.RedeemPromoCode(ctx, cust.ID, "ELEVEN"); err != nil {
+		t.Fatalf("redeem: %v", err)
+	}
+
+	order := &Order{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m",
+		AmountOMR: 11, AmountBaisa: 10500, Status: "completed"}
+	sub := &Subscription{CustomerID: cust.ID, TenantID: cust.TenantID, PlanID: "m", Status: "active"}
+	if err := s.CreditOnlyCheckout(ctx, order, sub); err != nil {
+		t.Fatalf("CreditOnlyCheckout: %v", err)
+	}
+
+	bal, err := s.GetCreditBalanceMicroOMR(ctx, cust.ID)
+	if err != nil {
+		t.Fatalf("balance: %v", err)
+	}
+	if bal != 500000 {
+		t.Errorf("balance after 10.500 from 11: got %d micro-OMR, want 500000 (0.500)", bal)
+	}
+
+	entries, err := s.ListCreditEntries(ctx, cust.ID, 10)
+	if err != nil {
+		t.Fatalf("list credit: %v", err)
+	}
+	var debit, grant *CreditEntry
+	for i := range entries {
+		switch entries[i].Reason {
+		case "order-payment":
+			debit = &entries[i]
+		case "promo:ELEVEN":
+			grant = &entries[i]
+		}
+	}
+	if len(entries) != 2 || debit == nil || grant == nil {
+		t.Fatalf("want one grant and one debit row, got %+v", entries)
+	}
+	if debit.AmountOMR != 0 || debit.AmountMicroOMR != -10500000 || debit.OrderID != order.ID {
+		t.Errorf("debit row: got %+v, want amount_omr 0, amount_micro_omr -10500000, order_id %s", *debit, order.ID)
+	}
+	if grant.AmountOMR != 11 || grant.AmountMicroOMR != 0 {
+		t.Errorf("grant row: got %+v, want amount_omr 11, amount_micro_omr 0", *grant)
 	}
 }
 

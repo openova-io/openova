@@ -392,8 +392,8 @@ func TestCreditOnlyCheckout_CommitsAllThreeWrites(t *testing.T) {
 			int64(0), // prepaid_baisa (#6971)
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
-	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger`)).
-		WithArgs("cust", -9, "order-payment", "order-id").
+	mock.ExpectExec(regexp.QuoteMeta(`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)`)).
+		WithArgs("cust", int64(-9000000), "order-payment", "order-id").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
 		WithArgs("cust", "tenant", sqlmock.AnyArg(), "plan", "active", sqlmock.AnyArg(), sqlmock.AnyArg()).
@@ -465,7 +465,7 @@ func TestCreditOnlyCheckout_ZeroTotalSkipsLedger(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-id", time.Now()))
-	// No ledger insert expected for AmountOMR = 0.
+	// No ledger insert expected for a zero total (AmountBaisa = 0).
 	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).
 			AddRow("sub-id", time.Now(), time.Now()))
@@ -478,6 +478,80 @@ func TestCreditOnlyCheckout_ZeroTotalSkipsLedger(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatalf("sqlmock expectations: %v", err)
+	}
+}
+
+// TestCreditOnlyCheckout_DebitsExactTotal: an order of 10.500 (whole-OMR view
+// 11) debits exactly 10.500 — amount_omr 0, amount_micro_omr -10500000 — not
+// the whole-unit 11.
+func TestCreditOnlyCheckout_DebitsExactTotal(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock new: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	s := New(db)
+
+	mock.ExpectBegin()
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO orders`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow("order-m", time.Now()))
+	mock.ExpectExec(`INSERT INTO credit_ledger \(customer_id, amount_omr, amount_micro_omr, reason, order_id\)\s+VALUES \(\$1, 0, \$2, \$3, \$4\)`).
+		WithArgs("cust", int64(-10500000), "order-payment", "order-m").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(`INSERT INTO subscriptions`)).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at", "updated_at"}).AddRow("sub-m", time.Now(), time.Now()))
+	mock.ExpectCommit()
+
+	order := &Order{CustomerID: "cust", TenantID: "tenant", PlanID: "m", AmountOMR: 11, AmountBaisa: 10500, Status: "completed"}
+	sub := &Subscription{CustomerID: "cust", TenantID: "tenant", PlanID: "m", Status: "active"}
+	if err := s.CreditOnlyCheckout(context.Background(), order, sub); err != nil {
+		t.Fatalf("CreditOnlyCheckout: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock expectations: %v", err)
+	}
+}
+
+// TestSpendCredit_DebitsExactAmount: SpendCredit books the exact amount in
+// amount_micro_omr and nothing in amount_omr; a zero amount writes nothing.
+func TestSpendCredit_DebitsExactAmount(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatalf("sqlmock new: %v", err)
+	}
+	defer func() { _ = db.Close() }()
+	s := New(db)
+
+	mock.ExpectExec(`INSERT INTO credit_ledger \(customer_id, amount_omr, amount_micro_omr, reason, order_id\)\s+VALUES \(\$1, 0, \$2, \$3, \$4\)`).
+		WithArgs("cust", int64(-4490000), "order-payment", "order-1").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	if err := s.SpendCredit(context.Background(), "cust", "order-1", 4490); err != nil {
+		t.Fatalf("SpendCredit: %v", err)
+	}
+	if err := s.SpendCredit(context.Background(), "cust", "order-2", 0); err != nil {
+		t.Fatalf("SpendCredit zero: %v", err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("sqlmock expectations: %v", err)
+	}
+}
+
+// TestFloorDiv: the whole and baisa views of an exact balance round down, also
+// below zero, where Go's integer division rounds toward zero.
+func TestFloorDiv(t *testing.T) {
+	for _, c := range []struct{ a, b, want int64 }{
+		{500000, MicroPerOMR, 0},
+		{500000, MicroPerBaisa, 500},
+		{11000000, MicroPerOMR, 11},
+		{10999999, MicroPerOMR, 10},
+		{-234, MicroPerBaisa, -1},
+		{-10500000, MicroPerOMR, -11},
+		{-10500000, MicroPerBaisa, -10500},
+		{0, MicroPerOMR, 0},
+	} {
+		if got := FloorDiv(c.a, c.b); got != c.want {
+			t.Errorf("FloorDiv(%d, %d) = %d, want %d", c.a, c.b, got, c.want)
+		}
 	}
 }
 
