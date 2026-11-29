@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T07:00:03Z` |
+| Last refreshed | `2026-11-29T07:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T07:05 | [#9207](https://github.com/openova-io/openova/pull/9207) | #7087 | docs(ledger): plan update |
 | 2026-11-29T06:49 | [#9204](https://github.com/openova-io/openova/pull/9204) | #9202 | fix(secrets-lib): a library value is named per release where |
 | 2026-11-29T06:02 | [#9201](https://github.com/openova-io/openova/pull/9201) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:48 | [#9200](https://github.com/openova-io/openova/pull/9200) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T21:25 | [#9168](https://github.com/openova-io/openova/pull/9168) | #9166 | fix(secrets-lib): a synced value of the library is seeded fr |
 | 2026-11-28T21:26 | [#9167](https://github.com/openova-io/openova/pull/9167) | #9164 | refactor(chargeback): the engine reads its master key from t |
 | 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
-| 2026-11-28T19:03 | [#9163](https://github.com/openova-io/openova/pull/9163) | #7087 | docs(ledger): plan update |
 
 ---
 
