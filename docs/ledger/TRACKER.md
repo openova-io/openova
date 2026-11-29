@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T05:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-29T05:30:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T05:28 | [#9198](https://github.com/openova-io/openova/pull/9198) | #7087 | docs(ledger): plan update |
+| 2026-11-29T05:15 | [#9195](https://github.com/openova-io/openova/pull/9195) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:46 | [#9194](https://github.com/openova-io/openova/pull/9194) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:30 | [#9193](https://github.com/openova-io/openova/pull/9193) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:58 | [#9191](https://github.com/openova-io/openova/pull/9191) | An Organization's namespace still gets a legacy policy objec |  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-28T16:53 | [#9155](https://github.com/openova-io/openova/pull/9155) | #7087 | docs(ledger): plan update |
 | 2026-11-28T17:41 | [#9154](https://github.com/openova-io/openova/pull/9154) | #9021 | The compliance scorecard is empty on a Sovereign: the API we |
 | 2026-11-28T17:45 | [#9152](https://github.com/openova-io/openova/pull/9152) | #9144 | feat(svc): the dialog offers the implementation; capabilitie |
-| 2026-11-28T18:07 | [#9151](https://github.com/openova-io/openova/pull/9151) | #9122 | fix(api): a request with two reuse bindings of one capabilit |
-| 2026-11-28T16:45 | [#9150](https://github.com/openova-io/openova/pull/9150) | #9138 | fix(catalyst-api): catalogue edits are stored as the edited  |
 
 ---
 
