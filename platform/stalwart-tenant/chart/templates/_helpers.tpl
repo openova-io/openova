@@ -256,14 +256,16 @@ SHA-pinned via digest when present (Inviolable Principle #4 / #4a).
 
 {{/*
 Render the Stalwart admin password env var reference. Always pulled from
-the Secret named `.Values.admin.secretName`, key ADMIN_PASSWORD. Centralised
-so deployment.yaml and the setup Job pin to the same key.
+Secret stalwart-admin, key ADMIN_PASSWORD: the Secret that the ExternalSecret
+of .Values.generatedSecrets.stalwart-admin writes (templates/generated-
+secrets.yaml, SEC-242). Centralised so deployment.yaml and the setup Job pin
+to the same key.
 */}}
 {{- define "bp-stalwart-tenant.adminPasswordEnv" -}}
 - name: ADMIN_PASSWORD
   valueFrom:
     secretKeyRef:
-      name: {{ .Values.admin.secretName | quote }}
+      name: "stalwart-admin"
       key: ADMIN_PASSWORD
 {{- end -}}
 
@@ -278,8 +280,8 @@ used here — it breaks the platform-wide blueprint-release.yaml smoke
 gate (issue #181 follow-up; see CI failure on bp-openclaw 2026-05-04).
 
 Operators wiring this in a per-tenant overlay should still see explicit
-fail messages from per-template gates (admin-externalsecret.yaml,
-oidc-externalsecret.yaml) when their own knobs are inconsistent.
+fail messages from per-template gates (oidc-externalsecret.yaml) when
+their own knobs are inconsistent.
 */}}
 {{- define "bp-stalwart-tenant.assertRequired" -}}
 {{- /* Smoke-render-safe: no fail() at template root. */ -}}

@@ -1911,22 +1911,9 @@ spec:
         remoteRef:
           key: sovereign/{{.OTECHFQDN}}/stalwart/{{.TenantID}}/oidc
           property: OIDC_CLIENT_SECRET
-    admin:
-      # #4246 — DO NOT source ADMIN_PASSWORD from an ExternalSecret on a fresh
-      # per-Org install. Nothing seeds OpenBao at the
-      # sovereign/<fqdn>/stalwart/<tenant>/admin path when an Organization is
-      # franchised, so an enabled admin.externalSecret leaves the stalwart-admin
-      # Secret unmaterialised, the StatefulSet hits a missing-secret mount
-      # (secret stalwart-admin not found) and CreateContainerConfigError, and
-      # the bp-stalwart-tenant HR never converges (verified on the omantel.biz
-      # demo Org 2026-06-24; matches the chart's own #898 note in
-      # admin-secret.yaml). Leaving externalSecret disabled lets the chart's
-      # admin-secret.yaml auto-provision a persistent random ADMIN_PASSWORD
-      # (lookup-or-generate with resource-policy: keep). An operator who
-      # genuinely manages this credential in OpenBao can re-enable
-      # externalSecret in a cluster overlay.
-      externalSecret:
-        enabled: false
+    # No admin block (SEC-242): the chart's seed Job writes ADMIN_PASSWORD into
+    # the store of this namespace and its ExternalSecret stalwart-admin writes
+    # the Secret the StatefulSet reads; the chart reads no admin.* value.
     # The post-install setup Job seeds the OIDC directory entry into
     # Stalwart's runtime settings KV store via ` + "`/api/settings`" + ` so
     # the very first webmail/IMAP/SMTP login flows through Keycloak.

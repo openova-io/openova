@@ -1365,15 +1365,14 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 			t.Errorf("expected %q in bp-stalwart-tenant.yaml — got:\n%s", want, body)
 		}
 	}
-	// #4246 — the ADMIN_PASSWORD must NOT be sourced from an ExternalSecret on a
-	// fresh per-Org install (nothing seeds OpenBao at .../stalwart/<tenant>/admin
-	// → CreateContainerConfigError). admin.externalSecret MUST be disabled so the
-	// chart auto-provisions a persistent random ADMIN_PASSWORD.
+	// SEC-242 — the chart seeds ADMIN_PASSWORD into the store itself and reads
+	// no admin.* value, so the overlay passes no admin block and names no
+	// admin path of the store.
 	if strings.Contains(body, "sovereign/omantel.omani.works/stalwart/t-acme/admin") {
-		t.Errorf("admin ExternalSecret remoteRef must NOT be emitted (#4246) — fresh Org has no OpenBao admin seed")
+		t.Errorf("admin ExternalSecret remoteRef must NOT be emitted — the chart seeds the password itself (SEC-242)")
 	}
-	if !strings.Contains(body, "admin:\n      # #4246") {
-		t.Errorf("expected admin block to carry the #4246 disabled-externalSecret note")
+	if strings.Contains(body, "\n    admin:") || strings.Contains(body, "externalSecret:\n") {
+		t.Errorf("expected no admin block: bp-stalwart-tenant reads no admin.* value (SEC-242) — got:\n%s", body)
 	}
 	// dependsOn: bp-keycloak so the Helm install order is deterministic.
 	if !strings.Contains(body, "name: bp-keycloak") {

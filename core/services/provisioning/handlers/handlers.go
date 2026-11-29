@@ -880,9 +880,9 @@ const vclusterManagedByLabel = "vcluster.loft.sh/managed-by"
 // app pod in the host namespace (the uninstall wait uses orgAppPodPresent,
 // which takes every pod this one takes).
 //
-// An app of the per-Organization platform stack (gitops.
-// HelmReleaseAppInstallsOnHost: newapi, openclaw, agenity) installs on the
-// host `<slug>` ns, so its pods are native. Such a pod matches when the
+// An app of the per-Organization platform stack and the mail server (gitops.
+// HelmReleaseAppInstallsOnHost: newapi, openclaw, agenity, stalwart-mail)
+// installs on the host `<slug>` ns, so its pods are native. Such a pod matches when the
 // syncer did not write it and it is the app's own workload
 // (hostAppWorkloadPod). The label decides "not synced", not the name:
 // a synced pod whose name is longer than 63 characters is cut and hashed by
@@ -919,14 +919,26 @@ func orgAppPodMatches(podName string, labels map[string]string, appSlug string) 
 // per-user-pod) and agenity's oidc-gate (name bp-oidc-gate) are excluded the
 // same way.
 func hostAppWorkloadPod(labels map[string]string, appSlug string) bool {
-	if labels["app.kubernetes.io/name"] != "bp-"+appSlug || labels["app.kubernetes.io/instance"] != appSlug {
+	release := appSlug
+	if r, ok := hostAppRelease[appSlug]; ok {
+		release = r
+	}
+	if labels["app.kubernetes.io/name"] != "bp-"+release || labels["app.kubernetes.io/instance"] != release {
 		return false
 	}
 	if labels["cnpg.io/cluster"] != "" || labels["job-name"] != "" || labels["batch.kubernetes.io/job-name"] != "" {
 		return false
 	}
-	return labels["app.kubernetes.io/component"] != "per-user-pod"
+	return labels["app.kubernetes.io/component"] != "per-user-pod" && labels["catalyst.openova.io/component"] != "webmail"
 }
+
+// hostAppRelease is the release of a host-placed app whose HelmRelease does
+// not name it after the slug: generateStalwartHR installs bp-stalwart-tenant
+// as release stalwart-tenant (SEC-242 moved it to the host), so the
+// StatefulSet pod carries name bp-stalwart-tenant and instance
+// stalwart-tenant. Its webmail pod carries the same two labels and is not the
+// mail server.
+var hostAppRelease = map[string]string{"stalwart-mail": "stalwart-tenant"}
 
 // podTruthCounts reports whether a pod podOwnerSlug gave to slug may count as
 // that app being Ready in the pod-truth reconciler. A native host pod of the

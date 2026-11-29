@@ -4,8 +4,8 @@ import "testing"
 
 // orgAppPodMatches takes each Organization app pod in the shape its placement
 // gives it on the host: the customer's apps synced out of the vCluster, the
-// per-Organization platform stack (newapi, openclaw, agenity) native on the
-// host `<slug>` namespace.
+// per-Organization platform stack (newapi, openclaw, agenity) and the mail
+// server (stalwart-mail) native on the host `<slug>` namespace.
 //
 // Synced names below are VERBATIM from hw307-a namespace g01-w3ojsz0a
 // (2026-11-22, read-only kubectl get pods). They are longer than 63
@@ -61,7 +61,16 @@ func TestOrgAppPodMatches_PlacementShapes(t *testing.T) {
 		// Customer apps: unchanged, the synced shape only (UAT row 86 names).
 		{"live wordpress synced pod", "wordpress-678cbb45dc-lv6hw-x-uatco-x-vcluster", synced, "wordpress", true},
 		{"native wordpress pod is not the app", "wordpress-678cbb45dc-lv6hw", nil, "wordpress", false},
-		{"stalwart-mail stays in the vCluster", "stalwart-mail-0-x-acme-x-vcluster", synced, "stalwart-mail", true},
+
+		// The mail server installs on the host (SEC-242) as release
+		// stalwart-tenant of chart bp-stalwart-tenant (generateStalwartHR): its
+		// StatefulSet pod is the app; its webmail pod, its hook Job pod and a
+		// synced pod of the old placement are not.
+		{"stalwart StatefulSet pod on the host", "stalwart-tenant-bp-stalwart-tenant-0", workload("stalwart-tenant"), "stalwart-mail", true},
+		{"stalwart webmail pod", "stalwart-tenant-bp-stalwart-tenant-webmail-5d8f7c9b6d-k2x4q", workload("stalwart-tenant", "catalyst.openova.io/component", "webmail"), "stalwart-mail", false},
+		{"stalwart setup hook Job pod", "stalwart-tenant-bp-stalwart-tenant-setup-k2x4q", workload("stalwart-tenant", "job-name", "stalwart-tenant-bp-stalwart-tenant-setup"), "stalwart-mail", false},
+		{"synced stalwart pod of the old placement", "stalwart-tenant-bp-stalwart-tenant-0-x-acme-x-vcluster", synced, "stalwart-mail", false},
+		{"pod labelled after the slug, not the release", "stalwart-mail-bp-stalwart-mail-0", workload("stalwart-mail"), "stalwart-mail", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

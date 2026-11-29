@@ -108,11 +108,11 @@ func TestEveryPlanIsVclusterBacked_NoTierGate(t *testing.T) {
 			}
 
 			// 2. Each HelmRelease-shaped app file carries the placement of
-			//    its app, the same on every plan: the customer-scope app
-			//    (stalwart-mail) the vCluster mirror, the platform stack
-			//    (openclaw, newapi) none — it installs on the host, where the
-			//    APIs its charts need are served (hostPlacedHelmReleaseApps).
-			sawVcluster, sawHost := false, false
+			//    its app, the same on every plan: the platform stack
+			//    (openclaw, newapi) and the mail server (stalwart-mail, SEC-242)
+			//    none — they install on the host, where the APIs their charts
+			//    need are served (hostPlacedHelmReleaseApps). An app outside
+			//    that set carries the vCluster mirror.
 			for _, a := range hrApps {
 				path := testBasePath + "/" + slug + "/app-" + a + ".yaml"
 				body, ok := out[path]
@@ -121,19 +121,17 @@ func TestEveryPlanIsVclusterBacked_NoTierGate(t *testing.T) {
 					continue
 				}
 				if HelmReleaseAppInstallsOnHost(a) {
-					sawHost = true
 					if strings.Contains(body, "kubeConfig:") || strings.Contains(body, mirror) {
-						t.Errorf("%s MUST NOT carry a kubeConfig — the platform stack installs on the host `%s` namespace:\n%s", path, slug, body)
+						t.Errorf("%s MUST NOT carry a kubeConfig — it installs on the host `%s` namespace:\n%s", path, slug, body)
 					}
 					continue
 				}
-				sawVcluster = true
 				if !strings.Contains(body, "kubeConfig:") || !strings.Contains(body, mirror) {
 					t.Errorf("%s MUST carry the HR-level kubeConfig mirror %q — the host helm-controller installs it INTO the vCluster:\n%s", path, mirror, body)
 				}
 			}
-			if !sawVcluster || !sawHost {
-				t.Fatalf("vacuity: cart %v must hold an app of each placement (vCluster %v, host %v)", cart, sawVcluster, sawHost)
+			if !HelmReleaseAppInstallsOnHost("stalwart-mail") || !contains(hrApps, "stalwart-mail") {
+				t.Fatalf("cart %v renders %v: the mail server must be among them and install on the host (SEC-242)", cart, hrApps)
 			}
 
 			// 3. The per-Org tree re-roots the HR docs into host-apps and

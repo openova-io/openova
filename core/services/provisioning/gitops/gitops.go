@@ -673,9 +673,11 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 	//     need (CNPG, Cilium, a route the host gateway sees) are served there
 	//     and not in the vCluster (hostPlacedHelmReleaseApps has the measured
 	//     failure and the design it follows);
-	//   - the customer-scope app (stalwart-mail) installs INTO the Org vCluster
-	//     through the SAME HR-level kubeConfig mechanism the bp-cnpg-pair
-	//     replica uses: the flux-system `tenant-<slug>-kubeconfig` mirror.
+	//   - the customer-scope app (stalwart-mail) installs on the host `<slug>`
+	//     ns as well, where its ExternalSecret finds SecretStore openbao
+	//     (SEC-242). An app outside hostPlacedHelmReleaseApps would install
+	//     INTO the Org vCluster through the flux-system
+	//     `tenant-<slug>-kubeconfig` mirror; none is today.
 	// Each HR ships its own bp-* HelmRepository so a fresh funnel Org resolves
 	// the sourceRef. Mirrors the BSS-door orgTenantBPOpenClaw /
 	// orgTenantBPStalwart overlays so a cart Org gets the SAME releases the
