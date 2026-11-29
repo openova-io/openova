@@ -170,10 +170,10 @@ databaseSecret:
 # → empty Zones table (its core function dead). Point at the real svc.
 pdns:
   apiUrl: "http://powerdns.powerdns.svc.cluster.local:8081"
-  # The API key the PDA container POSTs via X-API-Key. bp-powerdns chart
-  # ships templates/api-credentials-secret.yaml; the same Secret is
-  # reflected into this namespace via the reflector chain so we read
-  # the bytes via secretKeyRef.
+  # The API key the PDA container POSTs via X-API-Key. bp-powerdns writes
+  # it in Secret powerdns-api-credentials (an ExternalSecret since SEC-235);
+  # the reflector copies it into this namespace, so we read the bytes via
+  # secretKeyRef (register entry pda-pdns-api-key, SEC-236).
   apiKeySecret:
     name: pdns-api-credentials
     key: api-key
@@ -188,13 +188,27 @@ pdns:
   version: "4.7"
   protocol: http
 
-# ─── Flask SECRET_KEY ────────────────────────────────────────────────────
-# 32-byte URL-safe secret used by Flask to sign session cookies. Helm
-# `lookup` makes it idempotent across reconciles; operator override
-# wins for sealed-secret restoration scenarios.
-flaskSecretKey:
-  secretName: pda-flask-key
-  override: ""                       # set to pre-existing value to import
+# ─── Flask SECRET_KEY (SEC-236) ──────────────────────────────────────────
+# The key Flask signs the session cookies with. A value of the secret
+# store, through platform/secrets-lib (templates/generated-secrets.yaml):
+# the birth Job writes it once at
+# mounted/<namespace>/sa/<serviceAccount>/flask-secret-key/e<epoch>, and the
+# PowerDNS-Admin Pod, which runs as that ServiceAccount, reads it as the file
+# /var/run/secrets/openova/flask-secret-key (SECRET_KEY_FILE, which the
+# image's settings loader reads in place of SECRET_KEY). No Secret object
+# holds it. The value is seeded from Secret pda-flask-key, which releases up
+# to 0.1.19 wrote with resource-policy keep, so the signed-in sessions stay
+# valid at this upgrade; a new random value of 32 letters and digits only
+# where that Secret does not exist (a fresh install). Each region has its own
+# value, as before (sharedAcrossRegions false). Raising epoch rotates it.
+generatedSecrets:
+  flask-secret-key:
+    delivery: mounted
+    epoch: 1
+    scope: sa
+    serviceAccount: powerdns-admin
+    sharedAcrossRegions: false
+    seedFrom: {name: pda-flask-key, key: SECRET_KEY}
 
 # ─── G91.powerdns-admin (#2656) SSO opt-in ───────────────────────────────
 # Per SECURITY.md §6.3 — bp-sso-bridge auto-provisions a Keycloak Client

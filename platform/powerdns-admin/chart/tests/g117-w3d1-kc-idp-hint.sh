@@ -13,7 +13,9 @@ set -euo pipefail
 chart_dir="$(cd "$(dirname "$0")/.." && pwd)"
 helm="${HELM_BIN:-helm}"
 
-# bp-powerdns-admin has no Helm subchart deps; skip dependency build.
+# The chart's one dependency, the library platform/secrets-lib (SEC-236), is
+# built into charts/ by the caller first (CI: chart-tests-pr.yaml step "Helm
+# dependency build"), as for every chart that declares dependencies.
 
 # Render with sso.enabled=true (default in values.yaml).
 out=$("$helm" template smoke "$chart_dir" \

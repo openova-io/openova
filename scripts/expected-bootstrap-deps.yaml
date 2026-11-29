@@ -192,6 +192,8 @@ slots:
     # bp-postgres-shared-b (#3370): pda adopts the shared-pg-b `pda`
     # Context when SOVEREIGN_PDA_PG_OWN_CLUSTER=false (one-flag
     # enable_shared_pg contract); harmless empty-Ready edge otherwise.
+    # bp-secrets-store-csi (SEC-236): SecretProviderClass powerdns-admin
+    # and the CSI mount of the Flask key.
     depends_on:
       - bp-powerdns
       - bp-cnpg
@@ -201,6 +203,7 @@ slots:
       - bp-reflector
       - bp-gateway-api
       - bp-postgres-shared-b
+      - bp-secrets-store-csi
     wave: present
   - slot: 12
     name: bp-external-dns
