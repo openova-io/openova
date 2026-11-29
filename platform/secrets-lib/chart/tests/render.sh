@@ -72,6 +72,10 @@
 #       the probe; nothing renders in a reader's namespace; without readers
 #       every other object is the same, byte for byte, and the seed Job is
 #       R17's; a region that writes no reader line logs in as secrets-birth;
+#   R19 secret-not-in-env (SEC-256): every env entry of every Job rendered
+#       above is a plain value, the names are exactly the Jobs' inputs, and
+#       none matches the policy's own name pattern (read from the policy);
+#       the predicate refuses PEER_TOKEN_ROLE, the name used before;
 #   F1-F82 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
@@ -231,7 +235,7 @@ r3=""
 has "$TMP/r3.yaml" Job "$J3" '            - {name: PEERS, value: "hw-b=http://openbao-hw-b.openbao.svc.cluster.local:8200"}' || r3="$r3 peers-env"
 has "$TMP/r3.yaml" Job "$J3" '            - {name: SELF_REGION, value: "hw-a"}' || r3="$r3 self-env"
 has "$TMP/r3.yaml" Job "$J3" '            - {name: PEER_ROLE, value: "secrets-birth-acme"}' || r3="$r3 peer-role"
-has "$TMP/r3.yaml" Job "$J3" '            - {name: PEER_TOKEN_ROLE, value: "openbao-peer-birth-acme"}' || r3="$r3 peer-token-role"
+has "$TMP/r3.yaml" Job "$J3" '            - {name: PEER_OIDC_ROLE, value: "openbao-peer-birth-acme"}' || r3="$r3 peer-oidc-role"
 [ -z "$r3" ] && pass "R3 primary of two regions: the shared value reaches all, the peer's address and this region's id reach the Job" || fail "R3:$r3"
 r4=""
 [ "$(plan "$TMP/r4.yaml")" = "acme/shared/local-key/e1 32 0 - self" ] || r4="$r4 plan($(plan "$TMP/r4.yaml" | tr '\n' ';'))"
@@ -475,7 +479,7 @@ plan "$TMP/r10b.yaml" > "$TMP/r10b.got"
 diff -u "$TMP/r10b.want" "$TMP/r10b.got" || r10="$r10 b-plan"
 [ "$JNB" = '"org-services"' ] && [ "$HB" = 'org-services ' ] || r10="$r10 b-job-writes-another($JNB / $HB)"
 has "$TMP/r10b.yaml" Job "$JB" '            - {name: PEER_ROLE, value: "secrets-birth-org-services"}' || r10="$r10 b-peer-role"
-has "$TMP/r10b.yaml" Job "$JB" '            - {name: PEER_TOKEN_ROLE, value: "openbao-peer-birth-org-services"}' || r10="$r10 b-peer-token-role"
+has "$TMP/r10b.yaml" Job "$JB" '            - {name: PEER_OIDC_ROLE, value: "openbao-peer-birth-org-services"}' || r10="$r10 b-peer-oidc-role"
 has "$TMP/r10b.yaml" PushSecret api-key-e1 '          remoteKey: openova/apps/org-services/api-key/e1' || r10="$r10 b-remote-key"
 has "$TMP/r10b.yaml" ExternalSecret api-key '        key: openova/apps/org-services/api-key/e1' || r10="$r10 b-external-key"
 [ -s "$TMP/r10b.yaml" ] && ! grep -q acme "$TMP/r10b.yaml" || r10="$r10 b-names-acme"
@@ -1109,6 +1113,42 @@ else
     && has "$TMP/r18c.yaml" Job "$S18C" '            - {name: BAO_ROLE, value: secrets-birth}' || r18="$r18 c-no-reader($(planof "$TMP/r18c.yaml" "$S18C" | tr '\n' ';'))"
 fi
 [ -z "$r18" ] && pass "R18 readers (SEC-225): the seed plan writes each value through to openova/apps/<reader ns>/<name>/e<epoch> (source reader:<chart>:<keys>, the value's reach) right after its line; the seed Job logs in as secrets-birth-readers-acme and runs the probe; nothing renders in a reader's namespace; without readers every other object is the same and the seed Job is R17's; the other region writes only its own value's reader" || fail "R18:$r18"
+
+# ── R19 ─────────────────────────────────────────────────────────────────
+# secret-not-in-env (SEC-256) refuses a container variable whose name matches
+# its pattern, in any case, and whose value is not empty. The pattern is read
+# from the policy; the Jobs are every birth and seed Job rendered above.
+POL="$LIB/../../kyverno-policies/chart/templates/baseline/19-secret-not-in-env.yaml"
+PAT="$(sed -n "s/.*!e\.name\.matches('(?i)(\([^)]*\))').*/\1/p" "$POL" 2>/dev/null || true)"
+# envs <file>: "<name> <value>" per env entry of each Job; "? <line>" for an
+# entry that is not of the form {name: N, value: V}.
+envs() {
+  awk '/^---/ { job = 0; on = 0; next }
+    /^kind: / { job = ($2 == "Job") }
+    job && $0 == "          env:" { on = 1; next }
+    on && /^            - / {
+      if ($0 ~ /^            - \{name: [A-Za-z0-9_]+, value: .*\}$/) {
+        s = $0; sub(/^            - \{name: /, "", s); sub(/\}$/, "", s); n = s; sub(/, value: .*$/, "", n)
+        v = s; sub(/^[A-Za-z0-9_]+, value: /, "", v); print n " " v
+      } else print "? " $0
+      next }
+    on { on = 0 }' "$1"
+}
+# refusedenv: the names on stdin that the policy refuses, each once.
+refusedenv() { awk -v p="$PAT" 'BEGIN { p = toupper(p) } $2 != "\"\"" && toupper($1) ~ p && !seen[$1]++ { print $1 }'; }
+r19=""
+[ -n "$PAT" ] && grep -qF "e.?value.orValue('') == ''" "$POL" || r19="$r19 policy-unread[$POL]"
+: > "$TMP/r19.env"
+for f in "$TMP"/r*.yaml; do envs "$f" >> "$TMP/r19.env"; done
+grep -q '^? ' "$TMP/r19.env" && r19="$r19 not-plain($(grep '^? ' "$TMP/r19.env" | tr '\n' ';'))"
+names="$(awk '{ print $1 }' "$TMP/r19.env" | LC_ALL=C sort -u | tr '\n' ' ')"
+[ "$names" = "BAO_ADDR BAO_K8S_AUTH_PATH BAO_ROLE JWT_FILE KUBE_API KUBE_DIR KUBE_NAMESPACE MOUNT PEERS PEER_OIDC_ROLE PEER_ROLE PLAN_FILE SELF_REGION WORK_DIR " ] || r19="$r19 names($names)"
+bad="$(refusedenv < "$TMP/r19.env")"
+[ -z "$bad" ] || r19="$r19 refused($(printf '%s' "$bad" | tr '\n' ' '))"
+# The rule can fail: the name used before and a lower-case name are refused, an empty value is not.
+printf '%s\n' 'PEER_TOKEN_ROLE "openbao-peer-birth-acme"' 'A_SECRET ""' 'peer_key "x"' > "$TMP/r19.ctl"
+[ "$(refusedenv < "$TMP/r19.ctl" | tr '\n' ' ')" = "PEER_TOKEN_ROLE peer_key " ] || r19="$r19 predicate($(refusedenv < "$TMP/r19.ctl" | tr '\n' ' '))"
+[ -z "$r19" ] && pass "R19 secret-not-in-env: every env entry of every birth and seed Job is a plain value, the names are exactly the Jobs' inputs and none matches the policy's pattern ($PAT); the predicate refuses PEER_TOKEN_ROLE" || fail "R19:$r19"
 
 # ── F1-F82 ──────────────────────────────────────────────────────────────
 # refused <id> <expected message part> <values>

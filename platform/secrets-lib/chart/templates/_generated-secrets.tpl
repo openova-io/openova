@@ -529,7 +529,7 @@ spec:
             - {name: SELF_REGION, value: {{ $self | toString | quote }}}
             - {name: PEERS, value: {{ join " " $peerList | quote }}}
             - {name: PEER_ROLE, value: {{ printf "secrets-birth-%s" $ns | quote }}}
-            - {name: PEER_TOKEN_ROLE, value: {{ printf "openbao-peer-birth-%s" $ns | quote }}}
+            - {name: PEER_OIDC_ROLE, value: {{ printf "openbao-peer-birth-%s" $ns | quote }}}
             - {name: PLAN_FILE, value: /etc/secrets-birth/plan/plan}
             - {name: WORK_DIR, value: /work}
             - {name: MOUNT, value: {{ .mount }}}
