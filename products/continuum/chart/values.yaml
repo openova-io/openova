@@ -23,7 +23,7 @@ continuum:
   image:
     repository: "ghcr.io/openova-io/openova/continuum-controller"
     # CI stamps the SHA on every push to main.
-    tag: "dd125c9"
+    tag: "de5d7a8"
     pullPolicy: IfNotPresent
 
   # In-region replicas; one is elected per region (in-region Lease). The
