@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T13:00:04Z` |
+| Last refreshed | `2026-11-29T13:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T13:09 | [#9252](https://github.com/openova-io/openova/pull/9252) | #9251 | refactor(powerdns-admin): the Flask key is a mounted value o |
 | 2026-11-29T12:36 | [#9250](https://github.com/openova-io/openova/pull/9250) | #7087 | docs(ledger): plan update |
 | 2026-11-29T12:31 | [#9248](https://github.com/openova-io/openova/pull/9248) | #9243 | fix(billing): checkout books exact amounts in the wallet (BS |
 | 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T06:02 | [#9201](https://github.com/openova-io/openova/pull/9201) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:48 | [#9200](https://github.com/openova-io/openova/pull/9200) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:13 | [#9199](https://github.com/openova-io/openova/pull/9199) | #9196 | refactor(powerdns): the REST API key and the webserver passw |
-| 2026-11-29T05:28 | [#9198](https://github.com/openova-io/openova/pull/9198) | #7087 | docs(ledger): plan update |
 
 ---
 
