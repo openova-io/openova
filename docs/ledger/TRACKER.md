@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T03:15:03Z` |
+| Last refreshed | `2026-11-29T03:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T03:21 | [#9182](https://github.com/openova-io/openova/pull/9182) | #7087 | docs(ledger): plan update |
 | 2026-11-29T01:23 | [#9181](https://github.com/openova-io/openova/pull/9181) | #7087 | docs(ledger): plan update |
 | 2026-11-29T00:45 | [#9180](https://github.com/openova-io/openova/pull/9180) | #9178 | test(secrets): the secrets-store driver Blueprint proves its |
 | 2026-11-29T00:41 | [#9179](https://github.com/openova-io/openova/pull/9179) | #9175 | fix(guards): kit-birth-namespaces counts shared synced value |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T15:26 | [#9140](https://github.com/openova-io/openova/pull/9140) | #9121 | Main is red: a test of the release-set guard names the chart |
 | 2026-11-28T13:45 | [#9125](https://github.com/openova-io/openova/pull/9125) | #7087 | docs(ledger): plan update |
 | 2026-11-28T13:54 | [#9124](https://github.com/openova-io/openova/pull/9124) | A namespace's secret push is refused: the store's policy lac |  |
-| 2026-11-28T13:33 | [#9123](https://github.com/openova-io/openova/pull/9123) | #7087 | docs(ledger): plan update |
 
 ---
 
