@@ -32,6 +32,10 @@ Input (environment of the Job):
                        template's input, dict "readsApi" <bool>, is true when
                        the plan has a seed; only then are the seed functions
                        rendered, so a plan without one runs the same text.
+                       "readers" <bool> (SEC-225) is true when the plan has a
+                       reader line: source "reader:<chart>:<keys>", a path of
+                       another namespace that takes the value of the line
+                       before; only then is the reader code rendered.
 
 Per value, in order: this region first, then each peer.
   - Here the metadata is readable: version 1 or more is present and is not
@@ -50,6 +54,13 @@ compared with the Secret and never replaced. Once a value is written, a
 failure ends the Job (exit 3, podFailurePolicy FailJob): raise the epoch to
 start again.
 A second run writes nothing and fails on no region.
+A reader's path (SEC-225) is never read: before anything is written it is
+probed in each region the line reaches with a create whose check-and-set
+version cannot be the current one, which writes nothing; the store answers
+check-and-set (400) where the path holds no value and refuses it (403) where
+it holds one. It must agree with the value's own path here (both absent, or
+both present), else the run fails (exit 1). Where both are absent it takes the
+value written for the line before; where both are present nothing is written.
 */ -}}
 {{- define "openova.birthScript" -}}
 #!/bin/sh
@@ -123,6 +134,23 @@ state() {
     *) echo "error $(last "$_o")" ;;
   esac
 }
+{{- if .readers }}
+# probe <region> <path>: absent | present | error <status> of a reader's path,
+# which the token may only create: a create of a version that cannot be the
+# current one writes nothing (check-and-set where the path holds no value, a
+# refusal where only an update could change it). Nothing is read.
+probe() {
+  _o="$(printf '{"options":{"cas":2147483647},"data":{"password":""}}' \
+    | req "$WORK_DIR/tok-$1" POST "$(cat "$WORK_DIR/addr-$1")/v1/$MOUNT/data/$2" --data-binary @-)" || true
+  case "$(last "$_o")" in
+    400) if printf '%s' "$_o" | grep -q 'check-and-set'; then echo absent; else echo "error 400"; fi ;;
+    403) echo present ;;
+    *) echo "error $(last "$_o")" ;;
+  esac
+}
+# The path of the last line that is not a reader's, and its state here.
+lpath=""; lst=""
+{{- end }}
 # value <length> <symbols> <source>: a new random value, the empty string of
 # a placeholder, or the file's content.
 value() {
@@ -229,6 +257,24 @@ while read -r path len sym src reach key; do
   if [ "$reach" = all ]; then
     for id in $PEER_IDS; do can_create "$id" "$path" || die "$id" "no create right on $MOUNT/data/$path"; done
   fi
+{{- if .readers }}
+  case "$src" in
+    reader:*)
+      # A reader's path holds a value exactly where the value's path here does.
+      case "$lst" in present|absent) ;; *) die "$HERE" "reading $MOUNT/metadata/$lpath failed ($lst)" ;; esac
+      ids=self; if [ "$reach" = all ]; then ids="self $PEER_IDS"; fi
+      for id in $ids; do
+        at="$id"; [ "$id" != self ] || at="$HERE"
+        r="$(probe "$id" "$path")"
+        case "$r" in
+          present|absent) [ "$r" = "$lst" ] || die "$at" "$MOUNT/data/$path is $r while $lpath is $lst in $HERE: raise the epoch" ;;
+          *) die "$at" "probing $MOUNT/data/$path failed ($r)" ;;
+        esac
+      done
+      continue ;;
+    *) lpath="$path"; lst="$(state "$path")" ;;
+  esac
+{{- end }}
 {{- if .readsApi }}
   case "$src" in
     seed:*)
@@ -244,6 +290,25 @@ done < "$PLAN_FILE"
 DIVERGED=""
 while read -r path len sym src reach key; do
   [ -n "$path" ] || continue
+{{- if .readers }}
+  case "$src" in
+    reader:*)
+      # The value in hand (v) of the line before, where its path was absent here (st).
+      ids=self; if [ "$reach" = all ]; then ids="self $PEER_IDS"; fi
+      for id in $ids; do
+        at="$id"; [ "$id" != self ] || at="$HERE"
+        if [ "$st" = absent ]; then
+          r="$(put "$id" "$path" password "$v")"
+          [ "$r" = written ] || die "$at" "writing $MOUNT/data/$path failed ($r)"
+          WROTE=1; f="${src#reader:}"
+          say "$path: written in $at for ${f%%:*} (keys ${f#*:})"
+        else
+          say "$path: present in $at"
+        fi
+      done
+      continue ;;
+  esac
+{{- end }}
   key="${key:-password}"
   st="$(state "$path")"
   case "$st" in
