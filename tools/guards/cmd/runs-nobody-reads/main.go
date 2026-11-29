@@ -32,9 +32,13 @@
 //	C5 job     A job-level concurrency never cancels: its cancel-in-progress is false or
 //	           absent. Its group is not judged by C2.
 //	C6 never   A workflow of the never-cancel list is a file of the tree, and its
-//	           workflow-level cancel-in-progress is false or absent: a release, a build, a
-//	           cut, a copy into a registry and a foundation gate finish once started. The
-//	           list is neverCancel below and every workflow whose file name holds "build".
+//	           workflow-level cancel-in-progress is false or absent: a release, the
+//	           Catalyst build, a cut, a copy into a registry and a foundation gate finish
+//	           once started (neverCancel below). A build (a file name that holds "build")
+//	           is not exempt from C1 to C4: its run of a pull request publishes nothing,
+//	           so a new head cancels it like any other. Its cancel-in-progress is false,
+//	           absent or ${{ github.event_name == 'pull_request' }}: a run of another
+//	           event publishes and must finish, so true is a finding.
 //	C7 ledger  The push trigger of tree-guards.yaml and go-lint.yaml has paths-ignore with
 //	           exactly the files the ledger bots write (ledgerFiles) and no paths, and
 //	           their pull_request and merge_group triggers have no path filter: a bot
@@ -70,8 +74,9 @@ import (
 
 const dir = ".github/workflows"
 
-// neverCancel names the workflows that must finish once started, with the reason.
-// Every workflow whose file name holds "build" is on the list too (isNeverCancel).
+// neverCancel names the workflows that must finish once started, on a pull request
+// too, with the reason. A build is not on it: C6 lets it cancel only a pull request's
+// run (isBuild), and C1 to C4 judge it.
 var neverCancel = []struct{ file, why string }{
 	{"blueprint-release.yaml", "publishes the charts of a push to main and writes their versions"},
 	{"catalyst-build.yaml", "builds the Catalyst images and writes their pins"},
@@ -106,8 +111,11 @@ var (
 	queueKeys = []string{"github.ref", "github.event.pull_request.number || github.ref", "github.head_ref || github.ref",
 		"github.event.pull_request.number || github.event.merge_group.head_sha"}
 	prKeys  = []string{"github.event.pull_request.number", "github.head_ref"}
-	cancels = []string{"true", "${{ github.event_name == 'pull_request' }}", "${{ github.event_name != 'push' }}"}
+	cancels = []string{"true", prOnly, "${{ github.event_name != 'push' }}"}
 )
+
+// prOnly is the one cancel-in-progress of a build that cancels: only a pull request's run.
+const prOnly = "${{ github.event_name == 'pull_request' }}"
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
@@ -212,15 +220,19 @@ func judge(r *report, flows []workflow) counts {
 				r.fail("C5", fmt.Sprintf("%s:%d", at, j.no), "a job-level cancel-in-progress is %s: a job group is not keyed per pull request, so it may cancel a run on main", v)
 			}
 		}
-		if isNeverCancel(w.file) {
-			if w.conc != nil && w.conc.hasCancel && w.conc.cancel != "false" {
-				r.fail("C6", fmt.Sprintf("%s:%d", at, w.conc.at), "the workflow must finish once started (%s), and its cancel-in-progress is %s", reason(w.file), w.conc.cancel)
+		mayCancel := w.conc != nil && w.conc.hasCancel && w.conc.cancel != "false"
+		if why := reason(w.file); why != "" {
+			if mayCancel {
+				r.fail("C6", fmt.Sprintf("%s:%d", at, w.conc.at), "the workflow must finish once started (%s), and its cancel-in-progress is %s", why, w.conc.cancel)
 			}
 			if w.events["pull_request"] {
 				n.pr++
 				n.never++
 			}
 			continue
+		}
+		if isBuild(w.file) && mayCancel && norm(w.conc.cancel) != prOnly {
+			r.fail("C6", fmt.Sprintf("%s:%d", at, w.conc.at), "a build publishes from a run that is not a pull request's and must finish it: its cancel-in-progress is %s, not %s", w.conc.cancel, prOnly)
 		}
 		if !w.events["pull_request"] {
 			continue
@@ -340,18 +352,15 @@ func judgeLedger(r *report, byFile map[string]workflow) {
 	}
 }
 
-func isNeverCancel(file string) bool {
-	return strings.Contains(file, "build") || reason(file) != ""
-}
+// isBuild makes C6 stricter for a build; it exempts it from no rule.
+func isBuild(file string) bool { return strings.Contains(file, "build") }
 
+// reason is why a workflow of neverCancel must finish, or "" when it is not on the list.
 func reason(file string) string {
 	for _, e := range neverCancel {
 		if e.file == file {
 			return e.why
 		}
-	}
-	if strings.Contains(file, "build") {
-		return "a build"
 	}
 	return ""
 }

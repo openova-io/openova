@@ -48,8 +48,10 @@ func goodTree() map[string]string {
 		// The inline forms of on and a head-ref key.
 		"inline.yaml": "on: [pull_request, push]\nconcurrency:\n  group: inline-${{ github.head_ref || github.run_id }}\n  cancel-in-progress: true\n" + job,
 		"list.yml":    "---\nname: list\non:\n  - pull_request\n  - workflow_dispatch\n" + canonical + job,
-		// A build may run on pull requests and never cancels.
-		"x-build.yaml": "name: x-build\non:\n  pull_request:\n    paths: ['x/**']\n  push:\n    branches: [main]\n" + job,
+		// A build cancels the run of a pull request's earlier head, never a run of another event.
+		"x-build.yaml": "name: x-build\non:\n  pull_request:\n    paths: ['x/**']\n  push:\n    branches: [main]\n" + canonical + job,
+		// A build of main only may keep no concurrency.
+		"z-build.yaml": "name: z-build\non:\n  push:\n    branches: [main]\n" + job,
 		// Push only: not judged.
 		"nightly.yaml": "name: nightly\non:\n  schedule:\n    - cron: '0 1 * * *'\n" + job,
 	}
@@ -88,7 +90,7 @@ func TestGoodTreePasses(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d, want 0:\n%s", code, out)
 	}
-	want := "15 workflows start on pull_request: 7 cancel the run of a pull request's earlier head, 8 must finish"
+	want := "15 workflows start on pull_request: 8 cancel the run of a pull request's earlier head, 7 must finish"
 	if !strings.Contains(out, want) {
 		t.Fatalf("the summary does not say %q:\n%s", want, out)
 	}
@@ -131,8 +133,15 @@ func TestEveryRuleCanFail(t *testing.T) {
 		{"C5 a job-level concurrency that cancels", "jobcancel.yaml",
 			"name: jobcancel\non:\n  push:\njobs:\n  a:\n    concurrency:\n      group: shared\n      cancel-in-progress: true\n    runs-on: ubuntu-latest\n",
 			"FAIL C5 .github/workflows/jobcancel.yaml:8: a job-level cancel-in-progress is true"},
-		{"C6 a build that cancels", "y-build.yaml",
-			"name: y-build\non:\n  pull_request:\n" + canonical + job, "FAIL C6 .github/workflows/y-build.yaml:4: the workflow must finish once started (a build)"},
+		{"C1 a build of pull requests without concurrency", "x-build.yaml",
+			"name: x-build\non:\n  pull_request:\n  push:\n    branches: [main]\n" + job,
+			"FAIL C1 .github/workflows/x-build.yaml: starts on pull_request and has no workflow-level concurrency"},
+		{"C6 a build that cancels a run of another event", "x-build.yaml",
+			"name: x-build\non:\n  pull_request:\n  push:\n    branches: [main]\nconcurrency:\n  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}\n  cancel-in-progress: true\n" + job,
+			"FAIL C6 .github/workflows/x-build.yaml:6: a build publishes from a run that is not a pull request's and must finish it: its cancel-in-progress is true"},
+		{"C6 a build of main that cancels", "z-build.yaml",
+			"name: z-build\non:\n  push:\n    branches: [main]\nconcurrency:\n  group: z-${{ github.ref }}\n  cancel-in-progress: ${{ github.event_name != 'push' }}\n" + job,
+			"FAIL C6 .github/workflows/z-build.yaml:5: a build publishes"},
 		{"C6 a release that cancels", "blueprint-release.yaml",
 			"name: Blueprint Release\non:\n  push:\n    branches: [main]\nconcurrency:\n  group: r-${{ github.run_id }}\n  cancel-in-progress: true\n" + job,
 			"FAIL C6 .github/workflows/blueprint-release.yaml:5: the workflow must finish once started (publishes the charts"},

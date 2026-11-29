@@ -36,6 +36,13 @@ env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/openova-io/openova/d31-acceptance
 
+# A new push to the pull request cancels the run of its earlier head; a run of any other
+# event has a group of its own and is never cancelled. The run of a pull request publishes
+# nothing, so a build cancels like any other workflow (tools/guards/cmd/runs-nobody-reads).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   build:
     runs-on: ubuntu-latest
