@@ -44,31 +44,47 @@ catalystBlueprint:
     # - Templates support the gpgsql backend driver out of the box
     # - Apache-2.0 / MIT-style permissive licence on the chart itself
 
+# ─── The REST API key and the webserver password (SEC-235) ───────────────
+# Two values of the secret store, through platform/secrets-lib
+# (templates/generated-secrets.yaml), in ONE Secret powerdns-api-credentials
+# under the keys the upstream pod and the zone-bootstrap Job read. Each is
+# seeded from that Secret as it holds it today (SEC-239 put keep on it, so
+# Helm leaves it in place at this upgrade and the ExternalSecret takes it
+# over); a new random value of 32 letters and digits only where the Secret
+# does not exist (a fresh install). Each region has its own values, as
+# before (sharedAcrossRegions false). The reflector annotations stay on the
+# Secret: external-dns, catalyst and powerdns-admin still read its copies
+# until each reads its own value from the store (SEC-225).
+generatedSecrets:
+  powerdns-api-credentials:
+    delivery: synced
+    registerId: powerdns-api-credentials
+    epoch: 1
+    sharedAcrossRegions: false
+    seedFrom: {name: powerdns-api-credentials, key: api-key}
+    join: [webserver-password]
+    template:
+      labels:
+        catalyst.openova.io/blueprint: bp-powerdns
+        catalyst.openova.io/component: powerdns
+      annotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "external-dns,catalyst,powerdns-admin"
+        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "external-dns,catalyst"
+      data:
+        api-key: "{{ .password }}"
+        webserver-password: '{{ index . "webserver-password" }}'
+  webserver-password:
+    delivery: synced
+    epoch: 1
+    sharedAcrossRegions: false
+    seedFrom: {name: powerdns-api-credentials, key: webserver-password}
+
 # ─── Upstream chart values (subchart key: powerdns) ───────────────────────
 # `helm dependency build` resolves the upstream as a subchart; values here
 # under the `powerdns:` key flow into that subchart unchanged.
 powerdns:
-  # ─── Catalyst-only credential injection knobs ───────────────────────
-  # Read by templates/api-credentials-secret.yaml (wrapper-level). The
-  # upstream subchart ignores these keys.
-  #
-  # Default behaviour: chart self-generates a 32-char api-key and 32-char
-  # webserver-password on first install (Helm `lookup` re-uses on every
-  # subsequent reconcile so the values are stable across upgrades).
-  #
-  # Operator overrides:
-  #   apiKey + webserverPassword   — pin specific values (e.g. when a
-  #                                   sealed-secret already encodes them
-  #                                   for cross-cluster GitOps).
-  #   useExistingApiSecret: true   — skip Secret creation entirely; the
-  #                                   chart assumes a Secret named
-  #                                   `powerdns-api-credentials` is
-  #                                   provided out-of-band (ExternalSecret
-  #                                   / SealedSecret / kubectl create).
-  apiKey: ""
-  webserverPassword: ""
-  useExistingApiSecret: false
-
   # 3 replicas across regions — anycast-fronted public NS endpoints
   # (per #167 acceptance criteria). Each replica connects to the same CNPG
   # database; PowerDNS Authoritative is stateless beyond the database.
@@ -232,14 +248,11 @@ powerdns:
 
   powerdns:
     # ─── REST API + webserver ───────────────────────────────────────────
-    # API key + webserver password flow from a Catalyst-managed K8s Secret
-    # (`powerdns-api-credentials` — see templates/api-credentials-secret.yaml).
-    # Per INVIOLABLE-PRINCIPLES #4 + #10 the values are NEVER inlined here;
-    # the wrapper's api-credentials-secret.yaml self-generates 32-char
-    # randoms on first install and reuses them on every subsequent
-    # reconcile via Helm `lookup`. The upstream chart's secretRef helper
-    # takes flat name+key fields (see powerdns.secretRef in upstream
-    # _helpers.tpl).
+    # API key + webserver password come from the Secret
+    # `powerdns-api-credentials` that the ExternalSecret of the
+    # generatedSecrets above writes from the store (SEC-235); the values are
+    # never inlined here. The upstream chart's secretRef helper takes flat
+    # name+key fields (see powerdns.secretRef in upstream _helpers.tpl).
     api:
       key:
         name: powerdns-api-credentials

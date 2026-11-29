@@ -96,6 +96,12 @@ spec:
     # CNPG never creates pdns-pg-app, and powerdns Pods fail at boot
     # with "secret pdns-pg-app not found" (caught live during otech28).
     - name: bp-cnpg
+    # bp-external-secrets-stores (SEC-235): the chart renders SecretStore
+    # openbao and ExternalSecret powerdns-api-credentials, kinds of
+    # bp-external-secrets, and a seed Job that writes into bp-openbao; this
+    # release waits for both. Before them a fresh install fails with
+    # `no matches for kind`, or its Secret is never written.
+    - name: bp-external-secrets-stores
   chart:
     spec:
       chart: bp-powerdns
@@ -166,7 +172,7 @@ spec:
       #         nodePort=32015/31425 at the same time (§854 violation invisible
       #         to every source-side check).
       # 1.2.22 (#5086): render-contract regression lock (no chart behaviour change).
-      version: 1.2.35
+      version: 1.2.36
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns
