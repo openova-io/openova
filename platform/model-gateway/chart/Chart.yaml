@@ -1,0 +1,28 @@
+apiVersion: v2
+name: bp-model-gateway
+description: |
+  Catalyst Blueprint chart for the model gateway, the one front door of the
+  model plane (agentgateway), made for two kit slots in every region: slot 81a
+  with crdsAndController true (the agentgateway CRDs, its controller and the
+  Namespace), then slot 81 with crdsAndController false (the Gateway and one
+  model object per alias, the token and identity policy, the meter model-meter,
+  the stub back end model-stub and the network fence). ClusterIP only. The
+  chart renders no Secret object. See README.md.
+type: application
+version: 0.1.0
+appVersion: "v1.7.0"
+
+# The upstream charts of agentgateway at the version spike AIP-010 proved
+# (docs/ledger/plan/spikes/AIP-010.md). The CRDs chart keeps its CRDs in
+# templates/, so a release that renders them cannot also render an object of
+# their kinds: the CRDs and the controller come in the release of slot 81a, and
+# the objects of their kinds in the release of slot 81, which depends on it.
+dependencies:
+  - name: agentgateway-crds
+    version: v1.7.0
+    repository: "oci://cr.agentgateway.dev/charts"
+    condition: crdsAndController
+  - name: agentgateway
+    version: v1.7.0
+    repository: "oci://cr.agentgateway.dev/charts"
+    condition: crdsAndController

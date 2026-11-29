@@ -1,0 +1,131 @@
+# Which part of the model plane this release installs. The chart is made for
+# two kit slots, one release each (one chart in several slots, as bp-postgres in
+# slots 16a, 16c and 16d):
+#   true   slot 81a, release model-gateway-controller, every region: the
+#          Namespace, the agentgateway CRDs and the agentgateway controller;
+#   false  slot 81, release model-gateway, which depends on slot 81a:
+#          everything else (below). A release that renders the CRDs cannot
+#          render an object of their kinds, so the two parts never share one.
+# The default is true: that render needs no value of a Sovereign. A boolean.
+crdsAndController: true
+
+# ---------------------------------------------------------------------------
+# The alias document (docs/contracts/model-contract.md section 2): auth,
+# backends, aliases and meter. Read when crdsAndController is false. Kit slot
+# 81 carries it, and it is changed only by a commit to that slot.
+# ---------------------------------------------------------------------------
+
+# true in every region but the primary (slot 81 sets it from
+# SECONDARY_HR_SUSPEND): the release then renders only the Service
+# model-gateway, published to the mesh, which reaches the primary region's
+# gateway. A boolean.
+secondary: false
+
+auth:
+  # The iss claim of agent tokens on this Sovereign, https://console.<fqdn>.
+  # Required when secondary is false; slot 81 sets it from SOVEREIGN_FQDN.
+  issuer: ""
+  # The aud value an agent token must contain. Constant.
+  audience: model-gateway
+  # The signer key set of catalyst-api. The controller fetches it through a
+  # reference to this Service; the form is http://<service>.<namespace>.svc.cluster.local:<port>/<path>.
+  jwksURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
+
+# The back ends, a closed list of keys. url is the base URL without /v1, of
+# the form http://<service>.<namespace>.svc.cluster.local:<port>. A disabled
+# back end has no meter Service and no entry in the meter's BACKENDS.
+backends:
+  simulation:
+    url: http://axon.axon.svc.cluster.local:3000
+    enabled: true
+  selfhosted:
+    url: http://vllm.vllm.svc.cluster.local:8000
+    enabled: false
+  stub:
+    # The stub this chart renders: Service model-stub, port 8081.
+    url: http://model-stub.model-gateway.svc.cluster.local:8081
+    enabled: true
+
+# 1 to 16 aliases, each a model of the gateway. name: ^[a-z][a-z0-9-]{0,30}[a-z0-9]$,
+# unique. backend: a key of backends that is enabled. upstreamModel: the model
+# name sent to the back end, ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$.
+# firstByteTimeoutSeconds 10..1800 and requestTimeoutSeconds 30..3600: the
+# gateway has no time-out per alias. The time until the response headers is
+# one value for the whole gateway, the largest firstByteTimeoutSeconds of all
+# aliases; the gap between two frames of the body is the largest
+# requestTimeoutSeconds of all aliases; and each back end's request deadline
+# is the largest requestTimeoutSeconds of its aliases (README.md, Limits).
+aliases:
+  - name: agent-default
+    backend: simulation
+    upstreamModel: sim-default
+    firstByteTimeoutSeconds: 600
+    requestTimeoutSeconds: 1800
+  - name: agent-fast
+    backend: simulation
+    upstreamModel: sim-fast
+    firstByteTimeoutSeconds: 120
+    requestTimeoutSeconds: 600
+  - name: conformance-echo
+    backend: stub
+    upstreamModel: echo
+    firstByteTimeoutSeconds: 10
+    requestTimeoutSeconds: 30
+
+meter:
+  # Meter pods, 1..5; each holds its own spool claim of spoolSize.
+  replicas: 2
+  spoolSize: 1Gi
+  natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+  # The source of every usage event, model-gateway/<sovereign-fqdn>/<region-id>.
+  # Required when secondary is false; slot 81 sets it.
+  eventSource: ""
+  # The image of core/services/model-meter that services-build.yaml builds, by
+  # digest. build-bp-model-gateway.yaml writes the digest of each new build of
+  # main here. The stub back end runs the same image (subcommand stub).
+  image:
+    repository: ghcr.io/openova-io/openova/services-model-meter
+    digest: sha256:307fffedd7294853189cca48dfca40f3d4c5dcf54fd2245533e1b0713936ae60
+
+# The login the meter and stub Pods pull their image with (the image is on a
+# registry the node has no login for), as bp-axon does.
+imagePullSecrets:
+  - name: ghcr-pull
+
+# The proxy the controller runs for the Gateway (AgentgatewayParameters
+# spec.image), through the Harbor proxy of ghcr.io, by digest. The tag is the
+# version of the agentgateway dependency in Chart.yaml.
+proxy:
+  image:
+    registry: harbor.openova.io/proxy-ghcr/agentgateway
+    repository: agentgateway
+    tag: v1.7.0
+    digest: sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b
+
+# The HelmRelease of slot 81. The controller creates the proxy's Deployment and
+# Service, which Helm never applies, so the chart stamps the labels Flux
+# stamps on what it applies (the flux-managed policy, spike AIP-010 T1).
+fluxRelease:
+  name: bp-model-gateway
+  namespace: flux-system
+
+# Values of the upstream controller chart, read when crdsAndController is true
+# (the configuration of spike AIP-010 T1, round B). Its images come through the
+# Harbor proxy of ghcr.io; the controller image by digest. Its liveness probe
+# has no value upstream: slot 81a adds it with a post-render patch.
+agentgateway:
+  fullnameOverride: agentgateway
+  image:
+    registry: harbor.openova.io/proxy-ghcr/agentgateway
+  controller:
+    image:
+      repository: controller
+      tag: v1.7.0@sha256:87c1363bf0cbc7fdb375866e592294114c8763097d2d0c9fc45fcb1fe00a4ab8
+  podLabels:
+    policy.cilium.io/enforced: "true"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      memory: 512Mi
