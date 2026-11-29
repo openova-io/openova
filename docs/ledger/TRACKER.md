@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T08:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-29T08:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8806](https://github.com/openova-io/openova/issues/8806) | AIP-158 The purchase funnel's install path wires no long-lived bearer | Other |
 | [#8814](https://github.com/openova-io/openova/issues/8814) | SOV-722 Spike: the k3s release that passes both registry-drain cases shared and  | Other |
 | [#8819](https://github.com/openova-io/openova/issues/8819) | SEC-181 OpenBao restore drill: a known key is read back from a restored snapshot | Other |
 | [#8821](https://github.com/openova-io/openova/issues/8821) | CLD-106 Operator credentials from mounted files | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9202](https://github.com/openova-io/openova/issues/9202) | SEC-264 A library value is named per release where a Blueprint has several insta | Other |
 | [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
 | [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
+| [#9216](https://github.com/openova-io/openova/issues/9216) | SVC-140 Applications get the test stanza (after the topology freeze) | Other |
 
 ---
 
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:14 | [#9214](https://github.com/openova-io/openova/pull/9214) | #7087 | docs(ledger): plan update |
+| 2026-11-29T08:24 | [#9213](https://github.com/openova-io/openova/pull/9213) | #9212 | feat(provider): the reference cloud pack creates one managed |
 | 2026-11-29T07:45 | [#9211](https://github.com/openova-io/openova/pull/9211) | #7087 | docs(ledger): plan update |
 | 2026-11-29T07:57 | [#9210](https://github.com/openova-io/openova/pull/9210) | #7087 | docs(ledger): plan update |
 | 2026-11-29T07:33 | [#9209](https://github.com/openova-io/openova/pull/9209) | #5617 | fix(organization): the namespace of an Organization may dial |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-29T01:53 | [#9176](https://github.com/openova-io/openova/pull/9176) | #9173 | fix(secrets-lib): a value read in another namespace is writt |
 | 2026-11-28T23:58 | [#9174](https://github.com/openova-io/openova/pull/9174) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:48 | [#9172](https://github.com/openova-io/openova/pull/9172) | #7087 | docs(ledger): plan update |
-| 2026-11-28T23:40 | [#9171](https://github.com/openova-io/openova/pull/9171) | #9147 | The Keycloak Blueprint's chart carries its dependency in the |
-| 2026-11-28T21:44 | [#9170](https://github.com/openova-io/openova/pull/9170) | #7087 | docs(ledger): plan update |
 
 ---
 
