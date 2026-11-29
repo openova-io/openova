@@ -20,105 +20,98 @@ schema: openova.io/stability/v1
 entries:
   - id: topology-region-file
     title: Region file format and field ownership
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - core/controllers/pkg/regionfile/**
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
   - id: topology-contract
     title: Topology contract library
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - platform/topology-lib/**
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
   - id: topology-continuum
     title: Continuum chart, controller and its workload guard
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - products/continuum/chart/**
       - core/controllers/continuum/**
       - scripts/check-continuum-no-workload-mutation.sh
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
   - id: topology-region-git-layout
     title: Region Git layout and the per-Organization Flux objects
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - clusters/_template/sovereign-region/**
       - core/controllers/organization/internal/controller/per_org_flux.go
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
   - id: topology-region-vocabulary
     title: Region vocabulary and its guard
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - core/controllers/pkg/regions/**
       - scripts/check-region-vocabulary.sh
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
   - id: topology-journeys
     title: Journeys of the acceptance suite
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - tests/acceptance/sovereign/internal/suite/journeys.go
       - tests/acceptance/sovereign/internal/suite/match.go
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
     notes: New checks go in new files of the suite, so these two files can freeze.
   - id: application-controller
     title: Application controller
-    class: settling
-    change_policy: closed
+    class: thrashing
+    change_policy: open
     paths:
       - core/controllers/application/**
     evidence:
-      date: 2026-11-11
+      date: 2026-11-29
       kind: gate-record
-      ref: hw307-20261111T140635Z-4a0d
-    allowed_packages: [FND-900]
+      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
