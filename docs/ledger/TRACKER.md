@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T11:45:03Z` |
+| Last refreshed | `2026-11-29T12:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8857](https://github.com/openova-io/openova/issues/8857) | ACC-103 The target and grant kinds, their controller and the grant life cycle | Other |
 | [#8861](https://github.com/openova-io/openova/issues/8861) | CMP-065 Mutate policies to MutatingPolicy: inject-gitea-source-secretref | Other |
 | [#8865](https://github.com/openova-io/openova/issues/8865) | FND-042 An acceptance command of a ticket pipes a tested command only after set  | Other |
 | [#8870](https://github.com/openova-io/openova/issues/8870) | SEC-335 Spike: injection route for each upstream chart | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9240](https://github.com/openova-io/openova/issues/9240) | CLD-123 Wipe, decommission and cloud pages without provider names | Other |
 | [#9243](https://github.com/openova-io/openova/issues/9243) | BSS-121 Checkout books exact amounts in the wallet | Other |
 | [#9245](https://github.com/openova-io/openova/issues/9245) | AIP-140 bp-model-gateway: chart and kit slot 81 | Other |
+| [#9247](https://github.com/openova-io/openova/issues/9247) | CLD-167 The disk driver's node Pods are replaced node by node, each at a drain | Other |
 
 ---
 
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-11-29T10:59 | [#9241](https://github.com/openova-io/openova/pull/9241) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:29 | [#9236](https://github.com/openova-io/openova/pull/9236) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:03 | [#9233](https://github.com/openova-io/openova/pull/9233) | #7087 | docs(ledger): plan update |
+| 2026-11-29T11:53 | [#9232](https://github.com/openova-io/openova/pull/9232) | #8977 | chore: Application controller without the tier pivot (NET-22 |
 | 2026-11-29T09:45 | [#9231](https://github.com/openova-io/openova/pull/9231) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:02 | [#9229](https://github.com/openova-io/openova/pull/9229) | #9227 | feat(compliance): the posture routes, the change stream and  |
 | 2026-11-29T09:23 | [#9226](https://github.com/openova-io/openova/pull/9226) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T05:15 | [#9195](https://github.com/openova-io/openova/pull/9195) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:46 | [#9194](https://github.com/openova-io/openova/pull/9194) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:30 | [#9193](https://github.com/openova-io/openova/pull/9193) | #7087 | docs(ledger): plan update |
-| 2026-11-29T05:56 | [#9192](https://github.com/openova-io/openova/pull/9192) | #9189 | feat(openbao): Organization namespaces reach the secrets sto |
 
 ---
 
