@@ -146,9 +146,6 @@ GET /api/v1/sovereigns/{id}/networking/netbird handler.(*Handler).HandleNetworki
 GET /api/v1/sovereigns/{id}/networking/policies handler.(*Handler).HandleNetworkingPolicies-fm 2
 GET /api/v1/sovereigns/{id}/rbac/access-matrix handler.(*Handler).HandleRBACAccessMatrix-fm 2
 GET /api/v1/sovereigns/{id}/regions topologyread.(*Routes).Regions-fm 2
-GET /api/v1/sovereigns/{id}/sessions handler.(*Handler).HandleK8sSessionsList-fm 2
-GET /api/v1/sovereigns/{id}/sessions/{sessionId}/replay handler.(*Handler).HandleK8sSessionReplay-fm 2
-GET /api/v1/sovereigns/{id}/shells/sessions handler.(*Handler).HandleK8sSessionsList-fm 2
 GET /api/v1/tenant/discover handler.(*Handler).HandleTenantDiscover-fm 1
 GET /api/v1/version handler.(*Handler).HandleVersion-fm 1
 GET /api/v1/whoami handler.(*Handler).HandleWhoami-fm 2
@@ -221,8 +218,6 @@ POST /api/v1/sovereigns/{id}/blueprints/curate handler.(*Handler).HandleBlueprin
 POST /api/v1/sovereigns/{id}/blueprints/edit-pr handler.(*Handler).HandleBlueprintEditPR-fm 2
 POST /api/v1/sovereigns/{id}/blueprints/publish handler.(*Handler).HandleBlueprintPublish-fm 2
 POST /api/v1/sovereigns/{id}/k8s/apply handler.(*Handler).HandleK8sMultiApply-fm 2
-POST /api/v1/sovereigns/{id}/k8s/exec/{ns}/{pod}/{container}/session handler.(*Handler).HandleK8sExecSession-fm 2
-POST /api/v1/sovereigns/{id}/k8s/pods/{ns}/{pod}/exec handler.(*Handler).HandleK8sExecSession-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/apply handler.(*Handler).HandleK8sResourceApply-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/dry-run handler.(*Handler).HandleK8sResourceDryRun-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/restart handler.(*Handler).HandleK8sResourceRestart-fm 2
@@ -234,7 +229,6 @@ POST /api/v1/sovereigns/{id}/keycloak/groups handler.(*Handler).HandleKeycloakGr
 POST /api/v1/sovereigns/{id}/marketplace handler.(*Handler).HandleSetMarketplace-fm 2
 POST /api/v1/sovereigns/{id}/rbac/assign handler.(*Handler).HandleRBACAssign-fm 2
 POST /api/v1/sovereigns/{id}/schedules handler.(*Handler).HandleScheduleCreate-fm 2
-POST /api/v1/sovereigns/{id}/shells/issue handler.(*Handler).HandleShellsIssue-fm 2
 POST /api/v1/sshkey/generate handler.(*Handler).GenerateSSHKey-fm 1
 POST /api/v1/subdomains/check handler.(*Handler).CheckSubdomain-fm 1
 POST /catalyst/v1/apps/instances handler.(*Handler).HandleCreateInstance-fm 2
