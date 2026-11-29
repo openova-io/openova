@@ -753,3 +753,7 @@ dependencies:
   - name: keycloak
     version: "25.2.0"
     repository: "https://charts.bitnami.com/bitnami"
+  # SEC-221: the sign-on client secrets are generatedSecrets of the library.
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

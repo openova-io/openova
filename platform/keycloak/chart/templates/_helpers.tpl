@@ -28,7 +28,10 @@ template renders within the same pass — which IS the case for Helm 3.
 {{/*
 bp-keycloak.clientSecretSalt (SEC-060) — the salt of every derived client
 secret below: .Values.sso.tier1ClientSecretSalt, the empty text when unset.
-Each of the five derivations appends it to its seed when it is non-empty.
+Each of the three derivations below (the pin broker, the catalyst-api-server
+service account, the per-Organization broker) appends it to its seed when it
+is non-empty. The seven pre-declared sign-on clients take no derived secret
+since SEC-221: theirs are generated in the store (templates/generated-secrets.yaml).
 
 Bootstrap-kit slot 09 sets it from key KEYCLOAK_CLIENT_SECRET_SALT of the
 Secret flux-system/bootstrap-seed (first boot writes a random salt per
@@ -80,50 +83,6 @@ key; the valuesFrom is optional). Expects the chart root context.
 {{- end -}}
 
 {{/*
-G117.5 #2744 — Tier-1 OIDC client secret derivation.
-
-The four Tier-1 SSO-federated apps (gitea, harbor, openbao, grafana) get
-their OIDC clients pre-declared in the sovereign realm import below.
-Each client needs a stable `secret` baked into the realm-import JSON so
-that:
-  1. On first install the realm import creates the client with this
-     exact value (Keycloak stores it).
-  2. bp-sso-bridge's reconcile loop (per its contract: "Existing Client:
-     KC always returns the stored secret; reuse it") reads the same
-     value back and distributes it via OpenBao `secret/sso/<clientId>`
-     bundle for ExternalSecret consumption.
-  3. On chart upgrade the same lookup-or-derive path returns the same
-     value (Keycloak refuses to update an existing realm via import
-     anyway — the import is one-shot — so this only matters for
-     first-install determinism).
-
-Pattern matches `bp-keycloak.pinBrokerClientSecret` above. Each derivation
-is namespace + release + clientId-scoped to avoid collisions across
-multiple realms or release names in the same cluster.
-
-Per memory feedback_chart_credential_persistence_defense.md: when a
-chart pre-declares a credential that downstream charts consume, the
-upstream chart MUST emit a stable Secret (annotated
-helm.sh/resource-policy: keep) carrying the same value. Here the
-"downstream Secret" is the OpenBao bundle that bp-sso-bridge maintains
-— the realm-import JSON IS the upstream emission of the value Keycloak
-stores. No additional K8s Secret needed in the keycloak namespace; the
-value flows: realm-import → Keycloak DB → bp-sso-bridge GET → OpenBao
-KV → ExternalSecret → per-app namespace.
-*/}}
-{{- define "bp-keycloak.tier1ClientSecret" -}}
-{{- /* Expects a dict: {ctx: ., clientId: <string>} */ -}}
-{{- $ctx := .ctx -}}
-{{- $cid := .clientId -}}
-{{- $salt := include "bp-keycloak.clientSecretSalt" .ctx -}}
-{{- $seed := printf "%s|%s|tier1-sso|%s" $ctx.Release.Name $ctx.Release.Namespace $cid -}}
-{{- if ne $salt "" -}}
-{{- $seed = printf "%s|%s" $seed $salt -}}
-{{- end -}}
-{{- $seed | sha256sum -}}
-{{- end -}}
-
-{{/*
 #3813 (Refs #3642) — catalyst-api-server SA client secret, DETERMINISTIC.
 
 WHY THIS HELPER EXISTS
@@ -145,8 +104,8 @@ name + namespace) — a `randAlphaNum 32` (the prior behaviour, line ~94 of
 configmap-sovereign-realm.yaml) is NOT reproducible across two charts.
 
 So this helper derives the SA client secret deterministically, exactly like
-`bp-keycloak.tier1ClientSecret` / `bp-keycloak.pinBrokerClientSecret`
-already do for the per-app + pin-broker clients. The host bridge passes the
+`bp-keycloak.pinBrokerClientSecret` does for the pin-broker client. The
+host bridge passes the
 keycloak release coordinates as values and re-derives the identical string.
 
 SECRET-VALUE RESOLUTION ORDER (preserved from the prior template):
@@ -179,34 +138,6 @@ keycloak Release.Name/Release.Namespace via values, so both derive equal.
 {{- end -}}
 
 {{/*
-G117.5 W3.D1 #2744 — Tier-2 silent-SSO Client secret (sovereign realm).
-
-Same shape as `bp-keycloak.tier1ClientSecret` but with a distinct seed
-label so Tier-2 client secrets never collide with Tier-1 clients of the
-same `clientId`. All Tier-2 SSO-capable apps (guacamole, powerdns-admin,
-hubble-ui, …) federate to the SAME `sovereign` realm via the
-catalyst-pin IDR, so the secret-derivation pattern is identical — only
-the seed namespace differs to make per-tier rotation possible without
-disturbing the other tier.
-
-Per memory feedback_chart_credential_persistence_defense.md, deterministic
-SHA-based derivation means re-renders are idempotent and chart upgrades
-don't rotate the client secret unless Release.Name / Release.Namespace
-themselves change.
-*/}}
-{{- define "bp-keycloak.tier2ClientSecret" -}}
-{{- /* Expects a dict: {ctx: ., clientId: <string>} */ -}}
-{{- $ctx := .ctx -}}
-{{- $cid := .clientId -}}
-{{- $salt := include "bp-keycloak.clientSecretSalt" .ctx -}}
-{{- $seed := printf "%s|%s|tier2-sso|%s" $ctx.Release.Name $ctx.Release.Namespace $cid -}}
-{{- if ne $salt "" -}}
-{{- $seed = printf "%s|%s" $seed $salt -}}
-{{- end -}}
-{{- $seed | sha256sum -}}
-{{- end -}}
-
-{{/*
 G117.5 W2.C4 #2744 — Tier-3 per-Org realm `sovereign-broker` Client secret.
 
 Each per-Org realm (rendered by templates/configmap-per-org-realms.yaml)
@@ -227,7 +158,7 @@ helper provides the deterministic value used by:
      value (via SHA256 of Release.Name|Release.Namespace|broker-slug)
      when it POSTs the matching Client into the sovereign realm
 
-Pattern matches `bp-keycloak.tier1ClientSecret` above. The seed
+Pattern matches `bp-keycloak.pinBrokerClientSecret` above. The seed
 incorporates the Org slug so per-Org secrets never collide. Per memory
 feedback_chart_credential_persistence_defense.md: chart-side
 derivation means re-renders are idempotent and KC chart upgrades
@@ -316,4 +247,52 @@ svc: {{ index $dnsLabels 0 | quote }}
 ns: {{ index $dnsLabels 1 | quote }}
 {{- end }}
 {{- end -}}
+{{- end -}}
+
+{{/*
+bp-keycloak.secretRegions (SEC-221) — the regions of the values of
+templates/generated-secrets.yaml, as JSON {self, peers, primary}.
+
+The regions' Keycloaks are one realm in one database, and every region runs
+the realm import, so a sign-on client's secret must be ONE value in every
+region: the primary region generates it and pushes it into each peer's store
+(ClusterSecretStore vault-<peer> of bp-external-secrets-stores); a secondary
+region generates nothing and reads what the primary pushed. Inputs, from kit
+slot 09 (.Values.secretRegions): selfRegion (SOVEREIGN_REGION_CANONICAL_LABEL),
+regions (SOVEREIGN_REGIONS_JSON, a JSON array of region ids or of objects with
+cloudRegion, the form bp-external-secrets-stores reads) and regionRole
+(SOVEREIGN_REGION_ROLE, primary or secondary). The peers are the region ids
+other than self, only when self is one of them; empty on a Sovereign of one
+region and in a render without the kit, where the value is generated here.
+*/}}
+{{- define "bp-keycloak.secretRegions" -}}
+{{- $sr := .Values.secretRegions | default dict -}}
+{{- $self := $sr.selfRegion | default "" | toString | trim -}}
+{{- $raw := $sr.regions | default "" -}}
+{{- $items := list -}}
+{{- if kindIs "string" $raw -}}
+{{- if ne (trim $raw) "" -}}{{- $items = fromJsonArray $raw -}}{{- end -}}
+{{- else if kindIs "slice" $raw -}}
+{{- $items = $raw -}}
+{{- end -}}
+{{- $ids := list -}}
+{{- range $items -}}
+{{- $id := "" -}}
+{{- if kindIs "map" . -}}{{- $id = .cloudRegion | default "" | toString | trim -}}{{- else -}}{{- $id = . | toString | trim -}}{{- end -}}
+{{- if and (ne $id "") (not (has $id $ids)) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $id) -}}
+{{- fail (printf "bp-keycloak: secretRegions.regions: region id %q is not a DNS label" $id) -}}
+{{- end -}}
+{{- $ids = append $ids $id -}}
+{{- end -}}
+{{- end -}}
+{{- $peers := list -}}
+{{- if and (ne $self "") (has $self $ids) -}}
+{{- range $ids -}}{{- if ne . $self -}}{{- $peers = append $peers . -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- $role := $sr.regionRole | default "primary" | toString | trim -}}
+{{- if not (has $role (list "primary" "secondary")) -}}
+{{- fail (printf "bp-keycloak: secretRegions.regionRole is %q, neither primary nor secondary" $role) -}}
+{{- end -}}
+{{- dict "self" $self "peers" $peers "primary" (eq $role "primary") | toJson -}}
 {{- end -}}

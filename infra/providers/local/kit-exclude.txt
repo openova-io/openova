@@ -13,7 +13,12 @@
 # measured on the secondary region, one machine: 3280m of 4000m requested in conformance
 # run 46000535054 (Gitea, 110m, not yet placed); bp-openbao adds 145m (server 100m, the
 # CSI provider 20m a node, three small Deployments 25m) and the driver 70m a node: 3605m.
-bp-external-secrets
+# bp-external-secrets left this list in SEC-221: slot 09 (bp-keycloak) renders the
+# sign-on client secrets as External Secrets objects, whose kinds slot 15 installs, and
+# slot 09 waits for slot 15a (bp-external-secrets-stores), which depends on slot 15. The
+# fit, from the requests the charts render (not measured on the pack): the controller,
+# its webhook and its certificate controller request 50m each, 150m; slot 15a's
+# webhook gate Job requests 10m while it runs: 3605m + 150m = 3755m of 4000m.
 bp-harbor
 bp-powerdns
 bp-seaweedfs

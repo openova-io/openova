@@ -126,6 +126,37 @@ func write(t *testing.T, files map[string]string) string {
 	return root
 }
 
+// A chart that vendors its upstream chart and takes a library by its path
+// (bp-keycloak, SEC-221) lacks the library although charts/ is not empty; a
+// library that charts/ holds, a dependency of a repository and a nested list of
+// an entry name nothing.
+func TestMissingLibraries(t *testing.T) {
+	chartYAML := "apiVersion: v2\nname: bp-x\ndependencies:\n" +
+		"  - name: upstream\n    version: \"1.0.0\"\n    repository: \"https://charts.example/repo\"\n" +
+		"  # the library, by its path\n" +
+		"  - name: some-lib\n    version: \"0.1.0\"\n    repository: \"file://../../some-lib/chart\"  # SEC-221\n" +
+		"  - repository: 'file://../../other-lib/chart'\n    name: other-lib\n    import-values:\n      - child: a\n        parent: b\n" +
+		"annotations:\n  name: not-a-dependency\n  repository: file://../../nowhere\n"
+	root := write(t, map[string]string{"x/chart/Chart.yaml": chartYAML, "x/chart/charts/upstream-1.0.0.tgz": "-"})
+	dir := filepath.Join(root, "x", "chart")
+	want := filepath.Join(dir, "..", "..", "some-lib", "chart") + " " + filepath.Join(dir, "..", "..", "other-lib", "chart")
+	if got := strings.Join(missingLibraries(dir, []byte(chartYAML)), " "); got != want {
+		t.Fatalf("missing libraries %q, want %q", got, want)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "charts", "some-lib-0.1.0.tgz"), []byte("-"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "charts", "other-lib"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "charts", "other-lib", "Chart.yaml"), []byte("name: other-lib\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := missingLibraries(dir, []byte(chartYAML)); len(got) != 0 {
+		t.Fatalf("missing libraries %q although charts/ holds both", got)
+	}
+}
+
 func TestPackSubstitutes(t *testing.T) {
 	root := write(t, map[string]string{
 		"p/provider-substitutes.yaml.tftpl": "# A: \"no\"\nA_ONE: \"1\"\nA_TWO: \"${region}\"\nA_THREE: \"x%{ if y }z%{ endif }\"\n  A_FOUR: \"indented is not an entry\"\n",

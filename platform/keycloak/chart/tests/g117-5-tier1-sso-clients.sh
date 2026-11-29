@@ -3,7 +3,7 @@
 #
 # Verifies the sovereign realm-import ConfigMap pre-declares the 4 Tier-1
 # OIDC clients (grafana, gitea, harbor, openbao) with the correct
-# redirectUris + stable derived secret + groups defaultClientScope.
+# redirectUris + the placeholder of a generated secret (SEC-221) + groups defaultClientScope.
 #
 # Why this guard:
 #   Pre-G117.5 the 4 Tier-1 clients had to be created at runtime by either
@@ -91,21 +91,15 @@ check_redirect openbao "https://bao.${SOV_FQDN}/ui/vault/auth/oidc/oidc/callback
 check_redirect openbao "http://localhost:8250/oidc/callback"
 echo "  PASS"
 
-# Case 4: Each Tier-1 client has a non-empty secret (sha256sum = 64 hex chars)
-echo "[g117-5-tier1-sso-clients] Case 4: each Tier-1 client has a derived non-empty secret"
-secret_lens=$(echo "${realm_json}" | python3 -c "
-import json, sys
-d = json.load(sys.stdin)
-for c in d.get('clients', []):
-    if c['clientId'] in ('grafana', 'gitea', 'harbor', 'openbao'):
-        print(c['clientId'], len(c.get('secret','')))
-")
-while read -r cid slen; do
-  if [ "$slen" -lt 32 ]; then
-    echo "FAIL: client '$cid' secret too short (len=$slen, want >=32)" >&2
-    exit 1
-  fi
-done <<< "$secret_lens"
+# Case 4: each Tier-1 client's secret is the placeholder of the file
+# of its generated value (SEC-221): keycloak-config-cli substitutes the value
+# from Secret keycloak-sso-<client>, mounted as a file; the import holds no secret.
+echo "[g117-5-tier1-sso-clients] Case 4: each Tier-1 client's secret is the placeholder of its generated value"
+for cid in grafana gitea harbor openbao; do
+  want="\$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-$cid)"
+  got="$(printf '%s' "${realm_json}" | jq -r --arg c "$cid" '[.clients[] | select(.clientId == $c) | .secret // ""] | if length == 1 then .[0] else "" end')"
+  [ "$got" = "$want" ] || { echo "FAIL: client '$cid' has no single secret equal to the placeholder $want of its generated value (SEC-221)" >&2; exit 1; }
+done
 echo "  PASS"
 
 # Case 5: Tier-1 clients carry `groups` defaultClientScope (required for
@@ -127,8 +121,8 @@ if [ -n "$missing_groups" ]; then
 fi
 echo "  PASS"
 
-# Case 6: Secret derivation is deterministic — running twice yields the same secret
-# (the helper is sha256sum-of-seed, so this should always hold).
+# Case 6: the secrets are stable across two renders: each is the fixed
+# placeholder of its generated value, never a value of the render.
 echo "[g117-5-tier1-sso-clients] Case 6: secrets stable across two consecutive renders"
 out2=$("$helm" template smoke "$chart_dir" --set sovereignFQDN="${SOV_FQDN}" 2>/dev/null)
 realm_json2=$(echo "$out2" | python3 -c "

@@ -266,6 +266,32 @@ has_untracked_cached_dep() {
   return 1
 }
 
+# pack_missing_libs <chart>: package into <chart>/charts/ each file://
+# dependency that charts/ holds neither as <name>-*.tgz nor as <name>/Chart.yaml;
+# true when it packaged one. A chart that vendors its upstream chart and takes a
+# library by its path (bp-keycloak and platform/secrets-lib, SEC-221) lacks only
+# the library: the source build packages it from its folder, offline, and so
+# does this guard, before any fetch.
+pack_missing_libs() {
+  local chart="$1" name path packed=1
+  [ -d "${chart}/charts" ] || return 1
+  while read -r name path; do
+    # compgen, not ls: under the nullglob of phase 2 a glob that matches
+    # nothing leaves `ls` with no argument, and it succeeds.
+    { compgen -G "${chart}/charts/${name}-*.tgz" >/dev/null || [ -f "${chart}/charts/${name}/Chart.yaml" ]; } && continue
+    helm package "${chart}/${path}" -d "${chart}/charts" >/dev/null 2>&1 && packed=0
+  done < <(awk -v sq="'" '
+    /^dependencies:/ { d = 1; next }
+    !d || /^[ \t]*(#|$)/ { next }
+    /^[^ -]/ { exit }
+    { l = $0; sub(/ #.*/, "", l); lead = match(l, /[^ ]/) - 1
+      if (l ~ /^ *- /) { if (ind == "") ind = lead; if (lead == ind) { if (r ~ /^file:\/\//) print n, substr(r, 8); n = ""; r = "" } sub(/- /, "", l) }
+      sub(/^ */, "", l); v = l; sub(/^[^:]*: */, "", v); gsub(/"/, "", v); gsub(sq, "", v); sub(/ *$/, "", v)
+      if (l ~ /^name:/) n = v; if (l ~ /^repository:/) r = v }
+    END { if (r ~ /^file:\/\//) print n, substr(r, 8) }' "${chart}/Chart.yaml")
+  return "${packed}"
+}
+
 RENDERED_COUNT=0
 SKIPPED_COUNT=0
 RENDER_PHASE_RAN=0
@@ -354,6 +380,11 @@ else
       continue
     fi
     rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+    # A vendored upstream chart beside a missing file:// library (SEC-221):
+    # package the library offline and render again, before any fetch.
+    if [ -z "${rendered}" ] && pack_missing_libs "${chart}"; then
+      rendered="$(timeout "${HELM_TIMEOUT}" helm template "$(basename "${chart}")" "${chart}" 2>/dev/null || true)"
+    fi
 
     # Missing-dependency recovery. Narrow on purpose: a chart that fails for
     # ANY other reason (a fail-loud values guard, a template bug) must still

@@ -2,18 +2,21 @@
 # SEC-060 — no Keycloak client secret of a Sovereign can be computed from its
 # release name and namespace.
 #
-# Every client secret this chart derives (the eight realm clients, the
-# catalyst-pin broker and each per-Org sovereign-broker) is the SHA-256 of a
+# Every client secret this chart still derives (the catalyst-api-server client,
+# the catalyst-pin broker and each per-Org sovereign-broker) is the SHA-256 of a
 # seed made of the release name, the namespace and a fixed word. Since SEC-060
 # the seed also carries sso.tier1ClientSecretSalt, a random salt per Sovereign
 # that bootstrap-kit slot 09 reads from the seed Secret of first boot. The
 # Keycloak credentials host bridge of bp-catalyst-platform derives the
-# catalyst-api-server and catalyst-pin secrets again, from the same salt.
+# catalyst-api-server and catalyst-pin secrets again, from the same salt. The
+# seven sign-on clients hold generated values since SEC-221
+# (tests/sso-client-secrets-generated.sh): no salt reaches them.
 #
 # Asserts:
-#   1. two salts give ten different secrets each: the eight clients, the pin
-#      broker and one per-Org broker, in the realm JSON and in the Secrets;
-#   2. one salt renders the same ten secrets every time;
+#   1. two salts give three different secrets each: the catalyst-api-server
+#      client, the pin broker and one per-Org broker, in the realm JSON and in
+#      the Secrets; the seven sign-on clients are their placeholders under both;
+#   2. one salt renders the same three secrets every time;
 #   3. an install by Flux (the cluster serves helm.toolkit.fluxcd.io/v2) with
 #      sso.requireSalt=true and no salt fails, naming SEC-060; the same values
 #      rendered without a cluster (helm template, the kit renderers of CI, which
@@ -38,7 +41,8 @@ trap 'rm -rf "$TMP"' EXIT
 
 REALM_CM="keycloak-sovereign-realm-config"
 ORG_CM="keycloak-org-realm-acme-config"
-CLIENTS="catalyst-api-server grafana gitea harbor openbao guacamole powerdns-admin hubble-ui"
+CLIENTS="catalyst-api-server"
+SSO_CLIENTS="grafana gitea harbor openbao guacamole powerdns-admin hubble-ui"
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -56,7 +60,7 @@ render() {
     --set sso.requireSalt=true "$@" >"$out" 2>"$out.err"
 }
 
-# secrets RENDER: one line "<name> <secret>" for each of the ten secrets, and
+# secrets RENDER: one line "<name> <secret>" for each of the three secrets, and
 # the two Secrets that carry a realm value.
 secrets() {
   local r="$1" realm org
@@ -90,18 +94,26 @@ secrets "$TMP/a.yaml" >"$TMP/a.txt"
 secrets "$TMP/a2.yaml" >"$TMP/a2.txt"
 secrets "$TMP/b.yaml" >"$TMP/b.txt"
 
-# 1. ten secrets per render, every one 64 hex characters, none shared by the two salts
+# 1. three secrets per render (five values with the two Secrets), every one 64 hex
+# characters, none shared by the two salts; the sign-on clients are placeholders
 n=$(grep -c -E ' [0-9a-f]{64}$' "$TMP/a.txt" || true)
-[ "$n" = 12 ] || fail "1: salt A renders $n of 12 values as 64 hex characters: $(awk '{print $1 "=" length($2)}' "$TMP/a.txt" | tr '\n' ' ')"
+[ "$n" = 5 ] || fail "1: salt A renders $n of 5 values as 64 hex characters: $(awk '{print $1 "=" length($2)}' "$TMP/a.txt" | tr '\n' ' ')"
 n=$(grep -c -E ' [0-9a-f]{64}$' "$TMP/b.txt" || true)
-[ "$n" = 12 ] || fail "1: salt B renders $n of 12 values as 64 hex characters"
+[ "$n" = 5 ] || fail "1: salt B renders $n of 5 values as 64 hex characters"
+for r in a b; do
+  realm=$(yq -r "select(.kind == \"ConfigMap\" and .metadata.name == \"$REALM_CM\") | .data[\"sovereign-realm.json\"]" "$TMP/$r.yaml")
+  for c in $SSO_CLIENTS; do
+    [ "$(printf '%s' "$realm" | jq -r --arg c "$c" '.clients[] | select(.clientId == $c) | .secret')" = "\$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-$c)" ] \
+      || fail "1: with salt $r the sign-on client $c holds a secret that is not its placeholder"
+  done
+done
 shared=$(awk '{print $2}' "$TMP/a.txt" | sort -u | grep -c -x -F -f <(awk '{print $2}' "$TMP/b.txt") || true)
 [ "$shared" = 0 ] || fail "1: $shared secret(s) are the same under two salts"
 [ "$(value "$TMP/a.txt" client/catalyst-api-server)" = "$(value "$TMP/a.txt" secret/catalyst-kc-sa-credentials)" ] \
   || fail "1: the realm's catalyst-api-server secret and Secret catalyst-kc-sa-credentials differ"
 [ "$(value "$TMP/a.txt" idp/catalyst-pin)" = "$(value "$TMP/a.txt" secret/catalyst-pin-broker-credentials)" ] \
   || fail "1: the realm's catalyst-pin secret and Secret catalyst-pin-broker-credentials differ"
-echo "PASS 1: two salts give ten different secrets (8 clients, pin broker, per-Org broker)"
+echo "PASS 1: two salts give three different secrets (service account, pin broker, per-Org broker); the 7 sign-on clients are placeholders"
 
 # 2. render-stable
 cmp -s "$TMP/a.txt" "$TMP/a2.txt" || fail "2: one salt rendered different secrets twice"
