@@ -215,3 +215,18 @@ node:
   resources:
     requests: { cpu: 25m, memory: 48Mi }
     limits: { memory: 192Mi }
+
+# The node roll (CLD-167, templates/node-roll.yaml): replaces each node plugin
+# Pod that runs an older template on its own node at that node's drain (cordoned,
+# no EVS volume attached or in use), one node at a time, and reports every such
+# Pod in the ConfigMap csi-evs-node-roll and by Events. The image is the kubectl
+# toolbox (sh, kubectl, jq) of the chart's hooks; global.imageRegistry swaps its
+# host. The limit holds three kubectl processes: two watches and one call.
+nodeRoll:
+  enabled: true
+  image:
+    repository: harbor.openova.io/proxy-dockerhub/alpine/k8s
+    tag: "1.31.4"
+  resources:
+    requests: { cpu: 10m, memory: 64Mi }
+    limits: { memory: 192Mi }

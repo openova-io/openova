@@ -1,0 +1,222 @@
+{{/*
+The node roll (CLD-167): each node Pod of csi-evs-node is replaced on its own
+node at that node's drain, and a node Pod that runs an older template is
+reported.
+
+csi-evs-node updates OnDelete (node-daemonset.yaml): a chart upgrade changes its
+template and replaces no Pod, because a replaced Pod drops the stage mount of
+every EVS volume attached to its node. The Deployment below runs
+files/node-roll.sh, which watches the Nodes and the DaemonSet and deletes an
+outdated node Pod only when its node is cordoned, Ready and holds no volume of
+the driver (no VolumeAttachment, nothing in status.volumesInUse or
+volumesAttached), one node at a time. Its report is the ConfigMap
+csi-evs-node-roll, which the script writes (not rendered here, so an upgrade
+never resets it), and the Events OutdatedTemplate and NodePodReplaced. One
+replica with the Recreate strategy: two instances could each replace a Pod in
+the same moment.
+
+Gated on .Values.enabled and .Values.nodeRoll.enabled.
+*/}}
+{{- if and .Values.enabled .Values.nodeRoll.enabled }}
+{{- $nr := .Values.nodeRoll -}}
+{{- $state := "/run/node-roll" -}}
+{{- $script := .Files.Get "files/node-roll.sh" -}}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: csi-evs-node-roll
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: csi-evs-node-roll
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattachments"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: csi-evs-node-roll
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: csi-evs-node-roll
+subjects:
+  - kind: ServiceAccount
+    name: csi-evs-node-roll
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: csi-evs-node-roll
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["controllerrevisions"]
+    verbs: ["list"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["csi-evs-node-roll"]
+    verbs: ["get", "patch"]
+  # A server-side apply that creates the report needs create, which names no
+  # object.
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: csi-evs-node-roll
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: csi-evs-node-roll
+subjects:
+  - kind: ServiceAccount
+    name: csi-evs-node-roll
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: csi-evs-node-roll-script
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+data:
+  node-roll.sh: |
+{{ $script | indent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: csi-evs-node-roll
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: bp-huawei-evs-csi
+    app.kubernetes.io/component: node-roll
+    catalyst.openova.io/blueprint: bp-huawei-evs-csi
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: bp-huawei-evs-csi
+      app.kubernetes.io/component: node-roll
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: bp-huawei-evs-csi
+        app.kubernetes.io/component: node-roll
+      annotations:
+        # A new script rolls the Deployment.
+        checksum/node-roll: {{ $script | sha256sum }}
+    spec:
+      serviceAccountName: csi-evs-node-roll
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: node-roll
+          # global.imageRegistry swaps the host, as for the CSI sidecars.
+          image: "{{ include "bp-huawei-evs-csi.sidecarImage" (dict "repository" $nr.image.repository "tag" $nr.image.tag "global" .Values.global) }}"
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/node-roll.sh"]
+          env:
+            - name: NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: DAEMONSET
+              value: csi-evs-node
+            - name: DRIVER
+              value: evs.csi.huaweicloud.com
+            - name: STATUS_CONFIGMAP
+              value: csi-evs-node-roll
+            - name: STATE_DIR
+              value: {{ $state }}
+            # kubectl keeps its discovery cache under HOME; the root file
+            # system is read-only.
+            - name: HOME
+              value: {{ $state }}
+            - name: MIN_WATCH
+              value: "60"
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          # Liveness: a pass ran in the last 20 minutes. Every Node posts its
+          # status at least every 5 minutes (the kubelet's
+          # nodeStatusReportFrequency), and each change is an event of the
+          # watch, so a script that is not stuck runs a pass well within that.
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "test -n \"$(find {{ $state }}/alive -mmin -20 2>/dev/null)\""]
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 10
+            failureThreshold: 3
+          # Readiness: the last pass read every input and judged.
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "test -f {{ $state }}/ready"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml $nr.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+            - name: state
+              mountPath: {{ $state }}
+      volumes:
+        - name: script
+          configMap:
+            name: csi-evs-node-roll-script
+        - name: state
+          emptyDir:
+            sizeLimit: 16Mi
+{{- end }}

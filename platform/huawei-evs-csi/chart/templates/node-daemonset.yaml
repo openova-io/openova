@@ -42,9 +42,10 @@ spec:
   # mount namespace, so a replaced Pod drops the globalmount of every volume
   # attached to its node, and an EVS-backed Pod that restarts there stays
   # ContainerCreating ("globalmount does not exist", exit 32; hw251, hw271)
-  # until the volume detaches. A node takes the new template only when its
-  # Pod is deleted after the node is drained (README "Upgrading the node
-  # plugin"); a new node gets it at once.
+  # until the volume detaches. A node takes the new template when its Pod is
+  # deleted after the node is drained: the node roll (node-roll.yaml) does it
+  # one node at a time and reports each Pod that runs an older template
+  # (README "Upgrading the node plugin"); a new node gets it at once.
   updateStrategy:
     type: OnDelete
   template:
