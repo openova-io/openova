@@ -31957,7 +31957,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-030, BSS-107]
-  after: [FND-011, SOV-760, SVC-040, CTL-231, CTL-232, CTL-333, CTL-345, BSS-040, AIP-120, AIP-227]
+  after: [FND-011, SOV-760, SVC-040, CTL-231, CTL-232, CTL-333, CTL-345, BSS-040, BSS-121, AIP-120, AIP-227]
   touches:
   - core/services/billing/packages/packages.go
   - core/services/billing/handlers/handlers.go
@@ -32278,23 +32278,36 @@ packages:
   depends_on: [BSS-070]
   after: []
   touches:
-  - core/services/billing/store/store.go
-  - core/services/billing/handlers/handlers.go
   - core/services/billing/README.md
+  - core/services/billing/handlers/balance_test.go
+  - core/services/billing/handlers/checkout_bss_test.go
+  - core/services/billing/handlers/checkout_overage_test.go
+  - core/services/billing/handlers/checkout_test.go
+  - core/services/billing/handlers/consumer.go
+  - core/services/billing/handlers/handlers.go
+  - core/services/billing/store/store.go
+  - core/services/billing/store/store_test.go
+  - core/services/billing/store/voucher_integration_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "echo \"$(grep -c -F 'func (s *Store) GetCreditBalance(' core/services/billing/store/store.go) $(grep -c -F 'ADD COLUMN IF NOT EXISTS amount_micro_omr BIGINT NOT NULL DEFAULT 0' core/services/billing/store/store.go)\""
+    expect: "1 1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; cd core/services/billing && go vet ./... && go test -count=1 ./... && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestFloorDiv|TestSpendCredit_DebitsExactAmount|TestCreditOnlyCheckout_DebitsExactTotal|TestGetBalance_ExactMicroAndRoundedDownViews|TestCheckout_ExactBalance_CoversSubOMRTotal)$' ./store ./handlers | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 5"
+  - id: A2
+    run: "rc=0; git grep -n 'GetCreditBalance(' -- core/services/billing ':!*_test.go' || rc=$?; test \"$rc\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Checkout debits the exact order total in amount_micro_omr; balance read exact; credit_micro on the balance route; no schema change
+  delivers: A checkout paid from credit debits the exact order total in amount_micro_omr and compares it with the exact balance, and GET /billing/balance reports credit_micro beside credit_omr and credit_baisa rounded down; no schema change.
 - id: BSS-122
   title: On a Sovereign the engine settles invoices from the wallet
   area: BSS
@@ -32483,7 +32496,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [AIP-111, BSS-131]
-  after: [FND-088, ACC-103]
+  after: [FND-088, BSS-121, ACC-103]
   touches:
   - core/services/billing/handlers/metering_consumer.go
   - core/services/billing/handlers/metering_consumer_test.go
