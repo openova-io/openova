@@ -243,7 +243,7 @@ epics:
 - id: SEC-210
   title: 'EPIC: injection'
   wave: W1a
-  packages: [SEC-218, SEC-259, SEC-211, SEC-216, SEC-255, SEC-212, SEC-213, SEC-214, SEC-215]
+  packages: [SEC-218, SEC-259, SEC-211, SEC-216, SEC-255, SEC-212, SEC-265, SEC-213, SEC-214, SEC-215]
 - id: SEC-220
   title: 'EPIC: roll-out, identity charts'
   wave: W1a
@@ -16084,7 +16084,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-120, SEC-140, SEC-200, SEC-211, SEC-219, SEC-226, SEC-254, SEC-259, SEC-264]
-  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-212, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, SEC-265, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-212, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/wordpress-tenant/chart/**
   - scripts/secret-guard-baselines/*.txt
@@ -17789,6 +17789,35 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: The library accepts a per-release name for a value (the release's name as prefix, checked for length), the store path follows it, and the guard kit-birth-namespaces judges an include that passes the secrets by another path than .Values.<path> (it does not exit 2 on a Blueprint outside the kit). One passing and one failing case each.
+- id: SEC-265
+  title: An Organization's namespace may dial the secrets store on its API port
+  area: SEC
+  epic: SEC-210
+  type: fix
+  wave: W1a
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [SEC-259, SEC-205, NET-081, NET-170, AIP-041]
+  touches:
+  - core/controllers/organization/internal/gitops/manifests.go
+  - core/controllers/organization/internal/gitops/cnpg_operator_probe_test.go
+  - core/controllers/organization/internal/gitops/manifests_test.go
+  - core/controllers/organization/internal/gitops/org_fence_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: The policy the Organization controller writes for an Organization's namespace allows egress to the store's Pods on TCP 8200 (in this region; with peers, to the peers' store by the route the birth Job uses), and to nothing wider; the controller's manifest test asserts the exact rule and that no other egress appears.
 - id: SEC-271
   title: 'Spike: the policy engine verifies a signature with no public log'
   area: SEC
