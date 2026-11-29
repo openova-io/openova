@@ -14,6 +14,12 @@ name: Build bp-model-gateway
 # publishes bp-model-gateway with that digest. A digest equal to the one pinned
 # writes nothing. A run of services-build that failed pins nothing.
 #
+# By hand (workflow_dispatch) the input commit names the commit of main whose
+# meter image is pinned: the full SHA of a commit services-build built an image
+# for (its run's head SHA). The head of main is not taken, because a commit that
+# changed no meter source has no image. A commit with no image stops the job
+# with an error line that names the image and the commit.
+#
 # A change of the chart itself needs nothing from this workflow: its merge
 # starts blueprint-release.yaml (platform/*/chart/**).
 #
@@ -25,6 +31,11 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
+    inputs:
+      commit:
+        description: "The full SHA of the commit of main whose meter image services-build built (the head SHA of its run)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -43,8 +54,8 @@ jobs:
     env:
       IMAGE: ghcr.io/openova-io/openova/services-model-meter
       VALUES: platform/model-gateway/chart/values.yaml
-      # The commit services-build built: the run's commit, or main's head when dispatched by hand.
-      BUILT_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      # The commit services-build built: the run's commit, or the input commit when dispatched by hand.
+      BUILT_SHA: ${{ github.event.workflow_run.head_sha || inputs.commit }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -56,9 +67,20 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          if ! printf '%s\n' "${BUILT_SHA}" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::the commit must be a full SHA of 40 lowercase hex digits, not '${BUILT_SHA}'"
+            exit 1
+          fi
           tag="${BUILT_SHA:0:7}"
-          printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin >/dev/null
-          digest="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}' | jq -r '.digest')"
+          if ! printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin >/dev/null; then
+            echo "::error::the login to ghcr.io failed: the digest of ${IMAGE}:${tag} cannot be read"
+            exit 1
+          fi
+          if ! manifest="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}')"; then
+            echo "::error::${IMAGE}:${tag} is not on the registry: services-build built no meter image for commit ${BUILT_SHA}"
+            exit 1
+          fi
+          digest="$(printf '%s\n' "${manifest}" | jq -r '.digest' || true)"
           if ! printf '%s\n' "${digest}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
             echo "::error::${IMAGE}:${tag} has no digest on the registry (got '${digest}')"
             exit 1
