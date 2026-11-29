@@ -13,9 +13,11 @@ Input (environment of the Job):
   SELF_REGION PEERS    this region's id and "<peer>=<address> ..." of the
                        peer regions; a peer is reached through the existing
                        peer trust: a token of identity role
-                       PEER_TOKEN_ROLE of this region logs in at the peer's
+                       PEER_OIDC_ROLE of this region logs in at the peer's
                        auth/jwt-peer-<self> as PEER_ROLE (create only on
                        mounted/data/<ns>/*: no read, no update, no list)
+  Every input is a plain value, so no input's name holds a word the policy
+  secret-not-in-env refuses (PASSWORD, TOKEN, KEY, SECRET; SEC-256).
   PLAN_FILE            one line per value: <path> <length> <symbols>
                        <source> <reach> [<key>]; source "-" = a new random
                        value, "empty" = the empty string (a placeholder),
@@ -240,9 +242,9 @@ if grep -qE '^[^ ]+ [^ ]+ [^ ]+ [^ ]+ all( |$)' "$PLAN_FILE" && [ -n "${PEERS:-}
   [ -n "$SELF" ] || die "$HERE" "SELF_REGION is empty: the peers cannot name this region's trust"
   for p in $PEERS; do
     id="${p%%=*}"; addr="${p#*=}"
-    out="$(req "$WORK_DIR/tok-self" GET "$BAO_ADDR/v1/identity/oidc/token/$PEER_TOKEN_ROLE")" || true
+    out="$(req "$WORK_DIR/tok-self" GET "$BAO_ADDR/v1/identity/oidc/token/$PEER_OIDC_ROLE")" || true
     jwt="$(printf '%s' "$out" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
-    [ -n "$jwt" ] || die "$HERE" "no identity token of role $PEER_TOKEN_ROLE for peer $id (HTTP $(last "$out"))"
+    [ -n "$jwt" ] || die "$HERE" "no identity token of role $PEER_OIDC_ROLE for peer $id (HTTP $(last "$out"))"
     out="$(printf '{"role":"%s","jwt":"%s"}' "$PEER_ROLE" "$jwt" \
       | req - POST "$addr/v1/auth/jwt-peer-$SELF/login" --data-binary @-)" || true
     REGIONS="$REGIONS $id"

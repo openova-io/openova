@@ -167,7 +167,7 @@ block() { awk -v k="$1" '$0 == "  " k ": |" { on = 1; next } on && (/^  [^ ]/ ||
 block birth.sh > "$TMP/birth.sh"
 block plan | grep . > "$TMP/plan"
 envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p" "${2:-$TMP/fx.yaml}" | head -n 1; }
-[ "$(envof PEER_TOKEN_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
+[ "$(envof PEER_OIDC_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
   || die "the rendered Job does not name roles secrets-birth, secrets-birth-acme and openbao-peer-birth-acme"
 [ "$(envof PEERS)" = "$B=$(host "$B")" ] || die "the rendered Job does not name peer $B: $(envof PEERS)"
 # The same chart, still released in acme, with the namespace input org-services (L9).
@@ -285,7 +285,7 @@ run() {
   local rc=0 peers="${3:-$B=$BURL}" fxy="${FXY:-$TMP/fx.yaml}"
   mkdir -p "$TMP/work"; mint "$1" secrets-birth > "$TMP/job.jwt"
   BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE "$fxy")" JWT_FILE="$TMP/job.jwt" \
-    SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_TOKEN_ROLE="openbao-peer-birth-$1" \
+    SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_OIDC_ROLE="openbao-peer-birth-$1" \
     PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
   return "$rc"
 }

@@ -81,7 +81,10 @@ generatedSecrets:
   Job into **every** region's OpenBao: its own first, then each peer through
   bp-openbao's peer trust (identity role `openbao-peer-birth-<ns>` here, role
   `secrets-birth-<ns>` on the peer's `jwt-peer-<self>` mount, create-only on
-  `mounted/data/<ns>/*`). A region that is not the primary renders nothing for
+  `mounted/data/<ns>/*`). The Job reads the two roles from `PEER_OIDC_ROLE`
+  and `PEER_ROLE`: every variable of the Job is a plain value, so no name
+  holds a word the policy `secret-not-in-env` refuses (`PASSWORD`, `TOKEN`,
+  `KEY`, `SECRET`; SEC-256). A region that is not the primary renders nothing for
   a shared value. A second run writes nothing: a value that exists here is
   read as present from its metadata, and a peer's refusal of the write while
   the token holds `create` is read as present.
