@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T00:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-11-29T00:15:02Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8779](https://github.com/openova-io/openova/issues/8779) | AIP-157 Nothing reads the long-lived bearer | Other |
 | [#8783](https://github.com/openova-io/openova/issues/8783) | CMP-061 Engine values, informer kinds and mode adapter for the current policy ki | Other |
 | [#8786](https://github.com/openova-io/openova/issues/8786) | PRD-304 bp-speech chart on CPU | Other |
 | [#8790](https://github.com/openova-io/openova/issues/8790) | SEC-192 Producer identities and the simulation back end's own-path role | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9166](https://github.com/openova-io/openova/issues/9166) | SEC-254 A synced value of the library is seeded from the Secret that holds it to | Other |
 | [#9173](https://github.com/openova-io/openova/issues/9173) | SEC-225 A value read in another namespace is written through by its producer | Other |
 | [#9175](https://github.com/openova-io/openova/issues/9175) | SEC-258 The guard of the kit's birth namespaces counts shared synced values that | Other |
+| [#9178](https://github.com/openova-io/openova/issues/9178) | SEC-255 The secrets-store driver's Blueprint proves its function: a mounted valu | Other |
 
 ---
 
