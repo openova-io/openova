@@ -9,6 +9,8 @@ changes its value) is refused unless the request comes from one of
 both paths that create an Organization's namespace from Git. An update that
 leaves the label as it was, or removes it, is not judged, so the namespace
 and garbage collectors and every other writer of a Namespace are unaffected.
+The status and finalize subresources are matched too: an update through
+either keeps the labels it is sent, so it could set the label unjudged.
 failurePolicy Fail: a rule that cannot be evaluated refuses the request.
 Rendered when kubernetesAuth.enabled, with the roles it protects.
 */ -}}
@@ -28,7 +30,7 @@ spec:
       - apiGroups: [""]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["namespaces"]
+        resources: ["namespaces", "namespaces/status", "namespaces/finalize"]
   variables:
     - name: key
       expression: {{ printf "'%s'" $on.label | quote }}

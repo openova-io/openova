@@ -61,8 +61,9 @@
 #   L11 SEC-259, against a REAL Kubernetes API (etcd and kube-apiserver of
 #       envtest, downloaded here) and the chart's own RBAC and admission
 #       policy: only kustomize-controller sets openova.io/tier on a
-#       Namespace (an identity that may write Namespaces is refused adding,
-#       changing or creating with it, and may set another label); after one
+#       Namespace (an identity that may write Namespaces and their status is
+#       refused adding, changing or creating with it, also through the status
+#       subresource, and may set another label); after one
 #       tick of each reconciler logged in through Kubernetes auth, the seed
 #       Job of a labelled namespace logs in as org-birth-<tier> by the label
 #       and creates only below its own namespace (orga is refused orgb's
@@ -556,7 +557,7 @@ for _ in $(seq 90); do "${K[@]}" get --raw /readyz >/dev/null 2>&1 && break; sle
 KC=system:serviceaccount:flux-system:kustomize-controller   # the one writer of the label (labelWriters)
 INTRUDER=system:serviceaccount:orga:intruder                # may write Namespaces (RBAC), not the label
 "${K[@]}" create clusterrolebinding flux-kustomize-controller --clusterrole cluster-admin --serviceaccount flux-system:kustomize-controller >/dev/null
-"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces >/dev/null
+"${K[@]}" create clusterrole namespace-writer --verb create,update,patch,get --resource namespaces,namespaces/status >/dev/null
 "${K[@]}" create clusterrolebinding namespace-writer --clusterrole namespace-writer --serviceaccount orga:intruder >/dev/null
 # The chart's own objects, as it renders them: the store's namespace read and the label's writer lock.
 helm template openbao "$CHART" --namespace openbao --show-only templates/auth-delegator-rbac.yaml > "$TMP/rbac.yaml"
@@ -582,9 +583,11 @@ done
 # (c) only the platform sets the label.
 if ! lbl "$INTRUDER" plain openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
   && ! lbl "$INTRUDER" orgc openova.io/tier=org && grep -q 'marks an Organization' "$TMP/label.err" \
+  && ! "${K[@]}" --as "$INTRUDER" patch namespace plain --subresource=status --type=merge -p '{"metadata":{"labels":{"openova.io/tier":"org"}}}' >/dev/null 2>"$TMP/label.err" \
+  && grep -q 'marks an Organization' "$TMP/label.err" \
   && ! printf 'apiVersion: v1\nkind: Namespace\nmetadata:\n  name: evil\n  labels:\n    openova.io/tier: org\n' | "${K[@]}" --as "$INTRUDER" create -f - >/dev/null 2>"$TMP/label.err" \
   && grep -q 'marks an Organization' "$TMP/label.err"; then
-  pass "L11 an identity that may write Namespaces is refused the label: adding it, changing its value, creating a namespace with it"
+  pass "L11 an identity that may write Namespaces is refused the label: adding it, changing its value, creating a namespace with it, adding it through the status subresource"
 else
   fail "L11 the intruder set the label, or was refused for another reason: $(cat "$TMP/label.err")"
 fi
