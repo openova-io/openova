@@ -241,6 +241,26 @@ dep_build() { ( cd "$1" && timeout "${DEP_TIMEOUT:-120s}" helm dependency build 
 # add_dep_repos <dir>: one definition, shared with the release workflow's dependency build.
 # shellcheck source=scripts/lib/helm-dep-repos.sh
 . "${SELF_ROOT}/scripts/lib/helm-dep-repos.sh"
+# pack_libs <dir>: package into charts/ each file:// dependency that charts/
+# holds neither as <name>-*.tgz nor as <name>/Chart.yaml. A chart that vendors
+# its upstream chart and takes a library by its path (bp-keycloak and
+# platform/secrets-lib, SEC-221) has a charts/ that is not empty and still lacks
+# the library; the source build packages it from its folder, and so does this.
+pack_libs() {
+  local dir="$1" name path
+  while read -r name path; do
+    { compgen -G "$dir/charts/$name-*.tgz" >/dev/null || [ -f "$dir/charts/$name/Chart.yaml" ]; } && continue
+    helm package "$dir/$path" -d "$dir/charts" >/dev/null 2>&1 || return 1
+  done < <(awk -v sq="'" '
+    /^dependencies:/ { d = 1; next }
+    !d || /^[ \t]*(#|$)/ { next }
+    /^[^ -]/ { exit }
+    { l = $0; sub(/ #.*/, "", l); lead = match(l, /[^ ]/) - 1
+      if (l ~ /^ *- /) { if (ind == "") ind = lead; if (lead == ind) { if (r ~ /^file:\/\//) print n, substr(r, 8); n = ""; r = "" } sub(/- /, "", l) }
+      sub(/^ */, "", l); v = l; sub(/^[^:]*: */, "", v); gsub(/"/, "", v); gsub(sq, "", v); sub(/ *$/, "", v)
+      if (l ~ /^name:/) n = v; if (l ~ /^repository:/) r = v }
+    END { if (r ~ /^file:\/\//) print n, substr(r, 8) }' "$dir/Chart.yaml")
+}
 render_chart() {
   local dir="$1" out rc=0
   printf 'ok' > "$RENDER_STATUS_FILE"
@@ -249,6 +269,9 @@ render_chart() {
     if ! dep_build "$dir" && ! { [ "${LIST_MODE:-0}" = "1" ] && add_dep_repos "$dir" && dep_build "$dir"; }; then
       printf 'depfail' > "$RENDER_STATUS_FILE"; return 0
     fi
+  fi
+  if grep -q '^dependencies:' "$dir/Chart.yaml" 2>/dev/null && ! pack_libs "$dir"; then
+    printf 'depfail' > "$RENDER_STATUS_FILE"; return 0
   fi
   if [ "$#" -ge 4 ]; then
     out="$(cd "$dir" && timeout "${RENDER_TIMEOUT:-45s}" helm template "$2" . --namespace "$3" -f "$4" \

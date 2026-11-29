@@ -149,7 +149,12 @@ slots:
     # path (empty-Ready release) — same shape as slots 10/19. No cycle:
     # bp-postgres-shared ← {bp-cnpg ← bp-flux, bp-reflector ←
     # bp-cert-manager}; none of those reaches bp-keycloak.
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-postgres-shared]
+    # bp-external-secrets-stores dep (SEC-221): the chart renders the sign-on
+    # client secrets as External Secrets objects (the kinds of slot 15, the
+    # peer stores of 15a). No cycle: bp-external-secrets-stores ←
+    # {bp-external-secrets ← bp-cert-manager, bp-openbao ← bp-gateway-api,
+    # bp-cnpg}; none of those reaches bp-keycloak.
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores]
     wave: present
   - slot: 10
     name: bp-gitea

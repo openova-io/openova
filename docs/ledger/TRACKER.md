@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T22:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-29T22:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8898](https://github.com/openova-io/openova/issues/8898) | NET-322 Class file, schema and conformance probe as a suite profile | Other |
 | [#8904](https://github.com/openova-io/openova/issues/8904) | CMP-078 Mutate policies to MutatingPolicy: app-label-mutate | Other |
 | [#8906](https://github.com/openova-io/openova/issues/8906) | FND-043 An acceptance loop of a ticket stops at its first failing pass | Other |
 | [#8910](https://github.com/openova-io/openova/issues/8910) | SOV-163 The platform repositories Job runs in the primary region only and stops  | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9263](https://github.com/openova-io/openova/issues/9263) | NET-226 Organization controller stops writing buildingBlock | Other |
 | [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
 | [#9269](https://github.com/openova-io/openova/issues/9269) | CMP-081 ComplianceDecision: kind, admission rule, routes, effect on findings | Other |
+| [#9277](https://github.com/openova-io/openova/issues/9277) | SEC-249 The mail chart's TLS comes from the host's cert-manager | Other |
 
 ---
 
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T22:35 | [#9276](https://github.com/openova-io/openova/pull/9276) | #7087 | docs(ledger): plan update |
 | 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
+| 2026-11-29T22:09 | [#9272](https://github.com/openova-io/openova/pull/9272) | #9256 | feat(api): simulation credential routes for a sovereign-admi |
 | 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
 | 2026-11-29T21:57 | [#9270](https://github.com/openova-io/openova/pull/9270) | #9257 | refactor(controllers): package offer, the default offer, and |
 | 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-29T09:49 | [#9225](https://github.com/openova-io/openova/pull/9225) | #9224 | feat(controllers): add the fleet intent path and its Kustomi |
 | 2026-11-29T09:10 | [#9223](https://github.com/openova-io/openova/pull/9223) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:34 | [#9222](https://github.com/openova-io/openova/pull/9222) | #9218 | fix(axon): data-URL image parts and json_schema response for |
-| 2026-11-29T09:25 | [#9221](https://github.com/openova-io/openova/pull/9221) | #9205 | fix(plan): a dependency counts as done when it is merged (FN |
-| 2026-11-29T09:31 | [#9220](https://github.com/openova-io/openova/pull/9220) | #9216 | test(application): every HelmRelease rendered for an Applica |
 
 ---
 

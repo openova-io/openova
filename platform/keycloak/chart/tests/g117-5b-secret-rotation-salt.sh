@@ -1,73 +1,78 @@
 #!/usr/bin/env bash
-# G117.5b #2789 — bp-keycloak tier1ClientSecret rotation knob (salt).
+# G117.5b #2789 — how each client secret of the sovereign realm rotates.
 #
-# Asserts that .Values.sso.tier1ClientSecretSalt:
-#   1. Empty default → derives the same secret as pre-1.4.14 (back-compat)
-#   2. Non-empty → derives a DIFFERENT secret than empty (rotation works)
-#   3. Same non-empty value → renders identically across runs (idempotent)
-#   4. Affects all three helpers in lockstep (Tier-1 / Tier-2 / Tier-3 broker)
+# Since SEC-221 two knobs, one per kind of secret:
+#   - the seven sign-on clients (Tier-1 grafana, gitea, harbor, openbao;
+#     Tier-2 guacamole, powerdns-admin, hubble-ui) hold generated values: one
+#     rotates by raising its generatedSecrets epoch, and the salt does not
+#     reach them;
+#   - the three derived secrets (catalyst-api-server, the catalyst-pin broker,
+#     the per-Organization broker) rotate with .Values.sso.tier1ClientSecretSalt.
+#
+# Asserts:
+#   1. the salt leaves the seven sign-on clients' secrets their placeholders;
+#   2. the salt rotates the catalyst-api-server secret, and one salt renders it
+#      the same every time;
+#   3. raising the epoch of keycloak-sso-grafana to 2 makes its Password,
+#      PushSecret and ExternalSecret read and write .../keycloak-sso-grafana/e2,
+#      and leaves every other value at e1.
 set -euo pipefail
 
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-cd "$CHART_DIR"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+CLIENTS="grafana gitea harbor openbao guacamole powerdns-admin hubble-ui"
 
-extract_secret() {
-  # Args: $1 = salt value (empty string for back-compat), $2 = jq path
-  local salt="$1"
-  local jq_path="$2"
-  helm template smoke "$CHART_DIR" \
-    --set sovereignFQDN=hw00.omani.works \
-    --set "sso.tier1ClientSecretSalt=$salt" \
-    --show-only templates/configmap-sovereign-realm.yaml \
-    2>/dev/null \
-    | yq -r 'select(.kind == "ConfigMap") | .data["sovereign-realm.json"]' \
-    | jq -r "$jq_path"
+fail() { echo "FAIL $*" >&2; exit 1; }
+
+render() { # OUT [helm flags...]
+  local out="$1"
+  shift
+  helm template keycloak "$CHART_DIR" --namespace keycloak --set sovereignFQDN=hw00.omani.works "$@" >"$out" 2>"$out.err"
+}
+realm() { # RENDER: the realm import JSON
+  yq -r 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-sovereign-realm-config") | .data["sovereign-realm.json"]' "$1"
+}
+secret_of() { # REALM_JSON CLIENT
+  jq -r --arg c "$2" '.clients[] | select(.clientId == $c) | .secret' "$1"
 }
 
-echo "=== G117.5b secret-rotation-salt tests ==="
+echo "=== G117.5b secret-rotation tests ==="
+render "$TMP/none.yaml" || fail "0: the render without a salt failed: $(cat "$TMP/none.yaml.err")"
+render "$TMP/salt.yaml" --set "sso.tier1ClientSecretSalt=rotation-2026-06-02" || fail "0: the salted render failed"
+render "$TMP/salt2.yaml" --set "sso.tier1ClientSecretSalt=rotation-2026-06-02" || fail "0: the second salted render failed"
+realm "$TMP/none.yaml" >"$TMP/none.json"
+realm "$TMP/salt.yaml" >"$TMP/salt.json"
+realm "$TMP/salt2.yaml" >"$TMP/salt2.json"
 
-# Test 1: Empty salt → back-compat (same as no salt block in values)
-GRAFANA_EMPTY=$(extract_secret "" '.clients[] | select(.clientId=="grafana") | .secret')
-if [ -z "$GRAFANA_EMPTY" ] || [ "$GRAFANA_EMPTY" = "null" ]; then
-  echo "FAIL 1: empty salt did not produce a derived secret"
-  exit 1
-fi
-# #5467 — length only. Tests 2 and 3 below compare the secrets in FULL, so the
-# prefix printed here was never load-bearing; it just put 8 characters of a
-# derived client secret into the log.
-echo "PASS 1: empty-salt grafana secret derived (len=${#GRAFANA_EMPTY})"
+# 1. the salt does not reach a sign-on client
+for c in $CLIENTS; do
+  want="\$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-$c)"
+  [ "$(secret_of "$TMP/none.json" "$c")" = "$want" ] || fail "1: without a salt client $c's secret is not $want"
+  [ "$(secret_of "$TMP/salt.json" "$c")" = "$want" ] || fail "1: with a salt client $c's secret is not $want"
+done
+echo "PASS 1: the salt leaves the 7 sign-on clients' secrets their placeholders"
 
-# Test 2: Non-empty salt → different secret than empty
-GRAFANA_SALTED=$(extract_secret "rotation-2026-06-02" '.clients[] | select(.clientId=="grafana") | .secret')
-if [ "$GRAFANA_SALTED" = "$GRAFANA_EMPTY" ]; then
-  echo "FAIL 2: salt change did not rotate the derived secret"
-  exit 1
-fi
-echo "PASS 2: salted grafana secret (len=${#GRAFANA_SALTED}) differs from empty-salt"
+# 2. the salt rotates a derived secret, render-stable
+a=$(secret_of "$TMP/none.json" catalyst-api-server)
+b=$(secret_of "$TMP/salt.json" catalyst-api-server)
+b2=$(secret_of "$TMP/salt2.json" catalyst-api-server)
+printf '%s\n%s\n' "$a" "$b" | grep -c -x -E '[0-9a-f]{64}' | grep -qx 2 || fail "2: the catalyst-api-server secret is not a derived value (64 hex) with and without the salt"
+[ "$a" != "$b" ] || fail "2: the salt did not rotate the catalyst-api-server secret"
+[ "$b" = "$b2" ] || fail "2: one salt rendered two catalyst-api-server secrets"
+echo "PASS 2: the salt rotates the derived catalyst-api-server secret, render-stable (len=${#b})"
 
-# Test 3: Same salt value renders identically (idempotent)
-GRAFANA_SALTED_AGAIN=$(extract_secret "rotation-2026-06-02" '.clients[] | select(.clientId=="grafana") | .secret')
-if [ "$GRAFANA_SALTED" != "$GRAFANA_SALTED_AGAIN" ]; then
-  echo "FAIL 3: same salt produced different secrets across renders"
-  exit 1
-fi
-echo "PASS 3: salted derivation is render-stable"
-
-# Test 4: Salt rotates Tier-2 too (lockstep across helpers)
-GUACAMOLE_EMPTY=$(extract_secret "" '.clients[] | select(.clientId=="guacamole") | .secret')
-GUACAMOLE_SALTED=$(extract_secret "rotation-2026-06-02" '.clients[] | select(.clientId=="guacamole") | .secret')
-if [ "$GUACAMOLE_SALTED" = "$GUACAMOLE_EMPTY" ]; then
-  echo "FAIL 4: salt change did not rotate Tier-2 secret (lockstep broken)"
-  exit 1
-fi
-echo "PASS 4: salt rotates Tier-2 (guacamole) secret in lockstep with Tier-1"
-
-# Test 5: Tier-1 and Tier-2 still produce DIFFERENT secrets at the same salt
-# (verifies the seed-prefix isolation from W3.D1 is preserved through the salt addition)
-if [ "$GRAFANA_SALTED" = "$GUACAMOLE_SALTED" ]; then
-  echo "FAIL 5: Tier-1 and Tier-2 produced identical secrets — seed isolation broken"
-  exit 1
-fi
-echo "PASS 5: Tier-1 and Tier-2 secrets remain distinct under same salt"
+# 3. an epoch raise rotates one sign-on client's value
+render "$TMP/e2.yaml" --set generatedSecrets.keycloak-sso-grafana.epoch=2 || fail "3: the render with epoch 2 failed: $(cat "$TMP/e2.yaml.err")"
+yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .kind + "/" + .metadata.name' "$TMP/e2.yaml" | sort >"$TMP/born"
+grep -qx 'Password/keycloak-sso-grafana-e2' "$TMP/born" || fail "3: no Password keycloak-sso-grafana-e2"
+grep -qx 'PushSecret/keycloak-sso-grafana-e2' "$TMP/born" || fail "3: no PushSecret keycloak-sso-grafana-e2"
+if grep -q 'keycloak-sso-grafana-e1' "$TMP/born"; then fail "3: epoch 2 still renders a generator or PushSecret of e1"; fi
+key=$(yq -r 'select(.kind == "ExternalSecret" and .metadata.name == "keycloak-sso-grafana") | .spec.data[0].remoteRef.key' "$TMP/e2.yaml")
+[ "$key" = "openova/apps/keycloak/keycloak-sso-grafana/e2" ] || fail "3: ExternalSecret keycloak-sso-grafana reads $key, not e2"
+for c in gitea harbor openbao guacamole powerdns-admin hubble-ui; do
+  grep -qx "PushSecret/keycloak-sso-$c-e1" "$TMP/born" || fail "3: the epoch of grafana moved keycloak-sso-$c off e1"
+done
+echo "PASS 3: raising one value's epoch rotates that value alone"
 
 echo "=== ALL TESTS PASS ==="

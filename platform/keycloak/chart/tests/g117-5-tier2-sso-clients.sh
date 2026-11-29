@@ -3,7 +3,7 @@
 #
 # Verifies the sovereign realm-import ConfigMap pre-declares the 3 Tier-2
 # OIDC clients (guacamole, powerdns-admin, hubble-ui) with the correct
-# redirectUris + stable derived secret (via new `tier2ClientSecret` helper)
+# redirectUris + the placeholder of a generated secret (SEC-221)
 # + groups defaultClientScope.
 #
 # Why this guard:
@@ -94,21 +94,14 @@ check_redirect powerdns-admin "https://pdns-admin.${SOV_FQDN}/oidc/authorized"
 check_redirect hubble-ui      "https://hubble.${SOV_FQDN}/oauth2/callback"
 echo "  PASS"
 
-# Case 3: Each Tier-2 client has a non-empty derived secret
-echo "[g117-5-tier2-sso-clients] Case 3: each Tier-2 client has a derived non-empty secret"
-secret_lens=$(echo "${realm_json}" | python3 -c "
-import json, sys
-d = json.load(sys.stdin)
-for c in d.get('clients', []):
-    if c['clientId'] in ('guacamole', 'powerdns-admin', 'hubble-ui'):
-        print(c['clientId'], len(c.get('secret','')))
-")
-while read -r cid slen; do
-  if [ "$slen" -lt 32 ]; then
-    echo "FAIL: client '$cid' secret too short (len=$slen, want >=32)" >&2
-    exit 1
-  fi
-done <<< "$secret_lens"
+# Case 3: each Tier-2 client's secret is the placeholder of the file
+# of its generated value (SEC-221), as for the Tier-1 clients.
+echo "[g117-5-tier2-sso-clients] Case 3: each Tier-2 client's secret is the placeholder of its generated value"
+for cid in guacamole powerdns-admin hubble-ui; do
+  want="\$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-$cid)"
+  got="$(printf '%s' "${realm_json}" | jq -r --arg c "$cid" '[.clients[] | select(.clientId == $c) | .secret // ""] | if length == 1 then .[0] else "" end')"
+  [ "$got" = "$want" ] || { echo "FAIL: client '$cid' has no single secret equal to the placeholder $want of its generated value (SEC-221)" >&2; exit 1; }
+done
 echo "  PASS"
 
 # Case 4: Tier-2 clients carry `groups` defaultClientScope (matches Tier-1
@@ -131,9 +124,9 @@ fi
 echo "  PASS"
 
 # Case 5: Tier-1 vs Tier-2 secret namespaces do NOT collide for the
-# same clientId. The tier1ClientSecret helper seeds with `tier1-sso|<cid>`
-# and tier2ClientSecret seeds with `tier2-sso|<cid>`, so any clientId
-# accidentally re-used across tiers would still derive distinct values.
+# same clientId: each client has its own generated value and its own
+# placeholder (SEC-221), so a clientId re-used across tiers would still
+# name two distinct values.
 # Codify this guard against future refactor regressions.
 echo "[g117-5-tier2-sso-clients] Case 5: tier1/tier2 secret seeds are namespaced"
 both_lists=$(echo "${realm_json}" | python3 -c "
@@ -153,7 +146,7 @@ if [ "$both_lists" != "OK" ]; then
 fi
 echo "  PASS"
 
-# Case 6: Secret derivation is deterministic — running twice yields the same secret.
+# Case 6: the secrets are stable across two renders (fixed placeholders).
 echo "[g117-5-tier2-sso-clients] Case 6: Tier-2 secrets stable across two consecutive renders"
 out2=$("$helm" template smoke "$chart_dir" --set sovereignFQDN="${SOV_FQDN}" 2>/dev/null)
 realm_json2=$(echo "$out2" | python3 -c "

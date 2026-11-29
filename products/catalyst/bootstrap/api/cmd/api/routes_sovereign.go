@@ -6,6 +6,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
 )
 
 func registerPublicSovereign(r chi.Router, d routeDeps) {
@@ -123,6 +124,11 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	// documents (SOV-760). See internal/lifecycle/kitkeys.go.
 	kitKeys := newKitKeysRoute(d.log, os.Getenv)
 	rg.Put("/api/v1/sovereign/kit-keys/{key}", kitKeys.Put)
+	// The simulation credential of Axon (AIP-160): stored in OpenBao only, read
+	// back as the stored version and Axon's state. See internal/modelsim.
+	simulation := modelsim.New(d.log, os.Getenv("CATALYST_OPENBAO_ADDR"))
+	rg.Put("/api/v1/sovereign/simulation-credential", simulation.Put)
+	rg.Get("/api/v1/sovereign/simulation-credential", simulation.Status)
 
 	// Multi-domain Sovereign — admin "Add another parent domain" flow
 	// + live DNS propagation status panel (issue #829, parent #825).
