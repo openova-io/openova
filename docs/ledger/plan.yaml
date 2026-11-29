@@ -243,7 +243,7 @@ epics:
 - id: SEC-210
   title: 'EPIC: injection'
   wave: W1a
-  packages: [SEC-218, SEC-211, SEC-216, SEC-255, SEC-212, SEC-259, SEC-213, SEC-214, SEC-215]
+  packages: [SEC-218, SEC-259, SEC-211, SEC-216, SEC-255, SEC-212, SEC-213, SEC-214, SEC-215]
 - id: SEC-220
   title: 'EPIC: roll-out, identity charts'
   wave: W1a
@@ -15381,7 +15381,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-135, SEC-162, SEC-152]
-  after: [FND-011, FND-182, CLD-023, CLD-090, CLD-092, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-146, SOV-149, SOV-154, SOV-342, SEC-060, SEC-153, SEC-154, SEC-180, SEC-181, SEC-190, SEC-192, SEC-250, SEC-344, NET-020, NET-100, NET-110, NET-185, SVC-040, SVC-041, SVC-270, CTL-172, AIP-201, INF-060]
+  after: [FND-011, FND-182, CLD-023, CLD-090, CLD-092, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-146, SOV-149, SOV-154, SOV-342, SEC-060, SEC-153, SEC-154, SEC-180, SEC-181, SEC-190, SEC-192, SEC-250, SEC-259, SEC-344, NET-020, NET-100, NET-110, NET-185, SVC-040, SVC-041, SVC-270, CTL-172, AIP-201, INF-060]
   touches:
   - infra/providers/huawei/seal/main.tf
   - infra/providers/_shared/cloudinit-control-plane.tftpl
@@ -16645,7 +16645,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-196, SEC-197, SEC-228]
-  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
+  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/**
@@ -17369,7 +17369,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-225, SEC-237, SEC-254, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
+  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-225, SEC-237, SEC-254, SEC-259, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -17560,7 +17560,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-246, SEC-256]
-  after: [FND-011, SOV-151, SEC-095, SEC-181, SEC-250, SEC-344, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, BSS-141, AIP-116, ACC-102, PRD-201]
+  after: [FND-011, SOV-151, SEC-095, SEC-181, SEC-250, SEC-259, SEC-344, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, BSS-141, AIP-116, ACC-102, PRD-201]
   touches:
   - clusters/_template/bootstrap-kit/08-openbao.yaml
   - platform/plane-isolation/chart/values.yaml
@@ -17630,27 +17630,46 @@ packages:
   size: M
   lane: CHARTS
   depends_on: []
-  after: [FND-011, SEC-010, SEC-080, SEC-100, SEC-161, SEC-162, SEC-163, SEC-180, SEC-181, SEC-190, SEC-192, SEC-196, SEC-200, SEC-212, SEC-225, SEC-250, SEC-254, SEC-344, NET-030, NET-040, NET-133, NET-135, SVC-040, SVC-041, SVC-070, SVC-090, SVC-136, SVC-137, SVC-139, SVC-270, CTL-172, AIP-116]
+  after: [FND-011]
   touches:
-  - platform/plane-isolation/chart/**
-  - platform/openbao/chart/templates/**
+  - platform/openbao/chart/files/openbao-config-reconcile.sh
+  - platform/openbao/chart/templates/_config.tpl
+  - platform/openbao/chart/templates/auth-delegator-rbac.yaml
+  - platform/openbao/chart/templates/organization-label-writers.yaml
+  - platform/openbao/chart/tests/config-reconcile-idempotence.sh
+  - platform/openbao/chart/tests/organization-namespaces-render.sh
+  - platform/openbao/chart/tests/peer-trust-render.sh
   - platform/openbao/chart/values.yaml
-  - platform/openbao/chart/tests/**
+  - platform/plane-isolation/chart/templates/default-deny-networkpolicy.yaml
+  - platform/plane-isolation/chart/tests/openbao-org-ingress.sh
+  - platform/plane-isolation/chart/values.yaml
   - tests/e2e/bp-openbao-config-live.sh
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F '      tag: \"2.7.2\"' platform/openbao/chart/values.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && c=platform/openbao/chart && { ls \"$c\"/charts/*.tgz >/dev/null 2>&1 || helm dependency build \"$c\" >/dev/null; } && helm template openbao \"$c\" --namespace openbao > \"$d/one.yaml\" && test \"$(grep -c -x -F '  auth.kubernetes.role.org-birth-org.json: \"{\\\"audience\\\":\\\"openbao\\\",\\\"bound_service_account_names\\\":[\\\"secrets-birth\\\"],\\\"bound_service_account_namespace_selector\\\":\\\"{\\\\\\\"matchLabels\\\\\\\":{\\\\\\\"openova.io/tier\\\\\\\":\\\\\\\"org\\\\\\\"}}\\\",\\\"max_ttl\\\":\\\"1h\\\",\\\"policies\\\":[\\\"secrets-birth\\\"],\\\"ttl\\\":\\\"15m\\\"}\"' \"$d/one.yaml\")\" = 1 && test \"$(grep -c -x -F '  auth.kubernetes.role.org-birth-corporate.json: \"{\\\"audience\\\":\\\"openbao\\\",\\\"bound_service_account_names\\\":[\\\"secrets-birth\\\"],\\\"bound_service_account_namespace_selector\\\":\\\"{\\\\\\\"matchLabels\\\\\\\":{\\\\\\\"openova.io/tier\\\\\\\":\\\\\\\"corporate\\\\\\\"}}\\\",\\\"max_ttl\\\":\\\"1h\\\",\\\"policies\\\":[\\\"secrets-birth\\\"],\\\"ttl\\\":\\\"15m\\\"}\"' \"$d/one.yaml\")\" = 1 && test \"$(grep -c -F 'org-birth' \"$d/one.yaml\")\" = 4"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && c=platform/openbao/chart && a=hw-me-east-215-a-rtz-prod && b=hw-me-east-215-b-rtz-prod && { ls \"$c\"/charts/*.tgz >/dev/null 2>&1 || helm dependency build \"$c\" >/dev/null; } && helm template openbao \"$c\" --namespace openbao --set \"baoAddress=http://x,peerTrust.selfRegion=$a,peerTrust.regions[0].cloudRegion=$a,peerTrust.regions[1].cloudRegion=$b\" > \"$d/two.yaml\" && test \"$(grep -c -x -F '  auth.kubernetes.role.org-birth-org.json: \"{\\\"audience\\\":\\\"openbao\\\",\\\"bound_service_account_names\\\":[\\\"secrets-birth\\\"],\\\"bound_service_account_namespace_selector\\\":\\\"{\\\\\\\"matchLabels\\\\\\\":{\\\\\\\"openova.io/tier\\\\\\\":\\\\\\\"org\\\\\\\"}}\\\",\\\"max_ttl\\\":\\\"1h\\\",\\\"policies\\\":[\\\"secrets-birth\\\",\\\"org-birth\\\"],\\\"ttl\\\":\\\"15m\\\"}\"' \"$d/two.yaml\")\" = 1 && test \"$(grep -c -x -F '  sys.policies.acl.org-birth.json: \"{\\\"policy\\\":\\\"path \\\\\\\"identity/oidc/token/openbao-peer-org-birth\\\\\\\" {\\\\n  capabilities = [\\\\\\\"read\\\\\\\"]\\\\n}\\\\n\\\"}\"' \"$d/two.yaml\")\" = 1 && test \"$(grep -c -x -F '  identity.oidc.role.openbao-peer-org-birth.json: \"{\\\"client_id\\\":\\\"openbao-peer-org-birth\\\",\\\"key\\\":\\\"openbao-peer-push\\\",\\\"template\\\":\\\"{\\\\\\\"openova_namespace\\\\\\\":{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}},\\\\\\\"openova_region\\\\\\\":\\\\\\\"hw-me-east-215-a-rtz-prod\\\\\\\"}\\\",\\\"ttl\\\":\\\"15m\\\"}\"' \"$d/two.yaml\")\" = 1 && test \"$(grep -c -x -F '  sys.policies.acl.org-birth-peer-hw-me-east-215-b-rtz-prod.json: \"{\\\"policy\\\":\\\"path \\\\\\\"mounted/data/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-hw-me-east-215-b-rtz-prod).metadata.openova_namespace}}/*\\\\\\\" {\\\\n  capabilities = [\\\\\\\"create\\\\\\\"]\\\\n}\\\\npath \\\\\\\"secret/data/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_OF(jwt-peer-hw-me-east-215-b-rtz-prod).metadata.openova_namespace}}/*\\\\\\\" {\\\\n  capabilities = [\\\\\\\"create\\\\\\\"]\\\\n}\\\\n\\\"}\"' \"$d/two.yaml\")\" = 1 && test \"$(grep -c -x -F '  auth.jwt-peer-hw-me-east-215-b-rtz-prod.role.org-birth.json: \"{\\\"bound_audiences\\\":[\\\"openbao-peer-org-birth\\\"],\\\"bound_claims\\\":{\\\"openova_region\\\":\\\"hw-me-east-215-b-rtz-prod\\\"},\\\"claim_mappings\\\":{\\\"openova_namespace\\\":\\\"openova_namespace\\\"},\\\"role_type\\\":\\\"jwt\\\",\\\"token_max_ttl\\\":\\\"1h\\\",\\\"token_policies\\\":[\\\"org-birth-peer-hw-me-east-215-b-rtz-prod\\\"],\\\"token_ttl\\\":\\\"15m\\\",\\\"user_claim\\\":\\\"sub\\\"}\"' \"$d/two.yaml\")\" = 1 && test \"$(grep -c -F '\\\"allowed_client_ids\\\":[\\\"openbao-peer-push\\\",\\\"openbao-peer-org-birth\\\"]' \"$d/two.yaml\")\" = 1 && test \"$(grep -A 1 -F \"    write sys/policies/acl/org-birth-peer-$b \" \"$d/two.yaml\" | grep -c -F \"    write auth/jwt-peer-$b/role/org-birth \")\" = 1 && test \"$(grep -c -F \"org-birth-peer-$a\" \"$d/two.yaml\")\" = 0"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && c=platform/openbao/chart && { ls \"$c\"/charts/*.tgz >/dev/null 2>&1 || helm dependency build \"$c\" >/dev/null; } && helm template openbao \"$c\" --namespace openbao --show-only templates/organization-label-writers.yaml > \"$d/vap.yaml\" && helm template openbao \"$c\" --namespace openbao --show-only templates/auth-delegator-rbac.yaml > \"$d/rbac.yaml\" && test \"$(grep -c -x -F 'kind: ValidatingAdmissionPolicy' \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F '  name: organization-namespace-label' \"$d/vap.yaml\")\" = 2 && test \"$(grep -c -x -F '  failurePolicy: Fail' \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F '        operations: [\"CREATE\", \"UPDATE\"]' \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F \"      expression: \\\"'openova.io/tier'\\\"\" \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F '      expression: \"[\\\"system:serviceaccount:flux-system:kustomize-controller\\\"]\"' \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F '    - expression: \"!variables.sets || request.userInfo.username in variables.writers\"' \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F '  validationActions: [\"Deny\"]' \"$d/vap.yaml\")\" = 1 && test \"$(grep -c -x -F '  name: \"openbao-openbao-namespace-reader\"' \"$d/rbac.yaml\")\" = 3 && test \"$(grep -A 2 -x -F '  - apiGroups: [\"\"]' \"$d/rbac.yaml\" | grep -c -x -F '    verbs: [\"get\"]')\" = 1 && test \"$(grep -c -x -F '    resources: [\"namespaces\"]' \"$d/rbac.yaml\")\" = 1"
+  - id: A4
+    run: "d=\"$(mktemp -d)\" && helm template plane-isolation platform/plane-isolation/chart --api-versions cilium.io/v2 --skip-tests --show-only templates/default-deny-networkpolicy.yaml > \"$d/pi.yaml\" && sed -n '/^  name: openbao-default-deny$/,/^---$/p' \"$d/pi.yaml\" > \"$d/openbao.yaml\" && test \"$(grep -c -F 'key: \"openova.io/tier\"' \"$d/pi.yaml\")\" = 1 && test \"$(grep -A 7 -x -F '              - key: \"openova.io/tier\"' \"$d/openbao.yaml\" | tr -d ' \\n')\" = '-key:\"openova.io/tier\"operator:Invalues:-\"org\"-\"corporate\"ports:-port:8200protocol:TCP'"
+  - id: A5
+    run: "d=\"$(mktemp -d)\" && bash platform/openbao/chart/tests/config-reconcile-idempotence.sh platform/openbao/chart > \"$d/out.txt\" 2>&1 && test \"$(grep -c -E '^ *FAIL' \"$d/out.txt\")\" = 0 && test \"$(grep -c -F 'PASS  I3 unreachable peer: its 5 ops wait, every other op applied' \"$d/out.txt\")\" = 1 && test \"$(grep -c -F 'PASS  I6 the accessor is substituted in every payload that names it; a payload without it is posted unchanged' \"$d/out.txt\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: '(a) The store''s ingress (plane-isolation, and the peer-trust ingress) admits, beside the fixed list, every namespace that carries the label the Organization controller already sets on an Organization''s namespaces (read which one in core/controllers/organization; no new label). (b) The store has the birth, seed and reader roles for such a namespace without a list: a role bound to namespaces by that label and a policy whose paths are templated on the caller''s namespace, so a namespace writes only below its own prefix. Checked first: the store at the version the chart pins supports a Kubernetes-auth role bound to namespaces by a label selector and policy paths templated on the caller''s namespace (quote its documentation or source at that version, file and line); if not, stop with that evidence. (c) Only the platform can set that label: name the admission policy that already refuses it to others, or add the rule.'
+  delivers: Every namespace that carries openova.io/tier (org or corporate), the label both paths that create an Organization's namespace already set, reaches bp-openbao on 8200 through bp-plane-isolation and logs in as Kubernetes-auth role org-birth-<tier>, bound by that label and never by a list, whose policy is templated on the caller's namespace; with peers its seed Job also logs in at each peer as role org-birth of mount jwt-peer-<peer> and creates only below its own namespace there; an admission policy of bp-openbao refuses that label to every identity but Flux's kustomize-controller.
 - id: SEC-261
   title: Conformance test for External Secrets against OpenBao
   area: SEC
@@ -18031,7 +18050,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-161, SEC-190, SEC-250]
-  after: [FND-011, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-225, SEC-254, SEC-344, SVC-040, SVC-041, SVC-270, CTL-172]
+  after: [FND-011, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SEC-344, SVC-040, SVC-041, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
@@ -18059,7 +18078,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-237, SEC-254, SEC-256, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
+  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-237, SEC-254, SEC-256, SEC-259, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
@@ -19898,7 +19917,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [FND-032, NET-120, SEC-250]
-  after: [FND-011, SEC-180, SEC-181, SEC-192, SEC-344, SVC-040, SVC-041, SVC-270, CTL-172]
+  after: [FND-011, SEC-180, SEC-181, SEC-192, SEC-259, SEC-344, SVC-040, SVC-041, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/values.yaml
   - docs/ledger/gates.yaml
@@ -20120,7 +20139,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-193, NET-161]
-  after: [FND-011, SEC-212, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-270, AIP-116]
+  after: [FND-011, SEC-212, SEC-259, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-270, AIP-116]
   touches:
   - platform/network-policies/chart/values.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
@@ -20148,7 +20167,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [NET-162]
-  after: [FND-011, SEC-212, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-270, AIP-116]
+  after: [FND-011, SEC-212, SEC-259, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-270, AIP-116]
   touches:
   - platform/network-policies/chart/values.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
@@ -20176,7 +20195,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [CLD-080, NET-163, SOV-110]
-  after: [FND-011, SEC-212, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-270, AIP-116]
+  after: [FND-011, SEC-212, SEC-259, NET-030, NET-040, NET-135, SVC-040, SVC-041, SVC-270, AIP-116]
   touches:
   - platform/network-policies/chart/values.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
@@ -20231,7 +20250,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, SOV-151, SOV-175, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, NET-030, NET-040, NET-042, NET-135, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-346, AIP-116, INF-050]
+  after: [NET-055, FND-011, SOV-151, SOV-175, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-259, NET-030, NET-040, NET-042, NET-135, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-346, AIP-116, INF-050]
   touches:
   - platform/plane-isolation/**
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
@@ -36532,7 +36551,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [INF-132, INF-135, NET-150, SEC-190, SEC-211, SVC-275, INF-133]
-  after: [FND-011, SOV-151, SOV-175, SOV-322, SEC-080, SEC-104, SEC-180, SEC-181, SEC-196, SEC-200, SEC-218, SEC-225, SEC-250, SEC-254, SEC-344, NET-030, NET-040, CTL-041, CTL-172, CTL-346, AIP-116, INF-050]
+  after: [FND-011, SOV-151, SOV-175, SOV-322, SEC-080, SEC-104, SEC-180, SEC-181, SEC-196, SEC-200, SEC-218, SEC-225, SEC-250, SEC-254, SEC-259, SEC-344, NET-030, NET-040, CTL-041, CTL-172, CTL-346, AIP-116, INF-050]
   touches:
   - clusters/_template/bootstrap-kit/36-bp-machine-operations.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -36976,7 +36995,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [INF-160, SEC-190, SEC-310]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-196, SEC-200, SEC-225, SEC-254, SEC-344, CTL-172]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SEC-344, CTL-172]
   touches:
   - platform/openbao/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
@@ -37181,7 +37200,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, SOV-760, SEC-180, SEC-181, SEC-196, SEC-225, SEC-254, CTL-231, CTL-232, CTL-345, BSS-040, AIP-120, AIP-227, INF-140]
+  after: [FND-011, SOV-760, SEC-180, SEC-181, SEC-196, SEC-225, SEC-254, SEC-259, CTL-231, CTL-232, CTL-345, BSS-040, AIP-120, AIP-227, INF-140]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -39872,7 +39891,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [ACC-030, ACC-103, SEC-190, SEC-211, SEC-250]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-225, SEC-254, SEC-344, SVC-270, CTL-172]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SEC-344, SVC-270, CTL-172]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -40302,7 +40321,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-141, CLD-076, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-200, SEC-225, SEC-254, SVC-137, CTL-815]
+  after: [FND-011, FND-141, CLD-076, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SVC-137, CTL-815]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -42747,7 +42766,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-190, SEC-250]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-225, SEC-254, SVC-040, SVC-041]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SVC-040, SVC-041]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
