@@ -17522,25 +17522,35 @@ packages:
   size: XS
   lane: CHARTS
   depends_on: []
-  after: [SEC-254, FND-011, SEC-201, SEC-217, SEC-225, SVC-040, SVC-041]
+  after: [SEC-254, FND-011]
   touches:
-  - platform/secrets-lib/chart/templates/**
-  - platform/secrets-lib/chart/tests/**
   - platform/secrets-lib/README.md
+  - platform/secrets-lib/chart/templates/_birth.tpl
+  - platform/secrets-lib/chart/templates/_generated-secrets.tpl
+  - platform/secrets-lib/chart/tests/birth-live.sh
+  - platform/secrets-lib/chart/tests/render.sh
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F '{{- define \"openova.secretsBirthJob\" -}}' platform/secrets-lib/chart/templates/_generated-secrets.tpl"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/secrets-lib/chart/tests/render.sh platform/secrets-lib/chart > \"$d/render.txt\" && test \"$(grep -c -E '^  FAIL  ' \"$d/render.txt\")\" = 0 && test \"$(grep -c -x -F \"  PASS  R19 secret-not-in-env: every env entry of every birth and seed Job is a plain value, the names are exactly the Jobs' inputs and none matches the policy's pattern (PASSWORD|TOKEN|KEY|SECRET); the predicate refuses PEER_TOKEN_ROLE\" \"$d/render.txt\")\" = 1 && test \"$(grep -c -E '^  PASS  R(3|10) ' \"$d/render.txt\")\" = 2 && test \"$(grep -c -F '{name: PEER_OIDC_ROLE, value: \"openbao-peer-birth-acme\"}' platform/secrets-lib/chart/tests/render.sh)\" = 1 && test \"$(grep -c -F '{name: PEER_OIDC_ROLE, value: \"openbao-peer-birth-org-services\"}' platform/secrets-lib/chart/tests/render.sh)\" = 1"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/secrets-lib/chart/tests/birth-live.sh platform/secrets-lib/chart > \"$d/live.txt\" && test \"$(grep -c -E '^  PASS  L([1-9]|1[0-2]) ' \"$d/live.txt\")\" = 12 && test \"$(grep -c -E '^  FAIL  ' \"$d/live.txt\")\" = 0 && f=platform/secrets-lib/chart/tests/birth-live.sh && test \"$(grep -c -F '[ \"$(envof PEER_OIDC_ROLE)\" = openbao-peer-birth-acme ]' \"$f\")\" = 1 && test \"$(grep -c -F 'PEER_OIDC_ROLE=\"openbao-peer-birth-$1\"' \"$f\")\" = 1 && test \"$(grep -c -F PEER_TOKEN_ROLE \"$f\")\" = 0"
+  - id: A3
+    run: "t=platform/secrets-lib/chart/templates && test \"$(grep -c -F '{name: PEER_OIDC_ROLE, value: {{ printf \"openbao-peer-birth-%s\" $ns | quote }}}' \"$t/_generated-secrets.tpl\")\" = 1 && test \"$(grep -c -F '/v1/identity/oidc/token/$PEER_OIDC_ROLE\")' \"$t/_birth.tpl\")\" = 1 && test \"$(grep -c -F PEER_TOKEN_ROLE \"$t/_birth.tpl\")\" = 0 && test \"$(grep -c -F PEER_TOKEN_ROLE \"$t/_generated-secrets.tpl\")\" = 0 && test \"$(grep -c -F 'The Job reads the two roles from `PEER_OIDC_ROLE`' platform/secrets-lib/README.md)\" = 1 && test \"$(grep -c -F 'holds a word the policy `secret-not-in-env` refuses' platform/secrets-lib/README.md)\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The birth Job's variable PEER_TOKEN_ROLE is renamed to a name the policy secret-not-in-env does not refuse, in platform/secrets-lib/chart/templates/_birth.tpl and wherever the library and its tests read it (no value changes).
+  delivers: The birth Job of the library secrets-lib reads the identity role of the peer trust from PEER_OIDC_ROLE in place of PEER_TOKEN_ROLE, with the same value, so no variable of a birth or seed Job has a name the policy secret-not-in-env refuses; the render test checks every variable of every rendered Job against the policy's own name pattern, and the live test runs the Job under the new name against two OpenBao servers.
 - id: SEC-257
   title: 'Roll-out: the billing engine''s master key is mounted; its key Job is deleted'
   area: SEC
@@ -17685,7 +17695,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-261, SOV-720, SOV-721]
-  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-254, SVC-040, SVC-041]
+  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-254, SEC-256, SVC-040, SVC-041]
   touches:
   - platform/external-secrets/chart/Chart.yaml
   - platform/external-secrets/chart/values.yaml
@@ -18049,7 +18059,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-237, SEC-254, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
+  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-237, SEC-254, SEC-256, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
