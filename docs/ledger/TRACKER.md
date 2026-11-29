@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T08:30:05Z` |
+| Last refreshed | `2026-11-29T08:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8814](https://github.com/openova-io/openova/issues/8814) | SOV-722 Spike: the k3s release that passes both registry-drain cases shared and  | Other |
-| [#8819](https://github.com/openova-io/openova/issues/8819) | SEC-181 OpenBao restore drill: a known key is read back from a restored snapshot | Other |
 | [#8821](https://github.com/openova-io/openova/issues/8821) | CLD-106 Operator credentials from mounted files | Other |
 | [#8825](https://github.com/openova-io/openova/issues/8825) | CMP-063 Validate policies to ValidatingPolicy, batch 2 (7 policies) | Other |
 | [#8826](https://github.com/openova-io/openova/issues/8826) | SEC-201 The birth Job writes a named key and an empty placeholder | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
 | [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
 | [#9216](https://github.com/openova-io/openova/issues/9216) | SVC-140 Applications get the test stanza (after the topology freeze) | Other |
+| [#9218](https://github.com/openova-io/openova/issues/9218) | AIP-107 Images and structured output in Axon | Other |
+| [#9219](https://github.com/openova-io/openova/issues/9219) | FND-138 The plan counts a dependency as done when it is merged | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T08:39 | [#9217](https://github.com/openova-io/openova/pull/9217) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:14 | [#9214](https://github.com/openova-io/openova/pull/9214) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:24 | [#9213](https://github.com/openova-io/openova/pull/9213) | #9212 | feat(provider): the reference cloud pack creates one managed |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T00:15 | [#9177](https://github.com/openova-io/openova/pull/9177) | #7087 | docs(ledger): plan update |
 | 2026-11-29T01:53 | [#9176](https://github.com/openova-io/openova/pull/9176) | #9173 | fix(secrets-lib): a value read in another namespace is writt |
 | 2026-11-28T23:58 | [#9174](https://github.com/openova-io/openova/pull/9174) | #7087 | docs(ledger): plan update |
-| 2026-11-28T23:48 | [#9172](https://github.com/openova-io/openova/pull/9172) | #7087 | docs(ledger): plan update |
 
 ---
 
