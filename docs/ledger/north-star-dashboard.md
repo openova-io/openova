@@ -2,15 +2,15 @@
 
 | Merged to main | Deployed: running on hw307, not yet tested | Validated: passed the acceptance gate twice |
 |---|---|---|
-| **612** of 1,080 tasks · 1,696 of 3,215 points (53%) | **479** tasks · 1,294 points; 0 needed a hand change to run there | **3** tasks · 9 points |
+| **613** of 1,080 tasks · 1,701 of 3,215 points (53%) | **610** tasks · 1,692 points; 0 needed a hand change to run there | **3** tasks · 9 points |
 
-<sub>Gate coverage: 71 of 612 merged tasks are covered by a check.</sub>
+<sub>Gate coverage: 71 of 613 merged tasks are covered by a check.</sub>
 
-Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46042547541](https://github.com/openova-io/openova/actions/runs/46042547541) and [46054800395](https://github.com/openova-io/openova/actions/runs/46054800395) on candidate `rc/20261127T164900Z-938186a`, was not made while the environment ran that candidate, so it counts for nothing here; the last gate run on candidate `rc/20261121T141543Z-58e5874`, [44952720479](https://github.com/openova-io/openova/actions/runs/44952720479), ended failure.
+Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46042547541](https://github.com/openova-io/openova/actions/runs/46042547541) and [46054800395](https://github.com/openova-io/openova/actions/runs/46054800395) on candidate `rc/20261127T164900Z-938186a`, was not made while the environment ran that candidate, so it counts for nothing here; no gate run on candidate `rc/20261128T193956Z-2a14ae1` has started.
 
-**Environment:** hw307 runs candidate `58e5874` since 21 Nov 15:38 UTC, installed with 0 hand changes, ready at 14:29.
+**Environment:** hw307 runs candidate `2a14ae1` since 28 Nov 21:22 UTC, installed with 0 hand changes, fired at 21:22, not ready yet.
 
-**In the way:** 13 required checks (CLD-G06, CLD-G12, CMP-G01, CMP-G02, CMP-G03, CMP-G06, FND-G03, NET-G07, NET-G17, NET-G19, SEC-G03, SEC-G06, SEC-G10) not green in the gate tool's verdict; 541 of 612 merged tasks have no check in the gate.
+**In the way:** 13 required checks (CLD-G06, CLD-G12, CMP-G01, CMP-G02, CMP-G03, CMP-G06, FND-G03, NET-G07, NET-G17, NET-G19, SEC-G03, SEC-G06, SEC-G10) not green in the gate tool's verdict; 542 of 613 merged tasks have no check in the gate.
 
 <table>
 <tr><td colspan="4" align="center" valign="top"><a href="#burndown-in-story-points"><img src="dashboard/burndown.svg" width="820" alt="Burndown: story points not yet merged, not yet deployed, not yet validated"></a><br><sub><a href="#burndown-in-story-points">Burndown: story points not yet merged, not yet deployed, not yet validated</a></sub></td></tr>
@@ -25,493 +25,474 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 00:01 UTC on 29 Nov):
+**Today in five lines** (the 24 hours to 00:31 UTC on 29 Nov):
 
-1. **Fires:** none in the last 24 hours.
-2. **Installation:** A gate run on hw307 ended FAIL: J1 to J5 pass, 43 of 71 checks passed; it names candidate 20261128T111058Z-e9c89fc. A gate run on hw307 ended FAIL: J1 to J5 pass, 45 of 71 checks passed; it names candidate 20261128T143131Z-5aa9ca3.
+1. **Fires: 1**, 0 could not finish by itself. hw307 (candidate 20261128T193956Z-2a14ae1) read ready by the engine API: 2026-11-28T22:38:22Z (02:38 Muscat) by the engine API: startedAt 2026-11-28T21:23:46Z, time to ready 1 h 14 min 36 s; retryCalls []; me-east-215-a 65/65, me-east-215-b-1 65/65
+2. **Installation:** A gate run on hw307 ended FAIL: J1 to J5 pass, 43 of 71 checks passed; it names candidate 20261128T111058Z-e9c89fc. A gate run on hw307 ended FAIL: J1 to J5 pass, 45 of 71 checks passed; it names candidate 20261128T143131Z-5aa9ca3. hw307 (candidate 20261128T193956Z-2a14ae1) read ready by the engine API: 2026-11-28T22:38:22Z (02:38 Muscat) by the engine API: startedAt 2026-11-28T21:23:46Z, time to ready 1 h 14 min 36 s; retryCalls []; me-east-215-a 65/65, me-east-215-b-1 65/65
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 18**, 46 points: ACC-106, NET-196, SEC-226, SEC-232, NET-187, SEC-253, ACC-114, CMP-024, SVC-270, SEC-239, BSS-071, SEC-228, SEC-237, CTL-242 and 4 more.
-5. **On the environment:** no candidate, no wipe and no restore.
+4. **Plan tasks merged: 17**, 44 points: SEC-226, SEC-232, NET-187, SEC-253, ACC-114, CMP-024, SVC-270, SEC-239, BSS-071, SEC-228, SEC-237, CTL-242, SVC-280, SVC-261 and 3 more.
+5. **On the environment:** The standing environment hw307 (installation 68559ee4797d6861, candidate 34 delivered in place 20:00) was wiped by candidate 34s engine (ecc8f98) from 20:18:39 to 20:30:14 after its final dumps were verified (20261128/final2, VERIFIED 880fcc96de98): tofuDestroyed true, verifiedZeroOrphans true, pdmReleased true, errors null; swept clean at 20:30:51: 0 leftovers, 0 record sets, one Elastic IP left (the bastion). hw307's marketplace and billing data were restored from the verified final set of 28 Nov through the products' own APIs; a real browser: storefront: https://marketplace.hw307.omani.works/plans/ shows S 2.490, M 4.490, L 7.990, XL 13.990 OMR a month (read in a real browser 22:39-22:40 UTC, light and dark theme, 1440x900; "Prices as of 2026-11-28 — OpenOva plans"); console errors: none on the storefront; purchase walk: purchase walk: Plan (Choose M) -> Stack (Ghost added) -> Add-ons (subdomain showcase307.omani.rest available, Backup ticked) -> Topology (Single-region, FREE) -> Review: Ghost, M OMR 4.490 + Backup OMR 1.500 = OMR 5.990 a month, capped; stopped before Checkout. FINDING (again, as 23 Nov): the cart badge and "3 selected" count items of an earlier browser session while the review lists 1 app
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 00:01 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261121T141543Z-58e5874` since 21 Nov 15:38 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 00:31 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
-| Merged in total | 612 |
-| **Deployed**: in the commit the environment runs | **479** |
+| Merged in total | 613 |
+| **Deployed**: in the commit the environment runs | **610** |
 | — of these, needed a hand change on this installation, repaired on main since | 0 |
 | **Validated**: green in the gate tool's verdict, on a pair of gate runs on the environment | **3** |
-| **Merged, NOT deployed**: merged after the commit the environment runs | **133** |
-| How the merged tasks are proven: on a running environment, by a fresh installation, with no environment (CI checks, guards, tests, records, lab results) | 308, 102, 202 |
+| **Merged, NOT deployed**: merged after the commit the environment runs | **3** |
+| How the merged tasks are proven: on a running environment, by a fresh installation, with no environment (CI checks, guards, tests, records, lab results) | 309, 102, 202 |
 
 **The next installation.** The environment is not updated in place: each candidate cut from main is installed fresh, after a wipe. The next one waits for the last open repair of main, then a quiet main, a new candidate, a dump of the environment's databases and the wipe; what stands in the way now is at the top of this page. On that installation the gate runs twice with the candidate's id, and only then does a task count as validated.
 
-### Deployed (479)
+### Deployed (610)
 
-Deployed counts merged tasks whose merge commit is an ancestor of the commit the environment runs: hw307 runs candidate `rc/20261121T141543Z-58e5874` since 21 Nov 15:38 UTC, which holds 479 of the 612 merged tasks. Deployed is not tested: a task counts as tested only when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. That installation was made with 0 hand changes. The installation work (candidates, fires, the lab run, the repairs of main) is in the burndown at the top of this page and in Today in five lines.
+Deployed counts merged tasks whose merge commit is an ancestor of the commit the environment runs: hw307 runs candidate `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC, which holds 610 of the 613 merged tasks. Deployed is not tested: a task counts as tested only when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. That installation was made with 0 hand changes. The installation work (candidates, fires, the lab run, the repairs of main) is in the burndown at the top of this page and in Today in five lines.
 
 | Task | What it does | State on the environment |
 |---|---|---|
-| [AIP-040](plan/tickets/AIP-040.md) | Switch off the header-trusting metering sidecar | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-041](plan/tickets/AIP-041.md) | The quota model of an Organization follows the gateway Pod without the metering sidecar | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-042](plan/tickets/AIP-042.md) | Check AIP-G01 judges running containers only | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-070](plan/tickets/AIP-070.md) | Delete the hollow gateway charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-101](plan/tickets/AIP-101.md) | Axon builds against the pinned kit and gets a test rail | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-102](plan/tickets/AIP-102.md) | Tool calls passed through; no shared sessions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-103](plan/tickets/AIP-103.md) | Real streaming and real usage | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-104](plan/tickets/AIP-104.md) | Limits, queue, time-outs, admin listener | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-105](plan/tickets/AIP-105.md) | One owner of the credential | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-108](plan/tickets/AIP-108.md) | Shrink Axon | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-111](plan/tickets/AIP-111.md) | Move the sidecar, take identity from the gateway, publish quantity | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-112](plan/tickets/AIP-112.md) | Streamed responses are metered | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-113](plan/tickets/AIP-113.md) | Durable spool and admin routes | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-114](plan/tickets/AIP-114.md) | Scripted back end: the stub subcommand | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-120](plan/tickets/AIP-120.md) | Agent tokens and the signer key set route | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-130](plan/tickets/AIP-130.md) | Model contract conformance client | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-131](plan/tickets/AIP-131.md) | Model checks AIP-G02 to AIP-G05 as expected-fail | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-150](plan/tickets/AIP-150.md) | The tool server accepts agent tokens | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-151](plan/tickets/AIP-151.md) | Tool answers are fitted and made inert | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-152](plan/tickets/AIP-152.md) | The tool server reads its bearer from a file at every call | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-153](plan/tickets/AIP-153.md) | The token route admits the workspace of each Organization for its own Organization | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-154](plan/tickets/AIP-154.md) | An agent token acts for a person of tier admin, for create_application only | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-155](plan/tickets/AIP-155.md) | Agent workspace: the Organization's own sign-in by mount and a short-lived tool identity, as the spike record says | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-221](plan/tickets/AIP-221.md) | Service skeleton, schema with migrations, outbox table, health | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-222](plan/tickets/AIP-222.md) | Signal intake, grouping, candidate scoring, rule results | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-223](plan/tickets/AIP-223.md) | Judge dispatcher: lanes, deadlines, agent tokens, A2A call, validation, late revision | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-224](plan/tickets/AIP-224.md) | Guard library agentguard and its adversarial corpus | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-225](plan/tickets/AIP-225.md) | MCP endpoint and console HTTP routes inside the service | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-227](plan/tickets/AIP-227.md) | Console read path: reverse proxy /api/v1/ops/* in catalyst-api | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [AIP-229](plan/tickets/AIP-229.md) | Operations records: PostgreSQL store with migration 0001 and the ops-records program | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [BSS-030](plan/tickets/BSS-030.md) | Order capture never prices from a second list | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [BSS-035](plan/tickets/BSS-035.md) | The storefront says when prices are unavailable | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [BSS-040](plan/tickets/BSS-040.md) | Delete core/marketplace-api | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [BSS-060](plan/tickets/BSS-060.md) | Gate check: self-service onboarding | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-021](plan/tickets/CLD-021.md) | Delete the 24 infrastructure mutation routes and the claim writer | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-022](plan/tickets/CLD-022.md) | Delete the infrastructure mutation dialogs from the console | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-061](plan/tickets/CLD-061.md) | Crossplane 1.18 to 1.19 | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-062](plan/tickets/CLD-062.md) | Crossplane 1.19 to 1.20 | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-065](plan/tickets/CLD-065.md) | Crossplane 1.20 to 2.4 | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-067](plan/tickets/CLD-067.md) | Gate check CLD-G06 as a suite file | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-091](plan/tickets/CLD-091.md) | The local pack connects the meshes of its two regions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-093](plan/tickets/CLD-093.md) | Contract rule: adding a region plans only additions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-094](plan/tickets/CLD-094.md) | Standing check CLD-G12: the plan of a provisioned deployment shows no change | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-101](plan/tickets/CLD-101.md) | Golden files for the variables the engine writes | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-102](plan/tickets/CLD-102.md) | Delete the dead Provision method of the provider port | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-103](plan/tickets/CLD-103.md) | Credentials map, validation through the port, storage class from the profile | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-104](plan/tickets/CLD-104.md) | The engine writes neutral variables; adapters write their own | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-105](plan/tickets/CLD-105.md) | Post-apply and apply-error hooks become capability interfaces | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-108](plan/tickets/CLD-108.md) | Generated provider registry | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-109](plan/tickets/CLD-109.md) | Port interface, capability interfaces | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-111](plan/tickets/CLD-111.md) | Wipe and janitor through capabilities | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-112](plan/tickets/CLD-112.md) | Credential check from the profile; one registry | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-115](plan/tickets/CLD-115.md) | The VPC pre-flight becomes the Huawei adapter's Preflighter | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-116](plan/tickets/CLD-116.md) | The wipe removes first what its own destroy cannot remove on the reference cloud, and says so | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-161](plan/tickets/CLD-161.md) | Installation document for the installation in use | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CMP-010](plan/tickets/CMP-010.md) | Gate checks: the score moves by push; the shown mode is the engine's mode | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CMP-016](plan/tickets/CMP-016.md) | An optional informer kind starts when its definition arrives | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CMP-030](plan/tickets/CMP-030.md) | Package internal/compliance: types and pure score functions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CMP-073](plan/tickets/CMP-073.md) | The bootstrap window follows the hand-over variable | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-030](plan/tickets/CTL-030.md) | Delete the endpoint pipeline and the two duplicate registrations | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-035](plan/tickets/CTL-035.md) | Route registration leaves main() | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-038](plan/tickets/CTL-038.md) | The API accepts a Job's service-account token, confined to one Organization | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-039](plan/tickets/CTL-039.md) | Read routes for the region registry and the Environment list | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-040](plan/tickets/CTL-040.md) | Flux manifests to stable API versions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-110](plan/tickets/CTL-110.md) | Commit library gitwrite | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-112](plan/tickets/CTL-112.md) | Region scopes of the commit library | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-150](plan/tickets/CTL-150.md) | Intent lock in audit mode, with its report | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-151](plan/tickets/CTL-151.md) | Intent-lock report and the check that the lock holds | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-160](plan/tickets/CTL-160.md) | Package intent: validate, serialise, commit, wait | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-223](plan/tickets/CTL-223.md) | Settings, Menu accepts console pages as menu candidates | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-230](plan/tickets/CTL-230.md) | Batch F: resource browser | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-231](plan/tickets/CTL-231.md) | Resource browser: Git-owned objects refused, break-glass for the rest | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-233](plan/tickets/CTL-233.md) | Console: Git-owned objects show Managed by Git | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-240](plan/tickets/CTL-240.md) | Batch G: catalogue writers onto the library | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-300](plan/tickets/CTL-300.md) | The running stream is the declared one | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-320](plan/tickets/CTL-320.md) | Durable audit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-330](plan/tickets/CTL-330.md) | The services stop building the Kafka client | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-331](plan/tickets/CTL-331.md) | The shared events package is Kafka-free | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-332](plan/tickets/CTL-332.md) | The service modules no longer require the Kafka client | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-333](plan/tickets/CTL-333.md) | The org-services chart stops setting REDPANDA_BROKERS | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-340](plan/tickets/CTL-340.md) | Jobs store subscribe; flow stream event-driven; jobs stream route | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-345](plan/tickets/CTL-345.md) | The flow endpoints answer only from the local store; check CTL-G12 | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-347](plan/tickets/CTL-347.md) | The flow server and adapter sources, charts and builds are deleted | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-350](plan/tickets/CTL-350.md) | Applications views from the informer cache | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-355](plan/tickets/CTL-355.md) | Delete the second showback meter | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-420](plan/tickets/CTL-420.md) | Watches in the organization and environment controllers | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-700](plan/tickets/CTL-700.md) | Pull-request mode of the commit library | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-014](plan/tickets/FND-014.md) | A deployment may name the Git ref it follows | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-032](plan/tickets/FND-032.md) | Record version 2 and the check registry | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-033](plan/tickets/FND-033.md) | Checks: candidate identity, zero touch, nodes, releases and pods | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-034](plan/tickets/FND-034.md) | Checks: NodePort, front doors, mesh, encryption, clean wipe; journeys as checks | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-035](plan/tickets/FND-035.md) | The gate workflow | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-036](plan/tickets/FND-036.md) | Sign-in as a gate check | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-039](plan/tickets/FND-039.md) | The suite writes the provision block of a cloud record | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-041](plan/tickets/FND-041.md) | The suite selects only the checks that are Go files of the suite | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-070](plan/tickets/FND-070.md) | Baseline: one fresh provision of `main` as it stands | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-073](plan/tickets/FND-073.md) | The gate runs twice against the standing environment once it carries the candidate, with no wipe | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-075](plan/tickets/FND-075.md) | The gate record carries the pre-flight numbers: quota headroom and the leftover count | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-076](plan/tickets/FND-076.md) | The standing environment is updated through the release route by a workflow of the repository | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-077](plan/tickets/FND-077.md) | The flight sweep counts the DNS records a wiped deployment left | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-078](plan/tickets/FND-078.md) | The gate's cluster jobs run as a Job on the parent | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-079](plan/tickets/FND-079.md) | The gate has a scoped access to the parent | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-089](plan/tickets/FND-089.md) | The storefront offers no Sandbox agent picks and the order request carries no agents field | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-093](plan/tickets/FND-093.md) | Remove the Sandbox surface of the API | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-094](plan/tickets/FND-094.md) | Remove the Sandbox pages of the console | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-095](plan/tickets/FND-095.md) | Remove the Sandbox orchestrator, grants and cutover entries | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-097](plan/tickets/FND-097.md) | Remove the unshipped console, the one job that drives it and the tests that only target it | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-130](plan/tickets/FND-130.md) | The gate suite runs on the local provider pack on every pull request | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-131](plan/tickets/FND-131.md) | A run without journeys asserts only what the pack holds: discovery of the journey objects is left out, and the scope check is a cloud check | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-151](plan/tickets/FND-151.md) | The suite as an image, with the `self` selection | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-153](plan/tickets/FND-153.md) | The suite image and its signed build | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-154](plan/tickets/FND-154.md) | Check FND-G01 in its `self` form | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-155](plan/tickets/FND-155.md) | The `self` selection run by a Job on the local provider pack | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-156](plan/tickets/FND-156.md) | The conformance account exists on every Sovereign | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-157](plan/tickets/FND-157.md) | A gate run reads the storefront's sign-in code from a mailbox on the Sovereign under test | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-171](plan/tickets/FND-171.md) | Remove the fabricated playback route and its preflight route | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [FND-207](plan/tickets/FND-207.md) | A check stays green on the newest valid pair until a newer record says otherwise | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-040](plan/tickets/INF-040.md) | Chart bp-kured with the node patch configuration | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-051](plan/tickets/INF-051.md) | Check INF-G01: coordinated reboot, as a suite file | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-052](plan/tickets/INF-052.md) | Check INF-G01: upgrade windows and recovery; set to required | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-053](plan/tickets/INF-053.md) | Capability flag node-reboot: a gate run restarts nodes only when it declares the flag | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-056](plan/tickets/INF-056.md) | Check INF-G01 restarts the node of the registry's front and requires every moved Pod back and no container waiting on an image | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-057](plan/tickets/INF-057.md) | Check INF-G01 requires every moved workload back within 180 seconds of leaving the worker | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-110](plan/tickets/INF-110.md) | Kinds Machine and MachineSource; inventory controller with the node source | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-112](plan/tickets/INF-112.md) | Chart templates and image for the inventory controller | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-120](plan/tickets/INF-120.md) | Runner image and node-mode tasks | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-130](plan/tickets/INF-130.md) | Kinds ScanPolicy, HardeningBaseline, MachineRun; operations controller | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-132](plan/tickets/INF-132.md) | Chart templates for the operations controller | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-133](plan/tickets/INF-133.md) | Check INF-G02: node host scans, as a suite file | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-140](plan/tickets/INF-140.md) | Vulnerability matching and daily re-matching | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-512](plan/tickets/INF-512.md) | Runner test task: arguments, target check and Nuclei (profile network-passive) | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-513](plan/tickets/INF-513.md) | Runner test task: the ZAP baseline scan and its SARIF report (profile web-passive) | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-013](plan/tickets/NET-013.md) | The gate dials the API port from an address in no list | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-030](plan/tickets/NET-030.md) | Retired names lose their policy privileges | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-032](plan/tickets/NET-032.md) | Reserve platform namespace names as Organization slugs | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-041](plan/tickets/NET-041.md) | Remove the firewall claims from the storefront and the console | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-042](plan/tickets/NET-042.md) | Retire the two legacy per-Sovereign overlays | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-060](plan/tickets/NET-060.md) | Read-only census of the network posture | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-070](plan/tickets/NET-070.md) | Wizard shows what the provisioner builds | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-071](plan/tickets/NET-071.md) | Remove the zone virtual-cluster dialog, tab and stub kind | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-072](plan/tickets/NET-072.md) | Placement selectors offer the host only | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-080](plan/tickets/NET-080.md) | Pin the Organization virtual cluster chart | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-095](plan/tickets/NET-095.md) | Policy chart: only the deny of the instance metadata address by default | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-097](plan/tickets/NET-097.md) | Gate check NET-G10: a Pod cannot reach the instance metadata address | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-098](plan/tickets/NET-098.md) | The Hetzner storage node plugin is allowed to read instance metadata | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-103](plan/tickets/NET-103.md) | Gate check NET-G18: full-size transfers between two workers over the node network, in each region and across regions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-125](plan/tickets/NET-125.md) | Mesh status read, and a mode switch, in the API | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-133](plan/tickets/NET-133.md) | A local-affinity decision on every global Service | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-135](plan/tickets/NET-135.md) | The plane-isolation policies admit the cross-region file sync and the snapshot job, and no longer depend on which namespaces exist at render time | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-150](plan/tickets/NET-150.md) | Default-deny scaffolding and dial checks | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-170](plan/tickets/NET-170.md) | Organization fence: two host-side deny objects for the Organization's own pods | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-172](plan/tickets/NET-172.md) | Gate check NET-G07: Organization isolation, journey ISO in both regions | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-212](plan/tickets/NET-212.md) | Show the separation; refuse the claim when it is none | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-213](plan/tickets/NET-213.md) | The console states the region separation | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-255](plan/tickets/NET-255.md) | Journey WAF, its corpus and gate check NET-G15 as expected-fail | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-101](plan/tickets/PRD-101.md) | Vendor the six public documents and write the profile | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-102](plan/tickets/PRD-102.md) | Generated types and server interfaces (oapi-codegen, strict server) | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-103](plan/tickets/PRD-103.md) | Ledger port and conformance kit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-104](plan/tickets/PRD-104.md) | Consent package | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-105](plan/tickets/PRD-105.md) | Token package | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-202](plan/tickets/PRD-202.md) | cortex store: migrations, roles, trimmed query | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-203](plan/tickets/PRD-203.md) | cortex query process: token check, gateway client, search, definitions loader | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-204](plan/tickets/PRD-204.md) | cortex ingestion of uploads: job table, upload and document routes, index process, text parser, chunker, events stream | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-205](plan/tickets/PRD-205.md) | Assistants: models list, answers with citations, residency refusal | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-206](plan/tickets/PRD-206.md) | cortex screens | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-211](plan/tickets/PRD-211.md) | Document conversion parser | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-501](plan/tickets/PRD-501.md) | Resource server base: store, definitions loader, router with the token check, account-access consent resources, not-offered answers | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-502](plan/tickets/PRD-502.md) | Sandbox ledger | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-503](plan/tickets/PRD-503.md) | Keycloak consent extension | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-508](plan/tickets/PRD-508.md) | Account-information read operations and the ledger client | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-509](plan/tickets/PRD-509.md) | Internal authorisation API | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-513](plan/tickets/PRD-513.md) | Resource server: PostgreSQL consent store with migration 0001, the definitions informer and the fingate-api program | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [PRD-800](plan/tickets/PRD-800.md) | Adapter template for a second bank | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-010](plan/tickets/SEC-010.md) | Close the public route to OpenBao system paths | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-071](plan/tickets/SEC-071.md) | Ratchet on passwords the provisioning service writes to Git | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-073](plan/tickets/SEC-073.md) | Remove the committed database passwords and rotate them | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-080](plan/tickets/SEC-080.md) | External Secrets quick scope | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-103](plan/tickets/SEC-103.md) | Remove the SealedSecret templates from the guacamole and netbird charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-105](plan/tickets/SEC-105.md) | Delete Sealed Secrets | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-120](plan/tickets/SEC-120.md) | etcd dump check and node hygiene check, as check files | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-161](plan/tickets/SEC-161.md) | Reconciler: secrets mounts and accessor substitution | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-030](plan/tickets/SOV-030.md) | Wipe refuses a handed-over Sovereign without confirmation | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-035](plan/tickets/SOV-035.md) | Delete the ProvisioningState kind and its unwired store | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-110](plan/tickets/SOV-110.md) | Contract C5: schema, kit key list, the upstream package and its validator | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-120](plan/tickets/SOV-120.md) | The sovereign-ops command and its image | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-121](plan/tickets/SOV-121.md) | The seed-repo command of sovereign-ops | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-135](plan/tickets/SOV-135.md) | The mothership registry name is a proxy name served at the root, with an origin address per provider | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-137](plan/tickets/SOV-137.md) | The registry pivot keeps the nodes' shared mirror first and starts with the outside blocked | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-138](plan/tickets/SOV-138.md) | No single Pod on the registry's pull path: Harbor's front, core and registry and the cluster DNS run two copies across nodes with a disruption budget | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-150](plan/tickets/SOV-150.md) | Kit sources become substitutions, with a render-equivalence test | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-162](plan/tickets/SOV-162.md) | The registry finds and heals a cached image index whose children are gone | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-180](plan/tickets/SOV-180.md) | The API serves the Sovereign's mode and variables, with the contract's defaults | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-181](plan/tickets/SOV-181.md) | The provisioning routes refuse a Sovereign that is not a mothership | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-183](plan/tickets/SOV-183.md) | The Organization controller and the provisioning service render sources and the pull secret from the variables | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-190](plan/tickets/SOV-190.md) | The console reads the mode from the API | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-220](plan/tickets/SOV-220.md) | The console's step list comes from the status response | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-241](plan/tickets/SOV-241.md) | Follower regions pivot the image registry of the other kit workloads that run there | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-242](plan/tickets/SOV-242.md) | The cutover repeats a failed step a few times with a growing pause, then stops in a failed state the sovereign-admin resumes | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-320](plan/tickets/SOV-320.md) | Sign-in mail without the parent's credential | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-323](plan/tickets/SOV-323.md) | Relay mode: sign-in mail through a relay with a credential for that child alone | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-338](plan/tickets/SOV-338.md) | A kept variables document is brought to the keys of the contract before a module reads it | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-341](plan/tickets/SOV-341.md) | The kubeconfig route serves the primary region's file that the parent holds after hand-over | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-343](plan/tickets/SOV-343.md) | The cutover copies the OpenTofu provider packages into the Sovereign and pivots the provider pod to them | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-344](plan/tickets/SOV-344.md) | The sovereignty proof counts the cloud Workspaces, and the tether list names the OpenTofu providers | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-521](plan/tickets/SOV-521.md) | The release route promotes one region per request and rolls a region back to its recorded main | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-522](plan/tickets/SOV-522.md) | The release stage applies the provider pivot again where a candidate changes a package line | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-523](plan/tickets/SOV-523.md) | A delivery of the release route resumes after one eviction of any of its Pods | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-030](plan/tickets/SVC-030.md) | The Catalog page honours visibility and refuses what has no chart | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-070](plan/tickets/SVC-070.md) | Function tests: identity and secrets charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-080](plan/tickets/SVC-080.md) | Function tests: GitOps, registry and certificate charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-090](plan/tickets/SVC-090.md) | Function tests: network, names and edge charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-100](plan/tickets/SVC-100.md) | Function tests: admission, infrastructure and control-plane charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-125](plan/tickets/SVC-125.md) | Blueprint proofs check: the function-test result in the gate record | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-136](plan/tickets/SVC-136.md) | The foundation function tests pass on a fresh installation | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-190](plan/tickets/SVC-190.md) | Delete the Blueprint controller | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
+| [ACC-101](plan/tickets/ACC-101.md) | Delete the fabricated session surface in the API and the console | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [ACC-106](plan/tickets/ACC-106.md) | Session agent and session images | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [ACC-113](plan/tickets/ACC-113.md) | The sign-in probe no longer expects the removed remote-access web page | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [ACC-114](plan/tickets/ACC-114.md) | Gate check ACC-G15: session images start hardened | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-040](plan/tickets/AIP-040.md) | Switch off the header-trusting metering sidecar | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-041](plan/tickets/AIP-041.md) | The quota model of an Organization follows the gateway Pod without the metering sidecar | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-042](plan/tickets/AIP-042.md) | Check AIP-G01 judges running containers only | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-070](plan/tickets/AIP-070.md) | Delete the hollow gateway charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-101](plan/tickets/AIP-101.md) | Axon builds against the pinned kit and gets a test rail | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-102](plan/tickets/AIP-102.md) | Tool calls passed through; no shared sessions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-103](plan/tickets/AIP-103.md) | Real streaming and real usage | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-104](plan/tickets/AIP-104.md) | Limits, queue, time-outs, admin listener | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-105](plan/tickets/AIP-105.md) | One owner of the credential | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-106](plan/tickets/AIP-106.md) | bp-axon: chart, Blueprint file and kit slot 82 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-108](plan/tickets/AIP-108.md) | Shrink Axon | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-109](plan/tickets/AIP-109.md) | The old gateway's values drop a commented channel example that names the vendor's host | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-111](plan/tickets/AIP-111.md) | Move the sidecar, take identity from the gateway, publish quantity | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-112](plan/tickets/AIP-112.md) | Streamed responses are metered | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-113](plan/tickets/AIP-113.md) | Durable spool and admin routes | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-114](plan/tickets/AIP-114.md) | Scripted back end: the stub subcommand | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-115](plan/tickets/AIP-115.md) | No Organization can take the slug axon | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-120](plan/tickets/AIP-120.md) | Agent tokens and the signer key set route | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-130](plan/tickets/AIP-130.md) | Model contract conformance client | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-131](plan/tickets/AIP-131.md) | Model checks AIP-G02 to AIP-G05 as expected-fail | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-150](plan/tickets/AIP-150.md) | The tool server accepts agent tokens | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-151](plan/tickets/AIP-151.md) | Tool answers are fitted and made inert | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-152](plan/tickets/AIP-152.md) | The tool server reads its bearer from a file at every call | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-153](plan/tickets/AIP-153.md) | The token route admits the workspace of each Organization for its own Organization | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-154](plan/tickets/AIP-154.md) | An agent token acts for a person of tier admin, for create_application only | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-155](plan/tickets/AIP-155.md) | Agent workspace: the Organization's own sign-in by mount and a short-lived tool identity, as the spike record says | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-156](plan/tickets/AIP-156.md) | Delete the long-lived bearer seed | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-157](plan/tickets/AIP-157.md) | Nothing reads the long-lived bearer | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-158](plan/tickets/AIP-158.md) | The purchase funnel's install path wires no long-lived bearer | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-221](plan/tickets/AIP-221.md) | Service skeleton, schema with migrations, outbox table, health | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-222](plan/tickets/AIP-222.md) | Signal intake, grouping, candidate scoring, rule results | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-223](plan/tickets/AIP-223.md) | Judge dispatcher: lanes, deadlines, agent tokens, A2A call, validation, late revision | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-224](plan/tickets/AIP-224.md) | Guard library agentguard and its adversarial corpus | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-225](plan/tickets/AIP-225.md) | MCP endpoint and console HTTP routes inside the service | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-227](plan/tickets/AIP-227.md) | Console read path: reverse proxy /api/v1/ops/* in catalyst-api | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-229](plan/tickets/AIP-229.md) | Operations records: PostgreSQL store with migration 0001 and the ops-records program | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [BSS-030](plan/tickets/BSS-030.md) | Order capture never prices from a second list | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [BSS-035](plan/tickets/BSS-035.md) | The storefront says when prices are unavailable | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [BSS-040](plan/tickets/BSS-040.md) | Delete core/marketplace-api | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [BSS-060](plan/tickets/BSS-060.md) | Gate check: self-service onboarding | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [BSS-071](plan/tickets/BSS-071.md) | Deleting an Organization from the storefront removes it and its namespaces in every region | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-021](plan/tickets/CLD-021.md) | Delete the 24 infrastructure mutation routes and the claim writer | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-022](plan/tickets/CLD-022.md) | Delete the infrastructure mutation dialogs from the console | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-061](plan/tickets/CLD-061.md) | Crossplane 1.18 to 1.19 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-062](plan/tickets/CLD-062.md) | Crossplane 1.19 to 1.20 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-065](plan/tickets/CLD-065.md) | Crossplane 1.20 to 2.4 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-067](plan/tickets/CLD-067.md) | Gate check CLD-G06 as a suite file | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-091](plan/tickets/CLD-091.md) | The local pack connects the meshes of its two regions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-093](plan/tickets/CLD-093.md) | Contract rule: adding a region plans only additions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-094](plan/tickets/CLD-094.md) | Standing check CLD-G12: the plan of a provisioned deployment shows no change | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-101](plan/tickets/CLD-101.md) | Golden files for the variables the engine writes | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-102](plan/tickets/CLD-102.md) | Delete the dead Provision method of the provider port | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-103](plan/tickets/CLD-103.md) | Credentials map, validation through the port, storage class from the profile | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-104](plan/tickets/CLD-104.md) | The engine writes neutral variables; adapters write their own | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-105](plan/tickets/CLD-105.md) | Post-apply and apply-error hooks become capability interfaces | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-106](plan/tickets/CLD-106.md) | Operator credentials from mounted files | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-108](plan/tickets/CLD-108.md) | Generated provider registry | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-109](plan/tickets/CLD-109.md) | Port interface, capability interfaces | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-111](plan/tickets/CLD-111.md) | Wipe and janitor through capabilities | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-112](plan/tickets/CLD-112.md) | Credential check from the profile; one registry | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-115](plan/tickets/CLD-115.md) | The VPC pre-flight becomes the Huawei adapter's Preflighter | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-116](plan/tickets/CLD-116.md) | The wipe removes first what its own destroy cannot remove on the reference cloud, and says so | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-121](plan/tickets/CLD-121.md) | Providers routes | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-125](plan/tickets/CLD-125.md) | Check CLD-G07 reads the provider packs in the region the API runs in | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-161](plan/tickets/CLD-161.md) | Installation document for the installation in use | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-010](plan/tickets/CMP-010.md) | Gate checks: the score moves by push; the shown mode is the engine's mode | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-016](plan/tickets/CMP-016.md) | An optional informer kind starts when its definition arrives | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-020](plan/tickets/CMP-020.md) | The API tells the truth: live mode, no fixture data, no invented list | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-021](plan/tickets/CMP-021.md) | CMP-G02 becomes required once the pinned catalyst-api carries CMP-020 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-022](plan/tickets/CMP-022.md) | The console stops claiming what does not exist | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-023](plan/tickets/CMP-023.md) | The policies route shows the mode the engine carries after the audit window, and CMP-G02 reads namespaced policies | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-024](plan/tickets/CMP-024.md) | The API's cache holds the namespaced policy kinds, and its fan-out never sends on a closed channel | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-030](plan/tickets/CMP-030.md) | Package internal/compliance: types and pure score functions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-032](plan/tickets/CMP-032.md) | The aggregator uses the package: subjects, one judge, seven results; duplicate evaluators deleted | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-041](plan/tickets/CMP-041.md) | ComplianceModel: definition, data files, chart template, exemptions, guard | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-042](plan/tickets/CMP-042.md) | ComplianceModel: the per-cluster loader of catalyst-api, and check CMP-G03 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-043](plan/tickets/CMP-043.md) | CMP-G03 is required in the conformance pack | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-058](plan/tickets/CMP-058.md) | Engine to the 1.19 line | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-061](plan/tickets/CMP-061.md) | Engine values, informer kinds and mode adapter for the current policy kinds | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-062](plan/tickets/CMP-062.md) | Validate policies to ValidatingPolicy, batch 1 (7 policies) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-063](plan/tickets/CMP-063.md) | Validate policies to ValidatingPolicy, batch 2 (7 policies) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-064](plan/tickets/CMP-064.md) | Validate policies to ValidatingPolicy, batch 3 (7 policies) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-065](plan/tickets/CMP-065.md) | Mutate policies to MutatingPolicy: inject-gitea-source-secretref | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-066](plan/tickets/CMP-066.md) | Delete what is left: the stub and the test-only set; the access policy gets its suite | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-067](plan/tickets/CMP-067.md) | The kit's own workloads pass the enforced policies, and a guard proves it on every pull request | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-071](plan/tickets/CMP-071.md) | Policy files in every region's folder: scopes, the write functions, the empty document | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-073](plan/tickets/CMP-073.md) | The bootstrap window follows the hand-over variable | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-077](plan/tickets/CMP-077.md) | Mutate policies to MutatingPolicy: stamp-cilium-enforced-label | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-078](plan/tickets/CMP-078.md) | Mutate policies to MutatingPolicy: app-label-mutate | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-084](plan/tickets/CMP-084.md) | Validate policies to ValidatingPolicy: flux-managed, and the CronJob guard judges the new kind | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-086](plan/tickets/CMP-086.md) | The access policy moves into the policy chart | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-087](plan/tickets/CMP-087.md) | Gate check CMP-G06 after the move of the access policy | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-089](plan/tickets/CMP-089.md) | The trivy operator stays within its memory in every region | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-094](plan/tickets/CMP-094.md) | Vulnerability scanning produces reports in every region | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-095](plan/tickets/CMP-095.md) | An owner of a customer Organization cannot grant into another Organization | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-030](plan/tickets/CTL-030.md) | Delete the endpoint pipeline and the two duplicate registrations | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-035](plan/tickets/CTL-035.md) | Route registration leaves main() | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-038](plan/tickets/CTL-038.md) | The API accepts a Job's service-account token, confined to one Organization | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-039](plan/tickets/CTL-039.md) | Read routes for the region registry and the Environment list | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-040](plan/tickets/CTL-040.md) | Flux manifests to stable API versions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-110](plan/tickets/CTL-110.md) | Commit library gitwrite | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-112](plan/tickets/CTL-112.md) | Region scopes of the commit library | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-150](plan/tickets/CTL-150.md) | Intent lock in audit mode, with its report | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-151](plan/tickets/CTL-151.md) | Intent-lock report and the check that the lock holds | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-160](plan/tickets/CTL-160.md) | Package intent: validate, serialise, commit, wait | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-172](plan/tickets/CTL-172.md) | Platform charts take placement from values | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-223](plan/tickets/CTL-223.md) | Settings, Menu accepts console pages as menu candidates | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-230](plan/tickets/CTL-230.md) | Batch F: resource browser | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-231](plan/tickets/CTL-231.md) | Resource browser: Git-owned objects refused, break-glass for the rest | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-232](plan/tickets/CTL-232.md) | Operations audited; reconciler suspend and resume refused | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-233](plan/tickets/CTL-233.md) | Console: Git-owned objects show Managed by Git | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-240](plan/tickets/CTL-240.md) | Batch G: catalogue writers onto the library | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-242](plan/tickets/CTL-242.md) | Catalogue edits are stored as the edited card fields only | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-300](plan/tickets/CTL-300.md) | The running stream is the declared one | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-320](plan/tickets/CTL-320.md) | Durable audit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-330](plan/tickets/CTL-330.md) | The services stop building the Kafka client | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-331](plan/tickets/CTL-331.md) | The shared events package is Kafka-free | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-332](plan/tickets/CTL-332.md) | The service modules no longer require the Kafka client | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-333](plan/tickets/CTL-333.md) | The org-services chart stops setting REDPANDA_BROKERS | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-340](plan/tickets/CTL-340.md) | Jobs store subscribe; flow stream event-driven; jobs stream route | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-345](plan/tickets/CTL-345.md) | The flow endpoints answer only from the local store; check CTL-G12 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-347](plan/tickets/CTL-347.md) | The flow server and adapter sources, charts and builds are deleted | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-350](plan/tickets/CTL-350.md) | Applications views from the informer cache | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-355](plan/tickets/CTL-355.md) | Delete the second showback meter | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-420](plan/tickets/CTL-420.md) | Watches in the organization and environment controllers | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-700](plan/tickets/CTL-700.md) | Pull-request mode of the commit library | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-820](plan/tickets/CTL-820.md) | Region-loss gate check | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-014](plan/tickets/FND-014.md) | A deployment may name the Git ref it follows | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-032](plan/tickets/FND-032.md) | Record version 2 and the check registry | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-033](plan/tickets/FND-033.md) | Checks: candidate identity, zero touch, nodes, releases and pods | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-034](plan/tickets/FND-034.md) | Checks: NodePort, front doors, mesh, encryption, clean wipe; journeys as checks | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-035](plan/tickets/FND-035.md) | The gate workflow | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-036](plan/tickets/FND-036.md) | Sign-in as a gate check | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-039](plan/tickets/FND-039.md) | The suite writes the provision block of a cloud record | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-041](plan/tickets/FND-041.md) | The suite selects only the checks that are Go files of the suite | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-070](plan/tickets/FND-070.md) | Baseline: one fresh provision of `main` as it stands | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-073](plan/tickets/FND-073.md) | The gate runs twice against the standing environment once it carries the candidate, with no wipe | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-075](plan/tickets/FND-075.md) | The gate record carries the pre-flight numbers: quota headroom and the leftover count | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-076](plan/tickets/FND-076.md) | The standing environment is updated through the release route by a workflow of the repository | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-077](plan/tickets/FND-077.md) | The flight sweep counts the DNS records a wiped deployment left | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-078](plan/tickets/FND-078.md) | The gate's cluster jobs run as a Job on the parent | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-079](plan/tickets/FND-079.md) | The gate has a scoped access to the parent | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-089](plan/tickets/FND-089.md) | The storefront offers no Sandbox agent picks and the order request carries no agents field | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-093](plan/tickets/FND-093.md) | Remove the Sandbox surface of the API | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-094](plan/tickets/FND-094.md) | Remove the Sandbox pages of the console | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-095](plan/tickets/FND-095.md) | Remove the Sandbox orchestrator, grants and cutover entries | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-097](plan/tickets/FND-097.md) | Remove the unshipped console, the one job that drives it and the tests that only target it | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-130](plan/tickets/FND-130.md) | The gate suite runs on the local provider pack on every pull request | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-131](plan/tickets/FND-131.md) | A run without journeys asserts only what the pack holds: discovery of the journey objects is left out, and the scope check is a cloud check | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-132](plan/tickets/FND-132.md) | The conformance run of a pull request installs the kit charts of that pull request | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-133](plan/tickets/FND-133.md) | The conformance run of a pull request installs the kit charts of that pull request, proven by a run of its own | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-134](plan/tickets/FND-134.md) | A conformance run runs the pull request's own catalyst-api image | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-151](plan/tickets/FND-151.md) | The suite as an image, with the `self` selection | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-153](plan/tickets/FND-153.md) | The suite image and its signed build | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-154](plan/tickets/FND-154.md) | Check FND-G01 in its `self` form | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-155](plan/tickets/FND-155.md) | The `self` selection run by a Job on the local provider pack | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-156](plan/tickets/FND-156.md) | The conformance account exists on every Sovereign | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-157](plan/tickets/FND-157.md) | A gate run reads the storefront's sign-in code from a mailbox on the Sovereign under test | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-161](plan/tickets/FND-161.md) | Row map and browser harness | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-162](plan/tickets/FND-162.md) | Console regression: applications grid, application detail, catalogue | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-163](plan/tickets/FND-163.md) | Console regression: jobs, resource views, cloud and infrastructure read pages | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-164](plan/tickets/FND-164.md) | Console regression: Organizations, users and access, settings | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-165](plan/tickets/FND-165.md) | Console regression: compliance, sovereignty and hand-over pages, storefront pages | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-171](plan/tickets/FND-171.md) | Remove the fabricated playback route and its preflight route | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-183](plan/tickets/FND-183.md) | Scheduled backups of the platform databases | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-184](plan/tickets/FND-184.md) | Scheduled Git bundles of the Sovereign's repositories | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-191](plan/tickets/FND-191.md) | Remove the second matcher's job handling from the API | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-192](plan/tickets/FND-192.md) | Remove the second matcher from the console | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-207](plan/tickets/FND-207.md) | A check stays green on the newest valid pair until a newer record says otherwise | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [FND-208](plan/tickets/FND-208.md) | The size check of a pull request measures a chart that has dependencies | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-040](plan/tickets/INF-040.md) | Chart bp-kured with the node patch configuration | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-051](plan/tickets/INF-051.md) | Check INF-G01: coordinated reboot, as a suite file | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-052](plan/tickets/INF-052.md) | Check INF-G01: upgrade windows and recovery; set to required | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-053](plan/tickets/INF-053.md) | Capability flag node-reboot: a gate run restarts nodes only when it declares the flag | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-056](plan/tickets/INF-056.md) | Check INF-G01 restarts the node of the registry's front and requires every moved Pod back and no container waiting on an image | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-057](plan/tickets/INF-057.md) | Check INF-G01 requires every moved workload back within 180 seconds of leaving the worker | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-110](plan/tickets/INF-110.md) | Kinds Machine and MachineSource; inventory controller with the node source | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-112](plan/tickets/INF-112.md) | Chart templates and image for the inventory controller | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-120](plan/tickets/INF-120.md) | Runner image and node-mode tasks | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-130](plan/tickets/INF-130.md) | Kinds ScanPolicy, HardeningBaseline, MachineRun; operations controller | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-132](plan/tickets/INF-132.md) | Chart templates for the operations controller | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-133](plan/tickets/INF-133.md) | Check INF-G02: node host scans, as a suite file | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-140](plan/tickets/INF-140.md) | Vulnerability matching and daily re-matching | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-512](plan/tickets/INF-512.md) | Runner test task: arguments, target check and Nuclei (profile network-passive) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-513](plan/tickets/INF-513.md) | Runner test task: the ZAP baseline scan and its SARIF report (profile web-passive) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-013](plan/tickets/NET-013.md) | The gate dials the API port from an address in no list | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-030](plan/tickets/NET-030.md) | Retired names lose their policy privileges | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-032](plan/tickets/NET-032.md) | Reserve platform namespace names as Organization slugs | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-041](plan/tickets/NET-041.md) | Remove the firewall claims from the storefront and the console | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-042](plan/tickets/NET-042.md) | Retire the two legacy per-Sovereign overlays | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-060](plan/tickets/NET-060.md) | Read-only census of the network posture | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-070](plan/tickets/NET-070.md) | Wizard shows what the provisioner builds | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-071](plan/tickets/NET-071.md) | Remove the zone virtual-cluster dialog, tab and stub kind | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-072](plan/tickets/NET-072.md) | Placement selectors offer the host only | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-080](plan/tickets/NET-080.md) | Pin the Organization virtual cluster chart | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-081](plan/tickets/NET-081.md) | One producer of the Organization kubeconfig | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-095](plan/tickets/NET-095.md) | Policy chart: only the deny of the instance metadata address by default | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-097](plan/tickets/NET-097.md) | Gate check NET-G10: a Pod cannot reach the instance metadata address | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-098](plan/tickets/NET-098.md) | The Hetzner storage node plugin is allowed to read instance metadata | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-103](plan/tickets/NET-103.md) | Gate check NET-G18: full-size transfers between two workers over the node network, in each region and across regions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-125](plan/tickets/NET-125.md) | Mesh status read, and a mode switch, in the API | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-133](plan/tickets/NET-133.md) | A local-affinity decision on every global Service | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-135](plan/tickets/NET-135.md) | The plane-isolation policies admit the cross-region file sync and the snapshot job, and no longer depend on which namespaces exist at render time | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-150](plan/tickets/NET-150.md) | Default-deny scaffolding and dial checks | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-170](plan/tickets/NET-170.md) | Organization fence: two host-side deny objects for the Organization's own pods | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-172](plan/tickets/NET-172.md) | Gate check NET-G07: Organization isolation, journey ISO in both regions | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-191](plan/tickets/NET-191.md) | Organization listeners admit only their Organization | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-192](plan/tickets/NET-192.md) | Gate check NET-G11: route admission by owner | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-195](plan/tickets/NET-195.md) | Organization listener: client-certificate validation or TLS passthrough, by the outcome of PRD-050 (conditional, dropped until PRD-050 closes) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-196](plan/tickets/NET-196.md) | Organization passthrough listeners: the platform API writes them for internal Organizations and its orphan reaper removes them | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-212](plan/tickets/NET-212.md) | Show the separation; refuse the claim when it is none | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-213](plan/tickets/NET-213.md) | The console states the region separation | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-255](plan/tickets/NET-255.md) | Journey WAF, its corpus and gate check NET-G15 as expected-fail | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-101](plan/tickets/PRD-101.md) | Vendor the six public documents and write the profile | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-102](plan/tickets/PRD-102.md) | Generated types and server interfaces (oapi-codegen, strict server) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-103](plan/tickets/PRD-103.md) | Ledger port and conformance kit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-104](plan/tickets/PRD-104.md) | Consent package | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-105](plan/tickets/PRD-105.md) | Token package | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-201](plan/tickets/PRD-201.md) | bp-bge chart to the serving rules | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-202](plan/tickets/PRD-202.md) | cortex store: migrations, roles, trimmed query | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-203](plan/tickets/PRD-203.md) | cortex query process: token check, gateway client, search, definitions loader | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-204](plan/tickets/PRD-204.md) | cortex ingestion of uploads: job table, upload and document routes, index process, text parser, chunker, events stream | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-205](plan/tickets/PRD-205.md) | Assistants: models list, answers with citations, residency refusal | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-206](plan/tickets/PRD-206.md) | cortex screens | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-211](plan/tickets/PRD-211.md) | Document conversion parser | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-304](plan/tickets/PRD-304.md) | bp-speech chart on CPU | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-501](plan/tickets/PRD-501.md) | Resource server base: store, definitions loader, router with the token check, account-access consent resources, not-offered answers | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-502](plan/tickets/PRD-502.md) | Sandbox ledger | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-503](plan/tickets/PRD-503.md) | Keycloak consent extension | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-508](plan/tickets/PRD-508.md) | Account-information read operations and the ledger client | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-509](plan/tickets/PRD-509.md) | Internal authorisation API | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-513](plan/tickets/PRD-513.md) | Resource server: PostgreSQL consent store with migration 0001, the definitions informer and the fingate-api program | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [PRD-800](plan/tickets/PRD-800.md) | Adapter template for a second bank | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-010](plan/tickets/SEC-010.md) | Close the public route to OpenBao system paths | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-071](plan/tickets/SEC-071.md) | Ratchet on passwords the provisioning service writes to Git | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-073](plan/tickets/SEC-073.md) | Remove the committed database passwords and rotate them | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-080](plan/tickets/SEC-080.md) | External Secrets quick scope | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-103](plan/tickets/SEC-103.md) | Remove the SealedSecret templates from the guacamole and netbird charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-105](plan/tickets/SEC-105.md) | Delete Sealed Secrets | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-120](plan/tickets/SEC-120.md) | etcd dump check and node hygiene check, as check files | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-161](plan/tickets/SEC-161.md) | Reconciler: secrets mounts and accessor substitution | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-163](plan/tickets/SEC-163.md) | The secrets store's Jobs | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-180](plan/tickets/SEC-180.md) | OpenBao snapshot backup to object storage | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-190](plan/tickets/SEC-190.md) | Mounts, templated policies and generic roles | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-192](plan/tickets/SEC-192.md) | Producer identities and the simulation back end's own-path role | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-196](plan/tickets/SEC-196.md) | Hand-over identity sovereign-ops | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-200](plan/tickets/SEC-200.md) | Library chart and namespaced stores for platform namespaces | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-201](plan/tickets/SEC-201.md) | The birth Job writes a named key and an empty placeholder | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-205](plan/tickets/SEC-205.md) | Stores in Organization namespaces | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-212](plan/tickets/SEC-212.md) | First-party proof: the auth service reads its refresh-token signing secret from a mounted file | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-216](plan/tickets/SEC-216.md) | The umbrella chart depends on secrets-lib and every renderer of it builds its dependencies | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-217](plan/tickets/SEC-217.md) | secrets-lib writes a generated secret into a named namespace | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-219](plan/tickets/SEC-219.md) | A synced value of the secrets library takes a template and copies | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-226](plan/tickets/SEC-226.md) | A library value is seeded from the Secret that holds it today | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-228](plan/tickets/SEC-228.md) | A library value given from outside: source external, no generator, no PushSecret | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-232](plan/tickets/SEC-232.md) | Roll-out: platform/valkey | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-239](plan/tickets/SEC-239.md) | powerdns-api-credentials carries helm.sh/resource-policy keep one release before SEC-235 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-253](plan/tickets/SEC-253.md) | The metrics chart's object-store password is generated and read from an environment variable | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-030](plan/tickets/SOV-030.md) | Wipe refuses a handed-over Sovereign without confirmation | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-035](plan/tickets/SOV-035.md) | Delete the ProvisioningState kind and its unwired store | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-110](plan/tickets/SOV-110.md) | Contract C5: schema, kit key list, the upstream package and its validator | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-120](plan/tickets/SOV-120.md) | The sovereign-ops command and its image | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-121](plan/tickets/SOV-121.md) | The seed-repo command of sovereign-ops | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-135](plan/tickets/SOV-135.md) | The mothership registry name is a proxy name served at the root, with an origin address per provider | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-137](plan/tickets/SOV-137.md) | The registry pivot keeps the nodes' shared mirror first and starts with the outside blocked | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-138](plan/tickets/SOV-138.md) | No single Pod on the registry's pull path: Harbor's front, core and registry and the cluster DNS run two copies across nodes with a disruption budget | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-150](plan/tickets/SOV-150.md) | Kit sources become substitutions, with a render-equivalence test | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-162](plan/tickets/SOV-162.md) | The registry finds and heals a cached image index whose children are gone | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-170](plan/tickets/SOV-170.md) | The Sovereign repository is seeded at bootstrap and serves the root | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-171](plan/tickets/SOV-171.md) | Check SOV-G01 retries its reads of a settling Flux and reads the registry file as YAML | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-180](plan/tickets/SOV-180.md) | The API serves the Sovereign's mode and variables, with the contract's defaults | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-181](plan/tickets/SOV-181.md) | The provisioning routes refuse a Sovereign that is not a mothership | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-183](plan/tickets/SOV-183.md) | The Organization controller and the provisioning service render sources and the pull secret from the variables | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-190](plan/tickets/SOV-190.md) | The console reads the mode from the API | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-220](plan/tickets/SOV-220.md) | The console's step list comes from the status response | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-231](plan/tickets/SOV-231.md) | The settled-roll pre-flight no longer offers its annotation override for a release the kit applies | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-241](plan/tickets/SOV-241.md) | Follower regions pivot the image registry of the other kit workloads that run there | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-242](plan/tickets/SOV-242.md) | The cutover repeats a failed step a few times with a growing pause, then stops in a failed state the sovereign-admin resumes | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-320](plan/tickets/SOV-320.md) | Sign-in mail without the parent's credential | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-323](plan/tickets/SOV-323.md) | Relay mode: sign-in mail through a relay with a credential for that child alone | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-338](plan/tickets/SOV-338.md) | A kept variables document is brought to the keys of the contract before a module reads it | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-341](plan/tickets/SOV-341.md) | The kubeconfig route serves the primary region's file that the parent holds after hand-over | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-343](plan/tickets/SOV-343.md) | The cutover copies the OpenTofu provider packages into the Sovereign and pivots the provider pod to them | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-344](plan/tickets/SOV-344.md) | The sovereignty proof counts the cloud Workspaces, and the tether list names the OpenTofu providers | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-521](plan/tickets/SOV-521.md) | The release route promotes one region per request and rolls a region back to its recorded main | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-522](plan/tickets/SOV-522.md) | The release stage applies the provider pivot again where a candidate changes a package line | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-523](plan/tickets/SOV-523.md) | A delivery of the release route resumes after one eviction of any of its Pods | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-030](plan/tickets/SVC-030.md) | The Catalog page honours visibility and refuses what has no chart | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-070](plan/tickets/SVC-070.md) | Function tests: identity and secrets charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-080](plan/tickets/SVC-080.md) | Function tests: GitOps, registry and certificate charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-090](plan/tickets/SVC-090.md) | Function tests: network, names and edge charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-100](plan/tickets/SVC-100.md) | Function tests: admission, infrastructure and control-plane charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-125](plan/tickets/SVC-125.md) | Blueprint proofs check: the function-test result in the gate record | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-136](plan/tickets/SVC-136.md) | The foundation function tests pass on a fresh installation | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-180](plan/tickets/SVC-180.md) | Screens group by class; the dead branch goes | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-190](plan/tickets/SVC-190.md) | Delete the Blueprint controller | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-200](plan/tickets/SVC-200.md) | Catalogue edits may change card fields only | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-230](plan/tickets/SVC-230.md) | The wizard shows the generated kit list | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-260](plan/tickets/SVC-260.md) | provides, requires, the contract format, the registry and the install API | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-261](plan/tickets/SVC-261.md) | A request with two reuse bindings of one capability on one instance is refused before any write | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-270](plan/tickets/SVC-270.md) | In-cluster object storage and the capability probe | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-280](plan/tickets/SVC-280.md) | The dialog offers the implementation; capabilities routes | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
 
-<details><summary>Of these, proven only by a fresh installation: 82 tasks, none validated</summary>
+<details><summary>Of these, proven only by a fresh installation: 102 tasks, none validated</summary>
 
 | Task | What it does | State |
 |---|---|---|
-| [AIP-201](plan/tickets/AIP-201.md) | Node preparation for the sandbox class, exactly as the spike recorded | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-023](plan/tickets/CLD-023.md) | Delete the Hetzner-only Compositions, their definitions and orphan manifests | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-030](plan/tickets/CLD-030.md) | Per-Organization databases use the Sovereign's storage class | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-040](plan/tickets/CLD-040.md) | Run the shared render test in CI and pin a golden render | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-064](plan/tickets/CLD-064.md) | Convert the adoption Composition to pipeline mode | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-066](plan/tickets/CLD-066.md) | provider-opentofu v1.1.11 by digest | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-080](plan/tickets/CLD-080.md) | Contract directory: module contract, profile schema, pack schema, conventions, two profiles | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-086](plan/tickets/CLD-086.md) | local module and reduced kit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-089](plan/tickets/CLD-089.md) | Local pack: the console in the kit core, its address and an owner session file for the suite | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
+| [ACC-010](plan/tickets/ACC-010.md) | Close the default-install exposure of the access gateway | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [ACC-102](plan/tickets/ACC-102.md) | The web application, its database, the seed Job and the CronJob leave the chart | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [ACC-103](plan/tickets/ACC-103.md) | The target and grant kinds, their controller and the grant life cycle | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [AIP-201](plan/tickets/AIP-201.md) | Node preparation for the sandbox class, exactly as the spike recorded | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-023](plan/tickets/CLD-023.md) | Delete the Hetzner-only Compositions, their definitions and orphan manifests | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-030](plan/tickets/CLD-030.md) | Per-Organization databases use the Sovereign's storage class | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-040](plan/tickets/CLD-040.md) | Run the shared render test in CI and pin a golden render | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-064](plan/tickets/CLD-064.md) | Convert the adoption Composition to pipeline mode | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-066](plan/tickets/CLD-066.md) | provider-opentofu v1.1.11 by digest | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-068](plan/tickets/CLD-068.md) | A cloud adoption Workspace recovers after a plan that timed out | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-080](plan/tickets/CLD-080.md) | Contract directory: module contract, profile schema, pack schema, conventions, two profiles | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-086](plan/tickets/CLD-086.md) | local module and reduced kit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-089](plan/tickets/CLD-089.md) | Local pack: the console in the kit core, its address and an owner session file for the suite | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
 | [CLD-090](plan/tickets/CLD-090.md) | The three modules meet contract version 1; conformance tests | **validated** |
-| [CLD-092](plan/tickets/CLD-092.md) | Seal hook conformance and the profile's seal section | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-113](plan/tickets/CLD-113.md) | Mesh and topology read the profile | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-131](plan/tickets/CLD-131.md) | Provider substitutes move from the template into the modules (pure move) | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-132](plan/tickets/CLD-132.md) | Remaining provider tests become injected inputs | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-133](plan/tickets/CLD-133.md) | Secondary-region suspend keys are set for every provider | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-134](plan/tickets/CLD-134.md) | The reference cloud's profile declares its user-data limit; the guard checks it | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-141](plan/tickets/CLD-141.md) | Protect provider releases from pruning before they move | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-142](plan/tickets/CLD-142.md) | Neutral storage gate | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CLD-185](plan/tickets/CLD-185.md) | Hetzner control-plane cloud-init with the post-back on fits the module size guard | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CMP-036](plan/tickets/CMP-036.md) | Kit slot 27a: values document, hand-over variable, definitions on upgrade | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-041](plan/tickets/CTL-041.md) | Bootstrap-kit HelmRepository documents to source v1 | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-346](plan/tickets/CTL-346.md) | Kit slots 56 and 57 (flow server and emitter) leave the kit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [CTL-348](plan/tickets/CTL-348.md) | The flow host leaves the sign-in gate and the DNS name list | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-050](plan/tickets/INF-050.md) | Install kured | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-055](plan/tickets/INF-055.md) | Leave the kured slot out of the local reduced kit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [INF-060](plan/tickets/INF-060.md) | Remove the reboot settings from cloud-init | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-010](plan/tickets/NET-010.md) | Close peer and stale ports on the reference provider | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-011](plan/tickets/NET-011.md) | API port limited to declared sources | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-012](plan/tickets/NET-012.md) | Second provider firewall to the same rule | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-020](plan/tickets/NET-020.md) | Disable the k3s kube-proxy | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-031](plan/tickets/NET-031.md) | Stop reflecting the object-storage Secret to retired namespaces | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-040](plan/tickets/NET-040.md) | Remove the unwired firewall and the unused SPIRE chart | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-096](plan/tickets/NET-096.md) | Turn the metadata deny on in the kit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-100](plan/tickets/NET-100.md) | Network registry output and validator | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-110](plan/tickets/NET-110.md) | Cilium base values to target | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-153](plan/tickets/NET-153.md) | Allow-list of the hand-over proof's deny-egress object | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-190](plan/tickets/NET-190.md) | Route admission by owner | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [NET-210](plan/tickets/NET-210.md) | Availability zone per region and a separation output | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-020](plan/tickets/SEC-020.md) | Random k3s server token and separate agent token | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-030](plan/tickets/SEC-030.md) | etcd encryption on at first boot | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-040](plan/tickets/SEC-040.md) | Bootstrap secret hygiene on the node and reflector scope | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-100](plan/tickets/SEC-100.md) | Delete the abandoned OpenBao multi-region mechanisms | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-104](plan/tickets/SEC-104.md) | Unwire bootstrap-kit slot 05 | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-150](plan/tickets/SEC-150.md) | Seal hook of contract C8 in the three provider packs, with its call and the provisioner staging | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-152](plan/tickets/SEC-152.md) | Shared template writes the seal key files and the seal profile; seal volume on the reference pack | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-153](plan/tickets/SEC-153.md) | Flux renders bootstrap Secrets from one seed: robot token, pool-domain login, DNS key, hand-over key | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-154](plan/tickets/SEC-154.md) | Flux renders bootstrap Secrets from one seed: pull login, object storage | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SEC-162](plan/tickets/SEC-162.md) | OpenBao 2.7.2, static seal, self-initialisation and declared audit device, as one change | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-020](plan/tickets/SOV-020.md) | One default for the zero-touch switch | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-130](plan/tickets/SOV-130.md) | Substrate window, part 1: modules and cloud-init take the variables document | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-131](plan/tickets/SOV-131.md) | Provider modules take the variables map of the upstream contract | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-132](plan/tickets/SOV-132.md) | Nodes boot with a local-first registry file, a wildcard entry and the public fallback off | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-133](plan/tickets/SOV-133.md) | The boot template and the provider contract take the variables document | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-134](plan/tickets/SOV-134.md) | The contract keys of the variables document land in the sovereign-variables ConfigMap | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-136](plan/tickets/SOV-136.md) | Nodes share the images they hold: the k3s embedded registry mirror is on from first boot | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-140](plan/tickets/SOV-140.md) | Substrate window, part 2: revocable bootstrap access, peer tokens, node artifacts from the registry | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-141](plan/tickets/SOV-141.md) | Each peer region gets its own handover-peer token, given to the primary once at hand-over | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-142](plan/tickets/SOV-142.md) | New nodes fetch k3s, Flux and Gateway API install files from the registry, with fallback | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-144](plan/tickets/SOV-144.md) | The post-back failure codes leave the exit code that the seal contract reserves | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-145](plan/tickets/SOV-145.md) | Two node files that nothing reads leave first boot | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-146](plan/tickets/SOV-146.md) | The child Kustomizations of first boot are also files under clusters/_template/root | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-149](plan/tickets/SOV-149.md) | The image pre-pull leaves first boot | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-151](plan/tickets/SOV-151.md) | Kit pull Secret names and the hand-over switch read the Sovereign's variables | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-154](plan/tickets/SOV-154.md) | First boot applies one root Kustomization; its children come from Git | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-155](plan/tickets/SOV-155.md) | A roll of the registry never removes both copies: harbor-registry rolls one copy at a time, jobservice keeps Recreate | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-160](plan/tickets/SOV-160.md) | Registry projects, the Organization Git token and the two repositories are created at install | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-161](plan/tickets/SOV-161.md) | The pull robot of the local registry joins the pull secret at install | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-175](plan/tickets/SOV-175.md) | The Sovereign object gets its writer | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-322](plan/tickets/SOV-322.md) | Sign-in mail from the Sovereign's own server: kit slot, settings, and the parent seed deleted | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-335](plan/tickets/SOV-335.md) | The variables document carries the path of the vulnerability database | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-336](plan/tickets/SOV-336.md) | The registry install creates the proxy project of the vulnerability database | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-337](plan/tickets/SOV-337.md) | The scanner reads the vulnerability database from the Sovereign's own registry | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SOV-342](plan/tickets/SOV-342.md) | The provider pod installs OpenTofu providers only from an OCI mirror of listed, digest-pinned packages | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-060](plan/tickets/SVC-060.md) | Function-test convention and the data charts | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-130](plan/tickets/SVC-130.md) | Enable function tests on the foundation slots | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-137](plan/tickets/SVC-137.md) | The function tests wait for their subject in their own region within the bound of their release | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-138](plan/tickets/SVC-138.md) | Every foundation release has a function test that check SVC-G06 can read | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-139](plan/tickets/SVC-139.md) | The function tests of bp-openbao, bp-reloader and bp-valkey wait for their subject within the bound | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-159](plan/tickets/SVC-159.md) | The Blueprint files say what the seed says | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-160](plan/tickets/SVC-160.md) | One generator, part 2: the seed becomes generated | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-170](plan/tickets/SVC-170.md) | Contract C1: class and lifecycle on every Blueprint, with their readers | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
-| [SVC-220](plan/tickets/SVC-220.md) | Ring labels on the kit | deployed in `rc/20261121T141543Z-58e5874`, not yet validated |
+| [CLD-092](plan/tickets/CLD-092.md) | Seal hook conformance and the profile's seal section | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-113](plan/tickets/CLD-113.md) | Mesh and topology read the profile | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-131](plan/tickets/CLD-131.md) | Provider substitutes move from the template into the modules (pure move) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-132](plan/tickets/CLD-132.md) | Remaining provider tests become injected inputs | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-133](plan/tickets/CLD-133.md) | Secondary-region suspend keys are set for every provider | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-134](plan/tickets/CLD-134.md) | The reference cloud's profile declares its user-data limit; the guard checks it | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-141](plan/tickets/CLD-141.md) | Protect provider releases from pruning before they move | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-142](plan/tickets/CLD-142.md) | Neutral storage gate | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CLD-185](plan/tickets/CLD-185.md) | Hetzner control-plane cloud-init with the post-back on fits the module size guard | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-036](plan/tickets/CMP-036.md) | Kit slot 27a: values document, hand-over variable, definitions on upgrade | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-075](plan/tickets/CMP-075.md) | Policy files in every region's folder: the alignment function at start-up, the local pack's document kept | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CMP-079](plan/tickets/CMP-079.md) | Validate policies to ValidatingPolicy: forbid-nodeport-service and the live check that reads it | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-041](plan/tickets/CTL-041.md) | Bootstrap-kit HelmRepository documents to source v1 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-346](plan/tickets/CTL-346.md) | Kit slots 56 and 57 (flow server and emitter) leave the kit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [CTL-348](plan/tickets/CTL-348.md) | The flow host leaves the sign-in gate and the DNS name list | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-050](plan/tickets/INF-050.md) | Install kured | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-054](plan/tickets/INF-054.md) | The node maintenance window is a setting of the sovereign-admin, at night in the Sovereign's own time zone by default | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-055](plan/tickets/INF-055.md) | Leave the kured slot out of the local reduced kit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [INF-060](plan/tickets/INF-060.md) | Remove the reboot settings from cloud-init | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-010](plan/tickets/NET-010.md) | Close peer and stale ports on the reference provider | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-011](plan/tickets/NET-011.md) | API port limited to declared sources | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-012](plan/tickets/NET-012.md) | Second provider firewall to the same rule | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-020](plan/tickets/NET-020.md) | Disable the k3s kube-proxy | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-031](plan/tickets/NET-031.md) | Stop reflecting the object-storage Secret to retired namespaces | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-040](plan/tickets/NET-040.md) | Remove the unwired firewall and the unused SPIRE chart | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-096](plan/tickets/NET-096.md) | Turn the metadata deny on in the kit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-100](plan/tickets/NET-100.md) | Network registry output and validator | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-110](plan/tickets/NET-110.md) | Cilium base values to target | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-153](plan/tickets/NET-153.md) | Allow-list of the hand-over proof's deny-egress object | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-185](plan/tickets/NET-185.md) | The Sovereign's name servers answer on public port 53, over UDP and TCP, in every region | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-187](plan/tickets/NET-187.md) | The Sovereign's DNS addresses answer on port 53 (NET-G19) | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-190](plan/tickets/NET-190.md) | Route admission by owner | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-210](plan/tickets/NET-210.md) | Availability zone per region and a separation output | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-322](plan/tickets/NET-322.md) | Class file, schema and conformance probe as a suite profile | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [NET-331](plan/tickets/NET-331.md) | Port 80 answers the console host | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-020](plan/tickets/SEC-020.md) | Random k3s server token and separate agent token | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-030](plan/tickets/SEC-030.md) | etcd encryption on at first boot | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-040](plan/tickets/SEC-040.md) | Bootstrap secret hygiene on the node and reflector scope | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-060](plan/tickets/SEC-060.md) | Keycloak secrets no longer computable | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-100](plan/tickets/SEC-100.md) | Delete the abandoned OpenBao multi-region mechanisms | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-104](plan/tickets/SEC-104.md) | Unwire bootstrap-kit slot 05 | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-150](plan/tickets/SEC-150.md) | Seal hook of contract C8 in the three provider packs, with its call and the provisioner staging | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-152](plan/tickets/SEC-152.md) | Shared template writes the seal key files and the seal profile; seal volume on the reference pack | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-153](plan/tickets/SEC-153.md) | Flux renders bootstrap Secrets from one seed: robot token, pool-domain login, DNS key, hand-over key | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-154](plan/tickets/SEC-154.md) | Flux renders bootstrap Secrets from one seed: pull login, object storage | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-162](plan/tickets/SEC-162.md) | OpenBao 2.7.2, static seal, self-initialisation and declared audit device, as one change | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-181](plan/tickets/SEC-181.md) | OpenBao restore drill: a known key is read back from a restored snapshot | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-211](plan/tickets/SEC-211.md) | Blueprint bp-secrets-store-csi and the injection negative check | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-218](plan/tickets/SEC-218.md) | Every kit slot whose chart renders a SecretProviderClass depends on bp-secrets-store-csi | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-237](plan/tickets/SEC-237.md) | Slot 08 names the namespaces of shared mounted values in peerTrust.birthNamespaces | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-250](plan/tickets/SEC-250.md) | PKI engine, internal issuer and mesh issuer in the primary region and on a Sovereign of one region | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SEC-344](plan/tickets/SEC-344.md) | Upstream pods to injection: Grafana | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-020](plan/tickets/SOV-020.md) | One default for the zero-touch switch | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-130](plan/tickets/SOV-130.md) | Substrate window, part 1: modules and cloud-init take the variables document | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-131](plan/tickets/SOV-131.md) | Provider modules take the variables map of the upstream contract | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-132](plan/tickets/SOV-132.md) | Nodes boot with a local-first registry file, a wildcard entry and the public fallback off | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-133](plan/tickets/SOV-133.md) | The boot template and the provider contract take the variables document | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-134](plan/tickets/SOV-134.md) | The contract keys of the variables document land in the sovereign-variables ConfigMap | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-136](plan/tickets/SOV-136.md) | Nodes share the images they hold: the k3s embedded registry mirror is on from first boot | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-140](plan/tickets/SOV-140.md) | Substrate window, part 2: revocable bootstrap access, peer tokens, node artifacts from the registry | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-141](plan/tickets/SOV-141.md) | Each peer region gets its own handover-peer token, given to the primary once at hand-over | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-142](plan/tickets/SOV-142.md) | New nodes fetch k3s, Flux and Gateway API install files from the registry, with fallback | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-144](plan/tickets/SOV-144.md) | The post-back failure codes leave the exit code that the seal contract reserves | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-145](plan/tickets/SOV-145.md) | Two node files that nothing reads leave first boot | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-146](plan/tickets/SOV-146.md) | The child Kustomizations of first boot are also files under clusters/_template/root | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-149](plan/tickets/SOV-149.md) | The image pre-pull leaves first boot | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-151](plan/tickets/SOV-151.md) | Kit pull Secret names and the hand-over switch read the Sovereign's variables | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-154](plan/tickets/SOV-154.md) | First boot applies one root Kustomization; its children come from Git | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-155](plan/tickets/SOV-155.md) | A roll of the registry never removes both copies: harbor-registry rolls one copy at a time, jobservice keeps Recreate | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-160](plan/tickets/SOV-160.md) | Registry projects, the Organization Git token and the two repositories are created at install | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-161](plan/tickets/SOV-161.md) | The pull robot of the local registry joins the pull secret at install | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-163](plan/tickets/SOV-163.md) | The platform repositories Job runs in the primary region only and stops at once on a refused login | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-175](plan/tickets/SOV-175.md) | The Sovereign object gets its writer | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-322](plan/tickets/SOV-322.md) | Sign-in mail from the Sovereign's own server: kit slot, settings, and the parent seed deleted | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-335](plan/tickets/SOV-335.md) | The variables document carries the path of the vulnerability database | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-336](plan/tickets/SOV-336.md) | The registry install creates the proxy project of the vulnerability database | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-337](plan/tickets/SOV-337.md) | The scanner reads the vulnerability database from the Sovereign's own registry | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-342](plan/tickets/SOV-342.md) | The provider pod installs OpenTofu providers only from an OCI mirror of listed, digest-pinned packages | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SOV-721](plan/tickets/SOV-721.md) | The kit's k3s moves to v1.33.13+k3s2, whose node mirror serves imported images to its peers and gives up on a peer that does not answer | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-060](plan/tickets/SVC-060.md) | Function-test convention and the data charts | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-130](plan/tickets/SVC-130.md) | Enable function tests on the foundation slots | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-137](plan/tickets/SVC-137.md) | The function tests wait for their subject in their own region within the bound of their release | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-138](plan/tickets/SVC-138.md) | Every foundation release has a function test that check SVC-G06 can read | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-139](plan/tickets/SVC-139.md) | The function tests of bp-openbao, bp-reloader and bp-valkey wait for their subject within the bound | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-159](plan/tickets/SVC-159.md) | The Blueprint files say what the seed says | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-160](plan/tickets/SVC-160.md) | One generator, part 2: the seed becomes generated | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-170](plan/tickets/SVC-170.md) | Contract C1: class and lifecycle on every Blueprint, with their readers | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
+| [SVC-220](plan/tickets/SVC-220.md) | Ring labels on the kit | deployed in `rc/20261128T193956Z-2a14ae1`, not yet validated |
 
 </details>
 
-<details><summary>Of these, proven in CI with no environment (checks, guards, tests, records, lab results): 182 tasks</summary>
+<details><summary>Of these, proven in CI with no environment (checks, guards, tests, records, lab results): 202 tasks</summary>
 
-ACC-020, ACC-030, [ACC-040](plan/tickets/ACC-040.md), [ACC-050](plan/tickets/ACC-050.md), [ACC-060](plan/tickets/ACC-060.md), AIP-010, AIP-020, [AIP-030](plan/tickets/AIP-030.md), [AIP-031](plan/tickets/AIP-031.md), [AIP-050](plan/tickets/AIP-050.md), [AIP-060](plan/tickets/AIP-060.md), [AIP-250](plan/tickets/AIP-250.md), [BSS-010](plan/tickets/BSS-010.md), [BSS-020](plan/tickets/BSS-020.md), [BSS-050](plan/tickets/BSS-050.md), [BSS-141](plan/tickets/BSS-141.md), [BSS-S1](plan/tickets/BSS-S1.md), BSS-S2, [CLD-010](plan/tickets/CLD-010.md), CLD-050, CLD-055, [CLD-063](plan/tickets/CLD-063.md), [CLD-070](plan/tickets/CLD-070.md), [CLD-071](plan/tickets/CLD-071.md), [CLD-075](plan/tickets/CLD-075.md), [CLD-076](plan/tickets/CLD-076.md), [CLD-087](plan/tickets/CLD-087.md), [CLD-114](plan/tickets/CLD-114.md), [CLD-211](plan/tickets/CLD-211.md), [CMP-005](plan/tickets/CMP-005.md), [CMP-012](plan/tickets/CMP-012.md), [CMP-014](plan/tickets/CMP-014.md), CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, [CTL-010](plan/tickets/CTL-010.md), [CTL-020](plan/tickets/CTL-020.md), [CTL-025](plan/tickets/CTL-025.md), [CTL-044](plan/tickets/CTL-044.md), [CTL-045](plan/tickets/CTL-045.md), CTL-050, CTL-055, [CTL-060](plan/tickets/CTL-060.md), [CTL-061](plan/tickets/CTL-061.md), [CTL-201](plan/tickets/CTL-201.md), FND-001, FND-002, [FND-011](plan/tickets/FND-011.md), [FND-012](plan/tickets/FND-012.md), [FND-013](plan/tickets/FND-013.md), [FND-015](plan/tickets/FND-015.md), [FND-017](plan/tickets/FND-017.md), [FND-018](plan/tickets/FND-018.md), [FND-019](plan/tickets/FND-019.md), [FND-020](plan/tickets/FND-020.md), [FND-021](plan/tickets/FND-021.md), [FND-022](plan/tickets/FND-022.md), [FND-023](plan/tickets/FND-023.md), [FND-024](plan/tickets/FND-024.md), [FND-025](plan/tickets/FND-025.md), [FND-026](plan/tickets/FND-026.md), [FND-027](plan/tickets/FND-027.md), [FND-028](plan/tickets/FND-028.md), [FND-029](plan/tickets/FND-029.md), [FND-031](plan/tickets/FND-031.md), [FND-040](plan/tickets/FND-040.md), [FND-051](plan/tickets/FND-051.md), [FND-052](plan/tickets/FND-052.md), [FND-053](plan/tickets/FND-053.md), [FND-054](plan/tickets/FND-054.md), [FND-055](plan/tickets/FND-055.md), [FND-056](plan/tickets/FND-056.md), [FND-057](plan/tickets/FND-057.md), [FND-058](plan/tickets/FND-058.md), [FND-059](plan/tickets/FND-059.md), [FND-061](plan/tickets/FND-061.md), [FND-062](plan/tickets/FND-062.md), [FND-063](plan/tickets/FND-063.md), [FND-064](plan/tickets/FND-064.md), [FND-071](plan/tickets/FND-071.md), [FND-072](plan/tickets/FND-072.md), [FND-074](plan/tickets/FND-074.md), [FND-080](plan/tickets/FND-080.md), [FND-088](plan/tickets/FND-088.md), [FND-091](plan/tickets/FND-091.md), [FND-092](plan/tickets/FND-092.md), [FND-096](plan/tickets/FND-096.md), [FND-098](plan/tickets/FND-098.md), [FND-099](plan/tickets/FND-099.md), [FND-101](plan/tickets/FND-101.md), [FND-102](plan/tickets/FND-102.md), [FND-103](plan/tickets/FND-103.md), [FND-104](plan/tickets/FND-104.md), [FND-105](plan/tickets/FND-105.md), [FND-106](plan/tickets/FND-106.md), [FND-107](plan/tickets/FND-107.md), [FND-110](plan/tickets/FND-110.md), [FND-173](plan/tickets/FND-173.md), [FND-181](plan/tickets/FND-181.md), [FND-206](plan/tickets/FND-206.md), [INF-010](plan/tickets/INF-010.md), [INF-020](plan/tickets/INF-020.md), INF-030, [INF-070](plan/tickets/INF-070.md), [INF-135](plan/tickets/INF-135.md), [INF-210](plan/tickets/INF-210.md), [INF-710](plan/tickets/INF-710.md), [MIG-010](plan/tickets/MIG-010.md), [MIG-030](plan/tickets/MIG-030.md), MIG-050, [MIG-060](plan/tickets/MIG-060.md), [NET-033](plan/tickets/NET-033.md), [NET-050](plan/tickets/NET-050.md), [NET-052](plan/tickets/NET-052.md), [NET-055](plan/tickets/NET-055.md), [NET-090](plan/tickets/NET-090.md), [NET-102](plan/tickets/NET-102.md), [NET-120](plan/tickets/NET-120.md), [NET-121](plan/tickets/NET-121.md), [NET-221](plan/tickets/NET-221.md), [NET-251](plan/tickets/NET-251.md), [NET-252](plan/tickets/NET-252.md), [NET-270](plan/tickets/NET-270.md), [NET-280](plan/tickets/NET-280.md), NET-290, NET-300, [NET-321](plan/tickets/NET-321.md), [NET-330](plan/tickets/NET-330.md), [PRD-010](plan/tickets/PRD-010.md), [PRD-020](plan/tickets/PRD-020.md), [PRD-030](plan/tickets/PRD-030.md), PRD-040, PRD-060, [PRD-061](plan/tickets/PRD-061.md), PRD-070, PRD-080, [PRD-106](plan/tickets/PRD-106.md), [SEC-005](plan/tickets/SEC-005.md), [SEC-006](plan/tickets/SEC-006.md), [SEC-090](plan/tickets/SEC-090.md), [SEC-095](plan/tickets/SEC-095.md), [SEC-096](plan/tickets/SEC-096.md), [SEC-110](plan/tickets/SEC-110.md), [SEC-125](plan/tickets/SEC-125.md), [SEC-126](plan/tickets/SEC-126.md), [SEC-127](plan/tickets/SEC-127.md), SEC-130, SEC-135, SEC-140, SEC-271, SEC-280, [SOV-010](plan/tickets/SOV-010.md), [SOV-040](plan/tickets/SOV-040.md), [SOV-050](plan/tickets/SOV-050.md), SOV-060, SOV-070, SOV-080, SOV-090, [SOV-139](plan/tickets/SOV-139.md), [SOV-143](plan/tickets/SOV-143.md), [SOV-148](plan/tickets/SOV-148.md), [SOV-321](plan/tickets/SOV-321.md), [SOV-750](plan/tickets/SOV-750.md), [SVC-010](plan/tickets/SVC-010.md), [SVC-020](plan/tickets/SVC-020.md), [SVC-040](plan/tickets/SVC-040.md), [SVC-041](plan/tickets/SVC-041.md), SVC-120, [SVC-150](plan/tickets/SVC-150.md), [SVC-161](plan/tickets/SVC-161.md), [SVC-162](plan/tickets/SVC-162.md), [SVC-163](plan/tickets/SVC-163.md), [SVC-164](plan/tickets/SVC-164.md), [SVC-166](plan/tickets/SVC-166.md), [SVC-205](plan/tickets/SVC-205.md), SVC-210, [SVC-250](plan/tickets/SVC-250.md), SVC-315, SVC-340.
+ACC-020, ACC-030, [ACC-040](plan/tickets/ACC-040.md), [ACC-050](plan/tickets/ACC-050.md), [ACC-060](plan/tickets/ACC-060.md), AIP-010, AIP-020, [AIP-030](plan/tickets/AIP-030.md), [AIP-031](plan/tickets/AIP-031.md), [AIP-050](plan/tickets/AIP-050.md), [AIP-060](plan/tickets/AIP-060.md), [AIP-250](plan/tickets/AIP-250.md), [BSS-010](plan/tickets/BSS-010.md), [BSS-020](plan/tickets/BSS-020.md), [BSS-050](plan/tickets/BSS-050.md), [BSS-141](plan/tickets/BSS-141.md), [BSS-S1](plan/tickets/BSS-S1.md), BSS-S2, [CLD-010](plan/tickets/CLD-010.md), CLD-050, CLD-055, [CLD-063](plan/tickets/CLD-063.md), [CLD-070](plan/tickets/CLD-070.md), [CLD-071](plan/tickets/CLD-071.md), [CLD-075](plan/tickets/CLD-075.md), [CLD-076](plan/tickets/CLD-076.md), [CLD-087](plan/tickets/CLD-087.md), [CLD-114](plan/tickets/CLD-114.md), CLD-166, [CLD-211](plan/tickets/CLD-211.md), [CMP-005](plan/tickets/CMP-005.md), [CMP-012](plan/tickets/CMP-012.md), [CMP-014](plan/tickets/CMP-014.md), CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, [CTL-010](plan/tickets/CTL-010.md), [CTL-020](plan/tickets/CTL-020.md), [CTL-025](plan/tickets/CTL-025.md), [CTL-044](plan/tickets/CTL-044.md), [CTL-045](plan/tickets/CTL-045.md), CTL-050, CTL-055, [CTL-060](plan/tickets/CTL-060.md), [CTL-061](plan/tickets/CTL-061.md), [CTL-170](plan/tickets/CTL-170.md), [CTL-201](plan/tickets/CTL-201.md), [CTL-800](plan/tickets/CTL-800.md), [CTL-815](plan/tickets/CTL-815.md), FND-001, FND-002, [FND-011](plan/tickets/FND-011.md), [FND-012](plan/tickets/FND-012.md), [FND-013](plan/tickets/FND-013.md), [FND-015](plan/tickets/FND-015.md), [FND-017](plan/tickets/FND-017.md), [FND-018](plan/tickets/FND-018.md), [FND-019](plan/tickets/FND-019.md), [FND-020](plan/tickets/FND-020.md), [FND-021](plan/tickets/FND-021.md), [FND-022](plan/tickets/FND-022.md), [FND-023](plan/tickets/FND-023.md), [FND-024](plan/tickets/FND-024.md), [FND-025](plan/tickets/FND-025.md), [FND-026](plan/tickets/FND-026.md), [FND-027](plan/tickets/FND-027.md), [FND-028](plan/tickets/FND-028.md), [FND-029](plan/tickets/FND-029.md), [FND-031](plan/tickets/FND-031.md), [FND-040](plan/tickets/FND-040.md), [FND-042](plan/tickets/FND-042.md), [FND-043](plan/tickets/FND-043.md), [FND-044](plan/tickets/FND-044.md), [FND-045](plan/tickets/FND-045.md), [FND-046](plan/tickets/FND-046.md), [FND-051](plan/tickets/FND-051.md), [FND-052](plan/tickets/FND-052.md), [FND-053](plan/tickets/FND-053.md), [FND-054](plan/tickets/FND-054.md), [FND-055](plan/tickets/FND-055.md), [FND-056](plan/tickets/FND-056.md), [FND-057](plan/tickets/FND-057.md), [FND-058](plan/tickets/FND-058.md), [FND-059](plan/tickets/FND-059.md), [FND-061](plan/tickets/FND-061.md), [FND-062](plan/tickets/FND-062.md), [FND-063](plan/tickets/FND-063.md), [FND-064](plan/tickets/FND-064.md), [FND-071](plan/tickets/FND-071.md), [FND-072](plan/tickets/FND-072.md), [FND-074](plan/tickets/FND-074.md), [FND-080](plan/tickets/FND-080.md), [FND-088](plan/tickets/FND-088.md), [FND-091](plan/tickets/FND-091.md), [FND-092](plan/tickets/FND-092.md), [FND-096](plan/tickets/FND-096.md), [FND-098](plan/tickets/FND-098.md), [FND-099](plan/tickets/FND-099.md), [FND-101](plan/tickets/FND-101.md), [FND-102](plan/tickets/FND-102.md), [FND-103](plan/tickets/FND-103.md), [FND-104](plan/tickets/FND-104.md), [FND-105](plan/tickets/FND-105.md), [FND-106](plan/tickets/FND-106.md), [FND-107](plan/tickets/FND-107.md), [FND-110](plan/tickets/FND-110.md), [FND-173](plan/tickets/FND-173.md), [FND-181](plan/tickets/FND-181.md), [FND-201](plan/tickets/FND-201.md), [FND-202](plan/tickets/FND-202.md), [FND-206](plan/tickets/FND-206.md), [INF-010](plan/tickets/INF-010.md), [INF-020](plan/tickets/INF-020.md), INF-030, [INF-070](plan/tickets/INF-070.md), [INF-135](plan/tickets/INF-135.md), [INF-210](plan/tickets/INF-210.md), [INF-350](plan/tickets/INF-350.md), [INF-710](plan/tickets/INF-710.md), [MIG-010](plan/tickets/MIG-010.md), [MIG-030](plan/tickets/MIG-030.md), MIG-050, [MIG-060](plan/tickets/MIG-060.md), [NET-033](plan/tickets/NET-033.md), [NET-050](plan/tickets/NET-050.md), [NET-052](plan/tickets/NET-052.md), [NET-055](plan/tickets/NET-055.md), [NET-090](plan/tickets/NET-090.md), [NET-102](plan/tickets/NET-102.md), [NET-120](plan/tickets/NET-120.md), [NET-121](plan/tickets/NET-121.md), [NET-221](plan/tickets/NET-221.md), [NET-222](plan/tickets/NET-222.md), [NET-251](plan/tickets/NET-251.md), [NET-252](plan/tickets/NET-252.md), [NET-253](plan/tickets/NET-253.md), [NET-270](plan/tickets/NET-270.md), [NET-280](plan/tickets/NET-280.md), NET-290, NET-300, [NET-321](plan/tickets/NET-321.md), [NET-330](plan/tickets/NET-330.md), [PRD-010](plan/tickets/PRD-010.md), [PRD-020](plan/tickets/PRD-020.md), [PRD-030](plan/tickets/PRD-030.md), PRD-040, [PRD-050](plan/tickets/PRD-050.md), PRD-060, [PRD-061](plan/tickets/PRD-061.md), PRD-070, PRD-080, [PRD-106](plan/tickets/PRD-106.md), [SEC-005](plan/tickets/SEC-005.md), [SEC-006](plan/tickets/SEC-006.md), [SEC-090](plan/tickets/SEC-090.md), [SEC-095](plan/tickets/SEC-095.md), [SEC-096](plan/tickets/SEC-096.md), [SEC-110](plan/tickets/SEC-110.md), [SEC-125](plan/tickets/SEC-125.md), [SEC-126](plan/tickets/SEC-126.md), [SEC-127](plan/tickets/SEC-127.md), SEC-130, SEC-135, SEC-140, [SEC-227](plan/tickets/SEC-227.md), [SEC-251](plan/tickets/SEC-251.md), [SEC-261](plan/tickets/SEC-261.md), SEC-271, SEC-280, [SEC-335](plan/tickets/SEC-335.md), [SOV-010](plan/tickets/SOV-010.md), [SOV-040](plan/tickets/SOV-040.md), [SOV-050](plan/tickets/SOV-050.md), SOV-060, SOV-070, SOV-080, SOV-090, [SOV-139](plan/tickets/SOV-139.md), [SOV-143](plan/tickets/SOV-143.md), [SOV-148](plan/tickets/SOV-148.md), [SOV-321](plan/tickets/SOV-321.md), [SOV-722](plan/tickets/SOV-722.md), [SOV-750](plan/tickets/SOV-750.md), [SVC-010](plan/tickets/SVC-010.md), [SVC-020](plan/tickets/SVC-020.md), [SVC-040](plan/tickets/SVC-040.md), [SVC-041](plan/tickets/SVC-041.md), SVC-120, [SVC-150](plan/tickets/SVC-150.md), [SVC-161](plan/tickets/SVC-161.md), [SVC-162](plan/tickets/SVC-162.md), [SVC-163](plan/tickets/SVC-163.md), [SVC-164](plan/tickets/SVC-164.md), [SVC-166](plan/tickets/SVC-166.md), [SVC-205](plan/tickets/SVC-205.md), SVC-210, [SVC-250](plan/tickets/SVC-250.md), SVC-315, SVC-340.
 
 </details>
 
-### Merged and NOT deployed (133)
+### Merged and NOT deployed (3)
 
-A merged task is not deployed when its merge came after the commit the environment runs; it reaches the environment with the next candidate that holds it. These 133 merged after `rc/20261121T141543Z-58e5874` was cut.
+A merged task is not deployed when its merge came after the commit the environment runs; it reaches the environment with the next candidate that holds it. These 3 merged after `rc/20261128T193956Z-2a14ae1` was cut.
 
 | Task | What it does | State on the environment |
 |---|---|---|
-| [ACC-010](plan/tickets/ACC-010.md) | Close the default-install exposure of the access gateway | **not deployed**, merged after the running candidate |
-| [ACC-101](plan/tickets/ACC-101.md) | Delete the fabricated session surface in the API and the console | **not deployed**, merged after the running candidate |
-| [ACC-102](plan/tickets/ACC-102.md) | The web application, its database, the seed Job and the CronJob leave the chart | **not deployed**, merged after the running candidate |
-| [ACC-103](plan/tickets/ACC-103.md) | The target and grant kinds, their controller and the grant life cycle | **not deployed**, merged after the running candidate |
-| [ACC-106](plan/tickets/ACC-106.md) | Session agent and session images | **not deployed**, merged after the running candidate |
-| [ACC-113](plan/tickets/ACC-113.md) | The sign-in probe no longer expects the removed remote-access web page | **not deployed**, merged after the running candidate |
-| [ACC-114](plan/tickets/ACC-114.md) | Gate check ACC-G15: session images start hardened | **not deployed**, merged after the running candidate |
-| [AIP-106](plan/tickets/AIP-106.md) | bp-axon: chart, Blueprint file and kit slot 82 | **not deployed**, merged after the running candidate |
-| [AIP-109](plan/tickets/AIP-109.md) | The old gateway's values drop a commented channel example that names the vendor's host | **not deployed**, merged after the running candidate |
-| [AIP-115](plan/tickets/AIP-115.md) | No Organization can take the slug axon | **not deployed**, merged after the running candidate |
-| [AIP-156](plan/tickets/AIP-156.md) | Delete the long-lived bearer seed | **not deployed**, merged after the running candidate |
-| [AIP-157](plan/tickets/AIP-157.md) | Nothing reads the long-lived bearer | **not deployed**, merged after the running candidate |
-| [AIP-158](plan/tickets/AIP-158.md) | The purchase funnel's install path wires no long-lived bearer | **not deployed**, merged after the running candidate |
-| [BSS-071](plan/tickets/BSS-071.md) | Deleting an Organization from the storefront removes it and its namespaces in every region | **not deployed**, merged after the running candidate |
-| [CLD-068](plan/tickets/CLD-068.md) | A cloud adoption Workspace recovers after a plan that timed out | **not deployed**, merged after the running candidate |
-| [CLD-106](plan/tickets/CLD-106.md) | Operator credentials from mounted files | **not deployed**, merged after the running candidate |
-| [CLD-121](plan/tickets/CLD-121.md) | Providers routes | **not deployed**, merged after the running candidate |
-| [CLD-125](plan/tickets/CLD-125.md) | Check CLD-G07 reads the provider packs in the region the API runs in | **not deployed**, merged after the running candidate |
-| CLD-166 | The mothership holds the checked installation document of the installation in use | **not deployed**, merged after the running candidate |
-| [CMP-020](plan/tickets/CMP-020.md) | The API tells the truth: live mode, no fixture data, no invented list | **not deployed**, merged after the running candidate |
-| [CMP-021](plan/tickets/CMP-021.md) | CMP-G02 becomes required once the pinned catalyst-api carries CMP-020 | **not deployed**, merged after the running candidate |
-| [CMP-022](plan/tickets/CMP-022.md) | The console stops claiming what does not exist | **not deployed**, merged after the running candidate |
-| [CMP-023](plan/tickets/CMP-023.md) | The policies route shows the mode the engine carries after the audit window, and CMP-G02 reads namespaced policies | **not deployed**, merged after the running candidate |
-| [CMP-024](plan/tickets/CMP-024.md) | The API's cache holds the namespaced policy kinds, and its fan-out never sends on a closed channel | **not deployed**, merged after the running candidate |
-| [CMP-032](plan/tickets/CMP-032.md) | The aggregator uses the package: subjects, one judge, seven results; duplicate evaluators deleted | **not deployed**, merged after the running candidate |
-| [CMP-041](plan/tickets/CMP-041.md) | ComplianceModel: definition, data files, chart template, exemptions, guard | **not deployed**, merged after the running candidate |
-| [CMP-042](plan/tickets/CMP-042.md) | ComplianceModel: the per-cluster loader of catalyst-api, and check CMP-G03 | **not deployed**, merged after the running candidate |
-| [CMP-043](plan/tickets/CMP-043.md) | CMP-G03 is required in the conformance pack | **not deployed**, merged after the running candidate |
-| [CMP-058](plan/tickets/CMP-058.md) | Engine to the 1.19 line | **not deployed**, merged after the running candidate |
-| [CMP-061](plan/tickets/CMP-061.md) | Engine values, informer kinds and mode adapter for the current policy kinds | **not deployed**, merged after the running candidate |
-| [CMP-062](plan/tickets/CMP-062.md) | Validate policies to ValidatingPolicy, batch 1 (7 policies) | **not deployed**, merged after the running candidate |
-| [CMP-063](plan/tickets/CMP-063.md) | Validate policies to ValidatingPolicy, batch 2 (7 policies) | **not deployed**, merged after the running candidate |
-| [CMP-064](plan/tickets/CMP-064.md) | Validate policies to ValidatingPolicy, batch 3 (7 policies) | **not deployed**, merged after the running candidate |
-| [CMP-065](plan/tickets/CMP-065.md) | Mutate policies to MutatingPolicy: inject-gitea-source-secretref | **not deployed**, merged after the running candidate |
-| [CMP-066](plan/tickets/CMP-066.md) | Delete what is left: the stub and the test-only set; the access policy gets its suite | **not deployed**, merged after the running candidate |
-| [CMP-067](plan/tickets/CMP-067.md) | The kit's own workloads pass the enforced policies, and a guard proves it on every pull request | **not deployed**, merged after the running candidate |
-| [CMP-071](plan/tickets/CMP-071.md) | Policy files in every region's folder: scopes, the write functions, the empty document | **not deployed**, merged after the running candidate |
-| [CMP-075](plan/tickets/CMP-075.md) | Policy files in every region's folder: the alignment function at start-up, the local pack's document kept | **not deployed**, merged after the running candidate |
-| [CMP-077](plan/tickets/CMP-077.md) | Mutate policies to MutatingPolicy: stamp-cilium-enforced-label | **not deployed**, merged after the running candidate |
-| [CMP-078](plan/tickets/CMP-078.md) | Mutate policies to MutatingPolicy: app-label-mutate | **not deployed**, merged after the running candidate |
-| [CMP-079](plan/tickets/CMP-079.md) | Validate policies to ValidatingPolicy: forbid-nodeport-service and the live check that reads it | **not deployed**, merged after the running candidate |
-| [CMP-084](plan/tickets/CMP-084.md) | Validate policies to ValidatingPolicy: flux-managed, and the CronJob guard judges the new kind | **not deployed**, merged after the running candidate |
-| [CMP-086](plan/tickets/CMP-086.md) | The access policy moves into the policy chart | **not deployed**, merged after the running candidate |
-| [CMP-087](plan/tickets/CMP-087.md) | Gate check CMP-G06 after the move of the access policy | **not deployed**, merged after the running candidate |
-| [CMP-089](plan/tickets/CMP-089.md) | The trivy operator stays within its memory in every region | **not deployed**, merged after the running candidate |
-| [CMP-094](plan/tickets/CMP-094.md) | Vulnerability scanning produces reports in every region | **not deployed**, merged after the running candidate |
-| [CMP-095](plan/tickets/CMP-095.md) | An owner of a customer Organization cannot grant into another Organization | **not deployed**, merged after the running candidate |
-| [CTL-170](plan/tickets/CTL-170.md) | Inspection: where chart-seeded Applications live and who reads them | **not deployed**, merged after the running candidate |
-| [CTL-172](plan/tickets/CTL-172.md) | Platform charts take placement from values | **not deployed**, merged after the running candidate |
-| [CTL-232](plan/tickets/CTL-232.md) | Operations audited; reconciler suspend and resume refused | **not deployed**, merged after the running candidate |
-| [CTL-242](plan/tickets/CTL-242.md) | Catalogue edits are stored as the edited card fields only | **not deployed**, merged after the running candidate |
-| [CTL-800](plan/tickets/CTL-800.md) | Decision record 0027: the region-loss contract | **not deployed**, merged after the running candidate |
-| [CTL-815](plan/tickets/CTL-815.md) | One Continuum definition file | **not deployed**, merged after the running candidate |
-| [CTL-820](plan/tickets/CTL-820.md) | Region-loss gate check | **not deployed**, merged after the running candidate |
-| [FND-042](plan/tickets/FND-042.md) | An acceptance command of a ticket pipes a tested command only after set -o pipefail | **not deployed**, merged after the running candidate |
-| [FND-043](plan/tickets/FND-043.md) | An acceptance loop of a ticket stops at its first failing pass | **not deployed**, merged after the running candidate |
-| [FND-044](plan/tickets/FND-044.md) | A tested command of an acceptance command is not read through a command substitution that is an argument | **not deployed**, merged after the running candidate |
-| [FND-045](plan/tickets/FND-045.md) | The pin-sync audit names the release writer for a drift of release-owned lines and does not fail on one in flight | **not deployed**, merged after the running candidate |
-| [FND-046](plan/tickets/FND-046.md) | A chart version the release writer publishes is packaged from the chart main holds at that version | **not deployed**, merged after the running candidate |
-| [FND-132](plan/tickets/FND-132.md) | The conformance run of a pull request installs the kit charts of that pull request | **not deployed**, merged after the running candidate |
-| [FND-133](plan/tickets/FND-133.md) | The conformance run of a pull request installs the kit charts of that pull request, proven by a run of its own | **not deployed**, merged after the running candidate |
-| [FND-134](plan/tickets/FND-134.md) | A conformance run runs the pull request's own catalyst-api image | **not deployed**, merged after the running candidate |
-| [FND-161](plan/tickets/FND-161.md) | Row map and browser harness | **not deployed**, merged after the running candidate |
-| [FND-162](plan/tickets/FND-162.md) | Console regression: applications grid, application detail, catalogue | **not deployed**, merged after the running candidate |
-| [FND-163](plan/tickets/FND-163.md) | Console regression: jobs, resource views, cloud and infrastructure read pages | **not deployed**, merged after the running candidate |
-| [FND-164](plan/tickets/FND-164.md) | Console regression: Organizations, users and access, settings | **not deployed**, merged after the running candidate |
-| [FND-165](plan/tickets/FND-165.md) | Console regression: compliance, sovereignty and hand-over pages, storefront pages | **not deployed**, merged after the running candidate |
-| [FND-183](plan/tickets/FND-183.md) | Scheduled backups of the platform databases | **not deployed**, merged after the running candidate |
-| [FND-184](plan/tickets/FND-184.md) | Scheduled Git bundles of the Sovereign's repositories | **not deployed**, merged after the running candidate |
-| [FND-191](plan/tickets/FND-191.md) | Remove the second matcher's job handling from the API | **not deployed**, merged after the running candidate |
-| [FND-192](plan/tickets/FND-192.md) | Remove the second matcher from the console | **not deployed**, merged after the running candidate |
-| [FND-201](plan/tickets/FND-201.md) | Spike: what the telemetry pipeline delivers today, and which collector stays | **not deployed**, merged after the running candidate |
-| [FND-202](plan/tickets/FND-202.md) | Decision record 0035: one telemetry pipeline, alert events, declared objectives | **not deployed**, merged after the running candidate |
-| [FND-208](plan/tickets/FND-208.md) | The size check of a pull request measures a chart that has dependencies | **not deployed**, merged after the running candidate |
-| [INF-054](plan/tickets/INF-054.md) | The node maintenance window is a setting of the sovereign-admin, at night in the Sovereign's own time zone by default | **not deployed**, merged after the running candidate |
-| [INF-350](plan/tickets/INF-350.md) | Spike: change events from the reference cloud | **not deployed**, merged after the running candidate |
-| [NET-081](plan/tickets/NET-081.md) | One producer of the Organization kubeconfig | **not deployed**, merged after the running candidate |
-| [NET-185](plan/tickets/NET-185.md) | The Sovereign's name servers answer on public port 53, over UDP and TCP, in every region | **not deployed**, merged after the running candidate |
-| [NET-187](plan/tickets/NET-187.md) | The Sovereign's DNS addresses answer on port 53 (NET-G19) | **not deployed**, merged after the running candidate |
-| [NET-191](plan/tickets/NET-191.md) | Organization listeners admit only their Organization | **not deployed**, merged after the running candidate |
-| [NET-192](plan/tickets/NET-192.md) | Gate check NET-G11: route admission by owner | **not deployed**, merged after the running candidate |
-| [NET-195](plan/tickets/NET-195.md) | Organization listener: client-certificate validation or TLS passthrough, by the outcome of PRD-050 (conditional, dropped until PRD-050 closes) | **not deployed**, merged after the running candidate |
-| [NET-196](plan/tickets/NET-196.md) | Organization passthrough listeners: the platform API writes them for internal Organizations and its orphan reaper removes them | **not deployed**, merged after the running candidate |
-| [NET-222](plan/tickets/NET-222.md) | Blueprint data without tiers | **not deployed**, merged after the running candidate |
-| [NET-253](plan/tickets/NET-253.md) | Lab test: the reference cloud's native firewall in front of a load balancer | **not deployed**, merged after the running candidate |
-| [NET-322](plan/tickets/NET-322.md) | Class file, schema and conformance probe as a suite profile | **not deployed**, merged after the running candidate |
-| [NET-331](plan/tickets/NET-331.md) | Port 80 answers the console host | **not deployed**, merged after the running candidate |
-| [PRD-050](plan/tickets/PRD-050.md) | Spike: client certificates on the Organization listener | **not deployed**, merged after the running candidate |
-| [PRD-201](plan/tickets/PRD-201.md) | bp-bge chart to the serving rules | **not deployed**, merged after the running candidate |
-| [PRD-304](plan/tickets/PRD-304.md) | bp-speech chart on CPU | **not deployed**, merged after the running candidate |
-| [SEC-060](plan/tickets/SEC-060.md) | Keycloak secrets no longer computable | **not deployed**, merged after the running candidate |
-| [SEC-163](plan/tickets/SEC-163.md) | The secrets store's Jobs | **not deployed**, merged after the running candidate |
-| [SEC-180](plan/tickets/SEC-180.md) | OpenBao snapshot backup to object storage | **not deployed**, merged after the running candidate |
-| [SEC-181](plan/tickets/SEC-181.md) | OpenBao restore drill: a known key is read back from a restored snapshot | **not deployed**, merged after the running candidate |
-| [SEC-190](plan/tickets/SEC-190.md) | Mounts, templated policies and generic roles | **not deployed**, merged after the running candidate |
-| [SEC-192](plan/tickets/SEC-192.md) | Producer identities and the simulation back end's own-path role | **not deployed**, merged after the running candidate |
-| [SEC-196](plan/tickets/SEC-196.md) | Hand-over identity sovereign-ops | **not deployed**, merged after the running candidate |
-| [SEC-200](plan/tickets/SEC-200.md) | Library chart and namespaced stores for platform namespaces | **not deployed**, merged after the running candidate |
-| [SEC-201](plan/tickets/SEC-201.md) | The birth Job writes a named key and an empty placeholder | **not deployed**, merged after the running candidate |
-| [SEC-205](plan/tickets/SEC-205.md) | Stores in Organization namespaces | **not deployed**, merged after the running candidate |
-| [SEC-211](plan/tickets/SEC-211.md) | Blueprint bp-secrets-store-csi and the injection negative check | **not deployed**, merged after the running candidate |
-| [SEC-212](plan/tickets/SEC-212.md) | First-party proof: the auth service reads its refresh-token signing secret from a mounted file | **not deployed**, merged after the running candidate |
-| [SEC-216](plan/tickets/SEC-216.md) | The umbrella chart depends on secrets-lib and every renderer of it builds its dependencies | **not deployed**, merged after the running candidate |
-| [SEC-217](plan/tickets/SEC-217.md) | secrets-lib writes a generated secret into a named namespace | **not deployed**, merged after the running candidate |
-| [SEC-218](plan/tickets/SEC-218.md) | Every kit slot whose chart renders a SecretProviderClass depends on bp-secrets-store-csi | **not deployed**, merged after the running candidate |
-| [SEC-219](plan/tickets/SEC-219.md) | A synced value of the secrets library takes a template and copies | **not deployed**, merged after the running candidate |
-| [SEC-226](plan/tickets/SEC-226.md) | A library value is seeded from the Secret that holds it today | **not deployed**, merged after the running candidate |
-| [SEC-227](plan/tickets/SEC-227.md) | The library inputs of every open secret roll-out | **not deployed**, merged after the running candidate |
-| [SEC-228](plan/tickets/SEC-228.md) | A library value given from outside: source external, no generator, no PushSecret | **not deployed**, merged after the running candidate |
-| [SEC-232](plan/tickets/SEC-232.md) | Roll-out: platform/valkey | **not deployed**, merged after the running candidate |
-| [SEC-237](plan/tickets/SEC-237.md) | Slot 08 names the namespaces of shared mounted values in peerTrust.birthNamespaces | **not deployed**, merged after the running candidate |
-| [SEC-239](plan/tickets/SEC-239.md) | powerdns-api-credentials carries helm.sh/resource-policy keep one release before SEC-235 | **not deployed**, merged after the running candidate |
+| [SEC-061](plan/tickets/SEC-061.md) | A sign-in succeeds while the node that runs a region's Keycloak is drained | **not deployed**, merged after the running candidate |
 | [SEC-246](plan/tickets/SEC-246.md) | Roll-out: products/chargeback master key | **not deployed**, merged after the running candidate |
-| [SEC-250](plan/tickets/SEC-250.md) | PKI engine, internal issuer and mesh issuer in the primary region and on a Sovereign of one region | **not deployed**, merged after the running candidate |
-| [SEC-251](plan/tickets/SEC-251.md) | Spike: how a secondary region's OpenBao has its intermediate signed by the primary | **not deployed**, merged after the running candidate |
-| [SEC-253](plan/tickets/SEC-253.md) | The metrics chart's object-store password is generated and read from an environment variable | **not deployed**, merged after the running candidate |
 | [SEC-254](plan/tickets/SEC-254.md) | A synced value of the library is seeded from the Secret that holds it today | **not deployed**, merged after the running candidate |
-| [SEC-261](plan/tickets/SEC-261.md) | Conformance test for External Secrets against OpenBao | **not deployed**, merged after the running candidate |
-| [SEC-335](plan/tickets/SEC-335.md) | Spike: injection route for each upstream chart | **not deployed**, merged after the running candidate |
-| [SEC-344](plan/tickets/SEC-344.md) | Upstream pods to injection: Grafana | **not deployed**, merged after the running candidate |
-| [SOV-163](plan/tickets/SOV-163.md) | The platform repositories Job runs in the primary region only and stops at once on a refused login | **not deployed**, merged after the running candidate |
-| [SOV-170](plan/tickets/SOV-170.md) | The Sovereign repository is seeded at bootstrap and serves the root | **not deployed**, merged after the running candidate |
-| [SOV-171](plan/tickets/SOV-171.md) | Check SOV-G01 retries its reads of a settling Flux and reads the registry file as YAML | **not deployed**, merged after the running candidate |
-| [SOV-231](plan/tickets/SOV-231.md) | The settled-roll pre-flight no longer offers its annotation override for a release the kit applies | **not deployed**, merged after the running candidate |
-| [SOV-721](plan/tickets/SOV-721.md) | The kit's k3s moves to v1.33.13+k3s2, whose node mirror serves imported images to its peers and gives up on a peer that does not answer | **not deployed**, merged after the running candidate |
-| [SOV-722](plan/tickets/SOV-722.md) | Spike: the k3s release that passes both registry-drain cases shared and silent-peer | **not deployed**, merged after the running candidate |
-| [SVC-180](plan/tickets/SVC-180.md) | Screens group by class; the dead branch goes | **not deployed**, merged after the running candidate |
-| [SVC-200](plan/tickets/SVC-200.md) | Catalogue edits may change card fields only | **not deployed**, merged after the running candidate |
-| [SVC-230](plan/tickets/SVC-230.md) | The wizard shows the generated kit list | **not deployed**, merged after the running candidate |
-| [SVC-260](plan/tickets/SVC-260.md) | provides, requires, the contract format, the registry and the install API | **not deployed**, merged after the running candidate |
-| [SVC-261](plan/tickets/SVC-261.md) | A request with two reuse bindings of one capability on one instance is refused before any write | **not deployed**, merged after the running candidate |
-| [SVC-270](plan/tickets/SVC-270.md) | In-cluster object storage and the capability probe | **not deployed**, merged after the running candidate |
-| [SVC-280](plan/tickets/SVC-280.md) | The dialog offers the implementation; capabilities routes | **not deployed**, merged after the running candidate |
 
 ## The environment: its events, installations and defects
 
-hw307 runs candidate `rc/20261121T141543Z-58e5874` (commit 58e5874) since 21 Nov 15:38 UTC, installed with 0 hand changes: ready at 14:29. Of the 22 repairs of main merged for the fires, [#7898](https://github.com/openova-io/openova/pull/7898), [#7906](https://github.com/openova-io/openova/pull/7906), [#7905](https://github.com/openova-io/openova/pull/7905), [#7904](https://github.com/openova-io/openova/pull/7904), [#7907](https://github.com/openova-io/openova/pull/7907), [#7910](https://github.com/openova-io/openova/pull/7910), [#7911](https://github.com/openova-io/openova/pull/7911), [#7913](https://github.com/openova-io/openova/pull/7913), [#7914](https://github.com/openova-io/openova/pull/7914), [#7915](https://github.com/openova-io/openova/pull/7915), [#7916](https://github.com/openova-io/openova/pull/7916), [#7917](https://github.com/openova-io/openova/pull/7917), [#7918](https://github.com/openova-io/openova/pull/7918), [#7919](https://github.com/openova-io/openova/pull/7919), [#7920](https://github.com/openova-io/openova/pull/7920), [#7921](https://github.com/openova-io/openova/pull/7921), [#7923](https://github.com/openova-io/openova/pull/7923), [#7924](https://github.com/openova-io/openova/pull/7924), [#7925](https://github.com/openova-io/openova/pull/7925), [#7926](https://github.com/openova-io/openova/pull/7926), [#7927](https://github.com/openova-io/openova/pull/7927), [#7928](https://github.com/openova-io/openova/pull/7928) are in the running candidate; all are on the environment.
+hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov 21:22 UTC, installed with 0 hand changes: fired at 21:22, not ready yet. Of the 22 repairs of main merged for the fires, [#7898](https://github.com/openova-io/openova/pull/7898), [#7906](https://github.com/openova-io/openova/pull/7906), [#7905](https://github.com/openova-io/openova/pull/7905), [#7904](https://github.com/openova-io/openova/pull/7904), [#7907](https://github.com/openova-io/openova/pull/7907), [#7910](https://github.com/openova-io/openova/pull/7910), [#7911](https://github.com/openova-io/openova/pull/7911), [#7913](https://github.com/openova-io/openova/pull/7913), [#7914](https://github.com/openova-io/openova/pull/7914), [#7915](https://github.com/openova-io/openova/pull/7915), [#7916](https://github.com/openova-io/openova/pull/7916), [#7917](https://github.com/openova-io/openova/pull/7917), [#7918](https://github.com/openova-io/openova/pull/7918), [#7919](https://github.com/openova-io/openova/pull/7919), [#7920](https://github.com/openova-io/openova/pull/7920), [#7921](https://github.com/openova-io/openova/pull/7921), [#7923](https://github.com/openova-io/openova/pull/7923), [#7924](https://github.com/openova-io/openova/pull/7924), [#7925](https://github.com/openova-io/openova/pull/7925), [#7926](https://github.com/openova-io/openova/pull/7926), [#7927](https://github.com/openova-io/openova/pull/7927), [#7928](https://github.com/openova-io/openova/pull/7928) are in the running candidate; all are on the environment.
 
-<details><summary>Every event on the environment (145), the installations and the hand-changed tasks</summary>
+<details><summary>Every event on the environment (149), the installations and the hand-changed tasks</summary>
 
 | Time (UTC) | Kind | What happened |
 |---|---|---|
@@ -660,6 +641,10 @@ hw307 runs candidate `rc/20261121T141543Z-58e5874` (commit 58e5874) since 21 Nov
 | 27 Nov 19:25 to 22:25 | gate run | A gate run on hw307 ended FAIL: J1 to J5 pass, 41 of 68 checks passed; it names candidate 20261127T164900Z-938186a. |
 | 28 Nov 13:14 to 14:52 | gate run | A gate run on hw307 ended FAIL: J1 to J5 pass, 43 of 71 checks passed; it names candidate 20261128T111058Z-e9c89fc. |
 | 28 Nov 15:39 to 16:59 | gate run | A gate run on hw307 ended FAIL: J1 to J5 pass, 45 of 71 checks passed; it names candidate 20261128T143131Z-5aa9ca3. |
+| 28 Nov 20:18 to 20:30 | wipe | The standing environment hw307 (installation 68559ee4797d6861, candidate 34 delivered in place 20:00) was wiped by candidate 34s engine (ecc8f98) from 20:18:39 to 20:30:14 after its final dumps were verified (20261128/final2, VERIFIED 880fcc96de98): tofuDestroyed true, verifiedZeroOrphans true, pdmReleased true, errors null; swept clean at 20:30:51: 0 leftovers, 0 record sets, one Elastic IP left (the bastion). |
+| 28 Nov 21:22 | fire | The standing environment hw307 was installed fresh with candidate 34 at 21:22 (the 201 at 21:23:50). A first fire at 20:55 passed the pre-flight but the engine answered 400 credentials.access_key required: candidate 34s engine reads the cloud credentials only from mounted files (CLD-106) and the parent fed them as environment variables; the prepared roll was repaired (hand change H1c: the existing credential Secret mounted as those files) and the second fire was accepted. Ready 22:38:22 (1 h 14 min 36 s), retry calls 0. |
+| 28 Nov 22:38 | ready | hw307 (candidate 20261128T193956Z-2a14ae1) read ready by the engine API: 2026-11-28T22:38:22Z (02:38 Muscat) by the engine API: startedAt 2026-11-28T21:23:46Z, time to ready 1 h 14 min 36 s; retryCalls []; me-east-215-a 65/65, me-east-215-b-1 65/65 |
+| 28 Nov 22:38 | restore | hw307's marketplace and billing data were restored from the verified final set of 28 Nov through the products' own APIs; a real browser: storefront: https://marketplace.hw307.omani.works/plans/ shows S 2.490, M 4.490, L 7.990, XL 13.990 OMR a month (read in a real browser 22:39-22:40 UTC, light and dark theme, 1440x900; "Prices as of 2026-11-28 — OpenOva plans"); console errors: none on the storefront; purchase walk: purchase walk: Plan (Choose M) -> Stack (Ghost added) -> Add-ons (subdomain showcase307.omani.rest available, Backup ticked) -> Topology (Single-region, FREE) -> Review: Ghost, M OMR 4.490 + Backup OMR 1.500 = OMR 5.990 a month, capped; stopped before Checkout. FINDING (again, as 23 Nov): the cart badge and "3 selected" count items of an earlier browser session while the review lists 1 app |
 
 | Installation | Runs | From (UTC) | To (UTC) | Tasks deployed on it |
 |---|---|---|---|---|
@@ -673,7 +658,8 @@ hw307 runs candidate `rc/20261121T141543Z-58e5874` (commit 58e5874) since 21 Nov
 | f755e9946aff2cc1 | `rc/20261120T181443Z-b12cae1` | 20 Nov 19:51 | 20 Nov 23:55 | see the burndown |
 | a830d17b0c7943cd | `rc/20261121T000707Z-9a080ac` | 21 Nov 00:40 | 21 Nov 09:06 | see the burndown |
 | f0e5214e8367d994 | `rc/20261121T082107Z-da6a872` | 21 Nov 09:38 | 21 Nov 15:09 | see the burndown |
-| 3f83959f21abc560 | `rc/20261121T141543Z-58e5874` | 21 Nov 15:38 | running | 479 |
+| 3f83959f21abc560 | `rc/20261121T141543Z-58e5874` | 21 Nov 15:38 | running | see the burndown |
+| 4f3fb2986edc3756 | `rc/20261128T193956Z-2a14ae1` | 28 Nov 21:22 | running | 610 |
 
 | Task | Defect on this installation | Repair on main |
 |---|---|---|
@@ -682,25 +668,25 @@ hw307 runs candidate `rc/20261121T141543Z-58e5874` (commit 58e5874) since 21 Nov
 
 ## Right now
 
-Measured from GitHub at 00:01 UTC on 29 November 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 00:31 UTC on 29 November 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
-| **Overall completion** | **56.7%** of the tasks are merged (612 of 1080). By effort that is 55.2% (440 of 797 agent-hours). Proven on a live environment: 3 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
-| **Estimated time still needed** | About **936 running hours** until every task is merged (about 39 days if the agents run day and night). About **936 running hours** until every task is also proven on an environment. Agent effort still to spend: about 357 agent-hours. |
-| How the estimate is made | Merged: 468 tasks are left; the last 12 hours merged 0.5 tasks an hour, lab results not counted, which gives 936 hours; the longest row of tasks that must follow one another is 24 long, at about 2 hours each, which gives 48 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
-| **Tokens used so far** | **50.8 billion** tokens, nearly all of them since 11 November: 3.2 billion to design the plan and 47.6 billion to carry it out so far. Of the total, 49.0 billion are re-reads of text the models had already read once, which is the cheap kind; 1597 million are text read for the first time and 215 million are text the models wrote. By model: Opus 5.5 40.6 billion, Fable 5.2 10.1 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $23,900. |
-| **Tokens still expected** | About **39 billion** more until every task is merged, which makes about 89 billion in all; 57% of that is spent. Basis: carrying out the plan has used 108 million tokens for each agent-hour of merged work, and 357 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **37%** of this week's allowance, 84 hours into the week (the week runs from 25 Nov 12:00 to 2 Dec 12:00 UTC). Over the last 6.0 hours the usage meter rose by 9 points. At that rise this account's allowance is used up around **30 Nov 17:00 UTC**, 2 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **3 accounts**; measured from the tokens of the last 24 hours it is 0.7. The two do not agree: the tokens counted on this machine explain about 26% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 2.1 weekly allowances by the token measure. |
-| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 17 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
-| Tasks merged to the main branch | **612 of 1080** |
-| Tasks with a written ticket | 586 |
-| Being worked on by an agent now | AIP-116 ([#9146](https://github.com/openova-io/openova/pull/9146)), BSS-070 ([#8622](https://github.com/openova-io/openova/pull/8622)), CLD-122 ([#8874](https://github.com/openova-io/openova/pull/8874)), FND-038 ([#9153](https://github.com/openova-io/openova/pull/9153)), FND-107, FND-141 ([#9148](https://github.com/openova-io/openova/pull/9148)), FND-192, NET-055, PRD-800, SEC-061 ([#9147](https://github.com/openova-io/openova/pull/9147)), SEC-127, SEC-225 ([#9176](https://github.com/openova-io/openova/pull/9176)), SEC-255, SEC-258, SOV-338, SOV-760 ([#9006](https://github.com/openova-io/openova/pull/9006)), SVC-185 ([#9142](https://github.com/openova-io/openova/pull/9142)) |
+| **Overall completion** | **56.8%** of the tasks are merged (613 of 1080). By effort that is 55.3% (441 of 797 agent-hours). Proven on a live environment: 3 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
+| **Estimated time still needed** | About **801 running hours** until every task is merged (about 33 days if the agents run day and night). About **801 running hours** until every task is also proven on an environment. Agent effort still to spend: about 356 agent-hours. |
+| How the estimate is made | Merged: 467 tasks are left; the last 12 hours merged 0.6 tasks an hour, lab results not counted, which gives 801 hours; the longest row of tasks that must follow one another is 23 long, at about 2 hours each, which gives 46 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
+| **Tokens used so far** | **50.8 billion** tokens, nearly all of them since 11 November: 3.2 billion to design the plan and 47.6 billion to carry it out so far. Of the total, 49.0 billion are re-reads of text the models had already read once, which is the cheap kind; 1598 million are text read for the first time and 215 million are text the models wrote. By model: Opus 5.5 40.7 billion, Fable 5.2 10.1 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $23,900. |
+| **Tokens still expected** | About **38 billion** more until every task is merged, which makes about 89 billion in all; 57% of that is spent. Basis: carrying out the plan has used 108 million tokens for each agent-hour of merged work, and 356 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **38%** of this week's allowance, 85 hours into the week (the week runs from 25 Nov 12:00 to 2 Dec 12:00 UTC). Over the last 6.0 hours the usage meter rose by 8 points. At that rise this account's allowance is used up around **30 Nov 22:00 UTC**, 2 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **3 accounts**; measured from the tokens of the last 24 hours it is 0.7. The two do not agree: the tokens counted on this machine explain about 31% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 2.1 weekly allowances by the token measure. |
+| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 16 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
+| Tasks merged to the main branch | **613 of 1080** |
+| Tasks with a written ticket | 587 |
+| Being worked on by an agent now | AIP-116 ([#9146](https://github.com/openova-io/openova/pull/9146)), BSS-070 ([#8622](https://github.com/openova-io/openova/pull/8622)), CLD-122 ([#8874](https://github.com/openova-io/openova/pull/8874)), FND-038 ([#9153](https://github.com/openova-io/openova/pull/9153)), FND-107, FND-141 ([#9148](https://github.com/openova-io/openova/pull/9148)), FND-192, NET-055, PRD-800, SEC-127, SEC-225 ([#9176](https://github.com/openova-io/openova/pull/9176)), SEC-255 ([#9180](https://github.com/openova-io/openova/pull/9180)), SEC-258 ([#9179](https://github.com/openova-io/openova/pull/9179)), SOV-338, SOV-760 ([#9006](https://github.com/openova-io/openova/pull/9006)), SVC-185 ([#9142](https://github.com/openova-io/openova/pull/9142)) |
 | Lab-test results waiting to merge | none |
 | Lab tests started, each on its own branch in CI | 32: ACC-020, ACC-030, AIP-010, AIP-020, AIP-030, CLD-050, CLD-055, CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, CTL-050, CTL-055, INF-030, MIG-020, MIG-050, NET-270, PRD-040, PRD-060, PRD-070, PRD-080, SEC-130, SEC-140, SEC-280, SEC-335, SOV-060, SOV-722, SVC-120, SVC-210, SVC-340 |
-| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 54, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 5 |
-| Proven on the live environment hw307 | **3** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261121T141543Z-58e5874`, which holds 479 of the 612 merged tasks. |
-| Milestone: replacement mothership on Hetzner (SOV-920) | 48 tasks before it are not merged yet. The three proofs it needs: SOV-810 open, SOV-820 open, CLD-182 open. The founder is told on issue #7087 when it starts. |
+| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 54, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 6 |
+| Proven on the live environment hw307 | **3** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261128T193956Z-2a14ae1`, which holds 610 of the 613 merged tasks. |
+| Milestone: replacement mothership on Hetzner (SOV-920) | 47 tasks before it are not merged yet. The three proofs it needs: SOV-810 open, SOV-820 open, CLD-182 open. The founder is told on issue #7087 when it starts. |
 | Board with every task as a card | [github.com/orgs/openova-io/projects/2](https://github.com/orgs/openova-io/projects/2) |
 
 ### Burndown in story points
@@ -711,14 +697,14 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 
 | | |
 |---|---|
-| **Work left** | **1,519 points**. Not yet merged, of 3,215 points in the plan; 1,696 merged. |
-| **Tasks not yet merged** | **468**. Of 1,080 tasks in the plan; 612 merged. |
+| **Work left** | **1,514 points**. Not yet merged, of 3,215 points in the plan; 1,701 merged. |
+| **Tasks not yet merged** | **467**. Of 1,080 tasks in the plan; 613 merged. |
 | **Scope growth** | **+29% in 16 days**. +728 points since the start, from 2,487 to 3,215; 248 tasks added, +639 points; 11 dropped, -28 points; 63 open tasks re-sized, +117 points; 31 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,206 points**. 1,077 tasks, deployed meaning in the commit the environment runs (candidate rc/20261121T141543Z-58e5874), measured at 29 Nov 00:01 UTC; not merged: 468 tasks, 1,519 points; merged, not deployed: 133 tasks, 402 points; deployed, not validated: 476 tasks, 1,285 points; validated: 3 tasks. |
+| **Not yet validated on the environment** | **3,206 points**. 1,077 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 29 Nov 00:31 UTC; not merged: 467 tasks, 1,514 points; merged, not deployed: 3 tasks, 9 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
 | **Projected end** | **20 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
 | **Velocity, last 3 days** | **72 points a day**. 215 points (76 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
-| **Not yet merged, by size** | **44 XS, 215 S, 209 M**. XS: 44 tasks, 44 points; S: 215 tasks, 430 points; M: 209 tasks, 1,045 points. |
+| **Not yet merged, by size** | **44 XS, 215 S, 208 M**. XS: 44 tasks, 44 points; S: 215 tasks, 430 points; M: 208 tasks, 1,040 points. |
 
 | Day (UTC) | Scope, points | Work left, points | Ideal, points | Tasks merged | Points merged | Tasks added | Scope change, points |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -740,7 +726,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 26 Nov | 3,096 | 1,561 | 0 | 19 | 54 | 17 | +33 |
 | 27 Nov | 3,205 | 1,555 | 0 | 39 | 115 | 39 | +109 |
 | 28 Nov | 3,215 | 1,519 | 0 | 18 | 46 | 5 | +10 |
-| 29 Nov, to 00:01 | 3,215 | 1,519 | 0 | 0 | 0 | 0 | +0 |
+| 29 Nov, to 00:31 | 3,215 | 1,514 | 0 | 1 | 5 | 0 | +0 |
 
 <details><summary>Rises of the scope by 10 points or more: 31 (the dots on the grey line)</summary>
 
@@ -805,24 +791,24 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 26 Nov | 24 | 19 | 54 | 1.198 | 6,176 | 63.1 | 22.2 |
 | 27 Nov | 24 | 39 | 115 | 2.764 | 14,152 | 70.9 | 24.0 |
 | 28 Nov | 24 | 18 | 46 | 1.516 | 8,325 | 84.2 | 32.9 |
-| 29 Nov, so far | 0 | 0 | 0 | 0.000 | 1 | none merged | none merged |
+| 29 Nov, so far | 1 | 1 | 5 | 0.019 | 93 | 19.1 | 3.8 |
 | Average of the last 72 hours | 72 | 76 | 72 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
-How it is measured. Scope is the published plan on main as it stood at each of its 426 commits so far, the last at 28 Nov 23:58 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
+How it is measured. Scope is the published plan on main as it stood at each of its 427 commits so far, the last at 29 Nov 00:15 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 00:01 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261121T141543Z-58e5874` since 21 Nov 15:38 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 00:00 UTC on 29 November.
+Read from git and the gate records on main at 00:31 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 00:30 UTC on 29 November.
 
 | | Tasks |
 |---|---|
-| Merged tasks | 612 |
-| **Deployed**: in the commit the environment runs, not yet tested | **479** |
-| — of the merged, proven on a running environment (a test or a browser) | 308 |
+| Merged tasks | 613 |
+| **Deployed**: in the commit the environment runs, not yet tested | **610** |
+| — of the merged, proven on a running environment (a test or a browser) | 309 |
 | — of the merged, proven only by a fresh installation | 102 |
 | **Validated**: passed the acceptance gate twice | **3** |
-| Merged after the commit the environment runs, **not deployed** | **133** |
+| Merged after the commit the environment runs, **not deployed** | **3** |
 
 | Release to the installation wiped on 14 Nov 21:34 UTC | When | Running now (checked) | Tasks it carried | Seen working there, before the wipe | Evidence |
 |---|---|---|---|---|---|
@@ -830,16 +816,16 @@ Read from git and the gate records on main at 00:01 UTC. A task counts as deploy
 
 | Region | Releases ready | Switched off on purpose | Not ready | Umbrella chart | Images running |
 |---|---|---|---|---|---|
-| a | 65 of 65 | 4 | none | 1.4.2422 | catalyst-api `ecc8f98`, catalyst-ui `ecc8f98`, marketplace `495fbc1` |
+| a | 62 of 64 | 5 | **2**: flux-system/bp-chargeback, flux-system/bp-openova-mcp | 1.4.2422 | catalyst-api `ecc8f98`, catalyst-ui `ecc8f98`, marketplace `495fbc1` |
 | b | 61 of 61 | 8 | none | 1.4.2422 | none of the console images run in this region |
 
-Not deployed (133): ACC-010, ACC-101, ACC-102, ACC-103, ACC-106, ACC-113, ACC-114, AIP-106, AIP-109, AIP-115, AIP-156, AIP-157, AIP-158, BSS-071, CLD-068, CLD-106, CLD-121, CLD-125, CLD-166, CMP-020, CMP-021, CMP-022, CMP-023, CMP-024, CMP-032, CMP-041, CMP-042, CMP-043, CMP-058, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-067, CMP-071, CMP-075, CMP-077, CMP-078, CMP-079, CMP-084, CMP-086, CMP-087, CMP-089, CMP-094, CMP-095, CTL-170, CTL-172, CTL-232, CTL-242, CTL-800, CTL-815, CTL-820, FND-042, FND-043, FND-044, FND-045, FND-046, FND-132, FND-133, FND-134, FND-161, FND-162, FND-163, FND-164, FND-165, FND-183, FND-184, FND-191, FND-192, FND-201, FND-202, FND-208, INF-054, INF-350, NET-081, NET-185, NET-187, NET-191, NET-192, NET-195, NET-196, NET-222, NET-253, NET-322, NET-331, PRD-050, PRD-201, PRD-304, SEC-060, SEC-163, SEC-180, SEC-181, SEC-190, SEC-192, SEC-196, SEC-200, SEC-201, SEC-205, SEC-211, SEC-212, SEC-216, SEC-217, SEC-218, SEC-219, SEC-226, SEC-227, SEC-228, SEC-232, SEC-237, SEC-239, SEC-246, SEC-250, SEC-251, SEC-253, SEC-254, SEC-261, SEC-335, SEC-344, SOV-163, SOV-170, SOV-171, SOV-231, SOV-721, SOV-722, SVC-180, SVC-200, SVC-230, SVC-260, SVC-261, SVC-270, SVC-280.
+Not deployed (3): SEC-061, SEC-246, SEC-254.
 
-Since the wipe of 14 Nov 21:34 UTC the environment is installed from release candidates cut from main and updated in place by delivering a newer candidate through the product's release route; it runs `rc/20261121T141543Z-58e5874` now, and a merged task reaches it with the next candidate that holds it. The release in the table above ran on the installation that was wiped.
+Since the wipe of 14 Nov 21:34 UTC the environment is installed from release candidates cut from main and updated in place by delivering a newer candidate through the product's release route; it runs `rc/20261128T193956Z-2a14ae1` now, and a merged task reaches it with the next candidate that holds it. The release in the table above ran on the installation that was wiped.
 
 ### Is it real? Delivery and quality, measured
 
-A merged task has passed its checks in CI. It counts as **validated** only when the acceptance gate has passed twice on the installation that runs it. Today **3 of the 612** merged tasks are validated. hw307 runs candidate `rc/20261121T141543Z-58e5874` of main since 21 Nov 15:38 UTC, which holds 479 of the 612 merged tasks: they are deployed; 3 of them are validated by the gate tool's verdict, as no pair of gate runs was made on what runs there. The figures below are taken from GitHub and from main by script.
+A merged task has passed its checks in CI. It counts as **validated** only when the acceptance gate has passed twice on the installation that runs it. Today **3 of the 613** merged tasks are validated. hw307 runs candidate `rc/20261128T193956Z-2a14ae1` of main since 28 Nov 21:22 UTC, which holds 610 of the 613 merged tasks: they are deployed; 3 of them are validated by the gate tool's verdict, as no pair of gate runs was made on what runs there. The figures below are taken from GitHub and from main by script.
 
 ![From plan to proof: how many tasks reached each stage](dashboard/funnel.svg)
 
@@ -847,10 +833,10 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 |---|---|---|
 | In the plan | 1080 | 797 |
 | Ticket written | 626 | 450 |
-| Merged to main | 612 | 440 |
+| Merged to main | 613 | 441 |
 | — of these: final at merge (a document, a guard, a check) | 135 | 89 |
-| — of these: need proof on an environment | 477 | 350 |
-| Deployed: running on hw307, in the commit it runs | 479 | 341 |
+| — of these: need proof on an environment | 478 | 351 |
+| Deployed: running on hw307, in the commit it runs | 610 | 438 |
 | Validated: passed the acceptance gate twice | 3 | 2 |
 
 **What kind of work is merged.** If the merged work were mostly records and checks while the plan is mostly product, the bars would differ.
@@ -859,7 +845,7 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 
 | Kind of work | Merged: share of effort | Merged: tasks | Whole plan: share of effort | Whole plan: tasks |
 |---|---|---|---|---|
-| Product changes | 53% | 315 | 64% | 667 |
+| Product changes | 53% | 316 | 64% | 667 |
 | Dead code removed | 10% | 63 | 9% | 108 |
 | Guards and tests | 21% | 129 | 17% | 188 |
 | Records and decisions | 16% | 105 | 10% | 117 |
@@ -868,16 +854,17 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 |---|---|---|
 | The plan's own checks (242) by state | 167 not-built, 24 expected-fail, 51 required | A check is the plan's definition of done for a capability. "required" means it must pass on a fresh install; none has been run on one yet. |
 | Acceptance commands of merged tasks, run again on main (2026-11-13 19:00 UTC, commit b44ef5300) | **842 of 891** still pass. 49 do not: 45 replaced on purpose by a later task, 4 broken by a later merge, 0 not yet explained. 30 more compare a change with its base and can only run on the pull request. | A command that passed on its pull request and fails on today's main was either replaced by plan or broken by a later merge. Each failure is explained by name. |
-| Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1083 (1.8%); 29 Nov: 0 red of 0 (0.0%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
-| Times an executor stopped and reported a ticket or main as wrong | 69 reports on 58 tasks, against 612 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
-| Lines changed on main since the plan started | Product code and configuration: +225,778 −137,947; Tests: +185,128 −33,424; Checks and tooling: +59,965 −6,189; Plan, tickets and documents: +1,083,471 −9,731; Other: +22,118 −2,527 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
-| Fresh install from main: did it start, how long, how many releases ready | **10 fires from candidates of main**: fire 1 at 14 Nov 22:19 UTC, fire 1 failed at 22:22; fire 2 at 15 Nov 04:53 UTC, fire 2 stuck at 05:42; fire 3 at 15 Nov 15:58 UTC; fire 4 at 19 Nov 17:36 UTC, fire 4 chain stuck at 20:28; test install 1 (hw308) at 20 Nov 09:20 UTC, hw308 cutover stopped at step 3 at 11:30; test install 2 (hw309) at 20 Nov 14:21 UTC; test install 3 (hw310) at 20 Nov 19:51 UTC, hw310 chain stopped at step 8 at 22:31; test install 4 (hw311) at 21 Nov 00:40 UTC; test install 5 (hw312) at 21 Nov 09:38 UTC, hw312 cutover stuck at step 3 at 12:06; hw307 fresh install (candidate 22) at 21 Nov 15:38 UTC. None finished by itself; the events are at the top of this page. | The only proof that the merged first-boot changes work together. |
+| Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 0 red of 37 (0.0%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
+| Times an executor stopped and reported a ticket or main as wrong | 69 reports on 58 tasks, against 613 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
+| Lines changed on main since the plan started | Product code and configuration: +225,822 −137,947; Tests: +186,198 −33,424; Checks and tooling: +59,965 −6,189; Plan, tickets and documents: +1,084,328 −9,714; Other: +22,118 −2,527 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
+| Fresh install from main: did it start, how long, how many releases ready | **11 fires from candidates of main**: fire 1 at 14 Nov 22:19 UTC, fire 1 failed at 22:22; fire 2 at 15 Nov 04:53 UTC, fire 2 stuck at 05:42; fire 3 at 15 Nov 15:58 UTC; fire 4 at 19 Nov 17:36 UTC, fire 4 chain stuck at 20:28; test install 1 (hw308) at 20 Nov 09:20 UTC, hw308 cutover stopped at step 3 at 11:30; test install 2 (hw309) at 20 Nov 14:21 UTC; test install 3 (hw310) at 20 Nov 19:51 UTC, hw310 chain stopped at step 8 at 22:31; test install 4 (hw311) at 21 Nov 00:40 UTC; test install 5 (hw312) at 21 Nov 09:38 UTC, hw312 cutover stuck at step 3 at 12:06; hw307 fresh install (candidate 22) at 21 Nov 15:38 UTC; hw307 fresh install (candidate 34) at 28 Nov 21:22 UTC. None finished by itself; the events are at the top of this page. | The only proof that the merged first-boot changes work together. |
 | Acceptance suite and walk on that install | **not run twice on the running installation yet** | That a person can do the thing: the five pillars. |
 
 ### The last 25 merged tasks
 
 | Merged (UTC) | Task | What it did | Pull request |
 |---|---|---|---|
+| 29 Nov 00:19 | [SEC-061](plan/tickets/SEC-061.md) | fix(keycloak): a sign-in succeeds while the node that runs the Keycloak of a region is drained | [#9147](https://github.com/openova-io/openova/pull/9147) |
 | 28 Nov 21:26 | [SEC-246](plan/tickets/SEC-246.md) | refactor(chargeback): the engine reads its master key from the mounted file app-encryption-key | [#9167](https://github.com/openova-io/openova/pull/9167) |
 | 28 Nov 21:25 | [SEC-254](plan/tickets/SEC-254.md) | fix(secrets-lib): a synced value of the library is seeded from the Secret that holds it today | [#9168](https://github.com/openova-io/openova/pull/9168) |
 | 28 Nov 18:07 | [SVC-261](plan/tickets/SVC-261.md) | fix(api): a request with two reuse bindings of one capability on one instance is refused before any write | [#9151](https://github.com/openova-io/openova/pull/9151) |
@@ -902,11 +889,10 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 | 27 Nov 20:47 | [SEC-219](plan/tickets/SEC-219.md) | fix(secrets-lib): a synced value takes a template, copies in its namespace and joined values | [#9073](https://github.com/openova-io/openova/pull/9073) |
 | 27 Nov 20:19 | [CMP-042](plan/tickets/CMP-042.md) | feat(compliance): the per-cluster ComplianceModel loader of catalyst-api and check CMP-G03 | [#9021](https://github.com/openova-io/openova/pull/9021) |
 | 27 Nov 19:14 | [SEC-163](plan/tickets/SEC-163.md) | fix(openbao): the PKI bootstrap Job leaves nothing behind and the restore drill scratch store can write its snapshot | [#9061](https://github.com/openova-io/openova/pull/9061) |
-| 27 Nov 19:06 | [CLD-068](plan/tickets/CLD-068.md) | fix(crossplane): a cloud adoption Workspace recovers after a plan that timed out | [#9062](https://github.com/openova-io/openova/pull/9062) |
 
 ### Merged changes a user can see
 
-Of the 612 merged tasks, 135 are documents, decisions and checks that change no running product. The tasks below change a screen. The last column says whether the change has been seen working on hw307. The record of the walk, with screenshots, is [screenshots/north-star](screenshots/north-star/README.md).
+Of the 613 merged tasks, 135 are documents, decisions and checks that change no running product. The tasks below change a screen. The last column says whether the change has been seen working on hw307. The record of the walk, with screenshots, is [screenshots/north-star](screenshots/north-star/README.md).
 
 | Task | What changes on the screen | Pull request | On hw307 |
 |---|---|---|---|
@@ -1063,7 +1049,7 @@ Of the 612 merged tasks, 135 are documents, decisions and checks that change no 
 | [ACC-102](plan/tickets/ACC-102.md) | The web application, its database, the seed Job and the CronJob leave the chart | [#8849](https://github.com/openova-io/openova/pull/8849) |
 | [ACC-103](plan/tickets/ACC-103.md) | The target and grant kinds, their controller and the grant life cycle | [#8858](https://github.com/openova-io/openova/pull/8858) |
 
-A further 330 merged tasks change a running service without a screen of their own; they are proven by a test on the environment.
+A further 331 merged tasks change a running service without a screen of their own; they are proven by a test on the environment.
 
 
 
@@ -1089,9 +1075,9 @@ Against the target of this plan, that work stands at **24% built** across the 14
 | | |
 |---|---|
 | Built before the baseline | **24%** of the target, by the code audit |
-| Tasks of the plan delivered since | **612 of 1080** |
+| Tasks of the plan delivered since | **613 of 1080** |
 | Epics in the backlog | 101, plus single fixes in 14 areas |
-| Still to spend | about 357 agent-hours and 358 million tokens |
+| Still to spend | about 356 agent-hours and 357 million tokens |
 | Last feature done, six agents in parallel | about 30 Nov (268 running hours at 16 a day) |
 | Releases | 58 updates of the environment and 11 fresh installs |
 
@@ -1099,7 +1085,7 @@ Against the target of this plan, that work stands at **24% built** across the 14
 
 The length of a bar is the size of that area, so a long bar is a big area and a short bar a small one. Dark blue is what was already built on 12 November. Green is what has been merged since. Grey is still to do. Sizes are in agent-hours: the green and grey parts are the plan's own estimate; the dark part is scaled from the audit percentage, so it is an estimate of size, not a record of hours spent.
 
-All 14 areas together: 24% was built before the baseline, and the target is now 65.9% built. 440 agent-hours of the plan are merged and 357 are still to do.
+All 14 areas together: 24% was built before the baseline, and the target is now 66.0% built. 441 agent-hours of the plan are merged and 356 are still to do.
 
 ![Progress per product area, to scale](dashboard/progress.svg)
 
@@ -1109,7 +1095,7 @@ All 14 areas together: 24% was built before the baseline, and the target is now 
 | Independent Sovereign | 25% | 69 of 117 | 49 | 37 | 10% |
 | Delivery engine | 23% | 105 of 123 | 72 | 14 | 4% |
 | Multi-cloud | 29% | 55 of 92 | 39 | 28 | 8% |
-| Security and secrets | 10% | 62 of 109 | 46 | 34 | 10% |
+| Security and secrets | 10% | 63 of 109 | 46 | 33 | 9% |
 | Console and change through Git | 25% | 48 of 92 | 34 | 32 | 9% |
 | Billing | 60% | 11 of 43 | 7 | 27 | 8% |
 | Compliance | 28% | 42 of 74 | 30 | 25 | 7% |
@@ -1138,7 +1124,7 @@ The number for now is the start score plus the share of the remaining distance t
 |---|---|---|---:|---:|---:|---:|---|
 | **Independent Sovereign** (25 → 68) | Installs and runs in two regions, but still depends on its parent after hand-over. | Local from first boot, owns its keys, upgrades in place, can create a child Sovereign. | 9 | 117 | 37 | 37 | 25 Nov |
 | **Multi-cloud** (29 → 70) | Runs on the National Cloud and one other cloud by special cases in shared code. | A cloud is a pack of files behind one contract. A second cloud and a hyperscaler proven. Managed Kubernetes as an option. | 13 | 92 | 28 | 28 | 29 Nov |
-| **Security and secrets** (10 → 61) | The vault runs, but every application credential is still stored in etcd. | Credentials are mounted from the vault into the running workload. Urgent holes closed first. | 7 | 109 | 34 | 34 | 29 Nov |
+| **Security and secrets** (10 → 63) | The vault runs, but every application credential is still stored in etcd. | Credentials are mounted from the vault into the running workload. Urgent holes closed first. | 7 | 109 | 33 | 33 | 29 Nov |
 | **Network and zones** (42 → 77) | The data plane is sound. The network is open by default. | Deny by default, mesh declared in Git, edge nodes and a load balancer per region. | 6 | 99 | 28 | 28 | 30 Nov |
 | **Console and change through Git** (25 → 64) | Delivery goes through Git. Most console actions write straight to the cluster. | Every change is a commit. Screens update by push. | 2 | 92 | 32 | 32 | 30 Nov |
 | **Service catalogue** (35 → 87) | The bootstrap kit is real. Users cannot choose a cloud's native service. | Every Blueprint has a class. Object storage and PostgreSQL offered as native or self-hosted. | 3 | 52 | 8 | 8 | 25 Nov |
@@ -1197,7 +1183,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 </details>
 
-<details><summary><b>Security and secrets</b>: 7 epics, 109 tasks, 34 agent-hours, done by 29 Nov</summary>
+<details><summary><b>Security and secrets</b>: 7 epics, 109 tasks, 33 agent-hours, done by 29 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1208,7 +1194,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Vault upgraded, its seal out of etcd | 6 | 5 | 0.9 | 0.9 | 19 Nov | 19 Nov |
 | Injection rolled out: remaining charts | 6 | 1 | 3.0 | 2.9 | 13 Nov | 22 Nov |
 | External Secrets upgrade | 3 | 1 | 1.6 | 1.6 | 25 Nov | 25 Nov |
-| Security: urgent fixes and hardening, one by one | 71 | 49 | 16.2 | 16.1 | 13 Nov | 29 Nov |
+| Security: urgent fixes and hardening, one by one | 71 | 50 | 15.2 | 15.1 | 13 Nov | 29 Nov |
 
 </details>
 
@@ -1378,7 +1364,7 @@ A product change ships in an **update** of the running environment (R). A change
 
 How tickets are proven: 104 in a browser as an end user (Playwright with a screenshot), 592 by a test on the environment, 218 by a fresh install, 166 in CI only.
 
-<details><summary><b>R-001</b> Update of hw307 · 14 tickets · about 13 Nov</summary>
+<details><summary><b>R-001</b> Update of hw307 · 13 tickets · about 13 Nov</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1392,7 +1378,6 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 | MIG-020 | Spike: the disk-library read path and change tracking | test on the environment |
 | MIG-040 | Spike: address preservation while a subnet is split | test on the environment |
 | NET-134 | Mesh role on the PKI engine and the issuer sovereign-mesh-ca | test on the environment |
-| SEC-061 | A sign-in succeeds while the node that runs a region's Keycloak is drained | test on the environment |
 | SEC-225 | A value read in another namespace is written through by its producer | test on the environment |
 | SEC-242 | Roll-out: platform/stalwart-tenant | test on the environment |
 | SOV-760 | Kit keys are set by commit and at provisioning | test on the environment |
@@ -1516,7 +1501,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-008</b> Update of hw308 · 1 tickets · about 15 Nov · waits for F-01, R-001, R-002, R-007</summary>
+<details><summary><b>R-008</b> Update of hw308 · 1 tickets · about 15 Nov · waits for F-01, R-002, R-007</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1733,7 +1718,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-021</b> Update of hw311 · 6 tickets · about 19 Nov · waits for F-04, R-001, R-002</summary>
+<details><summary><b>R-021</b> Update of hw311 · 6 tickets · about 19 Nov · waits for F-04, R-002</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1898,7 +1883,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-032</b> Update of hw313 · 7 tickets · about 23 Nov · waits for R-003, R-013, R-022, R-026, R-027, R-031 and 4 earlier</summary>
+<details><summary><b>R-032</b> Update of hw313 · 7 tickets · about 23 Nov · waits for R-003, R-013, R-022, R-026, R-027, R-031 and 3 earlier</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2050,7 +2035,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>F-08</b> Fresh install, creates hw315 · 9 tickets · about 25 Nov · waits for R-005, R-032, R-033, R-036, R-037, R-039 and 4 earlier</summary>
+<details><summary><b>F-08</b> Fresh install, creates hw315 · 9 tickets · about 25 Nov · waits for R-005, R-032, R-033, R-036, R-037, R-039 and 3 earlier</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2066,7 +2051,7 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-042</b> Update of hw315 · 5 tickets · about 25 Nov · waits for F-01, R-001, R-039, R-041</summary>
+<details><summary><b>R-042</b> Update of hw315 · 5 tickets · about 25 Nov · waits for F-01, R-039, R-041</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2338,6 +2323,6 @@ How tickets are proven: 104 in a browser as an end user (Playwright with a scree
 
 ## Delivered since the baseline
 
-`ACC-010`, `ACC-020`, `ACC-030`, `ACC-040`, `ACC-050`, `ACC-060`, `ACC-101`, `ACC-102`, `ACC-103`, `ACC-106`, `ACC-113`, `ACC-114`, `AIP-010`, `AIP-020`, `AIP-030`, `AIP-031`, `AIP-040`, `AIP-041`, `AIP-042`, `AIP-050`, `AIP-060`, `AIP-070`, `AIP-101`, `AIP-102`, `AIP-103`, `AIP-104`, `AIP-105`, `AIP-106`, `AIP-108`, `AIP-109`, `AIP-111`, `AIP-112`, `AIP-113`, `AIP-114`, `AIP-115`, `AIP-120`, `AIP-130`, `AIP-131`, `AIP-150`, `AIP-151`, `AIP-152`, `AIP-153`, `AIP-154`, `AIP-155`, `AIP-156`, `AIP-157`, `AIP-158`, `AIP-201`, `AIP-221`, `AIP-222`, `AIP-223`, `AIP-224`, `AIP-225`, `AIP-227`, `AIP-229`, `AIP-250`, `BSS-010`, `BSS-020`, `BSS-030`, `BSS-035`, `BSS-040`, `BSS-050`, `BSS-060`, `BSS-071`, `BSS-141`, `BSS-S1`, `BSS-S2`, `CLD-010`, `CLD-021`, `CLD-022`, `CLD-023`, `CLD-030`, `CLD-040`, `CLD-050`, `CLD-055`, `CLD-061`, `CLD-062`, `CLD-063`, `CLD-064`, `CLD-065`, `CLD-066`, `CLD-067`, `CLD-068`, `CLD-070`, `CLD-071`, `CLD-075`, `CLD-076`, `CLD-080`, `CLD-086`, `CLD-087`, `CLD-089`, `CLD-090`, `CLD-091`, `CLD-092`, `CLD-093`, `CLD-094`, `CLD-101`, `CLD-102`, `CLD-103`, `CLD-104`, `CLD-105`, `CLD-106`, `CLD-108`, `CLD-109`, `CLD-111`, `CLD-112`, `CLD-113`, `CLD-114`, `CLD-115`, `CLD-116`, `CLD-121`, `CLD-125`, `CLD-131`, `CLD-132`, `CLD-133`, `CLD-134`, `CLD-141`, `CLD-142`, `CLD-161`, `CLD-166`, `CLD-185`, `CLD-211`, `CMP-005`, `CMP-010`, `CMP-012`, `CMP-014`, `CMP-016`, `CMP-020`, `CMP-021`, `CMP-022`, `CMP-023`, `CMP-024`, `CMP-030`, `CMP-032`, `CMP-036`, `CMP-041`, `CMP-042`, `CMP-043`, `CMP-058`, `CMP-061`, `CMP-062`, `CMP-063`, `CMP-064`, `CMP-065`, `CMP-066`, `CMP-067`, `CMP-071`, `CMP-073`, `CMP-075`, `CMP-077`, `CMP-078`, `CMP-079`, `CMP-084`, `CMP-086`, `CMP-087`, `CMP-089`, `CMP-094`, `CMP-095`, `CMP-S1`, `CMP-S2`, `CMP-S3`, `CMP-S4`, `CMP-S5`, `CMP-S6`, `CTL-010`, `CTL-020`, `CTL-025`, `CTL-030`, `CTL-035`, `CTL-038`, `CTL-039`, `CTL-040`, `CTL-041`, `CTL-044`, `CTL-045`, `CTL-050`, `CTL-055`, `CTL-060`, `CTL-061`, `CTL-110`, `CTL-112`, `CTL-150`, `CTL-151`, `CTL-160`, `CTL-170`, `CTL-172`, `CTL-201`, `CTL-223`, `CTL-230`, `CTL-231`, `CTL-232`, `CTL-233`, `CTL-240`, `CTL-242`, `CTL-300`, `CTL-320`, `CTL-330`, `CTL-331`, `CTL-332`, `CTL-333`, `CTL-340`, `CTL-345`, `CTL-346`, `CTL-347`, `CTL-348`, `CTL-350`, `CTL-355`, `CTL-420`, `CTL-700`, `CTL-800`, `CTL-815`, `CTL-820`, `FND-001`, `FND-002`, `FND-011`, `FND-012`, `FND-013`, `FND-014`, `FND-015`, `FND-017`, `FND-018`, `FND-019`, `FND-020`, `FND-021`, `FND-022`, `FND-023`, `FND-024`, `FND-025`, `FND-026`, `FND-027`, `FND-028`, `FND-029`, `FND-031`, `FND-032`, `FND-033`, `FND-034`, `FND-035`, `FND-036`, `FND-039`, `FND-040`, `FND-041`, `FND-042`, `FND-043`, `FND-044`, `FND-045`, `FND-046`, `FND-051`, `FND-052`, `FND-053`, `FND-054`, `FND-055`, `FND-056`, `FND-057`, `FND-058`, `FND-059`, `FND-061`, `FND-062`, `FND-063`, `FND-064`, `FND-070`, `FND-071`, `FND-072`, `FND-073`, `FND-074`, `FND-075`, `FND-076`, `FND-077`, `FND-078`, `FND-079`, `FND-080`, `FND-088`, `FND-089`, `FND-091`, `FND-092`, `FND-093`, `FND-094`, `FND-095`, `FND-096`, `FND-097`, `FND-098`, `FND-099`, `FND-101`, `FND-102`, `FND-103`, `FND-104`, `FND-105`, `FND-106`, `FND-107`, `FND-110`, `FND-130`, `FND-131`, `FND-132`, `FND-133`, `FND-134`, `FND-151`, `FND-153`, `FND-154`, `FND-155`, `FND-156`, `FND-157`, `FND-161`, `FND-162`, `FND-163`, `FND-164`, `FND-165`, `FND-171`, `FND-173`, `FND-181`, `FND-183`, `FND-184`, `FND-191`, `FND-192`, `FND-201`, `FND-202`, `FND-206`, `FND-207`, `FND-208`, `INF-010`, `INF-020`, `INF-030`, `INF-040`, `INF-050`, `INF-051`, `INF-052`, `INF-053`, `INF-054`, `INF-055`, `INF-056`, `INF-057`, `INF-060`, `INF-070`, `INF-110`, `INF-112`, `INF-120`, `INF-130`, `INF-132`, `INF-133`, `INF-135`, `INF-140`, `INF-210`, `INF-350`, `INF-512`, `INF-513`, `INF-710`, `MIG-010`, `MIG-030`, `MIG-050`, `MIG-060`, `NET-010`, `NET-011`, `NET-012`, `NET-013`, `NET-020`, `NET-030`, `NET-031`, `NET-032`, `NET-033`, `NET-040`, `NET-041`, `NET-042`, `NET-050`, `NET-052`, `NET-055`, `NET-060`, `NET-070`, `NET-071`, `NET-072`, `NET-080`, `NET-081`, `NET-090`, `NET-095`, `NET-096`, `NET-097`, `NET-098`, `NET-100`, `NET-102`, `NET-103`, `NET-110`, `NET-120`, `NET-121`, `NET-125`, `NET-133`, `NET-135`, `NET-150`, `NET-153`, `NET-170`, `NET-172`, `NET-185`, `NET-187`, `NET-190`, `NET-191`, `NET-192`, `NET-195`, `NET-196`, `NET-210`, `NET-212`, `NET-213`, `NET-221`, `NET-222`, `NET-251`, `NET-252`, `NET-253`, `NET-255`, `NET-270`, `NET-280`, `NET-290`, `NET-300`, `NET-321`, `NET-322`, `NET-330`, `NET-331`, `PRD-010`, `PRD-020`, `PRD-030`, `PRD-040`, `PRD-050`, `PRD-060`, `PRD-061`, `PRD-070`, `PRD-080`, `PRD-101`, `PRD-102`, `PRD-103`, `PRD-104`, `PRD-105`, `PRD-106`, `PRD-201`, `PRD-202`, `PRD-203`, `PRD-204`, `PRD-205`, `PRD-206`, `PRD-211`, `PRD-304`, `PRD-501`, `PRD-502`, `PRD-503`, `PRD-508`, `PRD-509`, `PRD-513`, `PRD-800`, `SEC-005`, `SEC-006`, `SEC-010`, `SEC-020`, `SEC-030`, `SEC-040`, `SEC-060`, `SEC-071`, `SEC-073`, `SEC-080`, `SEC-090`, `SEC-095`, `SEC-096`, `SEC-100`, `SEC-103`, `SEC-104`, `SEC-105`, `SEC-110`, `SEC-120`, `SEC-125`, `SEC-126`, `SEC-127`, `SEC-130`, `SEC-135`, `SEC-140`, `SEC-150`, `SEC-152`, `SEC-153`, `SEC-154`, `SEC-161`, `SEC-162`, `SEC-163`, `SEC-180`, `SEC-181`, `SEC-190`, `SEC-192`, `SEC-196`, `SEC-200`, `SEC-201`, `SEC-205`, `SEC-211`, `SEC-212`, `SEC-216`, `SEC-217`, `SEC-218`, `SEC-219`, `SEC-226`, `SEC-227`, `SEC-228`, `SEC-232`, `SEC-237`, `SEC-239`, `SEC-246`, `SEC-250`, `SEC-251`, `SEC-253`, `SEC-254`, `SEC-261`, `SEC-271`, `SEC-280`, `SEC-335`, `SEC-344`, `SOV-010`, `SOV-020`, `SOV-030`, `SOV-035`, `SOV-040`, `SOV-050`, `SOV-060`, `SOV-070`, `SOV-080`, `SOV-090`, `SOV-110`, `SOV-120`, `SOV-121`, `SOV-130`, `SOV-131`, `SOV-132`, `SOV-133`, `SOV-134`, `SOV-135`, `SOV-136`, `SOV-137`, `SOV-138`, `SOV-139`, `SOV-140`, `SOV-141`, `SOV-142`, `SOV-143`, `SOV-144`, `SOV-145`, `SOV-146`, `SOV-148`, `SOV-149`, `SOV-150`, `SOV-151`, `SOV-154`, `SOV-155`, `SOV-160`, `SOV-161`, `SOV-162`, `SOV-163`, `SOV-170`, `SOV-171`, `SOV-175`, `SOV-180`, `SOV-181`, `SOV-183`, `SOV-190`, `SOV-220`, `SOV-231`, `SOV-241`, `SOV-242`, `SOV-320`, `SOV-321`, `SOV-322`, `SOV-323`, `SOV-335`, `SOV-336`, `SOV-337`, `SOV-338`, `SOV-341`, `SOV-342`, `SOV-343`, `SOV-344`, `SOV-521`, `SOV-522`, `SOV-523`, `SOV-721`, `SOV-722`, `SOV-750`, `SVC-010`, `SVC-020`, `SVC-030`, `SVC-040`, `SVC-041`, `SVC-060`, `SVC-070`, `SVC-080`, `SVC-090`, `SVC-100`, `SVC-120`, `SVC-125`, `SVC-130`, `SVC-136`, `SVC-137`, `SVC-138`, `SVC-139`, `SVC-150`, `SVC-159`, `SVC-160`, `SVC-161`, `SVC-162`, `SVC-163`, `SVC-164`, `SVC-166`, `SVC-170`, `SVC-180`, `SVC-190`, `SVC-200`, `SVC-205`, `SVC-210`, `SVC-220`, `SVC-230`, `SVC-250`, `SVC-260`, `SVC-261`, `SVC-270`, `SVC-280`, `SVC-315`, `SVC-340`.
+`ACC-010`, `ACC-020`, `ACC-030`, `ACC-040`, `ACC-050`, `ACC-060`, `ACC-101`, `ACC-102`, `ACC-103`, `ACC-106`, `ACC-113`, `ACC-114`, `AIP-010`, `AIP-020`, `AIP-030`, `AIP-031`, `AIP-040`, `AIP-041`, `AIP-042`, `AIP-050`, `AIP-060`, `AIP-070`, `AIP-101`, `AIP-102`, `AIP-103`, `AIP-104`, `AIP-105`, `AIP-106`, `AIP-108`, `AIP-109`, `AIP-111`, `AIP-112`, `AIP-113`, `AIP-114`, `AIP-115`, `AIP-120`, `AIP-130`, `AIP-131`, `AIP-150`, `AIP-151`, `AIP-152`, `AIP-153`, `AIP-154`, `AIP-155`, `AIP-156`, `AIP-157`, `AIP-158`, `AIP-201`, `AIP-221`, `AIP-222`, `AIP-223`, `AIP-224`, `AIP-225`, `AIP-227`, `AIP-229`, `AIP-250`, `BSS-010`, `BSS-020`, `BSS-030`, `BSS-035`, `BSS-040`, `BSS-050`, `BSS-060`, `BSS-071`, `BSS-141`, `BSS-S1`, `BSS-S2`, `CLD-010`, `CLD-021`, `CLD-022`, `CLD-023`, `CLD-030`, `CLD-040`, `CLD-050`, `CLD-055`, `CLD-061`, `CLD-062`, `CLD-063`, `CLD-064`, `CLD-065`, `CLD-066`, `CLD-067`, `CLD-068`, `CLD-070`, `CLD-071`, `CLD-075`, `CLD-076`, `CLD-080`, `CLD-086`, `CLD-087`, `CLD-089`, `CLD-090`, `CLD-091`, `CLD-092`, `CLD-093`, `CLD-094`, `CLD-101`, `CLD-102`, `CLD-103`, `CLD-104`, `CLD-105`, `CLD-106`, `CLD-108`, `CLD-109`, `CLD-111`, `CLD-112`, `CLD-113`, `CLD-114`, `CLD-115`, `CLD-116`, `CLD-121`, `CLD-125`, `CLD-131`, `CLD-132`, `CLD-133`, `CLD-134`, `CLD-141`, `CLD-142`, `CLD-161`, `CLD-166`, `CLD-185`, `CLD-211`, `CMP-005`, `CMP-010`, `CMP-012`, `CMP-014`, `CMP-016`, `CMP-020`, `CMP-021`, `CMP-022`, `CMP-023`, `CMP-024`, `CMP-030`, `CMP-032`, `CMP-036`, `CMP-041`, `CMP-042`, `CMP-043`, `CMP-058`, `CMP-061`, `CMP-062`, `CMP-063`, `CMP-064`, `CMP-065`, `CMP-066`, `CMP-067`, `CMP-071`, `CMP-073`, `CMP-075`, `CMP-077`, `CMP-078`, `CMP-079`, `CMP-084`, `CMP-086`, `CMP-087`, `CMP-089`, `CMP-094`, `CMP-095`, `CMP-S1`, `CMP-S2`, `CMP-S3`, `CMP-S4`, `CMP-S5`, `CMP-S6`, `CTL-010`, `CTL-020`, `CTL-025`, `CTL-030`, `CTL-035`, `CTL-038`, `CTL-039`, `CTL-040`, `CTL-041`, `CTL-044`, `CTL-045`, `CTL-050`, `CTL-055`, `CTL-060`, `CTL-061`, `CTL-110`, `CTL-112`, `CTL-150`, `CTL-151`, `CTL-160`, `CTL-170`, `CTL-172`, `CTL-201`, `CTL-223`, `CTL-230`, `CTL-231`, `CTL-232`, `CTL-233`, `CTL-240`, `CTL-242`, `CTL-300`, `CTL-320`, `CTL-330`, `CTL-331`, `CTL-332`, `CTL-333`, `CTL-340`, `CTL-345`, `CTL-346`, `CTL-347`, `CTL-348`, `CTL-350`, `CTL-355`, `CTL-420`, `CTL-700`, `CTL-800`, `CTL-815`, `CTL-820`, `FND-001`, `FND-002`, `FND-011`, `FND-012`, `FND-013`, `FND-014`, `FND-015`, `FND-017`, `FND-018`, `FND-019`, `FND-020`, `FND-021`, `FND-022`, `FND-023`, `FND-024`, `FND-025`, `FND-026`, `FND-027`, `FND-028`, `FND-029`, `FND-031`, `FND-032`, `FND-033`, `FND-034`, `FND-035`, `FND-036`, `FND-039`, `FND-040`, `FND-041`, `FND-042`, `FND-043`, `FND-044`, `FND-045`, `FND-046`, `FND-051`, `FND-052`, `FND-053`, `FND-054`, `FND-055`, `FND-056`, `FND-057`, `FND-058`, `FND-059`, `FND-061`, `FND-062`, `FND-063`, `FND-064`, `FND-070`, `FND-071`, `FND-072`, `FND-073`, `FND-074`, `FND-075`, `FND-076`, `FND-077`, `FND-078`, `FND-079`, `FND-080`, `FND-088`, `FND-089`, `FND-091`, `FND-092`, `FND-093`, `FND-094`, `FND-095`, `FND-096`, `FND-097`, `FND-098`, `FND-099`, `FND-101`, `FND-102`, `FND-103`, `FND-104`, `FND-105`, `FND-106`, `FND-107`, `FND-110`, `FND-130`, `FND-131`, `FND-132`, `FND-133`, `FND-134`, `FND-151`, `FND-153`, `FND-154`, `FND-155`, `FND-156`, `FND-157`, `FND-161`, `FND-162`, `FND-163`, `FND-164`, `FND-165`, `FND-171`, `FND-173`, `FND-181`, `FND-183`, `FND-184`, `FND-191`, `FND-192`, `FND-201`, `FND-202`, `FND-206`, `FND-207`, `FND-208`, `INF-010`, `INF-020`, `INF-030`, `INF-040`, `INF-050`, `INF-051`, `INF-052`, `INF-053`, `INF-054`, `INF-055`, `INF-056`, `INF-057`, `INF-060`, `INF-070`, `INF-110`, `INF-112`, `INF-120`, `INF-130`, `INF-132`, `INF-133`, `INF-135`, `INF-140`, `INF-210`, `INF-350`, `INF-512`, `INF-513`, `INF-710`, `MIG-010`, `MIG-030`, `MIG-050`, `MIG-060`, `NET-010`, `NET-011`, `NET-012`, `NET-013`, `NET-020`, `NET-030`, `NET-031`, `NET-032`, `NET-033`, `NET-040`, `NET-041`, `NET-042`, `NET-050`, `NET-052`, `NET-055`, `NET-060`, `NET-070`, `NET-071`, `NET-072`, `NET-080`, `NET-081`, `NET-090`, `NET-095`, `NET-096`, `NET-097`, `NET-098`, `NET-100`, `NET-102`, `NET-103`, `NET-110`, `NET-120`, `NET-121`, `NET-125`, `NET-133`, `NET-135`, `NET-150`, `NET-153`, `NET-170`, `NET-172`, `NET-185`, `NET-187`, `NET-190`, `NET-191`, `NET-192`, `NET-195`, `NET-196`, `NET-210`, `NET-212`, `NET-213`, `NET-221`, `NET-222`, `NET-251`, `NET-252`, `NET-253`, `NET-255`, `NET-270`, `NET-280`, `NET-290`, `NET-300`, `NET-321`, `NET-322`, `NET-330`, `NET-331`, `PRD-010`, `PRD-020`, `PRD-030`, `PRD-040`, `PRD-050`, `PRD-060`, `PRD-061`, `PRD-070`, `PRD-080`, `PRD-101`, `PRD-102`, `PRD-103`, `PRD-104`, `PRD-105`, `PRD-106`, `PRD-201`, `PRD-202`, `PRD-203`, `PRD-204`, `PRD-205`, `PRD-206`, `PRD-211`, `PRD-304`, `PRD-501`, `PRD-502`, `PRD-503`, `PRD-508`, `PRD-509`, `PRD-513`, `PRD-800`, `SEC-005`, `SEC-006`, `SEC-010`, `SEC-020`, `SEC-030`, `SEC-040`, `SEC-060`, `SEC-061`, `SEC-071`, `SEC-073`, `SEC-080`, `SEC-090`, `SEC-095`, `SEC-096`, `SEC-100`, `SEC-103`, `SEC-104`, `SEC-105`, `SEC-110`, `SEC-120`, `SEC-125`, `SEC-126`, `SEC-127`, `SEC-130`, `SEC-135`, `SEC-140`, `SEC-150`, `SEC-152`, `SEC-153`, `SEC-154`, `SEC-161`, `SEC-162`, `SEC-163`, `SEC-180`, `SEC-181`, `SEC-190`, `SEC-192`, `SEC-196`, `SEC-200`, `SEC-201`, `SEC-205`, `SEC-211`, `SEC-212`, `SEC-216`, `SEC-217`, `SEC-218`, `SEC-219`, `SEC-226`, `SEC-227`, `SEC-228`, `SEC-232`, `SEC-237`, `SEC-239`, `SEC-246`, `SEC-250`, `SEC-251`, `SEC-253`, `SEC-254`, `SEC-261`, `SEC-271`, `SEC-280`, `SEC-335`, `SEC-344`, `SOV-010`, `SOV-020`, `SOV-030`, `SOV-035`, `SOV-040`, `SOV-050`, `SOV-060`, `SOV-070`, `SOV-080`, `SOV-090`, `SOV-110`, `SOV-120`, `SOV-121`, `SOV-130`, `SOV-131`, `SOV-132`, `SOV-133`, `SOV-134`, `SOV-135`, `SOV-136`, `SOV-137`, `SOV-138`, `SOV-139`, `SOV-140`, `SOV-141`, `SOV-142`, `SOV-143`, `SOV-144`, `SOV-145`, `SOV-146`, `SOV-148`, `SOV-149`, `SOV-150`, `SOV-151`, `SOV-154`, `SOV-155`, `SOV-160`, `SOV-161`, `SOV-162`, `SOV-163`, `SOV-170`, `SOV-171`, `SOV-175`, `SOV-180`, `SOV-181`, `SOV-183`, `SOV-190`, `SOV-220`, `SOV-231`, `SOV-241`, `SOV-242`, `SOV-320`, `SOV-321`, `SOV-322`, `SOV-323`, `SOV-335`, `SOV-336`, `SOV-337`, `SOV-338`, `SOV-341`, `SOV-342`, `SOV-343`, `SOV-344`, `SOV-521`, `SOV-522`, `SOV-523`, `SOV-721`, `SOV-722`, `SOV-750`, `SVC-010`, `SVC-020`, `SVC-030`, `SVC-040`, `SVC-041`, `SVC-060`, `SVC-070`, `SVC-080`, `SVC-090`, `SVC-100`, `SVC-120`, `SVC-125`, `SVC-130`, `SVC-136`, `SVC-137`, `SVC-138`, `SVC-139`, `SVC-150`, `SVC-159`, `SVC-160`, `SVC-161`, `SVC-162`, `SVC-163`, `SVC-164`, `SVC-166`, `SVC-170`, `SVC-180`, `SVC-190`, `SVC-200`, `SVC-205`, `SVC-210`, `SVC-220`, `SVC-230`, `SVC-250`, `SVC-260`, `SVC-261`, `SVC-270`, `SVC-280`, `SVC-315`, `SVC-340`.
 
 The same page with hover and filters is the file `north-star-dashboard.html` beside this one: download it and open it in a browser.
