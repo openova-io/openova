@@ -30,8 +30,10 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/controller"
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
+	"github.com/openova-io/openova/core/controllers/organization/internal/intentroot"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -133,6 +135,9 @@ func main() {
 		log.Error(err, "region registry")
 		os.Exit(1)
 	}
+	sovereignFQDN := envOr("SOVEREIGN_FQDN", hostCluster)
+	sovereignRegionRepoOwner := envOr("SOVEREIGN_REGION_REPO_OWNER", "openova")
+	sovereignRegionRepo := envOr("SOVEREIGN_REGION_REPO", "sovereign-regions")
 	// Slice F2 (#1098): namespace where federation client-secret K8s
 	// Secrets live. Defaults to the controller's own namespace so the
 	// ClusterRole `secrets:get` rule + cache scope stay minimal.
@@ -319,9 +324,9 @@ func main() {
 		FluxIntervalSeconds:               fluxIntervalSeconds,
 		FluxGiteaSecretRef:                fluxGiteaSecretRef,
 		Regions:                           regionRegistry,
-		SovereignFQDN:                     envOr("SOVEREIGN_FQDN", hostCluster),
-		SovereignRegionRepoOwner:          envOr("SOVEREIGN_REGION_REPO_OWNER", "openova"),
-		SovereignRegionRepo:               envOr("SOVEREIGN_REGION_REPO", "sovereign-regions"),
+		SovereignFQDN:                     sovereignFQDN,
+		SovereignRegionRepoOwner:          sovereignRegionRepoOwner,
+		SovereignRegionRepo:               sovereignRegionRepo,
 		FederationSecretNamespace:         fedSecretNs,
 		UserAccessNamespace:               uaNs,
 		IacBootstrapGitea:                 iacGitea,
@@ -453,6 +458,34 @@ func main() {
 		log.Info("natsbus: NATS_URL unset — D35 consume-leg disabled (informer-requeue fallback only)")
 	}
 
+	// CTL-120 — the placeholder of the fleet intent path. The Kustomization
+	// sovereign-intent (clusters/_template/sovereign-region/base/
+	// intent-kustomization.yaml) applies clusters/<fqdn>/intent/ of the
+	// Sovereign region repo in the writer region, and Flux fails on a missing
+	// path. This controller runs in the writer region only (a follower's
+	// platform release is suspended), so it commits the placeholder there,
+	// once, through gitwrite with the scope fleet-intent. The call starts
+	// before the manager and does not hold it: on a new Sovereign the
+	// repository may not exist yet, so a failed try is logged and tried again
+	// until it lands or the process stops.
+	ctx := ctrl.SetupSignalHandler()
+	fleetWriter, err := gitwrite.New(gitwrite.Config{
+		BaseURL:     giteaURL,
+		Tokens:      gitwrite.SharedTokenSource(giteaToken),
+		RobotDomain: "robots." + sovereignFQDN,
+	})
+	if err != nil {
+		log.Error(err, "fleet intent writer")
+		os.Exit(1)
+	}
+	intentRepo := gitwrite.Repo{Owner: sovereignRegionRepoOwner, Name: sovereignRegionRepo, Branch: branch}
+	go func() {
+		if err := intentroot.EnsureRetrying(ctx, fleetWriter, intentRepo, sovereignFQDN, intentroot.DefaultRetry, log.WithName("intent-root")); err != nil && ctx.Err() == nil {
+			log.Error(err, "intent-root: the placeholder of the fleet intent path cannot be committed; the Kustomization sovereign-intent stays not Ready",
+				"path", intentroot.Path(sovereignFQDN))
+		}
+	}()
+
 	log.Info("starting manager",
 		"host_cluster", hostCluster,
 		"keycloak_addr", kcAddr,
@@ -460,7 +493,7 @@ func main() {
 		"gitea_url", giteaURL,
 		"vcluster_chart_version", chartVer,
 	)
-	if err := mgr.Start(ctrl.SetupSignalHandler()); err != nil {
+	if err := mgr.Start(ctx); err != nil {
 		log.Error(err, "manager start")
 		os.Exit(1)
 	}
