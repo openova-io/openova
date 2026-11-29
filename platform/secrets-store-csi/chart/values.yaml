@@ -48,3 +48,13 @@ secrets-store-csi-driver:
       tag: v2.18.0
   windows:
     enabled: false
+
+# The function test (templates/tests/function-test.yaml, docs/RUNBOOKS.md
+# section 4.5) runs in the store's namespace, the one bp-openbao runs in (kit
+# slot 08): beside the namespaces the store's isolation lists, only that
+# namespace's own pods reach the store's port, and a value born there is read
+# by a Pod of that namespace. The kit states timeoutSeconds, the bound T, in
+# slot 15b; without it T is 300.
+functionTest:
+  namespace: openbao
+  openbaoAddress: http://openbao.openbao.svc.cluster.local:8200

@@ -69,6 +69,27 @@ spec:
               kubernetes.io/metadata.name: {{ . | quote }}
     {{- end }}
     {{- end }}
+    {{- /* SEC-259: the namespaces that carry a label (key, one of values),
+           created at run time, on the listed TCP ports only. A missing part
+           fails the render: an empty value list or port list would admit
+           nothing the entry meant, or everything. */}}
+    {{- with .allowIngressFromLabelledNamespaces }}
+    {{- if not (and .key .values .ports) }}{{ fail (printf "components[%s].allowIngressFromLabelledNamespaces needs key, values and ports" $ns) }}{{ end }}
+    - from:
+        - namespaceSelector:
+            matchExpressions:
+              - key: {{ .key | quote }}
+                operator: In
+                values:
+                  {{- range .values }}
+                  - {{ . | quote }}
+                  {{- end }}
+      ports:
+        {{- range .ports }}
+        - port: {{ . }}
+          protocol: TCP
+        {{- end }}
+    {{- end }}
     {{- /* Ports that every namespace of this cluster may reach (NET-135).
            For a service whose callers are not a fixed list: the S3 gateway
            of seaweedfs is dialled from Organization namespaces, whose names

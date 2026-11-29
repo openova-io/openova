@@ -522,3 +522,22 @@ Usage: {{ include "bp-newapi.image" (dict "repo" <repo> "tag" <tag> "root" $) }}
 {{- printf "%s:%s" $repo $tag -}}
 {{- end -}}
 {{- end -}}
+
+{{/*
+REDIS_CONN_STRING env entry (FND-G04). ONE definition, included by the newapi
+container and by its wait-for-redis init container, so the wait always asks
+the Redis NewAPI itself will ping, with the same credentials: the operator's
+Secret (valkey.existingSecret / existingSecretKey) when set, else valkey.url.
+*/}}
+{{- define "bp-newapi.redisConnEnv" -}}
+{{- if .Values.valkey.existingSecret -}}
+- name: REDIS_CONN_STRING
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.valkey.existingSecret }}
+      key: {{ .Values.valkey.existingSecretKey }}
+{{- else -}}
+- name: REDIS_CONN_STRING
+  value: {{ .Values.valkey.url | quote }}
+{{- end -}}
+{{- end -}}

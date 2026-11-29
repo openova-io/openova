@@ -30,7 +30,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 08 | 08-openbao.yaml | bp-openbao | openbao | openbao | bp-openbao | bp-gateway-api, bp-cnpg | - | same |
 | 09 | 09-keycloak.yaml | bp-keycloak | keycloak | keycloak | bp-keycloak | bp-cert-manager, bp-gateway-api, bp-postgres-shared | - | same |
 | 10 | 10-gitea.yaml | bp-gitea | gitea | gitea | bp-gitea | bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared | - | same |
-| 11 | 11-powerdns.yaml | bp-powerdns | powerdns | powerdns | bp-powerdns | bp-cert-manager, bp-gateway-api, bp-cnpg | - | same |
+| 11 | 11-powerdns.yaml | bp-powerdns | powerdns | powerdns | bp-powerdns | bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores | - | same |
 | 11a | 11a-bp-powerdns-admin.yaml | bp-powerdns-admin | powerdns-admin | powerdns-admin | bp-powerdns-admin | bp-powerdns, bp-cnpg, bp-postgres-shared-b, bp-keycloak, bp-sso-bridge, bp-external-secrets-stores, bp-reflector, bp-gateway-api | - | same |
 | 12 | 12-external-dns.yaml | bp-external-dns | external-dns | external-dns | bp-external-dns | bp-cert-manager, bp-powerdns, bp-reflector | - | same |
 | 12a | 12a-bp-sovereign-tls-vars.yaml | bp-sovereign-tls-vars | sovereign-tls-vars | flux-system | bp-sovereign-tls-vars | - | - | same |
@@ -84,7 +84,9 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 55b | 55b-bp-huawei-evs-csi.yaml | bp-huawei-evs-csi | huawei-evs-csi | huawei-evs-csi | bp-huawei-evs-csi | bp-reflector | `values.enabled=${EVS_CSI_ENABLED:=true}` | same |
 | 60 | 60-bp-vcluster-helmrepo.yaml | bp-vcluster-helmrepo | vcluster-helmrepo | flux-system | bp-vcluster-helmrepo | bp-flux | - | same |
 | 62 | 62-bp-continuum.yaml | bp-continuum | continuum | catalyst-system | bp-continuum | - | `values.continuum.enabled=${CONTINUUM_ENABLED:-false}` | same |
+| 63 | 63-bp-object-bucket.yaml | bp-object-bucket | object-bucket | seaweedfs | bp-object-bucket | bp-seaweedfs, bp-openbao | - | same |
 | 80 | 80-newapi.yaml | bp-newapi | newapi | newapi | bp-newapi | bp-openbao, bp-keycloak, bp-cnpg | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:=false}` | same |
+| 82 | 82-bp-axon.yaml | bp-axon | axon | axon | bp-axon | bp-openbao, bp-secrets-store-csi, bp-cilium | - | same |
 | 95 | 95-bp-stalwart-sovereign.yaml | bp-stalwart-sovereign | bp-stalwart-sovereign | platform | bp-stalwart-sovereign | bp-cert-manager, storage-ready | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 
 ## Slot files that the kustomization does not list

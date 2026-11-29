@@ -125,9 +125,12 @@ spec:
             limits:
               cpu: 500m
               memory: 128Mi
+          # Readiness carries the wait for the Organization stream: /healthz
+          # answers 503 until the service is bound to it (a bounded back-off,
+          # core/services/shared/events/bind_wait.go). Liveness only opens the
+          # port, so the wait is never a restart (gate check FND-G04).
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: 8083
             initialDelaySeconds: 5
             periodSeconds: 10

@@ -83,11 +83,14 @@ type Kind struct {
 
 // The informer kind names of the engine's two cluster-scoped policy kinds of
 // group policies.kyverno.io (CMP-061), and of the legacy namespaced kind
-// Policy of group kyverno.io (CMP-024).
+// Policy of group kyverno.io (CMP-024), and of the two namespaced kinds of
+// group policies.kyverno.io that replace it.
 const (
-	KindValidatingPolicy = "validatingpolicy"
-	KindMutatingPolicy   = "mutatingpolicy"
-	KindPolicy           = "policy"
+	KindValidatingPolicy           = "validatingpolicy"
+	KindMutatingPolicy             = "mutatingpolicy"
+	KindPolicy                     = "policy"
+	KindNamespacedValidatingPolicy = "namespacedvalidatingpolicy"
+	KindNamespacedMutatingPolicy   = "namespacedmutatingpolicy"
 )
 
 // KindComplianceModel is the registry name of the ComplianceModel kind
@@ -227,6 +230,13 @@ var DefaultKinds = []Kind{
 	// starts it when the definition arrives.
 	{Name: KindValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "validatingpolicies"}, Namespaced: false, Optional: true},
 	{Name: KindMutatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "mutatingpolicies"}, Namespaced: false, Optional: true},
+	// The namespaced kinds of the same group, which replace the legacy kind
+	// Policy: the per-Organization platform scope of the organization
+	// controller (org-platform-scope and org-platform-scope-synced-pods in
+	// each Organization namespace). Gate check CMP-G02 reads them and fails
+	// on an object the policies route does not list. Optional, as above.
+	{Name: KindNamespacedValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedvalidatingpolicies"}, Namespaced: true, Optional: true},
+	{Name: KindNamespacedMutatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedmutatingpolicies"}, Namespaced: true, Optional: true},
 
 	// CMP-042 — compliance.openova.io/v1alpha1 ComplianceModel, the score
 	// model of the compliance plane: one cluster-scoped object named

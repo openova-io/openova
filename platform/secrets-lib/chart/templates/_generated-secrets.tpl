@@ -30,7 +30,8 @@ generatedSecrets:            # map; key = <name>, pattern [a-z0-9-]+
                              # default password; [A-Za-z0-9][-._A-Za-z0-9]*
     placeholder: false       # mounted only (SEC-201): true = the document holds
                              # the key with an empty string (no length, no symbols)
-    seedFrom: {name: a, key: b}  # mounted only (SEC-226); no default (absent:
+    seedFrom: {name: a, key: b}  # mounted (SEC-226) and synced (SEC-254), not
+                             # source external; no default (absent:
                              # no seed; {} is refused): name and key of a Secret
                              # of the value's namespace that holds the value today;
                              # the birth writes its key when the path is absent,
@@ -56,6 +57,16 @@ generatedSecrets:            # map; key = <name>, pattern [a-z0-9-]+
                              # generated or pushed here, only read
     writer: ""               # source external, not joined: required, who
                              # writes the store's path (printable text)
+    readers: []              # synced with seedFrom only (SEC-225): [{namespace,
+                             # name, keys, chart}], a reader in another
+                             # namespace: its Secret name (its value there,
+                             # source external), the Secret's keys and its chart
+    perRelease: false        # SEC-264: true = the value's name is
+                             # <release name>-<name> wherever the value names
+                             # an object or a path (below), for a Blueprint
+                             # with several releases in one namespace; that
+                             # name, and a copy's <release name>-<copy>, at
+                             # most 63 characters of [a-z0-9-]; no readers
 
 delivery mounted, scope sa:     mounted/<ns>/sa/<serviceAccount>/<name>/e<epoch>
 delivery mounted, scope shared: mounted/<ns>/shared/<name>/e<epoch>
@@ -91,18 +102,37 @@ delivery synced:   Password generator <name>-e<epoch>, PushSecret
   through, SEC-225); join adds each joined value to the data of every
   ExternalSecret of this value, and the joined value renders only its
   Password and PushSecret.
+delivery synced, seedFrom (SEC-254): no Password and no PushSecret. The seed
+  Job secrets-seed-<hash> (the birth script and its rules above, mount
+  secret/, Role secrets-birth-seed) writes the Secret's key, or a new random
+  value only when the Secret does not exist, at openova/apps/<ns>/<name>/e<epoch>
+  (key password) where that path is absent, create-only: here, and for a
+  shared value of the primary also in every peer region through the peer
+  trust (the namespace is then in bp-openbao peerTrust.birthNamespaces). A
+  PushSecret beside it could write a random value first; this Job is the
+  value's one writer. Its ExternalSecrets and mountedCopies are as above: the
+  birth Job of a copy starts once Secret <name> exists.
+delivery synced, seedFrom, readers (SEC-225): the seed Job also writes the
+  value, create-only, at openova/apps/<reader ns>/<reader name>/e<epoch> (key
+  password) for each reader, in the regions the value reaches, as role
+  secrets-birth-readers-<ns> (bp-openbao birthReaders lists the paths). The
+  reader reads its own prefix: its chart's value <reader name>, source
+  external, the same epoch. The Job reads nothing there: where the value's
+  path here and a reader's path disagree (one holds a value, the other none)
+  the run fails before anything is written; raise the epoch.
 delivery synced, source external (SEC-228): no Password and no PushSecret in
   any region; the ExternalSecret <name> (and each copy) reads
   openova/apps/<ns>/<name>/e<epoch>, which its writer writes, with the
   template and join above, and carries annotation secrets.openova.io/writer.
-  It takes no length, symbols, sharedAcrossRegions or mountedCopies, and joins
+  It takes no length, symbols, sharedAcrossRegions, mountedCopies or seedFrom, and joins
   only external values (one writer writes every path of its Secret). While
   the path is absent the ExternalSecret is not ready and nothing is written:
   a value given from outside is never generated.
 
-The Job, its ServiceAccount secrets-birth and its plan ConfigMap render only
-when this region has a value to write, in the namespace of the values. Their
-name carries a hash of the plan, so raising an epoch runs a new Job.
+Each Job and its plan ConfigMap (openova.secretsBirthJob), and their
+ServiceAccount secrets-birth, render only when this region has a value for
+it to write, in the namespace of the values. Their name carries a hash of the
+plan, so raising an epoch runs a new Job.
 
 Settings, under .Values.openova.secrets (all optional):
   openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
@@ -124,6 +154,10 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $self := .self | default ((($ctx.Values.openova | default dict).topology | default dict).self | default "") -}}
 {{- $plan := list -}}
 {{- $seeds := list -}}
+{{- $splan := list -}}
+{{- $sseeds := list -}}
+{{- $sreaders := false -}}
+{{- $readerPaths := dict -}}
 {{- $copies := list -}}
 {{- $all := .secrets | default dict -}}
 {{- /* SEC-219: each value that another synced value joins, and that value. */ -}}
@@ -134,6 +168,9 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $spec = $spec | default dict -}}
 {{- $where := printf "openova.generatedSecrets: generatedSecrets.%s" $name -}}
 {{- if not (regexMatch "^[a-z0-9-]+$" $name) }}{{ fail (printf "%s: the name must match [a-z0-9-]+" $where) }}{{ end -}}
+{{- /* SEC-264: the value's name in its objects and paths ($vname). */ -}}
+{{- $vname := include "openova.secretsReleaseName" (dict "spec" $spec "name" $name "ctx" $ctx "where" $where) -}}
+{{- if and (ne $vname $name) (hasKey $all $vname) }}{{ fail (printf "%s: the per-release name %q is the name of a value of this chart" $where $vname) }}{{ end -}}
 {{- $delivery := $spec.delivery | default "" -}}
 {{- if eq $delivery "" }}{{ fail (printf "%s: delivery is required (mounted or synced)" $where) }}{{ end -}}
 {{- if not (has $delivery (list "mounted" "synced")) }}{{ fail (printf "%s: delivery %q is neither mounted nor synced" $where $delivery) }}{{ end -}}
@@ -150,10 +187,20 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if and $shared $peers $primary }}{{ $toPeers = true }}{{ end -}}
 {{- $reg := $spec.registerId | default "" -}}
 {{- $mc := $spec.mountedCopies | default list -}}
+{{- /* SEC-226, SEC-254: the Secret of the value's namespace that holds it today. */ -}}
+{{- $src := "-" -}}
+{{- if hasKey $spec "seedFrom" -}}
+{{- $sf := $spec.seedFrom -}}
+{{- if not (kindIs "map" $sf) }}{{ fail (printf "%s: seedFrom must be a map of name and key" $where) }}{{ end -}}
+{{- range $f, $_ := $sf }}{{ if not (has $f (list "name" "key")) }}{{ fail (printf "%s: seedFrom field %q is none of name and key" $where $f) }}{{ end }}{{ end -}}
+{{- if or (not (kindIs "string" $sf.name)) (gt (len (toString $sf.name)) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString $sf.name))) }}{{ fail (printf "%s: seedFrom.name must be the name of a Secret of namespace %s" $where $ns) }}{{ end -}}
+{{- if or (not (kindIs "string" $sf.key)) (gt (len (toString $sf.key)) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" (toString $sf.key))) }}{{ fail (printf "%s: seedFrom.key must be a Secret key ([-._a-zA-Z0-9]+)" $where) }}{{ end -}}
+{{- $src = printf "seed:%s/%s" $sf.name $sf.key -}}
+{{- end -}}
 {{- if eq $delivery "mounted" -}}
 {{- if ne $reg "" }}{{ fail (printf "%s: registerId is only for delivery synced" $where) }}{{ end -}}
 {{- if $mc }}{{ fail (printf "%s: mountedCopies is only for delivery synced" $where) }}{{ end -}}
-{{- range list "template" "copies" "join" "source" "writer" }}{{ if hasKey $spec . }}{{ fail (printf "%s: %s is only for delivery synced" $where .) }}{{ end }}{{ end -}}
+{{- range list "template" "copies" "join" "source" "writer" "readers" }}{{ if hasKey $spec . }}{{ fail (printf "%s: %s is only for delivery synced" $where .) }}{{ end }}{{ end -}}
 {{- $key := "password" -}}
 {{- if hasKey $spec "key" -}}
 {{- if not (regexMatch "^[A-Za-z0-9][-._A-Za-z0-9]*$" (toString $spec.key)) }}{{ fail (printf "%s: key %q must match [A-Za-z0-9][-._A-Za-z0-9]*" $where (toString $spec.key)) }}{{ end -}}
@@ -165,23 +212,14 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $ph = $spec.placeholder -}}
 {{- end -}}
 {{- if and $ph (or (hasKey $spec "length") (hasKey $spec "symbols")) }}{{ fail (printf "%s: a placeholder is empty: it takes no length or symbols" $where) }}{{ end -}}
-{{- $src := "-" -}}
-{{- if hasKey $spec "seedFrom" -}}
-{{- $sf := $spec.seedFrom -}}
-{{- if not (kindIs "map" $sf) }}{{ fail (printf "%s: seedFrom must be a map of name and key" $where) }}{{ end -}}
-{{- range $f, $_ := $sf }}{{ if not (has $f (list "name" "key")) }}{{ fail (printf "%s: seedFrom field %q is none of name and key" $where $f) }}{{ end }}{{ end -}}
-{{- if or (not (kindIs "string" $sf.name)) (gt (len (toString $sf.name)) 253) (not (regexMatch "^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$" (toString $sf.name))) }}{{ fail (printf "%s: seedFrom.name must be the name of a Secret of namespace %s" $where $ns) }}{{ end -}}
-{{- if or (not (kindIs "string" $sf.key)) (gt (len (toString $sf.key)) 253) (not (regexMatch "^[-._a-zA-Z0-9]+$" (toString $sf.key))) }}{{ fail (printf "%s: seedFrom.key must be a Secret key ([-._a-zA-Z0-9]+)" $where) }}{{ end -}}
-{{- if $ph }}{{ fail (printf "%s: a placeholder is empty: it takes no seedFrom" $where) }}{{ end -}}
-{{- $src = printf "seed:%s/%s" $sf.name $sf.key -}}
-{{- end -}}
+{{- if and $ph (ne $src "-") }}{{ fail (printf "%s: a placeholder is empty: it takes no seedFrom" $where) }}{{ end -}}
 {{- $scope := $spec.scope | default "sa" -}}
 {{- if not (has $scope (list "sa" "shared")) }}{{ fail (printf "%s: scope %q is neither sa nor shared" $where $scope) }}{{ end -}}
-{{- $path := printf "%s/shared/%s/e%d" $ns $name $epoch -}}
+{{- $path := printf "%s/shared/%s/e%d" $ns $vname $epoch -}}
 {{- if eq $scope "sa" -}}
 {{- $sa := $spec.serviceAccount | default "" -}}
 {{- if eq $sa "" }}{{ fail (printf "%s: serviceAccount is required for scope sa" $where) }}{{ end -}}
-{{- $path = printf "%s/sa/%s/%s/e%d" $ns $sa $name $epoch -}}
+{{- $path = printf "%s/sa/%s/%s/e%d" $ns $sa $vname $epoch -}}
 {{- end -}}
 {{- if not $waits -}}
 {{- $line := printf "%s %d %d %s %s" $path $len $sym $src (ternary "all" "self" $toPeers) -}}
@@ -192,7 +230,6 @@ Settings, under .Values.openova.secrets (all optional):
 {{- end -}}
 {{- else -}}
 {{- if or (hasKey $spec "key") (hasKey $spec "placeholder") }}{{ fail (printf "%s: key and placeholder are only for delivery mounted" $where) }}{{ end -}}
-{{- if hasKey $spec "seedFrom" }}{{ fail (printf "%s: seedFrom is only for delivery mounted: a synced value is born by its PushSecret, which reads one source and has no fallback" $where) }}{{ end -}}
 {{- /* SEC-228: a value given from outside is only read, never generated. */ -}}
 {{- $ext := false -}}
 {{- if hasKey $spec "source" -}}
@@ -200,7 +237,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $ext = eq (toString $spec.source) "external" -}}
 {{- end -}}
 {{- if $ext -}}
-{{- range list "length" "symbols" "sharedAcrossRegions" "mountedCopies" }}{{ if hasKey $spec . }}{{ fail (printf "%s: a value given from outside (source external) is never generated or pushed here, so it takes no %s" $where .) }}{{ end }}{{ end -}}
+{{- range list "length" "symbols" "sharedAcrossRegions" "mountedCopies" "seedFrom" "readers" }}{{ if hasKey $spec . }}{{ fail (printf "%s: a value given from outside (source external) is never generated or pushed here, so it takes no %s" $where .) }}{{ end }}{{ end -}}
 {{- else if hasKey $spec "writer" }}{{ fail (printf "%s: writer is only for source external: a generated value is written by its PushSecret" $where) }}{{ end -}}
 {{- $isJoined := hasKey $joined $name -}}
 {{- if $isJoined -}}
@@ -208,17 +245,18 @@ Settings, under .Values.openova.secrets (all optional):
 {{- else if eq $reg "" }}{{ fail (printf "%s: registerId is required for delivery synced" $where) }}{{ end -}}
 {{- $writer := "" -}}
 {{- if and $ext (not $isJoined) -}}
-{{- if or (not (kindIs "string" $spec.writer)) (not (regexMatch "^[ -~]+$" (toString $spec.writer))) (eq (trim (toString $spec.writer)) "") }}{{ fail (printf "%s: writer is required for source external: who writes openova/apps/%s/%s/e%d (printable text)" $where $ns $name $epoch) }}{{ end -}}
+{{- if or (not (kindIs "string" $spec.writer)) (not (regexMatch "^[ -~]+$" (toString $spec.writer))) (eq (trim (toString $spec.writer)) "") }}{{ fail (printf "%s: writer is required for source external: who writes openova/apps/%s/%s/e%d (printable text)" $where $ns $vname $epoch) }}{{ end -}}
 {{- $writer = $spec.writer -}}
 {{- end -}}
 {{- $tpl := index $spec "template" -}}
 {{- if hasKey $spec "template" }}{{ include "openova.secretsCheckTemplate" (dict "t" $tpl "where" $where) }}{{ end -}}
 {{- if and $mc (kindIs "map" $tpl) -}}
 {{- if hasKey $tpl "data" -}}
-{{- if ne (toString (index $tpl.data "password")) "{{ .password }}" }}{{ fail (printf "%s: mountedCopies reads key password of Secret %s, so template data must hold password: \"{{ .password }}\"" $where $name) }}{{ end -}}
+{{- if ne (toString (index $tpl.data "password")) "{{ .password }}" }}{{ fail (printf "%s: mountedCopies reads key password of Secret %s, so template data must hold password: \"{{ .password }}\"" $where $vname) }}{{ end -}}
 {{- end -}}
 {{- end -}}
 {{- $cps := index $spec "copies" | default list -}}
+{{- $cout := list -}}
 {{- if not (kindIs "slice" $cps) }}{{ fail (printf "%s: copies must be a list" $where) }}{{ end -}}
 {{- range $i, $c := $cps -}}
 {{- $cw := printf "%s: copies[%d]" $where $i -}}
@@ -231,8 +269,9 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $_ := set $copyNames $c.name $name -}}
 {{- if hasKey $c "namespace" }}{{ if not (kindIs "invalid" $c.namespace) }}{{ if ne (toString $c.namespace) $ns }}{{ fail (printf "%s: namespace %q is not the value's namespace %q. A copy stays in its value's namespace; a value read in another namespace is written through by its producer (SEC-225)" $cw (toString $c.namespace) $ns) }}{{ end }}{{ end }}{{ end -}}
 {{- if hasKey $c "template" }}{{ include "openova.secretsCheckTemplate" (dict "t" (index $c "template") "where" $cw) }}{{ end -}}
+{{- $cout = append $cout (dict "name" (include "openova.secretsReleaseName" (dict "spec" $spec "name" $c.name "ctx" $ctx "where" $cw)) "template" (index $c "template")) -}}
 {{- end -}}
-{{- $entries := list (dict "secretKey" "password" "key" (printf "openova/apps/%s/%s/e%d" $ns $name $epoch)) -}}
+{{- $entries := list (dict "secretKey" "password" "key" (printf "openova/apps/%s/%s/e%d" $ns $vname $epoch)) -}}
 {{- if hasKey $spec "join" -}}
 {{- if not (kindIs "slice" $spec.join) }}{{ fail (printf "%s: join must be a list of value names" $where) }}{{ end -}}
 {{- $jseen := dict -}}
@@ -247,15 +286,48 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if kindIs "map" $js }}{{ $jd = toString (index $js "delivery") }}{{ end -}}
 {{- if ne $jd "synced" }}{{ fail (printf "%s: join names %q, which is not a synced value of this chart" $where $j) }}{{ end -}}
 {{- if ne (eq (toString (index $js "source")) "external") $ext }}{{ fail (printf "%s: join names %q, whose source is not this value's: the values of one Secret have one source and one writer" $where $j) }}{{ end -}}
-{{- $entries = append $entries (dict "secretKey" $j "key" (printf "openova/apps/%s/%s/e%d" $ns $j (int (index $js "epoch")))) -}}
+{{- $jname := include "openova.secretsReleaseName" (dict "spec" $js "name" $j "ctx" $ctx "where" (printf "openova.generatedSecrets: generatedSecrets.%s" $j)) -}}
+{{- $entries = append $entries (dict "secretKey" $j "key" (printf "openova/apps/%s/%s/e%d" $ns $jname (int (index $js "epoch")))) -}}
 {{- end -}}
 {{- end -}}
-{{- if and (not $waits) (not $ext) }}
+{{- /* SEC-254: a seeded value is written by the seed Job alone. */ -}}
+{{- $seeded := ne $src "-" -}}
+{{- if and $seeded (not $waits) -}}
+{{- $splan = append $splan (printf "openova/apps/%s/%s/e%d %d %d %s %s" $ns $vname $epoch $len $sym $src (ternary "all" "self" $toPeers)) -}}
+{{- $sseeds = append $sseeds $spec.seedFrom.name -}}
+{{- end -}}
+{{- /* SEC-225: each reader in another namespace; the seed Job writes the value there too. */ -}}
+{{- if hasKey $spec "readers" -}}
+{{- if not $seeded }}{{ fail (printf "%s: readers is only for a seeded value (seedFrom): its seed Job, the value's one writer, writes it through to each reader" $where) }}{{ end -}}
+{{- if ne $vname $name }}{{ fail (printf "%s: readers is not for a per-release value (perRelease): a reader's path has one value, and each release would write its own there" $where) }}{{ end -}}
+{{- $rds := $spec.readers -}}
+{{- if or (not (kindIs "slice" $rds)) (eq (len $rds) 0) }}{{ fail (printf "%s: readers must be a list of namespace, name, keys and chart" $where) }}{{ end -}}
+{{- range $i, $rd := $rds -}}
+{{- $rw := printf "%s: readers[%d]" $where $i -}}
+{{- if not (kindIs "map" $rd) }}{{ fail (printf "%s must be a map of namespace, name, keys and chart" $rw) }}{{ end -}}
+{{- range $f, $_ := $rd }}{{ if not (has $f (list "namespace" "name" "keys" "chart")) }}{{ fail (printf "%s: field %q is none of namespace, name, keys and chart" $rw $f) }}{{ end }}{{ end -}}
+{{- if or (not (kindIs "string" $rd.namespace)) (gt (len (toString $rd.namespace)) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString $rd.namespace))) }}{{ fail (printf "%s: namespace must be a namespace name, the reader's" $rw) }}{{ end -}}
+{{- if eq $rd.namespace $ns }}{{ fail (printf "%s: namespace %q is the value's own: a reader there reads Secret %s or a copy (SEC-219)" $rw $ns $name) }}{{ end -}}
+{{- if or (not (kindIs "string" $rd.name)) (not (regexMatch "^[a-z0-9-]+$" (toString $rd.name))) }}{{ fail (printf "%s: name must be the reader's Secret, the name of its value there ([a-z0-9-]+)" $rw) }}{{ end -}}
+{{- if or (not (kindIs "slice" $rd.keys)) (eq (len ($rd.keys | default list)) 0) }}{{ fail (printf "%s: keys must be the list of the reader's Secret keys" $rw) }}{{ end -}}
+{{- range $rd.keys }}{{ if or (not (kindIs "string" .)) (not (regexMatch "^[-._a-zA-Z0-9]+$" (toString .))) }}{{ fail (printf "%s: key %q is not a Secret key ([-._a-zA-Z0-9]+)" $rw (toString .)) }}{{ end }}{{ end -}}
+{{- if ne (len $rd.keys) (len (uniq $rd.keys)) }}{{ fail (printf "%s: keys names a key twice" $rw) }}{{ end -}}
+{{- if or (not (kindIs "string" $rd.chart)) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" (toString $rd.chart))) }}{{ fail (printf "%s: chart must be the name of the reader's chart" $rw) }}{{ end -}}
+{{- $rp := printf "%s/%s" $rd.namespace $rd.name -}}
+{{- if hasKey $readerPaths $rp }}{{ fail (printf "%s: %s is already a reader of generatedSecrets.%s: a reader's path has one value" $rw $rp (index $readerPaths $rp)) }}{{ end -}}
+{{- $_ := set $readerPaths $rp $name -}}
+{{- if not $waits -}}
+{{- $splan = append $splan (printf "openova/apps/%s/e%d 0 0 reader:%s:%s %s" $rp $epoch $rd.chart (join "," $rd.keys) (ternary "all" "self" $toPeers)) -}}
+{{- $sreaders = true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if and (not $waits) (not $ext) (not $seeded) }}
 ---
 apiVersion: generators.external-secrets.io/v1alpha1
 kind: Password
 metadata:
-  name: {{ printf "%s-e%d" $name $epoch }}
+  name: {{ printf "%s-e%d" $vname $epoch }}
   namespace: {{ $ns | quote }}
   labels:
     secrets.openova.io/library: secrets-lib
@@ -269,7 +341,7 @@ spec:
 apiVersion: external-secrets.io/v1alpha1
 kind: PushSecret
 metadata:
-  name: {{ printf "%s-e%d" $name $epoch }}
+  name: {{ printf "%s-e%d" $vname $epoch }}
   namespace: {{ $ns | quote }}
   labels:
     secrets.openova.io/library: secrets-lib
@@ -290,43 +362,32 @@ spec:
     generatorRef:
       apiVersion: generators.external-secrets.io/v1alpha1
       kind: Password
-      name: {{ printf "%s-e%d" $name $epoch }}
+      name: {{ printf "%s-e%d" $vname $epoch }}
   data:
     - match:
         secretKey: password
         remoteRef:
-          remoteKey: {{ printf "openova/apps/%s/%s/e%d" $ns $name $epoch }}
+          remoteKey: {{ printf "openova/apps/%s/%s/e%d" $ns $vname $epoch }}
           property: password
 {{- end }}
 {{- if not $isJoined }}
-{{- include "openova.secretsExternalSecret" (dict "name" $name "ns" $ns "reg" $reg "writer" $writer "tpl" $tpl "entries" $entries) }}
-{{- range $cps }}
-{{- include "openova.secretsExternalSecret" (dict "name" (quote .name) "ns" $ns "reg" $reg "writer" $writer "tpl" (index . "template") "entries" $entries) }}
+{{- include "openova.secretsExternalSecret" (dict "name" $vname "ns" $ns "reg" $reg "writer" $writer "tpl" $tpl "entries" $entries) }}
+{{- range $cout }}
+{{- include "openova.secretsExternalSecret" (dict "name" (quote .name) "ns" $ns "reg" $reg "writer" $writer "tpl" .template "entries" $entries) }}
 {{- end }}
 {{- end }}
 {{- range $mc -}}
 {{- $csa := (. | default dict).serviceAccount | default "" -}}
 {{- if eq $csa "" }}{{ fail (printf "%s: every mountedCopies entry needs a serviceAccount" $where) }}{{ end -}}
 {{- $vol := printf "copy-%d" (len $copies) -}}
-{{- $copies = append $copies (dict "volume" $vol "secret" $name) -}}
-{{- $plan = append $plan (printf "%s/sa/%s/%s/e%d 0 0 /etc/secrets-birth/%s/password self" $ns $csa $name $epoch $vol) -}}
+{{- $copies = append $copies (dict "volume" $vol "secret" $vname) -}}
+{{- $plan = append $plan (printf "%s/sa/%s/%s/e%d 0 0 /etc/secrets-birth/%s/password self" $ns $csa $vname $epoch $vol) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- if $plan -}}
+{{- if or $plan $splan -}}
 {{- $seeds = $seeds | uniq | sortAlpha -}}
-{{- $readsApi := gt (len $seeds) 0 -}}
-{{- $peerList := list -}}
-{{- $anyAll := false -}}
-{{- range $plan }}{{ if eq (index (splitList " " .) 4) "all" }}{{ $anyAll = true }}{{ end }}{{ end -}}
-{{- if $anyAll -}}
-{{- if eq (toString $self) "" }}{{ fail "openova.generatedSecrets: self (or openova.topology.self) is required when a shared value goes to the peers" }}{{ end -}}
-{{- range $peers }}{{ $peerList = append $peerList (printf "%s=http://openbao-%s.%s.svc.cluster.local:8200" . . $baoNs) }}{{ end -}}
-{{- end -}}
-{{- $planText := printf "%s\n" (join "\n" $plan) -}}
-{{- $script := include "openova.birthScript" (dict "readsApi" $readsApi) -}}
-{{- $hash := sha256sum (printf "%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr) | trunc 10 -}}
-{{- $jobName := printf "secrets-birth-%s" $hash }}
+{{- $roleSeeds := concat $seeds $sseeds | uniq | sortAlpha }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -337,7 +398,7 @@ metadata:
     app.kubernetes.io/name: secrets-birth
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
-{{- if $seeds }}
+{{- if $roleSeeds }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -350,7 +411,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [secrets]
-    resourceNames: {{ toJson $seeds }}
+    resourceNames: {{ toJson $roleSeeds }}
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -370,6 +431,42 @@ subjects:
     name: secrets-birth
     namespace: {{ $ns | quote }}
 {{- end }}
+{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs }}
+{{- if $plan }}
+{{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
+{{- end }}
+{{- if $splan }}
+{{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-seed" "mount" "secret" "plan" $splan "readsApi" true "readers" $sreaders "copies" list) $job) }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+openova.secretsBirthJob (SEC-254) — the plan ConfigMap and the Job of one
+plan of openova.generatedSecrets, both named <prefix>-<hash of the plan>:
+secrets-birth (mount mounted/, the tier B values and mountedCopies) or
+secrets-seed (mount secret/, the seeded synced values). Input: dict "prefix",
+"mount", "plan" (its lines), "readsApi" (the plan has a seed), "readers"
+(SEC-225: the plan has a reader line; the Job then logs in as role
+secrets-birth-readers-<ns>), "copies" (the Secret volumes, each volume and
+secret), "ns", "image", "addr", "self", "peers" and "baoNs". Its secrets-birth
+ConfigMap and Job are, byte for byte, those the library rendered before
+SEC-254, and a plan without a reader line renders as before SEC-225.
+*/ -}}
+{{- define "openova.secretsBirthJob" -}}
+{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}
+{{- $plan := .plan -}}{{- $copies := .copies -}}{{- $seeds := .readsApi -}}
+{{- $peerList := list -}}
+{{- $anyAll := false -}}
+{{- range $plan }}{{ if eq (index (splitList " " .) 4) "all" }}{{ $anyAll = true }}{{ end }}{{ end -}}
+{{- if $anyAll -}}
+{{- if eq (toString $self) "" }}{{ fail "openova.generatedSecrets: self (or openova.topology.self) is required when a shared value goes to the peers" }}{{ end -}}
+{{- range .peers }}{{ $peerList = append $peerList (printf "%s=http://openbao-%s.%s.svc.cluster.local:8200" . . $baoNs) }}{{ end -}}
+{{- end -}}
+{{- $planText := printf "%s\n" (join "\n" $plan) -}}
+{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers) -}}
+{{- $hash := sha256sum (printf "%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr) | trunc 10 -}}
+{{- $jobName := printf "%s-%s" .prefix $hash }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -380,10 +477,12 @@ metadata:
     app.kubernetes.io/name: secrets-birth
     secrets.openova.io/library: secrets-lib
 data:
-{{- if $seeds }}
-  # <path under mounted/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | file> <reach: all | self> [<key>, default password]
+{{- if .readers }}
+  # <path under {{ .mount }}/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | reader:<chart>:<keys> = the value of the line before, for a reader in another namespace | file> <reach: all | self> [<key>, default password]
+{{- else if $seeds }}
+  # <path under {{ .mount }}/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | file> <reach: all | self> [<key>, default password]
 {{- else }}
-  # <path under mounted/> <length> <symbols> <source: - = new random value | empty = placeholder | file> <reach: all | self> [<key>, default password]
+  # <path under {{ .mount }}/> <length> <symbols> <source: - = new random value | empty = placeholder | file> <reach: all | self> [<key>, default password]
 {{- end }}
   plan: |
 {{ join "\n" $plan | indent 4 }}
@@ -434,15 +533,19 @@ spec:
           env:
             - {name: BAO_ADDR, value: {{ $addr | quote }}}
             - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
+{{- if .readers }}
+            - {name: BAO_ROLE, value: {{ printf "secrets-birth-readers-%s" $ns | quote }}}
+{{- else }}
             - {name: BAO_ROLE, value: secrets-birth}
+{{- end }}
             - {name: JWT_FILE, value: /var/run/secrets/openova-birth/jwt}
             - {name: SELF_REGION, value: {{ $self | toString | quote }}}
             - {name: PEERS, value: {{ join " " $peerList | quote }}}
             - {name: PEER_ROLE, value: {{ printf "secrets-birth-%s" $ns | quote }}}
-            - {name: PEER_TOKEN_ROLE, value: {{ printf "openbao-peer-birth-%s" $ns | quote }}}
+            - {name: PEER_OIDC_ROLE, value: {{ printf "openbao-peer-birth-%s" $ns | quote }}}
             - {name: PLAN_FILE, value: /etc/secrets-birth/plan/plan}
             - {name: WORK_DIR, value: /work}
-            - {name: MOUNT, value: mounted}
+            - {name: MOUNT, value: {{ .mount }}}
 {{- if $seeds }}
             - {name: KUBE_API, value: "https://kubernetes.default.svc"}
             - {name: KUBE_NAMESPACE, value: {{ $ns | quote }}}
@@ -505,7 +608,6 @@ spec:
               - {key: password, path: password}
 {{- end }}
 {{- end -}}
-{{- end -}}
 
 {{- /*
 openova.secretsNamespace (SEC-217) — the namespace of a template's objects:
@@ -521,6 +623,30 @@ label: [a-z0-9-], at most 63 characters, a letter or digit at each end).
 {{- if or (gt (len $ns) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $ns)) }}{{ fail (printf "openova.secrets: namespace %q is not a namespace name (a DNS label)" $ns) }}{{ end -}}
 {{- end -}}
 {{- $ns -}}
+{{- end -}}
+
+{{- /*
+openova.secretsReleaseName (SEC-264) — the name of a value, or of a copy of
+it, in its objects and store paths: <release name>-<name> when the value sets
+perRelease true, else <name>. Input: dict "spec" (the value) "name" "ctx"
+"where". A perRelease that is not a boolean fails the render, and so does a
+per-release name that is not at most 63 characters of [a-z0-9-] (a DNS label,
+as a namespace; a Helm release name may hold 53 characters and dots). The
+name becomes the value's ExternalSecret and Secret, whose writer External
+Secrets 0.10.7 records as field manager
+externalsecrets.external-secrets.io/<name>, which the API takes up to 128
+characters.
+*/ -}}
+{{- define "openova.secretsReleaseName" -}}
+{{- $n := .name -}}
+{{- if hasKey .spec "perRelease" -}}
+{{- if not (kindIs "bool" .spec.perRelease) }}{{ fail (printf "%s: perRelease must be true or false" .where) }}{{ end -}}
+{{- if .spec.perRelease -}}
+{{- $n = printf "%s-%s" .ctx.Release.Name .name -}}
+{{- if or (gt (len $n) 63) (not (regexMatch "^[a-z0-9-]+$" $n)) }}{{ fail (printf "%s: the per-release name %q must be at most 63 characters of [a-z0-9-] (a DNS label): shorten the release's name or the value's" .where $n) }}{{ end -}}
+{{- end -}}
+{{- end -}}
+{{- $n -}}
 {{- end -}}
 
 {{- /*

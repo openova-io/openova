@@ -699,7 +699,7 @@ func TestCompliance_StreamSendsScores(t *testing.T) {
 
 	// Subscribe directly to the SSE channel without HTTP — the
 	// HTTP path is identical wiring on top.
-	ch, unsub := c.subscribe("acme")
+	ch, unsub := c.stream.Subscribe("acme")
 	defer unsub()
 
 	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "x", []map[string]any{
@@ -709,13 +709,42 @@ func TestCompliance_StreamSendsScores(t *testing.T) {
 
 	select {
 	case ev := <-ch:
-		if ev.Type != "score" {
-			t.Fatalf("event type: want score, got %s", ev.Type)
+		if ev.Event != "score" {
+			t.Fatalf("event type: want score, got %s", ev.Event)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no SSE event received within 2s")
 	}
 	_ = h
+}
+
+// TestCompliance_StreamSendsChangeFrames: a report sends, once its window
+// ends, a change frame of kind finding that names the workload it judged.
+func TestCompliance_StreamSendsChangeFrames(t *testing.T) {
+	_, c, _, f := newComplianceTestRig(t)
+	publishModel(f, k8scache.EventAdded, testComplianceModel(kyverno("p"), 1))
+	ch, unsub := c.stream.Subscribe("acme")
+	defer unsub()
+	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "x", []map[string]any{
+		{"policy": "p", "rule": "p", "result": "fail",
+			"resources": []any{map[string]any{"kind": "Deployment", "namespace": "ns1", "name": "x"}}},
+	}))
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case fr := <-ch:
+			data := string(fr.Data)
+			if fr.Event != compliance.EventChange || !strings.Contains(data, `{"scope":"workload","id":"acme/ns1/Deployment/x"}`) {
+				continue
+			}
+			if !strings.Contains(data, `"kinds":["finding"]`) || !strings.Contains(data, `{"scope":"namespace","id":"acme/ns1"}`) {
+				t.Fatalf("change frame %s: want kind finding and the namespace acme/ns1", data)
+			}
+			return
+		case <-deadline:
+			t.Fatal("no change frame named the workload acme/ns1/Deployment/x within 2s")
+		}
+	}
 }
 
 func TestCompliance_HandlerNilReturns503(t *testing.T) {
@@ -796,7 +825,7 @@ func TestHandleComplianceStream_ImmediateSnapshotFrame(t *testing.T) {
 	h, _, _, _ := newComplianceTestRig(t)
 
 	r := chi.NewRouter()
-	r.Get("/api/v1/sovereigns/{id}/compliance/stream", h.HandleComplianceStream)
+	compliance.Register(r, h.CompliancePosture())
 	srv := httptest.NewServer(r)
 	defer srv.Close()
 

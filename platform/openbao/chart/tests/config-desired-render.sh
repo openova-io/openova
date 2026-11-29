@@ -48,6 +48,17 @@
 #       openbao, policies sovereign-ops and tofu-state, 15m / 1h, written after
 #       its policy; no job identity renders the policy and no role; a first
 #       entry without a namespace fails the render.
+#   C10 SEC-225 (shell, yq and jq): each entry of birthReaders renders policy
+#       secrets-birth-readers-<ns> (create, nothing else, at each reader path
+#       below openova/apps/) before role secrets-birth-readers-<ns> (service
+#       account secrets-birth of <ns>, audience openbao, policies
+#       secrets-birth and that one, 15m / 1h); role secrets-birth is
+#       unchanged; with peers, secrets-birth-peer-<ns> also creates at those
+#       paths and a namespace without readers keeps its two lines; the
+#       default renders none; the render refuses a value that is not a list,
+#       a bad or repeated namespace, an entry without readers, a reader that
+#       is not <namespace>/<Secret name>, one in the producing namespace and
+#       one path of two writers, each with its own message.
 #
 # Vacuity: C3's checker must reject a policy granting secret/* and sys/seal,
 # and the self-locked policy that has no grant on sys/mounts/secret.
@@ -338,5 +349,38 @@ check "C9 no job identity: the policy sovereign-ops and no role" \
 check "C9 the render refuses a first job identity without a namespace" \
   refused 'stateKey.jobIdentities: the first entry has no namespace for role sovereign-ops' --set-json 'stateKey.jobIdentities=[{"serviceAccount":"sovereign-ops"}]'
 
+# ── C10 the write-through of a seed Job to its readers (SEC-225) ──────────
+BR='birthReaders=[{"namespace":"powerdns","readers":["external-dns/powerdns-api-credentials","catalyst/powerdns-api-credentials"]},{"namespace":"keycloak","readers":["org-a/sso-client"]}]'
+"${R[@]}" --set-json "$BR" > "$TMP/readers.yaml"
+jq -n '{peerTrust: {selfRegion: "hw-a", regions: ([{cloudRegion: "hw-a"}, {cloudRegion: "hw-b"}] | tojson), birthNamespaces: ["powerdns", "acme"]}}' > "$TMP/readers2.json"
+"${R[@]}" --set-json "$BR" -f "$TMP/readers2.json" > "$TMP/readers2.yaml"
+printf 'path "secret/data/openova/apps/catalyst/powerdns-api-credentials/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/external-dns/powerdns-api-credentials/*" {\n  capabilities = ["create"]\n}\n' > "$TMP/want-readers.hcl"
+{ printf 'path "mounted/data/powerdns/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/powerdns/*" {\n  capabilities = ["create"]\n}\n'; cat "$TMP/want-readers.hcl"; } > "$TMP/want-peer-readers.hcl"
+printf 'path "mounted/data/acme/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/acme/*" {\n  capabilities = ["create"]\n}\n' > "$TMP/want-peer-acme.hcl"
+check "C10 policy secrets-birth-readers-powerdns: create, and nothing else, at each of its reader paths" \
+  same_policy "$TMP/readers.yaml" secrets-birth-readers-powerdns "$TMP/want-readers.hcl"
+check "C10 role secrets-birth-readers-powerdns binds secrets-birth of powerdns, audience openbao, policies secrets-birth and secrets-birth-readers-powerdns, 15m / 1h" \
+  same_role "$TMP/readers.yaml" secrets-birth-readers-powerdns '{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespaces":["powerdns"],"max_ttl":"1h","policies":["secrets-birth","secrets-birth-readers-powerdns"],"ttl":"15m"}'
+check "C10 one policy and one role per producing namespace, each policy before the roles" \
+  test "$(ops_named "$TMP/readers.yaml" secrets-birth-readers-)" = "$(printf 'write sys/policies/acl/secrets-birth-readers-keycloak\nwrite sys/policies/acl/secrets-birth-readers-powerdns\nwrite auth/kubernetes/role/secrets-birth-readers-keycloak\nwrite auth/kubernetes/role/secrets-birth-readers-powerdns')"
+check "C10 role secrets-birth keeps every namespace and its one policy" \
+  same_role "$TMP/readers.yaml" secrets-birth '{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}'
+check "C10 two regions: the peer policy secrets-birth-peer-powerdns also creates at its reader paths; acme, without readers, keeps its two lines" \
+  test "$(same_policy "$TMP/readers2.yaml" secrets-birth-peer-powerdns "$TMP/want-peer-readers.hcl" && echo y)$(same_policy "$TMP/readers2.yaml" secrets-birth-peer-acme "$TMP/want-peer-acme.hcl" && echo y)" = yy
+check "C10 the default renders no reader policy or role" test -z "$(ops_named "$TMP/default.yaml" secrets-birth-readers)"
+check "C10 the render refuses birthReaders that is not a list" refused 'birthReaders must be a list of namespace and readers' --set-json 'birthReaders={"namespace":"powerdns"}'
+check "C10 the render refuses a producing namespace that is not a namespace name" \
+  refused 'birthReaders: "Power_DNS" is not a namespace name' --set-json 'birthReaders=[{"namespace":"Power_DNS","readers":["a/b"]}]'
+check "C10 the render refuses a namespace listed twice" \
+  refused 'birthReaders: "powerdns" is listed twice' --set-json 'birthReaders=[{"namespace":"powerdns","readers":["a/b"]},{"namespace":"powerdns","readers":["a/c"]}]'
+check "C10 the render refuses an entry without readers" refused 'birthReaders: "powerdns" has no readers' --set-json 'birthReaders=[{"namespace":"powerdns","readers":[]}]'
+for c in 'external-dns' 'external-dns/a/b' 'external-dns/*' 'Ext/a' '+/a'; do
+  check "C10 the render refuses the reader $c" refused "birthReaders: \"powerdns\": reader \"$c\" is not <namespace>/<Secret name>" --set-json "birthReaders=[{\"namespace\":\"powerdns\",\"readers\":[\"$c\"]}]"
+done
+check "C10 the render refuses a reader in the producing namespace" \
+  refused 'birthReaders: "powerdns": reader "powerdns/a" is in its own namespace' --set-json 'birthReaders=[{"namespace":"powerdns","readers":["powerdns/a"]}]'
+check "C10 the render refuses a reader path of two writers" \
+  refused 'birthReaders: reader "a/b" is written by "keycloak" and "powerdns": a reader path has one writer' --set-json 'birthReaders=[{"namespace":"keycloak","readers":["a/b"]},{"namespace":"powerdns","readers":["a/b"]}]'
+
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
-echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops"
+echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers"

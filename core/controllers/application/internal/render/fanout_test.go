@@ -7,8 +7,11 @@ package render
 
 import (
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 )
@@ -914,8 +917,8 @@ func TestFanoutHRs_DisableWaitStampedOnBothActions(t *testing.T) {
 	}
 }
 
-// CONTROL — a caller that passes none of the new knobs must render exactly
-// what it rendered before #3988. Without this, the two assertions above
+// CONTROL — a caller that passes none of the #3988 knobs must get none of
+// the #3988 blocks. Without this, the two assertions above
 // could be satisfied by a renderer that unconditionally stamps the blocks,
 // which would silently change every other caller's output.
 func TestFanoutHRs_NoTimeoutKnobs_OmitsBlocksEntirely(t *testing.T) {
@@ -937,5 +940,105 @@ func TestFanoutHRs_NoTimeoutKnobs_OmitsBlocksEntirely(t *testing.T) {
 		if _, present := spec[field]; present {
 			t.Fatalf("spec.%s stamped with no knob set: %v", field, spec[field])
 		}
+	}
+}
+
+// ── SVC-140 (ADR-0020) — every Application HelmRelease runs its function test ──
+//
+// The kit slots' stanza (clusters/_template/bootstrap-kit): the HelmRelease carries exactly
+// `spec.test: {enable: true, ignoreFailures: true}`. The fan-out is the one
+// place the application controller builds a HelmRelease, so the stanza must
+// be on EVERY leg it renders — active, passive and singleton, pivoted or not,
+// with or without the #3988 knobs — and must survive into the region file
+// that the region's Flux applies.
+func TestFanoutHRs_SVC140_EveryHRCarriesTheTestStanza(t *testing.T) {
+	// The expected value is the kit slots' literal, not a render.
+	want := map[string]interface{}{"enable": true, "ignoreFailures": true}
+
+	bp := fixtureGrafanaTopology()
+	singleton := bp.PerTopology[bpv1alpha1.BcpSingleton]
+	hotStandby := bp.PerTopology[bpv1alpha1.BcpActiveHotStandby]
+	activeActive := bpv1alpha1.TopologyVariant{
+		Placement: &bpv1alpha1.PlacementSpec{
+			Clusters: []string{"dmz-A", "dmz-B", "dmz-C"},
+			Roles:    map[string]string{"dmz-A": "active", "dmz-B": "active", "dmz-C": "active"},
+		},
+	}
+	retries := 3
+	cases := []struct {
+		name      string
+		in        FanoutInputs
+		wantRoles []string
+	}{
+		{
+			name: "singleton, no optional input",
+			in: FanoutInputs{
+				RegionFor: testRegionFor, AppName: "obs-prod", AppNamespace: "acme",
+				Topology: bpv1alpha1.BcpSingleton, Variant: &singleton, Chart: "grafana",
+			},
+			wantRoles: []string{RoleSingleton},
+		},
+		{
+			name: "active-hot-standby, pivoted, every #3988 knob set",
+			in: FanoutInputs{
+				RegionFor: testRegionFor, AppName: "obs-prod", AppNamespace: "acme",
+				Topology: bpv1alpha1.BcpActiveHotStandby, Variant: &hotStandby, Chart: "grafana",
+				KubeConfigSecretFor: func(cluster string) (string, string) { return "vc-" + cluster, "" },
+				TimeoutSeconds:      900, InstallRetries: &retries, UpgradeRetries: &retries, DisableWait: true,
+			},
+			wantRoles: []string{RoleActive, RolePassive},
+		},
+		{
+			name: "active-active, three regions",
+			in: FanoutInputs{
+				RegionFor: testRegionFor, AppName: "kafka-bus", AppNamespace: "acme",
+				Topology: bpv1alpha1.BcpActiveActive, Variant: &activeActive, Chart: "strimzi",
+			},
+			wantRoles: []string{RoleActive, RoleActive, RoleActive},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hrs, err := FanoutHRs(tc.in)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(hrs) != len(tc.wantRoles) {
+				t.Fatalf("fan-out rendered %d HRs, want %d", len(hrs), len(tc.wantRoles))
+			}
+			for i, hr := range hrs {
+				if got := hr.GetLabels()[LabelRole]; got != tc.wantRoles[i] {
+					t.Fatalf("hr[%d].role = %q, want %q", i, got, tc.wantRoles[i])
+				}
+				// DeepCopy is what the dynamic client does on upsert; it
+				// panics on a value type unstructured does not accept.
+				spec, _ := hr.DeepCopy().Object["spec"].(map[string]interface{})
+				if got := spec["test"]; !reflect.DeepEqual(got, want) {
+					t.Fatalf("hr[%d] %s: spec.test = %#v, want %#v", i, hr.GetName(), got, want)
+				}
+			}
+
+			// The region file is what each region's Flux applies.
+			files, err := RegionFiles(hrs)
+			if err != nil {
+				t.Fatalf("RegionFiles: %v", err)
+			}
+			if len(files) != len(hrs) {
+				t.Fatalf("region files = %d, want one per HR (%d)", len(files), len(hrs))
+			}
+			for region, b := range files {
+				objs, err := ParseRegionFile(b)
+				if err != nil {
+					t.Fatalf("%s: %v", region, err)
+				}
+				if len(objs) != 1 {
+					t.Fatalf("%s: region file holds %d objects, want 1", region, len(objs))
+				}
+				got, found, err := unstructured.NestedMap(objs[0].Object, "spec", "test")
+				if err != nil || !found || !reflect.DeepEqual(got, want) {
+					t.Fatalf("%s: region file spec.test = %#v (found=%v err=%v), want %#v", region, got, found, err, want)
+				}
+			}
+		})
 	}
 }

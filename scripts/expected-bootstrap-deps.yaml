@@ -174,7 +174,9 @@ slots:
     # gate evaluates false, the Cluster CR is silently skipped, CNPG
     # never creates pdns-pg-app, and powerdns Pods fail at boot with
     # "secret pdns-pg-app not found" (caught live during otech28).
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg]
+    # bp-external-secrets-stores dep (SEC-235): the chart renders an
+    # ExternalSecret, a SecretStore and a seed Job that writes into OpenBao.
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores]
     wave: present
   - slot: "11a"
     name: bp-powerdns-admin
@@ -832,6 +834,15 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 63 — bp-object-bucket, the platform buckets (SVC-275).
+  # bp-seaweedfs serves the master, filer and S3 gateway a Context's Job
+  # dials; bp-openbao holds the mounted/ mount and the role producer-binding
+  # the Job writes each binding as. No slot depends on it.
+  - slot: 63
+    name: bp-object-bucket
+    depends_on: [bp-seaweedfs, bp-openbao]
+    wave: present
+
   # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.
   # Sequenced past the W2.K4 numbering plan (slots 36-48) so it never
   # collides with the AI-runtime / observability / livekit cohort. The
@@ -856,6 +867,14 @@ slots:
     depends_on: [bp-openbao, bp-keycloak, bp-cnpg]
     wave: present
 
+  # ---- Slot 82 — bp-axon, the simulation back end of the model plane
+  # (AIP-116). bp-openbao holds the credential's mount and roles,
+  # bp-secrets-store-csi mounts it as a file, bp-cilium enforces the chart's
+  # CiliumNetworkPolicy and publishes its global Service. No slot depends on it.
+  - slot: 82
+    name: bp-axon
+    depends_on: [bp-openbao, bp-secrets-store-csi, bp-cilium]
+    wave: present
 
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It
   # sends the console's sign-in codes. The chart renders a cert-manager

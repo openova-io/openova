@@ -561,6 +561,40 @@ peerTrust:
   # Identity token lifetime; ESO refreshes it well inside this.
   tokenTTL: 1h
 
+# ── The namespaces of an Organization (SEC-259) ───────────────────────────
+# An Organization's namespaces are created at run time, so no list here can
+# name them. Both paths that create one label it `openova.io/tier` with the
+# Organization's tier (org or corporate): the Organization controller
+# (core/controllers/organization/internal/gitops/manifests.go, namespaceTemplate)
+# and the tenant path of the catalyst API (products/catalyst/bootstrap/api/
+# internal/handler/organization_gitops.go, orgTenantNamespace). No other
+# Namespace in the tree carries that key. Both apply it through Git, so the one
+# writer is Flux's kustomize-controller. OpenBao 2.7.2 binds a Kubernetes-auth
+# role by a selector of matchLabels only (internal/builtin/credential/
+# kubernetes/namespace_validator.go refuses match expressions), so each tier
+# gets its own role:
+#   org-birth-<tier>  the birth and seed Jobs (service account secrets-birth)
+#                     of every namespace labelled <label>=<tier>, audience
+#                     openbao, 15 minutes, at most 1h, policy secrets-birth,
+#                     whose paths are templated on the caller's namespace.
+#                     With peers it also gets policy org-birth: it mints
+#                     identity token openbao-peer-org-birth, which names the
+#                     caller's namespace and this region.
+# With peers, each peer's mount jwt-peer-<peer> gets role org-birth for that
+# token (that peer's region only). Its policy org-birth-peer-<peer> creates
+# below the namespace that the token names, in mounted/ and in the apps
+# prefix, and nothing else. The namespace's reader is role eso-ns, which
+# serves every namespace.
+# templates/organization-label-writers.yaml refuses the label to every
+# identity but `labelWriters`. templates/auth-delegator-rbac.yaml lets the
+# server read namespaces, which it needs to match a selector.
+# bp-plane-isolation admits the same namespaces to the store on 8200.
+organizationNamespaces:
+  label: openova.io/tier
+  tiers: [org, corporate]
+  labelWriters:
+    - system:serviceaccount:flux-system:kustomize-controller
+
 # ── Declarative OpenBao configuration (ADR-0015, Refs #7067) ─────────────
 # Every ACL policy, auth role, auth mount and identity object the chart needs
 # is rendered into ConfigMap openbao-config-desired (templates/_config.tpl)

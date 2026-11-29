@@ -115,7 +115,9 @@ for _ in $(seq 1 30); do [ "$(used plan-quota requests.memory)" = "9808Mi" ] && 
   pass "starts over quota like live: used $(used plan-quota requests.cpu) / $(used plan-quota requests.memory) of 5479m / 9286Mi" ||
   bad "fixture used $(used plan-quota requests.cpu) / $(used plan-quota requests.memory)"
 kubectl apply -f "$OUT/scoped/priorityclass.yaml" -f "$OUT/scoped/platform-scope-policy.yaml" -f "$OUT/scoped/platformquota.yaml" >/dev/null
-kubectl -n "$NS" wait --for=condition=Ready policy.kyverno.io/org-platform-scope --timeout=120s >/dev/null
+kubectl -n "$NS" wait --for=jsonpath='{.status.conditionStatus.ready}'=true --timeout=120s \
+  namespacedmutatingpolicy.policies.kyverno.io/org-platform-scope \
+  namespacedvalidatingpolicy.policies.kyverno.io/org-platform-scope-synced-pods >/dev/null
 sleep 5
 cat <<EOF | kubectl create -f - >/dev/null
 apiVersion: batch/v1
@@ -198,7 +200,7 @@ out="$(create new-customer '{"app":"x"}' 10m 16Mi 10m 16Mi || true)"
 grep -q "exceeded quota: plan-quota" <<<"$out" && pass "customer over plan: a NEW customer pod is refused (existing ones keep running)" || bad "new customer pod: $out"
 [ "$(kubectl -n "$NS" get pod bp-stalwart-tenant-0 -o jsonpath='{.metadata.deletionTimestamp}')" = "" ] && pass "existing customer pods untouched" || bad "customer pod disturbed"
 out="$(create sneaky-x-acme-x-vcluster '{"app.kubernetes.io/instance":"bp-keycloak","vcluster.loft.sh/managed-by":"vcluster"}' 10m 16Mi 10m 16Mi "$CLS" || true)"
-grep -q "synced-pods-stay-customer-scope" <<<"$out" && pass "synced pod claiming the class refused" || bad "synced claim: $out"
+grep -q -E "org-platform-scope-synced-pods|may not carry PriorityClass" <<<"$out" && pass "synced pod claiming the class refused" || bad "synced claim: $out"
 
 kubectl -n "$NS" get resourcequota
 kubectl -n "$NS" get pods -o custom-columns=NAME:.metadata.name,CLASS:.spec.priorityClassName,PRIORITY:.spec.priority

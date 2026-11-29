@@ -68,7 +68,7 @@ metadata:
     Middleware CRD is present (Traefik is the chosen ingress controller)
     AND basicAuth.enabled is true. When basicAuth is off (current default
     per PR #681 followup) the API surface relies on PowerDNS's own
-    X-API-Key check — see api-credentials-secret.yaml for the source
+    X-API-Key check — see generated-secrets.yaml for the source
     of truth on the API key. */}}
     {{- if and .Values.api.basicAuth.enabled (.Capabilities.APIVersions.Has "traefik.io/v1alpha1") }}
     traefik.ingress.kubernetes.io/router.middlewares: {{ printf "%s-%s@kubernetescrd" .Release.Namespace (.Values.api.middlewareName | default "powerdns-api-auth") | quote }}

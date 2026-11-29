@@ -6,7 +6,8 @@ name: bp-powerdns
 # pinned sectionName: https. Matches the catalyst-system fix in PR #1888.
 # 1.2.10 (#3150, 2026-06-10): permit reflection of powerdns-api-credentials
 # into the powerdns-admin ns so bp-powerdns-admin's PDNS_API_KEY resolves
-# (slot 11a first exercised by #3173 — see api-credentials-secret.yaml).
+# (slot 11a first exercised by #3173; since SEC-235 the reflector annotations
+# are in the target template of the Secret, values.yaml generatedSecrets).
 # 1.2.11 (#3225, 2026-06-10): api-httproute.yaml gains a catch-all root
 # rule (gated on new api.uiRedirectHost) that 302-redirects a bare GET /
 # on pdns.<fqdn> to the powerdns-admin UI at pdns-admin.<fqdn>, so the
@@ -75,7 +76,7 @@ name: bp-powerdns
 #   seeded once and carried forward from the live object (lookup) on
 #   every later render, so an upgrade never reverts the operator's
 #   Topology edit (hw307 2026-11-07, the #7061 cnpg-pair fix).
-version: 1.2.35
+version: 1.2.36
 description: |
   Catalyst-curated Blueprint wrapper for PowerDNS Authoritative.
   Carries Catalyst-specific values.yaml + templates (CNPG cluster, dnsdist
@@ -122,7 +123,15 @@ maintainers:
 # (verified publisher on Artifact Hub, tracks docker.io/powerdns/pdns-auth-50
 # at appVersion 5.0.3 — see values.yaml `catalystBlueprint.upstream` for
 # the rationale).
+#
+# The second dependency is a LIBRARY (SEC-235): platform/secrets-lib, the one
+# way a chart declares its secrets (templates/generated-secrets.yaml). It
+# renders nothing on its own; `helm dependency build` vendors it into charts/
+# (gitignored) and into the packaged artifact.
 dependencies:
   - name: powerdns
     version: "0.10.0"
     repository: "https://schich.tel/helm-charts"
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
