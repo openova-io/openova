@@ -73,6 +73,36 @@ data, so the destroy removes the bucket with its objects instead of failing
 with `BucketNotEmpty`. The engine's OBS purge (bootstrap/api
 `internal/providers/huawei`) runs after the destroy as the backstop.
 
+## Managed cluster (NET-323, ADR-0037)
+
+The request field `managed_cluster` (default `null`: nothing is made) adds one
+cluster of the cloud's managed Kubernetes service with its node pools, a
+workload region of its own for the workloads of an Organization. Its `class`
+names a class file of `cluster-classes/`; the module builds the classes of
+`local.managed_classes` in `managed_cluster.tf`, and
+`tests/managed_cluster.tftest.hcl` holds that list equal to the files. Today
+the one class is `cce-standard-vpc`:
+
+- the VPC network model (`vpc-router`); the service's network plug-in stays
+  installed, and the platform's Cilium replaces its CNI file at first boot
+  (NET-324);
+- its own VPC, subnet and NAT gateway, in no peering; the three ranges (node
+  VPC, pods, Services) are the first three octets of `10.x.0.0/16` that no
+  reference region uses, scanned from the octet a next region would take;
+- the pack's own node security group as the cluster's default node group, so
+  the service makes none: it admits the node subnet and the pod range only, no
+  node port and no SSH from any source (ADR-0026);
+- containerd node pools whose labels, taints and node count come from the
+  request; the node count is the only way to add or remove a node;
+- the cloud's internal name servers (`dns_servers`) on the node subnet;
+- no address on the API server: a load balancer in the cluster's VPC carries
+  TCP 5443 to the masters, and its listener admits only the IP group of
+  `admin_cidrs`, `provisioner_cidrs` and the Sovereign's own public addresses.
+  Its address is in the API server's certificate.
+
+Output `managed_cluster` names the class, the API endpoint and authority, the
+ranges and the node pools.
+
 ## Tests
 
 `tests/multi_region.tftest.hcl` exercises the Tier-B canonical two-region

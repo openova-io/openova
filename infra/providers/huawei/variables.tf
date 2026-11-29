@@ -754,6 +754,68 @@ variable "secondary_region_lb_weight" {
   }
 }
 
+# NET-323 (ADR-0037 MC5, MC7, MC8): one cluster of the cloud's managed
+# Kubernetes service, a workload region of this Sovereign for the workloads of
+# an Organization. Its class is a field of this request and must be a class
+# this pack builds (local.managed_classes in managed_cluster.tf, one entry per
+# file of cluster-classes/). A managed class never hosts the Sovereign's
+# control plane (mayHostControlPlane: false), so the cluster is not an entry
+# of `regions`. null, the default, creates nothing.
+#
+# The node count of a pool is the only way to add or remove a node (MC8). The
+# labels and taints of a pool are set on the pool, which the service copies to
+# its nodes. dns_servers are the cloud's internal name servers, set on the
+# cluster's node subnet (MC8): the node agent resolves the cloud's internal
+# time server name through them. Values of one installation: they come from
+# the installation document.
+variable "managed_cluster" {
+  type = object({
+    code              = string
+    class             = string
+    availability_zone = optional(string, "")
+    flavor            = optional(string, "cce.s1.small")
+    version           = optional(string)
+    dns_servers       = list(string)
+    node_pools = map(object({
+      flavor           = string
+      node_count       = number
+      os               = optional(string, "Huawei Cloud EulerOS 2.0")
+      root_volume_size = optional(number, 40)
+      data_volume_size = optional(number, 100)
+      volume_type      = optional(string, "SSD")
+      labels           = optional(map(string), {})
+      taints = optional(list(object({
+        key    = string
+        value  = string
+        effect = string
+      })), [])
+    }))
+  })
+  default     = null
+  description = "One managed Kubernetes cluster of the reference cloud with its node pools (NET-323, ADR-0037). class names a class of this pack (cluster-classes/). null creates nothing."
+
+  validation {
+    condition     = var.managed_cluster == null ? true : can(regex("^[a-z][a-z0-9-]{0,30}[a-z0-9]$", var.managed_cluster.code))
+    error_message = "managed_cluster.code must be 2 to 32 lowercase letters, digits and hyphens, starting with a letter and ending with a letter or digit."
+  }
+  validation {
+    condition     = var.managed_cluster == null ? true : length(var.managed_cluster.dns_servers) >= 1 && length(var.managed_cluster.dns_servers) <= 2 && alltrue([for s in var.managed_cluster.dns_servers : can(regex("^[0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+$", s)) && can(cidrhost("${s}/32", 0)) && try(cidrhost("${s}/32", 0) == s, false)])
+    error_message = "managed_cluster.dns_servers must hold one or two IPv4 addresses: the cloud's internal name servers."
+  }
+  validation {
+    condition     = var.managed_cluster == null ? true : length(var.managed_cluster.node_pools) >= 1 && alltrue([for name, p in var.managed_cluster.node_pools : can(regex("^[a-z][a-z0-9-]{0,30}[a-z0-9]$", name)) && p.node_count >= 1 && floor(p.node_count) == p.node_count])
+    error_message = "managed_cluster.node_pools must hold at least one pool; a pool name is 2 to 32 lowercase letters, digits and hyphens, and its node_count a whole number of at least 1."
+  }
+  validation {
+    condition     = var.managed_cluster == null ? true : alltrue([for p in values(var.managed_cluster.node_pools) : p.root_volume_size >= 40 && p.data_volume_size >= 100 && p.data_volume_size <= 32768])
+    error_message = "managed_cluster.node_pools: root_volume_size must be at least 40 GB and data_volume_size from 100 to 32768 GB (the service refuses a smaller data volume)."
+  }
+  validation {
+    condition     = var.managed_cluster == null ? true : alltrue(flatten([for p in values(var.managed_cluster.node_pools) : [for t in p.taints : contains(["NoSchedule", "PreferNoSchedule", "NoExecute"], t.effect)]]))
+    error_message = "managed_cluster.node_pools: a taint effect must be NoSchedule, PreferNoSchedule or NoExecute."
+  }
+}
+
 # Contract C8 (docs/contracts/c8-seal-provider.md): the input of the seal hook.
 variable "seal_key_generation" {
   description = "Generation of the OpenBao seal key (contract C8). The seal hook makes a new key when this number is raised. Keep it at 1: the hook does not yet hand over the previous key, so a store sealed with the old key could not be opened."
