@@ -3356,7 +3356,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.0
+  version: 0.1.1
   card:
     title: Secrets Store CSI driver
     summary: Mounts values from OpenBao into a Pod as memory-backed files. Secret sync is off, so a mounted value never becomes a Secret object.
@@ -3377,7 +3377,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-secrets-store-csi
-    version: 0.1.0
+    version: 0.1.1
   depends:
   - blueprint: bp-openbao
   topology:
