@@ -222,6 +222,9 @@ name: bp-stalwart-tenant
 #   satisfied and the pod starts in a CRD-less per-Org vcluster instead of the
 #   release failing to render ("no matches for kind Certificate in version
 #   cert-manager.io/v1"). Refs #6483.
+#   The fallback and the CRD gate are gone in SEC-249: the chart runs only on
+#   the host (SEC-242), whose cert-manager writes `stalwart.tls.secretName`;
+#   the chart makes no key material (tests/tls-render.sh).
 version: 0.1.18
 appVersion: "0.15.5"
 description: |
