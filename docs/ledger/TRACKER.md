@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-28T23:45:03Z` |
+| Last refreshed | `2026-11-29T00:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8776](https://github.com/openova-io/openova/issues/8776) | CMP-075 Policy files in every region's folder: the alignment function at start-u | Other |
-| [#8779](https://github.com/openova-io/openova/issues/8779) | AIP-157 Nothing reads the long-lived bearer | Other |
 | [#8783](https://github.com/openova-io/openova/issues/8783) | CMP-061 Engine values, informer kinds and mode adapter for the current policy ki | Other |
 | [#8786](https://github.com/openova-io/openova/issues/8786) | PRD-304 bp-speech chart on CPU | Other |
 | [#8790](https://github.com/openova-io/openova/issues/8790) | SEC-192 Producer identities and the simulation back end's own-path role | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9164](https://github.com/openova-io/openova/issues/9164) | SEC-246 Roll-out: products/chargeback master key | Other |
 | [#9166](https://github.com/openova-io/openova/issues/9166) | SEC-254 A synced value of the library is seeded from the Secret that holds it to | Other |
 | [#9173](https://github.com/openova-io/openova/issues/9173) | SEC-225 A value read in another namespace is written through by its producer | Other |
+| [#9175](https://github.com/openova-io/openova/issues/9175) | SEC-258 The guard of the kit's birth namespaces counts shared synced values that | Other |
+| [#9178](https://github.com/openova-io/openova/issues/9178) | SEC-255 The secrets-store driver's Blueprint proves its function: a mounted valu | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T00:15 | [#9177](https://github.com/openova-io/openova/pull/9177) | #7087 | docs(ledger): plan update |
+| 2026-11-28T23:58 | [#9174](https://github.com/openova-io/openova/pull/9174) | #7087 | docs(ledger): plan update |
+| 2026-11-28T23:48 | [#9172](https://github.com/openova-io/openova/pull/9172) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:40 | [#9171](https://github.com/openova-io/openova/pull/9171) | #9147 | The Keycloak Blueprint's chart carries its dependency in the |
 | 2026-11-28T21:44 | [#9170](https://github.com/openova-io/openova/pull/9170) | #7087 | docs(ledger): plan update |
 | 2026-11-28T19:47 | [#9169](https://github.com/openova-io/openova/pull/9169) | #7087 | docs(ledger): plan update |
@@ -323,6 +326,7 @@ flowchart LR
 | 2026-11-28T18:07 | [#9151](https://github.com/openova-io/openova/pull/9151) | #9122 | fix(api): a request with two reuse bindings of one capabilit |
 | 2026-11-28T16:45 | [#9150](https://github.com/openova-io/openova/pull/9150) | #9138 | fix(catalyst-api): catalogue edits are stored as the edited  |
 | 2026-11-28T16:27 | [#9149](https://github.com/openova-io/openova/pull/9149) | #7087 | docs(ledger): plan update |
+| 2026-11-29T00:19 | [#9147](https://github.com/openova-io/openova/pull/9147) | #9145 | fix(keycloak): a sign-in succeeds while the node that runs t |
 | 2026-11-28T15:38 | [#9144](https://github.com/openova-io/openova/pull/9144) | #7087 | docs(ledger): plan update |
 | 2026-11-28T15:26 | [#9140](https://github.com/openova-io/openova/pull/9140) | #9121 | Main is red: a test of the release-set guard names the chart |
 | 2026-11-28T13:45 | [#9125](https://github.com/openova-io/openova/pull/9125) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-11-28T12:41 | [#9120](https://github.com/openova-io/openova/pull/9120) | #9118 | fix(openbao): slot 08 lists the namespaces of shared mounted |
 | 2026-11-28T13:08 | [#9119](https://github.com/openova-io/openova/pull/9119) | #9080 | The live test of the secrets store's configuration fails at  |
 | 2026-11-28T12:10 | [#9117](https://github.com/openova-io/openova/pull/9117) | #7087 | docs(ledger): plan update |
-| 2026-11-28T11:49 | [#9116](https://github.com/openova-io/openova/pull/9116) | #7087 | docs(ledger): plan update |
-| 2026-11-28T11:49 | [#9115](https://github.com/openova-io/openova/pull/9115) | #9114 | fix(secrets-lib): a library value given from outside: source |
-| 2026-11-28T11:14 | [#9113](https://github.com/openova-io/openova/pull/9113) | #7087 | docs(ledger): plan update |
-| 2026-11-28T11:48 | [#9112](https://github.com/openova-io/openova/pull/9112) | #9111 | fix: repair the platform delete of a storefront Organization |
 
 ---
 
