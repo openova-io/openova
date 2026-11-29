@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T09:30:05Z` |
+| Last refreshed | `2026-11-29T09:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-11-29T09:23 | [#9226](https://github.com/openova-io/openova/pull/9226) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:10 | [#9223](https://github.com/openova-io/openova/pull/9223) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:25 | [#9221](https://github.com/openova-io/openova/pull/9221) | #9205 | fix(plan): a dependency counts as done when it is merged (FN |
+| 2026-11-29T09:31 | [#9220](https://github.com/openova-io/openova/pull/9220) | #9216 | test(application): every HelmRelease rendered for an Applica |
 | 2026-11-29T08:39 | [#9217](https://github.com/openova-io/openova/pull/9217) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:14 | [#9214](https://github.com/openova-io/openova/pull/9214) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T03:21 | [#9182](https://github.com/openova-io/openova/pull/9182) | #7087 | docs(ledger): plan update |
 | 2026-11-29T01:23 | [#9181](https://github.com/openova-io/openova/pull/9181) | #7087 | docs(ledger): plan update |
 | 2026-11-29T00:45 | [#9180](https://github.com/openova-io/openova/pull/9180) | #9178 | test(secrets): the secrets-store driver Blueprint proves its |
-| 2026-11-29T00:41 | [#9179](https://github.com/openova-io/openova/pull/9179) | #9175 | fix(guards): kit-birth-namespaces counts shared synced value |
 
 ---
 
