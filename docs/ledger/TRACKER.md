@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T10:30:06Z` |
+| Last refreshed | `2026-11-29T10:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8842](https://github.com/openova-io/openova/issues/8842) | SOV-170 The Sovereign repository is seeded at bootstrap and serves the root | Other |
 | [#8845](https://github.com/openova-io/openova/issues/8845) | CMP-064 Validate policies to ValidatingPolicy, batch 3 (7 policies) | Other |
 | [#8848](https://github.com/openova-io/openova/issues/8848) | ACC-102 The web application, its database, the seed Job and the CronJob leave th | Other |
 | [#8857](https://github.com/openova-io/openova/issues/8857) | ACC-103 The target and grant kinds, their controller and the grant life cycle | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9228](https://github.com/openova-io/openova/issues/9228) | SEC-242 Roll-out: platform/stalwart-tenant | Other |
 | [#9234](https://github.com/openova-io/openova/issues/9234) | INF-160 Install bp-machine-operations; flip INF-G02 | Other |
 | [#9237](https://github.com/openova-io/openova/issues/9237) | SVC-110 Function tests: topology charts (after the topology freeze) | Other |
+| [#9240](https://github.com/openova-io/openova/issues/9240) | CLD-123 Wipe, decommission and cloud pages without provider names | Other |
 
 ---
 
