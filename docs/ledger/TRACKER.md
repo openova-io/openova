@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T01:45:03Z` |
+| Last refreshed | `2026-11-29T02:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-11-29T00:45 | [#9180](https://github.com/openova-io/openova/pull/9180) | #9178 | test(secrets): the secrets-store driver Blueprint proves its |
 | 2026-11-29T00:41 | [#9179](https://github.com/openova-io/openova/pull/9179) | #9175 | fix(guards): kit-birth-namespaces counts shared synced value |
 | 2026-11-29T00:15 | [#9177](https://github.com/openova-io/openova/pull/9177) | #7087 | docs(ledger): plan update |
+| 2026-11-29T01:53 | [#9176](https://github.com/openova-io/openova/pull/9176) | #9173 | fix(secrets-lib): a value read in another namespace is writt |
 | 2026-11-28T23:58 | [#9174](https://github.com/openova-io/openova/pull/9174) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:48 | [#9172](https://github.com/openova-io/openova/pull/9172) | #7087 | docs(ledger): plan update |
 | 2026-11-28T23:40 | [#9171](https://github.com/openova-io/openova/pull/9171) | #9147 | The Keycloak Blueprint's chart carries its dependency in the |
@@ -330,13 +331,12 @@ flowchart LR
 | 2026-11-28T16:45 | [#9150](https://github.com/openova-io/openova/pull/9150) | #9138 | fix(catalyst-api): catalogue edits are stored as the edited  |
 | 2026-11-28T16:27 | [#9149](https://github.com/openova-io/openova/pull/9149) | #7087 | docs(ledger): plan update |
 | 2026-11-29T00:19 | [#9147](https://github.com/openova-io/openova/pull/9147) | #9145 | fix(keycloak): a sign-in succeeds while the node that runs t |
+| 2026-11-29T01:51 | [#9146](https://github.com/openova-io/openova/pull/9146) | #5734 | feat(axon): kit slot 82 installs bp-axon at its published ve |
 | 2026-11-28T15:38 | [#9144](https://github.com/openova-io/openova/pull/9144) | #7087 | docs(ledger): plan update |
 | 2026-11-28T15:26 | [#9140](https://github.com/openova-io/openova/pull/9140) | #9121 | Main is red: a test of the release-set guard names the chart |
 | 2026-11-28T13:45 | [#9125](https://github.com/openova-io/openova/pull/9125) | #7087 | docs(ledger): plan update |
 | 2026-11-28T13:54 | [#9124](https://github.com/openova-io/openova/pull/9124) | A namespace's secret push is refused: the store's policy lac |  |
 | 2026-11-28T13:33 | [#9123](https://github.com/openova-io/openova/pull/9123) | #7087 | docs(ledger): plan update |
-| 2026-11-28T13:38 | [#9122](https://github.com/openova-io/openova/pull/9122) | #9104 | Revert: the metrics chart's generated object-store password  |
-| 2026-11-28T13:17 | [#9121](https://github.com/openova-io/openova/pull/9121) | #9073 | A change of a library chart republishes every chart that bui |
 
 ---
 
