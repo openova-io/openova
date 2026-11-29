@@ -4396,7 +4396,7 @@ packages:
   size: M
   lane: GATE
   depends_on: []
-  after: [FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, SEC-154, CMP-079]
+  after: []
   touches:
   - .github/workflows/conformance-local.yaml
   - scripts/local-pack.sh
@@ -4412,7 +4412,7 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: 'Through the product''s own API the conformance pack creates one Organization, waits until it is provisioned, and runs against it: the kinds of policy objects its namespace holds (the rule of check CMP-G06), a seed Job of the secrets library in its namespace reaching the store through the real network plugin, and its removal. A pull request that breaks one of these is red before its merge.'
 - id: FND-136
   title: The conformance pack restarts a node and judges what comes back
@@ -4423,7 +4423,7 @@ packages:
   size: M
   lane: GATE
   depends_on: []
-  after: [FND-135, FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, SEC-154, CMP-079]
+  after: [FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, SEC-154, CMP-079]
   touches:
   - .github/workflows/conformance-local.yaml
   - scripts/local-pack.sh
@@ -4450,7 +4450,7 @@ packages:
   size: M
   lane: GATE
   depends_on: []
-  after: [FND-136, FND-130, FND-132, FND-133, FND-134, FND-155, CLD-086, CLD-087, CLD-089, CLD-091, CLD-093, SEC-154, SEC-218, CMP-075, CMP-079]
+  after: [FND-136]
   touches:
   - .github/workflows/conformance-local.yaml
   - scripts/local-pack.sh
@@ -4468,8 +4468,36 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
+  dropped: true
   delivers: 'Precondition: the runner''s capacity and each slot''s cost are measured first (the CPU, memory and minutes the conformance pack''s runner can hold, and what each slot adds). Then the local kit gains, as far as the runner holds them, bp-mimir (with its object store), bp-dragonfly and bp-newapi; a slot that does not fit is named with its measured cost, and a story that changes the chart of such a slot needs a live proof of its own.'
+- id: FND-138
+  title: The plan counts a dependency as done when it is merged
+  area: FND
+  epic: null
+  type: fix
+  wave: W0
+  size: S
+  lane: GATE
+  depends_on: []
+  after: [FND-021, FND-022, FND-023, FND-026, FND-040, FND-059, FND-206, SVC-150]
+  touches:
+  - scripts/plan.py
+  - docs/PROTOCOL.md
+  - .github/workflows/work-package.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: 'What pull request 9205 holds: ready, state, claim-check and rule 4 of check-pr judge a dependency by its done marker alone; state reports for a merged story that flips a check whether the check is green on a pair, as a second fact; docs/PROTOCOL.md says the same.'
 - id: FND-141
   title: 'Flight workflow: one fresh installation with pre-flight and leftover sweep'
   area: FND
