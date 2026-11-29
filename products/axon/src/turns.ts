@@ -3,7 +3,7 @@
 // conversation.
 import { DEFAULTS } from "./config.js";
 import { render, textOf } from "./transcript.js";
-import type { Upstream, UpstreamEvent, UpstreamRun, UpstreamTool, Usage } from "./upstream.js";
+import type { ImageType, PromptPart, Upstream, UpstreamEvent, UpstreamRun, UpstreamTool, Usage } from "./upstream.js";
 import type { ChatCompletionRequest, ChatCompletionUsage, ChatMessage, ToolCall } from "./types/openai.js";
 
 /**
@@ -82,10 +82,29 @@ export interface TurnsOptions {
 export const DEFAULT_SYSTEM_PROMPT = "You are a helpful assistant.";
 export const NOT_EXECUTED = "Not executed: one tool call per step is allowed. Call it again if it is still needed.";
 export const MAX_TOOL_NAME = 56;
+/** At most this many image parts in one request. */
+export const MAX_IMAGES = 16;
+/**
+ * The longest base64 data of one image, in the upstream's meaning: maxBase64Size 5242880 of the
+ * image limits in the CLI that the agent kit of package.json bundles (kit 0.3.220, CLI 2.1.220),
+ * which counts the base64 text and not the decoded bytes.
+ */
+export const MAX_IMAGE_BASE64 = 5 * 1024 * 1024;
+/**
+ * The body limit of a chat completion request: Fastify's default of 1 MiB, the limit every
+ * request had before images, and each image at its limit with 1 KiB for its part's JSON.
+ */
+export const MAX_BODY_BYTES = 1024 * 1024 + MAX_IMAGES * (MAX_IMAGE_BASE64 + 1024);
+
+const IMAGE_TYPES = new Set<string>(["image/png", "image/jpeg", "image/webp"]);
+const DATA_URL = /^data:([a-z]+\/[a-z0-9.+-]+);base64,/;
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 interface Chain {
   run: UpstreamRun;
   organization: string;
+  /** Started with an output schema: the answer is the structured result of the run. */
+  structured: boolean;
   state: "active" | "parked" | "closed";
   /** Tool calls returned to the caller and not yet answered. */
   pending: string[];
@@ -103,14 +122,17 @@ function trailingTools(messages: ChatMessage[]): ChatMessage[] {
   return messages.slice(i);
 }
 
-/** The system prompt: the caller's system messages joined with a blank line, and what is emulated by instruction. */
+/**
+ * The system prompt: the caller's system messages joined with a blank line, and what is emulated by
+ * instruction. A json_schema format is an instruction only beside tools; without tools it is the output schema.
+ */
 export function systemPrompt(req: ChatCompletionRequest, withTools: boolean): string {
   const parts = req.messages.filter((m) => m.role === "system").map((m) => textOf(m.content));
   let prompt = parts.length > 0 ? parts.join("\n\n") : DEFAULT_SYSTEM_PROMPT;
   const format = req.response_format;
   if (format?.type === "json_object") {
     prompt += "\n\nYou must respond with valid JSON only. No markdown, no explanation, just a JSON object.";
-  } else if (format?.type === "json_schema" && format.json_schema) {
+  } else if (format?.type === "json_schema" && withTools) {
     prompt += `\n\nYou must respond with valid JSON matching this schema:\n${JSON.stringify(format.json_schema, null, 2)}\nNo markdown, no explanation, just a JSON object matching the schema.`;
   }
   const named = namedTool(req.tool_choice);
@@ -136,16 +158,44 @@ export function emulatedOf(req: ChatCompletionRequest): string[] {
   return withTools && (choice === "required" || namedTool(choice) !== undefined) ? ["tool_choice"] : [];
 }
 
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/** The output schema of a run: the schema of a json_schema format when the run has no tools. */
+export function outputSchemaOf(req: ChatCompletionRequest, withTools: boolean): Record<string, unknown> | undefined {
+  const format = req.response_format;
+  const schema = format?.type === "json_schema" ? format.json_schema?.schema : undefined;
+  return !withTools && isObject(schema) ? schema : undefined;
+}
+
+function unsupported(message: string): HttpError {
+  return new HttpError(400, "unsupported_content", message);
+}
+
+/** An image part as a run takes it. An image that cannot be passed as it is gets 400; a remote URL is never fetched. */
+function imageOf(url: unknown): PromptPart {
+  if (typeof url !== "string" || !url.startsWith("data:")) throw unsupported("an image must be a data: URL; remote images are not fetched");
+  const m = DATA_URL.exec(url);
+  if (!m || !IMAGE_TYPES.has(m[1])) throw unsupported("an image must be base64 data of type image/png, image/jpeg or image/webp");
+  const data = url.slice(m[0].length);
+  if (data.length > MAX_IMAGE_BASE64) throw unsupported(`an image may have at most ${MAX_IMAGE_BASE64} characters of base64 data`);
+  if (data.length % 4 !== 0 || !BASE64.test(data)) throw unsupported("the data of an image is not base64");
+  return { type: "image", mediaType: m[1] as ImageType, data };
+}
+
 /** A conversation that is more than one user message reaches a new run as a transcript. */
 function replays(messages: ChatMessage[]): boolean {
   const conversation = messages.filter((m) => m.role !== "system");
   return conversation.length !== 1 || conversation[0].role !== "user";
 }
 
-/** The prompt: one user message as it is, any longer conversation as a transcript. */
-export function promptOf(messages: ChatMessage[]): string {
+/** The prompt: one user message as it is, its parts when it carries an image; any longer conversation as a transcript. */
+export function promptOf(messages: ChatMessage[]): string | PromptPart[] {
   if (replays(messages)) return render(messages);
-  return textOf(messages.filter((m) => m.role !== "system")[0].content);
+  const content = messages.filter((m) => m.role !== "system")[0].content;
+  if (!Array.isArray(content) || content.every((p) => p.type === "text")) return textOf(content);
+  return content.map((p): PromptPart => (p.type === "text" ? { type: "text", text: p.text } : imageOf(p.image_url?.url)));
 }
 
 /** Rule 6: the usage of the model messages of one step, in the contract's fields. */
@@ -210,11 +260,13 @@ export class Turns implements TurnManager {
     if (signal?.aborted) throw new Disconnected();
     this.count.requests++;
     if (this.stopping) throw shuttingDown();
-    const { model, tools } = this.validate(req);
+    const { model, tools, images } = this.validate(req);
     let chain = this.resume(req, organization);
     if (chain) {
       this.count.resumed++;
     } else {
+      // An image reaches a run only as part of its first message; a transcript cannot carry one.
+      if (images > 0 && replays(req.messages)) throw unsupported("an image is supported only in a request that is one user message");
       await this.slot(signal);
       try {
         if (this.stopping) throw shuttingDown();
@@ -289,7 +341,7 @@ export class Turns implements TurnManager {
     while (this.active < this.max.maxActive && this.queue.length > 0) this.queue[0].grant();
   }
 
-  private validate(req: ChatCompletionRequest): { model: string; tools: UpstreamTool[] } {
+  private validate(req: ChatCompletionRequest): { model: string; tools: UpstreamTool[]; images: number } {
     if (!Array.isArray(req.messages) || req.messages.length === 0) {
       throw new HttpError(400, "invalid_request", "messages is required and must not be empty");
     }
@@ -297,10 +349,19 @@ export class Turns implements TurnManager {
       throw new HttpError(404, "model_not_found", "model not found");
     }
     const model = this.o.modelMap[req.model];
+    let images = 0;
     for (const m of req.messages) {
-      if (Array.isArray(m.content) && m.content.some((p) => p.type !== "text")) {
-        throw new HttpError(400, "unsupported_content", "only text content is supported");
+      for (const p of Array.isArray(m.content) ? m.content : []) {
+        if (p?.type === "text") continue;
+        if (p?.type !== "image_url") throw unsupported("only text and image_url parts are supported");
+        if (m.role !== "user") throw unsupported("an image is supported only in a user message");
+        if (++images > MAX_IMAGES) throw unsupported(`a request may carry at most ${MAX_IMAGES} images`);
+        imageOf(p.image_url?.url);
       }
+    }
+    const format = req.response_format;
+    if (format?.type === "json_schema" && !isObject(format.json_schema?.schema)) {
+      throw new HttpError(400, "invalid_request", "response_format json_schema needs json_schema.schema, a JSON Schema object");
     }
     const tools: UpstreamTool[] = [];
     for (const t of req.tools ?? []) {
@@ -320,7 +381,7 @@ export class Turns implements TurnManager {
     if (choice !== null && typeof choice === "object" && namedTool(choice) === undefined) {
       throw new HttpError(400, "invalid_request", "a tool_choice object must name a function");
     }
-    return { model, tools: req.tool_choice === "none" ? [] : tools };
+    return { model, tools: req.tool_choice === "none" ? [] : tools, images };
   }
 
   /** Rule 2: the parked chain these tool results answer, moved to active (it does not queue); undefined when there is none. */
@@ -347,16 +408,18 @@ export class Turns implements TurnManager {
   /** Rule 3: a new chain, one new upstream run. */
   private start(req: ChatCompletionRequest, model: string, tools: UpstreamTool[], organization: string): Chain {
     const effort = req.reasoning_effort;
+    const outputSchema = outputSchemaOf(req, tools.length > 0);
     const run = this.o.upstream.start({
       model,
       systemPrompt: systemPrompt(req, tools.length > 0),
       prompt: promptOf(req.messages),
       tools,
       effort: effort && EFFORTS.has(effort) ? (effort as "low" | "medium" | "high") : undefined,
+      ...(outputSchema ? { outputSchema } : {}),
       accessToken: this.o.accessToken?.() ?? "",
     });
     if (replays(req.messages)) this.count.replayed++;
-    const chain: Chain = { run, organization, state: "active", pending: [], internal: [] };
+    const chain: Chain = { run, organization, structured: outputSchema !== undefined, state: "active", pending: [], internal: [] };
     this.chains.add(chain);
     return chain;
   }
@@ -404,7 +467,8 @@ export class Turns implements TurnManager {
    * Rule 4: read upstream events until the model message ends. Rule 7: each
    * event reaches the sink as it arrives, the role first; an error before the
    * first delta is still answered with its own status. The whole step has one
-   * deadline, stepTimeoutMs; it delays nothing.
+   * deadline, stepTimeoutMs; it delays nothing. A chain with an output schema
+   * answers the structured result of its run, as one content delta, and none of the model's text.
    */
   private async read(
     chain: Chain,
@@ -428,6 +492,7 @@ export class Turns implements TurnManager {
     for (;;) {
       const e = await this.next(chain, deadline, signal);
       if (e.kind === "text_delta") {
+        if (chain.structured) continue;
         text += e.text;
         if (sink && e.text !== "") {
           open();
@@ -445,12 +510,20 @@ export class Turns implements TurnManager {
         }
       } else if (e.kind === "run_end") {
         void this.close(chain);
-        throw this.failed(e.error);
+        if (!chain.structured || e.error) throw this.failed(e.error);
+        if (e.structured === undefined) throw this.failed({ message: "the run ended without a structured result" });
+        const content = JSON.stringify(e.structured);
+        open();
+        sink?.text(content);
+        return { text: content, toolCalls: [], finishReason: "stop", usage: usageOf(total), emulated };
       } else if (e.kind === "message_end") {
         total.input += e.usage.input;
         total.cacheRead += e.usage.cacheRead;
         total.cacheWrite += e.usage.cacheWrite;
         total.output += e.usage.output;
+        // With an output schema the kit answers its own output tool, and asks the model again when the
+        // result does not match; the result comes with the end of the run.
+        if (chain.structured) continue;
         if (e.stopReason === "tool_use") {
           // A call to a tool outside the caller's list is answered by the kit itself; the model goes on.
           if (e.toolUses.length === 0) continue;

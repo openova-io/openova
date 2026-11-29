@@ -27,6 +27,8 @@ export interface FakeStep {
 export interface FakeScript {
   steps: FakeStep[];
   error?: { status?: number; message: string };
+  /** The structured result the run ends with. */
+  structured?: unknown;
   handlers?: "together" | "sequential";
 }
 
@@ -69,7 +71,7 @@ export class FakeRun implements UpstreamRun {
       if (this.closed) return;
     }
     this.ended = true;
-    this.push({ kind: "run_end", error: this.script.error });
+    this.push({ kind: "run_end", error: this.script.error, structured: this.script.structured });
   }
 
   private push(e: UpstreamEvent): void {

@@ -104,6 +104,37 @@ test("tool_choice null answers 200, and a tool_choice object without a function 
   assert.equal(bad.json().error.code, "invalid_request");
 });
 
+test("the largest request the image limits allow, 16 images of 5242880 base64 characters, is answered", async () => {
+  const { app, upstream } = await server([{ steps: [{ text: "16 images" }] }]);
+  const url = `data:image/webp;base64,${"A".repeat(5242880)}`;
+  const content = [{ type: "text", text: "Compare them." }, ...Array.from({ length: 16 }, () => ({ type: "image_url", image_url: { url } }))];
+  const res = await app.inject(post({ model: "sim-default", messages: [{ role: "user", content }] }));
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.json().choices[0].message.content, "16 images");
+  const prompt = upstream.runs[0].options.prompt as { type: string; data?: string }[];
+  assert.equal(prompt.length, 17);
+  assert.equal(prompt.filter((p) => p.type === "image" && p.data?.length === 5242880).length, 16);
+});
+
+test("an image over the size limit gets 400 with the contract's error body", async () => {
+  const { app, upstream } = await server([]);
+  const url = `data:image/png;base64,${"A".repeat(5242884)}`;
+  const res = await app.inject(post({ model: "sim-default", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url } }] }] }));
+  assert.equal(res.statusCode, 400);
+  assert.deepEqual(res.json(), {
+    error: { message: "an image may have at most 5242880 characters of base64 data", type: "invalid_request_error", code: "unsupported_content" },
+  });
+  assert.equal(upstream.runs.length, 0);
+});
+
+test("a json_schema answer is the message content", async () => {
+  const { app } = await server([{ steps: [{ stop: "tool_use" }], structured: { city: "Muscat" } }]);
+  const format = { type: "json_schema", json_schema: { name: "w", schema: { type: "object" } } };
+  const res = await app.inject(post({ model: "sim-default", messages: [{ role: "user", content: "hi" }], response_format: format }));
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.json().choices[0].message, { role: "assistant", content: '{"city":"Muscat"}', refusal: null });
+});
+
 test("the model list is the keys of the model map", async () => {
   const { app } = await server([]);
   const res = await app.inject({ method: "GET", url: "/v1/models" });

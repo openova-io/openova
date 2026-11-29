@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { randomUUID } from "node:crypto";
-import { Disconnected, emulatedOf, HttpError, type StepResult, type StepSink, type TurnManager } from "../turns.js";
+import { Disconnected, emulatedOf, HttpError, MAX_BODY_BYTES, type StepResult, type StepSink, type TurnManager } from "../turns.js";
 import type {
   ChatCompletionChunk,
   ChatCompletionChunkDelta,
@@ -110,7 +110,8 @@ class StreamWriter implements StepSink {
 }
 
 export async function chatCompletionsRoute(app: FastifyInstance, turns: TurnManager): Promise<void> {
-  app.post<{ Body: ChatCompletionRequest }>("/v1/chat/completions", async (request, reply) => {
+  // The body limit admits the largest request the image limits allow.
+  app.post<{ Body: ChatCompletionRequest }>("/v1/chat/completions", { bodyLimit: MAX_BODY_BYTES }, async (request, reply) => {
     const body = (request.body ?? {}) as ChatCompletionRequest;
     const header = request.headers["x-openova-organization"];
     const organization = typeof header === "string" ? header : "";

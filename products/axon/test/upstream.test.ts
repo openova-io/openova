@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
-import { EventMapper, ToolResults } from "../src/upstream.js";
+import type { SDKMessage, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { EventMapper, kitInput, ToolResults } from "../src/upstream.js";
 
 function raw(event: object, parent: string | null = null): SDKMessage {
   return { type: "stream_event", event, parent_tool_use_id: parent, uuid: "u", session_id: "s" } as unknown as SDKMessage;
@@ -58,6 +58,35 @@ test("the result message ends the run, with the upstream status on an error", ()
   assert.deepEqual(m.map(ok), [{ kind: "run_end" }]);
   assert.deepEqual(m.map(limited), [{ kind: "run_end", error: { status: 429, message: "rate limited" } }]);
   assert.deepEqual(m.map(failed), [{ kind: "run_end", error: { status: undefined, message: "child exited" } }]);
+});
+
+test("the structured result of a run reaches its end", () => {
+  const m = new EventMapper();
+  const ok = { type: "result", subtype: "success", is_error: false, result: "", structured_output: { city: "Muscat", celsius: 31 } } as unknown as SDKMessage;
+  assert.deepEqual(m.map(ok), [{ kind: "run_end", structured: { city: "Muscat", celsius: 31 } }]);
+});
+
+test("parts reach the kit as one user message of text and image blocks, and a schema as its output format", async () => {
+  const schema = { type: "object", properties: { a: { type: "string" } } };
+  const input = kitInput({ prompt: [{ type: "text", text: "What is this?" }, { type: "image", mediaType: "image/png", data: "iVBORw0KGgo=" }], outputSchema: schema });
+  assert.deepEqual(input.outputFormat, { type: "json_schema", schema });
+  assert.equal(typeof input.prompt, "object");
+  const messages: SDKUserMessage[] = [];
+  for await (const msg of input.prompt as AsyncIterable<SDKUserMessage>) messages.push(msg);
+  assert.deepEqual(messages, [
+    {
+      type: "user",
+      message: {
+        role: "user",
+        content: [
+          { type: "text", text: "What is this?" },
+          { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+        ],
+      },
+      parent_tool_use_id: null,
+    },
+  ]);
+  assert.deepEqual(kitInput({ prompt: "hi" }), { prompt: "hi" });
 });
 
 test("a result that arrives before its handler is kept until the handler takes it", async () => {

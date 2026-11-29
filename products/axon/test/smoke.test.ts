@@ -72,7 +72,7 @@ test("without a system message the system prompt is the default", () => {
   assert.equal(systemPrompt({ model: "m", messages: [{ role: "user", content: "hello" }] }, false), "You are a helpful assistant.");
 });
 
-test("a JSON response format is asked for in the system prompt", () => {
+test("a JSON response format is asked for in the system prompt, a json_schema format only beside tools", () => {
   const system = systemPrompt(
     { model: "m", messages: [{ role: "user", content: "hello" }], response_format: { type: "json_object" } },
     false,
@@ -81,13 +81,11 @@ test("a JSON response format is asked for in the system prompt", () => {
     system,
     "You are a helpful assistant.\n\nYou must respond with valid JSON only. No markdown, no explanation, just a JSON object.",
   );
-  const schema = { type: "object", properties: { a: { type: "string" } } };
-  const schemaSystem = systemPrompt(
-    { model: "m", messages: [{ role: "user", content: "hello" }], response_format: { type: "json_schema", json_schema: schema } },
-    false,
-  );
+  const format = { name: "a", schema: { type: "object", properties: { a: { type: "string" } } } };
+  const ask = { model: "m", messages: [{ role: "user" as const, content: "hello" }], response_format: { type: "json_schema" as const, json_schema: format } };
   assert.equal(
-    schemaSystem,
-    `You are a helpful assistant.\n\nYou must respond with valid JSON matching this schema:\n${JSON.stringify(schema, null, 2)}\nNo markdown, no explanation, just a JSON object matching the schema.`,
+    systemPrompt(ask, true),
+    `You are a helpful assistant.\n\nYou must respond with valid JSON matching this schema:\n${JSON.stringify(format, null, 2)}\nNo markdown, no explanation, just a JSON object matching the schema.`,
   );
+  assert.equal(systemPrompt(ask, false), "You are a helpful assistant.");
 });
