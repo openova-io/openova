@@ -22,6 +22,10 @@ spec:
   # a region without it names its own Secret via SOVEREIGN_REGION_GIT_SECRET.
   secretRef:
     name: ${SOVEREIGN_REGION_GIT_SECRET:=openova-org-tenants-git-auth}
+  # The second `!` line is the fleet intent path (CTL-120), applied by the
+  # Kustomization sovereign-intent (intent-kustomization.yaml) in the writer
+  # region only.
   ignore: |
     /*
     !/clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_ID}
+    !/clusters/${SOVEREIGN_FQDN}/intent
