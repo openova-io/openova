@@ -72,7 +72,12 @@
 #       token revoked, writes and reads nothing; a reader that lost its value
 #       in B, a reader's path another writer holds while the value's is
 #       absent, and a reader that birthReaders does not list fail the run
-#       (exit 1) with nothing written.
+#       (exit 1) with nothing written;
+#   L13 perRelease (SEC-264), releases blog-a and blog-b of one chart in acme:
+#       each birth Job writes its own shared value at
+#       acme/sa/wordpress/<release>-db-password/e1 in A and B, two values;
+#       a second run writes nothing; the Pod's account wordpress reads it as
+#       the rendered policy workload, another account is refused.
 #
 # The stand-ins: the Job and the reconciler log in through a `jwt` mount
 # (login-jwt) instead of Kubernetes TokenReview (there is no API server here;
@@ -232,6 +237,14 @@ EOF
 helm template fx "$FX12" --namespace acme > "$TMP/fx12.yaml" 2> "$TMP/fx12.err" || die "the chart of values with readers does not render: $(cat "$TMP/fx12.err")"
 block birth.sh "$TMP/fx12.yaml" > "$TMP/birth12.sh"
 block plan "$TMP/fx12.yaml" | grep . > "$TMP/plan12"
+# Two releases of the same chart in acme, a per-release shared value (L13).
+FX13="$TMP/fx13"; cp -R "$FX" "$FX13"
+printf 'self: %s\npeers: [%s]\nprimary: true\ngeneratedSecrets:\n  db-password: {delivery: mounted, epoch: 1, serviceAccount: wordpress, perRelease: true}\n' "$A" "$B" > "$FX13/values.yaml"
+for rel in blog-a blog-b; do
+  helm template "$rel" "$FX13" --namespace acme > "$TMP/fx13-$rel.yaml" 2> "$TMP/fx13.err" || die "release $rel of the per-release chart does not render: $(cat "$TMP/fx13.err")"
+  block plan "$TMP/fx13-$rel.yaml" | grep . > "$TMP/plan13-$rel"
+  block birth.sh "$TMP/fx13-$rel.yaml" | cmp -s - "$TMP/birth.sh" || die "the birth script of release $rel is not the one of fx"
+done
 
 # ── the login stand-in ────────────────────────────────────────────────────
 openssl genrsa -out "$TMP/jwt.key" 2048 2>/dev/null
@@ -626,6 +639,28 @@ rc=0; run12 "$TMP/run12u.log" "$TMP/plan12u" || rc=$?
 [ "$rc" = 1 ] && grep -qxF "secrets-birth: FATAL: region $A: no create right on secret/data/openova/apps/external-dns/unlisted/e1" "$TMP/run12u.log" \
   && [ "$(sver "$AURL" openova/apps/acme/fresh12/e1)" = 0 ] || l12="$l12 unlisted(rc=$rc: $(tr '\n' ' ' < "$TMP/run12u.log"))"
 [ -z "$l12" ] && pass "L12 readers: the seed Job (role secrets-birth-readers-acme) writes the value of Secret pdns-old to $P12 and its readers external-dns and powerdns-admin in A and B, a new value of 32 to $L12 and its reader in A only; each reader reads its own prefix and no other; the Job creates there and reads, overwrites and lists nothing, and role secrets-birth cannot; a second run writes and reads nothing; a reader that lost its value, a reader written by another, an unlisted reader: exit 1, nothing written" || fail "L12:$l12"
+
+# ── L13 ───────────────────────────────────────────────────────────────────
+P13A=acme/sa/wordpress/blog-a-db-password/e1; P13B=acme/sa/wordpress/blog-b-db-password/e1
+l13=""
+[ "$(cat "$TMP/plan13-blog-a")" = "$P13A 32 0 - all" ] && [ "$(cat "$TMP/plan13-blog-b")" = "$P13B 32 0 - all" ] \
+  || l13="$l13 plans($(cat "$TMP/plan13-blog-a" "$TMP/plan13-blog-b" | tr '\n' ';'))"
+for rel in blog-a blog-b; do
+  rc=0; PLAN="$TMP/plan13-$rel" run acme "$TMP/run13-$rel.log" || rc=$?
+  [ "$rc" = 0 ] || l13="$l13 $rel(rc=$rc: $(tr '\n' ' ' < "$TMP/run13-$rel.log"))"
+done
+a13="$(rd "$AURL" $P13A)"; b13="$(rd "$AURL" $P13B)"
+[ "${#a13}" = 32 ] && [ "${#b13}" = 32 ] && [ "$a13" != "$b13" ] && [ "$(rd "$BURL" $P13A)" = "$a13" ] && [ "$(rd "$BURL" $P13B)" = "$b13" ] \
+  && [ "$(ver "$AURL" $P13A)$(ver "$BURL" $P13A)$(ver "$AURL" $P13B)$(ver "$BURL" $P13B)" = 1111 ] || l13="$l13 values(${#a13}/${#b13})"
+rc=0; PLAN="$TMP/plan13-blog-a" run acme "$TMP/run13-again.log" || rc=$?
+[ "$rc" = 0 ] && ! grep -q ': written in ' "$TMP/run13-again.log" && [ "$(rd "$AURL" $P13A)$(rd "$AURL" $P13B)" = "$a13$b13" ] || l13="$l13 second-run(rc=$rc)"
+# The Pod's read, as the policy workload that bp-openbao renders: its own account's path, not another's.
+curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"role_type":"jwt","user_claim":"sub","bound_audiences":["openbao-live"],"claim_mappings":{"/kubernetes.io/namespace":"service_account_namespace","/kubernetes.io/sa":"service_account_name"},"token_policies":["workload"],"token_ttl":"15m"}' \
+  "$AURL/v1/auth/login-jwt/role/workload" || l13="$l13 workload-role"
+tw="$(login "$AURL/v1/auth/login-jwt/login" workload "$(mint acme wordpress)")"; to="$(login "$AURL/v1/auth/login-jwt/login" workload "$(mint acme other)")"
+[ -n "$tw" ] && [ -n "$to" ] && [ "$(curl -s -H "X-Vault-Token: $tw" "$AURL/v1/mounted/data/$P13B" | jq -r '.data.data.password // empty')" = "$b13" ] \
+  && [ "$(code -H "X-Vault-Token: $to" "$AURL/v1/mounted/data/$P13B")" = 403 ] || l13="$l13 pod-read"
+[ -z "$l13" ] && pass "L13 perRelease: releases blog-a and blog-b of one chart in acme write their own value at $P13A and $P13B in A and B (version 1, 32 characters, two values); a second run writes nothing; account wordpress reads it as policy workload, account other is refused" || fail "L13:$l13"
 
 if [ "$FAIL" -ne 0 ]; then tail -30 "$TMP/reconcile.log"; echo "FAIL: secrets-lib birth Job against two OpenBao servers"; exit 1; fi
 echo "PASS: secrets-lib birth Job — a shared tier B value in every region, a second run changes nothing"
