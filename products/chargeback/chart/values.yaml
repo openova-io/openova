@@ -108,12 +108,15 @@ smtp:
 # and digits (32 bytes as unpadded base64) only where that Secret does not
 # exist (a fresh install). serviceAccount and seedFrom follow the release and
 # are set by the chart (chargeback.appKeyNames in templates/_helpers.tpl),
-# never here. Raising the epoch is NOT a rotation: the new path is seeded
-# from that Secret while it exists, else born as a new random key that no
-# stored envelope opens. Shared across regions: the primary writes it in
-# every peer region the chart is given (kit slot 08 lists namespace
-# chargeback in bp-openbao peerTrust.birthNamespaces); slot 13f names no peer
-# region yet, so the birth Job writes it in this region's store only.
+# never here; key and perRelease are refused (the SecretProviderClass reads
+# key password at the value's own name). Raising the epoch is NOT a
+# rotation: the new path is seeded from that Secret while it exists, else
+# born as a new random key that no stored envelope opens. Each region births
+# its own key: the chart has no peers value and hands the library an empty
+# peer list, so the birth Job of each region's release writes that region's
+# store only, seeded from that region's own Secret <fullname>-app-key.
+# sharedAcrossRegions stays true, so kit slot 08 lists namespace chargeback
+# in bp-openbao peerTrust.birthNamespaces (tools/guards/cmd/kit-birth-namespaces).
 generatedSecrets:
   app-encryption-key:
     delivery: mounted

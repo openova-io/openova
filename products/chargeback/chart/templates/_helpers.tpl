@@ -182,12 +182,16 @@ mounted value generatedSecrets.app-encryption-key of platform/secrets-lib:
 mounted/data/<namespace>/sa/<serviceAccount>/app-encryption-key/e<epoch>,
 serviceAccount the billing pod's. The pod reads it as a file through
 SecretProviderClass <fullname>, so rendering is refused unless the value is
-mounted and of scope sa.
+mounted and of scope sa. That class reads key password at this path, so
+rendering is also refused when the value sets key (another key in the
+document) or perRelease (another name in the path).
 */ -}}
 {{- define "chargeback.appKeyPath" -}}
 {{- $k := index (.Values.generatedSecrets | default dict) "app-encryption-key" | default dict -}}
 {{- if ne (toString $k.delivery) "mounted" }}{{ fail "generatedSecrets.app-encryption-key must be a mounted value: the billing pod reads the master key as a file" }}{{ end -}}
 {{- if ne (toString ($k.scope | default "sa")) "sa" }}{{ fail "generatedSecrets.app-encryption-key must have scope sa: only the billing pod reads it" }}{{ end -}}
+{{- if hasKey $k "key" }}{{ fail "generatedSecrets.app-encryption-key.key is not allowed: SecretProviderClass reads the key password" }}{{ end -}}
+{{- if hasKey $k "perRelease" }}{{ fail "generatedSecrets.app-encryption-key.perRelease is not allowed: SecretProviderClass reads the path of the value's own name" }}{{ end -}}
 {{- printf "mounted/data/%s/sa/%s/app-encryption-key/e%d" .Release.Namespace (include "chargeback.serviceAccountName" .) (int $k.epoch) -}}
 {{- end -}}
 

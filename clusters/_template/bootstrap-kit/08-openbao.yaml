@@ -337,8 +337,9 @@ spec:
       # SEC-237: the namespaces of the kit's shared mounted values (secrets-lib,
       # delivery mounted, sharedAcrossRegions true), whose primary birth Job
       # logs in at each peer as secrets-birth-<ns>. chargeback (SEC-257): the
-      # billing engine's master key (slot 13f, app-encryption-key), one value
-      # in every region. The kit's other mounted value (org-services
+      # billing engine's master key (slot 13f, app-encryption-key) is declared
+      # shared; bp-chargeback has no peers value, so each region births its
+      # own key. The kit's other mounted value (org-services
       # jwt-refresh-secret) is not shared.
       birthNamespaces: [chargeback]
     functionTest:

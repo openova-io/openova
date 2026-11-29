@@ -331,5 +331,7 @@ refused 'generatedSecrets.app-encryption-key.serviceAccount is set by the chart 
 refused 'generatedSecrets.app-encryption-key.seedFrom is set by the chart from the release name' --set generatedSecrets.app-encryption-key.seedFrom.name=other
 refused 'generatedSecrets.app-encryption-key must be a mounted value' --set generatedSecrets.app-encryption-key.delivery=synced
 refused 'generatedSecrets.app-encryption-key must have scope sa' --set generatedSecrets.app-encryption-key.scope=shared
+refused 'generatedSecrets.app-encryption-key.key is not allowed: SecretProviderClass reads the key password' --set generatedSecrets.app-encryption-key.key=document
+refused "generatedSecrets.app-encryption-key.perRelease is not allowed: SecretProviderClass reads the path of the value's own name" --set generatedSecrets.app-encryption-key.perRelease=true
 
 echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key)"
