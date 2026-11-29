@@ -30,14 +30,14 @@ set `stalwart.tls.certificate.enabled=false` and point
 {{- $domain := include "bp-stalwart-tenant.tenantDomain" . -}}
 {{- $host := include "bp-stalwart-tenant.webmailHost" . -}}
 {{- /*
- #6483: only emit the cert-manager Certificate where the CRDs exist. A per-Org
- tenant deployed INTO a vcluster has no cert-manager.io CRDs, and an
- unconditional Certificate fails the whole Helm install ("no matches for kind
- Certificate") → no mail surface. When cert-manager is absent, the sibling
- certificate-fallback-secret.yaml renders a self-signed leaf at the same
- secretName so the StatefulSet still mounts a cert.
+ SEC-249: the host's cert-manager is the one writer of the Secret. The chart
+ is installed only in the host Organization namespace (SEC-242), where
+ cert-manager runs, so the Certificate renders whether or not the render can
+ see the cert-manager API, and the chart makes no key material of its own (the
+ self-signed fallback of #6483 is gone). On a cluster that does not serve
+ cert-manager.io/v1 the install stops at "no matches for kind Certificate".
 */}}
-{{- if and $domain $host ($.Capabilities.APIVersions.Has "cert-manager.io/v1/Certificate") }}
+{{- if and $domain $host }}
 apiVersion: cert-manager.io/v1
 kind: Certificate
 metadata:
