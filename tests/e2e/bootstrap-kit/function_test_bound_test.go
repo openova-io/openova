@@ -425,14 +425,50 @@ func ftbPodDeadline(docs []map[string]any, want time.Duration) string {
 // charts/ holds no archive. `helm dependency build` without a Chart.lock
 // fetches from a chart repository that was never added, but with the
 // Chart.lock an earlier build wrote (a render test of the same chart) it
-// refuses one: "no repository definition".
+// refuses one: "no repository definition". A charts/ that holds an archive
+// may still lack a file:// library (bp-keycloak vendors its upstream chart and
+// takes platform/secrets-lib by its path, SEC-221): each such library is
+// packaged from its folder, as the source build does.
 func ftbChartDeps(t *testing.T, helmBin, dir string) {
 	t.Helper()
 	if archives, _ := filepath.Glob(filepath.Join(dir, "charts", "*.tgz")); len(archives) > 0 {
 		chartDepsBuilt.Store(dir, true)
+		ftbPackLibraries(t, helmBin, dir)
 		return
 	}
 	ensureChartDeps(t, helmBin, dir)
+}
+
+// ftbPackLibraries packages into charts/ each file:// dependency of the chart
+// that charts/ holds neither as <name>-*.tgz nor as <name>/Chart.yaml.
+func ftbPackLibraries(t *testing.T, helmBin, dir string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "Chart.yaml")) //nolint:gosec // a Chart.yaml of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Dependencies []struct {
+			Name       string `yaml:"name"`
+			Repository string `yaml:"repository"`
+		} `yaml:"dependencies"`
+	}
+	if err := yaml.Unmarshal(raw, &c); err != nil {
+		t.Fatalf("%s/Chart.yaml: %v", dir, err)
+	}
+	for _, d := range c.Dependencies {
+		path, local := strings.CutPrefix(d.Repository, "file://")
+		if !local {
+			continue
+		}
+		archives, _ := filepath.Glob(filepath.Join(dir, "charts", d.Name+"-*.tgz"))
+		if _, err := os.Stat(filepath.Join(dir, "charts", d.Name, "Chart.yaml")); len(archives) > 0 || err == nil {
+			continue
+		}
+		if out, err := exec.Command(helmBin, "package", filepath.Join(dir, filepath.FromSlash(path)), "-d", filepath.Join(dir, "charts")).CombinedOutput(); err != nil { //nolint:gosec // helm on PATH or HELM_BIN, a library folder of this repository
+			t.Fatalf("helm package of %s, a file:// dependency of %s: %v\n%s", d.Name, dir, err, out)
+		}
+	}
 }
 
 // ftbChartDirs maps the name of every chart of platform/ and products/ to its

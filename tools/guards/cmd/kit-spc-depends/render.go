@@ -319,6 +319,8 @@ func chartDirs(root string) (map[string]string, error) {
 // none under charts/; when the build fails for a repository Helm does not know,
 // it adds the repositories the chart names (add_dep_repos of
 // scripts/lib/helm-dep-repos.sh, in the private list) and builds once more.
+// A chart that has some under charts/ gets each file:// library it lacks there
+// packaged from its folder (packLibraries).
 func (e *env) dependencies(dir string) error {
 	b, err := os.ReadFile(filepath.Join(dir, "Chart.yaml")) // #nosec G304 -- a chart of the tree
 	if err != nil {
@@ -329,7 +331,7 @@ func (e *env) dependencies(dir string) error {
 	}
 	for _, p := range []string{"charts/*.tgz", "charts/*/Chart.yaml"} {
 		if m, _ := filepath.Glob(filepath.Join(dir, p)); len(m) > 0 {
-			return nil
+			return e.packLibraries(dir, b)
 		}
 	}
 	extra := []string{"HELM_REPOSITORY_CONFIG=" + e.helmRepos}
@@ -342,6 +344,75 @@ func (e *env) dependencies(dir string) error {
 	}
 	_, err = e.cmd(nil, dir, extra, "helm", "dependency", "build")
 	return err
+}
+
+// packLibraries packages into charts/ each file:// dependency that charts/
+// does not hold. A chart that vendors its upstream chart in the tree and takes a
+// library by its path (bp-keycloak: charts/keycloak-<version>.tgz and
+// platform/secrets-lib, SEC-221) has a charts/ that is not empty and still
+// lacks the library; the source build packages it from its folder, and so does
+// the guard, so the render is the one a Sovereign installs.
+func (e *env) packLibraries(dir string, chartYAML []byte) error {
+	for _, lib := range missingLibraries(dir, chartYAML) {
+		if _, err := e.cmd(nil, dir, nil, "helm", "package", lib, "-d", filepath.Join(dir, "charts")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// missingLibraries returns the folder of each file:// dependency of the chart
+// in dir that charts/ holds neither as charts/<name>-*.tgz nor as
+// charts/<name>/Chart.yaml, in the order of Chart.yaml.
+func missingLibraries(dir string, chartYAML []byte) []string {
+	var out []string
+	in, indent, name, repo := false, -1, "", ""
+	flush := func() {
+		if name != "" && strings.HasPrefix(repo, "file://") {
+			tgz, _ := filepath.Glob(filepath.Join(dir, "charts", name+"-*.tgz"))
+			if _, err := os.Stat(filepath.Join(dir, "charts", name, "Chart.yaml")); len(tgz) == 0 && err != nil {
+				out = append(out, filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(repo, "file://"))))
+			}
+		}
+		name, repo = "", ""
+	}
+	for _, l := range strings.Split(string(chartYAML), "\n") {
+		if strings.HasPrefix(l, "dependencies:") {
+			in = true
+			continue
+		}
+		t := strings.TrimSpace(l)
+		if !in || t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		lead := len(l) - len(strings.TrimLeft(l, " "))
+		if lead == 0 && !strings.HasPrefix(l, "-") {
+			break
+		}
+		if strings.HasPrefix(t, "- ") {
+			if indent < 0 {
+				indent = lead
+			}
+			if lead == indent {
+				flush()
+			}
+			t = strings.TrimSpace(t[2:])
+		}
+		if k, v, ok := strings.Cut(t, ":"); ok {
+			if i := strings.Index(v, " #"); i >= 0 {
+				v = v[:i]
+			}
+			v = strings.Trim(strings.TrimSpace(v), `"'`)
+			switch k {
+			case "name":
+				name = v
+			case "repository":
+				repo = v
+			}
+		}
+	}
+	flush()
+	return out
 }
 
 func orEmpty(v any) any {

@@ -98,8 +98,8 @@ tenant emit; tenant takes precedence here.
          value baked here it must be REPRODUCIBLE from the keycloak release
          coordinates, which a random string is not. The
          `bp-keycloak.catalystApiServerClientSecret` helper derives it
-         deterministically (same SHA256 seam as tier1ClientSecret /
-         pinBrokerClientSecret already use) so the host bridge re-derives
+         deterministically (same SHA256 seam as pinBrokerClientSecret
+         uses) so the host bridge re-derives
          the identical secret. Still namespace+release-scoped (unique per
          Sovereign) + honours .sso.tier1ClientSecretSalt rotation. The
          lookup branch above still wins on upgrade so an already-installed
@@ -678,11 +678,14 @@ data:
             (feedback_sso_manual_recovery_procedure.md Step 2: "create
             realm + 4 clients manually") becomes obsolete. The 4 clients
             are part of the canonical realm shape.
-          - Per `bp-keycloak.tier1ClientSecret` helper, each client's
-            `secret` field is derived deterministically from
-            Release.Name|Release.Namespace|clientId — so chart upgrade
-            renders the same value, AND each Sovereign gets a unique
-            value (no shared default across deployments).
+          - SEC-221: each client's `secret` is a value generated in the
+            store (generatedSecrets keycloak-sso-<clientId> of values.yaml,
+            templates/generated-secrets.yaml), never a value computed from
+            the chart. The import holds only the placeholder
+            $(file:UTF-8:/var/run/secrets/openova/keycloak-sso-<clientId>);
+            keycloak-config-cli substitutes it with that file of the Job,
+            which a projected volume takes from Secret keycloak-sso-<clientId>
+            (keycloak.keycloakConfigCli.extraVolumes).
           - `kc_idp_hint=catalyst-pin` defense-in-depth: each redirectUri
             allows the per-app SSO callback; the consumer apps put
             `?kc_idp_hint=catalyst-pin` on the authorize_url they construct
@@ -700,7 +703,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier1ClientSecret" (dict "ctx" . "clientId" "grafana") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-grafana)",
           "redirectUris": [
             "https://grafana.{{ .Values.sovereignFQDN }}/*"
           ],
@@ -737,7 +740,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier1ClientSecret" (dict "ctx" . "clientId" "gitea") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-gitea)",
           "redirectUris": [
             "https://gitea.{{ .Values.sovereignFQDN }}/*"
           ],
@@ -774,7 +777,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier1ClientSecret" (dict "ctx" . "clientId" "harbor") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-harbor)",
           "redirectUris": [
             "https://registry.{{ .Values.sovereignFQDN }}/*"
           ],
@@ -811,7 +814,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier1ClientSecret" (dict "ctx" . "clientId" "openbao") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-openbao)",
           "redirectUris": [
             "https://bao.{{ .Values.sovereignFQDN }}/ui/vault/auth/oidc/oidc/callback",
             "https://bao.{{ .Values.sovereignFQDN }}/sso/landing",
@@ -842,9 +845,9 @@ data:
 
         Same realm + same catalyst-pin broker as Tier-1 above; differs
         only in the consumer chart's local SSO wiring (per-app audit at
-        docs/sessions/2026-06-02-G117-sso-fanout-audit/tier-2/). The
-        `bp-keycloak.tier2ClientSecret` helper namespaces the seed so
-        Tier-2 + Tier-1 secrets never collide.
+        docs/sessions/2026-06-02-G117-sso-fanout-audit/tier-2/). Each
+        client's secret is a generated value of its own, substituted into
+        the import exactly as for the Tier-1 clients above (SEC-221).
 
         Three apps codified here:
           - guacamole       — Apache Guacamole admin UI (singleton per
@@ -862,7 +865,7 @@ data:
         {
           "clientId": "guacamole",
           "name": "Apache Guacamole (Tier-2 silent-SSO)",
-          "description": "G117.5 #2744 — remote-desktop gateway silent-SSO via catalyst-pin broker. Guacamole webapp redirects to /; SealedSecret + new `lookup`-or-generate Secret both consume the same value derived by `bp-keycloak.tier2ClientSecret`.",
+          "description": "G117.5 #2744 — remote-desktop gateway silent-SSO via catalyst-pin broker. Guacamole webapp redirects to /; the client secret is a value generated in the store.",
           "enabled": true,
           "publicClient": false,
           "standardFlowEnabled": true,
@@ -889,7 +892,7 @@ data:
           "implicitFlowEnabled": true,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier2ClientSecret" (dict "ctx" . "clientId" "guacamole") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-guacamole)",
           "redirectUris": [
             "https://guacamole.{{ .Values.sovereignFQDN }}/*"
           ],
@@ -926,7 +929,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier2ClientSecret" (dict "ctx" . "clientId" "powerdns-admin") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-powerdns-admin)",
           "redirectUris": [
             "https://pdns-admin.{{ .Values.sovereignFQDN }}/oauth2/callback",
             "https://pdns-admin.{{ .Values.sovereignFQDN }}/oidc/authorized"
@@ -982,7 +985,7 @@ data:
           "implicitFlowEnabled": false,
           "serviceAccountsEnabled": false,
           "authorizationServicesEnabled": false,
-          "secret": {{ include "bp-keycloak.tier2ClientSecret" (dict "ctx" . "clientId" "hubble-ui") | quote }},
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/keycloak-sso-hubble-ui)",
           "redirectUris": [
             "https://hubble.{{ .Values.sovereignFQDN }}/oauth2/callback"
           ],

@@ -130,21 +130,20 @@ catalystAPIInternalURL: "http://catalyst-api-backchannel.catalyst-system.svc.clu
 catalystAPIWorkloadName: catalyst-api
 catalystAPIWorkloadPort: 8080
 
-# G117.5b #2789 — SSO client-secret rotation knob.
+# G117.5b #2789 — the salt of the three derived client secrets.
 #
-# All Tier-1 / Tier-2 / Tier-3 client secrets are derived via the
-# `bp-keycloak.{tier1ClientSecret,tier2ClientSecret,tenantBrokerClientSecret}`
+# The pin broker, the catalyst-api-server service account and the
+# per-Organization broker (Tier-3) secrets are derived via the
+# `bp-keycloak.{pinBrokerClientSecret,catalystApiServerClientSecret,tenantBrokerClientSecret}`
 # helpers in _helpers.tpl, which sha256 a seed built from
-# `Release.Name|Release.Namespace|<tier-label>|<id>`. By design that
-# derivation is render-stable: re-renders are idempotent, chart upgrades
-# do not rotate client secrets.
+# `Release.Name|Release.Namespace|<label>[|<id>]`, so a second chart (the
+# host bridge of bp-catalyst-platform) can derive the same string. The
+# seven pre-declared sign-on clients (Tier-1 and Tier-2) are not derived
+# since SEC-221: their secrets are generatedSecrets below, and raising a
+# value's epoch rotates it.
 #
-# To ROTATE all SSO client secrets atomically (e.g. after a suspected
-# leak), set `sso.tier1ClientSecretSalt` to a fresh string and
-# `helm upgrade`. The helpers append the salt to the seed iff non-empty,
-# so every derived secret changes in lockstep across Tier-1+Tier-2+Tier-3.
-# bp-sso-bridge auto-discovers the new secrets on its next tick and
-# re-distributes the OpenBao bundle.
+# `sso.tier1ClientSecretSalt` is appended to the three seeds iff non-empty;
+# a fresh string rotates them on the next `helm upgrade`.
 #
 # Empty default = NO salt appended (preserves render-stability for
 # existing Sovereigns). NEVER commit a real salt value here — operators
@@ -156,6 +155,63 @@ sso:
   # cluster does not. Bootstrap-kit slot 09 sets it true and takes the salt from
   # the seed Secret of first boot; an upgrade without the salt is not refused.
   requireSalt: false
+
+# generatedSecrets (SEC-221) — the secrets of the seven sign-on clients the
+# sovereign realm pre-declares, one value each, born in the store by
+# platform/secrets-lib (templates/generated-secrets.yaml; the library's README
+# holds the field reference). Each is `delivery: synced`: the reader is the
+# realm import Job of the upstream chart, which mounts no CSI volume today, so
+# ExternalSecret keycloak-sso-<client> writes Secret keycloak-sso-<client>
+# (key password) and the Job mounts it as a file
+# (keycloak.keycloakConfigCli.extraVolumes below). Register entry
+# keycloak-sso-client-secrets (class U, removal SEC-341). The default
+# sharedAcrossRegions (true) keeps one value in every region: the regions share
+# one realm (secretRegions below).
+#
+# A value is never seeded from what Keycloak holds: before SEC-221 it was the
+# SHA-256 of the release name, the namespace and the client id (plus the salt
+# where one was set), computable from this chart. On a Sovereign that runs an
+# earlier release the first import after the upgrade sets the new values in
+# Keycloak, and bp-sso-bridge, which reads each client's secret back from
+# Keycloak, writes them to OpenBao sso/<client> for the applications on its
+# next tick. Raising `epoch` rotates a value the same way.
+generatedSecrets:
+  keycloak-sso-grafana:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+  keycloak-sso-gitea:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+  keycloak-sso-harbor:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+  keycloak-sso-openbao:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+  keycloak-sso-guacamole:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+  keycloak-sso-powerdns-admin:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+  keycloak-sso-hubble-ui:
+    delivery: synced
+    registerId: keycloak-sso-client-secrets
+    epoch: 1
+
+# secretRegions (SEC-221) — where generatedSecrets are born
+# (templates/_helpers.tpl, bp-keycloak.secretRegions). Kit slot 09 sets the
+# three from the region registry. Empty: one region, every value born here.
+secretRegions:
+  selfRegion: ""
+  regions: ""
+  regionRole: primary
 
 # sovereignRealm.enabled: when true, the configmap-sovereign-realm.yaml
 # template emits the realm import ConfigMap and keycloakConfigCli references it
@@ -766,6 +822,42 @@ keycloak:
           | tail -25 || true
         echo "############################################################################"
         exit "$rc"
+    # ─── SEC-221: the sign-on client secrets are files of the Job ────────────
+    #
+    # The realm import (templates/configmap-sovereign-realm.yaml) holds the
+    # placeholder $(file:UTF-8:/var/run/secrets/openova/keycloak-sso-<client>)
+    # for each of the seven pre-declared sign-on clients. keycloak-config-cli
+    # substitutes it with the file, which the projected volume below takes
+    # from key password of Secret keycloak-sso-<client>, written by the
+    # ExternalSecret of generatedSecrets. A placeholder that cannot be
+    # resolved fails the import (UNDEFINEDISERROR, and a file lookup that
+    # cannot read its file): a client is never created with the placeholder
+    # text as its secret. Each source is optional, so the Job's Pod starts in
+    # tenant mode, whose realm holds none of these clients and renders none of
+    # these Secrets; in Sovereign mode a Pod that starts before a Secret
+    # exists fails the import, and the Job's next attempt (backoffLimit below)
+    # reads it. A file, not a variable: no value passes through the
+    # environment of the Job.
+    extraEnvVars:
+      - name: IMPORT_VARSUBSTITUTION_ENABLED
+        value: "true"
+      - name: IMPORT_VARSUBSTITUTION_UNDEFINEDISERROR
+        value: "true"
+    extraVolumes:
+      - name: openova-sso-client-secrets
+        projected:
+          sources:
+            - secret: {name: keycloak-sso-grafana, optional: true, items: [{key: password, path: keycloak-sso-grafana}]}
+            - secret: {name: keycloak-sso-gitea, optional: true, items: [{key: password, path: keycloak-sso-gitea}]}
+            - secret: {name: keycloak-sso-harbor, optional: true, items: [{key: password, path: keycloak-sso-harbor}]}
+            - secret: {name: keycloak-sso-openbao, optional: true, items: [{key: password, path: keycloak-sso-openbao}]}
+            - secret: {name: keycloak-sso-guacamole, optional: true, items: [{key: password, path: keycloak-sso-guacamole}]}
+            - secret: {name: keycloak-sso-powerdns-admin, optional: true, items: [{key: password, path: keycloak-sso-powerdns-admin}]}
+            - secret: {name: keycloak-sso-hubble-ui, optional: true, items: [{key: password, path: keycloak-sso-hubble-ui}]}
+    extraVolumeMounts:
+      - name: openova-sso-client-secrets
+        mountPath: /var/run/secrets/openova
+        readOnly: true
     # 100m: a config-import job does not need 500m; the bitnami default
     # request wedged 25m Pending on hw130 (4 nodes "Insufficient cpu" by
     # REQUESTS while real usage sat at 3-20%) blocking the admin seed.
