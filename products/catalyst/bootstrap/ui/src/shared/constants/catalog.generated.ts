@@ -429,7 +429,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.2449",
+    "version": "1.4.2453",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3345,7 +3345,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.25",
+    "version": "0.1.26",
     "depends": [
       "bp-cilium"
     ],
@@ -3483,7 +3483,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.35",
+    "version": "1.2.36",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
