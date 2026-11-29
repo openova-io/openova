@@ -70,6 +70,8 @@ type MultiSubscriber struct {
 	nats   *NATSConn
 	group  string
 	stream string
+	// streamSubjects are the subject filters the bound Stream must carry.
+	streamSubjects []string
 	// subjects holds the canonical NATS subjects the subscriber will
 	// register durable consumers on. Filled at construction time from
 	// the event types passed by the caller.
@@ -131,8 +133,8 @@ const StreamCatalystOrg = "CATALYST_ORG"
 // subjects (default `catalyst.>`). It never creates or changes a Stream.
 // It returns an error when the Stream is absent (wrapping
 // jetstream.ErrStreamNotFound) or lacks one of the subjects, so a service
-// that starts before the Stream exists fails at start and is restarted,
-// instead of creating a second, undeclared configuration.
+// that starts before the Stream exists waits (NewMultiSubscriberWaiting) or
+// fails at start, instead of creating a second, undeclared configuration.
 func (c *NATSConn) ensureOrgStream(ctx context.Context, name string, subjects []string) error {
 	if c == nil || c.js == nil {
 		return errors.New("events: nats publisher not initialised")
@@ -168,7 +170,16 @@ func (c *NATSConn) ensureOrgStream(ctx context.Context, name string, subjects []
 // consumers are created on the first Subscribe call. Failures there bubble
 // up as an error from Subscribe so the caller (typically a service's
 // main.go goroutine) logs the actual misconfiguration.
+//
+// NewMultiSubscriber tries the Stream once. NewMultiSubscriberWaiting
+// (bind_wait.go) retries it with a bounded back-off.
 func NewMultiSubscriber(cfg MultiSubscriberConfig) (*MultiSubscriber, error) {
+	return NewMultiSubscriberWaiting(context.Background(), cfg, BindWait{})
+}
+
+// newMultiSubscriber checks cfg and builds the subscriber without binding
+// the Stream.
+func newMultiSubscriber(cfg MultiSubscriberConfig) (*MultiSubscriber, error) {
 	if cfg.NATS == nil || len(cfg.EventTypes) == 0 {
 		return nil, errors.New("events: NewMultiSubscriber requires NATS (with EventTypes)")
 	}
@@ -194,23 +205,27 @@ func NewMultiSubscriber(cfg MultiSubscriberConfig) (*MultiSubscriber, error) {
 		return nil, errors.New("events: NewMultiSubscriber refused — no transport actually subscribable")
 	}
 
-	m := &MultiSubscriber{
-		nats:       cfg.NATS,
-		group:      cfg.Group,
-		stream:     cfg.StreamName,
-		subjects:   subs,
-		maxDeliver: resolveMaxDeliver(),
-	}
-	// Bind to the declared Stream at construction time so a missing
-	// Stream or a misconfigured per-Sovereign overlay (wrong Stream
-	// name, no JetStream domain enabled) surfaces at pod start instead
-	// of the first envelope.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	return &MultiSubscriber{
+		nats:           cfg.NATS,
+		group:          cfg.Group,
+		stream:         cfg.StreamName,
+		streamSubjects: cfg.StreamSubjects,
+		subjects:       subs,
+		maxDeliver:     resolveMaxDeliver(),
+	}, nil
+}
+
+// bindStream binds to the declared Stream, one attempt of at most 10 s, so
+// a missing Stream or a misconfigured per-Sovereign overlay (wrong Stream
+// name, no JetStream domain enabled) surfaces at pod start instead of the
+// first envelope.
+func (m *MultiSubscriber) bindStream(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
-	if err := cfg.NATS.ensureOrgStream(ctx, cfg.StreamName, cfg.StreamSubjects); err != nil {
-		return nil, fmt.Errorf("events: ensure Organization stream: %w", err)
+	if err := m.nats.ensureOrgStream(ctx, m.stream, m.streamSubjects); err != nil {
+		return fmt.Errorf("events: ensure Organization stream: %w", err)
 	}
-	return m, nil
+	return nil
 }
 
 // Subscribe blocks until ctx is cancelled, dispatching every envelope
