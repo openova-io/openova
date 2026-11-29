@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T01:15:04Z` |
+| Last refreshed | `2026-11-29T01:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T01:23 | [#9181](https://github.com/openova-io/openova/pull/9181) | #7087 | docs(ledger): plan update |
 | 2026-11-29T00:45 | [#9180](https://github.com/openova-io/openova/pull/9180) | #9178 | test(secrets): the secrets-store driver Blueprint proves its |
 | 2026-11-29T00:41 | [#9179](https://github.com/openova-io/openova/pull/9179) | #9175 | fix(guards): kit-birth-namespaces counts shared synced value |
 | 2026-11-29T00:15 | [#9177](https://github.com/openova-io/openova/pull/9177) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T13:33 | [#9123](https://github.com/openova-io/openova/pull/9123) | #7087 | docs(ledger): plan update |
 | 2026-11-28T13:38 | [#9122](https://github.com/openova-io/openova/pull/9122) | #9104 | Revert: the metrics chart's generated object-store password  |
 | 2026-11-28T13:17 | [#9121](https://github.com/openova-io/openova/pull/9121) | #9073 | A change of a library chart republishes every chart that bui |
-| 2026-11-28T12:41 | [#9120](https://github.com/openova-io/openova/pull/9120) | #9118 | fix(openbao): slot 08 lists the namespaces of shared mounted |
 
 ---
 
