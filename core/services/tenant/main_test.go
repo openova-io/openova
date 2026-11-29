@@ -40,7 +40,7 @@ func newFakeJetStream(t *testing.T) *fakeJetStream {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	f := &fakeJetStream{ln: ln}
 	go func() {
 		for {
@@ -57,8 +57,8 @@ func newFakeJetStream(t *testing.T) *fakeJetStream {
 // serve speaks the NATS client protocol on c: INFO, CONNECT, PING/PONG, SUB,
 // PUB/HPUB and MSG. A request on any other subject gets no answer.
 func (f *fakeJetStream) serve(c net.Conn) {
-	defer c.Close()
-	fmt.Fprintf(c, "INFO {\"server_id\":\"fake\",\"server_name\":\"fake\",\"version\":\"2.10.22\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":%d,\"headers\":true,\"max_payload\":1048576,\"jetstream\":true}\r\n",
+	defer func() { _ = c.Close() }()
+	_, _ = fmt.Fprintf(c, "INFO {\"server_id\":\"fake\",\"server_name\":\"fake\",\"version\":\"2.10.22\",\"proto\":1,\"host\":\"127.0.0.1\",\"port\":%d,\"headers\":true,\"max_payload\":1048576,\"jetstream\":true}\r\n",
 		f.ln.Addr().(*net.TCPAddr).Port)
 	r := bufio.NewReader(c)
 	subs := map[string]string{} // subscribed subject -> sid
@@ -73,7 +73,7 @@ func (f *fakeJetStream) serve(c net.Conn) {
 		}
 		switch strings.ToUpper(op[0]) {
 		case "PING":
-			io.WriteString(c, "PONG\r\n")
+			_, _ = io.WriteString(c, "PONG\r\n")
 		case "SUB":
 			subs[op[1]] = op[len(op)-1]
 		case "PUB", "HPUB":
@@ -98,7 +98,7 @@ func (f *fakeJetStream) serve(c net.Conn) {
 			reply := op[2]
 			for subject, sid := range subs {
 				if subject == reply || (strings.HasSuffix(subject, "*") && strings.HasPrefix(reply, strings.TrimSuffix(subject, "*"))) {
-					fmt.Fprintf(c, "MSG %s %s %d\r\n%s\r\n", reply, sid, len(answer), answer)
+					_, _ = fmt.Fprintf(c, "MSG %s %s %d\r\n%s\r\n", reply, sid, len(answer), answer)
 					break
 				}
 			}
@@ -126,7 +126,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { ln.Close() })
+	t.Cleanup(func() { _ = ln.Close() })
 	var ready atomic.Bool
 	type result struct {
 		s   *startup
@@ -162,7 +162,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 		if err != nil {
 			t.Fatalf("with %d of 2 subscribers bound, /healthz did not answer (%v): the server must serve before the binds", bound, err)
 		}
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("with %d of 2 subscribers bound, /healthz answered %d, want 503: the Pod must not be Ready until both are bound", bound, resp.StatusCode)
 		}
@@ -180,7 +180,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 		t.Cleanup(func() {
 			r.s.prov.Close()
 			r.s.members.Close()
-			r.s.server.Close()
+			_ = r.s.server.Close()
 		})
 	case <-time.After(10 * time.Second):
 		t.Fatal("start did not return in 10s once the stream was back")
@@ -192,7 +192,7 @@ func TestStartIsNotReadyWhileTheStreamIsAwayAndReadyOnceBound(t *testing.T) {
 	if err != nil {
 		t.Fatalf("once both are bound /healthz did not answer: %v", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(string(body)) != "ok" {
 		t.Fatalf("once both are bound /healthz answered %d %q, want 200 ok", resp.StatusCode, body)
