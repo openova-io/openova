@@ -102,11 +102,16 @@ func CheckControlPlaneSources(req Request) error {
 	return nil
 }
 
-// AdmitRequest judges a create request. An error of Validate() is answered
-// with HTTP 400, as before; an error of CheckControlPlaneSources with HTTP
-// 422. Without an error the status is 200 and means nothing.
+// AdmitRequest judges a create request. An error of Validate() or a kit key
+// that SettableKitKeys does not hold is answered with HTTP 400; an error of
+// CheckControlPlaneSources with HTTP 422. Without an error the status is 200
+// and means nothing. The kit keys are judged here and not in Validate, which
+// also runs for a record that was admitted before (a retry, tfvars-regenerate).
 func AdmitRequest(req *Request) (int, error) {
 	if err := req.Validate(); err != nil {
+		return http.StatusBadRequest, err
+	}
+	if err := refuseUnsettableKitKeys(req.KitKeys, SettableKitKeys); err != nil {
 		return http.StatusBadRequest, err
 	}
 	if err := CheckControlPlaneSources(*req); err != nil {

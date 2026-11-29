@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // settablePath is docs/contracts/c5-kit-keys-settable.txt, read from this directory.
@@ -46,6 +47,11 @@ func TestNewKitKeysRoute(t *testing.T) {
 	route := newKitKeysRoute(slog.Default(), func(k string) string { return env[k] })
 	if route.Git == nil || route.FQDN != "sov.example.test" {
 		t.Fatalf("configured: Git %v, FQDN %q", route.Git, route.FQDN)
+	}
+	// SOV-761: the create request's kitKeys takes the keys of the settable list.
+	want, err := settableKitKeys(settableKitKeysText, upstream.KitKeys())
+	if err != nil || want == nil || !reflect.DeepEqual(provisioner.SettableKitKeys, want) {
+		t.Fatalf("provisioner.SettableKitKeys = %#v, want the settable list %#v (err %v)", provisioner.SettableKitKeys, want, err)
 	}
 	delete(env, "CATALYST_GITEA_TOKEN")
 	if route := newKitKeysRoute(slog.Default(), func(k string) string { return env[k] }); route.Git != nil {

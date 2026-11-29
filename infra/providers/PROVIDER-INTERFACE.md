@@ -37,7 +37,7 @@ Every module declares all 33 with exactly this type. "none" in the default colum
 | `pdm_basic_auth_pass` | string | no | `""` | yes | Password of the pool domain manager |
 | `k3s_version` | string | no | module's | no | Version of the Kubernetes distribution |
 | `default_storage_class` | string | yes | none | no | Written from the cloud profile |
-| `variables` | map(string) | yes | none | no | The variables document of the region: exactly the keys of contract C5 (`docs/contracts/c5-upstream-variables.schema.json`). Its key `HANDOVER_AUTO` starts the hand-over flip |
+| `variables` | map(string) | yes | none | no | The variables document of the region: every key of contract C5 (`docs/contracts/c5-upstream-variables.schema.json`), and the kit keys that the create request sets in `kitKeys` (SOV-761; the API admits only the keys of `docs/contracts/c5-kit-keys-settable.txt`). Every key is a key name and no value holds a control character; each pair is one line of `variables.env`. Its key `HANDOVER_AUTO` starts the hand-over flip |
 | `provider_api_cidrs` | list(string) | no | `[]` | no | Address ranges of the cloud API that stay reachable during the egress proof |
 | `ssh_allowed_cidrs` | list(string) | no | `[]` | no | Sources that may reach SSH on a node |
 | `bcp_topology` | string | no | `"single-region"` | no | Topology choice |
