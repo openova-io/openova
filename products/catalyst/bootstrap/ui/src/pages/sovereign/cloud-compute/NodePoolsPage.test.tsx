@@ -20,7 +20,13 @@ import { infrastructureTopologyFixture } from '@/test/fixtures/infrastructure-to
 import { useWizardStore } from '@/entities/deployment/store'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 
-function renderPage() {
+// The fixture with no provider on its first region, and the provider shown in a detail drawer (CLD-123).
+const regions = infrastructureTopologyFixture.topology.regions.map((r, i) => (i === 0 ? { ...r, provider: '' } : r))
+const noProvider = { ...infrastructureTopologyFixture, topology: { ...infrastructureTopologyFixture.topology, regions } }
+const named = infrastructureTopologyFixture.topology.regions[1].provider
+const providerOf = (id: string) => screen.getByTestId(id).querySelector('.cloud-list-detail-row-value')?.textContent
+
+function renderPage(data = infrastructureTopologyFixture) {
   useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
   globalThis.fetch = (() =>
     Promise.resolve({
@@ -33,7 +39,7 @@ function renderPage() {
     getParentRoute: () => rootRoute,
     path: '/provision/$deploymentId/cloud',
     component: () => (
-      <CloudPage disableStream initialDataOverride={infrastructureTopologyFixture} deploymentsOverride={[]} />
+      <CloudPage disableStream initialDataOverride={data} deploymentsOverride={[]} />
     ),
   })
   const computeRoute = createRoute({
@@ -82,5 +88,14 @@ describe('NodePoolsPage', () => {
     fireEvent.click(await screen.findByTestId('cloud-node-pools-row-pool-eu-worker'))
     const body = screen.getByTestId('cloud-node-pools-detail-body')
     expect(body.textContent).toContain('cpx32')
+  })
+
+  it('shows unknown as the provider of a region that has none, else the provider of the region (CLD-123)', async () => {
+    expect(named).not.toBe('')
+    renderPage(noProvider)
+    fireEvent.click(await screen.findByTestId('cloud-node-pools-row-pool-eu-worker'))
+    expect(providerOf('cloud-node-pools-detail-provider')).toBe('unknown')
+    fireEvent.click(screen.getByTestId('cloud-node-pools-row-pool-hel-cp'))
+    expect(providerOf('cloud-node-pools-detail-provider')).toBe(named)
   })
 })
