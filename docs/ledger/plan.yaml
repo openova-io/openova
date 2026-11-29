@@ -243,7 +243,7 @@ epics:
 - id: SEC-210
   title: 'EPIC: injection'
   wave: W1a
-  packages: [SEC-218, SEC-211, SEC-216, SEC-255, SEC-212, SEC-213, SEC-214, SEC-215]
+  packages: [SEC-218, SEC-211, SEC-216, SEC-255, SEC-212, SEC-259, SEC-213, SEC-214, SEC-215]
 - id: SEC-220
   title: 'EPIC: roll-out, identity charts'
   wave: W1a
@@ -16083,7 +16083,7 @@ packages:
   wave: W1a
   size: M
   lane: CHARTS
-  depends_on: [FND-120, SEC-140, SEC-200, SEC-211, SEC-219, SEC-226, SEC-254]
+  depends_on: [FND-120, SEC-140, SEC-200, SEC-211, SEC-219, SEC-226, SEC-254, SEC-259, SEC-264]
   after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-212, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/wordpress-tenant/chart/**
@@ -16673,7 +16673,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-200, SEC-212, SEC-219, SEC-225, SEC-226, CLD-168, SEC-254]
-  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, SVC-060, CTL-172, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, SEC-259, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, SVC-060, CTL-172, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/postgres/chart/**
   - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
@@ -17022,7 +17022,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-200, SEC-212, SEC-219, SEC-226, SEC-254]
-  after: [SEC-227, SEC-258, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, SEC-258, SEC-259, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-090, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-253, SEC-344, SVC-040, SVC-041, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/stalwart-tenant/chart/**
   - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
@@ -17611,6 +17611,36 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: The tree guard kit-birth-namespaces counts a secrets-lib value with sharedAcrossRegions true (the default) and delivery mounted, or delivery synced with seedFrom, as needing its namespace in kit slot 08's bp-openbao peerTrust.birthNamespaces, with a failing and a passing case for each in its test; a synced value without seedFrom, and a value that is not shared, need no entry.
+- id: SEC-259
+  title: An Organization's namespace reaches the secrets store by the label the platform sets on it
+  area: SEC
+  epic: SEC-210
+  type: new
+  wave: W1a
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: [FND-011, SEC-010, SEC-080, SEC-100, SEC-161, SEC-162, SEC-163, SEC-180, SEC-181, SEC-190, SEC-192, SEC-196, SEC-200, SEC-212, SEC-225, SEC-250, SEC-254, SEC-344, NET-030, NET-040, NET-133, NET-135, SVC-040, SVC-041, SVC-070, SVC-090, SVC-136, SVC-137, SVC-139, SVC-270, CTL-172, AIP-116]
+  touches:
+  - platform/plane-isolation/chart/**
+  - platform/openbao/chart/templates/**
+  - platform/openbao/chart/values.yaml
+  - platform/openbao/chart/tests/**
+  - tests/e2e/bp-openbao-config-live.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: '(a) The store''s ingress (plane-isolation, and the peer-trust ingress) admits, beside the fixed list, every namespace that carries the label the Organization controller already sets on an Organization''s namespaces (read which one in core/controllers/organization; no new label). (b) The store has the birth, seed and reader roles for such a namespace without a list: a role bound to namespaces by that label and a policy whose paths are templated on the caller''s namespace, so a namespace writes only below its own prefix. Checked first: the store at the version the chart pins supports a Kubernetes-auth role bound to namespaces by a label selector and policy paths templated on the caller''s namespace (quote its documentation or source at that version, file and line); if not, stop with that evidence. (c) Only the platform can set that label: name the admission policy that already refuses it to others, or add the rule.'
 - id: SEC-261
   title: Conformance test for External Secrets against OpenBao
   area: SEC
@@ -17701,6 +17731,35 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: Operator on a supported 2.x minor.
+- id: SEC-264
+  title: A library value is named per release where a Blueprint has several instances in one namespace
+  area: SEC
+  epic: null
+  type: fix
+  wave: W1a
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [SEC-256, FND-011, SEC-201, SEC-217, SEC-225, SEC-237, SEC-258, SVC-040, SVC-041]
+  touches:
+  - platform/secrets-lib/chart/templates/**
+  - platform/secrets-lib/chart/tests/**
+  - platform/secrets-lib/README.md
+  - tools/guards/cmd/kit-birth-namespaces/**
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: The library accepts a per-release name for a value (the release's name as prefix, checked for length), the store path follows it, and the guard kit-birth-namespaces judges an include that passes the secrets by another path than .Values.<path> (it does not exit 2 on a Blueprint outside the kit). One passing and one failing case each.
 - id: SEC-271
   title: 'Spike: the policy engine verifies a signature with no public log'
   area: SEC
