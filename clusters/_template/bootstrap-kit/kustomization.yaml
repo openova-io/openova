@@ -372,6 +372,10 @@ resources:
   # the vCluster cohort (slots 54/58/59/60) so its `bp-catalyst-platform`
   # dep + Continuum CRD ordering converge before the controller starts.
   - 62-bp-continuum.yaml
+  # bp-object-bucket (slot 63) — the platform buckets: the one instance of
+  # the in-cluster object-storage implementation, in namespace seaweedfs,
+  # with an empty buckets list until a platform module adds its entry.
+  - 63-bp-object-bucket.yaml
   # bp-newapi (slot 80) — multi-tenant LLM marketplace gateway. Sequenced
   # after the W2.K1 dependency wave (cnpg/keycloak/openbao Ready) so
   # NewAPI's ExternalSecret + DSN dependencies resolve on first reconcile.

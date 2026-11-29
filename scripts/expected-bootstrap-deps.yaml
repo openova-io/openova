@@ -832,6 +832,15 @@ slots:
     depends_on: []
     wave: present
 
+  # ---- Slot 63 — bp-object-bucket, the platform buckets (SVC-275).
+  # bp-seaweedfs serves the master, filer and S3 gateway a Context's Job
+  # dials; bp-openbao holds the mounted/ mount and the role producer-binding
+  # the Job writes each binding as. No slot depends on it.
+  - slot: 63
+    name: bp-object-bucket
+    depends_on: [bp-seaweedfs, bp-openbao]
+    wave: present
+
   # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.
   # Sequenced past the W2.K4 numbering plan (slots 36-48) so it never
   # collides with the AI-runtime / observability / livekit cohort. The
