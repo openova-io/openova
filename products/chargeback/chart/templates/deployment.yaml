@@ -4,18 +4,19 @@ The chargeback Deployment (EPIC #6723, ADR-0014): the Go binary serving the
 UI at / and the JSON API at /api/v1, plus the in-process collectors. Every
 knob is a values→env passthrough of the binary's env contract (spec §6).
 
-Secrets reach the container ONLY as secretKeyRefs:
+Secrets reach the container ONLY as secretKeyRefs or mounted files:
   - DATABASE_URL       ← the placeholder DSN Secret (templates/db-dsn-secret.yaml),
                          populated by the post-install sync Job from CNPG's
                          `<cluster>-app` password — never a Helm `lookup`.
-  - APP_ENCRYPTION_KEY ← the create-if-absent Secret the pre-install key Job
-                         generates once (templates/app-key-job.yaml).
+  - the master key     ← the file /var/run/secrets/openova/app-encryption-key,
+                         a mounted value of the secret store (SEC-257,
+                         templates/generated-secrets.yaml); no variable.
 The binary applies its migrations at startup (spec §1), so the
 wait-for-database-url initContainer holds the Pod until the DSN has been
 populated instead of letting it CrashLoop on an empty string.
 */ -}}
 {{- $dsnSecret := include "chargeback.dsnSecretName" . -}}
-{{- $appKeySecret := include "chargeback.appKeySecretName" . -}}
+{{- $appKeyPath := include "chargeback.appKeyPath" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -39,10 +40,12 @@ spec:
       labels:
         {{- include "chargeback.labels" . | nindent 8 }}
         policy.cilium.io/enforced: "true"
-      {{- if or .Values.metrics.scrape .Values.otel.instrumentation }}
-      # The Sovereign's Kyverno compliance seams (values.yaml §Sovereign
-      # compliance seams; chart/tests/kyverno-policies.sh proves them):
       annotations:
+        # SEC-257: the store path of the mounted master key. Raising its epoch
+        # changes the path, and the pod rolls onto the new mount.
+        secrets.openova.io/app-encryption-key: {{ $appKeyPath | quote }}
+        # The Sovereign's Kyverno compliance seams (values.yaml §Sovereign
+        # compliance seams; chart/tests/kyverno-policies.sh proves them):
         {{- if .Values.metrics.scrape }}
         # prometheus-scrape: GET /metrics on the `http` port (internal/api/ops.go).
         prometheus.io/scrape: "true"
@@ -55,7 +58,6 @@ spec:
         # webhook injects nothing (its Go sidecar runs privileged).
         instrumentation.opentelemetry.io/inject-go: {{ . | quote }}
         {{- end }}
-      {{- end }}
     spec:
       serviceAccountName: {{ include "chargeback.serviceAccountName" . }}
       {{- if .Values.topologySpread.enabled }}
@@ -198,11 +200,6 @@ spec:
                 secretKeyRef:
                   name: {{ $dsnSecret }}
                   key: DATABASE_URL
-            - name: APP_ENCRYPTION_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $appKeySecret }}
-                  key: {{ .Values.encryptionKey.key }}
             {{- with .Values.forwardAuth.header }}
             - name: TRUSTED_FORWARD_AUTH_HEADER
               value: {{ . | quote }}
@@ -350,6 +347,10 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            # The master key, read by the engine at start (SEC-246).
+            - name: openova-secrets
+              mountPath: /var/run/secrets/openova
+              readOnly: true
             {{- if .Values.platformApi.url }}
             - name: platform-api-token
               mountPath: /var/run/secrets/platform-api
@@ -366,6 +367,16 @@ spec:
           emptyDir:
             medium: Memory
             sizeLimit: 32Mi
+        # SEC-257: the master key, through SecretProviderClass <fullname>
+        # (templates/generated-secrets.yaml). The driver mounts it with the
+        # pod's own service account token, whatever
+        # automountServiceAccountToken says.
+        - name: openova-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "chargeback.fullname" . }}
         {{- if .Values.cnpg.enabled }}
         - name: dsn
           secret:

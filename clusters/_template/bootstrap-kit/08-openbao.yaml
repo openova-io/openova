@@ -336,9 +336,11 @@ spec:
       regions: '${SOVEREIGN_REGIONS_JSON:-}'
       # SEC-237: the namespaces of the kit's shared mounted values (secrets-lib,
       # delivery mounted, sharedAcrossRegions true), whose primary birth Job
-      # logs in at each peer as secrets-birth-<ns>. None today: the kit's one
-      # mounted value (org-services jwt-refresh-secret) is not shared.
-      birthNamespaces: []
+      # logs in at each peer as secrets-birth-<ns>. chargeback (SEC-257): the
+      # billing engine's master key (slot 13f, app-encryption-key), one value
+      # in every region. The kit's other mounted value (org-services
+      # jwt-refresh-secret) is not shared.
+      birthNamespaces: [chargeback]
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its

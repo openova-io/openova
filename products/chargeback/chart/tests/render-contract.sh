@@ -7,8 +7,8 @@
 #   1. DEFAULTS render a real Deployment (no smoke-render-mode annotation
 #      needed): 2 replicas, distroless non-root 65532, read-only rootfs, drop
 #      ALL, probes on the named `http` port, requests == limits, the
-#      policy.cilium.io/enforced pod label, every spec §6 env, the two
-#      secretKeyRefs (DATABASE_URL, APP_ENCRYPTION_KEY) and the DSN gate.
+#      policy.cilium.io/enforced pod label, every spec §6 env, the
+#      DATABASE_URL secretKeyRef, the DSN gate and no APP_ENCRYPTION_KEY.
 #   2. SOVEREIGN placement (sovereignFqdn set): HTTPRoute chargeback.<fqdn>
 #      on kube-system/cilium-gateway; PUBLIC_URL derived; ClusterIP only;
 #      NEVER an Ingress, NEVER a NodePort (§854).
@@ -21,6 +21,10 @@
 #      placeholder Secret + the post-install sync Job; without the CRD the
 #      Cluster is absent but the rest still renders (kind CI).
 #   7. The cutover global.imageRegistry pivot re-prefixes the image.
+#   9. The master key (SEC-257): a mounted value of the secret store (the
+#      birth Job's plan, the SecretProviderClass, the pod's volume, mount
+#      and path annotation), no key Job; a key the pod cannot read or a
+#      seed that would birth a new key is refused.
 #
 # Usage: tests/render-contract.sh [chart_dir]   (blueprint-release.yaml passes chart_dir)
 
@@ -37,15 +41,16 @@ chart_dir="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 helm="${HELM_BIN:-helm}"
 FQDN=hw305.omani.works
 
-# This chart declares the docrender sub-chart as a file:// dependency (#6867),
+# This chart declares the docrender sub-chart (#6867) and the secrets-lib
+# library (SEC-257) as file:// dependencies,
 # so `helm template` fails with "missing in charts/ directory" until it is
 # resolved. blueprint-release.yaml and chart-tests-pr.yaml both run
 # `helm dependency build` before these suites; a fresh clone has not, so
 # resolve it here rather than fail with a message about a directory nobody
 # deleted. The file:// URL resolves from the LOCAL committed bytes, no network.
-if ! ls "$chart_dir"/charts/docrender-*.tgz >/dev/null 2>&1; then
+if ! ls "$chart_dir"/charts/docrender-*.tgz "$chart_dir"/charts/secrets-lib-*.tgz >/dev/null 2>&1; then
   "$helm" dependency build "$chart_dir" >/dev/null 2>&1 || {
-    echo "FAIL: could not resolve the docrender dependency of $chart_dir" >&2; exit 1; }
+    echo "FAIL: could not resolve the dependencies of $chart_dir (docrender, secrets-lib)" >&2; exit 1; }
 fi
 
 render() {
@@ -55,6 +60,9 @@ render() {
 fail() { echo "FAIL: $*" >&2; exit 1; }
 has() { grep -q -- "$2" <<<"$1" || fail "$3"; }
 lacks() { grep -q -- "$2" <<<"$1" && fail "$3"; return 0; }
+# deployment <render>: the Deployment's document alone (the birth Job and the
+# SecretProviderClass of the master key carry tokens and audiences of their own).
+deployment() { sed -n '/^kind: Deployment$/,/^---/p' <<<"$1"; }
 
 # ── 1. defaults ────────────────────────────────────────────────────────────
 def="$(render)"
@@ -73,14 +81,13 @@ has "$def" 'path: /readyz' "defaults: readiness /readyz missing"
 has "$def" 'path: /healthz' "defaults: liveness /healthz missing"
 has "$def" 'policy.cilium.io/enforced: "true"' "defaults: pod label policy.cilium.io/enforced missing"
 has "$def" 'automountServiceAccountToken: false' "defaults: SA token mounted — zero-RBAC contract broken"
-for env in LISTEN_ADDR DATABASE_URL APP_ENCRYPTION_KEY OPERATOR_EMAILS PUBLIC_URL \
+for env in LISTEN_ADDR DATABASE_URL OPERATOR_EMAILS PUBLIC_URL \
            HUAWEI_ENDPOINT_TEMPLATE HUAWEI_INSECURE_TLS COLLECT_INTERVAL CTS_POLL_INTERVAL PROFILE; do
   has "$def" "name: $env" "defaults: env $env not wired"
 done
 has "$def" 'key: DATABASE_URL' "defaults: DATABASE_URL is not a secretKeyRef"
-has "$def" 'key: APP_ENCRYPTION_KEY' "defaults: APP_ENCRYPTION_KEY is not a secretKeyRef"
+lacks "$def" 'name: APP_ENCRYPTION_KEY' "defaults: env APP_ENCRYPTION_KEY rendered — the master key is the mounted file (SEC-257)"
 has "$def" 'name: chargeback-db-dsn' "defaults: DSN placeholder Secret name not referenced"
-has "$def" 'name: chargeback-app-key' "defaults: app-key Secret name not referenced"
 has "$def" 'name: wait-for-database-url' "defaults: DSN gate initContainer missing"
 has "$def" 'value: "https://%s.%s.kom4dc.nationalcloud.om"' "defaults: HUAWEI_ENDPOINT_TEMPLATE default missing"
 has "$def" 'value: "sovereign"' "defaults: PROFILE default missing"
@@ -128,7 +135,7 @@ has "$org" 'cilium-gateway-console' "org: console gateway parentRef missing"
 # vacuous.
 lacks "$sov" 'name: PLATFORM_API_URL' "platformApi: PLATFORM_API_URL rendered with platformApi.url empty"
 lacks "$sov" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE rendered with platformApi.url empty"
-lacks "$sov" 'serviceAccountToken:' "platformApi: projected token rendered with platformApi.url empty"
+lacks "$(deployment "$sov")" 'serviceAccountToken:' "platformApi: projected token rendered with platformApi.url empty"
 lacks "$sov" 'name: platform-api-token' "platformApi: token volume rendered with platformApi.url empty"
 enf="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
   --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080)"
@@ -137,9 +144,9 @@ has "$enf" 'value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"'
 has "$enf" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE not wired"
 has "$enf" 'value: /var/run/secrets/platform-api/token' "platformApi: PLATFORM_API_BEARER_FILE does not point at the projected token"
 has "$enf" 'mountPath: /var/run/secrets/platform-api' "platformApi: token volume not mounted"
-has "$enf" 'serviceAccountToken:' "platformApi: bearer is not a projected ServiceAccount token"
+has "$(deployment "$enf")" 'serviceAccountToken:' "platformApi: bearer is not a projected ServiceAccount token"
 has "$enf" 'expirationSeconds: 3600' "platformApi: projected token is not rotated hourly"
-lacks "$enf" 'audience:' "platformApi: an audience rendered with tokenAudience empty — the API reviews against the apiserver default"
+lacks "$(deployment "$enf")" 'audience:' "platformApi: an audience rendered with tokenAudience empty — the API reviews against the apiserver default"
 lacks "$enf" 'name: PLATFORM_API_TOKEN$' "platformApi: a literal PLATFORM_API_TOKEN env rendered — the bearer is the projected file, never a literal"
 aud="$(render --set "sovereignFqdn=$FQDN" --set platformApi.url=http://x:8080 --set platformApi.tokenAudience=sovereign-admin-api)"
 has "$aud" 'audience: "sovereign-admin-api"' "platformApi: tokenAudience did not propagate to the projection"
@@ -193,12 +200,6 @@ grep -qE '\(\s*lookup\s+"' "$chart_dir"/templates/*.yaml "$chart_dir"/templates/
 nocrd="$("$helm" template chargeback "$chart_dir" --namespace chargeback --api-versions "cilium.io/v2" 2>/dev/null)"
 lacks "$nocrd" 'kind: Cluster$' "CNPG Cluster rendered WITHOUT the CRD (cold install would fail)"
 has "$nocrd" 'kind: Deployment' "without the CNPG CRD the Deployment must still render"
-# app-key Job: pre-install, ordered SA(-20) → Role(-15) → Job(-10)
-has "$sov" 'name: chargeback-app-key$' "app-key Job missing"
-has "$sov" '"helm.sh/hook": "pre-install,pre-upgrade"' "app-key: not a pre-install/pre-upgrade hook"
-has "$sov" '"helm.sh/hook-weight": "-20"' "app-key: SA weight -20 missing"
-has "$sov" '"helm.sh/hook-weight": "-10"' "app-key: Job weight -10 missing"
-has "$sov" 'head -c 32 /dev/urandom' "app-key: 32-byte generation missing"
 has "$sov" 'app.kubernetes.io/managed-by: flux' "hook resources lack managed-by=flux (kyverno flux-managed would deny)"
 
 # ── 7. cutover image pivot ────────────────────────────────────────────────
@@ -267,13 +268,68 @@ grep -qE '^\s+work_mem: "32MB"' <<<"$cnpg_params" || fail "CNPG Cluster spec.pos
 grep -qE '^\s+random_page_cost: "1.1"' <<<"$cnpg_params" || fail "CNPG Cluster spec.postgresql.parameters.random_page_cost missing (the 4.0 default plans for spinning disks the volume is not)"
 # secret-not-in-env: no env whose NAME matches the policy regex may carry a
 # literal value. Mirror the policy's own predicate over every env entry.
+# The billing hook's bearer is set so the render carries a secretKeyRef-fed
+# secret-shaped name for the control below (the master key is a file since
+# SEC-257, no env).
+scan="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
+  --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080 \
+  --set adapter.billingHook.tokenSecret=chargeback-billing-hook)"
 plain_secret_env="$(awk '
   /^ *- name: [A-Za-z_]+$/ { n=$3; if ((getline nx) > 0 && toupper(n) ~ /PASSWORD|TOKEN|KEY|SECRET/ && nx ~ /^ *value:/) print n }
-' <<<"$enf" | sort -u | tr '\n' ' ')"
+' <<<"$scan" | sort -u | tr '\n' ' ')"
 [ -z "$plain_secret_env" ] || fail "secret-not-in-env: env with a literal value and a secret-shaped name: $plain_secret_env — rename it (a path/object name) or make it a secretKeyRef"
 # control: the same scan must see the secretKeyRef-fed secret names, else it
 # is not reading the render at all.
-seen_secret_env="$(awk '/^ *- name: [A-Za-z_]+$/ { if (toupper($3) ~ /PASSWORD|TOKEN|KEY|SECRET/) print $3 }' <<<"$enf" | sort -u | tr '\n' ' ')"
-grep -q 'APP_ENCRYPTION_KEY' <<<"$seen_secret_env" || fail "secret-not-in-env control: the env scan did not see APP_ENCRYPTION_KEY (saw: '$seen_secret_env')"
+seen_secret_env="$(awk '/^ *- name: [A-Za-z_]+$/ { if (toupper($3) ~ /PASSWORD|TOKEN|KEY|SECRET/) print $3 }' <<<"$scan" | sort -u | tr '\n' ' ')"
+[ "$seen_secret_env" = "BILLING_HOOK_TOKEN " ] || fail "secret-not-in-env control: the env scan saw '$seen_secret_env', not exactly the secretKeyRef-fed BILLING_HOOK_TOKEN"
 
-echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams)"
+# ── 9. the master key (SEC-257) ──────────────────────────────────────────
+# A mounted value of the secret store through platform/secrets-lib, for the
+# release of slot 13f (chargeback) and for a release of another name (acme):
+# the birth Job's one plan line (the pod's service account, length 43, no
+# symbols, seeded from key APP_ENCRYPTION_KEY of the Secret the key Job wrote,
+# this region only), the SecretProviderClass that mounts it, the pod's volume,
+# mount and path annotation, and the seed Role scoped to that one Secret. No
+# key Job, no Secret and no variable of the key remain.
+# masterkey <render> <service account> <release fullname>
+masterkey() {
+  local out="$1" sa="$2" full="$3" path n spc dep role
+  path="mounted/data/chargeback/sa/$sa/app-encryption-key/e1"
+  n="$(grep -c -x -F "    chargeback/sa/$sa/app-encryption-key/e1 43 0 seed:$full-app-key/APP_ENCRYPTION_KEY self" <<<"$out" || true)"
+  [ "$n" = 1 ] || fail "master key ($full): the birth Job's plan line (sa $sa, length 43, seeded from $full-app-key/APP_ENCRYPTION_KEY) appears $n times, not once"
+  n="$(grep -c -x -F '  plan: |' <<<"$out" || true)"
+  [ "$n" = 1 ] || fail "master key ($full): $n birth plans rendered, not one"
+  spc="$(sed -n '/^kind: SecretProviderClass$/,/^---/p' <<<"$out")"
+  for line in "  name: $full" '  provider: openbao' '    roleName: workload' '    audience: openbao' \
+              '      - objectName: app-encryption-key' "        secretPath: $path" '        secretKey: password'; do
+    grep -q -x -F -- "$line" <<<"$spc" || fail "master key ($full): the SecretProviderClass lacks the line '$line'"
+  done
+  lacks "$spc" 'secretObjects' "master key ($full): the SecretProviderClass syncs the key into a Secret object"
+  dep="$(deployment "$out")"
+  grep -q -x -F -- "      serviceAccountName: $sa" <<<"$dep" || fail "master key ($full): the billing pod does not run as $sa, the service account of the key's path"
+  grep -q -x -F -- "        secrets.openova.io/app-encryption-key: \"$path\"" <<<"$dep" || fail "master key ($full): the pod template lacks the annotation of the key's path (an epoch raise would not roll the pod)"
+  grep -A2 -x -F -- '            - name: openova-secrets' <<<"$dep" | grep -q -x -F '              mountPath: /var/run/secrets/openova' || fail "master key ($full): the container does not mount volume openova-secrets at /var/run/secrets/openova"
+  grep -A6 -x -F -- '        - name: openova-secrets' <<<"$dep" | grep -q -x -F "              secretProviderClass: $full" || fail "master key ($full): volume openova-secrets is not the CSI volume of SecretProviderClass $full"
+  role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$out" | sed -n '/^  name: secrets-birth-seed$/,/^---/p')"
+  grep -q -F "$full-app-key" <<<"$role" || fail "master key ($full): Role secrets-birth-seed does not name Secret $full-app-key"
+  lacks "$out" "^  name: $full-app-key\$" "master key ($full): an object named $full-app-key rendered (the key Job, its RBAC or a Secret): the Secret is only read"
+  lacks "$out" 'head -c 32 /dev/urandom' "master key ($full): the key Job's generation step rendered"
+}
+masterkey "$sov" chargeback chargeback
+masterkey "$("$helm" template acme "$chart_dir" --namespace chargeback --set "sovereignFqdn=$FQDN" 2>/dev/null)" acme-chargeback acme-chargeback
+# The chart refuses a key the billing pod could not read, and a name the chart
+# sets from the release (a seed of another name would birth a new key over the
+# stored envelopes); each case names its rule.
+refused() {
+  local want="$1"; shift
+  local err rc=0
+  err="$("$helm" template chargeback "$chart_dir" --namespace chargeback "$@" 2>&1 >/dev/null)" || rc=$?
+  [ "$rc" != 0 ] || fail "refusal: the render with '$*' succeeded"
+  grep -q -F -- "$want" <<<"$err" || fail "refusal: the render with '$*' failed without '$want': $err"
+}
+refused 'generatedSecrets.app-encryption-key.serviceAccount is set by the chart from the release name' --set generatedSecrets.app-encryption-key.serviceAccount=other
+refused 'generatedSecrets.app-encryption-key.seedFrom is set by the chart from the release name' --set generatedSecrets.app-encryption-key.seedFrom.name=other
+refused 'generatedSecrets.app-encryption-key must be a mounted value' --set generatedSecrets.app-encryption-key.delivery=synced
+refused 'generatedSecrets.app-encryption-key must have scope sa' --set generatedSecrets.app-encryption-key.scope=shared
+
+echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key)"

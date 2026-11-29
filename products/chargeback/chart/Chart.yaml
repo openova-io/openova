@@ -114,11 +114,22 @@ appVersion: 0.1.68
 # `helm dependency build` resolves it from the LOCAL committed bytes with the
 # network unreachable, the same idiom platform/seaweedfs uses for its
 # vendored subchart.
+#
+# The second dependency is a LIBRARY (SEC-257): platform/secrets-lib, the one
+# way a chart declares its secrets (templates/generated-secrets.yaml). The
+# master key is a mounted value of the secret store, born by the library's
+# birth Job and mounted through SecretProviderClass chargeback; the key Job
+# (templates/app-key-job.yaml) and the APP_ENCRYPTION_KEY variable are gone.
+# It renders nothing on its own; `helm dependency build` vendors it into
+# charts/ (gitignored) and into the packaged artifact.
 dependencies:
   - name: docrender
     version: "0.1.0"
     repository: "file://../docrender/chart"
     condition: docrender.enabled
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../../platform/secrets-lib/chart"
 keywords:
   - chargeback
   - showback
