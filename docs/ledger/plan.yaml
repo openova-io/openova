@@ -17801,7 +17801,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-261, SOV-720, SOV-721]
-  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-254, SEC-256, SVC-040, SVC-041]
+  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-254, SEC-256, SEC-264, SVC-040, SVC-041]
   touches:
   - platform/external-secrets/chart/Chart.yaml
   - platform/external-secrets/chart/values.yaml
@@ -17856,26 +17856,39 @@ packages:
   size: S
   lane: CHARTS
   depends_on: []
-  after: [SEC-256, FND-011, SEC-201, SEC-217, SEC-225, SEC-237, SEC-258, SVC-040, SVC-041]
+  after: [SEC-256, FND-011]
   touches:
-  - platform/secrets-lib/chart/templates/**
-  - platform/secrets-lib/chart/tests/**
   - platform/secrets-lib/README.md
-  - tools/guards/cmd/kit-birth-namespaces/**
+  - platform/secrets-lib/chart/templates/_generated-secrets.tpl
+  - platform/secrets-lib/chart/tests/birth-live.sh
+  - platform/secrets-lib/chart/tests/render.sh
+  - tools/guards/README.md
+  - tools/guards/cmd/kit-birth-namespaces/main.go
+  - tools/guards/cmd/kit-birth-namespaces/main_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F '{name: PEER_OIDC_ROLE, value: {{ printf \"openbao-peer-birth-%s\" $ns | quote }}}' platform/secrets-lib/chart/templates/_generated-secrets.tpl"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/secrets-lib/chart/tests/render.sh platform/secrets-lib/chart > \"$d/render.txt\" && test \"$(grep -c -E '^  FAIL  ' \"$d/render.txt\")\" = 0 && test \"$(grep -c -E '^  PASS  R20 perRelease: every object and path of a per-release value carries <release>-<name> for blog-a and for blog-b, a joined value keeps its key, ' \"$d/render.txt\")\" = 1 && test \"$(grep -c -E '^  PASS  F8[3-8] refused: ' \"$d/render.txt\")\" = 6"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && NO_COLOR=1 bash platform/secrets-lib/chart/tests/birth-live.sh platform/secrets-lib/chart > \"$d/live.txt\" && test \"$(grep -c -E '^  PASS  L([1-9]|1[0-3]) ' \"$d/live.txt\")\" = 13 && test \"$(grep -c -E '^  FAIL  ' \"$d/live.txt\")\" = 0 && test \"$(grep -c -F '  PASS  L13 perRelease: releases blog-a and blog-b of one chart in acme write their own value at acme/sa/wordpress/blog-a-db-password/e1 and acme/sa/wordpress/blog-b-db-password/e1 in A and B (version 1, 32 characters, two values); a second run writes nothing; account wordpress reads it as policy workload, account other is refused' \"$d/live.txt\")\" = 1"
+  - id: A3
+    run: "(cd tools/guards && go vet ./cmd/kit-birth-namespaces) && g=\"$(gofmt -l tools/guards/cmd/kit-birth-namespaces)\" && test -z \"$g\" && f=tools/guards/cmd/kit-birth-namespaces/main.go && t=tools/guards/cmd/kit-birth-namespaces/main_test.go && test \"$(grep -c -F 'the include passes no .Values.<path> as secrets' \"$f\")\" = 0 && test \"$(grep -c -F 'st.unread = rel + \": \" + m[0]' \"$f\")\" = 1 && test \"$(grep -c -F 'passes the secrets by another path than .Values.<path>, or a namespace that is not a quoted name: the values of this kit release cannot be read' \"$f\")\" = 1 && test \"$(grep -c -F '{\"a namespace that is not a quoted name\", m, ' \"$t\")\" = 0 && test \"$(grep -c -F '{\"a namespace that is not a quoted name, in a kit chart\", m, \"{}\", none, ' \"$t\")\" = 1 && test \"$(grep -c -F 'another path in a chart outside the kit: exit %d, want 0' \"$t\")\" = 1 && test \"$(grep -c -F 'another path in a kit chart: exit %d, want 1' \"$t\")\" = 1"
+  - id: A4
+    run: "r=platform/secrets-lib/README.md && g=tools/guards/README.md && test \"$(grep -c -F '** (SEC-264) — for a Blueprint with several releases' \"$r\")\" = 1 && test \"$(grep -c -F 'R18 and F69 to F82 the readers of SEC-225; R20 and F83 to F88' \"$r\")\" = 1 && test \"$(grep -c -F 'L13 perRelease (SEC-264): two releases of one chart in a namespace each' \"$r\")\" = 1 && test \"$(grep -c -F 'is a finding in a chart of the kit and is not judged in a chart the kit does not install (SEC-264); no kit release of a library chart is exit 2.' \"$g\")\" = 1 && test \"$(grep -c -F 'an include it cannot read, or no kit release of a library chart, is exit 2.' \"$g\")\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The library accepts a per-release name for a value (the release's name as prefix, checked for length), the store path follows it, and the guard kit-birth-namespaces judges an include that passes the secrets by another path than .Values.<path> (it does not exit 2 on a Blueprint outside the kit). One passing and one failing case each.
+  delivers: A value of the library secrets-lib that sets perRelease true is named <release name>-<name> in every object and store path it renders, held to 63 characters of [a-z0-9-] and to a name no other value has, and the guard kit-birth-namespaces reports an include that passes the secrets by another path than .Values.<path> as a finding in a chart of the kit and does not judge it in a chart the kit does not install, in place of stopping with exit 2; each new rule has a failing and a passing case.
 - id: SEC-265
   title: An Organization's namespace may dial the secrets store on its API port
   area: SEC
@@ -18194,7 +18207,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-237, SEC-254, SEC-256, SEC-259, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
+  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-237, SEC-254, SEC-256, SEC-259, SEC-264, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
