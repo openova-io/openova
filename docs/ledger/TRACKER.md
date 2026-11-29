@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T11:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-11-29T11:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8848](https://github.com/openova-io/openova/issues/8848) | ACC-102 The web application, its database, the seed Job and the CronJob leave th | Other |
 | [#8857](https://github.com/openova-io/openova/issues/8857) | ACC-103 The target and grant kinds, their controller and the grant life cycle | Other |
 | [#8861](https://github.com/openova-io/openova/issues/8861) | CMP-065 Mutate policies to MutatingPolicy: inject-gitea-source-secretref | Other |
 | [#8865](https://github.com/openova-io/openova/issues/8865) | FND-042 An acceptance command of a ticket pipes a tested command only after set  | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9237](https://github.com/openova-io/openova/issues/9237) | SVC-110 Function tests: topology charts (after the topology freeze) | Other |
 | [#9240](https://github.com/openova-io/openova/issues/9240) | CLD-123 Wipe, decommission and cloud pages without provider names | Other |
 | [#9243](https://github.com/openova-io/openova/issues/9243) | BSS-121 Checkout books exact amounts in the wallet | Other |
+| [#9245](https://github.com/openova-io/openova/issues/9245) | AIP-140 bp-model-gateway: chart and kit slot 81 | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
 | 2026-11-29T11:11 | [#9242](https://github.com/openova-io/openova/pull/9242) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:59 | [#9241](https://github.com/openova-io/openova/pull/9241) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:29 | [#9236](https://github.com/openova-io/openova/pull/9236) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T04:46 | [#9194](https://github.com/openova-io/openova/pull/9194) | #7087 | docs(ledger): plan update |
 | 2026-11-29T04:30 | [#9193](https://github.com/openova-io/openova/pull/9193) | #7087 | docs(ledger): plan update |
 | 2026-11-29T05:56 | [#9192](https://github.com/openova-io/openova/pull/9192) | #9189 | feat(openbao): Organization namespaces reach the secrets sto |
-| 2026-11-29T04:58 | [#9191](https://github.com/openova-io/openova/pull/9191) | An Organization's namespace still gets a legacy policy objec |  |
 
 ---
 
