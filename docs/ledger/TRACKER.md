@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T20:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-29T21:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8893](https://github.com/openova-io/openova/issues/8893) | CMP-067 The kit's own workloads pass the enforced policies, and a guard proves i | Other |
 | [#8898](https://github.com/openova-io/openova/issues/8898) | NET-322 Class file, schema and conformance probe as a suite profile | Other |
 | [#8904](https://github.com/openova-io/openova/issues/8904) | CMP-078 Mutate policies to MutatingPolicy: app-label-mutate | Other |
 | [#8906](https://github.com/openova-io/openova/issues/8906) | FND-043 An acceptance loop of a ticket stops at its first failing pass | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9262](https://github.com/openova-io/openova/issues/9262) | FND-203 One collector pipeline per cluster | Other |
 | [#9263](https://github.com/openova-io/openova/issues/9263) | NET-226 Organization controller stops writing buildingBlock | Other |
 | [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
+| [#9269](https://github.com/openova-io/openova/issues/9269) | CMP-081 ComplianceDecision: kind, admission rule, routes, effect on findings | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
 | 2026-11-29T20:05 | [#9266](https://github.com/openova-io/openova/pull/9266) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:48 | [#9265](https://github.com/openova-io/openova/pull/9265) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:09 | [#9261](https://github.com/openova-io/openova/pull/9261) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:14 | [#9214](https://github.com/openova-io/openova/pull/9214) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:24 | [#9213](https://github.com/openova-io/openova/pull/9213) | #9212 | feat(provider): the reference cloud pack creates one managed |
-| 2026-11-29T07:45 | [#9211](https://github.com/openova-io/openova/pull/9211) | #7087 | docs(ledger): plan update |
 
 ---
 
