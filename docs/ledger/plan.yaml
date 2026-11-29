@@ -183,7 +183,7 @@ epics:
 - id: CLD-160
   title: 'Epic: installation parameters; installation literals leave the code'
   wave: W1d
-  packages: [CLD-161, CLD-166, CLD-167, CLD-162, CLD-163, CLD-165, CLD-164]
+  packages: [CLD-161, CLD-167, CLD-166, CLD-162, CLD-163, CLD-165, CLD-164]
 - id: CLD-170
   title: 'Epic: unit Workspaces and NodePool'
   wave: W1b
@@ -8707,7 +8707,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-104, CLD-121, CLD-144, CLD-161, CLD-166]
-  after: [CLD-075, FND-011, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-111, CLD-114, CLD-115, CLD-116, CLD-133, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-335, SOV-342, SOV-721, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-181, NET-020, NET-100, NET-110, NET-185, NET-210, NET-322, NET-323, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, AIP-201, INF-054, INF-060]
+  after: [CLD-075, FND-011, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-111, CLD-114, CLD-115, CLD-116, CLD-133, CLD-167, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-335, SOV-342, SOV-721, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-181, NET-020, NET-100, NET-110, NET-185, NET-210, NET-322, NET-323, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/huawei/**
   - products/catalyst/bootstrap/api/internal/providers/huawei/**
@@ -8854,23 +8854,32 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: []
-  after: [FND-011, SVC-040, SVC-041, CMP-067]
+  after: [FND-011]
   touches:
-  - platform/huawei-evs-csi/chart/**
+  - platform/huawei-evs-csi/README.md
+  - platform/huawei-evs-csi/chart/files/node-roll.sh
+  - platform/huawei-evs-csi/chart/templates/node-daemonset.yaml
+  - platform/huawei-evs-csi/chart/templates/node-roll.yaml
+  - platform/huawei-evs-csi/chart/tests/node-roll.sh
+  - platform/huawei-evs-csi/chart/values.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F '    type: OnDelete' platform/huawei-evs-csi/chart/templates/node-daemonset.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(NO_COLOR=1 bash platform/huawei-evs-csi/chart/tests/node-roll.sh platform/huawei-evs-csi/chart)\" && test \"$(grep -c -E '^\\[node-roll\\] PASS ' <<<\"$out\")\" = 169"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Each node Pod of the disk driver is replaced on its own node at that node's drain, so a node Pod never runs an older template while its disks stay staged, and a node Pod that runs an older template is reported. No start before its ticket.
+  delivers: Each node Pod of bp-huawei-evs-csi that runs an older template than its DaemonSet is replaced on its own node when that node is cordoned, Ready and holds no volume of the driver, one node at a time, and every such Pod is reported in the ConfigMap csi-evs-node-roll and by Events.
 - id: CLD-168
   title: The catalyst API no longer copies the postgres hub Secrets that External Secrets owns
   area: CLD
@@ -17356,7 +17365,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-200, SEC-212, SEC-228, SEC-229]
-  after: [SEC-227, FND-011, FND-183, FND-184, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-235, SEC-242, SEC-253, SEC-344, NET-098, SVC-040, SVC-041, CMP-067, BSS-040, ACC-102, PRD-201]
+  after: [SEC-227, FND-011, FND-183, FND-184, CLD-167, SOV-143, SOV-322, SOV-323, SEC-060, SEC-073, SEC-096, SEC-153, SEC-154, SEC-181, SEC-232, SEC-235, SEC-242, SEC-253, SEC-344, NET-098, SVC-040, SVC-041, CMP-067, BSS-040, ACC-102, PRD-201]
   touches:
   - platform/mimir/chart/**
   - platform/velero/chart/**
