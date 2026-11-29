@@ -14,14 +14,20 @@ const hr = "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: 
 // args), its kit slot in namespace acme, and slot 08 with the peerTrust fields.
 func tree(t *testing.T, chartGS, slotGS, peerTrust, args string) string {
 	root := t.TempDir()
-	for p, s := range map[string]string{
+	write(t, root, map[string]string{
 		"platform/x/chart/Chart.yaml":                "name: bp-x\n",
 		"platform/x/chart/values.yaml":               "gs: " + chartGS + "\n",
 		"platform/x/chart/templates/sub/g.yaml":      `{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" .Values.gs "peers" (list)` + args + ") }}\n",
 		slot08:                                       fmt.Sprintf(hr, "bp-openbao", "openbao", "{peerTrust: {selfRegion: a"+peerTrust+"}}"),
 		"clusters/_template/bootstrap-kit/20-x.yaml": fmt.Sprintf(hr, "bp-x", "acme", "{gs: "+slotGS+"}"),
 		"clusters/_template/providers/p/kit/k.yaml":  "kind: Kustomization\n",
-	} {
+	})
+	return root
+}
+
+// write writes each file (path relative to root: its text).
+func write(t *testing.T, root string, files map[string]string) {
+	for p, s := range files {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o750); err != nil {
 			t.Fatal(err)
 		}
@@ -29,8 +35,13 @@ func tree(t *testing.T, chartGS, slotGS, peerTrust, args string) string {
 			t.Fatal(err)
 		}
 	}
-	return root
 }
+
+// The finding of an include of bp-x that cannot be read (SEC-264): its start, and its end after the include's text.
+const (
+	unread = `FINDING clusters/_template/bootstrap-kit/20-x.yaml (chart bp-x): platform/x/chart/templates/sub/g.yaml: include "openova.generatedSecrets" (dict "ctx" . `
+	cannot = "passes the secrets by another path than .Values.<path>, or a namespace that is not a quoted name: the values of this kit release cannot be read"
+)
 
 func TestEveryRuleCanFail(t *testing.T) {
 	m, off, none, acme := "{a: {delivery: mounted, epoch: 1}}", "{a: {delivery: mounted, epoch: 1, sharedAcrossRegions: false}}", ", birthNamespaces: []", ", birthNamespaces: [acme]"
@@ -56,7 +67,7 @@ func TestEveryRuleCanFail(t *testing.T) {
 		{"the include names its namespace", m, "{}", acme, ` "namespace" "other"`, 1, "namespace other holds"},
 		{"a listed namespace no value needs", off, "{}", acme, "", 1, "lists acme in peerTrust.birthNamespaces, where no kit chart"},
 		{"sharedAcrossRegions that is not a boolean", `{a: {delivery: mounted, epoch: 1, sharedAcrossRegions: "false"}}`, "{}", none, "", 1, "which is not a boolean"},
-		{"a namespace that is not a quoted name", m, "{}", none, ` "namespace" $ns`, 2, "not a quoted name"},
+		{"a namespace that is not a quoted name, in a kit chart", m, "{}", none, ` "namespace" $ns`, 1, unread + `"secrets" .Values.gs "peers" (list) "namespace" $ns) }} ` + cannot},
 	} {
 		lines, code := judge(tree(t, c.chartGS, c.slotGS, c.peerTrust, c.args))
 		if out := strings.Join(lines, "\n"); code != c.code || !strings.Contains(out, c.want) {
@@ -69,5 +80,18 @@ func TestEveryRuleCanFail(t *testing.T) {
 	}
 	if lines, code := judge(root); code != 2 || !strings.Contains(lines[0], "nothing was judged") {
 		t.Errorf("no kit release of a library chart: exit %d, want 2: %v", code, lines)
+	}
+	// SEC-264: an include that passes the secrets by another path is not judged in
+	// a chart the kit does not install (bp-y, no values.yaml), and is a finding in one it does.
+	other := `{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" $gs "peers" (list)) }}` + "\n"
+	root = tree(t, m, "{}", acme, "")
+	write(t, root, map[string]string{"platform/y/chart/Chart.yaml": "name: bp-y\n", "platform/y/chart/templates/g.yaml": other})
+	if lines, code := judge(root); code != 0 || strings.Join(lines, "\n") != "1 include(s) of the library judged in kit releases; 1 namespace(s) need a peer birth role; 0 finding(s)." {
+		t.Errorf("another path in a chart outside the kit: exit %d, want 0 and bp-x judged alone: %v", code, lines)
+	}
+	root = tree(t, m, "{}", none, "")
+	write(t, root, map[string]string{"platform/x/chart/templates/sub/g.yaml": other})
+	if lines, code := judge(root); code != 1 || strings.Join(lines, "\n") != unread+`"secrets" $gs "peers" (list)) }} `+cannot+"\n1 include(s) of the library judged in kit releases; 0 namespace(s) need a peer birth role; 1 finding(s)." {
+		t.Errorf("another path in a kit chart: exit %d, want 1 and its one finding: %v", code, lines)
 	}
 }

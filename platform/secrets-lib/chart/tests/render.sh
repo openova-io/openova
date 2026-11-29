@@ -76,11 +76,18 @@
 #       above is a plain value, the names are exactly the Jobs' inputs, and
 #       none matches the policy's own name pattern (read from the policy);
 #       the predicate refuses PEER_TOKEN_ROLE, the name used before;
-#   F1-F82 every refused input fails the render with its message; F33 is a
+#   R20 perRelease (SEC-264), two releases blog-a and blog-b of one chart in
+#       acme, primary of two regions: each object and path of a per-release
+#       value (mounted, synced with join, copy and mountedCopies, seeded)
+#       carries <release>-<name>, exactly, and the two releases share only
+#       the namespace's objects and the value that is not per release; a
+#       joined value keeps its key; a name of 63 characters renders;
+#       perRelease false renders as no perRelease, byte for byte;
+#   F1-F88 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
 #       external of SEC-228, F67 and F68 the seedFrom of a synced value, F69
-#       to F82 the readers of SEC-225.
+#       to F82 the readers of SEC-225, F83 to F88 the perRelease of SEC-264.
 #
 # Tools: helm, grep, awk, diff. No yq: the acceptance job runs it as is.
 set -euo pipefail
@@ -127,8 +134,8 @@ EOF
 printf 'stores: false\ngeneratedSecrets: {}\npeers: []\n' > "$FX/values.yaml"
 helm dependency build "$FX" >/dev/null
 
-# r <values file> <out>: render the fixture in namespace acme.
-r() { helm template fx "$FX" --namespace acme -f "$1" > "$2" 2> "$2.err"; }
+# r <values file> <out>: render the fixture in namespace acme, as release REL (default fx).
+r() { helm template "${REL:-fx}" "$FX" --namespace acme -f "$1" > "$2" 2> "$2.err"; }
 # doc <file> <kind> <name>: the one document of that kind and name.
 doc() {
   awk -v k="$2" -v n="$3" '
@@ -1114,6 +1121,54 @@ else
 fi
 [ -z "$r18" ] && pass "R18 readers (SEC-225): the seed plan writes each value through to openova/apps/<reader ns>/<name>/e<epoch> (source reader:<chart>:<keys>, the value's reach) right after its line; the seed Job logs in as secrets-birth-readers-acme and runs the probe; nothing renders in a reader's namespace; without readers every other object is the same and the seed Job is R17's; the other region writes only its own value's reader" || fail "R18:$r18"
 
+# ── R20 ─────────────────────────────────────────────────────────────────
+# perRelease (SEC-264): releases blog-a and blog-b of one chart in acme.
+cat > "$TMP/r20.v" <<'EOF'
+self: hw-a
+peers: [hw-b]
+primary: true
+generatedSecrets:
+  db-password: {delivery: mounted, epoch: 1, serviceAccount: wordpress, perRelease: true}
+  db-owner: {delivery: synced, registerId: r-db, epoch: 2, perRelease: true, join: [salt], copies: [{name: db-uri}], mountedCopies: [{serviceAccount: wordpress}]}
+  salt: {delivery: synced, epoch: 1, perRelease: true}
+  seeded: {delivery: synced, registerId: r-s, epoch: 1, perRelease: true, seedFrom: {name: old, key: k}}
+  site-key: {delivery: mounted, epoch: 1, scope: shared}
+EOF
+REL=blog-a r "$TMP/r20.v" "$TMP/r20a.yaml"
+REL=blog-b r "$TMP/r20.v" "$TMP/r20b.yaml"
+# names <file>: "<kind> <name>" of each document, the hash of a plan as H.
+names() { awk '/^---/ { m = 0; k = "" } /^kind: / { k = $2 } /^metadata:/ { m = 1 } m && /^  name: / { print k " " $2; m = 0 }' "$1" | sed -E 's/-[0-9a-f]{10}$/-H/' | LC_ALL=C sort; }
+r20=""
+for rel in blog-a blog-b; do
+  f="$TMP/r20${rel#blog-}.yaml"
+  want="$(printf '%s\n' 'ConfigMap secrets-birth-H' 'ConfigMap secrets-seed-H' "ExternalSecret \"$rel-db-uri\"" "ExternalSecret $rel-db-owner" "ExternalSecret $rel-seeded" \
+    'Job secrets-birth-H' 'Job secrets-seed-H' "Password $rel-db-owner-e2" "Password $rel-salt-e1" "PushSecret $rel-db-owner-e2" "PushSecret $rel-salt-e1" \
+    'Role secrets-birth-seed' 'RoleBinding secrets-birth-seed' 'ServiceAccount secrets-birth' | LC_ALL=C sort)"
+  [ "$(names "$f")" = "$want" ] || r20="$r20 $rel-names($(names "$f" | tr '\n' ';'))"
+  want="$(printf '%s\n' "acme/sa/wordpress/$rel-db-owner/e2 0 0 /etc/secrets-birth/copy-0/password self" "acme/sa/wordpress/$rel-db-password/e1 32 0 - all" \
+    'acme/shared/site-key/e1 32 0 - all' "openova/apps/acme/$rel-seeded/e1 32 0 seed:old/k all")"
+  [ "$(plan "$f")" = "$want" ] || r20="$r20 $rel-plan($(plan "$f" | tr '\n' ';'))"
+  for c in "PushSecret|$rel-db-owner-e2|      name: $rel-db-owner-e2" "PushSecret|$rel-db-owner-e2|          remoteKey: openova/apps/acme/$rel-db-owner/e2" \
+           "PushSecret|$rel-salt-e1|          remoteKey: openova/apps/acme/$rel-salt/e1" "ExternalSecret|$rel-db-owner|    name: $rel-db-owner" \
+           "ExternalSecret|$rel-db-owner|        key: openova/apps/acme/$rel-db-owner/e2" "ExternalSecret|$rel-db-owner|    - secretKey: salt" \
+           "ExternalSecret|$rel-db-owner|        key: openova/apps/acme/$rel-salt/e1" "ExternalSecret|\"$rel-db-uri\"|    name: \"$rel-db-uri\"" \
+           "ExternalSecret|\"$rel-db-uri\"|        key: openova/apps/acme/$rel-salt/e1" "ExternalSecret|$rel-seeded|        key: openova/apps/acme/$rel-seeded/e1" \
+           "Job|$(jobname "$f")|            secretName: $rel-db-owner"; do
+    IFS='|' read -r k n l <<< "$c"
+    has "$f" "$k" "$n" "$l" || r20="$r20 $rel-line[$k $n: $l]"
+  done
+done
+# perRelease false is no perRelease, byte for byte, and names each object without a release.
+sed 's/perRelease: true/perRelease: false/' "$TMP/r20.v" > "$TMP/r20f.v"; sed 's/, perRelease: true//' "$TMP/r20.v" > "$TMP/r20n.v"
+REL=blog-a r "$TMP/r20f.v" "$TMP/r20f.yaml"; REL=blog-a r "$TMP/r20n.v" "$TMP/r20n.yaml"
+diff -q "$TMP/r20f.yaml" "$TMP/r20n.yaml" >/dev/null || r20="$r20 false-differs"
+names "$TMP/r20n.yaml" | grep -qxF 'ExternalSecret db-owner' && ! grep -q blog-a "$TMP/r20n.yaml" || r20="$r20 unprefixed($(names "$TMP/r20n.yaml" | tr '\n' ';'))"
+# The longest per-release name renders: 51 + 1 + 11 = 63 characters (F84 is 64).
+L52="$(printf '%052d' 0 | tr 0 a)"; L51="${L52%a}"
+printf 'generatedSecrets: {db-password: {delivery: mounted, epoch: 1, scope: shared, perRelease: true}}\n' > "$TMP/r20l.v"
+REL="$L51" r "$TMP/r20l.v" "$TMP/r20l.yaml" && [ "$(plan "$TMP/r20l.yaml")" = "acme/shared/$L51-db-password/e1 32 0 - self" ] || r20="$r20 sixty-three($(cat "$TMP/r20l.yaml.err"))"
+[ -z "$r20" ] && pass "R20 perRelease: every object and path of a per-release value carries <release>-<name> for blog-a and for blog-b, a joined value keeps its key, the value that is not per release is the namespace's; 63 characters render; perRelease false is no perRelease" || fail "R20:$r20"
+
 # ── R19 ─────────────────────────────────────────────────────────────────
 # secret-not-in-env (SEC-256) refuses a container variable whose name matches
 # its pattern, in any case, and whose value is not empty. The pattern is read
@@ -1252,6 +1307,13 @@ refused F79 'readers[0]: key "a/b" is not a Secret key' "generatedSecrets: {x: {
 refused F80 "readers[0]: keys names a key twice" "generatedSecrets: {x: {$D, readers: [{namespace: external-dns, name: r, keys: [k, k], chart: bp-x}]}}"
 refused F81 "readers[0]: chart must be the name of the reader's chart" "generatedSecrets: {x: {$D, readers: [{namespace: external-dns, name: r, keys: [k]}]}}"
 refused F82 "readers[0]: external-dns/r is already a reader of generatedSecrets.w: a reader's path has one value" "generatedSecrets: {x: {$D, readers: [{$RD}]}, w: {$D, readers: [{$RD}]}}"
+# SEC-264: perRelease. A release name of 52 makes 64 characters, of 51 (R20) 63.
+refused F83 "generatedSecrets.x: perRelease must be true or false" "generatedSecrets: {x: {$M, perRelease: \"yes\"}}"
+REL="$L52" refused F84 "generatedSecrets.db-password: the per-release name \"$L52-db-password\" must be at most 63 characters of [a-z0-9-] (a DNS label)" "generatedSecrets: {db-password: {$M, perRelease: true}}"
+REL=blog.a refused F85 'generatedSecrets.x: the per-release name "blog.a-x" must be at most 63 characters of [a-z0-9-]' "generatedSecrets: {x: {$M, perRelease: true}}"
+refused F86 'generatedSecrets.a: the per-release name "fx-a" is the name of a value of this chart' "generatedSecrets: {a: {$M, perRelease: true}, fx-a: {$M}}"
+refused F87 "generatedSecrets.x: readers is not for a per-release value (perRelease): a reader's path has one value" "generatedSecrets: {x: {$D, perRelease: true, readers: [{$RD}]}}"
+REL="$L51" refused F88 "copies[0]: the per-release name \"$L51-db-uri-copy2\" must be at most 63 characters" "generatedSecrets: {x: {$S, perRelease: true, copies: [{name: db-uri-copy2}]}}"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: secrets-lib render"; exit 1; fi
 echo "PASS: secrets-lib render — stores, generated secrets, birth Job, shim"

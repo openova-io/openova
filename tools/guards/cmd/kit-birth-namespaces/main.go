@@ -14,10 +14,14 @@
 // platform/*/chart and products/*/chart (the values it passes, .Values.<path>,
 // and its namespace, a quoted literal or the release's), and each HelmRelease
 // of such a chart in clusters/_template/bootstrap-kit/ and each pack's kit/,
-// suspended or not, its spec.values laid over the chart's values.yaml. Not seen:
-// valuesFrom. Run from tools/guards: go run ./cmd/kit-birth-namespaces [-root
-// <tree>]; needs git and yq v4. Exit 0 the list is exact, 1 a finding, 2 nothing
-// was judged (a file, an include or a tool cannot be read, or no kit release).
+// suspended or not, its spec.values laid over the chart's values.yaml. An
+// include that passes the secrets by another path than .Values.<path>, or a
+// namespace that is not a quoted name, cannot be read (SEC-264): in a chart of
+// the kit it is a finding, in a chart the kit does not install it is not
+// judged, as no kit release needs its namespace. Not seen: valuesFrom. Run
+// from tools/guards: go run ./cmd/kit-birth-namespaces [-root <tree>]; needs
+// git and yq v4. Exit 0 the list is exact, 1 a finding, 2 nothing was judged
+// (a file or a tool cannot be read, or no kit release).
 package main
 
 import (
@@ -46,11 +50,13 @@ var (
 )
 
 // site is one include: the chart's values at the path it passes, and its
-// namespace ("" = the release's).
+// namespace ("" = the release's); or, when it cannot be read, unread: its file
+// and text.
 type site struct {
 	path     []string
 	defaults obj
 	ns       string
+	unread   string
 }
 
 func main() {
@@ -119,17 +125,23 @@ func judge(root string) ([]string, int) {
 			b, err := os.ReadFile(f) // #nosec G304 -- a chart template of the tree
 			for _, m := range includeRe.FindAllStringSubmatch(string(b), -1) {
 				s, n := secretsRe.FindStringSubmatch(m[1]), nsRe.FindStringSubmatch(m[1])
-				if s == nil || (n != nil && !literalRe.MatchString(n[1])) {
-					return fmt.Errorf("%s: the include passes no .Values.<path> as secrets, or a namespace that is not a quoted name: %s", f, m[0])
+				name, err := yq(root, ".name", chart+"/Chart.yaml")
+				if err != nil {
+					return fmt.Errorf("%s: %v", chart, err)
 				}
-				vals, err := yq(root, ".", chart+"/values.yaml")
-				name, err2 := yq(root, ".name", chart+"/Chart.yaml")
-				if err != nil || err2 != nil {
-					return fmt.Errorf("%s: %v %v", chart, err, err2)
-				}
-				st := site{path: strings.Split(s[1], ".")}
-				if st.defaults = dig(vals[0], st.path...); n != nil {
-					st.ns = strings.Trim(n[1], `"`)
+				st := site{}
+				if s == nil || (n != nil && !literalRe.MatchString(n[1])) { // SEC-264: judged where a kit release installs the chart
+					rel, _ := filepath.Rel(root, f)
+					st.unread = rel + ": " + m[0]
+				} else {
+					vals, err := yq(root, ".", chart+"/values.yaml")
+					if err != nil {
+						return fmt.Errorf("%s: %v", chart, err)
+					}
+					st.path = strings.Split(s[1], ".")
+					if st.defaults = dig(vals[0], st.path...); n != nil {
+						st.ns = strings.Trim(n[1], `"`)
+					}
 				}
 				sites[fmt.Sprint(name[0])] = append(sites[fmt.Sprint(name[0])], st)
 			}
@@ -158,6 +170,10 @@ func judge(root string) ([]string, int) {
 		}
 		for _, s := range sites[chart] {
 			judged++
+			if s.unread != "" {
+				found = append(found, fmt.Sprintf("FINDING %s (chart %s): %s passes the secrets by another path than .Values.<path>, or a namespace that is not a quoted name: the values of this kit release cannot be read", file, chart, s.unread))
+				continue
+			}
 			ns, values := s.ns, obj{}
 			if ns == "" {
 				ns = fmt.Sprint(r["ns"])

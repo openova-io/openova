@@ -195,6 +195,21 @@ generatedSecrets:
   with it. Only a seeded value takes readers (its seed Job is its one
   writer); a region that writes no reader line logs in as `secrets-birth`,
   as before.
+- **`perRelease: true`** (SEC-264) — for a Blueprint with several releases
+  in one namespace (WordPress: an Application per release). The value's name
+  is `<release name>-<name>` wherever it names an object or a path: its
+  store path (`mounted/<ns>/sa/<sa>/<release>-<name>/e<epoch>`,
+  `openova/apps/<ns>/<release>-<name>/e<epoch>`), its Password and
+  PushSecret, its ExternalSecret and Secret, each copy (`<release>-<copy>`)
+  and the Secret a `mountedCopies` entry reads. A joined value keeps its key
+  in the Secret (its name in the chart) and is read at its own path. That
+  name is at most 63 characters of `[a-z0-9-]` (a DNS label; a Helm release
+  name may hold 53 characters and dots) and is no other value's name. `readers` is
+  refused: a reader's path has one value. Not per release: `serviceAccount`,
+  `seedFrom` and the namespace's own objects (ServiceAccount
+  `secrets-birth`, Role and RoleBinding `secrets-birth-seed`, the stores),
+  which two releases in one namespace both render and Helm lets one release
+  own. Absent or `false`: as before, byte for byte.
 
 ```yaml
 generatedSecrets:
@@ -268,7 +283,10 @@ with `length`, `symbols`, `sharedAcrossRegions`, `mountedCopies` or
 is empty or not a list, an entry that is not a map or has another field, a
 reader namespace that is not a namespace name or is the value's own, a name
 outside `[a-z0-9-]+`, keys that are empty, not Secret keys or repeated, a
-chart that is not a chart name, and one reader path for two values.
+chart that is not a chart name, and one reader path for two values; and
+(SEC-264) a `perRelease` that is not a boolean, a per-release name (or a
+copy's) longer than 63 characters or outside `[a-z0-9-]`, one that is the
+name of another value, and `readers` on a per-release value.
 
 ## Configuration
 
@@ -331,7 +349,8 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   R11 to R13 and F25 to F44 the template, copies and join of SEC-219; R14 and
   F46 to F51 the seedFrom of SEC-226; R15, R16 and F52 to F66 the source
   external of SEC-228; R17, F45, F67 and F68 the seedFrom of a synced value
-  (SEC-254); R18 and F69 to F82 the readers of SEC-225.
+  (SEC-254); R18 and F69 to F82 the readers of SEC-225; R20 and F83 to F88
+  the perRelease of SEC-264.
 - `chart/tests/eso-takeover/run.sh <work directory>` — fact X3 (above):
   `x3_test.go` (T1 to T6) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again
@@ -356,4 +375,7 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   reader's `eso-ns` reads its own prefix and no other; the Job creates there
   and reads nothing, and role `secrets-birth` cannot; a second run writes
   and reads nothing; a reader that lost its value, a reader path another
-  wrote and a path `birthReaders` does not list fail with nothing written.
+  wrote and a path `birthReaders` does not list fail with nothing written;
+  L13 perRelease (SEC-264): two releases of one chart in a namespace each
+  write their own value in both regions, and the Pod's account reads it as
+  the rendered policy `workload`.
