@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T10:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-29T11:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T10:59 | [#9241](https://github.com/openova-io/openova/pull/9241) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:29 | [#9236](https://github.com/openova-io/openova/pull/9236) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:03 | [#9233](https://github.com/openova-io/openova/pull/9233) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:45 | [#9231](https://github.com/openova-io/openova/pull/9231) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T05:56 | [#9192](https://github.com/openova-io/openova/pull/9192) | #9189 | feat(openbao): Organization namespaces reach the secrets sto |
 | 2026-11-29T04:58 | [#9191](https://github.com/openova-io/openova/pull/9191) | An Organization's namespace still gets a legacy policy objec |  |
 | 2026-11-29T04:14 | [#9190](https://github.com/openova-io/openova/pull/9190) | #9186 | fix(secrets-lib): the birth Job reads the peer role from a v |
-| 2026-11-29T03:56 | [#9188](https://github.com/openova-io/openova/pull/9188) | #7087 | docs(ledger): plan update |
 
 ---
 
