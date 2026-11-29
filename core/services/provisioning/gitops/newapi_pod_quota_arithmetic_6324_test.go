@@ -44,7 +44,9 @@ import (
 //
 // so the DSN gate only matters if its own branch overtakes the container sum.
 // Today it does not (100m + the 200m bridge declared before it = 300m against
-// 700m), and a chart change that inverted that would go red here.
+// 700m), and a chart change that inverted that would go red here. The plain
+// `wait-for-redis` initContainer (FND-G04) is excluded the same way (50m + 200m
+// = 250m), and it renders only under valkey.enabled, which this door sets false.
 //
 // MEASURED LIVE, hw296 dep e689e3b34a75fdec, Deployment walkthree/bp-newapi
 // ReplicaFailure=True FailedCreate:
@@ -127,6 +129,12 @@ var newapiPodCPUTerms = []cpuTerm{
 	{container: "newapi", block: "newapi", enabledAt: ""},
 	{container: "metering-sidecar", block: "meteringSidecar", enabledAt: "meteringSidecar.enabled"},
 }
+
+// newapiPlainInits are the template's PLAIN initContainers. They run one after
+// another before the containers start, so each competes with the container sum
+// only as a max branch; TestNewAPIPodCPU_6324_PlainInitDoesNotDominate proves
+// none of them overtakes it.
+var newapiPlainInits = []string{"wait-for-sql-dsn", "wait-for-redis"}
 
 // podCPU is a resolved Pod-level CPU model: the per-term breakdown plus the
 // total, so a failure message can name the term that moved.
@@ -481,10 +489,13 @@ func TestNewAPIPodCPU_6324_TermsCoverEveryChartContainer(t *testing.T) {
 			"scanner missed, so this cross-check would pass on any term list at all")
 	}
 
-	// wait-for-sql-dsn is a PLAIN initContainer and is excluded by design; see
-	// TestNewAPIPodCPU_6324_PlainInitDoesNotDominate for the proof that the
-	// exclusion is safe rather than assumed.
-	const plainInit = "wait-for-sql-dsn"
+	// wait-for-sql-dsn and wait-for-redis (FND-G04) are PLAIN initContainers and
+	// are excluded by design; see TestNewAPIPodCPU_6324_PlainInitDoesNotDominate
+	// for the proof that the exclusion is safe rather than assumed.
+	plainInit := map[string]bool{}
+	for _, name := range newapiPlainInits {
+		plainInit[name] = true
+	}
 
 	modelled := map[string]bool{}
 	for _, term := range newapiPodCPUTerms {
@@ -508,14 +519,16 @@ func TestNewAPIPodCPU_6324_TermsCoverEveryChartContainer(t *testing.T) {
 				"coverage check below is vacuous.\nrendered: %v", term.container, rendered)
 		}
 	}
-	if !renderedSet[plainInit] {
-		t.Fatalf("the scanner did not find the %q plain initContainer, which "+
-			"TestNewAPIPodCPU_6324_PlainInitDoesNotDominate depends on being present.\nrendered: %v",
-			plainInit, rendered)
+	for _, name := range newapiPlainInits {
+		if !renderedSet[name] {
+			t.Fatalf("the scanner did not find the %q plain initContainer, which "+
+				"TestNewAPIPodCPU_6324_PlainInitDoesNotDominate depends on being present.\nrendered: %v",
+				name, rendered)
+		}
 	}
 
 	for _, name := range rendered {
-		if name == plainInit || modelled[name] {
+		if plainInit[name] || modelled[name] {
 			continue
 		}
 		t.Fatalf("templates/deployment.yaml renders a container %q that newapiPodCPUTerms does "+
@@ -532,22 +545,41 @@ func TestNewAPIPodCPU_6324_TermsCoverEveryChartContainer(t *testing.T) {
 // DSN gate only stops being free if its branch overtakes the container sum.
 func TestNewAPIPodCPU_6324_PlainInitDoesNotDominate(t *testing.T) {
 	tmpl := readRepoFile(t, "platform", "newapi", "chart", "templates", "deployment.yaml")
-	gate := initContainerCPULimit(t, tmpl, "wait-for-sql-dsn")
-	if gate <= 0 {
-		t.Fatalf("VACUITY: wait-for-sql-dsn limits.cpu resolved to %dm — the scanner missed, and a "+
-			"zero here would make the comparison below unfalsifiable", gate)
-	}
-
 	pod := newapiPodCPUMillis(t, funnelOverlay(t))
 	// Native sidecars declared BEFORE a plain init are held for its whole run,
 	// so they join its branch. sandbox-bridge is declared first (#3374).
 	bridge := pod.byTerm["sandbox-bridge"]
-	initBranch := gate + bridge
-	if initBranch >= pod.total {
-		t.Fatalf("the plain-init branch (wait-for-sql-dsn %dm + sandbox-bridge %dm held across it "+
-			"= %dm) now MEETS OR EXCEEDS the container branch (%dm), so the Pod's effective "+
-			"limits.cpu is no longer the container sum and this guard's arithmetic is "+
-			"incomplete:\n%s", gate, bridge, initBranch, pod.total, pod)
+	for _, name := range newapiPlainInits {
+		gate := initContainerCPULimit(t, tmpl, name)
+		if gate <= 0 {
+			t.Fatalf("VACUITY: %s limits.cpu resolved to %dm — the scanner missed, and a "+
+				"zero here would make the comparison below unfalsifiable", name, gate)
+		}
+		initBranch := gate + bridge
+		if initBranch >= pod.total {
+			t.Fatalf("the plain-init branch (%s %dm + sandbox-bridge %dm held across it "+
+				"= %dm) now MEETS OR EXCEEDS the container branch (%dm), so the Pod's effective "+
+				"limits.cpu is no longer the container sum and this guard's arithmetic is "+
+				"incomplete:\n%s", name, gate, bridge, initBranch, pod.total, pod)
+		}
+	}
+
+	// wait-for-redis (FND-G04) is also absent from this door's Pod: the template
+	// renders it only under valkey.enabled, and the funnel overlay sets that
+	// false. The branch check above holds even if it did render.
+	if !strings.Contains(tmpl, "{{- $redisGateOn := .Values.valkey.enabled -}}") {
+		t.Fatalf("templates/deployment.yaml no longer gates wait-for-redis as " +
+			"`$redisGateOn := .Values.valkey.enabled` — re-derive when it renders")
+	}
+	open := strings.Index(tmpl, "{{- if $redisGateOn }}")
+	at := strings.Index(tmpl, "        - name: wait-for-redis\n")
+	if open < 0 || at < open || strings.Contains(tmpl[open+len("{{- if $redisGateOn }}"):at], "{{") {
+		t.Fatalf("wait-for-redis is not declared directly under `{{- if $redisGateOn }}` in " +
+			"templates/deployment.yaml — re-derive when it renders")
+	}
+	if v, ok := yamlScalar(funnelOverlay(t), "valkey.enabled"); !ok || v != "false" {
+		t.Fatalf("the funnel overlay sets valkey.enabled = %q (set: %v), want false: wait-for-redis "+
+			"and a Redis connection would render in the per-Org Pod", v, ok)
 	}
 }
 

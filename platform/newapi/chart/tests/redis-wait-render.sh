@@ -18,9 +18,12 @@
 #      at least 600 s, and no `$$` or `$(VAR)` that Kubernetes would expand;
 #   3. the rendered script, run against a stand-in Redis on 127.0.0.1 that
 #      replies -NOAUTH, then -LOADING, then nothing, then +PONG, exits 0 only
-#      after the +PONG; it sends AUTH with the decoded password when the string
-#      carries one and never prints it; -WRONGPASS does not pass; a Redis that
-#      never answers +PONG ends in exit 1 at the budget.
+#      after the +PONG; a Redis that refuses connections for some seconds and
+#      then answers +PONG is waited out (exit 0, after the refused window, two
+#      or more refused attempts logged); it sends AUTH with the decoded
+#      password when the string carries one and never prints it; -WRONGPASS
+#      does not pass; a Redis that never answers +PONG, or refuses every
+#      connection, ends in exit 1 at the budget.
 # Needs helm, yq, bash, timeout and OpenBSD nc (ubuntu runners carry it).
 # Usage: redis-wait-render.sh [chart dir]   SLOT overrides the slot file.
 set -euo pipefail
@@ -155,6 +158,26 @@ grep -qE "^\[redis-gate\] redis at 127[.]0[.]0[.]1:$PORT answers [+]PONG \(attem
 [ "$(cat "$TMP/sent.5")" = "$(printf '*1\r\n$4\r\nPING\r')" ] || fail "the attempt that passed did not send exactly PING: $(od -c "$TMP/sent.5" | head -3)"
 if grep -q 'AUTH' "$TMP"/sent.*; then fail "the wait sent AUTH although the string carries no password"; fi
 
+# A Redis that is not listening yet, the state it is in when the Pod is created:
+# every connection is refused for REFUSED seconds, then a stand-in answers +PONG.
+REFUSED=5
+refused_lines() { grep -cE "^\[redis-gate\] waiting for redis at 127[.]0[.]0[.]1:$PORT \(attempt [0-9]+: .*[Cc]onnection refused" "$TMP/out" || true; }
+if is_open "$PORT"; then fail "127.0.0.1:$PORT is listening before the refused window"; fi
+t0=$(date +%s)
+run_wait "redis://127.0.0.1:$PORT" 60 &
+wait_pid=$!
+sleep "$REFUSED"
+start_standin '+PONG\r\n'
+rc=0; wait "$wait_pid" || rc=$?
+t1=$(date +%s)
+stop_standin
+[ "$rc" = 0 ] || fail "connections refused for ${REFUSED}s and then +PONG, but the wait exited $rc: $(cat "$TMP/out")"
+[ $(( t1 - t0 )) -ge "$REFUSED" ] && [ $(( t1 - t0 )) -le $(( REFUSED + 10 )) ] \
+  || fail "the wait ended after $(( t1 - t0 )) s, want after the ${REFUSED} s refused window and soon after the +PONG"
+[ "$(refused_lines)" -ge 2 ] || fail "the log holds $(refused_lines) refused attempts, want 2 or more: $(cat "$TMP/out")"
+grep -qE "^\[redis-gate\] redis at 127[.]0[.]0[.]1:$PORT answers [+]PONG \(attempt [0-9]+\): NewAPI starts$" <<<"$(tail -n 1 "$TMP/out")" \
+  || fail "the wait did not end on the +PONG after the refused window: $(tail -n 1 "$TMP/out")"
+
 pw='s3cr@t/pa:ss'
 start_standin '+PONG\r\n' '+OK\r\n+PONG\r\n'
 rc=0; run_wait "redis://default:s3cr%40t%2Fpa%3Ass@127.0.0.1:$PORT/0" 60 || rc=$?
@@ -179,8 +202,12 @@ stop_standin
 [ "$rc" = 1 ] || fail "a Redis that stays LOADING did not end in exit 1: exit $rc"
 grep -q 'FATAL: redis at 127.0.0.1:'"$PORT"' did not answer +PONG within 5s (last attempt: replied -LOADING)' "$TMP/out" || fail "the bound is not reported: $(tail -n 1 "$TMP/out")"
 [ $(( t1 - t0 )) -ge 5 ] && [ $(( t1 - t0 )) -le 9 ] || fail "the wait ended after $(( t1 - t0 )) s, want at its 5 s budget"
+t0=$(date +%s)
 rc=0; run_wait "redis://127.0.0.1:$PORT" 3 || rc=$?
+t1=$(date +%s)
 [ "$rc" = 1 ] || fail "with nothing listening the wait did not end in exit 1: exit $rc"
 grep -q 'did not answer +PONG within 3s' "$TMP/out" || fail "the refused bound is not reported: $(tail -n 1 "$TMP/out")"
+[ $(( t1 - t0 )) -ge 3 ] && [ $(( t1 - t0 )) -le 7 ] || fail "with nothing listening the wait ended after $(( t1 - t0 )) s, want at its 3 s budget"
+[ "$(refused_lines)" -ge 2 ] || fail "with nothing listening the log holds $(refused_lines) refused attempts, want 2 or more: $(cat "$TMP/out")"
 
 echo "redis-wait-render: all cases passed"

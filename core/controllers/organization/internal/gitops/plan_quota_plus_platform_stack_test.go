@@ -546,7 +546,29 @@ func TestPlatformStack_PinnedToSources(t *testing.T) {
 	}
 	dep := readRepo(t, "platform", "newapi", "chart", "templates", "deployment.yaml")
 	sameShape(t, wlNewAPI+" wait-for-sql-dsn", naPod.Inits[0], inlineShape(t, dep, "wait-for-sql-dsn"))
-	namesEqual(t, wlNewAPI, podSpecContainerNames(t, dep, "bp-newapi deployment.yaml"),
+	// wait-for-redis (FND-G04) is a plain init the template renders only under
+	// valkey.enabled, which both doors set false (asserted above), so the per-Org
+	// pod does not carry it; and were it rendered it would not move the pod's
+	// effective shape, because an init competes only as a max branch.
+	if !strings.Contains(dep, "{{- $redisGateOn := .Values.valkey.enabled -}}") {
+		t.Errorf("%s: deployment.yaml no longer gates wait-for-redis as `$redisGateOn := .Values.valkey.enabled` — re-derive whether the per-Org pod carries it", wlNewAPI)
+	}
+	gateOpen := strings.Index(dep, "{{- if $redisGateOn }}")
+	gateAt := strings.Index(dep, "        - name: wait-for-redis\n")
+	if gateOpen < 0 || gateAt < gateOpen || strings.Contains(dep[gateOpen+len("{{- if $redisGateOn }}"):gateAt], "{{") {
+		t.Errorf("%s: wait-for-redis is not declared directly under `{{- if $redisGateOn }}` — re-derive whether the per-Org pod carries it", wlNewAPI)
+	}
+	withRedisWait := append(append([]containerShape(nil), naPod.Inits...), inlineShape(t, dep, "wait-for-redis"))
+	if got, want := podEffectiveShape(naPod.Containers, withRedisWait), podEffectiveShape(naPod.Containers, naPod.Inits); got != want {
+		t.Errorf("%s: wait-for-redis would move the pod's effective shape from %+v to %+v — model it in platformStack", wlNewAPI, want, got)
+	}
+	var declared []string
+	for _, n := range podSpecContainerNames(t, dep, "bp-newapi deployment.yaml") {
+		if n != "wait-for-redis" {
+			declared = append(declared, n)
+		}
+	}
+	namesEqual(t, wlNewAPI, declared,
 		[]string{"newapi", "sandbox-bridge", "metering-sidecar", "wait-for-sql-dsn"})
 
 	// bp-newapi's CNPG database: chart default, one instance.
