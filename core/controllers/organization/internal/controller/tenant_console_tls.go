@@ -82,6 +82,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/orglistener"
 )
 
 // certificateGVK identifies the cert-manager Certificate v1 resource the
@@ -290,6 +291,10 @@ type orgConsoleTLSNames struct {
 	CertName     string // org-wildcard-tls-<slug>-<parent-dashed> (== secretName)
 	HTTPSName    string // console-https-<slug> — listener name
 	HTTPName     string // console-http-<slug>  — listener name
+
+	// PassthroughHosts — spec.tenantPublic.passthroughHosts: the host labels
+	// that get a TLS passthrough listener console-tls-<slug>-<label> (NET-195).
+	PassthroughHosts []string
 }
 
 // orgConsoleTLSNamesFor computes the deterministic per-Org names from a
@@ -471,6 +476,17 @@ func (r *Reconciler) reconcileOrgWildcardCert(ctx context.Context, org *orgapi.O
 // #5246 — the target cluster is a PARAMETER, not r.Client. The console ELB
 // pool spans every region's nodes, so the pair must be appended to every
 // region's console Gateway; the caller fans this over consoleRegionTargets.
+//
+// NET-191 — both listeners admit HTTPRoutes only from the Organization's
+// namespace and the console route namespace (orglistener.AllowedRoutes), so a
+// route of another Organization never attaches to this Organization's host
+// names. The Organization's namespace is names.Slug: every door that creates
+// an Organization leaves tenantPublic.subdomain unset or sets it to spec.slug,
+// and the catalyst-api twin derives the same value the same way. A live
+// listener that still admits every namespace is drift and pass 1 repairs it.
+//
+// NET-195 — pass 3 writes the Org's TLS passthrough listeners
+// (orglistener.PassthroughListeners) in the same Update.
 func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Client, names orgConsoleTLSNames) (bool, error) {
 	gwNS := r.consoleGatewayNamespace()
 	gwName := r.consoleGatewayName()
@@ -502,13 +518,11 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 
 	desired := map[string]map[string]any{
 		httpsName: {
-			"name":     httpsName,
-			"hostname": hostname,
-			"port":     httpsPort,
-			"protocol": "HTTPS",
-			"allowedRoutes": map[string]any{
-				"namespaces": map[string]any{"from": "All"},
-			},
+			"name":          httpsName,
+			"hostname":      hostname,
+			"port":          httpsPort,
+			"protocol":      "HTTPS",
+			"allowedRoutes": orglistener.AllowedRoutes(names.Slug, r.consoleRouteNamespace()),
 			"tls": map[string]any{
 				"mode": "Terminate",
 				"certificateRefs": []any{
@@ -521,13 +535,11 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 			},
 		},
 		httpName: {
-			"name":     httpName,
-			"hostname": hostname,
-			"port":     httpPort,
-			"protocol": "HTTP",
-			"allowedRoutes": map[string]any{
-				"namespaces": map[string]any{"from": "All"},
-			},
+			"name":          httpName,
+			"hostname":      hostname,
+			"port":          httpPort,
+			"protocol":      "HTTP",
+			"allowedRoutes": orglistener.AllowedRoutes(names.Slug, r.consoleRouteNamespace()),
 		},
 	}
 
@@ -573,9 +585,17 @@ func (r *Reconciler) ensureConsoleOrgListener(ctx context.Context, c client.Clie
 		changed = true
 	}
 
+	// Pass 3 (NET-195) — one TLS passthrough listener per host label of
+	// spec.tenantPublic.passthroughHosts, on the HTTPS port; a passthrough
+	// listener of this Org that the CR no longer lists is removed.
+	listeners, passthroughChanged := orglistener.MergePassthrough(listeners, names.Slug,
+		orglistener.PassthroughListeners(names.Slug, names.OrgZone, names.PassthroughHosts, httpsPort, r.consoleRouteNamespace()))
+	changed = changed || passthroughChanged
+
 	if !changed {
 		// Both listeners present AND already carrying the desired hostname,
-		// port, protocol and certificateRef — idempotent no-op.
+		// port, protocol and certificateRef, and the passthrough listeners as
+		// listed — idempotent no-op.
 		return false, nil
 	}
 
@@ -743,8 +763,11 @@ func (r *Reconciler) removeConsoleOrgListener(ctx context.Context, c client.Clie
 		}
 		kept = append(kept, l)
 	}
+	// NET-195 — and every TLS passthrough listener of the Org.
+	kept, passthroughRemoved := orglistener.MergePassthrough(kept, names.Slug, nil)
+	removed = removed || passthroughRemoved
 	if !removed {
-		// Neither per-Org listener present — idempotent no-op.
+		// No per-Org listener present — idempotent no-op.
 		return false, nil
 	}
 

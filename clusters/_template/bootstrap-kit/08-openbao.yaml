@@ -195,7 +195,7 @@ spec:
       #   trusting it into /ui/vault/secrets, instead of trusting a
       #   client-side-only tokenExpirationEpoch that can't see a server-side
       #   revoke — closes the "no login form but 403 on mounts" gap.
-      version: 1.2.91
+      version: 1.2.101
       sourceRef:
         kind: HelmRepository
         name: bp-openbao
@@ -334,6 +334,11 @@ spec:
     peerTrust:
       selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       regions: '${SOVEREIGN_REGIONS_JSON:-}'
+      # SEC-237: the namespaces of the kit's shared mounted values (secrets-lib,
+      # delivery mounted, sharedAcrossRegions true), whose primary birth Job
+      # logs in at each peer as secrets-birth-<ns>. None today: the kit's one
+      # mounted value (org-services jwt-refresh-secret) is not shared.
+      birthNamespaces: []
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its
@@ -342,3 +347,13 @@ spec:
       enabled: true
     restoreDrill:
       enabled: true
+    # SEC-250 — the internal PKI (bp-openbao values §pki): the root in the
+    # primary region, this region's intermediate, and the roles the
+    # ClusterIssuers openbao-internal and sovereign-mesh-ca of slot 02a sign
+    # through. A secondary region (SOVEREIGN_REGION_ROLE=secondary) renders
+    # nothing that needs the primary region's OpenBao: no root mount and no
+    # bootstrap Job; its intermediate is signed by a later package.
+    pki:
+      enabled: true
+      regionRole: ${SOVEREIGN_REGION_ROLE:=primary}
+      domain: ${SOVEREIGN_FQDN}

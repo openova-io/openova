@@ -147,6 +147,25 @@ output "network_registry" {
 
 # Contract C8 (docs/contracts/c8-seal-provider.md): the kind of the seal hook
 # of this pack, static-node-file or cloud-key-service.
+# NET-323 — the managed cluster (managed_cluster.tf); null when the request
+# names none. api_endpoint is the load balancer that admits the declared
+# sources; api_ca is the cluster's certificate authority (not secret).
+output "managed_cluster" {
+  description = "The managed cluster of var.managed_cluster: its class, its API endpoint and authority, its ranges and its node pools. null when the request names none."
+  value = local.managed_on ? {
+    code         = var.managed_cluster.code
+    class        = var.managed_cluster.class
+    cluster_id   = huaweicloud_cce_cluster.managed[0].id
+    api_endpoint = "https://${huaweicloud_vpc_eip.managed_api[0].address}:${local.managed_api_port}"
+    api_ca       = one([for c in huaweicloud_cce_cluster.managed[0].certificate_clusters : c.certificate_authority_data if c.name == "internalCluster"])
+    vpc_cidr     = local.managed_vpc_cidr
+    subnet_cidr  = local.managed_subnet_cidr
+    pod_cidr     = local.managed_pod_cidr
+    service_cidr = local.managed_service_cidr
+    node_pools   = { for name, p in huaweicloud_cce_node_pool.managed : name => p.id }
+  } : null
+}
+
 output "seal_kind" {
   description = "Kind of the seal hook of this pack (contract C8): where the OpenBao seal key rests."
   value       = module.seal.kind

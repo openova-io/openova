@@ -17,7 +17,9 @@
 //	GET /api/v1/sovereigns/{id}/compliance/scorecard
 //	GET /api/v1/sovereigns/{id}/compliance/policies
 //	GET /api/v1/sovereigns/{id}/compliance/violations?app=<name>&policy=<name>
-//	GET /api/v1/sovereigns/{id}/compliance/stream  (SSE)
+//
+// The posture routes and the stream (SSE) are served by package compliance
+// (compliance.Register) from what CompliancePosture gives them.
 //
 // Outputs:
 //
@@ -46,7 +48,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -169,11 +171,11 @@ type PolicyView struct {
 	Category    string   `json:"category,omitempty"` // policies.kyverno.io/category
 }
 
-// policyMeta carries per-policy metadata captured from the SSE events of
-// the engine's policy kinds. Populated by ingestEnginePolicy on every
-// add/update of such an object; consumed by policiesFor when building the
-// PolicyView slice. Description / Severity / Rules / Title / Category
-// match the matrix-asserted PolicyDrilldownPage fields.
+// policyMeta carries per-policy metadata read by policyMetaFrom from a
+// policy object of the engine, in the informer store or in an event
+// (policyMetaOf); consumed by policiesFor when building the PolicyView
+// slice. Description / Severity / Rules / Title / Category match the
+// matrix-asserted PolicyDrilldownPage fields.
 type policyMeta struct {
 	severity    string
 	rules       []string
@@ -207,8 +209,8 @@ type Violation struct {
 // instead of being bounced to the sovereign-wide /sre/compliance view.
 //
 // Rows are the effective results of the subject that judges the resource
-// (its top controller) joined with the live ClusterPolicy metadata
-// (policyMetaByName) so each row carries Severity / Category / Title
+// (its top controller) joined with the live policy object's metadata
+// (policyMetaOf) so each row carries Severity / Category / Title
 // straight off the Kyverno CR. Result is one of pass | fail | na |
 // warn — same vocabulary as the rest of the compliance surface.
 type ResourceFinding struct {
@@ -326,10 +328,10 @@ func (c *ComplianceConfig) defaults() {
 		c.SubscribeKinds = []string{
 			"policyreport",
 			"clusterpolicyreport",
-			k8scache.KindComplianceEvaluator,
+			k8scache.KindComplianceEvaluator, k8scache.KindComplianceModel, // the score model of each cluster (CMP-042)
 		}
-		// The policy kinds: each live policy's metadata and mode for the
-		// per-policy drill-down (TC-026), without an apiserver round-trip.
+		// The policy kinds: their events give the policy metadata of a
+		// cluster the Factory does not hold (policyMetaOf).
 		c.SubscribeKinds = append(c.SubscribeKinds, enginePolicyKinds...)
 	}
 	if len(c.WorkloadEnrichKinds) == 0 {
@@ -385,8 +387,8 @@ type ComplianceHandler struct {
 	cfg ComplianceConfig
 	log slogish
 
-	// k8sCache — the SSE fanout the watch loop reads, and the cache the
-	// resolver reads an object from when no event showed it the object.
+	// k8sCache — the SSE fanout the watch loop reads, and the store the
+	// resolver (for an object no event showed) and policyMetaOf read.
 	k8sCache *k8scache.Factory
 
 	// publisher — NATS KV writer; nil disables publication.
@@ -401,23 +403,20 @@ type ComplianceHandler struct {
 	// mu guards policyMetaByName and policyObjects.
 	mu sync.RWMutex
 
-	// policyMetaByName carries the live policy object's metadata
-	// (severity / rules / title / category / description / mode) so the
-	// per-policy drill-down (TC-026, slice U4) can render Severity +
-	// Rule lists without round-tripping the apiserver per request.
-	// Keyed clusterID → policy name: each cluster's engine has its own
-	// objects. Derived from policyObjects by setPolicyObject; read by
-	// policiesFor.
+	// policyMetaByName carries the metadata of the policy objects the
+	// events showed, keyed clusterID → PolicyName: each cluster's engine
+	// has its own objects. Derived from policyObjects by setPolicyObject;
+	// read by policyMetaOf only for a cluster the Factory does not hold
+	// (one removed since its events, or events given to Factory.Publish).
 	policyMetaByName map[string]map[string]policyMeta
 
 	// policyObjects: the metadata of each policy object by {clusterID, name,
 	// informer kind}; during an in-place rewrite two kinds share a name.
 	policyObjects map[[3]string]policyMeta
 
-	// SSE subscribers — listeners on /compliance/stream.
-	subMu       sync.Mutex
-	subID       int64
-	subscribers map[int64]*complianceSubscriber
+	// stream — the frames of /compliance/stream (compliance.Stream): the
+	// score frames below and the change frames of every touched scope.
+	stream *compliance.Stream
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -430,13 +429,7 @@ type ComplianceHandler struct {
 	ready chan struct{}
 }
 
-type complianceSubscriber struct {
-	id      int64
-	cluster string // "" == all clusters
-	ch      chan complianceEvent
-}
-
-// complianceEvent is the SSE wire frame for /compliance/stream.
+// complianceEvent is the data of a score frame of /compliance/stream.
 type complianceEvent struct {
 	Type    string `json:"type"`           // "score" | "scorecard"
 	Cluster string `json:"cluster"`
@@ -475,10 +468,10 @@ func NewComplianceHandler(
 		k8sCache:         k8sCache,
 		publisher:        publisher,
 		resolver:         resolver,
-		model:            compliance.NewReadModel(compliance.DefaultModel(), resolver, adapters.PolicyReport{}, adapters.Evaluator{}),
+		model:            compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}).ReadModelsFrom(lister),
 		policyMetaByName: map[string]map[string]policyMeta{},
 		policyObjects:    map[[3]string]policyMeta{},
-		subscribers:      map[int64]*complianceSubscriber{},
+		stream:           compliance.NewStream(cfg.SSEEventBuffer),
 		stop:             make(chan struct{}),
 		ready:            make(chan struct{}),
 	}
@@ -554,9 +547,9 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	}
 }
 
-// onEvent processes one SSE event. A report event goes to the read model and
-// every subject it touched is published; a workload event updates the
-// resolver and the facts of its subject; an event of a policy kind of the
+// onEvent processes one SSE event. A report or ComplianceModel event goes to the
+// read model and every subject it touched is published; a workload event updates
+// the resolver and the facts of its subject; an event of a policy kind of the
 // engine (enginePolicyKinds) updates the policy metadata of its cluster.
 //
 // #5352 — a DELETED report removes its findings, and a subject left with none
@@ -566,15 +559,24 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 	if ev.Object == nil {
 		return
 	}
+	sovereign := []compliance.ScopeRef{{Scope: compliance.ScopeSovereign}}
 	switch {
 	case slices.Contains(enginePolicyKinds, ev.Kind) && ev.Type == k8scache.EventDeleted:
 		// The name leaves its cluster's list unless another kind holds it.
-		c.setPolicyObject(ev.Cluster, ev.Object.GetName(), ev.Kind, nil)
+		c.setPolicyObject(ev.Cluster, adapters.PolicyName(ev.Object), ev.Kind, nil)
+		c.stream.Changed(ev.Cluster, compliance.KindPolicy, sovereign)
 	case slices.Contains(enginePolicyKinds, ev.Kind):
-		c.ingestEnginePolicy(ev)
+		if meta, ok := policyMetaFrom(ev.Object); ok {
+			c.setPolicyObject(ev.Cluster, adapters.PolicyName(ev.Object), ev.Kind, &meta)
+			c.stream.Changed(ev.Cluster, compliance.KindPolicy, sovereign)
+		}
 	case c.model.Handles(ev.Kind):
+		kind := compliance.KindFinding
+		if ev.Kind == k8scache.KindComplianceModel {
+			kind = compliance.KindModel
+		}
 		current, gone := c.model.Apply(ev)
-		c.publishChanges(ctx, ev.Cluster, current, gone)
+		c.publishChanges(ctx, ev.Cluster, kind, current, gone)
 	case c.isWorkloadKind(ev.Kind):
 		c.resolver.Observe(ev)
 		if ev.Type != k8scache.EventDeleted {
@@ -583,8 +585,8 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 	}
 }
 
-// ingestEnginePolicy captures the per-policy metadata from a policy object
-// of the engine (a ClusterPolicy, ValidatingPolicy or MutatingPolicy) so the
+// policyMetaFrom reads the per-policy metadata of a policy object of the
+// engine (a ClusterPolicy, Policy, ValidatingPolicy or MutatingPolicy) so the
 // per-policy drill-down (TC-026, slice U4) can render Severity + Rule list
 // off in-memory state without the apiserver round-trip. Reads:
 //
@@ -592,22 +594,17 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 //   - metadata.annotations[policies.kyverno.io/title]       → Title
 //   - metadata.annotations[policies.kyverno.io/category]    → Category
 //   - metadata.annotations[policies.kyverno.io/description] → Description
-//   - spec.rules[].name (the legacy kind only)               → Rules
-//   - adapters.PolicyMode (no entry for an object it reads not) → Mode
-//
-// Updates the cluster's entry of the policy name: one process watches
-// several clusters (chroot secondaries, the mothership's
-// Sovereigns), and the same name may carry a different mode in each.
-func (c *ComplianceHandler) ingestEnginePolicy(ev k8scache.Event) {
-	if ev.Object == nil {
-		return
+//   - spec.rules[].name (the legacy kinds only)              → Rules
+//   - adapters.PolicyMode (false for an object it reads not) → Mode
+func policyMetaFrom(obj *unstructured.Unstructured) (policyMeta, bool) {
+	if obj == nil {
+		return policyMeta{}, false
 	}
-	name := ev.Object.GetName()
-	mode, ok := adapters.PolicyMode{}.Mode(ev.Object)
-	if name == "" || !ok {
-		return
+	mode, ok := adapters.PolicyMode{}.Mode(obj)
+	if obj.GetName() == "" || !ok {
+		return policyMeta{}, false
 	}
-	annotations := ev.Object.GetAnnotations()
+	annotations := obj.GetAnnotations()
 	meta := policyMeta{
 		severity:    strings.TrimSpace(annotations["policies.kyverno.io/severity"]),
 		title:       strings.TrimSpace(annotations["policies.kyverno.io/title"]),
@@ -615,7 +612,7 @@ func (c *ComplianceHandler) ingestEnginePolicy(ev k8scache.Event) {
 		description: strings.TrimSpace(annotations["policies.kyverno.io/description"]),
 		mode:        mode,
 	}
-	if rules, ok, _ := unstructured.NestedSlice(ev.Object.Object, "spec", "rules"); ok {
+	if rules, ok, _ := unstructured.NestedSlice(obj.Object, "spec", "rules"); ok {
 		for _, ri := range rules {
 			r, ok := ri.(map[string]any)
 			if !ok {
@@ -628,11 +625,25 @@ func (c *ComplianceHandler) ingestEnginePolicy(ev k8scache.Event) {
 			}
 		}
 	}
-	c.setPolicyObject(ev.Cluster, name, ev.Kind, &meta)
+	return meta, true
+}
+
+// policyMetaOf returns the metadata of the cluster's policy objects by name:
+// from the informer store of a cluster the Factory holds
+// (adapters.PolicyObjects, CMP-023), else from the events.
+func (c *ComplianceHandler) policyMetaOf(clusterID string) map[string]policyMeta {
+	if c.k8sCache != nil {
+		if byName, held := adapters.PolicyObjects(c.k8sCache, clusterID, policyMetaFrom); held {
+			return byName
+		}
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return maps.Clone(c.policyMetaByName[clusterID])
 }
 
 // enginePolicyKinds are the informer kinds of the engine's policy objects,
-// the legacy kind first.
+// the legacy kinds first.
 var enginePolicyKinds = adapters.PolicyMode{}.Kinds()
 
 // setPolicyObject records (meta not nil) or drops (meta nil) one policy object
@@ -674,8 +685,9 @@ func (c *ComplianceHandler) isWorkloadKind(kind string) bool {
 
 // publishChanges drops the gauge series of every subject that lost its last
 // finding (#5352), publishes the resource score of every other subject the
-// event touched, and then the rollups of the cluster, once.
-func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID string, current, gone []compliance.Subject) {
+// event touched, then the rollups of the cluster, once, and notes every
+// scope of every touched subject for the next change frame of the kind.
+func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID, kind string, current, gone []compliance.Subject) {
 	for _, s := range gone {
 		metricComplianceScore.DeleteLabelValues("resource", subjectID(s.Key), s.Environment, clusterID)
 	}
@@ -690,6 +702,11 @@ func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID string
 	for _, s := range c.rollups(clusterID) {
 		c.publishScore(ctx, clusterID, s)
 	}
+	var scopes []compliance.ScopeRef
+	for _, s := range append(current, gone...) {
+		scopes = append(scopes, compliance.ScopesOf(s)...)
+	}
+	c.stream.Changed(clusterID, kind, scopes)
 }
 
 // subjectID is the id of a subject on the wire: "<kind>/<namespace>/<name>",
@@ -788,44 +805,13 @@ func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, 
 			cancel()
 		}
 	}
-	// SSE.
-	c.fanout(complianceEvent{
-		Type:    "score",
-		Cluster: clusterID,
-		Score:   s,
-		At:      s.UpdatedAt,
-	})
+	// SSE: a score frame, filtered by the stream's ?scope= on its scope.
+	ev := complianceEvent{Type: "score", Cluster: clusterID, Score: s, At: s.UpdatedAt}
+	if err := c.stream.Publish(clusterID, ev.Type, s.Scope, ev); err != nil {
+		c.log.Warn("compliance: score frame not encoded", "scope", s.Scope, "id", s.ID, "err", err)
+	}
 	// Prometheus.
 	complianceObserve(s, clusterID)
-}
-
-// fanout — non-blocking send to each subscriber. Same drop-oldest
-// policy as k8scache.Factory.fanout — a slow consumer never blocks
-// the producer.
-func (c *ComplianceHandler) fanout(ev complianceEvent) {
-	c.subMu.Lock()
-	subs := make([]*complianceSubscriber, 0, len(c.subscribers))
-	for _, s := range c.subscribers {
-		if s.cluster != "" && s.cluster != ev.Cluster {
-			continue
-		}
-		subs = append(subs, s)
-	}
-	c.subMu.Unlock()
-	for _, s := range subs {
-		select {
-		case s.ch <- ev:
-		default:
-			select {
-			case <-s.ch:
-			default:
-			}
-			select {
-			case s.ch <- ev:
-			default:
-			}
-		}
-	}
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────
@@ -999,10 +985,10 @@ func scrubScorecardNulls(in ScorecardResponse) interface{} {
 
 // HandleCompliancePolicies — GET /api/v1/sovereigns/{id}/compliance/policies
 //
-// Returns one row per policy the aggregator has seen in the cache:
-// name, weight, mode, current violation count, source
-// (kyverno|evaluator). The mode is the one the engine's policy object
-// carries. Nothing is read from the cluster per request.
+// Returns one row per policy the aggregator knows: name, weight, mode,
+// current violation count, source (kyverno|evaluator). The mode is the
+// one the engine's policy object carries in the informer store
+// (policyMetaOf). Nothing is read from the cluster per request.
 func (h *Handler) HandleCompliancePolicies(w http.ResponseWriter, r *http.Request) {
 	if h.compliance == nil {
 		http.Error(w, "compliance handler not wired", http.StatusServiceUnavailable)
@@ -1030,15 +1016,10 @@ func (h *Handler) HandleCompliancePolicies(w http.ResponseWriter, r *http.Reques
 // the cluster's engine. Weight is the check's weight in the model,
 // Violations the number of subjects the check fails on, Source the check's
 // producer. The mode is the one the engine's policy object carries
-// (policyMeta.mode). Nothing is read from a cluster here, and another
+// (policyMetaOf). Nothing is read from a cluster here, and another
 // cluster's objects and reports never list.
 func (c *ComplianceHandler) policiesFor(_ context.Context, clusterID string) []PolicyView {
-	c.mu.RLock()
-	objects := make(map[string]policyMeta, len(c.policyMetaByName[clusterID]))
-	for n, m := range c.policyMetaByName[clusterID] {
-		objects[n] = m
-	}
-	c.mu.RUnlock()
+	objects := c.policyMetaOf(clusterID)
 
 	checks := map[string]compliance.Check{}
 	for _, chk := range c.model.Checks(clusterID) {
@@ -1236,12 +1217,7 @@ func (c *ComplianceHandler) resourceComplianceFor(clusterID, kind, ns, name stri
 		// "no policies evaluated yet" state.
 		return resp
 	}
-	c.mu.RLock()
-	meta := make(map[string]policyMeta, len(c.policyMetaByName[clusterID]))
-	for n, m := range c.policyMetaByName[clusterID] {
-		meta[n] = m
-	}
-	c.mu.RUnlock()
+	meta := c.policyMetaOf(clusterID)
 
 	resp.Found = true
 	resp.Score = v.Posture.Overall
@@ -1317,160 +1293,55 @@ func (c *ComplianceHandler) SovereignAlertCount(clusterID string) int {
 	return len(c.violationsFor(clusterID, "", ""))
 }
 
-// HandleComplianceStream — GET /api/v1/sovereigns/{id}/compliance/stream
-//
-// SSE: real-time score updates. Each frame is a JSON document on a
-// single `data:` line. Heartbeat ping every SSEHeartbeatInterval.
-func (h *Handler) HandleComplianceStream(w http.ResponseWriter, r *http.Request) {
-	if h.compliance == nil {
-		http.Error(w, "compliance handler not wired", http.StatusServiceUnavailable)
-		return
+// CompliancePosture is what the posture routes and the stream of package
+// compliance read (CMP-045, registered by compliance.Register): the cluster
+// the request's Sovereign id resolves to, as for the routes above, and the
+// aggregator's read model, stream, policy modes and snapshot. It reads
+// h.compliance on every request, so the routes may be built before main
+// wires the aggregator; until then they answer 503.
+func (h *Handler) CompliancePosture() compliance.Deps {
+	return compliance.Deps{Target: func(r *http.Request) (compliance.Target, bool) {
+		c := h.compliance
+		if c == nil {
+			return compliance.Target{}, false
+		}
+		cluster := h.resolveChrootClusterID(chi.URLParam(r, "id"))
+		return compliance.Target{
+			Cluster:   cluster,
+			Model:     c.model,
+			Stream:    c.stream,
+			Modes:     func() map[string]string { return c.policyModes(cluster) },
+			Snapshot:  func() any { return c.snapshot(cluster) },
+			Heartbeat: c.cfg.SSEHeartbeatInterval,
+		}, true
+	}}
+}
+
+// policyModes returns the mode, enforce or audit, of each policy object of
+// the cluster's engine, by name.
+func (c *ComplianceHandler) policyModes(clusterID string) map[string]string {
+	out := map[string]string{}
+	for name, meta := range c.policyMetaOf(clusterID) {
+		out[name] = meta.mode
 	}
-	clusterID := chi.URLParam(r, "id")
-	if clusterID == "" {
-		http.Error(w, "missing sovereign id", http.StatusBadRequest)
-		return
-	}
-	clusterID = h.resolveChrootClusterID(clusterID)
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "streaming not supported", http.StatusInternalServerError)
-		return
-	}
+	return out
+}
 
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	// ?scope=resource|application|environment|organization|sovereign
-	// Wave 5.47 (#2266) — audit finding #4 — per-Org/per-App consumers
-	// filter at server-side rather than client-side parse-then-discard.
-	// Empty = no filter (original behaviour, every scope).
-	scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
-
-	ch, unsub := h.compliance.subscribe(clusterID)
-	defer unsub()
-
-	_, _ = fmt.Fprintf(w, ": connected cluster=%s\n\n", clusterID)
-	flusher.Flush()
-
-	enc := json.NewEncoder(w)
-
-	// Emit an immediate snapshot `data:` frame on connect so subscribers
-	// (and probes / tests) see at least one event without waiting for
-	// the next score recompute or heartbeat. The snapshot reuses the
-	// existing /scorecard rollups; a fresh Sovereign with no
-	// PolicyReports yet will see an event with score=null which the UI
-	// renders as "no data yet" — same shape as the steady-state stream.
-	rolls := h.compliance.rollups(clusterID)
-	var snapScore Score
-	for _, s := range rolls {
-		if s.Scope == "sovereign" {
-			snapScore = s
+// snapshot is the data of the first frame of a new stream: the Sovereign
+// rollup of the cluster, or a Sovereign score with no value when no report
+// judged anything yet, so a quiet cluster answers at once.
+func (c *ComplianceHandler) snapshot(clusterID string) complianceEvent {
+	var s Score
+	for _, r := range c.rollups(clusterID) {
+		if r.Scope == compliance.ScopeSovereign {
+			s = r
 			break
 		}
 	}
-	if snapScore.Scope == "" {
-		snapScore = Score{Scope: "sovereign", ID: clusterID, UpdatedAt: time.Now().UTC()}
+	if s.Scope == "" {
+		s = Score{Scope: compliance.ScopeSovereign, ID: clusterID, UpdatedAt: time.Now().UTC()}
 	}
-	snapEv := complianceEvent{
-		Type:    "snapshot",
-		Cluster: clusterID,
-		Score:   snapScore,
-		At:      time.Now().UTC(),
-	}
-	// Per W3C SSE spec the `event:` prefix names the event type so
-	// EventSource consumers can register typed listeners (e.g.
-	// `es.addEventListener('snapshot', ...)`). Prior to this codemod
-	// the stream emitted only `data:` frames which fall through to
-	// the default 'message' listener and force consumers to dispatch
-	// on `payload.type` after JSON-decode. The matrix asserts the
-	// literal `event:` token (TC-023) so the stream is now spec-compliant.
-	if _, err := fmt.Fprintf(w, "event: %s\n", snapEv.Type); err != nil {
-		return
-	}
-	if _, err := w.Write([]byte("data: ")); err != nil {
-		return
-	}
-	if err := enc.Encode(snapEv); err != nil {
-		return
-	}
-	if _, err := w.Write([]byte("\n")); err != nil {
-		return
-	}
-	flusher.Flush()
-
-	pingT := time.NewTicker(h.compliance.cfg.SSEHeartbeatInterval)
-	defer pingT.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-pingT.C:
-			if _, err := fmt.Fprintf(w, ": ping %d\n\n", time.Now().Unix()); err != nil {
-				return
-			}
-			flusher.Flush()
-		case ev, ok := <-ch:
-			if !ok {
-				return
-			}
-			// Wave 5.47 (#2266) per-scope filter — when ?scope= was
-			// passed AND the event's score scope doesn't match, skip
-			// without writing. Events with no .Score.Scope pass
-			// through unfiltered (back-compat for non-Score event
-			// types like heartbeat).
-			if scopeFilter != "" && ev.Score.Scope != "" && ev.Score.Scope != scopeFilter {
-				continue
-			}
-			// SSE `event:` prefix — typed listener support per W3C
-			// spec; matrix asserts the literal `event:` token
-			// (TC-023). Default to "score" when the recompute path
-			// emits without setting Type explicitly.
-			evType := ev.Type
-			if evType == "" {
-				evType = "score"
-			}
-			if _, err := fmt.Fprintf(w, "event: %s\n", evType); err != nil {
-				return
-			}
-			if _, err := w.Write([]byte("data: ")); err != nil {
-				return
-			}
-			if err := enc.Encode(ev); err != nil {
-				return
-			}
-			if _, err := w.Write([]byte("\n")); err != nil {
-				return
-			}
-			flusher.Flush()
-		}
-	}
-}
-
-func (c *ComplianceHandler) subscribe(clusterID string) (<-chan complianceEvent, func()) {
-	ch := make(chan complianceEvent, c.cfg.SSEEventBuffer)
-	c.subMu.Lock()
-	c.subID++
-	id := c.subID
-	c.subscribers[id] = &complianceSubscriber{
-		id:      id,
-		cluster: clusterID,
-		ch:      ch,
-	}
-	c.subMu.Unlock()
-	// Unsub deletes the subscriber under the same lock the fanout
-	// uses to snapshot the subscriber set. The channel is NOT
-	// closed by unsub — Go GC reclaims it once both ends drop their
-	// references. Closing the channel under a producer race is the
-	// classic "send on closed channel" panic; the small GC trade is
-	// the correct one here.
-	return ch, func() {
-		c.subMu.Lock()
-		delete(c.subscribers, id)
-		c.subMu.Unlock()
-	}
+	return complianceEvent{Type: "snapshot", Cluster: clusterID, Score: s, At: time.Now().UTC()}
 }
 
 // ── Wiring on *Handler ──────────────────────────────────────────────────

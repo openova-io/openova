@@ -251,6 +251,36 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-axon",
+    "slug": "axon",
+    "title": "Axon",
+    "summary": "The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "model-plane",
+      "simulation"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.17",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "producesInstances": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-bge",
     "slug": "bge",
     "title": "Embeddings and reranker",
@@ -282,7 +312,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -292,6 +322,32 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           }
         }
       }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-capability-probe",
+    "slug": "capability-probe",
+    "title": "Capability probe",
+    "summary": "A consumer that proves a capability binding by using it; its function test runs the contract's probe on each bound alias.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "application",
+    "lifecycle": "experimental",
+    "version": "0.1.1",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "producesInstances": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
     },
     "hasUserUIEndpoint": false
   },
@@ -334,7 +390,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -349,7 +405,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -373,7 +429,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.2364",
+    "version": "1.4.2450",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -398,7 +454,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -413,7 +469,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -487,7 +543,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.3",
+    "version": "1.0.4",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -553,7 +609,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -584,7 +640,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.71",
+    "version": "0.1.72",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -744,7 +800,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -903,7 +959,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -927,7 +983,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.3.9",
+    "version": "1.3.11",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -943,7 +999,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -967,7 +1023,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "depends": [
       "bp-cilium"
     ],
@@ -1025,7 +1081,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -1368,7 +1424,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.20",
+    "version": "1.0.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1393,7 +1449,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -1408,7 +1464,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -1432,7 +1488,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.63",
+    "version": "0.2.70",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1457,7 +1513,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -1472,7 +1528,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -1576,7 +1632,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -1650,7 +1706,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.12",
+    "version": "1.0.14",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1771,7 +1827,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.5.22",
+    "version": "1.5.25",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1863,7 +1919,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -1878,7 +1934,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -1927,7 +1983,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -1942,7 +1998,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -2066,7 +2122,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.71",
+    "version": "1.0.77",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2147,7 +2203,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -2162,7 +2218,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -2222,7 +2278,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -2237,7 +2293,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -2277,7 +2333,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -2335,7 +2391,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -2350,7 +2406,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -2404,7 +2460,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 60
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -2419,7 +2475,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -2501,7 +2557,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -2516,7 +2572,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -2540,7 +2596,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.14",
+    "version": "1.0.16",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2565,7 +2621,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 60
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -2580,7 +2636,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -2629,7 +2685,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 30
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -2644,7 +2700,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -2700,7 +2756,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -2715,7 +2771,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -2767,7 +2823,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -2782,7 +2838,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -2871,7 +2927,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.4.173",
+    "version": "1.4.174",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2925,6 +2981,43 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
+    "id": "bp-object-bucket",
+    "slug": "object-bucket",
+    "title": "Object storage (in-cluster)",
+    "summary": "Buckets on the Sovereign's own SeaweedFS, one per consumer, each with its own access key.",
+    "icon": null,
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-seaweedfs"
+    ],
+    "shareable": true,
+    "contextSchema": {
+      "kind": "bucket",
+      "valuesKey": "buckets",
+      "needs": [
+        "name"
+      ],
+      "produces": [
+        "binding"
+      ]
+    },
+    "producesInstances": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-oidc-gate",
     "slug": "oidc-gate",
     "title": "oidc-gate",
@@ -2964,7 +3057,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -2979,7 +3072,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -3003,7 +3096,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.91",
+    "version": "1.2.101",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3228,7 +3321,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -3252,7 +3345,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.20",
+    "version": "0.1.25",
     "depends": [
       "bp-cilium"
     ],
@@ -3343,7 +3436,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -3364,7 +3457,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -3390,7 +3483,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.33",
+    "version": "1.2.35",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3406,7 +3499,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -3446,7 +3539,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -3491,7 +3584,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -3671,7 +3764,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.0",
+    "version": "0.1.1",
     "depends": [
       "bp-openbao"
     ],
@@ -3723,7 +3816,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.258",
+    "version": "0.1.259",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3739,7 +3832,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -3779,7 +3872,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -3874,7 +3967,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -3898,7 +3991,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.30",
+    "version": "0.2.31",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3923,7 +4016,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -3938,7 +4031,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -4160,7 +4253,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -4175,7 +4268,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -4215,7 +4308,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -4264,7 +4357,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 60
           },
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A",
               "mgmt-B"
@@ -4279,7 +4372,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -4333,7 +4426,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": 0
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -4348,7 +4441,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -4372,7 +4465,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.7",
+    "version": "1.0.9",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4388,7 +4481,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -4412,7 +4505,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "data-service",
     "lifecycle": "experimental",
-    "version": "1.1.10",
+    "version": "1.1.11",
     "depends": [],
     "shareable": true,
     "contextSchema": {
@@ -4447,7 +4540,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -4462,7 +4555,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -4502,7 +4595,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -4665,7 +4758,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "rpoSeconds": null
           },
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A",
               "rtz-B"
@@ -4680,7 +4773,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "rtz",
+            "tier": "",
             "clusters": [
               "rtz-A"
             ],
@@ -4720,7 +4813,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "replication": null,
           "switchover": null,
           "placement": {
-            "tier": "mgmt",
+            "tier": "",
             "clusters": [
               "mgmt-A"
             ],
@@ -4856,7 +4949,9 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/agenity/blueprint.yaml",
   "platform/alloy/blueprint.yaml",
+  "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
+  "platform/capability-probe/blueprint.yaml",
   "platform/catalyst-edge-routes/blueprint.yaml",
   "platform/catalyst-platform/blueprint.yaml",
   "platform/cert-manager-issuers/blueprint.yaml",
@@ -4904,6 +4999,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/netbird/blueprint.yaml",
   "platform/network-policies/blueprint.yaml",
   "platform/newapi/blueprint.yaml",
+  "platform/object-bucket/blueprint.yaml",
   "platform/oidc-gate/blueprint.yaml",
   "platform/openbao/blueprint.yaml",
   "platform/openclaw/blueprint.yaml",
@@ -5293,11 +5389,27 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "foundation"
   },
   {
+    "id": "bp-object-bucket",
+    "slug": "object-bucket",
+    "label": "object-bucket",
+    "file": "63-bp-object-bucket.yaml",
+    "order": 63,
+    "ring": "operations"
+  },
+  {
     "id": "bp-newapi",
     "slug": "newapi",
     "label": "newapi",
     "file": "80-newapi.yaml",
     "order": 80,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-axon",
+    "slug": "axon",
+    "label": "axon",
+    "file": "82-bp-axon.yaml",
+    "order": 82,
     "ring": "ai"
   },
   {

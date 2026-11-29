@@ -1,0 +1,240 @@
+{{- /*
+Function test of bp-secrets-store-csi (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
+
+It proves that the driver mounts a value of the store into a Pod through the
+store's CSI provider. The test births its own value; it reads no value of a
+product:
+  1. Logged in to OpenBao (functionTest.openbaoAddress) with role eso-ns, it
+     creates (check-and-set 0) a random value at
+     mounted/data/<namespace>/sa/eso-reader/function-test/e1.
+  2. It creates a SecretProviderClass of provider openbao (role workload,
+     audience openbao, no Secret to sync) for that path, and a reader Pod of
+     service account eso-reader that mounts it through the driver
+     secrets-store.csi.k8s.io. The reader is given the value as its argument
+     and ends Succeeded, saying "matches", only when the mounted file holds
+     it. The value is a canary of this run that grants nothing, and the test
+     does not print it.
+  3. It passes when the reader did, and the store then deletes the value.
+At the start it deletes what an earlier run left, at the end the reader, the
+SecretProviderClass, the value's key and its own token. The reader and the
+SecretProviderClass carry an owner reference to the test Pod, so Kubernetes
+deletes them with it when the test is cut short.
+
+Where it runs: functionTest.namespace, the store's namespace (openbao in the
+kit). Only that namespace's own pods and the namespaces bp-plane-isolation
+lists reach the store's port, and roles eso-ns and workload write and read
+below the caller's own namespace only. Role eso-ns binds the service account
+eso-reader of any namespace, so the test's service account has that name. A
+Role and a RoleBinding of this file give it, in that namespace, get, create
+and delete on pods and secretproviderclasses, get on pods/log and list on
+events. No Secret is read or written.
+
+The kit installs this release after bp-openbao, whose store may still start,
+be sealed or lack role eso-ns (its openbao-config Deployment writes it). So
+the login is asked again every 5 seconds while the store does not answer,
+answers 5xx or answers "invalid role name"; any other answer is judged at
+once. The reader's phase is read every 5 seconds. Both waits end 60 seconds
+before the bound T, and a reader that has not run by then fails naming the
+driver's last mount error. T is functionTest.timeoutSeconds, the Pod's
+activeDeadlineSeconds: the kit states the install timeout of its release
+there (docs/RUNBOOKS.md section 4.5); without it T is 300.
+
+The image is the kubectl image the kit already pulls; functionTest.image
+overrides it.
+*/ -}}
+{{- $ft := .Values.functionTest | default dict }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
+{{- $ns := required "functionTest.namespace names the store's namespace" $ft.namespace }}
+{{- $addr := required "functionTest.openbaoAddress names the store" $ft.openbaoAddress }}
+{{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eso-reader
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["list"]
+  - apiGroups: ["secrets-store.csi.x-k8s.io"]
+    resources: ["secretproviderclasses"]
+    verbs: ["get", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+subjects:
+  - kind: ServiceAccount
+    name: eso-reader
+    namespace: {{ $ns }}
+roleRef:
+  kind: Role
+  name: {{ .Release.Name }}-function-test
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: {{ .Chart.Name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  serviceAccountName: eso-reader
+  containers:
+    - name: function-test
+      image: {{ $image | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: "10m"
+          memory: "32Mi"
+        limits:
+          cpu: "100m"
+          memory: "128Mi"
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: HOME
+          value: /tmp
+        - name: TEST_NAMESPACE
+          value: {{ $ns | quote }}
+        - name: BAO_ADDR
+          value: {{ $addr | quote }}
+        - name: VALUE_PATH
+          value: {{ printf "%s/sa/eso-reader/function-test/e1" $ns | quote }}
+        - name: READER
+          value: {{ printf "%s-function-test-reader" .Release.Name | trunc 63 | trimSuffix "-" | quote }}
+        - name: READER_IMAGE
+          value: {{ $image | quote }}
+        - name: POD_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.name
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
+          k() { kubectl --request-timeout=15s -n "${TEST_NAMESPACE}" "$@"; }
+          oneline() { [ -f "$1" ] && tr '\n' ' ' < "$1" | cut -c1-200; }
+          # bao METHOD PATH [FILE]: the HTTP code of a call to the store; the answer is in /tmp/answer.
+          bao() { curl -sS --max-time 10 -o /tmp/answer -w '%{http_code}' -X "$1" -H "X-Vault-Token: ${tok}" ${3:+--data @"$3"} "${BAO_ADDR}/v1/$2" 2>/tmp/error; }
+          tok=""
+          cleanup() {
+            k delete pod "${READER}" --ignore-not-found --wait=false > /dev/null 2>&1
+            k delete secretproviderclass "${READER}" --ignore-not-found --wait=false > /dev/null 2>&1
+            if [ -n "${tok}" ]; then
+              bao DELETE "mounted/metadata/${VALUE_PATH}" > /dev/null
+              bao POST auth/token/revoke-self > /dev/null
+            fi
+          }
+          fail() { cleanup; echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          jwt="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" || fail "the Pod has no service-account token"
+          printf '{"role":"eso-ns","jwt":"%s"}' "${jwt}" > /tmp/login-request
+          while :; do
+            code="$(curl -sS --max-time 10 -o /tmp/login -w '%{http_code}' -X POST --data @/tmp/login-request "${BAO_ADDR}/v1/auth/kubernetes/login" 2>/tmp/error)" || code=000
+            case "${code}" in
+              200) break ;;
+              000 | 5[0-9][0-9]) ;;
+              400) grep -q -F 'invalid role name' /tmp/login || fail "the login for role eso-ns at ${BAO_ADDR} answered 400: $(oneline /tmp/login)" ;;
+              *) fail "the login for role eso-ns at ${BAO_ADDR} answered ${code}: $(oneline /tmp/login)" ;;
+            esac
+            [ "${SECONDS}" -lt {{ $wait }} ] || fail "the store at ${BAO_ADDR} admitted no login for role eso-ns within {{ $wait }} seconds (last answer '${code}'): $(oneline /tmp/error) $(oneline /tmp/login)"
+            sleep 5
+          done
+          tok="$(sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p' /tmp/login)"
+          rm -f /tmp/login /tmp/login-request
+          [ -n "${tok}" ] || fail "the login for role eso-ns returned no token"
+          code="$(bao DELETE "mounted/metadata/${VALUE_PATH}")"
+          [ "${code}" = 204 ] || fail "the store did not delete mounted/metadata/${VALUE_PATH} of an earlier run (HTTP ${code}): $(oneline /tmp/answer)"
+          for kind in pod secretproviderclass; do
+            k delete "${kind}" "${READER}" --ignore-not-found --timeout=60s > /dev/null 2>/tmp/error || fail "the ${kind} ${READER} of an earlier run was not deleted: $(oneline /tmp/error)"
+          done
+          value="FUNCTION-TEST-$(head -c 20 /dev/urandom | od -A n -t x1 | tr -d ' \n')"
+          printf '{"options":{"cas":0},"data":{"value":"%s"}}' "${value}" > /tmp/put
+          code="$(bao POST "mounted/data/${VALUE_PATH}" /tmp/put)"
+          rm -f /tmp/put
+          [ "${code}" = 200 ] || fail "role eso-ns did not create mounted/data/${VALUE_PATH} (HTTP ${code}): $(oneline /tmp/answer)"
+          meta='"name":"'"${READER}"'","namespace":"'"${TEST_NAMESPACE}"'","labels":{"app.kubernetes.io/name":"{{ .Chart.Name }}","app.kubernetes.io/instance":"{{ .Release.Name }}","app.kubernetes.io/component":"function-test-reader"},"ownerReferences":[{"apiVersion":"v1","kind":"Pod","name":"'"${POD_NAME}"'","uid":"'"${POD_UID}"'"}]'
+          printf '%s' '{"apiVersion":"secrets-store.csi.x-k8s.io/v1","kind":"SecretProviderClass","metadata":{'"${meta}"'},"spec":{"provider":"openbao","parameters":{"openbaoAddress":"'"${BAO_ADDR}"'","roleName":"workload","audience":"openbao","objects":"- objectName: value\n  secretPath: mounted/data/'"${VALUE_PATH}"'\n  secretKey: value\n"}}}' \
+            | k create -f - > /dev/null 2>/tmp/error || fail "the SecretProviderClass ${READER} was not created: $(oneline /tmp/error)"
+          check='[ \"$(cat /mnt/value/value)\" = \"$0\" ] && echo matches || { echo differs; exit 1; }'
+          printf '%s' '{"apiVersion":"v1","kind":"Pod","metadata":{'"${meta}"'},"spec":{"serviceAccountName":"eso-reader","restartPolicy":"Never","automountServiceAccountToken":false,"enableServiceLinks":false,"terminationGracePeriodSeconds":1,"containers":[{"name":"reader","image":"'"${READER_IMAGE}"'","command":["sh","-c","'"${check}"'","'"${value}"'"],"resources":{"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"cpu":"50m","memory":"32Mi"}},"securityContext":{"runAsNonRoot":true,"runAsUser":1001,"runAsGroup":1001,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]},"seccompProfile":{"type":"RuntimeDefault"}},"volumeMounts":[{"name":"value","mountPath":"/mnt/value","readOnly":true}]}],"volumes":[{"name":"value","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"'"${READER}"'"}}}]}}' \
+            | k create -f - > /dev/null 2>/tmp/error || fail "the reader Pod ${READER} was not created: $(oneline /tmp/error)"
+          while :; do
+            phase="$(k get pod "${READER}" -o jsonpath='{.status.phase}' 2>/tmp/error)" || phase=""
+            case "${phase}" in Succeeded | Failed) break ;; esac
+            if [ "${SECONDS}" -ge {{ $wait }} ]; then
+              why="$(k get events --field-selector "involvedObject.name=${READER},reason=FailedMount" -o jsonpath='{.items[-1:].message}' 2>&1 | tr '\n' ' ' | cut -c1-200)"
+              fail "the reader Pod did not run within {{ $wait }} seconds (phase '${phase}'); the driver's last mount error: '${why}'"
+            fi
+            sleep 5
+          done
+          said="$(k logs "${READER}" -c reader 2>/tmp/error)" || said=""
+          [ "${phase}:${said}" = "Succeeded:matches" ] || fail "the file the driver mounted in the reader Pod is not the value the test wrote (phase ${phase}; the reader said '${said}')"
+          code="$(bao DELETE "mounted/metadata/${VALUE_PATH}")"
+          [ "${code}" = 204 ] || fail "the store did not delete mounted/metadata/${VALUE_PATH} (HTTP ${code}): $(oneline /tmp/answer)"
+          cleanup
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} a value the test wrote at mounted/data/${VALUE_PATH} reached the reader Pod through the driver and the provider openbao"
+  volumes:
+    - name: tmp
+      emptyDir: {}

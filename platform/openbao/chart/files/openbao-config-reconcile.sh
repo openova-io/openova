@@ -12,6 +12,9 @@
 # - Before a payload is posted, every AUTH_ACCESSOR_KUBERNETES in it is
 #   replaced by the accessor of the auth mount $BAO_K8S_AUTH_PATH (read once
 #   per tick from the sys/auth listing); the result is posted from $PAYLOAD.
+#   Every AUTH_ACCESSOR_OF(<mount>) is replaced by the accessor of auth mount
+#   <mount> (SEC-259: a policy templated on a jwt-peer mount's alias); the
+#   listing is read again after this tick enables an auth mount.
 #   No accessor while a payload needs one ends the tick.
 # - Ops run top to bottom; a failed POLICY write ends the tick before any
 #   role that names it is written (#5829 ordering lesson).
@@ -65,16 +68,27 @@ tick() {
     if [ -n "${probe:-}" ] && ! wget -qO- "${probe}" >/dev/null 2>&1; then
       log "pending ${path}: ${probe} does not answer yet"; pending=1; continue
     fi
-    if grep -q AUTH_ACCESSOR_KUBERNETES "${key}" 2>/dev/null; then
-      if [ -z "${acc}" ]; then log "WARN: no accessor for ${BAO_K8S_AUTH_PATH}"; return 1; fi
-      sed "s/AUTH_ACCESSOR_KUBERNETES/${acc}/g" "${key}" > "${PAYLOAD}"
+    if grep -q AUTH_ACCESSOR_ "${key}" 2>/dev/null; then
+      cp "${key}" "${PAYLOAD}" || return 1
+      if grep -q AUTH_ACCESSOR_KUBERNETES "${PAYLOAD}"; then
+        if [ -z "${acc}" ]; then log "WARN: no accessor for ${BAO_K8S_AUTH_PATH}"; return 1; fi
+        sed -i "s/AUTH_ACCESSOR_KUBERNETES/${acc}/g" "${PAYLOAD}"
+      fi
+      for am in $(grep -o 'AUTH_ACCESSOR_OF([a-z0-9-]*)' "${PAYLOAD}" | sort -u | sed 's/^AUTH_ACCESSOR_OF(\(.*\))$/\1/'); do
+        aa="$(printf '%s' "${mounts}" | tr -d '\n' | sed -n "s/.*\"${am}\/\":{\"accessor\":\"\([^\"]*\)\".*/\1/p")"
+        if [ -z "${aa}" ]; then log "WARN: no accessor for ${am}"; return 1; fi
+        sed -i "s/AUTH_ACCESSOR_OF(${am})/${aa}/g" "${PAYLOAD}"
+      done
       key="${PAYLOAD}"
     fi
     case "${kind}" in
       mount)
         m="${path#sys/auth/}"
         case "${mounts}" in *"\"${m}/\""*) continue ;; esac
-        if post "${path}" "${key}"; then log "enabled auth mount ${m}/"; n=$((n+1)); else log "WARN: enable ${m}/ failed"; pending=1; fi
+        if post "${path}" "${key}"; then
+          log "enabled auth mount ${m}/"; n=$((n+1))
+          if relisted="$(get sys/auth)"; then mounts="${relisted}"; fi
+        else log "WARN: enable ${m}/ failed"; pending=1; fi
         ;;
       secrets-mount)
         m="${path#sys/mounts/}"

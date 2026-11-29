@@ -21,6 +21,7 @@ on .Values.enabled.
 {{- if .Values.enabled }}
 {{- $img := .Values.image -}}
 {{- $kubelet := .Values.kubeletDir | default "/var/lib/kubelet" -}}
+{{- $pluginDir := printf "%s/plugins/evs.csi.huaweicloud.com" $kubelet -}}
 ---
 apiVersion: apps/v1
 kind: DaemonSet
@@ -36,8 +37,16 @@ spec:
     matchLabels:
       app.kubernetes.io/name: bp-huawei-evs-csi
       app.kubernetes.io/component: node
+  # OnDelete: an upgrade changes the template and replaces NO Pod. The plugin
+  # stages each EVS volume (NodeStage, the kubelet's globalmount) in its own
+  # mount namespace, so a replaced Pod drops the globalmount of every volume
+  # attached to its node, and an EVS-backed Pod that restarts there stays
+  # ContainerCreating ("globalmount does not exist", exit 32; hw251, hw271)
+  # until the volume detaches. A node takes the new template only when its
+  # Pod is deleted after the node is drained (README "Upgrading the node
+  # plugin"); a new node gets it at once.
   updateStrategy:
-    type: RollingUpdate
+    type: OnDelete
   template:
     metadata:
       labels:
@@ -57,7 +66,14 @@ spec:
       tolerations:
         - operator: Exists
       containers:
-        - name: evs-driver-registrar
+        # Named evs-driver-registrar up to 1.0.13. Helm diffs an upgrade
+        # against the last DEPLOYED release. Where 1.0.12 failed, that is
+        # 1.0.11 (no probe), while the live container still has 1.0.12's
+        # httpGet probes: under the old name the patch kept httpGet beside
+        # exec and the API server refused it (more than 1 handler type). A
+        # new name makes the patch delete the old container whole and add
+        # this one (tests/upgrade-over-failed.sh).
+        - name: node-driver-registrar
           # #4973: honour global.imageRegistry so step-07 cutover pivot reaches
           # the sidecar too (post-cutover deny-egress blocks harbor.openova.io).
           image: "{{ include "bp-huawei-evs-csi.sidecarImage" (dict "repository" $img.sidecars.nodeDriverRegistrar.repository "tag" $img.sidecars.nodeDriverRegistrar.tag "global" .Values.global) }}"
@@ -66,35 +82,49 @@ spec:
             - "--v=2"
             - "--csi-address=$(ADDRESS)"
             - "--kubelet-registration-path=$(DRIVER_REG_SOCK_PATH)"
-            # /healthz answers 200 while the registration socket exists
-            # (node-driver-registrar v2.4.0; a port of the node, hostNetwork).
-            - "--http-endpoint=:9811"
           # Probes on every container (CMP-067): probes-present enforces after
-          # the bootstrap window.
+          # the bootstrap window. No --http-endpoint: in v2.4.0 it registers
+          # /healthz on a private ServeMux and serves the default one, so
+          # /healthz answers 404 for ever (cmd/csi-node-driver-registrar/
+          # node_register.go, httpServer). The probe upstream documents for
+          # this version is the exec mode below: it passes while the file
+          # <dir of --kubelet-registration-path>/registration exists, which the
+          # registrar writes when the kubelet calls GetInfo. The path is
+          # literal, an exec probe expands no $(VAR); it equals
+          # DRIVER_REG_SOCK_PATH, and that directory is mounted below.
           livenessProbe:
-            httpGet:
-              path: /healthz
-              port: 9811
-            initialDelaySeconds: 15
+            exec:
+              command:
+                - /csi-node-driver-registrar
+                - --kubelet-registration-path={{ $pluginDir }}/csi.sock
+                - --mode=kubelet-registration-probe
+            initialDelaySeconds: 30
             periodSeconds: 30
-            timeoutSeconds: 10
+            timeoutSeconds: 15
             failureThreshold: 5
           readinessProbe:
-            httpGet:
-              path: /healthz
-              port: 9811
+            exec:
+              command:
+                - /csi-node-driver-registrar
+                - --kubelet-registration-path={{ $pluginDir }}/csi.sock
+                - --mode=kubelet-registration-probe
             periodSeconds: 10
-            timeoutSeconds: 5
+            timeoutSeconds: 15
           env:
             - name: ADDRESS
               value: /csi/csi.sock
             - name: DRIVER_REG_SOCK_PATH
-              value: {{ $kubelet }}/plugins/evs.csi.huaweicloud.com/csi.sock
+              value: {{ $pluginDir }}/csi.sock
           volumeMounts:
             - name: plugin-dir
               mountPath: /csi
             - name: registration-dir
               mountPath: /registration
+            # The node's plugin directory at its own path, writable, so the
+            # registrar can write its registration probe file under a
+            # read-only root file system.
+            - name: plugin-dir
+              mountPath: {{ $pluginDir }}
           resources:
             requests: { cpu: 10m, memory: 16Mi }
             limits: { memory: 64Mi }
@@ -104,7 +134,7 @@ spec:
             capabilities: { drop: [ALL] }
             seccompProfile: { type: RuntimeDefault }
         - name: liveness-probe
-          # #4973: honour global.imageRegistry (see evs-driver-registrar above).
+          # #4973: honour global.imageRegistry (see node-driver-registrar above).
           image: "{{ include "bp-huawei-evs-csi.sidecarImage" (dict "repository" $img.sidecars.livenessProbe.repository "tag" $img.sidecars.livenessProbe.tag "global" .Values.global) }}"
           imagePullPolicy: {{ $img.driver.pullPolicy | default "IfNotPresent" }}
           args:

@@ -1,0 +1,30 @@
+# The fleet intent path (CTL-120; contract C4, docs/contracts/
+# C4-git-layout-and-commit-library.md): the authored objects of this
+# Sovereign under clusters/${SOVEREIGN_FQDN}/intent/ of the Sovereign region
+# repo. Every write there goes through the gitwrite scope fleet-intent.
+#
+# Writer region only: the follower overlay (../multi-region-follower) removes
+# this object with a delete patch.
+#
+# Flux fails on a missing path, so the organization-controller commits the
+# placeholder clusters/${SOVEREIGN_FQDN}/intent/intent-root.yaml (a ConfigMap
+# intent-root in flux-system with no data) at its start-up
+# (core/controllers/organization/internal/intentroot); it is never deleted.
+#
+# prune: deleting an intent file removes its object. wait: false: one broken
+# intent object must not hold the others.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: sovereign-intent
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 1m
+  timeout: 3m
+  path: ./clusters/${SOVEREIGN_FQDN}/intent
+  prune: true
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: sovereign-region

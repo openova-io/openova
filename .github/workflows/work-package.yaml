@@ -3,7 +3,7 @@
 # A work package of docs/ledger/plan.yaml arrives as one pull request. The last line of its
 # body names the package: "Work-Package: <ID>". Four jobs judge the pull request:
 #   scope         only the allowed paths of the package changed, its dependencies are merged
-#                 and their gate checks are green, the done marker is there, the budget is kept
+#                 (the gate checks they flip need not be green), the done marker is there, the budget is kept
 #   precondition  the precondition of the package holds at the commit the branch was cut from
 #   acceptance    the acceptance commands of the package exit 0 on the merged result
 #   frozen-paths  no file of a closed, fix-only or frozen entry of docs/ledger/stability.yaml

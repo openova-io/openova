@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-trivy
 spec:
-  version: 1.0.7
+  version: 1.0.9
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -19,7 +19,7 @@ spec:
     perTopology:
       singleton:
         placement:
-          tier: mgmt
+          tier: ''
           clusters: [mgmt-A]
           roles:
             mgmt-A: singleton

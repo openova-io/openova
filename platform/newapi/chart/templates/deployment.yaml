@@ -196,7 +196,9 @@ spec:
       {{- $sb := .Values.sandboxBridge | default dict -}}
       {{- $bridgeNativeOn := or (not (hasKey $sb "nativeSidecar")) $sb.nativeSidecar -}}
       {{- $bridgeNative := and .Values.sandboxBridge.enabled $bridgeNativeOn -}}
-      {{- if or $bridgeNative $dsnGateOn }}
+      {{- $redisGateOn := .Values.valkey.enabled -}}
+      {{- $redisGate := .Values.valkeyGate | default dict -}}
+      {{- if or $bridgeNative $dsnGateOn $redisGateOn }}
       initContainers:
         {{- if $bridgeNative }}
         # ── Sandbox-bridge NATIVE sidecar (#3374, 2026-06-18) ───────────
@@ -305,6 +307,128 @@ spec:
               mountPath: /dsn
               readOnly: true
         {{- end }}
+        {{- if $redisGateOn }}
+        # ── wait-for-redis (FND-G04) ─────────────────────────────────────
+        # NewAPI pings Redis once at start and stops with `[FATAL] Redis ping
+        # test failed` when it does not answer (hw307, 29 Nov 2026: the Pod was
+        # created at 02:25:07 while valkey-primary-0 was away, Ready only at
+        # 02:25:55, 4 restarts, gate check FND-G04 red). This init container
+        # holds the start until that Redis ANSWERS: AUTH when the connection
+        # string carries a password, then PING, and only `+PONG` passes; an
+        # open port, NOAUTH or LOADING do not. A container restart does not
+        # rerun init containers, and the exits happen only at Pod creation, so
+        # a wait here is enough. Same image as the main container (the kit's
+        # image-glob rule needs every container of the Pod under one glob); it
+        # has bash with /dev/tcp and `timeout`, and neither nc nor redis-cli.
+        # REDIS_CONN_STRING comes from the same source as the newapi
+        # container's (bp-newapi.redisConnEnv); the script prints host and
+        # port only, never the string or its password.
+        - name: wait-for-redis
+          image: {{ include "bp-newapi.image" (dict "repo" .Values.newapi.image.repository "tag" .Values.newapi.image.tag "root" $) | quote }}
+          imagePullPolicy: {{ .Values.newapi.image.pullPolicy | default "IfNotPresent" }}
+          env:
+            {{- include "bp-newapi.redisConnEnv" . | nindent 12 }}
+            - name: REDIS_WAIT_BUDGET_SECONDS
+              value: {{ $redisGate.timeoutSeconds | default 900 | quote }}
+            - name: REDIS_WAIT_INTERVAL_SECONDS
+              value: {{ $redisGate.intervalSeconds | default 2 | quote }}
+            - name: REDIS_WAIT_ATTEMPT_SECONDS
+              value: {{ $redisGate.attemptSeconds | default 5 | quote }}
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -u
+              export LC_ALL=C
+              # REDIS_CONN_STRING is redis://[user[:password]@]host[:port][/db][?options],
+              # the form NewAPI hands to go-redis ParseURL.
+              parse() {
+                local s=$REDIS_CONN_STRING rest auth hostport
+                scheme=${s%%://*}
+                rest=${s#*://}
+                rest=${rest%%[/?]*}
+                auth=
+                hostport=$rest
+                case $rest in *@*) auth=${rest%@*}; hostport=${rest##*@} ;; esac
+                user=$auth
+                pass=
+                case $auth in *:*) user=${auth%%:*}; pass=${auth#*:} ;; esac
+                user=$(printf '%b' "${user//%/\\x}")
+                pass=$(printf '%b' "${pass//%/\\x}")
+                host=${hostport%:*}
+                port=${hostport##*:}
+                if [ "$host" = "$hostport" ] || [ -z "$port" ]; then host=${hostport%:}; port=6379; fi
+                host=${host#\[}
+                host=${host%\]}
+              }
+              # resp ARG...: one command as a RESP array.
+              resp() {
+                local a
+                printf '*%d\r\n' "$#"
+                for a in "$@"; do printf '$%d\r\n%s\r\n' "${#a}" "$a"; done
+              }
+              # answer WANT: read one reply line; succeed only when it is WANT.
+              answer() {
+                local line
+                IFS= read -r -t "$REDIS_WAIT_ATTEMPT_SECONDS" line <&3 || { echo "no reply within ${REDIS_WAIT_ATTEMPT_SECONDS}s"; return 1; }
+                line=${line%$'\r'}
+                [ "$line" = "$1" ] || { echo "replied ${line%% *}"; return 1; }
+              }
+              # probe: one attempt, AUTH (when there is a password) then PING.
+              probe() {
+                parse
+                exec 3<>"/dev/tcp/$host/$port" || return 1
+                if [ -n "$pass" ]; then
+                  if [ -n "$user" ]; then resp AUTH "$user" "$pass" >&3; else resp AUTH "$pass" >&3; fi
+                  answer +OK || return 1
+                fi
+                resp PING >&3
+                answer +PONG
+              }
+              export -f parse resp answer probe
+              if [ -z "$REDIS_CONN_STRING" ]; then
+                echo "[redis-gate] REDIS_CONN_STRING is empty: NewAPI runs without Redis, nothing to wait for"
+                exit 0
+              fi
+              parse
+              case $scheme in
+                redis) ;;
+                *) echo "[redis-gate] scheme $scheme is not plain redis://, which this wait cannot speak; NewAPI starts without the wait"; exit 0 ;;
+              esac
+              budget=$REDIS_WAIT_BUDGET_SECONDS
+              deadline=$(( $(date +%s) + budget ))
+              n=0
+              why="no attempt"
+              echo "[redis-gate] waiting for redis at $host:$port to answer PING with +PONG (budget ${budget}s)"
+              while [ "$(date +%s)" -lt "$deadline" ]; do
+                n=$(( n + 1 ))
+                why=$(timeout "$REDIS_WAIT_ATTEMPT_SECONDS" bash -c probe 2>&1)
+                rc=$?
+                why=${why//$'\n'/; }
+                if [ "$rc" -eq 0 ]; then
+                  echo "[redis-gate] redis at $host:$port answers +PONG (attempt $n): NewAPI starts"
+                  exit 0
+                fi
+                [ "$rc" -eq 124 ] && why="no reply within ${REDIS_WAIT_ATTEMPT_SECONDS}s"
+                echo "[redis-gate] waiting for redis at $host:$port (attempt $n: $why)"
+                sleep "$REDIS_WAIT_INTERVAL_SECONDS"
+              done
+              echo "[redis-gate] FATAL: redis at $host:$port did not answer +PONG within ${budget}s (last attempt: $why); NewAPI would stop with FATAL Redis ping test failed" >&2
+              exit 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 50m
+              memory: 32Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+        {{- end }}
       {{- end }}
       containers:
         - name: newapi
@@ -332,16 +456,7 @@ spec:
 
             # ── Valkey cache ──────────────────────────────────────────
             {{- if .Values.valkey.enabled }}
-            {{- if .Values.valkey.existingSecret }}
-            - name: REDIS_CONN_STRING
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.valkey.existingSecret }}
-                  key: {{ .Values.valkey.existingSecretKey }}
-            {{- else }}
-            - name: REDIS_CONN_STRING
-              value: {{ .Values.valkey.url | quote }}
-            {{- end }}
+            {{- include "bp-newapi.redisConnEnv" . | nindent 12 }}
             {{- end }}
 
             # ── App credentials (NewAPI-internal) ─────────────────────

@@ -19,8 +19,13 @@
 # Multi-region Sovereigns use ../multi-region (writer region) or
 # ../multi-region-follower (every other region), which add the cross-region
 # Gitea replication of ADR-0015 D1 on top of this base.
+#
+# intent-kustomization.yaml (CTL-120) applies the fleet intent path
+# clusters/${SOVEREIGN_FQDN}/intent/ in the writer region; the follower
+# overlay deletes it.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - gitrepository.yaml
   - region-kustomization.yaml
+  - intent-kustomization.yaml
