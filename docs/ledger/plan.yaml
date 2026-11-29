@@ -33695,6 +33695,7 @@ packages:
   - products/axon/src/turns.ts
   - products/axon/src/upstream.ts
   - products/axon/test/**
+  - products/axon/chart/Chart.yaml
   resources: []
   flips: []
   implements: []
@@ -33712,7 +33713,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Axon passes the data-URL images of a request that is one user message to the agent kit as image blocks, and answers a json_schema response format of a request without tools with the kit's structured result as the message content.
 - id: AIP-108

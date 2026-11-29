@@ -312,7 +312,13 @@ entries:
     change_policy: fix-only
     paths:
       - core/services/auth/**
-      - core/services/tenant/**
+      - core/services/tenant/*
+      - core/services/tenant/catalog/**
+      - core/services/tenant/store/**
+      - core/services/tenant/handlers/*_*
+      - core/services/tenant/handlers/apps.go
+      - core/services/tenant/handlers/consumer.go
+      - core/services/tenant/handlers/routes.go
       - core/services/catalog/**
       - core/services/domain/**
       - core/services/gateway/**
@@ -321,7 +327,7 @@ entries:
       date: 2026-11-13
       kind: churn
       ref: "commit 8599f27c1, 90 days: 7 human commits, 1 fixes"
-    notes: They stay as they are; only fixes, tests, guards, deletions and documents change them.
+    notes: They stay as they are; only fixes, tests, guards, deletions and documents change them. core/services/tenant/handlers/handlers.go is left out because its reservedSlugs list is a record that scripts/check-reserved-slugs.py forces with every new platform namespace (ruling 245).
   - id: wrapper-charts
     title: Wrapper charts of upstream projects
     class: settling
