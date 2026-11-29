@@ -344,22 +344,24 @@ func newapiCNPGCPUMillisBSS(t *testing.T) int {
 	return m * n
 }
 
-// smallestPlanCPUFromControllerBSS derives the plan-"s" figures from the ONE
-// table the org-controller drives the ResourceQuota off (planQuotaTable in
-// manifests.go). Since #6971 the row carries two CPU figures: CPULimit, the
-// package HEADLINE (the limits.cpu plan term — S is 1 vCPU, NC-OO-Pricing.xlsx
-// 2026-06-28), and CPURequest, the GUARANTEED share the Sovereign provisions
-// (the requests.cpu plan term, headline ÷ 6). Restating either as a local
-// constant would let a LOWERED cap pass unnoticed.
+// smallestPlanCPUFromControllerBSS derives the plan-"s" figures from the
+// org-controller's rendered plan-quota of plan "s": its golden file
+// testdata/plan-quota/s-capped.yaml, which TestRender_PlanQuotaGolden holds
+// equal to the render of planQuotaTable["s"] (built from the default offer
+// since BSS-101). Since #6971 the row carries two CPU figures: CPULimit, the
+// package HEADLINE (the limits.cpu plan term, annotation openova.io/plan-cap —
+// S is 1 vCPU), and CPURequest, the GUARANTEED share the Sovereign provisions
+// (the requests.cpu plan term, openova.io/plan-guaranteed-cpu, headline ÷ 6).
+// Restating either as a local constant would let a LOWERED cap pass unnoticed.
 func smallestPlanCPUFromControllerBSS(t *testing.T) (limitMillis, requestMillis int) {
 	t.Helper()
-	src := repoFileBSS(t, "core", "controllers", "organization", "internal", "gitops", "manifests.go")
-	re := regexp.MustCompile(`"s":\s*\{Slug:\s*"s",\s*CPULimit:\s*"([^"]*)",\s*MemLimit:\s*"[^"]*",\s*CPURequest:\s*"([^"]*)"`)
+	src := repoFileBSS(t, "core", "controllers", "organization", "internal", "gitops", "testdata", "plan-quota", "s-capped.yaml")
+	re := regexp.MustCompile(`openova\.io/plan-cap: "cpu=([^ "]*) memory=[^"]*"\n\s*openova\.io/plan-guaranteed-cpu: "([^"]*)"`)
 	m := re.FindStringSubmatch(src)
 	if m == nil {
-		t.Fatalf(`planQuotaTable["s"] not found in ` +
-			`core/controllers/organization/internal/gitops/manifests.go — the plan table was ` +
-			`restructured and this guard can no longer see the cap it asserts against. Re-point it.`)
+		t.Fatalf(`the plan-cap and plan-guaranteed-cpu annotations of plan s are not in ` +
+			`core/controllers/organization/internal/gitops/testdata/plan-quota/s-capped.yaml — the render ` +
+			`changed and this guard can no longer see the cap it asserts against. Re-point it.`)
 	}
 	limitMillis, ok := cpuMillisFromYAML(m[1])
 	if !ok {

@@ -26,6 +26,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/offer"
 )
 
 // Inputs is the subset of Organization spec the renderer needs. The
@@ -189,9 +190,9 @@ const (
 // the Org boundary host namespace (#4292). It REPLACES both the retired
 // marketplace-api `SizeResources` (raw req.Size string, dev-tiny, no
 // LimitRange) and the provisioning `planLimits` (syncer-pod-only). The cap is
-// keyed by the catalog plan SLUG (core/services/catalog/handlers/seed.go
-// seedPlanRows), so the resource the customer pays for is exactly the
-// resource that materializes.
+// keyed by the plan SLUG of a package of the offer (the sku without "plan."),
+// so the resource the customer pays for is exactly the resource that
+// materializes.
 //
 // The overcommit model (#6971, NC-OO-Pricing.xlsx 2026-06-28): a package is
 // sold by its HEADLINE shape — S 1 vCPU / 2 GB, M 2 / 4, L 4 / 8, XL 8 / 16 —
@@ -240,23 +241,40 @@ const (
 	planOvercommitMemory = 3
 )
 
-// planQuotaTable is the catalog-slug → host-ns cap map (issue #4292 target
+// planQuotaTable is the plan-slug → host-ns cap map (issue #4292 target
 // table). It is the ONE source the org-controller drives the ResourceQuota +
 // LimitRange off; the marketplace-api SizeResources + provisioning planLimits
 // were retired in Workstream A precisely so this table is the only one.
 //
+// It is built from the default offer (core/controllers/pkg/offer,
+// default-offer.json: S 1 vCPU / 2 GB / 25 GB, M 2 / 4 / 50, L 4 / 8 / 100,
+// XL 8 / 16 / 250) by the quota rule of the offer contract (planQuotasFrom).
 // S/M/L/XL are fixed hard-capped tiers. Flexi is no longer a row: it retired
 // on 2026-10-10 and EffectivePlan renders it as S in grow mode, so an unknown
-// lookup of "flexi" would also land on "s". The headline numbers mirror the
-// seeded plan rows (core/services/catalog/handlers/seed.go seedPlanRows:
-// S 1 vCPU / 2 GB, M 2 / 4, L 4 / 8, XL 8 / 16 — the National Cloud workbook,
-// NC-OO-Pricing.xlsx 2026-06-28); the requests are those over the 6× / 3×
-// overcommit, rounded up (TestPlanQuota_RequestIsHeadlineOverOvercommit).
-var planQuotaTable = map[string]PlanQuota{
-	"s":  {Slug: "s", CPULimit: "1", MemLimit: "2Gi", CPURequest: "167m", MemRequest: "683Mi", DiskLimit: "25Gi"},
-	"m":  {Slug: "m", CPULimit: "2", MemLimit: "4Gi", CPURequest: "334m", MemRequest: "1366Mi", DiskLimit: "50Gi"},
-	"l":  {Slug: "l", CPULimit: "4", MemLimit: "8Gi", CPURequest: "667m", MemRequest: "2731Mi", DiskLimit: "100Gi"},
-	"xl": {Slug: "xl", CPULimit: "8", MemLimit: "16Gi", CPURequest: "1334m", MemRequest: "5462Mi", DiskLimit: "250Gi"},
+// lookup of "flexi" would also land on "s".
+var planQuotaTable = planQuotasFrom(offer.Default())
+
+// planQuotasFrom is the quota rule of the offer contract: per package, the
+// limits are its shape (vcpu cores, memory_gb and disk_gb as Gi) and the
+// requests those limits over the planOvercommitCPU / planOvercommitMemory
+// ratios, rounded up to the millicore and the MiB
+// (TestPlanQuota_RequestIsHeadlineOverOvercommit). offer.Parse has checked
+// every shape is a positive decimal, so every quantity parses.
+func planQuotasFrom(d *offer.Document) map[string]PlanQuota {
+	table := make(map[string]PlanQuota, len(d.Packages))
+	for _, p := range d.Packages {
+		cpu, mem := resource.MustParse(p.VCPU), resource.MustParse(p.MemoryGB+"Gi")
+		cpuMilli, memBytes := cpu.MilliValue(), mem.Value()
+		table[p.Slug] = PlanQuota{
+			Slug:       p.Slug,
+			CPULimit:   p.VCPU,
+			MemLimit:   p.MemoryGB + "Gi",
+			CPURequest: fmt.Sprintf("%dm", (cpuMilli+planOvercommitCPU-1)/planOvercommitCPU),
+			MemRequest: fmt.Sprintf("%dMi", (memBytes+planOvercommitMemory<<20-1)/(planOvercommitMemory<<20)),
+			DiskLimit:  p.DiskGB + "Gi",
+		}
+	}
+	return table
 }
 
 // planQuota resolves the cap for a plan slug, defaulting to "s" for an unknown

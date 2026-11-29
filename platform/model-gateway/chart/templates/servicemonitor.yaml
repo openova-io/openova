@@ -1,0 +1,25 @@
+{{- include "model-gateway.validate" . }}
+{{- /*
+The meter's metrics (/metrics on the admin port: requests, tokens per
+principal, events published, spooled and dropped), primary region only.
+Rendered only when the cluster serves the ServiceMonitor kind: the Prometheus
+operator is not part of the kit, and a fresh Sovereign refuses an object of a
+kind it does not know (the gate of issue #190).
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) (.Capabilities.APIVersions.Has "monitoring.coreos.com/v1/ServiceMonitor") }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: model-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 6 }}
+  endpoints:
+    - port: admin
+      path: /metrics
+      interval: 30s
+{{- end }}

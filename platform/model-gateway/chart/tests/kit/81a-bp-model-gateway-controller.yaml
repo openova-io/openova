@@ -1,0 +1,68 @@
+# bp-model-gateway-controller — bootstrap-kit slot 81a, the CRDs and the
+# controller of the model gateway (agentgateway; chart
+# platform/model-gateway/chart with crdsAndController true, AIP-140). It
+# creates the Namespace model-gateway, the agentgateway CRDs and the
+# controller, which turns the Gateway of slot 81 into the proxy's Deployment
+# and Service and fetches the signer key set of catalyst-api.
+#
+# The upstream CRDs chart keeps its CRDs in templates/, so the release that
+# renders them cannot render an object of their kinds: slot 81 installs the
+# same chart again for those objects, and depends on this slot.
+#
+# Every region installs it; outside the primary region the controller has no
+# Gateway to serve and stays idle.
+#
+# The upstream controller Deployment has no liveness probe and its chart no
+# value for one, so the release adds it (the configuration spike AIP-010 T1
+# measured: zero policy exceptions).
+#
+# dependsOn: bp-gateway-api (the Gateway and GatewayClass kinds the
+# controller serves) and bp-cilium, each pinned to flux-system. The chart comes
+# through the HelmRepository bp-flux of slot 03 (the same OCI registry).
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-model-gateway-controller
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "81a"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: model-gateway
+spec:
+  interval: 15m
+  releaseName: model-gateway-controller
+  targetNamespace: model-gateway
+  dependsOn:
+    - name: bp-gateway-api
+      namespace: flux-system
+    - name: bp-cilium
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-model-gateway
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    timeout: 10m
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 10m
+    remediation:
+      retries: 3
+  values:
+    crdsAndController: true
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              kind: Deployment
+              name: agentgateway
+            patch: |
+              - op: add
+                path: /spec/template/spec/containers/0/livenessProbe
+                value: {tcpSocket: {port: 9093}, periodSeconds: 10, failureThreshold: 6}

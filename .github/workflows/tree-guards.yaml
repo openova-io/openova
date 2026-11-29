@@ -591,6 +591,12 @@ jobs:
       - name: 'kit-birth-namespaces | Kit slot 08 lists in peerTrust.birthNamespaces exactly the namespaces of the kit charts shared mounted values'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/kit-birth-namespaces
+      - name: 'check-commerce-offer | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/check-commerce-offer
+      - name: 'check-commerce-offer | The default offer validates against the commerce offer schema and carries its own content hash'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/check-commerce-offer
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

@@ -16545,6 +16545,7 @@ packages:
   - infra/providers/local/kit-exclude.txt
   - platform/keycloak/chart/**
   - scripts/check-freshprov-image-registry.sh
+  - scripts/check-no-nodeports.sh
   - scripts/expected-bootstrap-deps.yaml
   - scripts/secret-guard-baselines/check-no-derived-credentials.txt
   - scripts/secret-guard-baselines/secret-object-register.yaml
@@ -17801,6 +17802,7 @@ packages:
   depends_on: [SEC-246, SEC-256]
   after: [FND-011]
   touches:
+  - .github/workflows/build-docrender.yaml
   - clusters/_template/bootstrap-kit/08-openbao.yaml
   - clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml
   - docs/generated/bootstrap-slots.md
@@ -17827,17 +17829,19 @@ packages:
   - id: A1
     run: "test ! -e products/chargeback/chart/templates/app-key-job.yaml && d=\"$(mktemp -d)\" && helm dependency build products/chargeback/chart > /dev/null && helm template chargeback products/chargeback/chart --namespace chargeback --set sovereignFqdn=t01.omani.works > \"$d/r.yaml\" && test \"$(grep -c -F 'APP_ENCRYPTION_KEY' \"$d/r.yaml\")\" = 1 && test \"$(grep -c -x -F '    chargeback/sa/chargeback/app-encryption-key/e1 43 0 seed:chargeback-app-key/APP_ENCRYPTION_KEY self' \"$d/r.yaml\")\" = 1 && test \"$(grep -c -x -F 'kind: SecretProviderClass' \"$d/r.yaml\")\" = 1 && test \"$(grep -c -x -F '        secretPath: mounted/data/chargeback/sa/chargeback/app-encryption-key/e1' \"$d/r.yaml\")\" = 1 && test \"$(grep -c -x -F '              mountPath: /var/run/secrets/openova' \"$d/r.yaml\")\" = 1 && test \"$(grep -c -x -F '        secrets.openova.io/app-encryption-key: \"mounted/data/chargeback/sa/chargeback/app-encryption-key/e1\"' \"$d/r.yaml\")\" = 1"
   - id: A2
-    run: "d=\"$(mktemp -d)\" && helm dependency build platform/plane-isolation/chart > /dev/null && helm template plane-isolation platform/plane-isolation/chart --api-versions cilium.io/v2 --skip-tests > \"$d/pi.yaml\" && test \"$(grep -c -F 'kubernetes.io/metadata.name: \"chargeback\"' \"$d/pi.yaml\")\" = 1 && test \"$(grep -c -E '^      - chargeback +# SEC-257: ' platform/plane-isolation/chart/values.yaml)\" = 1"
+    run: "d=\"$(mktemp -d)\" && helm dependency build platform/plane-isolation/chart > /dev/null && helm template plane-isolation platform/plane-isolation/chart --api-versions cilium.io/v2 --skip-tests > \"$d/pi.yaml\" && test \"$(grep -c -F 'kubernetes.io/metadata.name: \"chargeback\"' \"$d/pi.yaml\")\" = 1 && test \"$(sed -n '/^  name: openbao-default-deny$/,/^---$/p' \"$d/pi.yaml\" | grep -c -x -F '              kubernetes.io/metadata.name: \"chargeback\"')\" = 1 && test \"$(awk '/^  - namespace: /{c = $3; k = \"\"} /^    [A-Za-z]+:/{k = $1} c == \"openbao\" && k == \"allowIngressFrom:\" && /^      - chargeback +# SEC-257: /{n++} END {print n + 0}' platform/plane-isolation/chart/values.yaml)\" = 1"
   - id: A3
     run: "f=clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml && test \"$(awk '/^  dependsOn:$/{d=1;next} d&&/^    - name: /{print $3} d&&/^  [a-z]/{d=0}' \"$f\" | grep -c -x -F bp-secrets-store-csi)\" = 1 && test \"$(awk '/^  - slot: \"13f\"$/{b=1;next} b&&/^  - slot: /{b=0} b' scripts/expected-bootstrap-deps.yaml | grep -c -x -F '      - bp-secrets-store-csi')\" = 1 && test \"$(grep -c -x -F '      birthNamespaces: [chargeback]' clusters/_template/bootstrap-kit/08-openbao.yaml)\" = 1"
   - id: A4
     run: "test \"$(grep -c -x -F 'products/chargeback/chart:6:0' scripts/secret-guard-baselines/check-secret-object-register.txt)\" = 1 && bash scripts/check-secret-object-register.sh > /dev/null"
+  - id: A5
+    run: "test \"$(awk '$0 == \"          helm dependency build products/chargeback/chart\" {b++; bl = NR} $0 == \"          helm lint products/chargeback/chart\" {l++; ll = NR} END {print (b == 1 && l == 1 && bl < ll) ? \"built-first\" : \"lint-first\"}' .github/workflows/build-docrender.yaml)\" = built-first"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'bp-chargeback generates no key of its own: the key Job and the APP_ENCRYPTION_KEY variable are gone, the birth Job of platform/secrets-lib writes the billing engine''s master key once into the secret store from the Secret chargeback-app-key that the key Job wrote (a new random value of length 43 only on a fresh install), the billing pod reads it as the mounted file /var/run/secrets/openova/app-encryption-key, bp-plane-isolation lets namespace chargeback reach OpenBao, kit slot 08 lists chargeback among the birth namespaces of the peer trust, and kit slot 13f waits for bp-secrets-store-csi.'
 - id: SEC-258

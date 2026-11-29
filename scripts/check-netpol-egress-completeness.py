@@ -120,6 +120,7 @@ RENDER_VALUES: dict[str, list[str]] = {
     ],
     "platform/harbor/chart": ["harborOverlay.networkPolicy.enabled=true"],
     "platform/kserve/chart": ["kserveOverlay.networkPolicy.enabled=true"],
+    "platform/model-gateway/chart": ["crdsAndController=false", "auth.issuer=https://console.t99.omani.works", "meter.eventSource=model-gateway/t99.omani.works/rtz-a"],
     "platform/netbird/chart": [
         "netbird.enabled=true",
         "netbird.networkPolicy.enabled=true",
@@ -148,14 +149,7 @@ RENDER_VALUES: dict[str, list[str]] = {
         "oidcGate.enabled=true",
     ],
     "products/continuum/chart": ["continuum.enabled=true", "continuum.region=hw-me-east-215-a-rtz-prod", "networkPolicy.enabled=true"],
-    "products/openova-mcp/chart": [
-        "networkPolicy.enabled=true",
-        "networkPolicy.egress.enabled=true",
-    ],
-    "products/chargeback/chart": [
-        "networkPolicy.enabled=true",
-        "networkPolicy.egress.enabled=true",
-    ],
+    **{chart: ["networkPolicy.enabled=true", "networkPolicy.egress.enabled=true"] for chart in ("products/openova-mcp/chart", "products/chargeback/chart")},
 }
 DEFAULT_RENDER_VALUES = ["networkPolicy.enabled=true"]
 
@@ -198,7 +192,9 @@ POLICY_OFF_BY_DESIGN: dict[str, str] = {
 # Keyed by "<chart>::<policy names, sorted, +-joined>". Every entry states WHY
 # the selected endpoints legitimately need no DNS egress of their own. Anything
 # not listed here and not in an open-egress namespace FAILS.
-EXEMPT: dict[str, str] = {}
+EXEMPT: dict[str, str] = {
+    **{f"platform/model-gateway/chart::{p}": "ingress-only; kit slot 81 installs it into namespace model-gateway, never per Organization (the slot joins the kit in the second piece of AIP-140), where no policy constrains its egress" for p in ("model-gateway", "model-stub")},
+}
 
 
 # ─────────────────────────────────────────────────────────────────────────
