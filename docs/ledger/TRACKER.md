@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T07:30:02Z` |
+| Last refreshed | `2026-11-29T07:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8801](https://github.com/openova-io/openova/issues/8801) | CMP-062 Validate policies to ValidatingPolicy, batch 1 (7 policies) | Other |
 | [#8806](https://github.com/openova-io/openova/issues/8806) | AIP-158 The purchase funnel's install path wires no long-lived bearer | Other |
 | [#8814](https://github.com/openova-io/openova/issues/8814) | SOV-722 Spike: the k3s release that passes both registry-drain cases shared and  | Other |
 | [#8819](https://github.com/openova-io/openova/issues/8819) | SEC-181 OpenBao restore drill: a known key is read back from a restored snapshot | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9196](https://github.com/openova-io/openova/issues/9196) | SEC-235 Roll-out: platform/powerdns | Other |
 | [#9202](https://github.com/openova-io/openova/issues/9202) | SEC-264 A library value is named per release where a Blueprint has several insta | Other |
 | [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
+| [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T07:33 | [#9209](https://github.com/openova-io/openova/pull/9209) | #5617 | fix(organization): the namespace of an Organization may dial |
 | 2026-11-29T07:05 | [#9207](https://github.com/openova-io/openova/pull/9207) | #7087 | docs(ledger): plan update |
 | 2026-11-29T06:49 | [#9204](https://github.com/openova-io/openova/pull/9204) | #9202 | fix(secrets-lib): a library value is named per release where |
 | 2026-11-29T06:02 | [#9201](https://github.com/openova-io/openova/pull/9201) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-28T19:47 | [#9169](https://github.com/openova-io/openova/pull/9169) | #7087 | docs(ledger): plan update |
 | 2026-11-28T21:25 | [#9168](https://github.com/openova-io/openova/pull/9168) | #9166 | fix(secrets-lib): a synced value of the library is seeded fr |
 | 2026-11-28T21:26 | [#9167](https://github.com/openova-io/openova/pull/9167) | #9164 | refactor(chargeback): the engine reads its master key from t |
-| 2026-11-28T19:16 | [#9165](https://github.com/openova-io/openova/pull/9165) | #7087 | docs(ledger): plan update |
 
 ---
 
