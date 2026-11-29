@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T18:45:04Z` |
+| Last refreshed | `2026-11-29T19:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8882](https://github.com/openova-io/openova/issues/8882) | SOV-171 Check SOV-G01 retries its reads of a settling Flux and reads the registr | Other |
-| [#8885](https://github.com/openova-io/openova/issues/8885) | FND-045 The pin-sync audit names the release writer for a drift of release-owned | Other |
-| [#8887](https://github.com/openova-io/openova/issues/8887) | FND-046 A chart version the release writer publishes is packaged from the chart  | Other |
 | [#8893](https://github.com/openova-io/openova/issues/8893) | CMP-067 The kit's own workloads pass the enforced policies, and a guard proves i | Other |
 | [#8898](https://github.com/openova-io/openova/issues/8898) | NET-322 Class file, schema and conformance probe as a suite profile | Other |
 | [#8904](https://github.com/openova-io/openova/issues/8904) | CMP-078 Mutate policies to MutatingPolicy: app-label-mutate | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9258](https://github.com/openova-io/openova/issues/9258) | SEC-221 Roll-out: platform/keycloak | Other |
 | [#9259](https://github.com/openova-io/openova/issues/9259) | SEC-257 Roll-out: the billing engine's master key is mounted; its key Job is del | Other |
 | [#9260](https://github.com/openova-io/openova/issues/9260) | SOV-761 Kit keys are set at provisioning | Other |
+| [#9262](https://github.com/openova-io/openova/issues/9262) | FND-203 One collector pipeline per cluster | Other |
+| [#9263](https://github.com/openova-io/openova/issues/9263) | NET-226 Organization controller stops writing buildingBlock | Other |
+| [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
 
 ---
 
