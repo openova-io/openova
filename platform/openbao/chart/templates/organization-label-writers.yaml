@@ -1,0 +1,59 @@
+{{- /*
+The writer lock of the label that marks an Organization's namespaces
+(SEC-259; values.yaml organizationNamespaces). Roles org-birth-<tier> of this
+chart admit, by that label, the Jobs of every namespace that carries it, and
+bp-plane-isolation admits the same namespaces to the store on 8200. So
+setting the label (a Namespace created with it, or an update that adds it or
+changes its value) is refused unless the request comes from one of
+`labelWriters`: Flux's kustomize-controller, which applies the Namespaces of
+both paths that create an Organization's namespace from Git. An update that
+leaves the label as it was, or removes it, is not judged, so the namespace
+and garbage collectors and every other writer of a Namespace are unaffected.
+failurePolicy Fail: a rule that cannot be evaluated refuses the request.
+Rendered when kubernetesAuth.enabled, with the roles it protects.
+*/ -}}
+{{- if (.Values.kubernetesAuth | default dict).enabled }}
+{{- $on := include "openbao.organizationNamespaces" . | fromJson }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: organization-namespace-label
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: organization-namespace-label
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["namespaces"]
+  variables:
+    - name: key
+      expression: {{ printf "'%s'" $on.label | quote }}
+    - name: writers
+      expression: {{ $on.writers | toJson | quote }}
+    - name: sets
+      expression: >-
+        variables.key in object.metadata.?labels.orValue({}) &&
+        (request.operation == 'CREATE' ||
+        !(variables.key in oldObject.metadata.?labels.orValue({})) ||
+        oldObject.metadata.labels[variables.key] != object.metadata.labels[variables.key])
+  validations:
+    - expression: "!variables.sets || request.userInfo.username in variables.writers"
+      messageExpression: >-
+        'label ' + variables.key + ' of a Namespace marks an Organization and is set only by the platform, not by ' + request.userInfo.username
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: organization-namespace-label
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: organization-namespace-label
+spec:
+  policyName: organization-namespace-label
+  validationActions: ["Deny"]
+{{- end }}

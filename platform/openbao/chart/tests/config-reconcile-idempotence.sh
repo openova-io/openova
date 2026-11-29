@@ -11,13 +11,14 @@
 #   I2  tick 2 is idempotent: no auth or secrets mount is re-enabled, the
 #       stored state is byte-identical to tick 1, the login token is reused
 #       (one login);
-#   I3  a peer whose discovery URL does not answer: its 3 ops are skipped and
+#   I3  a peer whose discovery URL does not answer: its 5 ops are skipped and
 #       the tick reports pending; every other op is still applied;
 #   I4  login refused (role not bound yet) ⇒ zero writes, tick pending;
 #   I5  a failed POLICY write ends the tick before any role is written;
 #   I6  every AUTH_ACCESSOR_KUBERNETES in a payload is posted as the accessor
-#       of the login mount (also in the policies of SEC-190); a payload
-#       without it is posted byte-identical;
+#       of the login mount (also in the policies of SEC-190), every
+#       AUTH_ACCESSOR_OF(<mount>) as the accessor of that mount, enabled in
+#       the same tick (SEC-259); a payload without one is posted byte-identical;
 #   I7  no accessor for the login mount ⇒ the tick ends non-zero with
 #       "WARN: no accessor for kubernetes" and that payload is not posted.
 #
@@ -85,7 +86,7 @@ class H(BaseHTTPRequestHandler):
             m = api[len("sys/auth/"):] + "/"
             LOG.append(("mount", api))
             if m in MOUNTS: return self._send(400, {"errors": ["path is already in use"]})
-            MOUNTS[m] = json.loads(body); return self._send(204)
+            MOUNTS[m] = dict(accessor="auth_" + m[:-1].replace("-", "_") + "_f00d", **json.loads(body)); return self._send(204)
         if api.startswith("sys/mounts/"):
             m = api[len("sys/mounts/"):] + "/"
             LOG.append(("smount", api))
@@ -178,11 +179,11 @@ import json, sys
 s = json.load(open(sys.argv[1])); man = [l.split() for l in open(sys.argv[2]) if l.strip()]
 probed = {o[1] for o in man if len(o) == 3}
 plain = {o[1] for o in man if len(o) == 2 and o[0] == "write"}
-assert len(probed) == 3, probed
+assert len(probed) == 5, probed
 assert not probed & set(s["state"]) and not any(l[0] == "mount" for l in s["log"]), "a probed op ran while the peer was down"
 assert plain == set(s["state"]), sorted(plain - set(s["state"]))
 PYEOF
-  then pass "I3 unreachable peer: its 3 ops wait, every other op applied"; else bad "I3 unreachable peer handling"; fi
+  then pass "I3 unreachable peer: its 5 ops wait, every other op applied"; else bad "I3 unreachable peer handling"; fi
 fi
 
 # I4
@@ -210,12 +211,12 @@ printf '%s' '{"policy":"path \"secret/data/{{identity.entity.aliases.AUTH_ACCESS
 ctl '{}'
 if run "$TMP/desired-acc" 1; then
   if state | python3 -c '
-import json,os,sys
+import json,os,re,sys
 s=json.load(sys.stdin)["state"]; d=sys.argv[1]
 t=s["sys/policies/acl/accessor-test"]
 assert t.count("auth_kubernetes_f00d")==2 and "AUTH_ACCESSOR_KUBERNETES" not in t, t
 for k, v in s.items():
-    if k != "sys/policies/acl/accessor-test": assert v == open(os.path.join(d, k.replace("/", ".") + ".json")).read().replace("AUTH_ACCESSOR_KUBERNETES", "auth_kubernetes_f00d"), k
+    if k != "sys/policies/acl/accessor-test": assert v == re.sub(r"AUTH_ACCESSOR_OF\(([a-z0-9-]+)\)", lambda m: "auth_" + m.group(1).replace("-", "_") + "_f00d", open(os.path.join(d, k.replace("/", ".") + ".json")).read().replace("AUTH_ACCESSOR_KUBERNETES", "auth_kubernetes_f00d")), k
 ' "$TMP/desired-acc"; then pass "I6 the accessor is substituted in every payload that names it; a payload without it is posted unchanged"
   else bad "I6 accessor substitution"; fi
 else bad "I6 a tick with an accessor payload did not converge"; fi
