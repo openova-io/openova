@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -35,8 +36,8 @@ var DefaultBindWait = BindWait{First: time.Second, Longest: 30 * time.Second, Bu
 
 // NewMultiSubscriberWaiting is NewMultiSubscriber with retries of the Stream
 // bind, on the bounded back-off of w. A configuration error (no NATS, no
-// Group, no event types) is returned at once, because waiting cannot repair
-// it.
+// Group, no event types, or a Stream that answers without a declared
+// subject) is returned at once, because waiting cannot repair it.
 func NewMultiSubscriberWaiting(ctx context.Context, cfg MultiSubscriberConfig, w BindWait) (*MultiSubscriber, error) {
 	m, err := newMultiSubscriber(cfg)
 	if err != nil {
@@ -56,7 +57,7 @@ func NewMultiSubscriberWaiting(ctx context.Context, cfg MultiSubscriberConfig, w
 			return m, nil
 		}
 		d := min(next, w.Longest, w.Budget-spent)
-		if d <= 0 || ctx.Err() != nil {
+		if d <= 0 || ctx.Err() != nil || errors.Is(err, errStreamLacksSubject) {
 			if attempt == 1 {
 				return nil, err
 			}
@@ -67,7 +68,9 @@ func NewMultiSubscriberWaiting(ctx context.Context, cfg MultiSubscriberConfig, w
 			return nil, fmt.Errorf("events: %s: wait for stream %s: %w", m.group, m.stream, err)
 		}
 		spent += d
-		next *= 2
+		// Capped before it doubles again, so a long Budget never overflows
+		// next into a negative wait that would end the loop early.
+		next = min(next*2, w.Longest)
 	}
 }
 

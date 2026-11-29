@@ -128,6 +128,11 @@ type MultiSubscriberConfig struct {
 // absent.
 const StreamCatalystOrg = "CATALYST_ORG"
 
+// errStreamLacksSubject marks a Stream that answers but does not carry a
+// declared subject filter: a configuration error that waiting cannot
+// repair, so NewMultiSubscriberWaiting does not retry it.
+var errStreamLacksSubject = errors.New("does not carry subject")
+
 // ensureOrgStream binds to the declared JetStream Stream name (default
 // StreamCatalystOrg) and checks that it carries every subject filter in
 // subjects (default `catalyst.>`). It never creates or changes a Stream.
@@ -155,7 +160,7 @@ func (c *NATSConn) ensureOrgStream(ctx context.Context, name string, subjects []
 	}
 	for _, want := range subjects {
 		if !slices.Contains(have, want) {
-			return fmt.Errorf("events: stream %s does not carry subject %s (it carries %v)", name, want, have)
+			return fmt.Errorf("events: stream %s %w %s (it carries %v)", name, errStreamLacksSubject, want, have)
 		}
 	}
 	return nil

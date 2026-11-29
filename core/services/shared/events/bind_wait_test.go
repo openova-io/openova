@@ -88,3 +88,29 @@ func TestNewMultiSubscriberWaitingDoesNotWaitOnAConfigurationError(t *testing.T)
 		t.Fatalf("no Group: got %v after %d lookups and %s, want an error at once", err, js.lookups, clock)
 	}
 }
+
+// A Stream that answers but does not carry the declared subject is a
+// configuration error: it fails after one lookup, without waiting.
+func TestNewMultiSubscriberWaitingDoesNotWaitOnAStreamWithoutTheSubject(t *testing.T) {
+	var clock time.Duration
+	js := &boundJetStream{stream: boundStream{subjects: []string{"other.>"}}}
+	_, err := NewMultiSubscriberWaiting(context.Background(), organizationsSubscriber(js), waitOnFakeClock(&clock))
+	if !errors.Is(err, errStreamLacksSubject) || !strings.Contains(err.Error(), "does not carry subject catalyst.>") || len(js.looked) != 1 || clock != 0 {
+		t.Fatalf("Stream without catalyst.>: got %v after %d lookups and %s, want the subject error at once", err, len(js.looked), clock)
+	}
+}
+
+// The doubling is capped at Longest, so a Budget of a day is a day: an
+// uncapped wait overflows at attempt 35 and gave up after about 901 s.
+func TestNewMultiSubscriberWaitingHonoursALongBudget(t *testing.T) {
+	var clock time.Duration
+	js := &offlineUntil{clock: &clock, back: 2 * time.Hour}
+	w := waitOnFakeClock(&clock)
+	w.Budget = 24 * time.Hour
+	if _, err := NewMultiSubscriberWaiting(context.Background(), organizationsSubscriber(js), w); err != nil {
+		t.Fatalf("Stream back after 2h with a 24h budget: got %v, want a bound subscriber", err)
+	}
+	if clock < 2*time.Hour || clock >= 2*time.Hour+w.Longest {
+		t.Fatalf("bound at %s, want within %s of 2h", clock, w.Longest)
+	}
+}

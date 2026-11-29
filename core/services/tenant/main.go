@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -103,15 +105,68 @@ func main() {
 	slog.Info("apps parent domain configured (console_host pool)",
 		"tenant_parent_domain", appsParentDomain, "enabled", appsParentDomain != "")
 
-	// Build the main mux.
+	// Serve first, so the probes reach /healthz while the service waits for
+	// the Organization stream, then bind both subscribers (start).
+	ln, err := net.Listen("tcp", ":"+port)
+	if err != nil {
+		slog.Error("failed to listen", "port", port, "error", err)
+		os.Exit(1)
+	}
+	slog.Info("starting tenant service", "port", port)
+	var ready atomic.Bool
+	s, err := start(ln, routes(h, jwtSecret, corsOrigin, &ready), &ready, natsConn, events.DefaultBindWait)
+	if err != nil {
+		slog.Error("failed to create subscriber", "error", err)
+		os.Exit(1)
+	}
+	defer s.prov.Close()
+	defer s.members.Close()
+
+	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore}
+	go func() {
+		if err := consumerHandler.Start(context.Background(), s.prov); err != nil {
+			slog.Error("provision consumer stopped", "error", err)
+		}
+	}()
+	slog.Info("tenant provision-events consumer started",
+		"nats_subjects", []string{
+			"catalyst.provision.completed",
+			"catalyst.provision.failed",
+			"catalyst.provision.app_ready",
+			"catalyst.provision.app_removed",
+			"catalyst.provision.app_failed",
+			"catalyst.provision.tenant_removed",
+		},
+		"nats_enabled", natsConn != nil,
+		"group", "tenant-service")
+
+	membersCleanup := &handlers.MembersCleanupConsumer{Store: tenantStore}
+	go func() {
+		if err := membersCleanup.Start(context.Background(), s.members); err != nil {
+			slog.Error("tenant members-cleanup consumer stopped", "error", err)
+		}
+	}()
+	slog.Info("tenant members-cleanup consumer started",
+		"nats_subject", "catalyst.tenant.deleted",
+		"nats_enabled", natsConn != nil,
+		"group", "tenant-members-cleanup")
+
+	if err := <-s.served; err != nil {
+		slog.Error("server error", "error", err)
+		os.Exit(1)
+	}
+}
+
+// routes is the service's handler: /healthz and the tenant routes, in the
+// global middleware chain.
+func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *atomic.Bool) http.Handler {
 	mux := http.NewServeMux()
 
 	// Health check — no middleware. The readiness probe reads it: 503
-	// until both subscribers below are bound to the Organization stream.
+	// until both subscribers are bound to the Organization stream (start).
 	// The liveness probe only opens the port, so a Pod that waits for the
 	// stream is not Ready and is not restarted (gate check FND-G04).
-	var ready atomic.Bool
-	mux.HandleFunc("GET /healthz", readyz(&ready))
+	mux.HandleFunc("GET /healthz", readyz(ready))
 
 	// Tenant routes — JWT middleware applied to all except slug check.
 	tenantRoutes := h.Routes()
@@ -138,26 +193,42 @@ func main() {
 	}))
 
 	// Apply global middleware chain.
-	handler := middleware.Chain(
+	return middleware.Chain(
 		mux,
 		middleware.Recovery,
 		middleware.Logger,
 		middleware.RequestID,
 		middleware.CORS(corsOrigin),
 	)
+}
 
-	slog.Info("starting tenant service", "port", port)
-	server := &http.Server{Addr: ":" + port, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+// startup is what start returns: the server and the two bound subscribers.
+type startup struct {
+	server        *http.Server
+	served        <-chan error
+	prov, members *events.MultiSubscriber
+}
+
+// start serves handler on ln at once, then binds the provision-events and
+// members-cleanup subscribers to the Organization stream, each waiting on w
+// while the stream is briefly unavailable (as after a node restart), and
+// sets ready only once both are bound. Until then /healthz answers 503: the
+// Pod is not Ready, and its liveness probe (a TCP open,
+// products/catalyst/chart/templates/org-services/organization.yaml) does not
+// restart it (gate check FND-G04). A bind still failing at the bound of w is
+// returned, with the server still serving; the caller exits. main_test.go
+// holds this order.
+func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *events.NATSConn, w events.BindWait) (*startup, error) {
 	served := make(chan error, 1)
-	go func() { served <- server.ListenAndServe() }()
+	s := &startup{server: &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}, served: served}
+	go func() { served <- s.server.Serve(ln) }()
 
 	// Provision-events consumer drives the tenant state machine when
 	// provisioning publishes provision.completed / .failed / .app_ready
 	// / .app_removed / .app_failed / .tenant_removed. Listens on the
-	// canonical NATS subjects `catalyst.provision.*`. Both binds wait
-	// (events.DefaultBindWait) while the stream is briefly unavailable,
-	// as after a node restart; the service exits only at that bound.
-	provSub, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
+	// canonical NATS subjects `catalyst.provision.*`.
+	var err error
+	s.prov, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:  natsConn,
 		Group: "tenant-service",
 		EventTypes: []string{
@@ -168,60 +239,27 @@ func main() {
 			"provision.app_failed",
 			"provision.tenant_removed",
 		},
-	}, events.DefaultBindWait)
+	}, w)
 	if err != nil {
-		slog.Error("failed to create provision subscriber", "error", err)
-		os.Exit(1)
+		return s, fmt.Errorf("provision subscriber: %w", err)
 	}
-	defer provSub.Close()
-	consumerHandler := &handlers.ConsumerHandler{Store: tenantStore}
-	go func() {
-		if err := consumerHandler.Start(context.Background(), provSub); err != nil {
-			slog.Error("provision consumer stopped", "error", err)
-		}
-	}()
-	slog.Info("tenant provision-events consumer started",
-		"nats_subjects", []string{
-			"catalyst.provision.completed",
-			"catalyst.provision.failed",
-			"catalyst.provision.app_ready",
-			"catalyst.provision.app_removed",
-			"catalyst.provision.app_failed",
-			"catalyst.provision.tenant_removed",
-		},
-		"nats_enabled", natsConn != nil,
-		"group", "tenant-service")
 
 	// Members-cleanup consumer — purges member rows as soon as a tenant is
 	// soft-deleted so authz checks during the teardown window don't see
 	// stale membership. Separate consumer group so offsets don't contend
 	// with the provision-events subscriber above. See issue #96.
-	membersSub, err := events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
+	s.members, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
 		NATS:       natsConn,
 		Group:      "tenant-members-cleanup",
 		EventTypes: []string{"tenant.deleted"},
-	}, events.DefaultBindWait)
+	}, w)
 	if err != nil {
-		slog.Error("failed to create members-cleanup subscriber", "error", err)
-		os.Exit(1)
+		s.prov.Close()
+		return s, fmt.Errorf("members-cleanup subscriber: %w", err)
 	}
-	defer membersSub.Close()
-	membersCleanup := &handlers.MembersCleanupConsumer{Store: tenantStore}
-	go func() {
-		if err := membersCleanup.Start(context.Background(), membersSub); err != nil {
-			slog.Error("tenant members-cleanup consumer stopped", "error", err)
-		}
-	}()
-	slog.Info("tenant members-cleanup consumer started",
-		"nats_subject", "catalyst.tenant.deleted",
-		"nats_enabled", natsConn != nil,
-		"group", "tenant-members-cleanup")
 
 	ready.Store(true)
-	if err := <-served; err != nil {
-		slog.Error("server error", "error", err)
-		os.Exit(1)
-	}
+	return s, nil
 }
 
 // readyz answers 200 "ok" once ready is set and 503 before.
