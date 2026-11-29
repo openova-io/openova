@@ -3345,7 +3345,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.26",
+    "version": "0.1.27",
     "depends": [
       "bp-cilium"
     ],
