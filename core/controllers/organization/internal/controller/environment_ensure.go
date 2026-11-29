@@ -28,17 +28,17 @@
 // The Application controller reads ONLY `spec.organizationRef`,
 // `spec.envType`, `spec.placement`, and `len(spec.regions)` off the
 // Environment (parseEnvSpec) — it never reads the per-region
-// provider/region/hostCluster VALUES (the install pivots through the
-// Blueprint topology + the controller's VClusterPlacements, not the
+// provider/region/hostCluster VALUES (the install follows the
+// Blueprint topology, not the
 // Environment's region strings). The environment-controller, in turn,
 // only uses the region fields to derive Gitea host-cluster paths. So the
-// single region we emit needs a provider/region/buildingBlock triple that
+// single region we emit needs a provider/region pair (no buildingBlock) that
 // (a) satisfies the CRD schema (region must match `^[a-z]{3}[a-z0-9]?$`,
-// provider must match `^[a-z][a-z0-9-]{1,30}$`, buildingBlock is an enum)
+// provider must match `^[a-z][a-z0-9-]{1,30}$`)
 // and (b) names the real host cluster via the explicit `hostCluster`
 // override. Those come from `r.HostCluster` when it is already a
 // `{provider}-{region}-{bb}-{envType}` name, and otherwise from the
-// `EnvRegionProvider/EnvRegionCode/EnvRegionBuildingBlock` config (env,
+// `EnvRegionProvider/EnvRegionCode` config (env,
 // per Inviolable Principle #4) — `CATALYST_HOST_CLUSTER` is the Sovereign
 // FQDN on a provisioned Sovereign (e.g. `omantel.biz`). The provider is
 // the CLOUD_PROVIDER of the Sovereign and has no default: when it is
@@ -81,47 +81,44 @@ var envRegionCodePattern = regexp.MustCompile(`^[a-z]{3}[a-z0-9]?$`)
 
 // hostClusterPattern matches the canonical 4-segment host-cluster name
 // `{provider}-{region}-{bb}-{envType}` (NAMING §4.1) so we can pull the
-// real provider/region/buildingBlock off `r.HostCluster` when it is one
+// real provider/region off `r.HostCluster` when it is one
 // (Hetzner). On Huawei `CATALYST_HOST_CLUSTER` is the Sovereign FQDN
 // (e.g. `omantel.biz`) which does NOT match — we then fall back to the
-// configured triple. region is checked against envRegionCodePattern, bb
-// against the CRD enum, provider against the CRD pattern.
+// configured pair. region is checked against envRegionCodePattern,
+// provider against the CRD pattern; the bb segment is not read.
 var hostClusterPattern = regexp.MustCompile(`^([a-z][a-z0-9]*)-([a-z]{3}[a-z0-9]?)-([a-z]{3})-([a-z]{2,5})$`)
 
 // envProviderPattern mirrors the Environment CRD provider pattern: a
 // provider pack name (infra/providers/<name>). No list of providers.
 var envProviderPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{1,30}$`)
 
-// envBuildingBlockAllowed mirrors the Environment CRD buildingBlock enum.
-var envBuildingBlockAllowed = map[string]bool{"rtz": true, "dmz": true, "mgt": true}
-
 // envEnvTypeAllowed mirrors the Environment CRD envType enum.
 var envEnvTypeAllowed = map[string]bool{"prod": true, "stg": true, "uat": true, "dev": true, "poc": true}
 
-// envRegionDefaults resolves the (provider, region, buildingBlock) triple
+// envRegionDefaults resolves the (provider, region) pair
 // the ensured Environment's single region carries. Preference order:
 //
 //  1. parse `r.HostCluster` if it is a canonical
-//     `{provider}-{region}-{bb}-{envType}` name with valid enum/region
+//     `{provider}-{region}-{bb}-{envType}` name with valid provider/region
 //     segments (Hetzner / the qa-fixture format) — the most precise source.
-//  2. fall back to the controller-configured triple
-//     (EnvRegionProvider/EnvRegionCode/EnvRegionBuildingBlock); region
-//     and building block default to mee/rtz when unset, the provider has
+//  2. fall back to the controller-configured pair
+//     (EnvRegionProvider/EnvRegionCode); region
+//     defaults to mee when unset, the provider has
 //     no default.
 //
-// region matches envRegionCodePattern and buildingBlock is in its enum.
+// region matches envRegionCodePattern.
 // provider matches envProviderPattern, or is empty when the configured
 // provider is empty or does not match it.
-func (r *Reconciler) envRegionDefaults() (provider, region, bb string) {
+func (r *Reconciler) envRegionDefaults() (provider, region string) {
 	// (1) Try the host-cluster name.
 	if m := hostClusterPattern.FindStringSubmatch(r.HostCluster); m != nil {
-		p, reg, block := m[1], m[2], m[3]
-		if envProviderPattern.MatchString(p) && envRegionCodePattern.MatchString(reg) && envBuildingBlockAllowed[block] {
-			return p, reg, block
+		p, reg := m[1], m[2]
+		if envProviderPattern.MatchString(p) && envRegionCodePattern.MatchString(reg) {
+			return p, reg
 		}
 	}
 
-	// (2) Configured triple. The provider is never defaulted.
+	// (2) Configured pair. The provider is never defaulted.
 	provider = strings.ToLower(strings.TrimSpace(r.EnvRegionProvider))
 	if !envProviderPattern.MatchString(provider) {
 		provider = ""
@@ -130,11 +127,7 @@ func (r *Reconciler) envRegionDefaults() (provider, region, bb string) {
 	if !envRegionCodePattern.MatchString(region) {
 		region = "mee"
 	}
-	bb = strings.ToLower(strings.TrimSpace(r.EnvRegionBuildingBlock))
-	if !envBuildingBlockAllowed[bb] {
-		bb = "rtz"
-	}
-	return provider, region, bb
+	return provider, region
 }
 
 // environmentEnvType returns the env_type the ensured Environment uses.
@@ -177,17 +170,14 @@ func (r *Reconciler) ensureEnvironment(ctx context.Context, org *orgapi.Organiza
 		return fmt.Errorf("get Environment %q: %w", name, err)
 	}
 
-	provider, region, bb := r.envRegionDefaults()
+	provider, region := r.envRegionDefaults()
 
 	// hostCluster override: when r.HostCluster is set use it verbatim so
 	// the environment-controller binds the REAL host cluster (Sovereign
 	// FQDN or the canonical 4-segment name) rather than re-deriving
-	// `{provider}-{region}-{bb}-{envType}` from the cosmetic triple. An
-	// unknown provider is left out, never guessed.
-	regionObj := map[string]any{
-		"region":        region,
-		"buildingBlock": bb,
-	}
+	// it from the region fields. An unknown provider is left out, never
+	// guessed; no buildingBlock is written.
+	regionObj := map[string]any{"region": region}
 	if provider != "" {
 		regionObj["provider"] = provider
 	}
@@ -232,7 +222,6 @@ func (r *Reconciler) ensureEnvironment(ctx context.Context, org *orgapi.Organiza
 		"envType", envType,
 		"provider", provider,
 		"region", region,
-		"buildingBlock", bb,
 		"hostCluster", r.HostCluster)
 	return nil
 }
