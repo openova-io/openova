@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T21:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-29T21:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
 | 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
 | 2026-11-29T20:05 | [#9266](https://github.com/openova-io/openova/pull/9266) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:48 | [#9265](https://github.com/openova-io/openova/pull/9265) | #7087 | docs(ledger): plan update |
@@ -316,6 +317,7 @@ flowchart LR
 | 2026-11-29T17:48 | [#9253](https://github.com/openova-io/openova/pull/9253) | #7087 | docs(ledger): plan update |
 | 2026-11-29T13:09 | [#9252](https://github.com/openova-io/openova/pull/9252) | #9251 | refactor(powerdns-admin): the Flask key is a mounted value o |
 | 2026-11-29T12:36 | [#9250](https://github.com/openova-io/openova/pull/9250) | #7087 | docs(ledger): plan update |
+| 2026-11-29T21:38 | [#9249](https://github.com/openova-io/openova/pull/9249) | #8787 | feat(model-gateway): chart bp-model-gateway with the gateway |
 | 2026-11-29T12:31 | [#9248](https://github.com/openova-io/openova/pull/9248) | #9243 | fix(billing): checkout books exact amounts in the wallet (BS |
 | 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
 | 2026-11-29T11:11 | [#9242](https://github.com/openova-io/openova/pull/9242) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-29T09:31 | [#9220](https://github.com/openova-io/openova/pull/9220) | #9216 | test(application): every HelmRelease rendered for an Applica |
 | 2026-11-29T08:39 | [#9217](https://github.com/openova-io/openova/pull/9217) | #7087 | docs(ledger): plan update |
 | 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
-| 2026-11-29T08:14 | [#9214](https://github.com/openova-io/openova/pull/9214) | #7087 | docs(ledger): plan update |
-| 2026-11-29T08:24 | [#9213](https://github.com/openova-io/openova/pull/9213) | #9212 | feat(provider): the reference cloud pack creates one managed |
 
 ---
 
