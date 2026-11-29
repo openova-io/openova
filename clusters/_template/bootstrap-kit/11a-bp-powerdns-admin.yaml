@@ -96,6 +96,12 @@ spec:
       namespace: flux-system
     - name: bp-gateway-api
       namespace: flux-system
+    # bp-secrets-store-csi (SEC-236): the chart renders SecretProviderClass
+    # powerdns-admin, a kind of the Secrets Store CSI driver, and the PDA Pod
+    # mounts its Flask key through it from bp-openbao, on which the driver
+    # depends. Before them an install fails with `no matches for kind`.
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-powerdns-admin

@@ -56,7 +56,14 @@ spec:
         # admission DENIES the Deployment — caught on the hw126 fresh prov,
         # the first time bp-powerdns-admin ever reached kyverno admission.
         policy.cilium.io/enforced: "true"
+      annotations:
+        # SEC-236: the store path of the mounted Flask key; raising its
+        # epoch changes this annotation, so the Pod rolls onto the new value.
+        secrets.openova.io/flask-secret-key: {{ include "bp-powerdns-admin.flaskKeyPath" . | quote }}
     spec:
+      # SEC-236: the identity the mounted Flask key is bound to
+      # (templates/generated-secrets.yaml).
+      serviceAccountName: {{ (index .Values.generatedSecrets "flask-secret-key").serviceAccount }}
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
       {{- with .Values.image.pullSecrets }}
@@ -220,12 +227,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.databaseSecret.name | default "pda-database-secret" }}
                   key: {{ .Values.databaseSecret.passwordKey | default "password" }}
-            # ─── Flask SECRET_KEY ─────────────────────────────────────
-            - name: SECRET_KEY
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.flaskSecretKey.secretName | default "pda-flask-key" }}
-                  key: SECRET_KEY
+            # ─── Flask SECRET_KEY (SEC-236) ───────────────────────────
+            # Route 2 of injection: the image's settings loader
+            # (powerdnsadmin/lib/settings.py load_environment) reads
+            # <KEY>_FILE for every setting it knows, secret_key among
+            # them, and refuses SECRET_KEY beside it. The file is the
+            # mounted value of templates/generated-secrets.yaml.
+            - name: SECRET_KEY_FILE
+              value: /var/run/secrets/openova/flask-secret-key
             # ─── PowerDNS backend ────────────────────────────────────
             - name: PDNS_VERSION
               value: {{ .Values.pdns.version | default "4.7" | quote }}
@@ -303,6 +312,9 @@ spec:
               mountPath: /tmp
             - name: app-upload
               mountPath: /app/upload
+            - name: openova-secrets
+              mountPath: /var/run/secrets/openova
+              readOnly: true
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           readinessProbe:
@@ -326,6 +338,14 @@ spec:
         - name: app-upload
           emptyDir:
             sizeLimit: 64Mi
+        # SEC-236: the Flask key from OpenBao, mounted by the Secrets Store
+        # CSI driver through SecretProviderClass powerdns-admin.
+        - name: openova-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: powerdns-admin
         {{- if .Values.sso.enabled }}
         {{- $oidcGate := .Values.sso.oidcReadinessGate | default dict }}
         {{- $oidcGateOn := or (not (hasKey $oidcGate "enabled")) $oidcGate.enabled }}

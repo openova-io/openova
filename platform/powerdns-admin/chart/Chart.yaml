@@ -195,4 +195,14 @@ annotations:
   # blueprint-release umbrella-shape gate (issue #181 +
   # docs/BLUEPRINT-AUTHORING.md §11.1) accepts no-upstream charts.
   catalyst.openova.io/no-upstream: "true"
-  catalyst.openova.io/depends-on: "bp-powerdns,bp-cnpg,bp-keycloak,bp-sso-bridge,bp-external-secrets-stores,bp-reflector,bp-gateway-api"
+  catalyst.openova.io/depends-on: "bp-powerdns,bp-cnpg,bp-keycloak,bp-sso-bridge,bp-external-secrets-stores,bp-reflector,bp-gateway-api,bp-secrets-store-csi"
+
+# The one dependency is a LIBRARY (SEC-236): platform/secrets-lib, the one
+# way a chart declares its secrets (templates/generated-secrets.yaml). It
+# renders nothing on its own; `helm dependency build` vendors it into charts/
+# (gitignored) and into the packaged artifact, and Helm refuses to render
+# this chart before that build ran.
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
