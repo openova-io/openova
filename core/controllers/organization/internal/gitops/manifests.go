@@ -1595,6 +1595,28 @@ spec:
     # path that the vcluster-gated baseline could never deliver in time.
     - toEndpoints:
         - {}
+    # THE SECRETS STORE (SEC-265): the seed and birth Jobs of the secrets
+    # library (platform/secrets-lib) log in and write at OpenBao on 8200, here
+    # at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc, which
+    # ClusterMesh routes to that region's server Pods. The cluster label term
+    # keeps Cilium from narrowing the selector to the local cluster (the
+    # selector of the store's own egress to its peers,
+    # platform/openbao/chart/templates/peer-trust.yaml). Only the server Pods,
+    # only 8200. The pods the vCluster syncs stay closed to the store: the
+    # organization fence (org-fence.yaml) denies them egress to every namespace
+    # but this one and OrgFenceAllowNamespaces, and a deny wins.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: openbao
+            k8s:app.kubernetes.io/name: openbao
+            k8s:component: server
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8200"
+              protocol: TCP
 `
 
 // networkPolicyDoc is the apps-tree filename for the default-deny +
