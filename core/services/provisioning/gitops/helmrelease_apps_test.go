@@ -151,29 +151,23 @@ func TestFunnelCart_HRApps_NoDeploymentNoHostIngress(t *testing.T) {
 }
 
 // TestFunnelCart_HRApps_KubeConfigEveryPlan — the HR-level kubeConfig is a
-// property of the app, never of the plan. The customer-scope stalwart-mail
-// installs the chart INTO the Org vcluster via the tenant-<slug>-kubeconfig
-// mirror on EVERY plan (#4292); the platform stack (openclaw, and the newapi
-// it implies) installs on the host `<slug>` namespace on every plan, with no
-// kubeConfig (hostPlacedHelmReleaseApps).
+// property of the app, never of the plan. The platform stack (openclaw, and
+// the newapi it implies) and the mail server stalwart-mail install on the host
+// `<slug>` namespace on every plan, with no kubeConfig
+// (hostPlacedHelmReleaseApps): bp-stalwart-tenant's ExternalSecret
+// stalwart-admin needs SecretStore openbao, which only the host namespace
+// holds (SEC-242).
 func TestFunnelCart_HRApps_KubeConfigEveryPlan(t *testing.T) {
 	for _, plan := range []string{"m", "s", "free", ""} {
 		out := cartOrgFor(t, "acme", plan, []string{"openclaw", "stalwart-mail"})
-		body := out[testBasePath+"/acme/app-stalwart-mail.yaml"]
-		if !strings.Contains(body, "kubeConfig:") {
-			t.Errorf("plan=%q app-stalwart-mail.yaml MUST carry an HR-level kubeConfig — the customer's apps install INTO the vCluster (#4292):\n%s", plan, body)
-		}
-		if !strings.Contains(body, "name: tenant-acme-kubeconfig") {
-			t.Errorf("plan=%q app-stalwart-mail.yaml kubeConfig must reference the tenant-<slug>-kubeconfig mirror:\n%s", plan, body)
-		}
-		for _, f := range []string{"app-openclaw.yaml", "app-newapi.yaml"} {
+		for _, f := range []string{"app-openclaw.yaml", "app-newapi.yaml", "app-stalwart-mail.yaml"} {
 			body := out[testBasePath+"/acme/"+f]
 			if body == "" {
 				t.Errorf("plan=%q %s missing", plan, f)
 				continue
 			}
 			if strings.Contains(body, "kubeConfig:") || strings.Contains(body, "tenant-acme-kubeconfig") {
-				t.Errorf("plan=%q %s MUST NOT carry a kubeConfig — the platform stack installs on the host namespace:\n%s", plan, f, body)
+				t.Errorf("plan=%q %s MUST NOT carry a kubeConfig — it installs on the host namespace:\n%s", plan, f, body)
 			}
 		}
 	}
@@ -204,19 +198,19 @@ func TestFunnelCart_HRApps_HostnamesUseParentDomain(t *testing.T) {
 	}
 }
 
-// TestFunnelCart_Stalwart_LiveConvergedSettings — the #4307/#4246 settings the
-// live demo Org proved are required must be present: disableWait (so the OIDC
-// setup Job runs before the 15m budget burns) + admin.externalSecret:false (so
-// the chart auto-provisions ADMIN_PASSWORD; nothing seeds OpenBao on a fresh
-// funnel Org).
+// TestFunnelCart_Stalwart_LiveConvergedSettings — the #4307 setting the live
+// demo Org proved is required must be present: disableWait (so the OIDC setup
+// Job runs before the 15m budget burns). The HR passes no admin block: the
+// chart no longer reads admin.* (SEC-242, its seed Job and ExternalSecret
+// stalwart-admin carry the password), so a value there would be dead.
 func TestFunnelCart_Stalwart_LiveConvergedSettings(t *testing.T) {
 	out := cartOrgFor(t, "acme", "m", []string{"stalwart-mail"})
 	stalwart := out[testBasePath+"/acme/app-stalwart-mail.yaml"]
 	if !strings.Contains(stalwart, "disableWait: true") {
 		t.Errorf("stalwart HR must set disableWait (#4307) so the OIDC setup Job runs:\n%s", stalwart)
 	}
-	if !strings.Contains(stalwart, "externalSecret:\n        enabled: false") {
-		t.Errorf("stalwart HR must disable admin.externalSecret (#4246) so the chart auto-provisions ADMIN_PASSWORD:\n%s", stalwart)
+	if strings.Contains(stalwart, "\n    admin:") || strings.Contains(stalwart, "externalSecret:") {
+		t.Errorf("stalwart HR must pass no admin block: bp-stalwart-tenant no longer reads admin.* (SEC-242):\n%s", stalwart)
 	}
 }
 

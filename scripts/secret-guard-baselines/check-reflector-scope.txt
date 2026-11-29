@@ -12,7 +12,6 @@ platform/newapi/chart/templates/sso-externalsecret.yaml:1
 platform/oidc-gate/chart/templates/instances.yaml:1
 platform/openbao/chart/templates/sso-oauth-source-externalsecret.yaml:1
 platform/powerdns-admin/chart/templates/sso-oauth-source-externalsecret.yaml:1
-platform/stalwart-tenant/chart/templates/admin-externalsecret.yaml:1
 platform/stalwart-tenant/chart/templates/oidc-externalsecret.yaml:1
 platform/temporal/chart/templates/sso-externalsecret.yaml:1
 products/agenity/chart/templates/oidc-gate.yaml:1

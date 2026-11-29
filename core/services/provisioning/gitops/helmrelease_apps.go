@@ -34,12 +34,9 @@ import (
 // products/catalyst/bootstrap/api/internal/handler/organization_gitops.go
 // (orgTenantBPOpenClaw / orgTenantBPStalwart) — directly from the generic
 // generator. The HRs are HOST files (helm-controller runs on the host, NOT
-// inside a per-Org vCluster — #3055). The per-Organization platform stack
-// (newapi, openclaw, agenity) installs on the host `<slug>` namespace, where
-// the APIs its charts need are served (hostPlacedHelmReleaseApps); the
-// customer-scope app stalwart-mail installs INTO the Org vCluster via the
-// same HR-level kubeConfig mechanism generateCNPGPair uses for its replica
-// side — the `tenant-<slug>-kubeconfig` mirror. Each HR ships its own bp-*
+// inside a per-Org vCluster — #3055). Every one of them installs on the host
+// `<slug>` namespace, where the APIs its chart needs are served
+// (hostPlacedHelmReleaseApps). Each HR ships its own bp-*
 // HelmRepository (flux-system) so a fresh funnel Org resolves the sourceRef
 // without the org-controller having to seed it.
 //
@@ -76,9 +73,9 @@ func isHelmReleaseApp(slug string) bool {
 
 // hostPlacedHelmReleaseApps are the HelmRelease-shaped apps that install on
 // the HOST `<slug>` namespace — no spec.kubeConfig — instead of INTO the
-// Organization's vCluster. They are the per-Organization platform stack: the
-// same three releases core/controllers/organization/internal/gitops/
-// platform_scope.go recognises (bp-newapi, bp-openclaw, bp-agenity).
+// Organization's vCluster: the per-Organization platform stack (the three
+// releases core/controllers/organization/internal/gitops/platform_scope.go
+// recognises: bp-newapi, bp-openclaw, bp-agenity) and the mail server.
 //
 // THE DEFECT THIS CLOSES (gate run of 21 Nov 2026 on hw307, check BSS-G01
 // step 6, both runs). An Organization that bought the smallest plan with
@@ -124,13 +121,20 @@ func isHelmReleaseApp(slug string) bool {
 // "") rendered these HelmReleases with no kubeConfig, on the host. That
 // commit made the vCluster kubeConfig unconditional for every HelmRelease
 // app; for the larger plans bp-newapi had never had a database in the
-// vCluster at all. The customer's own applications still install into the
-// vCluster: stalwart-mail is the customer-scope HelmRelease app and keeps the
-// kubeConfig.
+// vCluster at all.
+//
+// stalwart-mail is the customer-scope HelmRelease app and installs on the host
+// too (SEC-242): bp-stalwart-tenant renders the secrets library's seed Job and
+// the ExternalSecret stalwart-admin on SecretStore openbao, which exist only in
+// the host `<slug>` namespace (the Organization controller's eso-stores.yaml);
+// the vCluster serves no external-secrets.io kind. The Application path
+// already installs it there (platform/stalwart-tenant/blueprint.yaml, an
+// empty placement tier).
 var hostPlacedHelmReleaseApps = map[string]bool{
-	"newapi":   true,
-	"openclaw": true,
-	"agenity":  true,
+	"newapi":        true,
+	"openclaw":      true,
+	"agenity":       true,
+	"stalwart-mail": true,
 }
 
 // HelmReleaseAppInstallsOnHost reports whether a HelmRelease-shaped app
@@ -235,9 +239,9 @@ type helmReleaseAppOpts struct {
 	// kubeSecret, when non-empty, is the flux-system Secret holding the Org
 	// vCluster kubeconfig (`tenant-<slug>-kubeconfig`): the host
 	// helm-controller then installs the chart INTO the vcluster. The funnel
-	// sets it for the customer-scope apps (stalwart-mail). Empty renders no
-	// kubeConfig block and the HR installs on the host `<slug>` ns: the shape
-	// of the per-Organization platform stack (hostPlacedHelmReleaseApps).
+	// sets it for a HelmRelease app not in hostPlacedHelmReleaseApps (none
+	// today). Empty renders no kubeConfig block and the HR installs on the
+	// host `<slug>` ns.
 	kubeSecret string
 	// sharedRealmIssuer, when non-empty, is the resolvable SHARED-realm OIDC
 	// issuer (`https://auth.<sovereign-fqdn>/realms/sovereign`) the HR templates
@@ -673,8 +677,8 @@ spec:
 
 // generateStalwartHR mirrors orgTenantBPStalwart (#4307) for the generic
 // funnel path: the per-Org Stalwart mail server, SSO-wired to the per-tenant
-// Keycloak realm, exposed via the dedicated console Gateway. disableWait +
-// admin.externalSecret:false carry the #4307/#4246 live-converged settings.
+// Keycloak realm, exposed via the dedicated console Gateway. disableWait
+// carries the #4307 live-converged setting.
 func generateStalwartHR(opt helmReleaseAppOpts) string {
 	mailHost := fmt.Sprintf("mail.%s.%s", opt.slug, opt.parentDomain)
 	primaryDomain := fmt.Sprintf("%s.%s", opt.slug, opt.parentDomain)
@@ -698,9 +702,8 @@ func generateStalwartHR(opt helmReleaseAppOpts) string {
 # disableWait (#4307): the StatefulSet mounts stalwart-tls NON-optionally and
 # blocks at ContainerCreating until cert-manager issues the mail.<host> leaf;
 # without disableWait the install burns its 15m budget before the OIDC setup
-# Job (a Helm hook) ever runs. admin.externalSecret:false (#4246): nothing
-# seeds OpenBao at the admin path on a fresh per-Org install, so let the chart
-# auto-provision a persistent random ADMIN_PASSWORD.
+# Job (a Helm hook) ever runs. Installed on the host namespace, where its
+# ExternalSecret stalwart-admin finds SecretStore openbao (SEC-242).
 %s
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -751,9 +754,6 @@ spec:
       realmURL: %s
       clientID: stalwart
       clientSecretName: stalwart-oidc-client-secret
-    admin:
-      externalSecret:
-        enabled: false
     mailboxProvisioner:
       setupJob:
         enabled: true

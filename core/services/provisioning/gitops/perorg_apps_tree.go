@@ -89,9 +89,9 @@ var perOrgHostAppsBaselineDocs = []string{
 //   - the host-scoped HelmRelease-shaped apps `<basePath>/<slug>/app-<x>.yaml`
 //     (openclaw / stalwart-mail / newapi) → `vcluster/host-apps/app-<x>.yaml`,
 //     for EVERY plan (#5423, made unconditional by #4292). Each HR file then
-//     carries its own placement: no kubeConfig for the platform stack, which
-//     installs on the host `<slug>` ns, and the vCluster kubeConfig for the
-//     customer-scope app (hostPlacedHelmReleaseApps). The file itself must
+//     carries its own placement: no kubeConfig for the platform stack and the
+//     mail server, which install on the host `<slug>` ns
+//     (hostPlacedHelmReleaseApps). The file itself must
 //     never sit in `vcluster/apps/`: the org-controller
 //     gives the apps Kustomization a `kubeConfig.secretRef` for every
 //     Organization, so it applies INTO the Org vcluster — which registers no
@@ -184,10 +184,9 @@ func (g *ManifestGenerator) GeneratePerOrgAppsTree(slug, planSlug string, appSlu
 // Deployment-shaped apps run natively in the host `<slug>` ns. HelmRelease-
 // shaped apps are skipped: none syncs a `<app>-x-…-x-vcluster` Service, so a
 // route to that name would 404. The per-Organization platform stack (openclaw,
-// newapi, agenity) installs on the host (hostPlacedHelmReleaseApps), so its
-// charts' own HTTPRoutes are host objects parented to the same gateway; the
-// route of stalwart-mail, which installs into the vCluster, does not reach the
-// host (a known gap, not closed here). Shareable DB slugs (mysql/postgres/
+// newapi, agenity) and stalwart-mail install on the host
+// (hostPlacedHelmReleaseApps), so their charts' own HTTPRoutes are host
+// objects parented to the same gateway. Shareable DB slugs (mysql/postgres/
 // redis) are never externally routed and are skipped too.
 //
 // Returns the file map (paths relative to the per-Org repo root) and the sorted

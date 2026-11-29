@@ -41,7 +41,7 @@ name: bp-stalwart-tenant
 # required OIDC_CLIENT_SECRET secretKeyRef → CreateContainerConfigError → Pod
 # never started; the live #4307/#4272 final blocker on a cart Org).
 #   - New templates/oidc-client-secret.yaml: lookup-or-generate the client_
-#     secret Secret (mirrors this chart's admin-secret.yaml auto-provision),
+#     secret Secret (the shape of the former admin-secret.yaml, gone in SEC-242),
 #     emitting BOTH `OIDC_CLIENT_SECRET` + `client-secret` keys with
 #     helm.sh/resource-policy: keep so bp-keycloak's configmap-tenant-realm.yaml
 #     (when a per-Org realm IS installed) or the oidcExternalSecret can land the
@@ -240,9 +240,9 @@ description: |
   Connects to:
     - bp-keycloak           (per-Org-vcluster Keycloak realm — OIDC SSO
                              for webmail and admin API)
-    - bp-external-secrets   (admin password + JMAP/IMAP signing material;
-                             remoteRef under
-                             kv/sovereign/<sov>/stalwart/<tenant>/admin)
+    - bp-external-secrets   (admin password: ExternalSecret stalwart-admin
+                             on SecretStore openbao of the namespace,
+                             seeded by the secrets library Job)
     - bp-cert-manager       (TLS for mail.<org-domain> webmail Ingress
                              via cert-manager ClusterIssuer)
     - bp-powerdns           (free-subdomain mode: chart records DKIM/SPF/
@@ -281,10 +281,18 @@ maintainers:
 # — every umbrella MUST declare at least one dependency. `common` is a
 # tiny library chart (helper templates only, zero runtime resources) and
 # contributes nothing to the rendered manifests of bp-stalwart-tenant.
+#
+# The second dependency is a LIBRARY (SEC-242): platform/secrets-lib, the one
+# way a chart declares its secrets (templates/generated-secrets.yaml). It
+# renders nothing on its own; `helm dependency build` vendors it into charts/
+# (gitignored) and into the packaged artifact.
 dependencies:
   - name: common
     version: "0.1.3"
     repository: "https://sigstore.github.io/helm-charts"
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
 
 annotations:
   # #2935 (2026-06-03): Blueprint-Release hollow-chart guard exemption.

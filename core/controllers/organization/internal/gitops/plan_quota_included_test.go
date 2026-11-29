@@ -265,8 +265,8 @@ func includedByName(t *testing.T) (map[string]platformStackWorkload, map[string]
 	if len(pods) != 4 || len(includedStack) != 4 {
 		t.Fatalf("includedStack has %d rows (%d names), this test pins 4 — add the new row's source pin here", len(includedStack), len(pods))
 	}
-	if len(hooks) != 4 || len(includedTransients) != 4 {
-		t.Fatalf("includedTransients has %d rows (%d names), this test pins 4 — add the new row's source pin here", len(includedTransients), len(hooks))
+	if len(hooks) != 5 || len(includedTransients) != 5 {
+		t.Fatalf("includedTransients has %d rows (%d names), this test pins 5 — add the new row's source pin here", len(includedTransients), len(hooks))
 	}
 	return pods, hooks
 }
@@ -434,6 +434,19 @@ func TestIncludedStack_PinnedToSources(t *testing.T) {
 	}
 	pinShape(t, "stalwart setup", setup.Containers[0], shapeAt(t, st, "mailboxProvisioner", "setupJob", "resources"))
 	pinShape(t, "stalwart setup (purchase)", setup.Containers[0], fig["stalwart-setup"])
+
+	// The seed Job of the secrets library (SEC-242), sized inline there.
+	seed := hooks["secrets-seed-<hash>"]
+	gen := readRepo(t, "platform", "stalwart-tenant", "chart", "templates", "generated-secrets.yaml")
+	lib := readRepo(t, "platform", "secrets-lib", "chart", "templates", "_generated-secrets.tpl")
+	if !strings.Contains(gen, `include "openova.generatedSecrets"`) || !strings.Contains(lib, `(dict "prefix" "secrets-seed"`) {
+		t.Errorf("bp-stalwart-tenant no longer renders the library's secrets-seed Job — re-derive includedTransients")
+	}
+	namesEqual(t, "secrets seed", podSpecContainerNames(t, lib, "_generated-secrets.tpl"), []string{"birth"})
+	if len(seed.Containers) != 1 || len(seed.Inits) != 0 {
+		t.Fatalf("secrets seed: modelled as %d containers / %d inits", len(seed.Containers), len(seed.Inits))
+	}
+	pinShape(t, "secrets seed", seed.Containers[0], looseInlineShape(t, "secrets seed birth", strings.ReplaceAll(containerBlock(t, lib, "birth"), `"`, "")))
 
 	for _, w := range includedStack {
 		if w.Source == "" {

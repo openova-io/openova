@@ -33,7 +33,7 @@ Cost: **mail-server resources multiply by N Organizations**. Each install = 1 sm
 | `ConfigMap` (config) | Stalwart bootstrap `config.toml` — applied when RocksDB is empty |
 | `ConfigMap` (webmail domain-seed) | SnappyMail `<domain>.json` pre-seeding this Stalwart as the default login domain |
 | `ConfigMap` (dns-records-required) | MX/SPF/DKIM/DMARC the Org admin must publish — surfaced by unified-rbac UI |
-| `ExternalSecret` (admin) | Pulls Stalwart admin password from OpenBao |
+| `ExternalSecret` + seed `Job` (admin) | Secret `stalwart-admin`: the admin password, a value of the secret store through `platform/secrets-lib` (`generatedSecrets.stalwart-admin`), seeded from the Secret that holds it before (SEC-242) |
 | `ExternalSecret` (oidc) | Pulls Keycloak client secret from OpenBao |
 | `Job` (post-install) | Bootstraps admin principal + send-allow row (idempotent) |
 | `NetworkPolicy` | Default-deny + explicit allows for SMTP/IMAP/webmail/Keycloak/PowerDNS/DNS/outbound SMTP |
@@ -126,11 +126,6 @@ keycloak:
   oidcExternalSecret:
     remoteRef:
       key: "sovereign/omantel.omani.works/stalwart/acme/oidc"
-
-admin:
-  externalSecret:
-    remoteRef:
-      key: "sovereign/omantel.omani.works/stalwart/acme/admin"
 
 dns:
   powerdns:

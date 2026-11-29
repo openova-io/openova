@@ -114,7 +114,10 @@ var includedStack = []platformStackWorkload{
 }
 
 // includedTransients are the hook pods of the given applications: every
-// post-install and post-upgrade hook their charts render.
+// post-install and post-upgrade hook their charts render, and the seed Job
+// bp-stalwart-tenant renders through the secrets library (SEC-242): not a
+// hook, but a Job of the release whose pod runs only while an install, or an
+// upgrade that changes its plan, runs.
 var includedTransients = []platformTransient{
 	{
 		Name: "<release>-bp-wordpress-tenant-oidc-config", Release: "wordpress-tenant",
@@ -136,6 +139,11 @@ var includedTransients = []platformTransient{
 		Name: "<release>-bp-stalwart-tenant-setup", Release: "stalwart-tenant",
 		Source:     "organization_gitops.go orgTenantBPStalwart values.mailboxProvisioner.setupJob.resources = purchasedWorkloads \"stalwart-setup\" (platform/stalwart-tenant/chart/templates/mailbox-provision-job.yaml, post-install/post-upgrade hook)",
 		Containers: []containerShape{{RequestsCPU: "17m", RequestsMemory: "22Mi", LimitsCPU: "100m", LimitsMemory: "64Mi"}},
+	},
+	{
+		Name: "secrets-seed-<hash>", Release: "stalwart-tenant",
+		Source:     "platform/stalwart-tenant/chart/templates/generated-secrets.yaml openova.generatedSecrets: the birth container of platform/secrets-lib/chart/templates/_generated-secrets.tpl (inline)",
+		Containers: []containerShape{{RequestsCPU: "10m", RequestsMemory: "16Mi", LimitsCPU: "200m", LimitsMemory: "64Mi"}},
 	},
 }
 
