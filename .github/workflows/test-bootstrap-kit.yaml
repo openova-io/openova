@@ -230,6 +230,17 @@ jobs:
           pip install pyyaml --quiet 2>/dev/null || true
           bash platform/newapi/chart/tests/5612-slot80-session-carrier-render.sh
 
+      - name: newapi waits for its Redis in the SHIPPING slot (FND-G04)
+        # NewAPI pings Redis once at start and stops with FATAL when it does not
+        # answer; the chart's wait-for-redis init container holds the start
+        # until it does. Whether that container renders, and which
+        # REDIS_CONN_STRING it asks, is decided by the slot's values
+        # (valkey.enabled, valkey.url / existingSecret, the placement that
+        # renders the Deployment at all), so the test renders from the REAL
+        # slot 80 and runs here too: chart/tests/*.sh run only for chart paths,
+        # and a slot-only edit would otherwise merge without it.
+        run: bash platform/newapi/chart/tests/redis-wait-render.sh
+
       - name: cilium Gateway-API controller survives a slow apiserver (#6255)
         # cilium-operator decides ONCE, at process start, whether to run its
         # Gateway-API controller, and gives up after a HARDCODED 30s (upstream
