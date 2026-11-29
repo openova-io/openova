@@ -1,0 +1,90 @@
+{{- include "model-gateway.validate" . }}
+{{- /*
+model-stub, primary region only and only while the back end stub is enabled:
+the scripted back end of the alias conformance-echo, for the gate checks that
+need no credential (the meter image, subcommand stub, on port 8081). It
+answers deterministically and holds no state.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) .Values.backends.stub.enabled }}
+{{- $addr := include "model-gateway.address" .Values.backends.stub.url | fromJson }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $addr.service }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-stub" "ctx" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: model
+      port: {{ int $addr.port }}
+      targetPort: model
+      protocol: TCP
+  selector:
+    {{- include "model-gateway.selectorLabels" (dict "name" "model-stub" "ctx" .) | nindent 4 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: model-stub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-stub" "ctx" .) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 1   # one replica: the old Pod may leave so the roll can finish (#6079)
+  selector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-stub" "ctx" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "model-gateway.labels" (dict "name" "model-stub" "ctx" .) | nindent 8 }}
+        policy.cilium.io/enforced: "true"
+    spec:
+      serviceAccountName: model-meter
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      imagePullSecrets:
+        {{- toYaml .Values.imagePullSecrets | nindent 8 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: model-stub
+          image: "{{ .Values.meter.image.repository }}@{{ .Values.meter.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          args: [stub]
+          ports:
+            - name: model
+              containerPort: 8081
+              protocol: TCP
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 128Mi
+          livenessProbe:
+            tcpSocket:
+              port: model
+            periodSeconds: 15
+          readinessProbe:
+            tcpSocket:
+              port: model
+            periodSeconds: 5
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+{{- end }}

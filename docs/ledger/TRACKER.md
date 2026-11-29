@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T20:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-29T23:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8893](https://github.com/openova-io/openova/issues/8893) | CMP-067 The kit's own workloads pass the enforced policies, and a guard proves i | Other |
-| [#8898](https://github.com/openova-io/openova/issues/8898) | NET-322 Class file, schema and conformance probe as a suite profile | Other |
 | [#8904](https://github.com/openova-io/openova/issues/8904) | CMP-078 Mutate policies to MutatingPolicy: app-label-mutate | Other |
 | [#8906](https://github.com/openova-io/openova/issues/8906) | FND-043 An acceptance loop of a ticket stops at its first failing pass | Other |
 | [#8910](https://github.com/openova-io/openova/issues/8910) | SOV-163 The platform repositories Job runs in the primary region only and stops  | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9262](https://github.com/openova-io/openova/issues/9262) | FND-203 One collector pipeline per cluster | Other |
 | [#9263](https://github.com/openova-io/openova/issues/9263) | NET-226 Organization controller stops writing buildingBlock | Other |
 | [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
+| [#9269](https://github.com/openova-io/openova/issues/9269) | CMP-081 ComplianceDecision: kind, admission rule, routes, effect on findings | Other |
+| [#9277](https://github.com/openova-io/openova/issues/9277) | SEC-249 The mail chart's TLS comes from the host's cert-manager | Other |
 
 ---
 
@@ -307,6 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T22:35 | [#9276](https://github.com/openova-io/openova/pull/9276) | #7087 | docs(ledger): plan update |
+| 2026-11-29T22:46 | [#9275](https://github.com/openova-io/openova/pull/9275) | #9147 | refactor(keycloak): the seven sign-on client secrets are gen |
+| 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
+| 2026-11-29T22:09 | [#9272](https://github.com/openova-io/openova/pull/9272) | #9256 | feat(api): simulation credential routes for a sovereign-admi |
+| 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
+| 2026-11-29T21:57 | [#9270](https://github.com/openova-io/openova/pull/9270) | #9257 | refactor(controllers): package offer, the default offer, and |
+| 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
+| 2026-11-29T20:05 | [#9266](https://github.com/openova-io/openova/pull/9266) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:48 | [#9265](https://github.com/openova-io/openova/pull/9265) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:09 | [#9261](https://github.com/openova-io/openova/pull/9261) | #7087 | docs(ledger): plan update |
 | 2026-11-29T18:15 | [#9255](https://github.com/openova-io/openova/pull/9255) | #7087 | docs(ledger): plan update |
@@ -314,6 +322,7 @@ flowchart LR
 | 2026-11-29T17:48 | [#9253](https://github.com/openova-io/openova/pull/9253) | #7087 | docs(ledger): plan update |
 | 2026-11-29T13:09 | [#9252](https://github.com/openova-io/openova/pull/9252) | #9251 | refactor(powerdns-admin): the Flask key is a mounted value o |
 | 2026-11-29T12:36 | [#9250](https://github.com/openova-io/openova/pull/9250) | #7087 | docs(ledger): plan update |
+| 2026-11-29T21:38 | [#9249](https://github.com/openova-io/openova/pull/9249) | #8787 | feat(model-gateway): chart bp-model-gateway with the gateway |
 | 2026-11-29T12:31 | [#9248](https://github.com/openova-io/openova/pull/9248) | #9243 | fix(billing): checkout books exact amounts in the wallet (BS |
 | 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
 | 2026-11-29T11:11 | [#9242](https://github.com/openova-io/openova/pull/9242) | #7087 | docs(ledger): plan update |
@@ -328,15 +337,6 @@ flowchart LR
 | 2026-11-29T09:23 | [#9226](https://github.com/openova-io/openova/pull/9226) | #7087 | docs(ledger): plan update |
 | 2026-11-29T09:49 | [#9225](https://github.com/openova-io/openova/pull/9225) | #9224 | feat(controllers): add the fleet intent path and its Kustomi |
 | 2026-11-29T09:10 | [#9223](https://github.com/openova-io/openova/pull/9223) | #7087 | docs(ledger): plan update |
-| 2026-11-29T19:34 | [#9222](https://github.com/openova-io/openova/pull/9222) | #9218 | fix(axon): data-URL image parts and json_schema response for |
-| 2026-11-29T09:25 | [#9221](https://github.com/openova-io/openova/pull/9221) | #9205 | fix(plan): a dependency counts as done when it is merged (FN |
-| 2026-11-29T09:31 | [#9220](https://github.com/openova-io/openova/pull/9220) | #9216 | test(application): every HelmRelease rendered for an Applica |
-| 2026-11-29T08:39 | [#9217](https://github.com/openova-io/openova/pull/9217) | #7087 | docs(ledger): plan update |
-| 2026-11-29T08:27 | [#9215](https://github.com/openova-io/openova/pull/9215) | #7087 | docs(ledger): plan update |
-| 2026-11-29T08:14 | [#9214](https://github.com/openova-io/openova/pull/9214) | #7087 | docs(ledger): plan update |
-| 2026-11-29T08:24 | [#9213](https://github.com/openova-io/openova/pull/9213) | #9212 | feat(provider): the reference cloud pack creates one managed |
-| 2026-11-29T07:45 | [#9211](https://github.com/openova-io/openova/pull/9211) | #7087 | docs(ledger): plan update |
-| 2026-11-29T07:57 | [#9210](https://github.com/openova-io/openova/pull/9210) | #7087 | docs(ledger): plan update |
 
 ---
 

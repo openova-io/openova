@@ -1,0 +1,129 @@
+{{- include "model-gateway.validate" . }}
+{{- /*
+The fence of the model plane, primary region only. Cilium (kit slot 01) is a
+dependency of slot 81.
+
+model-gateway (the proxy Pods): port 8080 from every Pod of every cluster of
+the mesh, which is where callers live (every region reaches the primary's
+gateway through its global Service; an Organization's vcluster Pods are host
+Pods). A rule that names no namespace would match this namespace alone, and
+one that names no cluster the local cluster alone, so the rule asks for both
+labels to exist.
+
+model-meter: port 8080 from the gateway's proxy Pods only, so no other Pod can
+assert an identity to the meter (docs/contracts/model-contract.md section 4);
+port 9090 from Prometheus Pods only (the ServiceMonitor). Egress: cluster DNS,
+the Pods behind each enabled back end's address, and the bus. Nothing else.
+
+model-stub: port 8081 from the meter Pods only.
+
+The kubelet's probes and kubectl port-forward come from the node and are not
+judged by these rules.
+*/ -}}
+{{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
+{{- $nats := include "model-gateway.address" .Values.meter.natsURL | fromJson }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: model-gateway
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-gateway" "ctx" .) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "model-gateway.proxyLabel" . | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: model-meter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "model-gateway.proxyLabel" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - fromEndpoints:
+        - matchLabels:
+            k8s:app.kubernetes.io/name: prometheus
+          matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "9090"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    {{- range (include "model-gateway.enabledBackends" . | fromJsonArray) }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .address.namespace }}
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: {{ .address.port | quote }}
+              protocol: TCP
+    {{- end }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $nats.namespace }}
+      toPorts:
+        - ports:
+            - port: {{ $nats.port | quote }}
+              protocol: TCP
+{{- if .Values.backends.stub.enabled }}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: model-stub
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-stub" "ctx" .) | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "model-gateway.selectorLabels" (dict "name" "model-stub" "ctx" .) | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+{{- end }}
+{{- end }}

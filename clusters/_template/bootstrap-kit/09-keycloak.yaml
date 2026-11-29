@@ -85,6 +85,14 @@ spec:
     # bp-gitea slot 10 + bp-harbor slot 19 already carry).
     - name: bp-postgres-shared
       namespace: flux-system
+    # SEC-221: the chart renders the sign-on client secrets as External
+    # Secrets objects (SecretStore, Password, PushSecret, ExternalSecret) of
+    # platform/secrets-lib. Their kinds come from bp-external-secrets (slot
+    # 15) and the peer stores the primary pushes to from this release; slot
+    # 15a waits for both. No cycle: 15a's chain (bp-external-secrets,
+    # bp-openbao, and theirs) never reaches bp-keycloak.
+    - name: bp-external-secrets-stores
+      namespace: flux-system
   chart:
     spec:
       chart: bp-keycloak
@@ -343,6 +351,15 @@ spec:
         name: bp-keycloak
         namespace: flux-system
     sovereignFQDN: ${SOVEREIGN_FQDN}
+    # SEC-221: where the sign-on client secrets are born. The regions share
+    # one realm, so the primary region generates each value and pushes it to
+    # every peer's store too; a secondary reads it (bp-keycloak.secretRegions).
+    # The same registry inputs slot 15a gives bp-external-secrets-stores.
+    # MUST stay quoted: SOVEREIGN_REGIONS_JSON is a JSON array string.
+    secretRegions:
+      selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+      regions: '${SOVEREIGN_REGIONS_JSON:-}'
+      regionRole: ${SOVEREIGN_REGION_ROLE:=primary}
     # SEC-060: an install without the salt of valuesFrom below fails; an
     # upgrade of a release installed before the salt existed does not.
     sso:

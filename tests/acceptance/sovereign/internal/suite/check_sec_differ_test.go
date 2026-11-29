@@ -173,10 +173,16 @@ func TestSecDifferRealChart(t *testing.T) {
 	if err := os.CopyFS(chart, os.DirFS("../../../../../platform/keycloak/chart")); err != nil {
 		t.Fatal(err)
 	}
-	if vendored, _ := filepath.Glob(filepath.Join(chart, "charts", "*.tgz")); len(vendored) == 0 {
+	if vendored, _ := filepath.Glob(filepath.Join(chart, "charts", "keycloak-*.tgz")); len(vendored) == 0 {
 		if out, err := exec.Command(helm, "dependency", "build", chart).CombinedOutput(); err != nil { //nolint:gosec // G204: the helm of PATH, with arguments of the test
 			t.Skipf("the dependency of bp-keycloak cannot be fetched: %v\n%s", err, out)
 		}
+	}
+	// The file:// dependency (platform/secrets-lib, SEC-221) does not resolve
+	// from the copy: package it into the copy's charts/, as a dependency build
+	// in the tree does.
+	if out, err := exec.Command(helm, "package", "../../../../../platform/secrets-lib/chart", "-d", filepath.Join(chart, "charts")).CombinedOutput(); err != nil { //nolint:gosec // G204: the helm of PATH, with arguments of the test
+		t.Fatalf("helm package of platform/secrets-lib: %v\n%s", err, out)
 	}
 	render := func(salt string) []kube.Object {
 		args := []string{"template", "keycloak", chart, "--namespace", "keycloak",
@@ -197,21 +203,34 @@ func TestSecDifferRealChart(t *testing.T) {
 	if err == nil {
 		t.Fatal("the check passes the realm imports of a render without the salt")
 	}
-	for _, want := range []string{"client:grafana is the SHA-256 of keycloak|keycloak|tier1-sso|grafana", "client:catalyst-api-server is the SHA-256 of keycloak|keycloak|catalyst-api-server-sa",
-		"idp:catalyst-pin is the SHA-256 of keycloak|keycloak|catalyst-pin-broker", "is the SHA-256 of keycloak|keycloak|tenant-broker|acme", "is the SHA-256 of keycloak|keycloak|tier2-sso|guacamole"} {
+	for _, want := range []string{"client:catalyst-api-server is the SHA-256 of keycloak|keycloak|catalyst-api-server-sa",
+		"idp:catalyst-pin is the SHA-256 of keycloak|keycloak|catalyst-pin-broker", "is the SHA-256 of keycloak|keycloak|tenant-broker|acme"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("without the salt the check does not say %q: %v", want, err)
 		}
 	}
-	if n := strings.Count(err.Error(), " is the SHA-256 of "); n != len(unsalted.secrets) {
-		t.Errorf("without the salt %d of %d secrets are named derived", n, len(unsalted.secrets))
+	// SEC-221: the seven sign-on clients hold the placeholder of a generated
+	// value, which the check counts and does not judge.
+	const signOn = 7
+	if ev["placeholders"] != signOn {
+		t.Errorf("without the salt the check counts %v placeholders, want the %d sign-on clients", ev["placeholders"], signOn)
+	}
+	for _, c := range []string{"grafana", "guacamole"} {
+		if strings.Contains(err.Error(), "client:"+c+" ") {
+			t.Errorf("without the salt the check names sign-on client %s, whose secret is a placeholder: %v", c, err)
+		}
+	}
+	if n := strings.Count(err.Error(), " is the SHA-256 of "); n != len(unsalted.secrets)-signOn {
+		t.Errorf("without the salt %d of the %d secrets that are not placeholders are named derived", n, len(unsalted.secrets)-signOn)
 	}
 	salted := collectRealmImports(render(differSalt))
-	if err := judgeRealmSecrets(salted, Evidence{}); err != nil {
+	sev := Evidence{}
+	if err := judgeRealmSecrets(salted, sev); err != nil {
 		t.Fatalf("the check fails the realm imports of a render with a salt: %v", err)
 	}
-	if len(salted.secrets) < 10 {
-		t.Errorf("the render holds %d client secrets, want at least the eight clients, the pin broker and one Organization broker", len(salted.secrets))
+	if len(salted.secrets) < 10 || sev["placeholders"] != signOn {
+		t.Errorf("the render holds %d client secrets (%v placeholders), want the eight clients, the pin broker and one Organization broker, the %d sign-on clients as placeholders",
+			len(salted.secrets), sev["placeholders"], signOn)
 	}
 }
 

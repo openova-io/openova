@@ -1,0 +1,138 @@
+name: Build bp-model-gateway
+
+# Pins the meter image of the model gateway chart by digest and releases the
+# chart (platform/model-gateway, kit slots 81a and 81).
+#
+# The meter and the stub back end run one image, core/services/model-meter,
+# which "Build & Deploy Catalyst Backend Services" (services-build.yaml) builds,
+# signs and pushes from main as
+# ghcr.io/openova-io/openova/services-model-meter:<short commit SHA>. When that
+# run completes on main with success, this job reads the digest of the image of
+# the run's commit from the registry, writes it into
+# platform/model-gateway/chart/values.yaml (meter.image.digest, the only line it
+# changes) in a deploy commit, and dispatches blueprint-release.yaml, which
+# publishes bp-model-gateway with that digest. A digest equal to the one pinned
+# writes nothing. A run of services-build that failed pins nothing.
+#
+# By hand (workflow_dispatch) the input commit names the commit of main whose
+# meter image is pinned: the full SHA of a commit services-build built an image
+# for (its run's head SHA). The head of main is not taken, because a commit that
+# changed no meter source has no image. A commit with no image stops the job
+# with an error line that names the image and the commit.
+#
+# A change of the chart itself needs nothing from this workflow: its merge
+# starts blueprint-release.yaml (platform/*/chart/**).
+#
+# Event-driven only: no schedule. The job contacts no cluster.
+
+on:
+  workflow_run:
+    workflows: ["Build & Deploy Catalyst Backend Services"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "The full SHA of the commit of main whose meter image services-build built (the head SHA of its run)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pin-meter:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      # The deploy commit of the digest.
+      contents: write
+      # The read of the image's digest on ghcr.io.
+      packages: read
+      # The dispatch of blueprint-release.yaml.
+      actions: write
+    env:
+      IMAGE: ghcr.io/openova-io/openova/services-model-meter
+      VALUES: platform/model-gateway/chart/values.yaml
+      # The commit services-build built: the run's commit, or the input commit when dispatched by hand.
+      BUILT_SHA: ${{ github.event.workflow_run.head_sha || inputs.commit }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+
+      - name: Read the digest of the meter image of the built commit
+        id: digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! printf '%s\n' "${BUILT_SHA}" | grep -qxE '[0-9a-f]{40}'; then
+            echo "::error::the commit must be a full SHA of 40 lowercase hex digits, not '${BUILT_SHA}'"
+            exit 1
+          fi
+          tag="${BUILT_SHA:0:7}"
+          if ! printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin >/dev/null; then
+            echo "::error::the login to ghcr.io failed: the digest of ${IMAGE}:${tag} cannot be read"
+            exit 1
+          fi
+          if ! manifest="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}')"; then
+            echo "::error::${IMAGE}:${tag} is not on the registry: services-build built no meter image for commit ${BUILT_SHA}"
+            exit 1
+          fi
+          digest="$(printf '%s\n' "${manifest}" | jq -r '.digest' || true)"
+          if ! printf '%s\n' "${digest}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+            echo "::error::${IMAGE}:${tag} has no digest on the registry (got '${digest}')"
+            exit 1
+          fi
+          echo "${IMAGE}:${tag} is ${IMAGE}@${digest}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the digest into the chart values
+        id: write
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          current="$(yq '.meter.image.digest' "${VALUES}")"
+          proxy_before="$(yq '.proxy.image.digest' "${VALUES}")"
+          if [ "${current}" = "${DIGEST}" ]; then
+            echo "${VALUES} already pins ${DIGEST}: nothing to write."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only the digest line of the block meter: (two lines of the file are a
+          # digest at this indent; the block keeps the edit to the meter's).
+          sed -i -E "/^meter:/,/^[a-z]/ s|^    digest: sha256:[0-9a-f]{64}\$|    digest: ${DIGEST}|" "${VALUES}"
+          if [ "$(yq '.meter.image.digest' "${VALUES}")" != "${DIGEST}" ] || [ "$(yq '.proxy.image.digest' "${VALUES}")" != "${proxy_before}" ]; then
+            echo "::error::${VALUES}: the write did not set meter.image.digest to ${DIGEST} alone"
+            exit 1
+          fi
+          if [ "$(git diff --numstat -- "${VALUES}" | awk '{print $1 " " $2}')" != "1 1" ]; then
+            echo "::error::${VALUES}: the write changed more than one line"
+            git diff -- "${VALUES}"
+            exit 1
+          fi
+          git diff -- "${VALUES}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push the digest
+        id: deploy_commit
+        if: steps.write.outputs.changed == 'true'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: platform/model-gateway/chart/values.yaml
+          commit-message: "deploy: bump model-meter image of bp-model-gateway to ${{ steps.digest.outputs.tag }}"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+      - name: Dispatch blueprint-release for the chart
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run blueprint-release.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f blueprint=model-gateway \
+            -f tree=platform

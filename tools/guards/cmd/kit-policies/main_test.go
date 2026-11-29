@@ -309,6 +309,40 @@ func lines(out, prefix string) []string {
 	return got
 }
 
+// A chart that vendors its upstream chart and takes a library by its path
+// (bp-keycloak, SEC-221) lacks the library although charts/ is not empty; a
+// library that charts/ holds, a dependency of a repository and a nested list of
+// an entry name nothing.
+func TestMissingLibraries(t *testing.T) {
+	chartYAML := "apiVersion: v2\nname: bp-x\ndependencies:\n" +
+		"  - name: upstream\n    version: \"1.0.0\"\n    repository: \"https://charts.example/repo\"\n" +
+		"  # the library, by its path\n" +
+		"  - name: some-lib\n    version: \"0.1.0\"\n    repository: \"file://../../some-lib/chart\"  # SEC-221\n" +
+		"  - repository: 'file://../../other-lib/chart'\n    name: other-lib\n    import-values:\n      - child: a\n        parent: b\n" +
+		"annotations:\n  name: not-a-dependency\n  repository: file://../../nowhere\n"
+	dir := filepath.Join(t.TempDir(), "x", "chart")
+	put := func(p, text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, p), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("Chart.yaml", chartYAML)
+	put("charts/upstream-1.0.0.tgz", "-")
+	want := filepath.Join(dir, "..", "..", "some-lib", "chart") + " " + filepath.Join(dir, "..", "..", "other-lib", "chart")
+	if got := strings.Join(missingLibraries(dir, []byte(chartYAML)), " "); got != want {
+		t.Fatalf("missing libraries %q, want %q", got, want)
+	}
+	put("charts/some-lib-0.1.0.tgz", "-")
+	put("charts/other-lib/Chart.yaml", "name: other-lib\n")
+	if got := missingLibraries(dir, []byte(chartYAML)); len(got) != 0 {
+		t.Fatalf("missing libraries %q although charts/ holds both", got)
+	}
+}
+
 func TestKit(t *testing.T) {
 	needTools(t)
 	type check struct {

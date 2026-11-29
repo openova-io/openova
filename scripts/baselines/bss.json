@@ -1,7 +1,7 @@
 {
   "schema": "openova.io/bss-ratchets/v1",
   "ceilings": {
-    "plan_literal_sites": 13,
+    "plan_literal_sites": 4,
     "collector_importers": 3,
     "engine_k8s_outside_adapter": 0,
     "engine_platform_imports": 0,
