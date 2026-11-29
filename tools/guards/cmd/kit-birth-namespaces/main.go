@@ -1,11 +1,14 @@
 // Command kit-birth-namespaces holds that kit slot 08 lists in bp-openbao's
 // peerTrust.birthNamespaces exactly the namespaces of the kit's shared mounted
-// values (SEC-237). A secrets-lib value with delivery mounted and
-// sharedAcrossRegions true (the default) is born in every region by the
-// primary's birth Job, which logs in at each peer as secrets-birth-<ns>, a role
-// bp-openbao makes only for the listed namespaces (_config.tpl): a namespace the
-// list lacks fails that login before anything is written; a listed namespace no
-// value needs is a role nobody uses. The slot sets the list, [] when empty.
+// and shared seeded values (SEC-237, SEC-258). A secrets-lib value with
+// sharedAcrossRegions true (the default) and delivery mounted, or delivery
+// synced with seedFrom (SEC-254), is written in every region by the primary's
+// birth Job or seed Job, which logs in at each peer as secrets-birth-<ns>, a
+// role bp-openbao makes only for the listed namespaces (_config.tpl): a
+// namespace the list lacks fails that login before anything is written; a
+// listed namespace no value needs is a role nobody uses. A synced value without
+// seedFrom goes to the peers by its PushSecret and needs no role. The slot sets
+// the list, [] when empty.
 //
 // It reads each include of openova.generatedSecrets in the templates of
 // platform/*/chart and products/*/chart (the values it passes, .Values.<path>,
@@ -180,8 +183,9 @@ func judge(root string) ([]string, int) {
 				spec := dig(values, k)
 				shared, isSet := spec["sharedAcrossRegions"]
 				b, isBool := shared.(bool)
+				seeded := spec["delivery"] == "synced" && spec["seedFrom"] != nil // SEC-254: the seed Job writes it at the peers
 				switch {
-				case spec["delivery"] != "mounted" || (isSet && isBool && !b):
+				case (spec["delivery"] != "mounted" && !seeded) || (isSet && isBool && !b):
 				case isSet && !isBool:
 					found = append(found, fmt.Sprintf("FINDING %s (chart %s): generatedSecrets.%s sets sharedAcrossRegions %v, which is not a boolean", file, chart, k, shared))
 				default:
@@ -198,12 +202,12 @@ func judge(root string) ([]string, int) {
 	}
 	for ns, vals := range need {
 		if sort.Strings(vals); !listed[ns] {
-			found = append(found, fmt.Sprintf("FINDING namespace %s holds shared mounted values (%s) and %s does not list it in peerTrust.birthNamespaces: the primary's birth Job cannot log in at a peer as secrets-birth-%s", ns, strings.Join(vals, ", "), slot08, ns))
+			found = append(found, fmt.Sprintf("FINDING namespace %s holds shared mounted or seeded values (%s) and %s does not list it in peerTrust.birthNamespaces: the primary's birth or seed Job cannot log in at a peer as secrets-birth-%s", ns, strings.Join(vals, ", "), slot08, ns))
 		}
 	}
 	for ns := range listed {
 		if need[ns] == nil {
-			found = append(found, fmt.Sprintf("FINDING %s lists %s in peerTrust.birthNamespaces, where no kit chart declares a shared mounted value: a peer role nobody uses", slot08, ns))
+			found = append(found, fmt.Sprintf("FINDING %s lists %s in peerTrust.birthNamespaces, where no kit chart declares a shared mounted or seeded value: a peer role nobody uses", slot08, ns))
 		}
 	}
 	sort.Strings(found)

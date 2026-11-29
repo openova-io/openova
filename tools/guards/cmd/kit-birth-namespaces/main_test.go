@@ -34,16 +34,22 @@ func tree(t *testing.T, chartGS, slotGS, peerTrust, args string) string {
 
 func TestEveryRuleCanFail(t *testing.T) {
 	m, off, none, acme := "{a: {delivery: mounted, epoch: 1}}", "{a: {delivery: mounted, epoch: 1, sharedAcrossRegions: false}}", ", birthNamespaces: []", ", birthNamespaces: [acme]"
+	syn, seed := "{a: {delivery: synced, registerId: r, epoch: 1}}", "{a: {delivery: synced, registerId: r, epoch: 1, seedFrom: {name: s, key: k}}}" // SEC-258
 	for _, c := range []struct {
 		name, chartGS, slotGS, peerTrust, args string
 		code                                   int
 		want                                   string
 	}{
-		{"a shared mounted value in a namespace the list lacks", m, "{}", none, "", 1, "namespace acme holds shared mounted values (clusters/_template/bootstrap-kit/20-x.yaml (chart bp-x) generatedSecrets.a)"},
-		{"the list names it", m, "{}", acme, "", 0, "0 finding(s)"},
+		{"a shared mounted value in a namespace the list lacks", m, "{}", none, "", 1, "namespace acme holds shared mounted or seeded values (clusters/_template/bootstrap-kit/20-x.yaml (chart bp-x) generatedSecrets.a)"},
+		{"the list names it", m, "{}", acme, "", 0, "1 namespace(s) need a peer birth role; 0 finding(s)."},
+		{"a shared synced value with seedFrom in a namespace the list lacks", seed, "{}", none, "", 1, "namespace acme holds shared mounted or seeded values (clusters/_template/bootstrap-kit/20-x.yaml (chart bp-x) generatedSecrets.a)"},
+		{"the list names the seeded value's namespace", seed, "{}", acme, "", 0, "1 namespace(s) need a peer birth role; 0 finding(s)."},
+		{"the slot seeds a synced value", syn, "{a: {seedFrom: {name: s, key: k}}}", none, "", 1, "namespace acme holds shared mounted or seeded values"},
+		{"a seeded value that is not shared needs no role", "{a: {delivery: synced, registerId: r, epoch: 1, sharedAcrossRegions: false, seedFrom: {name: s, key: k}}}", "{}", acme, "", 1, "lists acme in peerTrust.birthNamespaces, where no kit chart"},
 		{"the list is not set", off, "{}", "", "", 1, "does not set bp-openbao peerTrust.birthNamespaces"},
 		{"a value that is not shared needs no role", off, "{}", none, "", 0, "0 namespace(s) need"},
-		{"a synced value needs no role", "{a: {delivery: synced, epoch: 1}}", "{}", none, "", 0, "0 namespace(s) need"},
+		{"a synced value needs no role", syn, "{}", none, "", 0, "0 namespace(s) need"},
+		{"a listed namespace whose synced value is not seeded", syn, "{}", acme, "", 1, "lists acme in peerTrust.birthNamespaces, where no kit chart"},
 		{"the slot makes the value shared", off, "{a: {sharedAcrossRegions: true}}", none, "", 1, "namespace acme holds"},
 		{"the slot adds a value", "{}", m, none, "", 1, "namespace acme holds"},
 		{"the slot removes the value", m, "{a: null}", none, "", 0, "0 finding(s)"},
