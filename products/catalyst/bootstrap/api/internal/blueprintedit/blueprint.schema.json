@@ -83,7 +83,7 @@
           "not": {"anyOf": [{"required": ["category"]}, {"required": ["family"]}]}
         }
       },
-      "not": {"anyOf": [{"required": ["backingServices"]}, {"required": ["placementCapability"]}]},
+      "not": {"anyOf": [{"required": ["backingServices"]}, {"required": ["placementCapability"]}, {"required": ["producesInstances"]}]},
       "allOf": [
         {
           "if": {"required": ["class"], "properties": {"class": {"const": "platform-component"}}},

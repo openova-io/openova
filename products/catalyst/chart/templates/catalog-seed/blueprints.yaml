@@ -677,9 +677,6 @@ spec:
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
-  producesInstances:
-    kind: postgres
-    instanceBlueprint: bp-postgres
   configSchema:
     type: object
     properties:

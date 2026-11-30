@@ -9,8 +9,8 @@ counts:
   G3.hand-seed-blueprints: 0
   G3.storefront-seed-rows: 31
   G3.provisioning-map-keys: 15
-  G4.bp-literal-lines-api: 41
-  G4.bp-literal-lines-controllers: 21
+  G4.bp-literal-lines-api: 40
+  G4.bp-literal-lines-controllers: 20
   G5.card-category: 1
   G5.card-family: 0
   G5.label-category: 0

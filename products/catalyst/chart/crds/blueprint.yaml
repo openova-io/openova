@@ -942,32 +942,6 @@ spec:
                     isolationLevel:
                       type: string
                       enum: [namespace, vcluster]
-                producesInstances:
-                  type: object
-                  description: |
-                    #3648 — declares this Blueprint is an OPERATOR/engine
-                    that PRODUCES shareable data-instances of another
-                    (instance) Blueprint. The DECLARED, app-agnostic
-                    replacement for hardcoded "postgres operator"
-                    knowledge: any operator Blueprint that sets this gets
-                    the engine-class-card / instance-creation treatment and
-                    the backing-service generator resolves a consumer's
-                    `backingServices[].type: <kind>` to
-                    `<instanceBlueprint>-<instance>` — no engine-name
-                    literal in the platform engine.
-                  required: [kind, instanceBlueprint]
-                  properties:
-                    kind:
-                      type: string
-                      description: |
-                        The engine-class id the instances are OF (e.g.
-                        `postgres`) — the value a consumer Blueprint names
-                        in backingServices[].type.
-                    instanceBlueprint:
-                      type: string
-                      description: |
-                        The instance Blueprint id this operator provisions
-                        (e.g. `bp-postgres`); the dependsOn HR prefix.
               x-kubernetes-preserve-unknown-fields: true
               # Contract C1: each rule passes when its optional field is absent.
               x-kubernetes-validations:
