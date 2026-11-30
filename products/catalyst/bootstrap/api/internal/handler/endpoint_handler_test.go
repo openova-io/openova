@@ -23,7 +23,6 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // ── Test helpers ───────────────────────────────────────────────────
@@ -370,13 +369,6 @@ func TestCreateInstance_HappyPath(t *testing.T) {
 // post-create Topology tab reflects it. Asserts the OBJECT form of
 // spec.placement + spec.regions land verbatim.
 func TestCreateInstance_PlacementStampedOnCR(t *testing.T) {
-	// #5616 — the subject here is "the chosen placement is stamped
-	// verbatim", not tier availability. `rtz` is only choosable on a
-	// Sovereign that installs the rtz vCluster, so declare it installed;
-	// the availability gate itself is pinned in
-	// internal/instances/placement_availability_5616_test.go.
-	instances.SetAvailableVClusterTiers("rtz")
-	t.Cleanup(func() { instances.SetAvailableVClusterTiers("") })
 	h, dyn := newTestHandlerWithEndpoint(t)
 	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
 		[]map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}))
@@ -384,7 +376,7 @@ func TestCreateInstance_PlacementStampedOnCR(t *testing.T) {
 
 	body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wp-ha",` +
 		`"topology":"active-hot-standby",` +
-		`"placement":{"vcluster":"rtz","regions":["rgn-a","rgn-b"]}}`)
+		`"placement":{"vcluster":"host","regions":["rgn-a","rgn-b"]}}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -406,8 +398,8 @@ func TestCreateInstance_PlacementStampedOnCR(t *testing.T) {
 	if pl["mode"] != "active-hot-standby" {
 		t.Fatalf("spec.placement.mode = %v, want active-hot-standby", pl["mode"])
 	}
-	if pl["vcluster"] != "rtz" {
-		t.Fatalf("spec.placement.vcluster = %v, want rtz", pl["vcluster"])
+	if pl["vcluster"] != "host" {
+		t.Fatalf("spec.placement.vcluster = %v, want host", pl["vcluster"])
 	}
 	plRegions, _, _ := unstructured.NestedStringSlice(got.Object, "spec", "placement", "regions")
 	if len(plRegions) != 2 || plRegions[0] != "rgn-a" || plRegions[1] != "rgn-b" {

@@ -212,21 +212,24 @@ generatedSecrets:
 
 # ─── G91.powerdns-admin (#2656) SSO opt-in ───────────────────────────────
 # Per SECURITY.md §6.3 — bp-sso-bridge auto-provisions a Keycloak Client
-# `powerdns-admin`, stores client_secret + URL bundle in OpenBao at
-# `secret/sso/powerdns-admin`, emits an ExternalSecret in this namespace,
-# and grants the Sovereign operator (deployment.OrgEmail) the
-# Administrator role.
+# `powerdns-admin` and stores client_secret + URL bundle in OpenBao at
+# `secret/sso/powerdns-admin`. SEC-345: with `sso.mountedCopy: true` in the
+# HelmRelease (kit slot 11a) it also writes that bundle to
+# mounted/data/<namespace>/shared/sso-oidc/e1, from which the PDA Pod mounts
+# its client secret as a file (templates/generated-secrets.yaml); no Secret
+# holds it. The Pod waits for that mount (it replaces the init gate and the
+# Reloader annotation of 0.1.15 and 0.1.16, which watched a Secret).
 sso:
   enabled: true
   realm: sovereign
   # Per-Sovereign cluster overlay sets this (e.g. `hw86.omani.works`).
-  # When empty the OIDC env vars on the PDA Pod stay empty strings —
-  # PDA falls back to local-account auth (clear behaviour, not a half-
-  # config).
+  # When empty the Pod gets the client id and the client secret file but no
+  # realm endpoints.
   sovereignFqdn: ""
   clientId: powerdns-admin
-  externalSecretStoreName: vault-region1
-  refreshInterval: 1h
+  # Appended to the authorize URL as ?kc_idp_hint=<idpHint> (G117.5 W3.D1
+  # #2744); empty: no hint.
+  idpHint: catalyst-pin
   adminGroup: sovereign-admins
   # Auto-onboarding — PDA creates a local user record on first OIDC
   # sign-in if it doesn't already exist.
@@ -238,26 +241,6 @@ sso:
   # exchange; see the loop forensics in templates/httproute.yaml).
   bareURL:
     enabled: true
-  # ── OIDC-readiness gate (#3374, 0.1.16) ────────────────────────────
-  # An initContainer that blocks the main PDA container from starting until
-  # the bp-sso-bridge `pda-sso-oidc-credentials` ExternalSecret exists AND
-  # OIDC_OAUTH_AUTHORIZE_URL is non-empty. This is the ROBUST replacement for
-  # relying on Stakater Reloader to roll the Pod after the Secret syncs:
-  # measured live on hw138 the Reloader annotation was present yet the Pod
-  # was never rolled (108min old), so the OIDC env stayed empty and
-  # /oidc/login HTTP-500'd the whole time. With the gate, `envFrom` always
-  # sees the populated Secret at container creation — the env is NEVER empty
-  # at first serve. See templates/deployment.yaml for the full forensics.
-  oidcReadinessGate:
-    enabled: true
-    # Defaults to the PDA image (has /bin/sh + matches the kyverno harbor
-    # proxy glob). Override only if a smaller glob-compliant image is wanted.
-    image: ""
-    # Phase-1 budget for bp-sso-bridge to project the OIDC Secret. The
-    # sso-bridge client-mint + ExternalSecret sync is a few minutes after the
-    # PDA Pod schedules on a fresh prov; 600s leaves generous headroom.
-    timeoutSeconds: 600
-    intervalSeconds: 5
 
 # Misc PDA settings.
 config:

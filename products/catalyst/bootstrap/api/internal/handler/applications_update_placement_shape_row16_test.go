@@ -41,8 +41,6 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // makeAppCRObjectPlacement seeds an Application whose `spec.placement` is the
@@ -185,11 +183,6 @@ func TestHandleApplicationUpdate_Row16_Control_StringPlacementStaysString(t *tes
 func TestHandleApplicationUpdate_Row16_BodyWhereFieldsPromoteToObject(t *testing.T) {
 	cr := makeAppCR("acme", "wp-promote", "1.2.3", "single-region", []string{"me-east-215-a"})
 
-	// #5616 — the body places on `rtz`; validate it as a Sovereign that
-	// installs that tier would, rather than weakening the availability gate.
-	instances.SetAvailableVClusterTiers("rtz")
-	t.Cleanup(func() { instances.SetAvailableVClusterTiers("") })
-
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, client := fakeApplicationDynamicFactory(cr)
 	h.dynamicFactory = factory
@@ -200,7 +193,7 @@ func TestHandleApplicationUpdate_Row16_BodyWhereFieldsPromoteToObject(t *testing
 		Placement: &applicationPlacement{
 			Mode:     "active-hotstandby",
 			Regions:  []string{"me-east-215-a", "me-east-215-b"},
-			VCluster: "rtz",
+			VCluster: "host",
 			Clusters: []string{"mgmt-A", "mgmt-B"},
 		},
 	}
@@ -220,8 +213,8 @@ func TestHandleApplicationUpdate_Row16_BodyWhereFieldsPromoteToObject(t *testing
 	if pl["mode"] != "active-hot-standby" {
 		t.Fatalf("spec.placement.mode = %v, want active-hot-standby", pl["mode"])
 	}
-	if pl["vcluster"] != "rtz" {
-		t.Fatalf("spec.placement.vcluster = %v, want rtz (the body named it)", pl["vcluster"])
+	if pl["vcluster"] != "host" {
+		t.Fatalf("spec.placement.vcluster = %v, want host (the body named it)", pl["vcluster"])
 	}
 	clusters, _, _ := unstructured.NestedStringSlice(got.Object, "spec", "placement", "clusters")
 	if len(clusters) != 2 || clusters[0] != "mgmt-A" || clusters[1] != "mgmt-B" {
