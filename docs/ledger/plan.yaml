@@ -5392,6 +5392,8 @@ packages:
   - infra/providers/_shared/tests/render.tf
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
   - infra/providers/_shared/tests/golden.auto.tfvars.json
+  - docs/ledger/plan/done/FND-182.yaml
+  - docs/ledger/plan/found/FND-182.md
   resources: []
   flips: []
   implements: []
@@ -5411,7 +5413,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Every control-plane server takes an etcd snapshot every 12 hours, keeps its 5 newest and uploads each to etcd/<region>/ of the Sovereign's bucket, configured by a root-only k3s configuration file that the shared first-boot template writes, with the key pair in no command line and no Secret.
 - id: FND-183
