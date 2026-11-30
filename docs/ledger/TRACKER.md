@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T22:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T22:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9043](https://github.com/openova-io/openova/issues/9043) | SEC-218 Every kit slot whose chart renders a SecretProviderClass depends on bp-s | Other |
 | [#9047](https://github.com/openova-io/openova/issues/9047) | CMP-087 Gate check CMP-G06 after the move of the access policy | Other |
 | [#9049](https://github.com/openova-io/openova/issues/9049) | FND-134 A conformance run runs the pull request's own catalyst-api image | Other |
 | [#9053](https://github.com/openova-io/openova/issues/9053) | NET-331 Port 80 answers the console host | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9382](https://github.com/openova-io/openova/issues/9382) | CMP-111 Derived checks on events and deadlines; backup recency | Other |
 | [#9385](https://github.com/openova-io/openova/issues/9385) | FND-205 Declared objectives, and the observability gate check | Other |
 | [#9392](https://github.com/openova-io/openova/issues/9392) | CLD-168 The catalyst API no longer copies the postgres hub Secrets that External | Other |
+| [#9394](https://github.com/openova-io/openova/issues/9394) | FND-037 Retire the shell verifier | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T22:35 | [#9391](https://github.com/openova-io/openova/pull/9391) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:07 | [#9389](https://github.com/openova-io/openova/pull/9389) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:51 | [#9388](https://github.com/openova-io/openova/pull/9388) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:22 | [#9386](https://github.com/openova-io/openova/pull/9386) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T12:39 | [#9343](https://github.com/openova-io/openova/pull/9343) | #7087 | docs(ledger): plan update |
 | 2026-11-30T14:42 | [#9342](https://github.com/openova-io/openova/pull/9342) | #9235 | test(gate): INF-G11 is required now that kit slot 64 fetches |
 | 2026-11-30T14:38 | [#9341](https://github.com/openova-io/openova/pull/9341) | #9340 | refactor(agenity): the chart draws no secret value and leave |
-| 2026-11-30T11:51 | [#9339](https://github.com/openova-io/openova/pull/9339) | #7087 | docs(ledger): plan update |
 
 ---
 
