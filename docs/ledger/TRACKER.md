@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T17:00:05Z` |
+| Last refreshed | `2026-11-30T17:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9008](https://github.com/openova-io/openova/issues/9008) | CMP-042 ComplianceModel: the per-cluster loader of catalyst-api, and check CMP-G | Other |
 | [#9009](https://github.com/openova-io/openova/issues/9009) | FND-208 The size check of a pull request measures a chart that has dependencies | Other |
 | [#9010](https://github.com/openova-io/openova/issues/9010) | SEC-212 First-party proof: the auth service reads its refresh-token signing secr | Other |
 | [#9013](https://github.com/openova-io/openova/issues/9013) | CMP-095 An owner of a customer Organization cannot grant into another Organizati | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
 | [#9355](https://github.com/openova-io/openova/issues/9355) | ACC-105 OpenBao roles for the access plane | Other |
 | [#9360](https://github.com/openova-io/openova/issues/9360) | FND-193 Remove the chart bp-syft-grype, its slot and its pins | Other |
+| [#9368](https://github.com/openova-io/openova/issues/9368) | CMP-088 Scanner to the current line | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
 | 2026-11-30T16:57 | [#9366](https://github.com/openova-io/openova/pull/9366) | #7087 | docs(ledger): plan update |
 | 2026-11-30T16:38 | [#9364](https://github.com/openova-io/openova/pull/9364) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:41 | [#9361](https://github.com/openova-io/openova/pull/9361) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T14:19 | [#9316](https://github.com/openova-io/openova/pull/9316) | #9312 | refactor(controllers): delete the unused backing-service gen |
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
-| 2026-11-30T08:32 | [#9313](https://github.com/openova-io/openova/pull/9313) | #9302 | chore(api): the fabricated session surface is deleted; a req |
 
 ---
 
