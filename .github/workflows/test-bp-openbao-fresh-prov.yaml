@@ -28,7 +28,13 @@ name: Test — bp-openbao fresh install, static seal, self-initialisation
 #       window is 1830 s (30 minutes and the 30 s backdate of OpenBao 2.7.2's
 #       not_before_duration default), with extension permit-pty only, by that
 #       key; principal root, a ttl of 2h and an extension the role does not
-#       allow are refused with 400.
+#       allow are refused with 400;
+#   F8  a runner Job's certificate (INF-410): service account mr-test of
+#       namespace machine-ops logs in on role machine-runner with a token for
+#       audience openbao; role machine-ops signs a key for principal mr-test
+#       alone, window 1830 s, extension permit-pty only, by the authority's
+#       key; principal mr-other and a request naming no principal are refused
+#       with 400, and role node-admin with 403.
 #
 # Test-only wiring, not part of the chart: images from quay.io and Docker Hub
 # (there is no Harbor here), and one more configuration directory with an
@@ -300,6 +306,66 @@ jobs:
           done
           kill "$(cat "$RUNNER_TEMP/pf7.pid")" 2>/dev/null || true
           echo "PASS F7 the SSH authority answers without a token; node-admin signs catalyst for 1830 s with permit-pty only; root, 2h and port forwarding refused"
+
+      - name: F8 a runner Job's certificate from role machine-ops (INF-410)
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          # Test-only objects, deleted when the step ends: namespace machine-ops
+          # and service account mr-test. The test logs in as a runner Job does:
+          # role machine-runner of auth/kubernetes, a token for audience openbao.
+          pf() { kubectl -n "$NS" port-forward pod/openbao-0 "$PF_PORT:8200" >> "$RUNNER_TEMP/pf8.log" 2>&1 & echo $! > "$RUNNER_TEMP/pf8.pid"; }
+          trap 'kill "$(cat "$RUNNER_TEMP/pf8.pid" 2>/dev/null)" 2>/dev/null || true; kubectl delete namespace machine-ops --ignore-not-found --wait=false || true' EXIT
+          kubectl create namespace machine-ops
+          kubectl -n machine-ops create serviceaccount mr-test
+          jwt=$(kubectl -n machine-ops create token mr-test --audience openbao --duration 10m)
+          echo "::add-mask::$jwt"
+          pf
+          A="http://127.0.0.1:$PF_PORT"
+          end=$(( $(date +%s) + 60 ))
+          until curl -s -o /dev/null "$A/v1/sys/health?standbyok=true"; do
+            [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F8 nothing answers on $A 60 s after the port-forward to openbao-0 started; kubectl said:"; cat "$RUNNER_TEMP/pf8.log"; exit 1; }
+            kill -0 "$(cat "$RUNNER_TEMP/pf8.pid")" 2>/dev/null || { echo "port-forward exited, starting it again: $(tail -1 "$RUNNER_TEMP/pf8.log")"; pf; }
+            sleep 0.5
+          done
+          got=$(curl -s -o "$RUNNER_TEMP/f8-login.json" -w '%{http_code}' -X POST -d "$(jq -cn --arg j "$jwt" '{role: "machine-runner", jwt: $j}')" "$A/v1/auth/kubernetes/login")
+          [ "$got" = 200 ] || { echo "FAIL F8 login of machine-ops/mr-test on role machine-runner answered $got: $(jq -c '.errors' "$RUNNER_TEMP/f8-login.json")"; exit 1; }
+          tok=$(jq -r .auth.client_token "$RUNNER_TEMP/f8-login.json")
+          echo "::add-mask::$tok"
+          ca=$(curl -s "$A/v1/ssh/public_key")
+          own=$(printf '%s\n' "$ca" | ssh-keygen -l -f - | awk '{print $2}')
+          [ -n "$own" ] || { echo "FAIL F8 no fingerprint of the authority's key: ${ca:-nothing}"; exit 1; }
+          ssh-keygen -q -t ed25519 -N '' -C f8 -f "$RUNNER_TEMP/f8"
+          body() { jq -cn --rawfile k "$RUNNER_TEMP/f8.pub" --arg p "$1" '{public_key: $k, valid_principals: $p, cert_type: "user"}'; }
+          answer() { curl -s -o "$RUNNER_TEMP/f8-answer.json" -w '%{http_code}' -H "X-Vault-Token: $tok" -X POST -d "$2" "$A/v1/ssh/sign/$1"; }
+          got=$(answer machine-ops "$(body mr-test)")
+          [ "$got" = 200 ] || { echo "FAIL F8 signing for mr-test at machine-ops answered $got: $(cat "$RUNNER_TEMP/f8-answer.json")"; exit 1; }
+          jq -j .data.signed_key "$RUNNER_TEMP/f8-answer.json" > "$RUNNER_TEMP/f8-cert.pub"
+          ssh-keygen -L -f "$RUNNER_TEMP/f8-cert.pub" > "$RUNNER_TEMP/f8-cert.txt"
+          cat "$RUNNER_TEMP/f8-cert.txt"
+          read -r _ _ from _ to < <(grep -E '^ +Valid: from ' "$RUNNER_TEMP/f8-cert.txt")
+          span=$(( $(date -d "$to" +%s) - $(date -d "$from" +%s) ))
+          # 30 minutes and the 30 s backdate of OpenBao 2.7.2's not_before_duration default, as in F7.
+          [ "$span" = 1830 ] || { echo "FAIL F8 the certificate is valid from $from to $to ($span s), want 1830 s"; exit 1; }
+          principals=$(sed -n '/^ *Principals:/,/^ *Critical Options:/p' "$RUNNER_TEMP/f8-cert.txt" | sed -n '2,$p' | sed '$d' | tr -d ' \t')
+          extensions=$(sed -n '/^ *Extensions:/,$p' "$RUNNER_TEMP/f8-cert.txt" | sed -n '2,$p' | tr -d ' \t')
+          signer=$(sed -n -E 's/^ *Signing CA: [A-Z0-9-]+ (SHA256:[^ ]+).*$/\1/p' "$RUNNER_TEMP/f8-cert.txt")
+          [ "$principals" = mr-test ] || { echo "FAIL F8 principals '$principals', want mr-test alone"; exit 1; }
+          [ "$extensions" = permit-pty ] || { echo "FAIL F8 extensions '$extensions', want permit-pty alone"; exit 1; }
+          [ "$signer" = "$own" ] || { echo "FAIL F8 the certificate is signed by '$signer', the authority is '$own'"; exit 1; }
+          # Refused: another principal and no principal (the role's own 400 and
+          # its message), and role node-admin, which policy machine-runner does
+          # not grant (403).
+          got=$(answer machine-ops "$(body mr-other)")
+          err=$(jq -r '.errors[0] // empty' "$RUNNER_TEMP/f8-answer.json" || true)
+          if [ "$got" != 400 ] || [ "$err" != "mr-other is not a valid value for valid_principals" ]; then
+            echo "FAIL F8 signing for mr-other answered $got, want 400 'mr-other is not a valid value for valid_principals': $(cat "$RUNNER_TEMP/f8-answer.json")"; exit 1
+          fi
+          got=$(answer machine-ops "$(body mr-test | jq -c 'del(.valid_principals)')")
+          [ "$got" = 400 ] || { echo "FAIL F8 a request naming no principal answered $got, want 400: $(cat "$RUNNER_TEMP/f8-answer.json")"; exit 1; }
+          got=$(answer node-admin "$(body catalyst)")
+          [ "$got" = 403 ] || { echo "FAIL F8 the runner's token signing at node-admin answered $got, want 403: $(cat "$RUNNER_TEMP/f8-answer.json")"; exit 1; }
+          echo "PASS F8 machine-ops/mr-test logs in on role machine-runner; machine-ops signs mr-test alone for 1830 s with permit-pty only, by the authority; mr-other and no principal refused with 400, node-admin with 403"
 
       - name: Diagnostics
         if: failure()

@@ -264,9 +264,14 @@ kubernetesAuth:
 #             (templates/pki-bootstrap-job.yaml) while the mount holds none;
 #             the key never leaves it. The reconciler writes role node-admin
 #             (user certificates for user catalyst only, 30 minutes, at most
-#             1h, extension permit-pty only) and may write the roles of ssh/,
-#             never the authority. Its public key is read without a token at
-#             GET /v1/ssh/public_key. Rendered with kubernetesAuth.enabled.
+#             1h, extension permit-pty only) and role machine-ops (INF-410:
+#             user certificates whose one principal is the caller's own
+#             service account name, for the runner Jobs mr-* of namespace
+#             machine-ops, whose policy machine-runner alone may sign there;
+#             30 minutes, at most 1h, extension permit-pty only), and may
+#             write the roles of ssh/, never the authority. Its public key is
+#             read without a token at GET /v1/ssh/public_key. Rendered with
+#             kubernetesAuth.enabled.
 engines:
   mounted:
     type: kv
