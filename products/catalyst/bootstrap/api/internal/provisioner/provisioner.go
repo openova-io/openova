@@ -893,6 +893,13 @@ type Request struct {
 	// value of CATALYST_GITOPS_BRANCH, or "main" when that is unset. Any
 	// other value must match gitopsBranchPattern (see resolveGitopsBranch).
 	GitopsBranch string `json:"gitopsBranch,omitempty"`
+
+	// ZoneDelegation — the parent's decision on the Sovereign's zone, set by
+	// the handler when the deployment is created (DecideZoneDelegation,
+	// SOV-310) and kept for every retry, with the zone the delegation was
+	// written into once it is completed: zero for a deployment created before
+	// SOV-310, which is never delegated. Any value of a create request is replaced.
+	ZoneDelegation ZoneDelegation `json:"zoneDelegation,omitzero"`
 }
 
 // gitopsBranchPattern lists the Git refs a deployment request may name:
@@ -1626,6 +1633,13 @@ type Result struct {
 	// quota cap) and the prov silently degraded from active-hotstandby
 	// to single-region.
 	MaterializedRegions []string `json:"materializedRegions,omitempty"`
+
+	// NameServers — the name server of the Sovereign's zone, at the one
+	// region's entry of control_plane_ips_per_region (SOV-310,
+	// delegation.go). The parent writes it as the NS set and the glue of the
+	// zone. Empty when the zone is not delegated (Request.ZoneDelegation) or
+	// the region has no address there: then no delegation is written.
+	NameServers []NameServer `json:"nameServers,omitempty"`
 
 	// PreCreated — the objects the cloud adapter created before the plan,
 	// each imported into the state at its resource address
@@ -2554,6 +2568,17 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		}
 	}
 
+	// SOV-310: the name server of the zone at the control-plane address of
+	// the one region, when the parent delegates the zone (ZoneDelegation).
+	var nameServers []NameServer
+	var nsErr error
+	if req.ZoneDelegation.Delegated() {
+		nameServers, nsErr = DelegationNameServers(req.SovereignFQDN, moduleRegions(req), normalisedPerRegion)
+	}
+	if nsErr != nil {
+		emit("dns-delegation", "warn", "the zone of "+req.SovereignFQDN+" cannot be delegated to its own name servers: "+nsErr.Error())
+	}
+
 	result := &Result{
 		SovereignFQDN:         req.SovereignFQDN,
 		ControlPlaneIP:        out.ControlPlaneIP,
@@ -2562,6 +2587,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		ConsoleURL:            fmt.Sprintf("https://console.%s", req.SovereignFQDN),
 		GitOpsRepoURL:         fmt.Sprintf("https://gitea.%s", req.SovereignFQDN),
 		MaterializedRegions:   materialised,
+		NameServers:           nameServers,
 		PreCreated:            preCreated,
 	}
 
@@ -3014,12 +3040,7 @@ func writeTfvars(deployDir string, req Request) error {
 	if err != nil {
 		return fmt.Errorf("default storage class: %w", err)
 	}
-	// The address the new Sovereign calls back to. The variables document
-	// names it as its parent's API address.
-	apiURL := env(
-		"CATALYST_API_PUBLIC_URL",
-		"https://console.openova.io/sovereign",
-	)
+	apiURL := parentAPIURL()
 	doc, err := childVariables(req, apiURL)
 	if err != nil {
 		return err
@@ -3087,6 +3108,11 @@ func writeTfvars(deployDir string, req Request) error {
 		// Stringified for the same envsubst-passthrough reason as
 		// qa_fixtures_enabled.
 		"wildcard_cert_use_staging": map[bool]string{true: "true", false: "false"}[req.QATestEnabled],
+
+		// SOV-310: the parent's kept decision to delegate the zone
+		// (Request.ZoneDelegation); the module and the kit read only this,
+		// and a deployment created before the decision existed gets false.
+		"zone_delegated": req.ZoneDelegation.Delegated(),
 
 		// BCP topology threading (Refs #2666 G93.1). Pre-G93.1 the
 		// cloud-init Kustomization substitute SOVEREIGN_ENABLE_HOT_STANDBY
@@ -4563,4 +4589,10 @@ func DeriveClusterMeshID(req Request) int {
 	// in some configs.
 	v := int(binary.BigEndian.Uint32(sum[:4]))
 	return (v % 252) + 1
+}
+
+// parentAPIURL is the address a new Sovereign calls back to: the variables
+// document names it as its parent's API address.
+func parentAPIURL() string {
+	return env("CATALYST_API_PUBLIC_URL", "https://console.openova.io/sovereign")
 }

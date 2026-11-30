@@ -410,10 +410,9 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	// plane lie about a Sovereign's real state.
 	//
 	// Order mirrors runProvisioning exactly: PDM commit (pool-allocated
-	// FQDNs) → parent-zone A records (BYO parent shapes, best-effort) →
-	// Phase-1 HelmRelease watch, which is what actually flips Status to
-	// ready once components converge. We deliberately do NOT set
-	// Status="ready" here: runPhase1Watch owns that transition, so a
+	// FQDNs) → parent-zone A records (BYO parent shapes, best-effort) → the
+	// zone's delegation (SOV-310) → Phase-1 HelmRelease watch, which flips
+	// Status to ready; runPhase1Watch owns that transition, not this code, so a
 	// retry can no longer out-run its own convergence proof.
 	dep.mu.Lock()
 	dep.Result = result
@@ -421,6 +420,7 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 
 	h.commitPDMWithRetry(dep, result)
 	h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
+	startDelegation(h, dep, result)
 
 	h.log.Info("retry provision complete — running post-apply chain (PDM commit + phase-1 watch)",
 		"id", dep.ID, "phase", retriedPhase)

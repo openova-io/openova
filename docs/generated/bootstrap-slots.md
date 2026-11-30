@@ -73,7 +73,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | `suspend=${HCLOUD_HR_SUSPEND:=false}` | same |
 | 34a | 34a-bp-velero-hcs.yaml | bp-velero-hcs | velero | velero | bp-velero-hcs | - | `suspend=${HUAWEI_HR_SUSPEND:=true}` | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.vllm.enabled=${SOVEREIGN_VLLM_ENABLED:-false}` | same |
-| 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager | - | same |
+| 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler.yaml | bp-cluster-autoscaler-hcloud | cluster-autoscaler | cluster-autoscaler | bp-cluster-autoscaler-hcloud | - | `suspend=${HCLOUD_HR_SUSPEND:=false}` | same |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
 | 52 | 52-bp-guacamole.yaml | bp-guacamole | guacamole | guacamole | bp-guacamole | bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg | - | same |

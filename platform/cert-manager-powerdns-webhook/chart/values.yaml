@@ -208,6 +208,27 @@ powerdns:
     # ClusterIssuers). Leave blank.
     namespace: ""
 
+# ─── The ClusterIssuers of the Sovereign's own zone (SOV-310) ────────────
+# A pair of ClusterIssuers of their own, `name` (production) and
+# `stagingName` (staging), with the ACME directories, the email and the
+# staging switch of clusterIssuer below. Their one DNS-01 solver writes the
+# challenges of the names of `zone` into the Sovereign's own PowerDNS: its
+# API at `host`, its key in the Secret `apiKeySecretRef` of the cert-manager
+# namespace; serverID and TTL are those of `powerdns`. The two issuers of
+# clusterIssuer do not change. Rendered only when clusterIssuer.enabled and
+# both `zone` and `host` are set (kit slot 49 sets them). A Sovereign names
+# one of the pair in its kit key WILDCARD_CERT_ISSUER only when its parent
+# delegates its zone to it (the parent's kept decision, its module input
+# zone_delegated), fixed at the first boot.
+ownZone:
+  zone: ""
+  host: ""
+  apiKeySecretRef:
+    name: powerdns-webhook-api-key
+    key: api-key
+  name: letsencrypt-dns01-prod-own-zone
+  stagingName: letsencrypt-dns01-staging-own-zone
+
 # ─── ClusterIssuer (paired with the webhook) ─────────────────────────────
 # Rendered into a single ClusterIssuer named letsencrypt-dns01-prod-
 # powerdns. The Sovereign's per-cluster Certificate resources reference

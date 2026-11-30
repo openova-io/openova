@@ -38,12 +38,9 @@
 #   - traefik.io/v1alpha1.Middleware — Traefik is the Catalyst-Zero
 #     ingress controller and is a fixture of every Sovereign.
 #
-# Per-Sovereign overrides intentionally NOT set here:
-#   - Zones, API basic-auth credentials, anycast Floating-IP target — all
-#     of those are provisioned by Crossplane / pool-domain-manager (PDM)
-#     after the cluster comes up, NOT baked into the bootstrap kit. This
-#     file installs the chart with defaults so the Sovereign has a working
-#     authoritative DNS surface that PDM can then load zones into.
+# Zones: the parent domains (`zones`) and the Sovereign's own zone, which
+# the parent delegates to this server (`delegatedZone`, SOV-310), are set
+# below from the kit's substitutes; the zone-bootstrap Job creates them.
 
 ---
 apiVersion: v1
@@ -307,3 +304,20 @@ spec:
     # infra/hetzner/cloudinit-control-plane.tftpl for the substitute
     # block that materialises the default.
     zones: ${PARENT_DOMAINS_YAML}
+    # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────────
+    # Only when the parent delegates the zone (its kept decision, which the
+    # provider module passes as the kit key WILDCARD_CERT_ISSUER: the issuer
+    # pair of the own zone, -own-zone): the zone-bootstrap Job creates the
+    # zone ${SOVEREIGN_FQDN} with its name server ns1, its SOA and its front
+    # doors (the apex and the wildcard at the gateway, console, api and
+    # marketplace at the console balancer when there is one), and copies the
+    # glue of the parent's referral as the addresses of its name servers. On
+    # an install it waits for that referral: slot 49 depends on this release,
+    # so the certificate is asked for only after the parent's delegation
+    # (platform/powerdns/chart/values.yaml delegatedZone). Every other issuer
+    # keeps the central path: nothing of this is rendered.
+    delegatedZone:
+      issuer: "${WILDCARD_CERT_ISSUER:=}"
+      name: ${SOVEREIGN_FQDN}
+      lbIP: "${SOVEREIGN_LB_IP:=}"
+      consoleLBIP: "${SOVEREIGN_CONSOLE_LB_IP:=}"

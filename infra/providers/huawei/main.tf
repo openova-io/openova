@@ -1264,7 +1264,10 @@ locals {
       # (default isolation); "false" → cilium-gateway (shared) so the console
       # resolves even when no dedicated console ELB exists.
       console_isolation_enabled = var.console_isolation_enabled
-      wildcard_cert_issuer      = var.wildcard_cert_use_staging == "true" ? "letsencrypt-dns01-staging-powerdns" : "letsencrypt-dns01-prod-powerdns"
+      # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
+      # delegates the zone to it: its kept decision, the input zone_delegated, which
+      # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
+      wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
 
       # SEC-060: the salt of the derived Keycloak client secrets.
       keycloak_client_secret_salt = random_password.keycloak_client_secret_salt.result

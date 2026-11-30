@@ -51,6 +51,7 @@ Every module declares all 33 with exactly this type. "none" in the default colum
 | `marketplace_enabled` | string | no | `"true"` | no | Storefront switch |
 | `qa_fixtures_enabled` | string | no | `"false"` | no | Switch for test fixtures |
 | `wildcard_cert_use_staging` | string | no | `"false"` | no | Switch to the staging certificate authority |
+| `zone_delegated` | bool | no | `false` | no | The parent's kept decision to delegate the Sovereign's zone to its own PowerDNS (SOV-310): `true` sets the kit key `WILDCARD_CERT_ISSUER` to the issuer pair of the own zone, which kit slot 11 reads |
 
 The one `regions` type:
 

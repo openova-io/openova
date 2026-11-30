@@ -223,6 +223,42 @@ func (c *Client) ZoneExists(ctx context.Context, name string) (bool, error) {
 	}
 }
 
+// DeleteZone deletes the zone name (DELETE /api/v1/servers/<serverID>/zones/
+// <zone>). A zone that does not exist is no error. The parent uses it when it
+// delegates a Sovereign's zone (SOV-310, provisioner/delegation.go): a copy of
+// that zone on the parent's own server would be answered instead of the
+// referral.
+func (c *Client) DeleteZone(ctx context.Context, name string) error {
+	if c.BaseURL == "" {
+		return errors.New("powerdns: BaseURL not set")
+	}
+	if c.APIKey == "" {
+		return errors.New("powerdns: APIKey not set")
+	}
+	zone := strings.TrimSuffix(strings.TrimSpace(name), ".")
+	if zone == "" {
+		return errors.New("powerdns: zone name required")
+	}
+	u := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s.", c.BaseURL, c.ServerID, zone)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, u, nil)
+	if err != nil {
+		return fmt.Errorf("powerdns: build delete request: %w", err)
+	}
+	req.Header.Set("X-API-Key", c.APIKey)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return fmt.Errorf("powerdns: do delete: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := io.ReadAll(resp.Body)
+	switch resp.StatusCode {
+	case http.StatusNoContent, http.StatusOK, http.StatusNotFound:
+		return nil
+	default:
+		return fmt.Errorf("powerdns: delete zone %q status %d: %s", name, resp.StatusCode, truncate(string(respBody), 256))
+	}
+}
+
 // RRSet is the wire shape for PATCH /zones/<zone> rrsets entries.
 // REPLACE is idempotent: PowerDNS replaces the entire rrset with the
 // supplied records, so re-calling with the same set is a no-op.

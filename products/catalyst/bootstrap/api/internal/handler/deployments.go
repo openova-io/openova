@@ -569,6 +569,16 @@ func deliverRetryCalls(h *Handler, dep *Deployment) {
 	}, func() { h.persistDeployment(dep) })
 }
 
+// startDelegation starts the delegation of dep's zone (SOV-310, provisioner.StartDelegation) and keeps the zone it was written into.
+func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
+	provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), dep.Request.ZoneDelegation, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
+		dep.mu.Lock()
+		dep.Request.ZoneDelegation.WrittenInto = zone
+		dep.mu.Unlock()
+		h.persistDeployment(dep)
+	})
+}
+
 // persistDeployment serializes the current state under the lock and writes it.
 // Used at terminal state (runProvisioning end), at row creation (CreateDeployment)
 // and for retry calls. Same best-effort policy as recordEventAndPersist.
@@ -615,6 +625,9 @@ func (h *Handler) restoreFromStore() {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
 		go deliverRetryCalls(h, dep) // FND-G02: send the retry calls the Sovereign never confirmed
+		if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped" {
+			startDelegation(h, dep, dep.Result) // SOV-310: a delegation decided and not completed is taken up again
+		}
 		// If the load step rewrote a stuck in-flight status to failed,
 		// re-persist so the on-disk state matches what we serve. This
 		// is the architectural promise: the wizard reading
@@ -1606,6 +1619,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		dep.pdmSubdomain = reservation.Subdomain
 	}
 
+	dep.Request.ZoneDelegation = provisioner.DecideZoneDelegation(dep.Request) // SOV-310: decided once, kept by every retry
 	h.deployments.Store(id, dep)
 
 	// Persist the freshly-created deployment row before kicking off
@@ -2302,15 +2316,11 @@ func (h *Handler) runProvisioning(dep *Deployment) {
 	// partial prov + re-publish DNS manually, or wipe + retry.
 	if err == nil && result != nil {
 		h.commitPDMWithRetry(dep, result)
-		// Parent-zone A records — BYO Sovereigns (operator-owned
-		// parent like omani.works, sovereign FQDN like
-		// t111.omani.works) need console.<fqdn>, auth.<fqdn>, etc.
-		// written into the parent zone so browsers resolve them at
-		// the primary LB. commitPDMWithRetry handles pool-allocated
-		// FQDNs; this handles every other shape. Best-effort: log +
-		// continue on failure so the Sovereign still reaches
-		// phase1-watching even if PowerDNS is briefly unavailable.
+		// Parent-zone A records of BYO Sovereigns at the primary LB (pool FQDNs:
+		// commitPDMWithRetry), best-effort; then (SOV-310) the zone is delegated
+		// to its own name servers in the background (provisioner/delegation.go).
 		h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
+		startDelegation(h, dep, result)
 	} else {
 		h.releasePDMReservation(dep)
 	}

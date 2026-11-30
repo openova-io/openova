@@ -65,7 +65,7 @@ func request(provider string) provisioner.Request {
 		ObjectStorageBucket: "rg-bucket", BcpTopology: "active-active",
 		ConsoleIsolationEnabled: &off, FireCutoverOnHandover: &off,
 		ClusterMeshName: "mesh-custom", ClusterMeshID: 9, GitopsBranch: "rc/20260102T030405Z-0123abc",
-		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"},
+		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
 	}
 	switch provider {
 	case "huawei":

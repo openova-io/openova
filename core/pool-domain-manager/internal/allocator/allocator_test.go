@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
@@ -401,6 +402,34 @@ func TestCommitDNSShape(t *testing.T) {
 	got := dns.rrsets["omantel.omani.works"]
 	if len(got) != 9 {
 		t.Fatalf("expected 9 RRsets recorded, got %d", len(got))
+	}
+}
+
+// TestReleaseDNSDeletesTheGlueOfTheDelegatedChild — SOV-310: the catalyst API
+// delegates a Sovereign's zone to its own name server by writing the NS set
+// and the glue ns1.<child> into the pool zone. Release tears down the child
+// zone, the NS delegation and that glue, in that order, so no address record
+// of a released address stays in the pool zone.
+func TestReleaseDNSDeletesTheGlueOfTheDelegatedChild(t *testing.T) {
+	dns := newFakeDNS()
+	dns.zones["omantel.omani.works"] = []string{"ns1.openova.io."}
+	a := &Allocator{dns: dns, log: newSilentLogger()}
+	if err := a.releaseDNS(context.Background(), "Omani.Works", " OMANTEL "); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(dns.callsDelete, []string{"omantel.omani.works"}) || !reflect.DeepEqual(dns.callsRemoveNS, []string{"Omani.Works→omantel.omani.works"}) {
+		t.Fatalf("deleted zones %v, removed delegations %v; want the child zone and its delegation", dns.callsDelete, dns.callsRemoveNS)
+	}
+	want := []pdns.RRSet{{Name: "ns1.omantel.omani.works", Type: "A", ChangeType: "DELETE"}}
+	if dns.callsPatch != 1 || !reflect.DeepEqual(dns.rrsets["Omani.Works"], want) {
+		t.Fatalf("PATCH calls %d, pool zone edits %+v; want exactly %+v", dns.callsPatch, dns.rrsets["Omani.Works"], want)
+	}
+	// A failed delete of the child zone stops before the delegation and the glue.
+	dns = newFakeDNS()
+	dns.failOn = "delete:omantel.omani.works"
+	a = &Allocator{dns: dns, log: newSilentLogger()}
+	if err := a.releaseDNS(context.Background(), "omani.works", "omantel"); err == nil || dns.callsPatch != 0 || len(dns.callsRemoveNS) != 0 {
+		t.Fatalf("err %v, PATCH calls %d, removed delegations %v; want an error and nothing more", err, dns.callsPatch, dns.callsRemoveNS)
 	}
 }
 

@@ -158,3 +158,63 @@ spec:
 {{- end }}
 {{- end }}
 {{- end }}
+{{- /*
+The ClusterIssuers of the Sovereign's own zone (SOV-310): a pair of their own,
+production and staging like the two above, each with one DNS-01 solver for
+the names of ownZone.zone only, whose API host and API-key Secret are those of
+the Sovereign's own PowerDNS (values.yaml ownZone). The two issuers above do
+not change. A Sovereign whose zone its parent delegates to it names one of
+this pair in its kit key WILDCARD_CERT_ISSUER, set at its first boot by the
+provider module; any other Sovereign names one of the two above. Rendered
+only with clusterIssuer.enabled and both ownZone.zone and ownZone.host set.
+*/}}
+{{- $own := .Values.ownZone | default dict }}
+{{- if and .Values.clusterIssuer.enabled $own.zone $own.host }}
+{{- $staging := .Values.clusterIssuer.staging | default dict }}
+{{- $stagingOn := true }}
+{{- if hasKey $staging "enabled" }}
+  {{- $stagingOn = $staging.enabled }}
+{{- end }}
+{{- $pair := list (list $own.name .Values.clusterIssuer.acmeServer "production" true) }}
+{{- $pair = append $pair (list $own.stagingName ($staging.acmeServer | default "https://acme-staging-v02.api.letsencrypt.org/directory") "staging" $stagingOn) }}
+{{- range $v := $pair }}
+{{- if index $v 3 }}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: {{ index $v 0 }}
+  {{- if $.Values.clusterIssuer.helmHookEnabled }}
+  annotations:
+    "helm.sh/hook": post-install,post-upgrade
+    "helm.sh/hook-weight": "5"
+    "helm.sh/hook-delete-policy": before-hook-creation
+  {{- end }}
+  labels:
+    {{- include "bp-cert-manager-powerdns-webhook.labels" $ | nindent 4 }}
+    catalyst.openova.io/issuer-class: dns01
+    catalyst.openova.io/issuer-backend: powerdns
+    catalyst.openova.io/issuer-env: {{ index $v 2 | quote }}
+spec:
+  acme:
+    server: {{ index $v 1 | quote }}
+    email: {{ $.Values.clusterIssuer.email | quote }}
+    privateKeySecretRef:
+      name: {{ index $v 0 }}-account-key
+    solvers:
+      - selector:
+          dnsZones: [{{ $own.zone | quote }}]
+        dns01:
+          webhook:
+            groupName: {{ $.Values.webhook.groupName | quote }}
+            solverName: {{ $.Values.webhook.solverName | quote }}
+            config:
+              host: {{ $own.host | quote }}
+              serverID: {{ $.Values.powerdns.serverID | quote }}
+              ttl: {{ $.Values.powerdns.ttl }}
+              apiKeySecretRef:
+                name: {{ $own.apiKeySecretRef.name | quote }}
+                key: {{ $own.apiKeySecretRef.key | quote }}
+{{- end }}
+{{- end }}
+{{- end }}

@@ -128,6 +128,11 @@ run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
     condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      PROVIDER: local\n")])
     error_message = "the kit key PROVIDER must be local."
   }
+
+  assert {
+    condition     = alltrue([for code, doc in local.control_plane_flux_bootstrap : strcontains(nonsensitive(doc), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-powerdns\"\n")])
+    error_message = "SOV-310: without the parent's kept decision (zone_delegated) the issuer of the central path."
+  }
 }
 
 run "workers_join_their_region" {
@@ -173,6 +178,26 @@ run "one_region_has_no_mesh_endpoint" {
   assert {
     condition     = length(jsondecode(output.network_registry).regions) == 1 && !contains(keys(jsondecode(output.network_registry).regions[0]), "meshEndpoint")
     error_message = "one region must give one registry entry without a mesh endpoint."
+  }
+
+  assert {
+    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-powerdns\"\n")
+    error_message = "SOV-310: one region with DNS_MODE delegated but no kept decision (zone_delegated, a deployment created before it) keeps the issuer of the central path; the module does not decide again."
+  }
+}
+
+run "the_kept_decision_selects_the_issuer_of_the_own_zone" {
+  command = plan
+
+  variables {
+    regions        = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+    variables      = merge(jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).variables, { DNS_MODE = "upstream-managed", DNS_UPSTREAM_API_URL = "https://dns.parent.example.test" })
+    zone_delegated = true
+  }
+
+  assert {
+    condition     = strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "\n      WILDCARD_CERT_ISSUER: \"letsencrypt-dns01-prod-own-zone\"\n")
+    error_message = "SOV-310: the parent's kept decision (zone_delegated) alone selects the issuer of the own zone, whatever DNS_MODE the variables document holds."
   }
 }
 
