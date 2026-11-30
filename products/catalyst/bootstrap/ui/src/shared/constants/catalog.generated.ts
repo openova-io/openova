@@ -197,60 +197,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": true
   },
   {
-    "id": "bp-alloy",
-    "slug": "alloy",
-    "title": "Alloy",
-    "summary": "",
-    "icon": "alloy.svg",
-    "tagline": null,
-    "tags": [],
-    "visibility": "unlisted",
-    "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.3",
-    "depends": [],
-    "shareable": false,
-    "contextSchema": null,
-    "producesInstances": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
-            ],
-            "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": false
-  },
-  {
     "id": "bp-axon",
     "slug": "axon",
     "title": "Axon",
@@ -4948,7 +4894,6 @@ export const TOPOLOGY_BY_ID: Readonly<Record<string, BlueprintTopology>> = Objec
 /** Source files this catalog was built from (for diagnostics / CI logs). */
 export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/agenity/blueprint.yaml",
-  "platform/alloy/blueprint.yaml",
   "platform/axon/blueprint.yaml",
   "platform/bge/blueprint.yaml",
   "platform/capability-probe/blueprint.yaml",
@@ -5210,14 +5155,6 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "opentelemetry",
     "file": "20-opentelemetry.yaml",
     "order": 20,
-    "ring": "observability"
-  },
-  {
-    "id": "bp-alloy",
-    "slug": "alloy",
-    "label": "alloy",
-    "file": "21-alloy.yaml",
-    "order": 21,
     "ring": "observability"
   },
   {

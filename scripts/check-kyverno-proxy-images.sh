@@ -100,12 +100,13 @@ ALLOWLIST_REGEX='(\{\{)|(\$\{)|(alpine/k8s)|(alpine/git)|(curlimages/curl)|(libr
 #   render-time guard to assert. Re-add powerdns here only if proxy-docker is
 #   made bootstrap-pullable and the namespace exclude is dropped.
 CHARTS=(
-  # bp-alloy (slot 21, #3760 hw161): subchart-wrapping (grafana/alloy 1.8.0).
-  # The alloy DaemonSet runs in the un-excluded `alloy` namespace, so its
-  # upstream image defaults (docker.io/grafana/alloy + quay.io/prometheus-
-  # operator/prometheus-config-reloader) are post-handover Enforce-deniable.
-  # Pinned through the Harbor proxy in values.yaml; this gate guards regressions.
-  "platform/alloy/chart|"
+  # bp-opentelemetry (slot 20, the one collector of ADR-0035): subchart-wrapping
+  # (opentelemetry-collector 0.152.0). Its DaemonSet runs in the un-excluded
+  # `opentelemetry` namespace, so the bare docker.io ref
+  # otel/opentelemetry-collector-contrib is Enforce-denied on every pod
+  # recreate (#5017). Pinned through the Harbor proxy in values.yaml; this gate
+  # guards regressions.
+  "platform/opentelemetry/chart|"
 )
 
 matches_any_glob() {

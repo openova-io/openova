@@ -79,7 +79,6 @@ export const RINGS: readonly KitRing[] = [
     required: false,
     releases: [
       { blueprint: "bp-opentelemetry", title: "OpenTelemetry Collector", class: "platform-component", lifecycle: "experimental" },
-      { blueprint: "bp-alloy", title: "Alloy", class: "platform-component", lifecycle: "experimental" },
       { blueprint: "bp-loki", title: "Loki", class: "platform-component", lifecycle: "experimental" },
       { blueprint: "bp-mimir", title: "Mimir", class: "platform-component", lifecycle: "experimental" },
       { blueprint: "bp-tempo", title: "Tempo", class: "platform-component", lifecycle: "experimental" },
@@ -137,7 +136,6 @@ export const RINGS: readonly KitRing[] = [
 /** The vendored logo file of each catalogue Blueprint that has one, under public/component-logos, keyed by
  *  the Blueprint name without bp- (an SVG before a PNG of the same name). */
 export const COMPONENT_LOGOS: Readonly<Record<string, string>> = {
-  "alloy": "alloy.svg",
   "cert-manager": "cert-manager.svg",
   "cilium": "cilium.svg",
   "cnpg": "cnpg.svg",

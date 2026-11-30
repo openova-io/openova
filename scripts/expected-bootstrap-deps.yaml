@@ -431,10 +431,6 @@ slots:
     # Wave 5.36's bundled-Operator shape would re-fail on hw01.
     depends_on: [bp-cert-manager, bp-opentelemetry-operator]
     wave: W2.K2
-  - slot: 21
-    name: bp-alloy
-    depends_on: [bp-opentelemetry]
-    wave: W2.K2
   # #2745 (2026-06-12): loki/mimir/tempo re-homed INSIDE the mgmt
   # vCluster (NS-1 founder DoD, audit PROMOTE-NOW). Each gains the
   # bp-mgmt-vcluster edge so the install gates on the vc-mgmt

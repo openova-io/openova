@@ -435,6 +435,17 @@ if [ -n "${BASE_TREE}" ]; then
         mv "${TMP}/${t}.nofail" "${TMP}/${t}.yaml"
       done
     fi
+    # And one more: FND-203 (ADR-0035 O1) deletes kit slot 21 and its HelmRepository bp-alloy,
+    # so helmRepositories.names (step 06's pivot list, the chart-mirror names) no longer lists
+    # it, in EVERY topology; not the follower gitea leg. While origin/main still lists it, the
+    # exact line "    bp-alloy" is left out of BOTH trees, nothing else. The axis switches
+    # itself off once origin/main holds the change.
+    if grep -qx '    bp-alloy' "${TMP}/main.yaml"; then
+      for t in main off; do
+        grep -vx '    bp-alloy' "${TMP}/${t}.yaml" >"${TMP}/${t}.noal" || true
+        mv "${TMP}/${t}.noal" "${TMP}/${t}.yaml"
+      done
+    fi
     norm "${TMP}/main.yaml" >"${TMP}/main.norm"
     norm "${TMP}/off.yaml"  >"${TMP}/off.norm"
     if diff -q "${TMP}/main.norm" "${TMP}/off.norm" >/dev/null; then

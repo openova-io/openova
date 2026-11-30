@@ -261,3 +261,6 @@ platform/crossplane-claims/chart/templates/policies/userAccess-boundary.yaml
 platform/crossplane-claims/chart/tests/kyverno-test.yaml
 platform/crossplane-claims/chart/tests/fixtures/useraccess-boundary-fail-sample-cross-org.yaml
 platform/crossplane-claims/chart/tests/fixtures/useraccess-boundary-pass-sample-org.yaml
+platform/alloy
+clusters/_template/bootstrap-kit/21-alloy.yaml
+products/catalyst/bootstrap/ui/public/component-logos/alloy.svg

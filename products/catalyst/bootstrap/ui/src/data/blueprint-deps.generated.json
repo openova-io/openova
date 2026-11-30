@@ -1,5 +1,4 @@
 {
-  "alloy": ["opentelemetry"],
   "catalyst-platform": ["gitea", "gateway-api", "keycloak", "cnpg"],
   "cert-manager": ["cilium"],
   "cert-manager-dynadot-webhook": ["cert-manager"],
