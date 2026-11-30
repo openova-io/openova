@@ -37227,24 +37227,29 @@ packages:
   size: XS
   lane: SUBSTRATE
   depends_on: [INF-140, INF-160]
-  after: [SOV-151, CTL-041]
+  after: []
   touches:
-  - clusters/_template/bootstrap-kit/36-bp-machine-operations.yaml
   - docs/ledger/gates.yaml
   resources: []
   flips: [INF-G11]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/^- id: /{f=($3==\"INF-G11\")} f && $1==\"state:\"{print $2}' docs/ledger/gates.yaml"
+    expect: "expected-fail"
+  acceptance:
+  - id: A1
+    run: "test \"$(awk '/^- id: /{f=($3==\"INF-G11\")} f && $1==\"state:\"{print $2}' docs/ledger/gates.yaml)\" = required"
+  - id: A2
+    run: "state=\"$(awk '/^- id: /{f=($3==\"INF-G11\")} f && $1==\"state:\"{print $2}' docs/ledger/gates.yaml)\"; scanner=\"$(awk '$1==\"dbRegistry:\"{h=$2} $1==\"dbRepository:\"{print h \"/\" $2}' clusters/_template/bootstrap-kit/30-trivy.yaml)\"; slot=\"$(awk '$1==\"vulnerabilityDb:\"{f=1;next} f && $1==\"repository:\"{print $2; exit}' clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml)\"; test \"$state\" = required; printf '%s\\n' \"$scanner\" | grep -qx '[$]{LOCAL_REGISTRY_HOST:=[^}]*}/[$]{REGISTRY_PATH_VULN_DB:=[^}]*}'; test \"$slot\" = \"$scanner\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The slot's vulnerabilityDb.repository value and INF-G11 set to required. Not ready until SOV or CMP names the package for request N7 (c)
+  delivers: 'Gate check INF-G11 is required: the match Jobs of kit slot 64 fetch the vulnerability database from the repository that the scanner of kit slot 30 reads, under the registry host of the Sovereign itself, and the check runs on the cloud environments.'
 - id: INF-160
   title: Install bp-machine-operations; flip INF-G02
   area: INF

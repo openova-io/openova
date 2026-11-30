@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T10:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-30T10:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8956](https://github.com/openova-io/openova/issues/8956) | CMP-094 Vulnerability scanning produces reports in every region | Other |
 | [#8960](https://github.com/openova-io/openova/issues/8960) | NET-192 Gate check NET-G11: route admission by owner | Other |
 | [#8964](https://github.com/openova-io/openova/issues/8964) | SEC-217 secrets-lib writes a generated secret into a named namespace | Other |
 | [#8967](https://github.com/openova-io/openova/issues/8967) | SVC-260 provides, requires, the contract format, the registry and the install AP | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9320](https://github.com/openova-io/openova/issues/9320) | NET-134 Mesh role on the PKI engine and the issuer sovereign-mesh-ca | Other |
 | [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
 | [#9326](https://github.com/openova-io/openova/issues/9326) | SEC-222 Roll-out: platform/sso-bridge | Other |
+| [#9329](https://github.com/openova-io/openova/issues/9329) | INF-145 Flip INF-G11 once the database is reachable after hand-over | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
+| 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
+| 2026-11-30T10:32 | [#9322](https://github.com/openova-io/openova/pull/9322) | #9319 | test(gate): checks FND-G16, FND-G17 and FND-G18 restore an e |
 | 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
 | 2026-11-30T09:18 | [#9317](https://github.com/openova-io/openova/pull/9317) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
@@ -315,6 +318,7 @@ flowchart LR
 | 2026-11-30T04:49 | [#9311](https://github.com/openova-io/openova/pull/9311) | #7087 | docs(ledger): plan update |
 | 2026-11-30T03:26 | [#9310](https://github.com/openova-io/openova/pull/9310) | #7087 | docs(ledger): plan update |
 | 2026-11-30T07:45 | [#9309](https://github.com/openova-io/openova/pull/9309) | #9303 | fix(organization): the model gateway and the tool server res |
+| 2026-11-30T10:13 | [#9308](https://github.com/openova-io/openova/pull/9308) | #9304 | refactor(keycloak): the Keycloak pods read the admin passwor |
 | 2026-11-30T06:16 | [#9307](https://github.com/openova-io/openova/pull/9307) | #9305 | refactor(powerdns-admin): the sign-on client secret reaches  |
 | 2026-11-30T03:26 | [#9306](https://github.com/openova-io/openova/pull/9306) | #9299 | test(acceptance): the nightly record of the checks that need |
 | 2026-11-30T02:38 | [#9301](https://github.com/openova-io/openova/pull/9301) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-11-30T00:26 | [#9282](https://github.com/openova-io/openova/pull/9282) | #9263 | chore: Organization controller stops writing buildingBlock ( |
 | 2026-11-29T23:19 | [#9281](https://github.com/openova-io/openova/pull/9281) | #7087 | docs(ledger): plan update |
 | 2026-11-29T23:29 | [#9280](https://github.com/openova-io/openova/pull/9280) | #9277 | fix(stalwart-tenant): the mail chart takes its certificate o |
-| 2026-11-30T04:14 | [#9279](https://github.com/openova-io/openova/pull/9279) | #9262 | feat(observability): one collector pipeline per cluster; the |
-| 2026-11-30T00:00 | [#9278](https://github.com/openova-io/openova/pull/9278) | #9260 | feat(api): kit keys are set at provisioning (SOV-761) |
-| 2026-11-29T22:35 | [#9276](https://github.com/openova-io/openova/pull/9276) | #7087 | docs(ledger): plan update |
-| 2026-11-29T22:46 | [#9275](https://github.com/openova-io/openova/pull/9275) | #9147 | refactor(keycloak): the seven sign-on client secrets are gen |
 
 ---
 
