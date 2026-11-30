@@ -87,10 +87,11 @@ spec:
       namespace: flux-system
     # SEC-221: the chart renders External Secrets objects of
     # platform/secrets-lib (since SEC-341 the SecretStore and the
-    # ExternalSecret of the admin password). Their kinds come from
-    # bp-external-secrets (slot 15); slot 15a waits for it. No cycle: 15a's
-    # chain (bp-external-secrets, bp-openbao, and theirs) never reaches
-    # bp-keycloak.
+    # ExternalSecret of the admin password), and in the primary of several
+    # regions PushSecret keycloak-admin-e<epoch> into the peer stores of this
+    # release. Their kinds come from bp-external-secrets (slot 15); slot 15a
+    # waits for both. No cycle: 15a's chain (bp-external-secrets, bp-openbao,
+    # and theirs) never reaches bp-keycloak.
     - name: bp-external-secrets-stores
       namespace: flux-system
     # SEC-341: SecretProviderClass keycloak-admin and keycloak-sso-clients, and
@@ -407,9 +408,13 @@ spec:
         name: bp-keycloak
         namespace: flux-system
     sovereignFQDN: ${SOVEREIGN_FQDN}
-    # SEC-221: where the sign-on client secrets are born. The regions share
-    # one realm, so the primary region generates each value and pushes it to
-    # every peer's store too; a secondary reads it (bp-keycloak.secretRegions).
+    # SEC-221, SEC-341: where the chart's store values are born. The regions
+    # share one realm in one database: the primary writes each value in its own
+    # store and imports the realm; its PushSecret writes the admin password
+    # into every peer's store; a secondary reads it and imports nothing
+    # (bp-keycloak.secretRegions, bp-keycloak.follower). No Job logs in at a
+    # peer: its OpenBao is reached over the cluster mesh alone, which the
+    # parent connects after the primary's kit is Ready.
     # The same registry inputs slot 15a gives bp-external-secrets-stores.
     # MUST stay quoted: SOVEREIGN_REGIONS_JSON is a JSON array string.
     secretRegions:

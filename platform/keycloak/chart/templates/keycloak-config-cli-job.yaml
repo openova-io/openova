@@ -10,10 +10,12 @@ variable: in sovereign mode from SecretProviderClass keycloak-admin, with the
 files the placeholders name from keycloak-sso-clients; in tenant mode (or with
 no realm) from key admin-password of Secret keycloak-admin
 (templates/admin-credentials.yaml).
+Not rendered in a follower region (bp-keycloak.follower): the primary imports
+the one realm of the database the regions share.
 */ -}}
 {{- $rc := .Values.realmConfig | default dict -}}
 {{- $tenant := and $rc.tenant $rc.tenant.enabled -}}
-{{- if or .Values.sovereignRealm.enabled $tenant }}
+{{- if and (or .Values.sovereignRealm.enabled $tenant) (not (include "bp-keycloak.follower" .)) }}
 {{- $kc := .Values.keycloak | default dict -}}
 {{- $cli := $kc.keycloakConfigCli | default dict -}}
 {{- $sovereign := include "bp-keycloak.sovereignMode" . -}}

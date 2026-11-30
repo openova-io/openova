@@ -21,8 +21,10 @@
 #      objects read each value's path, read-only at the files;
 #      every placeholder of the import names a mounted file and every mounted
 #      file has its placeholder;
-#   4. two regions: the primary writes each value in every region; the
-#      secondary generates nothing;
+#   4. two regions: no Job of either region logs in at the peer (reached over
+#      the cluster mesh alone, after the primary's kit is Ready); the primary
+#      writes each value in its own region and imports the realm; the
+#      secondary generates nothing and renders no realm import Job;
 #   5. tenant mode renders no generated value and its realm holds no
 #      placeholder;
 #   6. a region role other than primary and secondary is refused.
@@ -115,7 +117,12 @@ grep -c '\$(' "$TMP/realm.json" >"$TMP/dollar"
 [ "$(cat "$TMP/dollar")" = 7 ] || fail "3: the realm import holds a \$( that is not one of the 7 placeholders"
 echo "PASS 3: the Job mounts each of the 7 values as the file its placeholder names, and refuses an unresolved one"
 
-# 4. one value in every region: the primary writes into the peer, the secondary waits
+# 4. two regions: each Job writes its own region only (a peer's OpenBao is
+#    reached over the cluster mesh alone, which the parent connects after the
+#    primary's kit is Ready: a Job that logs in at the peer first fails every
+#    attempt on a fresh install); the primary is the one writer of each value
+#    and the realm's one importer; the secondary births nothing and imports
+#    nothing
 printf "secretRegions:\n  selfRegion: me-east-215-a\n  regions: '%s'\n  regionRole: primary\n" "$REGIONS" >"$TMP/pri.yaml"
 printf "secretRegions:\n  selfRegion: me-east-215-b\n  regions: '%s'\n  regionRole: secondary\n" "$REGIONS" >"$TMP/sec.yaml"
 render "$TMP/a.yaml" -f "$TMP/pri.yaml" || fail "4: the primary's render failed: $(cat "$TMP/a.yaml.err")"
@@ -123,13 +130,23 @@ render "$TMP/b.yaml" -f "$TMP/sec.yaml" || fail "4: the secondary's render faile
 plan "$TMP/a.yaml" >"$TMP/plan-a"
 plan "$TMP/b.yaml" >"$TMP/plan-b"
 for c in $CLIENTS; do
-  grep -q -x -F "keycloak/sa/$SA/keycloak-sso-$c/e1 32 0 - all" "$TMP/plan-a" || fail "4: the primary's birth Job does not write keycloak-sso-$c in every region"
+  grep -q -x -F "keycloak/sa/$SA/keycloak-sso-$c/e1 32 0 - self" "$TMP/plan-a" || fail "4: the primary's birth Job does not write keycloak-sso-$c in its own region alone"
   if grep -q -F "/keycloak-sso-$c/" "$TMP/plan-b"; then fail "4: the secondary's birth Job writes keycloak-sso-$c: it would make a second value"; fi
 done
-yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .metadata.name' "$TMP/b.yaml" >"$TMP/b.names"
-n=$(lines "$TMP/b.names")
-[ "$n" = 0 ] || fail "4: the secondary renders $n Password or PushSecret objects: it would generate a second value"
-echo "PASS 4: the primary writes each value in every region; the secondary only reads"
+for f in a b; do
+  awk 'NF >= 5 && $5 != "self"' "$TMP/plan-$f" >"$TMP/reach-$f"
+  [ "$(lines "$TMP/reach-$f")" = 0 ] || fail "4: a plan line of region $f reaches the peers, unreachable until the mesh exists: $(tr '\n' ' ' <"$TMP/reach-$f")"
+  yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/$f.yaml" | grep . >"$TMP/peers-$f" || true
+  [ "$(lines "$TMP/peers-$f")" = 0 ] || fail "4: a Job of region $f logs in at the peers $(tr '\n' ' ' <"$TMP/peers-$f")"
+done
+[ "$(count "$TMP/a.yaml" Job "$JOB")" = 1 ] || fail "4: the primary renders no realm import Job $JOB"
+[ "$(count "$TMP/b.yaml" Job "$JOB")" = 0 ] || fail "4: the secondary renders the realm import Job $JOB: the primary imports the one realm of the database the regions share"
+[ "$(count "$TMP/b.yaml" SecretProviderClass keycloak-sso-clients)" = 0 ] || fail "4: the secondary renders SecretProviderClass keycloak-sso-clients, whose paths it never writes"
+yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .metadata.name' "$TMP/a.yaml" "$TMP/b.yaml" | grep '^keycloak-sso-' >"$TMP/ab.names" || true
+yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .metadata.name' "$TMP/b.yaml" >>"$TMP/ab.names"
+n=$(lines "$TMP/ab.names")
+[ "$n" = 0 ] || fail "4: $n Password or PushSecret objects of a sign-on client secret, or in the secondary: $(tr '\n' ' ' <"$TMP/ab.names")"
+echo "PASS 4: two regions: every Job writes its own region only; the primary births each value and imports the realm; the secondary births and imports nothing"
 
 # 5. tenant mode: no generated value, no placeholder
 render "$TMP/t.yaml" --set realmConfig.tenant.enabled=true --set realmConfig.tenant.subdomain=acme \

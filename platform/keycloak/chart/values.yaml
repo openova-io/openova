@@ -162,11 +162,18 @@ sso:
 # reference). The secrets of the seven sign-on clients the sovereign realm
 # pre-declares are `delivery: mounted`: no Secret holds them, and the realm
 # import Job reads each as the file its placeholder names. The default
-# sharedAcrossRegions (true) keeps one value in every region: the regions share
-# one realm (secretRegions below), so the primary's Jobs write each peer too,
-# and namespace keycloak is in bp-openbao peerTrust.birthNamespaces (kit slot
-# 08). serviceAccount keycloak is the account of the Keycloak pods and the
-# realm import Job of release keycloak (kit slot 09).
+# sharedAcrossRegions (true) keeps one value: the regions share one realm in one
+# database (secretRegions below), whose one writer is the primary. Its Jobs
+# write its own store only (the chart hands the library no peers, as
+# bp-chargeback does): a peer's OpenBao is reached over the cluster mesh alone,
+# which the parent connects after the primary's kit is Ready. A secondary
+# region seeds and births nothing of these values and runs no realm import, so
+# it needs no sign-on client secret; the primary's PushSecret writes the admin
+# password into its store (templates/generated-secrets.yaml). Namespace
+# keycloak stays in bp-openbao peerTrust.birthNamespaces (kit slot 08), as the
+# guard kit-birth-namespaces asks of a shared value. serviceAccount keycloak is
+# the account of the Keycloak pods and the realm import Job of release keycloak
+# (kit slot 09).
 #
 # A value is never seeded from what Keycloak holds: before SEC-221 it was the
 # SHA-256 of the release name, the namespace and the client id (plus the salt

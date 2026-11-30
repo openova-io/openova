@@ -17,7 +17,11 @@
 #       seed Job writes the store from key admin-password of Secret
 #       keycloak-admin (an earlier release's, kept by Helm) or, where it does
 #       not exist, a new value; the ExternalSecret writes every key from that
-#       one path. Two regions: the primary seeds every region.
+#       one path. Two regions: no Job logs in at the peer, whose OpenBao is
+#       reached over the cluster mesh alone (connected after the primary's
+#       kit is Ready); the primary seeds its own region and pushes the value
+#       into the peer's store once (PushSecret); the secondary seeds nothing,
+#       reads it and copies it below mounted/.
 #   M6  the Secret keeps the keys its readers outside the pods read, named from
 #       their files (configmap-sovereign-realm.yaml, the host bridge of
 #       bp-catalyst-platform, crossregion/inputs.go of catalyst-api).
@@ -203,9 +207,31 @@ render "$TMP/b.yaml" -f "$TMP/sec.yaml" || die "the secondary's render failed: $
 pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep . || true)"
 sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .metadata.name' "$TMP/b.yaml")"
 eb="$(yq -N 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/b.yaml")"
-[ "$pa" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password all" ] && [ -z "$sb" ] && [ "$eb" = keycloak-admin ] \
-  && pass "M5 two regions: the primary seeds every region, the secondary seeds nothing and reads" \
-  || fail "M5 two regions: primary plan '$pa', secondary seed '$sb', secondary ExternalSecrets '$eb'"
+cb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-birth-"))) | .data.plan' "$TMP/b.yaml" | grep -v '^#' | grep . || true)"
+[ "$pa" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password self" ] && [ -z "$sb" ] && [ "$eb" = keycloak-admin ] \
+  && [ "$cb" = "keycloak/sa/$SA/keycloak-admin/e1 0 0 /etc/secrets-birth/copy-0/password self" ] \
+  && pass "M5 two regions: the primary seeds its own region, the secondary seeds nothing, reads (ExternalSecret keycloak-admin) and copies the Secret below mounted/" \
+  || fail "M5 two regions: primary plan '$pa', secondary seed '$sb', secondary ExternalSecrets '$eb', secondary birth plan '$cb'"
+# The cause of a fresh install that never converged: the primary's Jobs logged
+# in at the peer's OpenBao before they wrote anything, and the peer is reached
+# only over the cluster mesh, which the parent connects after the primary's kit
+# is Ready (catalyst-api handler/phase1_watch.go, everyRegionInstalled).
+yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/a.yaml" "$TMP/b.yaml" | grep . >"$TMP/peers" || true
+yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-(birth|seed)-"))) | .data.plan' "$TMP/a.yaml" "$TMP/b.yaml" | grep -v '^#' | awk 'NF >= 5 && $5 != "self"' >"$TMP/reach"
+[ "$(grep -c . "$TMP/peers" || true)" = 0 ] && [ "$(grep -c . "$TMP/reach" || true)" = 0 ] \
+  && pass "M5 two regions: no Job of either region logs in at the peer, and every plan line reaches its own region alone" \
+  || fail "M5 two regions: a Job logs in at the peers ($(tr '\n' ' ' <"$TMP/peers")) or a plan line reaches them ($(tr '\n' ' ' <"$TMP/reach"))"
+yq -o=json 'select(.kind == "PushSecret")' "$TMP/a.yaml" >"$TMP/push.json"
+pb="$(yq -N 'select(.kind == "PushSecret") | .metadata.name' "$TMP/b.yaml")"
+if [ -z "$pb" ] && jq -e -s 'length == 1 and (.[0] |
+    .metadata.name == "keycloak-admin-e1" and .spec.updatePolicy == "IfNotExists" and .spec.deletionPolicy == "None"
+    and .spec.selector.secret.name == "keycloak-admin"
+    and ([.spec.secretStoreRefs[] | .kind + "/" + .name] == ["ClusterSecretStore/vault-me-east-215-b"])
+    and ([.spec.data[] | .match.secretKey + "=" + .match.remoteRef.remoteKey + "#" + .match.remoteRef.property] == ["password=openova/apps/keycloak/keycloak-admin/e1#password"]))' "$TMP/push.json" >/dev/null; then
+  pass "M5 two regions: PushSecret keycloak-admin-e1 of the primary writes key password of Secret keycloak-admin into the peer's store once, at the path the secondary's ExternalSecret reads"
+else
+  fail "M5 two regions: the primary's PushSecret is not the one copy of Secret keycloak-admin into vault-me-east-215-b (secondary PushSecrets '$pb')"
+fi
 
 echo "[M6] the Secret keeps the keys its readers outside the Keycloak pods read"
 jq -r '.spec.target.template.data | keys[]' "$TMP/es.json" | sort >"$TMP/keys"

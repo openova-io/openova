@@ -11,6 +11,18 @@ then does the store hold this chart's values (templates/generated-secrets.yaml).
 {{- if and .Values.sovereignRealm.enabled (not $tenant) }}true{{ end -}}
 {{- end -}}
 
+{{- /* bp-keycloak.follower: "true" in sovereign mode in a secondary region of a
+Sovereign of several regions (bp-keycloak.secretRegions: peers, not primary),
+else empty. The regions' Keycloaks are one realm in one database, so the realm
+has one writer, the primary, as bp-gitea's platform-repos Job runs only in the
+region that takes the writes of the database the regions share (SOV-163): a
+follower renders no realm import Job and none of the sign-on client secrets
+that only that Job reads. */ -}}
+{{- define "bp-keycloak.follower" -}}
+{{- $r := include "bp-keycloak.secretRegions" . | fromJson -}}
+{{- if and (include "bp-keycloak.sovereignMode" .) $r.peers (not $r.primary) }}true{{ end -}}
+{{- end -}}
+
 {{- /* bp-keycloak.kcFullname: common.names.fullname of the upstream subchart
 (release keycloak of kit slot 09 gives keycloak). */ -}}
 {{- define "bp-keycloak.kcFullname" -}}
