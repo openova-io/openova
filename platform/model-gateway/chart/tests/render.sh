@@ -13,8 +13,8 @@
 #       CRDs only in the release of 81a, objects of their kinds only in 81
 #   R2  the refusals, every one of templates/_helpers.tpl (the test fails when
 #       one has no case here), among them the rule of the model contract
-#       section 2: an alias naming a disabled back end, two aliases of one
-#       name, auth.issuer empty while secondary is false
+#       section 2: an alias naming a disabled chat back end, two aliases of
+#       one name, auth.issuer empty while secondary is false
 #   R3  one model per alias: owned_by (providerOverride) the back-end key, the
 #       meter Service of that back end, the one format Completions, model
 #       renamed to upstreamModel
@@ -30,6 +30,11 @@
 #       releases of the kit that are Ready in every region
 #   R12 the ServiceMonitor only where its kind is served
 #   R13 every image by digest, through the Harbor proxy or from openova-io
+#   R14 the task routes (AIP-145): the back ends embedding, rerank and
+#       transcription, disabled by default and enabled by the substitution
+#       their slot line carries; an alias of a disabled one is skipped, not
+#       refused; each served one a model of its route behind the same token
+#       policy, its meter Service, its BACKENDS entry, fence rule and deadline
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -145,7 +150,7 @@ else
   fail "an empty auth.issuer is refused while secondary is true: $(cat "$TMP/sec-noissuer.err")"
 fi
 refuses "meter.eventSource must be model-gateway/<sovereign-fqdn>/<region-id>" "$(edited ".meter.eventSource = \"model-gateway/$FQDN/\"")"
-refuses "backends.other: the keys of backends are simulation, selfhosted and stub" "$(edited '.backends.other = {"url": "http://x.y.svc.cluster.local:1", "enabled": false}')"
+refuses "backends.other: the keys of backends are simulation, selfhosted, stub, embedding, rerank and transcription" "$(edited '.backends.other = {"url": "http://x.y.svc.cluster.local:1", "enabled": false}')"
 refuses "aliases[agent-default].firstByteTimeoutSeconds must be a whole number from 10 to 1800" "$(edited '.aliases[0].firstByteTimeoutSeconds = 5')"
 refuses "aliases[agent-fast].requestTimeoutSeconds must be a whole number from 30 to 3600" "$(edited '.aliases[1].requestTimeoutSeconds = 3601')"
 refuses "aliases: the name \"Agent\" does not match" "$(edited '.aliases[0].name = "Agent"')"
@@ -156,8 +161,9 @@ refuses "secondary must be true or false" "$(edited '.secondary = "maybe"')"
 refuses "crdsAndController must be true or false" "$(edited '.crdsAndController = "maybe"')"
 refuses "auth.issuer must be https://<host>, not \"http://console.$FQDN\"" "$(edited ".auth.issuer = \"http://console.$FQDN\"")"
 refuses "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not \"https://catalyst-api/jwks\"" "$(edited '.auth.jwksURL = "https://catalyst-api/jwks"')"
-refuses "backends must map simulation, selfhosted and stub to a back end" "$(edited '.backends = null')"
-refuses "backends must map simulation, selfhosted and stub to a back end" "$(edited '.backends.stub = null')"
+refuses "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" "$(edited '.backends = null')"
+refuses "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" "$(edited '.backends.stub = null')"
+refuses "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" "$(edited '.backends.rerank = null')"
 refuses "backends.stub must be {url, enabled}" "$(edited '.backends.stub = "model-stub"')"
 refuses "backends.stub.port is not a field of a back end (url, enabled)" "$(edited '.backends.stub.port = 8081')"
 refuses "backends.simulation.enabled must be true or false" "$(edited '.backends.simulation.enabled = "maybe"')"
@@ -167,7 +173,7 @@ refuses "aliases must list 1 to 16 aliases" "$(edited '.aliases = []')"
 refuses "aliases must list 1 to 16 aliases" "$(edited '.aliases = .aliases + .aliases + .aliases + .aliases + .aliases + .aliases')"
 refuses "aliases: every entry must be {name, backend, upstreamModel, firstByteTimeoutSeconds, requestTimeoutSeconds}" "$(edited '.aliases[0] = "agent-default"')"
 refuses "aliases: the name \"agent-\" does not match" "$(edited '.aliases[0].name = "agent-"')"
-refuses "aliases[agent-default].backend \"other\" is not a back end (simulation, selfhosted, stub)" "$(edited '.aliases[0].backend = "other"')"
+refuses "aliases[agent-default].backend \"other\" is not a back end (simulation, selfhosted, stub, embedding, rerank, transcription)" "$(edited '.aliases[0].backend = "other"')"
 # A quote character in upstreamModel would end the quoted CEL string of models.yaml: refused by name.
 refuses "aliases[agent-default].upstreamModel must be a model name of ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}\$ (no quote, backslash or space), not \"sim'default\"" "$(edited ".aliases[0].upstreamModel = \"sim'default\"")"
 refuses "aliases[agent-fast].upstreamModel must be a model name" "$(edited '.aliases[1].upstreamModel = "sim\"fast"')"
@@ -424,6 +430,94 @@ for img in $images; do
   esac
 done
 is "the renders hold the three images: controller, proxy, meter" "$n_images" "3"
+
+echo "[bp-model-gateway] R14: the task routes and their back ends"
+is "the task back ends embedding, rerank and transcription are disabled by default" \
+  "$(yq '(.backends.embedding.enabled | tostring) + " " + (.backends.rerank.enabled | tostring) + " " + (.backends.transcription.enabled | tostring)' "$CHART_DIR/values.yaml")" \
+  "false false false"
+# The lines slot 81 gets for the task back ends, each enabled by a substitution of the kit key of
+# its serving slot, in the form the packages that add them write it (PRD-208, PRD-306).
+cat > "$TMP/task-backends.txt" <<'EOF'
+backends:
+  embedding:
+    url: http://bge.model-serving.svc.cluster.local:7997
+    enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+  rerank:
+    url: http://bge.model-serving.svc.cluster.local:7997
+    enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+  transcription:
+    url: http://speech.model-serving.svc.cluster.local:8000
+    enabled: ${MODEL_PLANE_TRANSCRIPTION:=false}
+EOF
+# task_backends <file> [<MODEL_PLANE_EMBEDDINGS> [<MODEL_PLANE_TRANSCRIPTION>]]: the lines as Flux
+# substitutes them; a key not given is unset, so its default false applies.
+task_backends() {
+  local e="${2:-}" t="${3:-}"
+  sed -e "s|\${MODEL_PLANE_EMBEDDINGS:=false}|${e:-false}|g" -e "s|\${MODEL_PLANE_TRANSCRIPTION:=false}|${t:-false}|g" \
+    "$TMP/task-backends.txt" > "$1"
+  ! grep -q '\${' "$1" || die "$(basename "$1") holds a substitution this test does not set"
+}
+task_backends "$TMP/tb-off.yaml"
+task_backends "$TMP/tb-on.yaml" true true
+task_backends "$TMP/tb-mixed.yaml" true
+# The slot's aliases and one alias of each task back end; their time-outs are above every alias of
+# the slot, so an alias that is skipped but still counted shows in the time-outs of the gateway.
+yq '.aliases += [{"name": "embed-default", "backend": "embedding", "upstreamModel": "bge-m3", "firstByteTimeoutSeconds": 900, "requestTimeoutSeconds": 2000},
+  {"name": "rerank-default", "backend": "rerank", "upstreamModel": "bge-reranker-v2-m3", "firstByteTimeoutSeconds": 700, "requestTimeoutSeconds": 1900},
+  {"name": "transcribe-default", "backend": "transcription", "upstreamModel": "whisper-large-v3", "firstByteTimeoutSeconds": 1800, "requestTimeoutSeconds": 3600}]' "$V" > "$TMP/v-tasks.yaml"
+for c in off on mixed; do
+  if render model-gateway -f "$TMP/v-tasks.yaml" -f "$TMP/tb-$c.yaml" > "$TMP/task-$c.yaml" 2> "$TMP/task-$c.err"; then
+    pass "task back ends $c: the render passes"
+  else
+    fail "task back ends $c: the render is refused: $(cat "$TMP/task-$c.err")"
+  fi
+done
+if cmp -s "$G" "$TMP/task-off.yaml"; then
+  pass "an alias of a disabled task back end is skipped, not refused: the render is the slot's, byte for byte"
+else
+  fail "the task aliases of disabled back ends change the render: $(diff "$G" "$TMP/task-off.yaml" | head -n 5)"
+fi
+T="$TMP/task-on.yaml"
+models() { doc "$1" AgentgatewayModel | yq -N '.metadata.name' | sort | tr '\n' ' '; }
+is "every task back end enabled: one model per alias" "$(models "$T")" \
+  "agent-default agent-fast conformance-echo embed-default rerank-default transcribe-default "
+custom_model() { doc "$T" AgentgatewayModel "$1" | yq '.spec.provider + " " + .spec.custom.providerOverride + " " + .spec.custom.backendRef.name + " " + (.spec.custom.backendRef.port | tostring) + " " + (.spec.custom.formats | length | tostring) + " " + .spec.custom.formats[0].type + " " + .spec.policies.finalTransformations[0].field + "=" + .spec.policies.finalTransformations[0].expression + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].sectionName'; }
+is "embed-default: owned_by embedding, through meter-embedding, the one format Embeddings, renamed, on the listener llm" \
+  "$(custom_model embed-default)" 'Custom embedding meter-embedding 8080 1 Embeddings model="bge-m3" model-gateway/llm'
+is "rerank-default: owned_by rerank, through meter-rerank, the one format Rerank, renamed, on the listener llm" \
+  "$(custom_model rerank-default)" 'Custom rerank meter-rerank 8080 1 Rerank model="bge-reranker-v2-m3" model-gateway/llm'
+is "transcribe-default: provider OpenAI with meter-transcription as base URL, renamed, on the listener llm" \
+  "$(doc "$T" AgentgatewayModel transcribe-default | yq '.spec.provider + " " + .spec.baseURL + " " + (.spec | has("custom") | tostring) + " " + .spec.policies.transformations[0].field + "=" + .spec.policies.transformations[0].expression + " " + (.spec.policies | has("finalTransformations") | tostring) + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].sectionName')" \
+  'OpenAI http://meter-transcription.model-gateway.svc.cluster.local:8080/v1 false model="whisper-large-v3" false model-gateway/llm'
+doc "$T" AgentgatewayPolicy model-auth > "$TMP/task-auth.yaml"
+if cmp -s "$TMP/auth.yaml" "$TMP/task-auth.yaml"; then
+  pass "the task models are behind the same token check and identity headers as the chat models: model-auth is unchanged"
+else
+  fail "model-auth differs with the task back ends: $(diff "$TMP/auth.yaml" "$TMP/task-auth.yaml" | head -n 5)"
+fi
+is "one meter Service per enabled back end, the three task back ends among them" \
+  "$(doc "$T" Service | yq -N 'select(.metadata.name | test("^meter-")) | .metadata.name' | sort | tr '\n' ' ')" \
+  "meter-embedding meter-rerank meter-simulation meter-stub meter-transcription "
+doc "$T" StatefulSet model-meter | yq '.spec.template.spec.containers[0].env[] | select(.name == "BACKENDS") | .value' | yq -p json -o json '.' > "$TMP/task-backends.json"
+is "BACKENDS maps the Host of each task back end's meter Service to its url" \
+  "$(yq -p json -o yaml '. | to_entries | .[] | select(.value.backend == "embedding" or .value.backend == "rerank" or .value.backend == "transcription") | .key + " " + .value.backend + " " + .value.url' "$TMP/task-backends.json" | sort | tr '\n' ';')" \
+  "meter-embedding.model-gateway.svc.cluster.local embedding http://bge.model-serving.svc.cluster.local:7997;meter-rerank.model-gateway.svc.cluster.local rerank http://bge.model-serving.svc.cluster.local:7997;meter-transcription.model-gateway.svc.cluster.local transcription http://speech.model-serving.svc.cluster.local:8000;"
+is "the meter dials the namespace and port of each task back end too, nothing else" \
+  "$(doc "$T" CiliumNetworkPolicy model-meter | yq '.spec.egress[] | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' | sort | tr '\n' ' ')" \
+  "axon:3000 kube-system:53 model-gateway:8081 model-serving:7997 model-serving:7997 model-serving:8000 nats-system:4222 "
+deadline() { doc "$1" AgentgatewayPolicy "backend-timeout-$2" | yq '.spec.targetRefs[0].name + " " + .spec.backend.http.requestTimeout'; }
+is "each task back end's deadline is the largest request time-out of its aliases, on its meter Service" \
+  "$(deadline "$T" embedding); $(deadline "$T" rerank); $(deadline "$T" transcription)" \
+  "meter-embedding 2000s; meter-rerank 1900s; meter-transcription 3600s"
+gw_timeouts() { doc "$1" AgentgatewayPolicy model-timeouts | yq '.spec.traffic.timeouts.request + " " + .spec.traffic.timeouts.responseIdle'; }
+is "the gateway's time-outs count the served task aliases" "$(gw_timeouts "$T")" "1800s 3600s"
+M="$TMP/task-mixed.yaml"
+is "embeddings on, transcription off: transcribe-default is skipped" "$(models "$M")" \
+  "agent-default agent-fast conformance-echo embed-default rerank-default "
+is "embeddings on, transcription off: no meter Service, deadline or BACKENDS entry of transcription" \
+  "$(count "$M" Service) $(doc "$M" AgentgatewayPolicy backend-timeout-transcription | grep -c . || true) $(grep -c 'meter-transcription' "$M" || true)" \
+  "$(( $(count "$G" Service) + 2 )) 0 0"
+is "embeddings on, transcription off: the gateway's time-outs leave the skipped alias out" "$(gw_timeouts "$M")" "900s 2000s"
 
 if [ "$FAIL" != 0 ]; then
   echo "FAIL: bp-model-gateway render test"
