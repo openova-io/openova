@@ -1,4 +1,5 @@
 # Kit keys a sovereign-admin may set by commit: PUT /api/v1/sovereign/kit-keys/{key} (SOV-760).
+# The field kitKeys of the create request, POST /api/v1/deployments, takes the same keys (SOV-761).
 # One key per line, sorted. Each key is also a line of docs/contracts/c5-kit-keys.txt.
 # The package that ships a key's reader adds the key here, and to the byte copy
 # products/catalyst/bootstrap/api/cmd/api/contract/c5-kit-keys-settable.txt, in one pull request.

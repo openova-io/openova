@@ -275,9 +275,9 @@ variable "wildcard_cert_use_staging" {
 
 variable "variables" {
   type        = map(string)
-  description = "The variables document of this region (contract C5): every key of docs/contracts/c5-upstream-variables.schema.json and no other key. HANDOVER_AUTO ('true' or 'false') decides whether the Sovereign starts the hand-over flip by itself."
+  description = "The variables document of this region (contract C5): every key of docs/contracts/c5-upstream-variables.schema.json, and the kit keys that the create request sets (kitKeys, SOV-761). HANDOVER_AUTO ('true' or 'false') decides whether the Sovereign starts the hand-over flip by itself."
   validation {
-    condition = keys(var.variables) == sort([
+    condition = length(setsubtract([
       "SOVEREIGN_MODE", "SOVEREIGN_CONSUME", "HANDOVER_AUTO", "HANDOVER_HOLD_SECONDS",
       "REGISTRY_HOST", "REGISTRY_SCHEME", "LOCAL_REGISTRY_HOST",
       "ORIGIN_REGISTRY_HOST", "ORIGIN_REGISTRY_SCHEME", "ORIGIN_REGISTRY_CA_B64", "ORIGIN_PROXY_ENDPOINTS_JSON",
@@ -290,8 +290,12 @@ variable "variables" {
       "K3S_VERSION", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_MODE", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE",
       "CLOUD_CREDENTIAL_ROTATION_NONCE", "GITOPS_REPO_URL",
       "SOVEREIGN_TIME_ZONE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE",
-    ])
-    error_message = "variables must hold exactly the keys of contract C5 (docs/contracts/c5-upstream-variables.schema.json), no more and no fewer."
+    ], keys(var.variables))) == 0
+    error_message = "variables must hold every key of contract C5 (docs/contracts/c5-upstream-variables.schema.json)."
+  }
+  validation {
+    condition     = alltrue([for k, v in var.variables : can(regex("^[A-Z][A-Z0-9_]{0,57}$", k)) && !can(regex("[[:cntrl:]]", v))])
+    error_message = "Every key of variables is a key name (^[A-Z][A-Z0-9_]{0,57}$) and every value has no control character: each pair is one line KEY=value of variables.env."
   }
   validation {
     condition     = contains(["true", "false"], lookup(var.variables, "HANDOVER_AUTO", ""))
