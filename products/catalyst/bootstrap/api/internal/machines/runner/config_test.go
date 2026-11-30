@@ -39,6 +39,26 @@ func TestParseArgsReadsANodeRun(t *testing.T) {
 	}
 }
 
+func TestCheckEndpointTakesHTTPOnlyInsideTheCluster(t *testing.T) {
+	for endpoint, secure := range map[string]bool{
+		"https://s3.example.org": true, "https://s3.example.org:8443/": true,
+		"http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333": false, "http://seaweedfs-s3.seaweedfs.svc:8333": false,
+	} {
+		if got, err := CheckEndpoint(endpoint); err != nil || got != secure {
+			t.Errorf("CheckEndpoint(%q) = %v, %v; want %v, nil", endpoint, got, err, secure)
+		}
+		if _, err := ParseArgs(nodeArgs(TaskInventory, "--evidence-endpoint="+endpoint)); err != nil {
+			t.Errorf("ParseArgs refused the endpoint %q: %v", endpoint, err)
+		}
+	}
+	for _, endpoint := range []string{"http://s3.example.org", "http://s3.svc.example.org:8333", "http://.svc:8333",
+		"http://s3..svc", "ftp://s3.seaweedfs.svc", "http://s3.seaweedfs.svc.cluster.local:8333/x", "s3.seaweedfs.svc"} {
+		if _, err := CheckEndpoint(endpoint); err == nil {
+			t.Errorf("CheckEndpoint accepted %q", endpoint)
+		}
+	}
+}
+
 func TestParseArgsRefusesWhatIsNotWellFormed(t *testing.T) {
 	replace := func(task, old, new string) []string {
 		a := nodeArgs(task)

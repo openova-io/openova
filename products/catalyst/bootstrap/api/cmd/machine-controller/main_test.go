@@ -48,6 +48,11 @@ func TestOperationsNeedsItsSettings(t *testing.T) {
 	if err := checkSettings(withDB); err != nil {
 		t.Fatalf("checkSettings refused a database repository: %v", err)
 	}
+	inCluster := good
+	inCluster.EvidenceEndpoint = "http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333"
+	if err := checkSettings(inCluster); err != nil {
+		t.Fatalf("checkSettings refused plain http to a service of the cluster: %v", err)
+	}
 	for name, bad := range map[string]func(s operations.Settings) operations.Settings{
 		"no job namespace": func(s operations.Settings) operations.Settings { s.JobNamespace = ""; return s },
 		"no runner image":  func(s operations.Settings) operations.Settings { s.RunnerImage = ""; return s },

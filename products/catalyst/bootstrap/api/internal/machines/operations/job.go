@@ -18,7 +18,7 @@ import (
 type Settings struct {
 	JobNamespace     string        // the namespace of the runner Jobs: the controller's own
 	RunnerImage      string        // the machine-runner image, by digest
-	EvidenceEndpoint string        // the S3 endpoint of the evidence bucket, https://host[:port]
+	EvidenceEndpoint string        // the S3 endpoint of the evidence bucket (runner.CheckEndpoint)
 	EvidenceRegion   string        // its region
 	EvidenceBucket   string        // the bucket
 	Retention        time.Duration // how long a finished run is kept

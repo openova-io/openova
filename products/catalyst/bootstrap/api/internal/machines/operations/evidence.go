@@ -32,11 +32,12 @@ const (
 	EvidenceTimeout  = time.Minute
 )
 
-// BucketStore reads the evidence bucket over HTTPS with certificate validation. The key
+// BucketStore reads the evidence bucket over HTTPS with certificate validation, or over
+// HTTP from a service of the cluster (runner.CheckEndpoint). The key
 // pair is read from the object-storage binding mounted at BindingDir on every call, so a
 // replaced key is used at once. No Kubernetes Secret is read.
 type BucketStore struct {
-	Endpoint   string // https://host[:port]
+	Endpoint   string // https://host[:port], or http://<service>.svc[.cluster.local][:port]
 	Region     string
 	Bucket     string
 	BindingDir string
@@ -65,14 +66,15 @@ func (s BucketStore) Get(ctx context.Context, key string) ([]byte, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("the binding file %s cannot be read", runner.BindingCA)
 	}
-	endpoint, err := url.Parse(s.Endpoint)
-	if err != nil || endpoint.Scheme != "https" || endpoint.Host == "" {
-		return nil, fmt.Errorf("the evidence endpoint %q is not https://host[:port]", s.Endpoint)
+	secure, err := runner.CheckEndpoint(s.Endpoint)
+	endpoint, perr := url.Parse(s.Endpoint)
+	if err != nil || perr != nil {
+		return nil, fmt.Errorf("the evidence endpoint %q is not https://host[:port], or http://host[:port] of a service of the cluster", s.Endpoint)
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	defer transport.CloseIdleConnections()
-	c, err := minio.New(endpoint.Host, &minio.Options{Creds: credentials.NewStaticV4(pair[0], pair[1], ""), Secure: true, Region: s.Region, Transport: transport})
+	c, err := minio.New(endpoint.Host, &minio.Options{Creds: credentials.NewStaticV4(pair[0], pair[1], ""), Secure: secure, Region: s.Region, Transport: transport})
 	if err != nil {
 		return nil, err
 	}
