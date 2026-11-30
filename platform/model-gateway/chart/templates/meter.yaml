@@ -14,6 +14,15 @@ Service of the StatefulSet, on the admin port.
 
 The meter refuses a stopped Organization (AIP-275): its Pods mount the token of
 model-meter, which may list and watch the Organization objects and nothing else.
+
+The back end upstream (AIP-320), only when enabled: the Secrets Store CSI driver
+(kit slot 15b) mounts the virtual key of the parent, key "key" of OpenBao path
+mounted/data/<namespace>/sa/model-meter/upstream-key/e1 (role workload, which
+lets a Pod read its own service account's subtree), as the file
+model-gateway.upstreamCredentialFile, which BACKENDS names. No Secret object:
+spec.secretObjects is never set. Until the key is stored there the mount fails
+and the meter Pods do not start, so the back end is switched on only once the
+key is stored.
 */ -}}
 {{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
 apiVersion: v1
@@ -24,6 +33,26 @@ metadata:
   labels:
     {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
 automountServiceAccountToken: false
+{{- if .Values.backends.upstream.enabled }}
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: model-meter-upstream
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ .Values.openbao.address | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: {{ base (include "model-gateway.upstreamCredentialFile" .) }}
+        secretPath: mounted/data/{{ .Release.Namespace }}/sa/model-meter/upstream-key/e1
+        secretKey: key
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -149,6 +178,11 @@ spec:
           volumeMounts:
             - name: spool
               mountPath: /var/lib/model-meter
+            {{- if .Values.backends.upstream.enabled }}
+            - name: upstream-credential
+              mountPath: {{ dir (include "model-gateway.upstreamCredentialFile" .) }}
+              readOnly: true
+            {{- end }}
           resources:
             requests:
               cpu: 50m
@@ -171,6 +205,15 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+      {{- if .Values.backends.upstream.enabled }}
+      volumes:
+        - name: upstream-credential
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: model-meter-upstream
+      {{- end }}
   volumeClaimTemplates:
     - metadata:
         name: spool

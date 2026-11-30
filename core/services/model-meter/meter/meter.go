@@ -35,6 +35,13 @@
 //     spec.suspended true or spec.overageStoppedUntil later than now) gets 403
 //     organization_stopped and is not forwarded. No usage event is published for it. An
 //     Organization with no object is forwarded.
+//  8. A back end with a credential file (Backend.CredentialFile: the back end upstream, the
+//     model gateway of a parent Sovereign) is reached over https only. The meter reads the file
+//     for every request and sends the request with Authorization: Bearer and the file's content,
+//     and without any header whose name starts with x-openova-, so the identity of the caller
+//     does not leave the Sovereign. A file that cannot be read, is empty, or holds more than one
+//     printable word gives 502 backend_error, and the request is not forwarded. No usage event
+//     is published for it.
 package meter
 
 import (
@@ -49,6 +56,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -74,11 +83,16 @@ const (
 type Backend struct {
 	Name string `json:"backend"`
 	URL  string `json:"url"`
+	// CredentialFile is the absolute path of the file that holds the credential the meter sends
+	// to this back end (rule 8), or "" for a back end inside the Sovereign. It needs an https URL.
+	CredentialFile string `json:"credentialFile,omitempty"`
 }
 
 // ParseBackends reads the BACKENDS document: a JSON object from a Host header name to
-// {"backend": "<name>", "url": "<base URL>"}. It needs at least one entry, and every entry
-// needs a name and an http or https URL with a host.
+// {"backend": "<name>", "url": "<base URL>"} or {"backend": "<name>", "url": "<https base URL>",
+// "credentialFile": "<absolute path>"}. It needs at least one entry, and every entry needs a
+// name and an http or https URL with a host; an entry with a credential file needs an https URL
+// and an absolute path.
 func ParseBackends(doc string) (map[string]Backend, error) {
 	var m map[string]Backend
 	if err := json.Unmarshal([]byte(doc), &m); err != nil {
@@ -91,12 +105,44 @@ func ParseBackends(doc string) (map[string]Backend, error) {
 		if host == "" || b.Name == "" {
 			return nil, fmt.Errorf("meter: BACKENDS entry %q needs a host and a back-end name", host)
 		}
-		u, err := url.Parse(b.URL)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return nil, fmt.Errorf("meter: BACKENDS entry %q: %q is not an http or https URL", host, b.URL)
+		if _, err := backendURL(host, b); err != nil {
+			return nil, err
 		}
 	}
 	return m, nil
+}
+
+// backendURL returns the URL of b, or an error when it is not an http or https URL with a host,
+// or when b has a credential file and its URL is not https or the path is not absolute: a
+// credential is never sent in clear text.
+func backendURL(host string, b Backend) (*url.URL, error) {
+	u, err := url.Parse(b.URL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("meter: BACKENDS entry %q: %q is not an http or https URL", host, b.URL)
+	}
+	if b.CredentialFile != "" && (u.Scheme != "https" || !filepath.IsAbs(b.CredentialFile)) {
+		return nil, fmt.Errorf("meter: BACKENDS entry %q: a credential file needs an https URL and an absolute path, not %q and %q", host, b.URL, b.CredentialFile)
+	}
+	return u, nil
+}
+
+// readCredential returns the credential in path: its content without surrounding white space,
+// which must be one word of printable ASCII characters.
+func readCredential(path string) (string, error) {
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return "", err
+	}
+	cred := strings.TrimSpace(string(raw))
+	if cred == "" {
+		return "", errors.New("meter: the credential file is empty")
+	}
+	for i := 0; i < len(cred); i++ {
+		if cred[i] < '!' || cred[i] > '~' {
+			return "", errors.New("meter: the credential file holds more than one printable word")
+		}
+	}
+	return cred, nil
 }
 
 // Record is what the meter keeps about one request: one entry of the ring, and the fields of
@@ -168,11 +214,13 @@ type Config struct {
 	Now       func() time.Time
 	NewID     func() (string, error) // nil: NewEventID
 	Orgs      Organizations          // required: the view of rule 7
+	Transport http.RoundTripper      // nil: http.DefaultTransport
 }
 
 type route struct {
-	name  string
-	proxy *httputil.ReverseProxy
+	name           string
+	credentialFile string // the back end's credential file (rule 8), or ""
+	proxy          *httputil.ReverseProxy
 }
 
 // Handler is the proxy. Build it with NewHandler.
@@ -199,6 +247,7 @@ type exchange struct {
 	sse        *sseParser // the parser of a streamed answer
 	task       string     // the task route of the request (taskRoute), or ""
 	ended      bool       // a streamed task answer: the back end ended its body
+	credential string     // the credential sent to the back end (rule 8), or ""
 }
 
 type exchangeKey struct{}
@@ -237,23 +286,42 @@ func NewHandler(c Config) (*Handler, error) {
 	sort.Strings(hosts)
 	for _, host := range hosts {
 		b := c.Backends[host]
-		target, err := url.Parse(b.URL)
+		target, err := backendURL(host, b)
 		if err != nil {
-			return nil, fmt.Errorf("meter: back end %q: %w", host, err)
+			return nil, err
 		}
-		h.routes[strings.ToLower(host)] = route{name: b.Name, proxy: &httputil.ReverseProxy{
+		credentialed := b.CredentialFile != ""
+		h.routes[strings.ToLower(host)] = route{name: b.Name, credentialFile: b.CredentialFile, proxy: &httputil.ReverseProxy{
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(target)
 				// The transport then asks for gzip itself and decompresses, so the meter
 				// always reads a plain body.
 				pr.Out.Header.Del("Accept-Encoding")
+				if credentialed {
+					sendCredential(pr)
+				}
 			},
+			Transport:      c.Transport,
 			ModifyResponse: h.observe,
 			ErrorHandler:   h.backendFailed,
 			FlushInterval:  -1, // flush after every write
 		}}
 	}
 	return h, nil
+}
+
+// sendCredential is the part of rule 8 in the proxy: the request to a back end with a credential
+// file loses every x-openova- header and carries the credential ServeHTTP read for it.
+func sendCredential(pr *httputil.ProxyRequest) {
+	for name := range pr.Out.Header {
+		if strings.HasPrefix(strings.ToLower(name), "x-openova-") {
+			pr.Out.Header.Del(name)
+		}
+	}
+	pr.Out.Header.Del("Authorization")
+	if ex, _ := pr.In.Context().Value(exchangeKey{}).(*exchange); ex != nil && ex.credential != "" {
+		pr.Out.Header.Set("Authorization", "Bearer "+ex.credential)
+	}
 }
 
 // Ring returns the ring of the handler.
@@ -283,6 +351,16 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.HTTPStatus = writeError(w, http.StatusForbidden, "organization_stopped", "the Organization is suspended or stopped for overage")
 	default:
 		ex := &exchange{task: taskRoute(r)}
+		if rt.credentialFile != "" {
+			cred, err := readCredential(rt.credentialFile)
+			if err != nil {
+				h.log.Warn("meter: the credential of the back end cannot be read", "backend", rt.name, "error", err)
+				rec.Status = StatusError
+				rec.HTTPStatus = writeError(w, http.StatusBadGateway, "backend_error", "the credential of the back end is absent")
+				break
+			}
+			ex.credential = cred
+		}
 		if status, code, message := prepare(r, ex); status != 0 {
 			rec.HTTPStatus = writeError(w, status, code, message)
 			break
