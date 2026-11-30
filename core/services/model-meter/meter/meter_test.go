@@ -58,12 +58,13 @@ type rig struct {
 	log      *bytes.Buffer
 	upstream int // requests the back end received
 	mu       sync.Mutex
+	orgs     OrgStore // the Organization objects the meter knows: none unless a test adds one
 }
 
 // newRig starts a back end that answers every request with status, content type and body.
 func newRig(t *testing.T, status int, contentType, body string) *rig {
 	t.Helper()
-	rg := &rig{t: t, pub: &fakePublisher{}, log: &bytes.Buffer{}}
+	rg := &rig{t: t, pub: &fakePublisher{}, log: &bytes.Buffer{}, orgs: noOrgs()}
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		rg.mu.Lock()
 		rg.upstream++
@@ -77,6 +78,7 @@ func newRig(t *testing.T, status int, contentType, body string) *rig {
 		Backends:  map[string]Backend{"meter-simulation": {Name: "simulation", URL: backend.URL}},
 		Publisher: rg.pub,
 		Source:    testSource,
+		Orgs:      rg.orgs,
 		Logger:    slog.New(slog.NewJSONHandler(rg.log, nil)),
 		Ring:      NewRing(RingSize),
 	})
@@ -265,7 +267,7 @@ func TestBackendErrorGivesNoEventAndAnErrorEntry(t *testing.T) {
 func TestUnreachableBackendGets502AndNoEvent(t *testing.T) {
 	pub := &fakePublisher{}
 	h, err := NewHandler(Config{Backends: map[string]Backend{"meter-simulation": {Name: "simulation", URL: "http://127.0.0.1:1"}},
-		Publisher: pub, Source: testSource, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
+		Publisher: pub, Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

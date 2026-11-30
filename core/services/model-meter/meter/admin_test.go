@@ -154,7 +154,7 @@ func TestNoRequestOrAnswerTextIsRecorded(t *testing.T) {
 	logs, spool := &bytes.Buffer{}, t.TempDir()
 	pub := &SpoolPublisher{Source: testSource, PublishTimeout: time.Second, SpoolDir: spool} // no bus: every event is spooled
 	h, err := NewHandler(Config{Backends: map[string]Backend{"meter-simulation": {Name: "simulation", URL: backend.URL}}, Publisher: pub,
-		Source: testSource, Logger: slog.New(slog.NewJSONHandler(logs, nil))})
+		Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(logs, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

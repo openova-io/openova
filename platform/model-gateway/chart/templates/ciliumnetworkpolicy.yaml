@@ -13,7 +13,8 @@ labels to exist.
 model-meter: port 8080 from the gateway's proxy Pods only, so no other Pod can
 assert an identity to the meter (docs/contracts/model-contract.md section 4);
 port 9090 from Prometheus Pods only (the ServiceMonitor). Egress: cluster DNS,
-the Pods behind each enabled back end's address, and the bus. Nothing else.
+the Pods behind each enabled back end's address, the bus, and the Kubernetes
+API, where it watches the Organization objects (AIP-275). Nothing else.
 
 model-stub: port 8081 from the meter Pods only.
 
@@ -103,6 +104,14 @@ spec:
       toPorts:
         - ports:
             - port: {{ $nats.port | quote }}
+              protocol: TCP
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
               protocol: TCP
 {{- if .Values.backends.stub.enabled }}
 ---
