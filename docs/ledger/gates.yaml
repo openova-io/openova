@@ -906,12 +906,13 @@ checks:
 - id: CMP-G11
   title: An approved waiver admits under an enforcing policy until expiry
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: An approved waiver admits under an enforcing policy until expiry
+  implementation: tests/acceptance/sovereign/internal/suite/check_decision_exception.go
   delivered_by: CMP-083
 - id: CMP-G12
   title: A remediation request changes no result and resolves
@@ -1525,7 +1526,7 @@ checks:
   asserts: Node host scans
   implementation: tests/acceptance/sovereign/internal/suite/check_inf_g02.go
   implemented_by: INF-133
-  delivered_by: INF-160
+  delivered_by: INF-320
 - id: INF-G03
   title: Virtual machine by Git
   owner: INF
@@ -1924,12 +1925,13 @@ checks:
 - id: NET-G16
   title: Mesh issuer ready in every region, one root
   owner: NET
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: 'Mesh issuer ready: a certificate from sovereign-mesh-ca is Ready in every region and all chain to one root'
+  implementation: tests/acceptance/sovereign/internal/suite/check_mesh_issuer.go
   delivered_by: NET-134
 - id: NET-G17
   title: A managed cluster passes the conformance profile of its class

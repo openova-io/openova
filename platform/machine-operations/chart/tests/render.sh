@@ -16,7 +16,8 @@
 #   R1  At the defaults the chart renders nothing.
 #   R2  Switched on without an image, the render fails and names .Values.image.
 #   R3  Switched on, the render holds exactly the objects of EXPECTED below,
-#       each once.
+#       each once. The renders leave out the test hooks (--skip-tests); the
+#       function test is judged by tests/function-test-render.sh.
 #   R4  The Deployment machine-controller-inventory: one replica, strategy
 #       Recreate, service account machine-controller-inventory, one container
 #       with the given image, the command
@@ -76,7 +77,7 @@ noimage_rc=0
 helm template mo "$chart" --namespace "$ns" --set enabled=true \
   > /dev/null 2> "$tmp/noimage.err" || noimage_rc=$?
 runner=registry.example/machine-runner:test
-on=(--set enabled=true --set image="$image" --set runner.image="$runner"
+on=(--skip-tests --set enabled=true --set image="$image" --set runner.image="$runner"
     --set evidence.endpoint=https://objects.example --set evidence.region=example-1)
 helm template mo "$chart" --namespace "$ns" "${on[@]}" > "$tmp/on.yaml"
 helm template mo "$chart" --namespace "$ns" "${on[@]}" \

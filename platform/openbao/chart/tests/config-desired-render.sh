@@ -383,5 +383,18 @@ check "C10 the render refuses a reader in the producing namespace" \
 check "C10 the render refuses a reader path of two writers" \
   refused 'birthReaders: reader "a/b" is written by "keycloak" and "powerdns": a reader path has one writer' --set-json 'birthReaders=[{"namespace":"keycloak","readers":["a/b"]},{"namespace":"powerdns","readers":["a/b"]}]'
 
+# ── C11 the readers of the evidence binding of bp-machine-operations (INF-160) ──
+printf 'path "mounted/data/machine-ops/shared/binding-evidence/*" {\n  capabilities = ["read"]\n}\n' > "$TMP/want-evidence.hcl"
+for p in machine-runner machine-evidence-read; do
+  check "C11 policy $p: read of the evidence binding of machine-ops, nothing else" same_policy "$TMP/default.yaml" "$p" "$TMP/want-evidence.hcl"
+done
+check "C11 role machine-runner binds mr-* of machine-ops, audience openbao, policy machine-runner, 15m / 1h" \
+  same_role "$TMP/default.yaml" machine-runner '{"audience":"openbao","bound_service_account_names":["mr-*"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-runner"],"ttl":"15m"}'
+check "C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policy machine-evidence-read, 15m / 1h" \
+  same_role "$TMP/default.yaml" machine-controller '{"audience":"openbao","bound_service_account_names":["machine-controller-operations"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-evidence-read"],"ttl":"15m"}'
+check "C11 the two policies and the two roles, once each, and no line of ssh/" \
+  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller')" \
+  -a -z "$(desired "$TMP/default.yaml" sys.policies.acl.machine-runner.json | jq -j .policy | grep -F 'ssh/')"
+
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
 echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers"

@@ -268,3 +268,4 @@ products/catalyst/bootstrap/api/internal/handler/k8s_exec.go
 products/catalyst/bootstrap/api/internal/handler/k8s_exec_test.go
 products/catalyst/bootstrap/api/internal/handler/shells_issue.go
 products/catalyst/bootstrap/api/internal/handler/shells_issue_test.go
+core/controllers/pkg/backingservice

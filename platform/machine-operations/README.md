@@ -49,8 +49,12 @@ through the Role `machine-controller-operations`, which also covers its
 leader-election Lease. No role grants a verb on Secrets. The Deployment mounts
 the CSI volume of the SecretProviderClass `evidence-store` read-only at
 `/var/run/secrets/evidence-store`, where it reads the key of the evidence
-bucket. The runner Jobs run as the service account `mr-node`, which mounts no
-token and is bound to no role. The chart also renders the default scan of the
+bucket; the runner Jobs mount the class `evidence-store-runner` and carry the
+label `app.kubernetes.io/managed-by: machine-controller-operations`, by which
+the policy `flux-managed` admits them. Every runner container requests cpu and
+memory, which the policy `resource-requests` asks of a Job. They run as the
+service account `mr-node`, which mounts no token and names the pull secrets of
+`imagePullSecrets`; a runner Pod receives them from it. The chart also renders the default scan of the
 nodes in namespace `catalyst-infra`: the HardeningBaseline `nodes` (content
 `complianceascode` release `0.1.82`, the profile
 `xccdf_org.ssgproject.content_profile_cis_level1_server` for Ubuntu 22.04 and
@@ -120,26 +124,43 @@ the Deployment `machine-controller-operations`.
 |---|---|---|
 | `enabled` | `false` | Switches the chart on. At `false` it renders nothing; only the definitions are installed. |
 | `image` | `""` | The catalyst-api image, as a full reference. Required when `enabled` is true: the render fails while it is empty. |
+| `imagePullSecrets` | `[{name: ghcr-pull}]` | The pull secrets of both controller pods and of the service account `mr-node` of the runner Jobs; `ghcr-pull` holds the login of the registry that serves the first-party images, also after the cutover. |
 | `sources.nodes.enabled` | `true` | Renders the built-in source `nodes` in `catalyst-infra`. |
 | `runner.image` | `""` | The machine-runner image, by digest, that the runner Jobs use. Required when `enabled` is true: the render fails while it is empty. |
-| `evidence.endpoint` | `""` | The S3 endpoint of the evidence bucket, `https://host[:port]`. Required when `enabled` is true: the render fails while it is empty. |
+| `evidence.endpoint` | `""` | The S3 endpoint of the evidence bucket, `https://host[:port]`, or `http://` for a host that ends in `.svc` or `.svc.cluster.local`. Required when `enabled` is true: the render fails while it is empty. |
 | `evidence.region` | `""` | The region of the evidence endpoint. Required when `enabled` is true: the render fails while it is empty. |
 | `evidence.bucket` | `machine-evidence` | The bucket that holds every file a run stores. |
+| `evidence.binding` | `""` | The OpenBao path of the bucket's binding, `mounted/data/<release namespace>/shared/<name>/e<N>`. Set: the chart renders the SecretProviderClasses `evidence-store` and `evidence-store-runner`, which mount its key pair. Empty: the release namespace must hold both itself. |
+| `openbao.address` | `http://openbao.openbao.svc.cluster.local:8200` | The OpenBao the CSI provider reads the binding from. |
 | `runs.retention` | `720h` | How long a finished MachineRun is kept before the controller deletes it. |
-| `vulnerabilityDb.repository` | `""` | The OCI repository of the vulnerability database that the match Jobs fetch; set it to the one `bp-trivy` uses. Empty: Trivy's own public repositories. |
+| `vulnerabilityDb.repository` | `""` | The OCI repository of the vulnerability database that the match Jobs fetch; set it to the one `bp-trivy` uses. Empty: Trivy's own public repositories. Kit slot 64 sets `${LOCAL_REGISTRY_HOST}/${REGISTRY_PATH_VULN_DB}` of contract C5, the repository of slot 30. |
+| `functionTest.timeoutSeconds` | `300` | The bound T of the function test: the test Pod's `activeDeadlineSeconds`; its wait ends 60 seconds before. Kit slot 64 sets its install timeout, 600. |
 | `rematch.schedule` | `30 3 * * *` | When the daily rematch runs are created: five-field cron, UTC. |
 | `defaults.nodeScan.enabled` | `true` | Renders the default scan of the nodes: the ScanPolicy and the HardeningBaseline `nodes` in `catalyst-infra`. |
 
 `chart/tests/render.sh` checks what the chart renders. Run it with
-`--self-test` to see that each of its rules can fail.
+`--self-test` to see that each of its rules can fail. The function test passes
+when both controllers are Available and the source `catalyst-infra/nodes` is
+Ready within its bound T less 60 seconds (`chart/tests/function-test-render.sh`
+judges its render); Flux runs it after each install and upgrade of slot 64.
+Under the kit, `machine-ops` is under default deny (slot 26), and its allow
+file lets the match Jobs reach the registry host of slot 26's `registryHost`
+on 443 for the vulnerability database.
 
 ## Operations
 
-No bootstrap-kit slot installs this chart yet. The namespace `catalyst-infra`
-must exist before the chart is switched on, and so must the SecretProviderClass
-`evidence-store` in the release namespace: without it the pod of the
-operations controller and every runner Job wait for their volume. The
-definitions are installed
-from `chart/crds/`, so the slot that installs it must set `install.crds` and
-`upgrade.crds` to `CreateReplace`: only then does a later version that adds a
-field reach a running Sovereign.
+Kit slot 64 (`clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml`)
+installs the chart in namespace `machine-ops` and declares the namespace
+`catalyst-infra`. The definitions are installed from `chart/crds/`, so the slot
+sets `install.crds` and `upgrade.crds` to `CreateReplace`: only then does a
+later version that adds a field reach a running Sovereign.
+
+The evidence bucket is one Context of the platform bucket instance (kit slot
+63, `bp-object-bucket`), alias `evidence`, whose Job writes the binding to
+`mounted/data/machine-ops/shared/binding-evidence/e1`, the slot's `evidence.binding`.
+The SecretProviderClasses `evidence-store` (OpenBao role `machine-controller`)
+and `evidence-store-runner` (role `machine-runner`,
+`chart/templates/secretproviderclass.yaml`) mount its keys `access-key-id` and
+`secret-access-key`; the two roles of `bp-openbao` read only that binding. Until
+the binding exists the pod of the operations controller and every runner Job
+wait for their volume. No Secret object is made.

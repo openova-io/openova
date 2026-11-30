@@ -1658,50 +1658,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		su.Placement = mergePlacementProjection(su.Placement, dr)
 	}
 
-	// #3969 §8a/§8b/§8e — run the owned-dependency cascade + the shared-dep
-	// recommendation closure for this Application's declared backing
-	// services. Owned (private) instances follow the consumer's resolved
-	// placement by DEFAULT (unless decoupled via
-	// spec.placement.ownedDependencies[].follow=false); shared instances
-	// never cascade — they get a SOFT, non-blocking recommendation. The
-	// result is surfaced on status so the rebuilt Topology tab's owned-deps
-	// "[✓ follow]" rows + the shared-dep recommendation banner have a
-	// backend source. This is READ-ONLY + NON-BLOCKING: an unsupported
-	// backing-service type is logged, never fatal (a recommendation must
-	// never fail a reconcile).
 	// #3969 read-model rides on Seam 3: when the Application stamps the
 	// legacy placement string (the spine producer + every pre-#3969 app),
 	// derive the desired-state targets from the resolved plan so the
-	// backing-service cascade + the observed-target rollup below operate on
-	// the REAL primary+standby target set rather than an empty list.
+	// observed-target rollup below operates on the REAL primary+standby
+	// target set rather than an empty list.
 	effectiveTargets := effectivePlacementTargets(spec.PlacementTargets, plan)
-	if bindings, berr := resolveBackingPlacement(
-		spec.BlueprintName, app.GetName(), app.GetNamespace(),
-		blueprintBackingServices(bp), effectiveTargets, spec.OwnedDependencies,
-	); berr != nil {
-		r.Log.Warn("backing-service placement cascade skipped",
-			"app", app.GetName(), "blueprint", spec.BlueprintName, "err", berr)
-	} else if len(bindings) > 0 {
-		ownedRows := make([]interface{}, 0, len(bindings))
-		var recs []interface{}
-		for _, b := range bindings {
-			if b.Mode == bpv1alpha1.BackingServiceModePrivate {
-				ownedRows = append(ownedRows, map[string]interface{}{
-					"name":   b.InstanceName,
-					"follow": b.Followed,
-				})
-			}
-			for _, rec := range b.Recommendations {
-				recs = append(recs, rec)
-			}
-		}
-		if len(ownedRows) > 0 {
-			su.Placement["ownedDependencies"] = ownedRows
-		}
-		if len(recs) > 0 {
-			su.Placement["recommendations"] = recs
-		}
-	}
 
 	// #3969 §7.4 — derive the ONE recon status (Reconciled / Reconciling /
 	// Degraded + plain reason) + the observed per-target rollup, and

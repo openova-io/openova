@@ -1,0 +1,104 @@
+# bp-machine-operations — bootstrap-kit slot 64 (INF-160; chart
+# platform/machine-operations/chart): the five kinds of machines.openova.io,
+# the inventory controller with the built-in source nodes, the operations
+# controller and the nightly scan of every node, whose runs gate check INF-G02
+# judges. 64 is the first free slot after 63, the bucket instance it depends
+# on; slots 36 to 48 stay reserved for the W2.K4 cohort.
+#
+# The kinds ride in the chart's crds/: install.crds and upgrade.crds say
+# CreateReplace, or a later version that adds a field never reaches a running
+# Sovereign. dependsOn: bp-openbao (the two roles), bp-object-bucket (the
+# bucket and its binding), bp-secrets-store-csi (the driver that mounts it,
+# tools/guards/cmd/kit-spc-depends).
+#
+# evidence.* is the Context machine-operations/evidence of slot 63: its binding
+# path, its bucket, and the endpoint and region the binding carries, plain http
+# to the S3 gateway of slot 18, which the controller and the runner accept only
+# for a host that ends in .svc or .svc.cluster.local (runner.CheckEndpoint).
+#
+# image is the catalyst-api image whose tag products/catalyst/chart/values.yaml
+# names (images.catalystApi.tag) when this slot was last pinned; runner.image
+# is the newest machine-runner image that .github/workflows/
+# build-machine-runner.yaml pushed on main, by its tag and its digest (the
+# workflow builds the runner only for a change of its own paths). Both commits
+# hold runner.CheckEndpoint (03d25cc, #9291 or later). The test
+# TestKitSlotSettingsAreAccepted of cmd/machine-controller, run on the source
+# of each commit the two tags name, holds the settings below to what that
+# controller and that runner accept.
+#
+# vulnerabilityDb.repository is where the match Jobs fetch the vulnerability
+# database: the repository the scanner of slot 30 reads, LOCAL_REGISTRY_HOST/
+# REGISTRY_PATH_VULN_DB of contract C5, with that slot's defaults. Kit slot 26
+# lets the pods of machine-ops reach that registry host.
+#
+# Flux runs the function test after each install and upgrade; its bound T is
+# the install timeout, stated once as values.functionTest.timeoutSeconds
+# (docs/RUNBOOKS.md section 4.5).
+#
+# Namespace catalyst-infra, declared here, holds the MachineSource, the
+# ScanPolicy and the HardeningBaseline.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: catalyst-infra
+  labels:
+    catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-machine-operations
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "64"
+    catalyst.openova.io/ring: operations
+    catalyst.openova.io/component: machine-operations
+spec:
+  interval: 15m
+  releaseName: machine-operations
+  targetNamespace: machine-ops
+  dependsOn:
+    - name: bp-openbao
+      namespace: flux-system
+    - name: bp-object-bucket
+      namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-machine-operations
+      version: 0.1.5
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    createNamespace: true
+    timeout: 10m
+    crds: CreateReplace
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 10m
+    crds: CreateReplace
+    remediation:
+      retries: 3
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 10m
+  values:
+    enabled: true
+    image: ghcr.io/openova-io/openova/catalyst-api:8ec7d5a
+    runner:
+      image: ghcr.io/openova-io/openova/machine-runner:03d25cc@sha256:424bbd191d547a558f27ac3ff8d9e7f2d81d4b0c550d7e3506b869bc68c7625e
+    evidence:
+      endpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
+      region: us-east-1
+      bucket: machine-operations-1587386c
+      binding: mounted/data/machine-ops/shared/binding-evidence/e1
+    vulnerabilityDb:
+      repository: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}/${REGISTRY_PATH_VULN_DB:=aquasec/trivy-db}
+    functionTest:
+      timeoutSeconds: 600  # T = install.timeout (10m)

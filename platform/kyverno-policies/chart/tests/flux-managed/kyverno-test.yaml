@@ -128,3 +128,24 @@ results:
       - app-prod/hook
       - app-prod/hook-empty-value
     result: skip
+  # 13. A runner Job of bp-machine-operations: not judged; a plain Job of
+  #     machine-ops, the label on a Deployment or in another namespace: denied.
+  - policy: flux-managed
+    isValidatingPolicy: true
+    kind: Job
+    resources:
+      - machine-ops/mr-0123456789abcdef
+    result: skip
+  - policy: flux-managed
+    isValidatingPolicy: true
+    kind: Job
+    resources:
+      - machine-ops/plain-job
+      - app-prod/runner-labelled-job
+    result: fail
+  - policy: flux-managed
+    isValidatingPolicy: true
+    kind: Deployment
+    resources:
+      - machine-ops/runner-labelled-deployment
+    result: fail
