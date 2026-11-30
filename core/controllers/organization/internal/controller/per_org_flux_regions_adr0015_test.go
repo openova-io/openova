@@ -49,8 +49,14 @@ func TestPerOrgFlux_ADR0015_OneFilePerRegion_NoAPIWrites(t *testing.T) {
 			t.Errorf("region %s: the source Secret must be region-substitutable", region)
 		}
 		objs := decodeDocs(t, data)
-		if len(objs) != 5 {
-			t.Fatalf("region %s: %d objects, want GitRepository + 4 Kustomizations", region, len(objs))
+		// CTL-122: the home region (index 0) appends the intent ServiceAccount
+		// and Kustomization.
+		want := 5
+		if region == testRegionA {
+			want = 7
+		}
+		if len(objs) != want {
+			t.Fatalf("region %s: %d objects, want GitRepository + 4 Kustomizations (+ the intent account and Kustomization in the home region)", region, len(objs))
 		}
 		var regionApps string
 		for _, o := range objs {
