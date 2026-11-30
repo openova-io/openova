@@ -1,0 +1,53 @@
+# Fixture of check ACC-G14 (internal/suite/check_acc_g14.go): a pod of the
+# fixed shape of a session pod (ADR-0033) with service account access-session
+# and the credential volume of the mount class. Its one container runs the dial
+# image of the network checks. The check fills in ${NAMESPACE}, ${NAME}, ${UID},
+# ${CLASS} and ${IMAGE}, creates it as the access controller in namespace
+# guacamole and in its own namespace, and deletes it. The requests are what the
+# policy resource-requests asks of every container.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    access.openova.io/session: "true"
+    access.openova.io/session-uid: ${UID}
+    access.openova.io/kind: pod
+    app.kubernetes.io/managed-by: access-controller
+    acc-check: acc-g14
+spec:
+  serviceAccountName: access-session
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 600
+  terminationGracePeriodSeconds: 20
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: ${IMAGE}
+      command: ["sleep", "600"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: creds, mountPath: /var/run/secrets/openova, readOnly: true}
+  volumes:
+    - name: creds
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ${CLASS}

@@ -167,6 +167,32 @@ path "mounted/data/machine-ops/shared/binding-evidence/*" {
 }
 {{ end -}}
 
+{{- /* ACC-105 — the access plane (ADR-0033). access-session: a session pod
+in any namespace may ask role access-exec-self of pki/ for an exec
+certificate, whose URI name must carry the pod's own namespace;
+access-session-platform: a session pod of namespace guacamole may ask role
+access-exec, for any namespace; access-binder: the access controller signs
+and verifies with transit key access-recordings. The ssh/ lines of
+access-session and access-binder join with ACC-131, not here. */ -}}
+{{- define "openbao.policy.access-session" -}}
+path "pki/issue/access-exec-self" {
+  capabilities = ["update"]
+}
+{{ end -}}
+{{- define "openbao.policy.access-session-platform" -}}
+path "pki/issue/access-exec" {
+  capabilities = ["update"]
+}
+{{ end -}}
+{{- define "openbao.policy.access-binder" -}}
+path "transit/sign/access-recordings" {
+  capabilities = ["update"]
+}
+path "transit/verify/access-recordings" {
+  capabilities = ["update"]
+}
+{{ end -}}
+
 {{- /* The namespace's External Secrets identity: creates values below its own
 namespace of mounted/ (never reads one back) and keeps its own namespace of
 the apps prefix. A PushSecret to a kv v2 store writes custom_metadata
@@ -596,7 +622,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read" "access-session" "access-session-platform" "access-binder") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -630,6 +656,13 @@ controller of bp-machine-operations, both of namespace machine-ops. */ -}}
 {{- $roles = concat $roles (list
   (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
+{{- /* ACC-105: the session pods, service account access-session (in any
+namespace with policies workload and access-session, in namespace guacamole
+with access-session-platform), and the access controller of guacamole. */ -}}
+{{- $roles = concat $roles (list
+  (dict "name" "access-session" "sa" "access-session" "ns" "*" "policies" (list "workload" "access-session") "ttl" "5m" "max" "10m" "aud" "openbao")
+  (dict "name" "access-session-platform" "sa" "access-session" "ns" "guacamole" "policies" (list "access-session-platform") "ttl" "5m" "max" "10m" "aud" "openbao")
+  (dict "name" "access-binder" "sa" "access-controller" "ns" "guacamole" "policies" (list "access-binder") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* SEC-259: the birth and seed Jobs of an Organization's namespace, bound
 by its label (a selector, never a list of namespaces): one role per tier. */ -}}
 {{- $orgPolicies := list "secrets-birth" -}}
@@ -715,6 +748,9 @@ one-way), so that the one offline backup can be taken; never deletable. */ -}}
 {{- if hasKey $engines "transit" -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "transit/keys/%s" $key) "payload" (dict "type" "aes256-gcm96" "exportable" true "allow_plaintext_backup" true)) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "transit/keys/%s/config" $key) "payload" (dict "deletion_allowed" false "exportable" true "allow_plaintext_backup" true)) -}}
+{{- /* ACC-105: the access controller's key for the signature of a session
+recording, ed25519, never exportable. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "transit/keys/access-recordings" "payload" (dict "type" "ed25519" "exportable" false)) -}}
 {{- end -}}
 {{- /* SEC-250: the two roles of pki/. internal-server signs names below
 svc.cluster.local and cluster.local for at most 30 days; mesh signs any name
@@ -728,6 +764,13 @@ the side that agrees. */ -}}
 {{- if $pki.enabled -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/internal-server" "payload" (dict "allowed_domains" (list "svc.cluster.local" "cluster.local") "allow_subdomains" true "server_flag" true "client_flag" true "max_ttl" "720h" "key_type" "any" "require_cn" false)) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/mesh" "payload" (dict "allow_any_name" true "server_flag" true "client_flag" true "max_ttl" "2160h" "key_type" "any" "require_cn" false)) -}}
+{{- /* ACC-105: the exec certificates of the session pods, client only, EC
+P-256, 5 minutes and at most 10, never stored. access-exec signs a URI name
+of any namespace; access-exec-self only one that carries the namespace of
+the caller's service account (the identity template). */ -}}
+{{- $exec := dict "allow_any_name" true "enforce_hostnames" false "allowed_uri_sans" (list "urn:openova:access:exec:*") "client_flag" true "server_flag" false "key_type" "ec" "key_bits" 256 "ttl" "5m" "max_ttl" "10m" "no_store" true -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/access-exec" "payload" $exec) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/access-exec-self" "payload" (merge (dict "allowed_uri_sans_template" true "allowed_uri_sans" (list (printf "urn:openova:access:exec:%s:*" $idNs))) $exec)) -}}
 {{- end -}}
 {{- /* SEC-310: role node-admin of ssh/ signs user certificates for user
 catalyst only, 30 minutes unless the request names a ttl, at most 1h, with extension
