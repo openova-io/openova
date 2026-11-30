@@ -11542,7 +11542,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [SOV-180, SOV-134]
-  after: [FND-191, CLD-102, CLD-103, CLD-104, CLD-106, CLD-109, CLD-111, CLD-112, CLD-113, SOV-030, SOV-137, SOV-175, SOV-242, SOV-322, SOV-323, SOV-341, SEC-242, NET-011, NET-071, NET-125, NET-191, NET-196, NET-224, SVC-040, SVC-170, SVC-185, SVC-200, SVC-260, SVC-261, CTL-040, CTL-223, CTL-231, CTL-232, CTL-242, CTL-320, CTL-340, CTL-345, CTL-348, CTL-350, CTL-355, CMP-020, CMP-023, CMP-024, CMP-032, CMP-042, CMP-045, CMP-062, CMP-081, BSS-071, BSS-101, AIP-040, AIP-041, AIP-120, AIP-156, AIP-157]
+  after: [FND-191, CLD-102, CLD-103, CLD-104, CLD-106, CLD-109, CLD-111, CLD-112, CLD-113, SOV-030, SOV-137, SOV-175, SOV-242, SOV-322, SOV-323, SOV-341, SEC-242, NET-011, NET-071, NET-125, NET-191, NET-196, NET-224, SVC-040, SVC-170, SVC-185, SVC-200, SVC-260, SVC-261, CTL-040, CTL-223, CTL-231, CTL-232, CTL-242, CTL-320, CTL-340, CTL-345, CTL-348, CTL-350, CTL-355, CTL-816, CMP-020, CMP-023, CMP-024, CMP-032, CMP-042, CMP-045, CMP-062, CMP-081, BSS-071, BSS-101, AIP-040, AIP-041, AIP-120, AIP-156, AIP-157]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/**
   - products/catalyst/bootstrap/api/internal/handoverjwt/**
@@ -22360,7 +22360,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-322, SOV-323, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, CTL-030, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-160, CTL-223, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-700, CTL-815, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, BSS-071, BSS-101, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-322, SOV-323, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, CTL-030, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-160, CTL-223, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-700, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, BSS-071, BSS-101, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -26558,7 +26558,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: 'Decision record 0039 carried out: Flux applies Environment objects from clusters/<fqdn>/intent/environments/, which only the Sovereign''s own API writes; the API commits an Organization''s Environment when its informer sees the vCluster ready, only when the file is absent, with no owner reference; the Sovereign''s own API commits its control-plane Organization and Environment at start-up and the parent stops writing them; contract C4 makes the folder unconditional.'
+  delivers: 'Decision record 0039 carried out: Flux applies Environment objects from clusters/<fqdn>/intent/environments/, which only the Sovereign''s own API writes; the API commits an Organization''s Environment when its informer sees the vCluster ready, only when the file is absent, with no owner reference; the Sovereign''s own API commits its control-plane Organization and Environment at start-up and the parent stops writing them; contract C4 makes the folder unconditional. It also carries the rest of NET-226, the deletion of the field EnvRegionBuildingBlock of the Organization reconciler in organization_controller.go and of its comment, which nothing sets or reads any more.'
 - id: CTL-190
   title: 'Batch B2: suspend, resume and overage by commit'
   area: CTL
@@ -28322,7 +28322,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-410]
-  after: []
+  after: [CTL-816]
   touches:
   - core/controllers/application/internal/controller/application_controller.go
   - core/controllers/application/internal/controller/*_test.go
@@ -28647,7 +28647,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-800, CTL-801, NET-200]
-  after: [FND-011, FND-182, CLD-023, CLD-030, CLD-113, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-342, SEC-060, SEC-153, SEC-154, SEC-218, SEC-235, NET-187, SVC-040, SVC-041, SVC-110, SVC-130, SVC-138, SVC-220, CTL-041, CTL-120, CTL-300, AIP-201, INF-060]
+  after: [FND-011, FND-182, CLD-023, CLD-030, CLD-113, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-342, SEC-060, SEC-153, SEC-154, SEC-218, SEC-235, NET-187, SVC-040, SVC-041, SVC-110, SVC-130, SVC-138, SVC-220, CTL-041, CTL-120, CTL-300, CTL-816, AIP-201, INF-060]
   touches:
   - core/controllers/continuum/internal/writerlease/**
   - core/controllers/continuum/internal/transition/**
@@ -28776,7 +28776,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-800]
-  after: [FND-011, NET-223, SVC-040]
+  after: [FND-011]
   touches:
   - core/controllers/pkg/serving/serving.go
   - core/controllers/pkg/serving/serving_test.go
@@ -28789,20 +28789,34 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/continuum_convergence.go
   - products/catalyst/bootstrap/api/internal/handler/application_jobs_projection.go
   - products/catalyst/bootstrap/api/internal/handler/continuum_transition_observability_test.go
+  - products/catalyst/bootstrap/api/internal/continuummove/continuummove.go
+  - products/catalyst/bootstrap/api/internal/continuummove/continuummove_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'observe.ServingHandler' core/controllers/continuum/cmd/main.go"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "cd core/controllers && go vet ./pkg/serving/ ./application/... ./continuum/... && go test -count=1 ./pkg/serving/ ./application/... ./continuum/..."
+  - id: A2
+    run: "cd core/controllers && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestD7_Peer' ./application/internal/controller/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestD7_PeerPrimaryServing_ApplicationReady|TestD7_PeerPrimaryNotServing_Degraded|TestD7_PeerSilent_NotObservable|TestD7_PeerAnswerForAnotherRegion_NotObservable) ')\" = 4"
+  - id: A3
+    run: "cd core/controllers && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestServingHandler_|TestGatewayProbePort$|TestProbeRoute|TestWorst$)' ./pkg/serving/ ./continuum/internal/observe/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestServingHandler_ProbesThroughThisRegionsGateway|TestServingHandler_Verdicts|TestGatewayProbePort|TestProbeRoute_GoesThroughTheRegionGateway|TestProbeRoute_Verdicts|TestProbeRoutes_FindsEachRouteOnceByEitherLabel|TestWorst) ')\" = 7"
+  - id: A4
+    run: "python3 scripts/check-api-structure.py > /dev/null && cd products/catalyst/bootstrap/api && go vet ./internal/continuummove/ ./internal/handler/ && go test -count=1 ./internal/continuummove/ && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestContinuumConvergence_|TestJobsProjection_)' ./internal/handler/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: (TestContinuumConvergence_TransitioningIsASwitchoverInProgress|TestContinuumConvergence_ConvergedMoveStaysVisibleButInactive|TestContinuumConvergence_ReconciledButNeverMoved|TestJobsProjection_EveryTransitionIsItsOwnGroup) ')\" = 4"
+  - id: A5
+    run: "out=\"$(helm template continuum products/continuum/chart --set continuum.enabled=true --set continuum.region=hw-me-east-215-a-rtz-prod --show-only templates/rbac.yaml)\" && test \"$(printf '%s\\n' \"$out\" | sed -n '/^kind: ClusterRole$/,/^---/p' | tr -d ' \\n' | grep -o -F -e '-apiGroups:[\"gateway.networking.k8s.io\"]resources:[\"httproutes\"]verbs:[\"get\",\"list\"]' -e '-apiGroups:[\"\"]resources:[\"services\"]verbs:[\"get\"]' | wc -l)\" = 2 && bash scripts/check-continuum-no-workload-mutation.sh"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 2
   dropped: false
-  delivers: 'The functional serving probe moves into the shared package core/controllers/pkg/serving. The Continuum observer of every region serves its own verdict at GET /v1/serving (read-only rights on HTTPRoutes and Services), and the application controller asks the peer region''s observer when a leg or the Primary is in that region, so after a planned move the Application becomes Ready again. The API reads the phase Transitioning, which the Continuum controller writes, as a running move and returns the move''s steps with the name of its Jobs group. Precondition: python3 scripts/plan.py state FND-120 --no-fetch prints merged. Trailer Decision: ADR-0027.'
+  delivers: The functional serving probe lives in core/controllers/pkg/serving, every region's Continuum observer serves its own verdict at GET /v1/serving with read-only rights on HTTPRoutes and Services, the application controller asks the peer region's observer for the legs placed there so the Application becomes Ready again after a planned move of the Primary, and the application API reads the phase Transitioning as a running move and returns the move's steps with the name of its Jobs group from the new package products/catalyst/bootstrap/api/internal/continuummove.
 - id: CTL-820
   title: Region-loss gate check
   area: CTL
@@ -42429,7 +42443,7 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "cd tests/acceptance/sovereign && f=\"$(gofmt -l internal/suite)\" && test -z \"$f\" && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestPrdG0[34]$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -e '^ *--- PASS: TestPrdG0[34]')\" = 15"
+    run: "cd tests/acceptance/sovereign && f=\"$(gofmt -l internal/suite)\" && test -z \"$f\" && go vet ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestPrdG0[34]$' ./internal/suite/)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -e '^ *--- PASS: TestPrdG0[34]')\" = 26"
   - id: A2
     run: "d=tests/acceptance/sovereign/internal/suite/check_prd_serving.go && grep -q -F 'RegisterCheck(prdServingCheck{kubectl: kube.Region.Run})' \"$d\" && grep -q -F 'RegisterCheck(modelCheck{id: prdG04ID, steps: prdEmbedding{kubectl: kube.Region.Run}.steps})' \"$d\" && test \"$(grep -c -F 'RegisterCheck(' \"$d\")\" = 2 && test \"$(grep -c -E '^[[:space:]]+prdG0[34]ID[[:space:]]+= \"PRD-G0[34]\"$' \"$d\")\" = 2"
   - id: A3
@@ -42439,7 +42453,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The acceptance suite has the gate checks PRD-G03 (no route object names a Service of namespace model-serving, every port of each is denied from namespace default and reached by a Pod with the meter label) and PRD-G04 (embed-default is owned by embedding, returns one vector of the dimensions the bp-bge HelmRelease declares, and one meter pod has its published usage event for the token's Organization with resource.id embed-default), both in check_prd_serving.go and expected-fail in the gate record.
 - id: PRD-208
