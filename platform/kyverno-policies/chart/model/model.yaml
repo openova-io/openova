@@ -84,3 +84,8 @@ axes:
     group: security
     type: checks
     naText: No Service in view has an exposure result.
+# The rules of a waiver (CMP-081); crds/compliancemodel.yaml describes each field.
+waivers:
+  requiredApprovals: 1
+  maxDays: 90
+  reasonCodes: [false-positive, compensating-control, fix-scheduled, vendor-dependency, accepted-risk]

@@ -1,0 +1,25 @@
+# The creates of tests/decision-admission.sh: two admitted, three refused.
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-requested}
+spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme, kind: Deployment, name: web}, reason: {code: compensating-control, text: Single writer by design; the operator fails over in the peer region.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2027-01-31T00:00:00Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-approved}
+spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: fix-scheduled, text: The second replica ships with the next release of the service.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2026-12-20T09:00:00Z", approvals: [{by: {email: omar@example.org, name: Omar Said}, at: "2026-11-20T10:12:00Z", verdict: approve}]}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-self-approved}
+spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: accepted-risk, text: The requester approves the request with the address in capitals.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2026-12-20T09:00:00Z", approvals: [{by: {email: Jane@Example.ORG, name: Jane Roe}, at: "2026-11-20T09:01:00Z", verdict: approve}]}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-no-expiry}
+spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: accepted-risk, text: A waiver without an expiry would never end by itself.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-expired-at-request}
+spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: accepted-risk, text: A waiver that expires at the instant it is requested.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2026-11-20T09:00:00Z", approvals: []}

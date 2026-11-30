@@ -96,6 +96,7 @@ GET /api/v1/sovereigns/{id}/audit/rbac handler.(*Handler).HandleRBACAuditList-fm
 GET /api/v1/sovereigns/{id}/audit/rbac/stream handler.(*Handler).HandleRBACAuditStream-fm 2
 GET /api/v1/sovereigns/{id}/blueprints/curatable handler.(*Handler).HandleBlueprintListCuratable-fm 2
 GET /api/v1/sovereigns/{id}/compliance/checks compliance.Deps.checks-fm 2
+GET /api/v1/sovereigns/{id}/compliance/decisions decisions.(*Routes).list-fm 2
 GET /api/v1/sovereigns/{id}/compliance/falco handler.(*Handler).HandleComplianceFalco-fm 2
 GET /api/v1/sovereigns/{id}/compliance/findings compliance.Deps.findings-fm 2
 GET /api/v1/sovereigns/{id}/compliance/policies handler.(*Handler).HandleCompliancePolicies-fm 2
@@ -217,6 +218,9 @@ POST /api/v1/sovereigns/{id}/applications/{name}/upgrade/preview handler.(*Handl
 POST /api/v1/sovereigns/{id}/blueprints/curate handler.(*Handler).HandleBlueprintCurate-fm 2
 POST /api/v1/sovereigns/{id}/blueprints/edit-pr handler.(*Handler).HandleBlueprintEditPR-fm 2
 POST /api/v1/sovereigns/{id}/blueprints/publish handler.(*Handler).HandleBlueprintPublish-fm 2
+POST /api/v1/sovereigns/{id}/compliance/decisions decisions.(*Routes).create-fm 2
+POST /api/v1/sovereigns/{id}/compliance/decisions/{name}/approvals decisions.(*Routes).approve-fm 2
+POST /api/v1/sovereigns/{id}/compliance/decisions/{name}/revocation decisions.(*Routes).revoke-fm 2
 POST /api/v1/sovereigns/{id}/k8s/apply handler.(*Handler).HandleK8sMultiApply-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/apply handler.(*Handler).HandleK8sResourceApply-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/dry-run handler.(*Handler).HandleK8sResourceDryRun-fm 2

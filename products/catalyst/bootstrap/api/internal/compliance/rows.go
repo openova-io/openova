@@ -82,13 +82,13 @@ type judged struct {
 	failing  int // mandatory checks whose result is fail
 }
 
-func judge(m *Model, s Subject, fs []Finding) judged {
+func judge(m *Model, s Subject, fs []Finding, covers Covers) judged {
 	idx := indexFindings(fs)
 	j := judged{subject: s, results: make([]Result, len(m.Checks)), reported: make([]Result, len(m.Checks)), deciding: make([]Finding, len(m.Checks))}
 	for i := range m.Checks {
 		c := &m.Checks[i]
 		found := idx[findingKey{subject: s.Key, check: c.ID}]
-		j.results[i] = effectiveResult(m, s.Key, c, found, nil)
+		j.results[i] = effectiveResult(m, s.Key, c, found, covers)
 		j.reported[i] = effectiveResult(noExemptions, s.Key, c, found, nil)
 		for _, f := range found {
 			if f.Source == c.Source && f.Result == j.reported[i] {
@@ -100,7 +100,7 @@ func judge(m *Model, s Subject, fs []Finding) judged {
 			j.failing++
 		}
 	}
-	j.score, j.capped, j.counts = SubjectScore(m, s, fs, nil)
+	j.score, j.capped, j.counts = SubjectScore(m, s, fs, covers)
 	return j
 }
 
@@ -126,7 +126,7 @@ func (rm *ReadModel) scope(cluster, scope, id string) (scoped, error) {
 	for _, s := range v.subjects {
 		if scope == ScopeSovereign || inScope(s, scope, id) {
 			sc.subjects = append(sc.subjects, s)
-			sc.judged = append(sc.judged, judge(v.model, s, v.bySubject[s.Key]))
+			sc.judged = append(sc.judged, judge(v.model, s, v.bySubject[s.Key], v.covers))
 		}
 	}
 	if scope != ScopeSovereign && len(sc.subjects) == 0 {
@@ -205,8 +205,8 @@ type evidenceRow struct {
 	Name       string `json:"name"`
 }
 
-// findingRow is one check on one subject. The fields decision and
-// decisionState come with the decisions of CMP-081.
+// findingRow is one check on one subject. Decision and DecisionState name
+// the decision of the check that holds the subject, on route R5 (CMP-081).
 type findingRow struct {
 	Check          string       `json:"check"`
 	Result         Result       `json:"result"`
@@ -219,6 +219,8 @@ type findingRow struct {
 	Remediation    string       `json:"remediation"`
 	OwnerSide      string       `json:"ownerSide"`
 	ObservedAt     *time.Time   `json:"observedAt"` // null when no finding gave the result
+	Decision       string       `json:"decision,omitempty"`
+	DecisionState  string       `json:"decisionState,omitempty"`
 }
 
 // subjectRow is one subject. The fields vulnerabilities and runtimeOpen come
@@ -248,8 +250,8 @@ func postureOf(p Posture) postureRow {
 // postureRow is route R1: the posture of the scope and, in comparison, the
 // axis values of the Sovereign.
 func (sc scoped) postureRow(scope, id string) postureRow {
-	out := postureOf(ScopePosture(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), nil))
-	all := ScopePosture(sc.model, ScopeSovereign, "", sc.cluster, sc.view.subjects, sc.view.findingsOf(sc.view.subjects), nil)
+	out := postureOf(ScopePosture(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), sc.view.covers))
+	all := ScopePosture(sc.model, ScopeSovereign, "", sc.cluster, sc.view.subjects, sc.view.findingsOf(sc.view.subjects), sc.view.covers)
 	out.Comparison = map[string]*int{}
 	for _, a := range all.Axes {
 		out.Comparison[a.ID] = a.Value
@@ -396,18 +398,38 @@ func contains(rs []Result, r Result) bool {
 
 // subjectDetail is route R5: the subject of the cluster with the namespace,
 // kind (matched without regard to case) and name, and one finding row per
-// check of the model, in model order. errScopeNotFound when the cluster has
+// check of the model, in model order, and the decisions whose target holds
+// the subject, as rows of route R8. errScopeNotFound when the cluster has
 // no such subject.
-func (rm *ReadModel) subjectDetail(cluster, namespace, kind, name string) (subjectRow, []findingRow, error) {
+func (rm *ReadModel) subjectDetail(cluster, namespace, kind, name string) (subjectRow, []findingRow, []any, error) {
 	id := cluster + "/" + namespaceSegment(namespace) + "/" + kind + "/" + name
 	sc, err := rm.scope(cluster, ScopeWorkload, id)
 	if err != nil {
-		return subjectRow{}, nil, err
+		return subjectRow{}, nil, nil, err
 	}
 	j := sc.judged[0]
+	refs := rm.about(cluster, j.subject.Key, sc.view.subjects)
+	decided := make([]any, 0, len(refs))
+	for _, d := range refs {
+		decided = append(decided, d.Row)
+	}
 	findings := make([]findingRow, 0, len(sc.model.Checks))
 	for i := range sc.model.Checks {
-		findings = append(findings, sc.findingRow(j, i))
+		row := sc.findingRow(j, i)
+		row.Decision, row.DecisionState = decisionOf(refs, row.Check)
+		findings = append(findings, row)
 	}
-	return sc.subjectRow(j), findings, nil
+	return sc.subjectRow(j), findings, decided, nil
+}
+
+// decisionOf is the decision a finding row of the check names: the active
+// one, else a pending one, else the latest by name.
+func decisionOf(refs []DecisionRef, check string) (name, state string) {
+	best := -1
+	for _, d := range refs {
+		if r := map[string]int{"active": 2, "pending": 1}[d.State]; d.Check == check && r >= best {
+			name, state, best = d.Name, d.State, r
+		}
+	}
+	return name, state
 }

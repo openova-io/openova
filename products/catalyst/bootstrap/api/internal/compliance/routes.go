@@ -307,8 +307,8 @@ func (d Deps) subjects(w http.ResponseWriter, r *http.Request) {
 }
 
 // R5 GET /subjects/{cluster}/{namespace}/{kind}/{name}; the namespace of a
-// cluster-scoped subject is ClusterScoped. decisions is empty until the
-// decisions of CMP-081: no other object can cover a subject.
+// cluster-scoped subject is ClusterScoped. decisions are those whose target
+// holds the subject, as rows of route R8 (CMP-081).
 func (d Deps) subject(w http.ResponseWriter, r *http.Request) {
 	t, ok := d.target(w, r)
 	if !ok {
@@ -320,13 +320,14 @@ func (d Deps) subject(w http.ResponseWriter, r *http.Request) {
 	}
 	var row subjectRow
 	var findings []findingRow
+	var decided []any
 	err := errScopeNotFound
 	if cluster == t.Cluster {
-		row, findings, err = t.Model.subjectDetail(cluster, ns, chi.URLParam(r, "kind"), chi.URLParam(r, "name"))
+		row, findings, decided, err = t.Model.subjectDetail(cluster, ns, chi.URLParam(r, "kind"), chi.URLParam(r, "name"))
 	}
 	if err != nil {
 		answer(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"subject": row, "findings": findings, "decisions": []any{}})
+	writeJSON(w, http.StatusOK, map[string]any{"subject": row, "findings": findings, "decisions": decided})
 }

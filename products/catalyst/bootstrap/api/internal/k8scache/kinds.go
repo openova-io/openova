@@ -97,6 +97,10 @@ const (
 // (CMP-042).
 const KindComplianceModel = "compliancemodel"
 
+// KindComplianceDecision is the registry name of the ComplianceDecision
+// kind, a waiver of one check (CMP-081).
+const KindComplianceDecision = "compliancedecision"
+
 // DefaultKinds is the built-in registry — every Sovereign starts with
 // these GVRs registered. Per ADR-0001 §5 these are the K8s objects the
 // Architecture graph and List pages consume.
@@ -238,6 +242,13 @@ var DefaultKinds = []Kind{
 	{Name: KindNamespacedValidatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedvalidatingpolicies"}, Namespaced: true, Optional: true},
 	{Name: KindNamespacedMutatingPolicy, GVR: schema.GroupVersionResource{Group: "policies.kyverno.io", Version: "v1", Resource: "namespacedmutatingpolicies"}, Namespaced: true, Optional: true},
 
+	// CMP-081 — compliance.openova.io/v1alpha1 ComplianceDecision, a waiver
+	// of one check for one target: a module kind of the Blueprint
+	// bp-kyverno-policies, like ComplianceModel below
+	// (platform/kyverno-policies/chart/crds/compliancedecision.yaml), so
+	// Optional. The read model of internal/compliance reads each cluster's
+	// decisions to give a subject the result waived.
+	{Name: KindComplianceDecision, GVR: schema.GroupVersionResource{Group: "compliance.openova.io", Version: "v1alpha1", Resource: "compliancedecisions"}, Namespaced: false, Optional: true},
 	// CMP-042 — compliance.openova.io/v1alpha1 ComplianceModel, the score
 	// model of the compliance plane: one cluster-scoped object named
 	// `default` per cluster, rendered by the policy chart. A module kind of
