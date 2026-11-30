@@ -1083,18 +1083,10 @@ func validateApplicationUpdateRequest(req applicationUpdateRequest) (string, boo
 		if msg := placementRegionCountError(req.Placement.Mode, req.Placement.Regions); msg != "" {
 			return msg, false
 		}
-		// #5616 — the placement TIER was never validated on this door at
-		// all, on either the flat field or the #3969 per-target form. It
-		// is the door the shipped Topology-tab PlacementEditor uses, and
-		// an untouched new target defaults to `mgmt` — a tier whose host
-		// namespace no Sovereign creates, so Apply committed a placement
-		// that could only ever reconcile to `namespaces "mgmt" not
-		// found`. Refuse it here, with the remedy in the message.
+		// #5616 — this door validates `placement.vcluster` on the flat field
+		// and on the #3969 per-target form; NET-224 — "" or "host" only.
 		if !instances.IsKnownVClusterTier(req.Placement.VCluster) {
-			return "placement.vcluster must be one of " + instances.KnownVClusterTiersCSV(), false
-		}
-		if !instances.VClusterTierAvailable(req.Placement.VCluster) {
-			return instances.UnavailableTierMessage(req.Placement.VCluster), false
+			return instances.UnknownTierMessage("placement.vcluster", req.Placement.VCluster), false
 		}
 		for i, t := range req.Placement.Targets {
 			// #6136 — `region` is REQUIRED on a target and this door never
@@ -1121,12 +1113,7 @@ func validateApplicationUpdateRequest(req applicationUpdateRequest) (string, boo
 					"(an empty region renders openova.io/region In [\"\"], which no node satisfies)", i), false
 			}
 			if !instances.IsKnownVClusterTier(t.VCluster) {
-				return fmt.Sprintf("placement.targets[%d].vcluster must be one of %s",
-					i, instances.KnownVClusterTiersCSV()), false
-			}
-			if !instances.VClusterTierAvailable(t.VCluster) {
-				return fmt.Sprintf("placement.targets[%d]: %s", i,
-					instances.UnavailableTierMessage(t.VCluster)), false
+				return instances.UnknownTierMessage(fmt.Sprintf("placement.targets[%d].vcluster", i), t.VCluster), false
 			}
 		}
 	}

@@ -756,12 +756,12 @@ func TestDashboardTreemap_FamilyFromNamespaceLabel(t *testing.T) {
 	}
 }
 
-// TestDashboardTreemap_VClusterFromNamespaceLabel — when the Pod has no
-// vcluster-role label but its host Namespace does (the canonical
-// bp-{mgmt,dmz,rtz}-vcluster shape), grouping by vcluster bucketises
-// by the Namespace label. Pre-fix every pod collapsed into the single
-// "host" bucket.
-func TestDashboardTreemap_VClusterFromNamespaceLabel(t *testing.T) {
+// TestDashboardTreemap_TierLabelIgnored_NET224 — a host Namespace that still
+// carries the tier label `catalyst.openova.io/vcluster-role` (the shape the
+// deleted bp-{mgmt,dmz,rtz}-vcluster charts stamped) no longer makes a
+// vcluster bucket: NET-224 deleted that join, so the three pods, none of
+// them in a namespace observed to host a vCluster, are one "host" bucket.
+func TestDashboardTreemap_TierLabelIgnored_NET224(t *testing.T) {
 	h := newDashHandlerWithCache(t, "alpha", false,
 		mkDashNamespace("mgmt", "mgmt", ""),
 		mkDashNamespace("dmz", "dmz", ""),
@@ -771,18 +771,8 @@ func TestDashboardTreemap_VClusterFromNamespaceLabel(t *testing.T) {
 		mkDashPodOnNode("rtz", "p3", "bp-vcluster", ""),
 	)
 	out := dashGet(t, h, "deployment_id=alpha&group_by=vcluster&color_by=health&size_by=cpu_request")
-	if len(out.Items) != 3 {
-		t.Fatalf("expected 3 vcluster buckets (mgmt,dmz,rtz); got %d (%+v)",
-			len(out.Items), out)
-	}
-	names := map[string]bool{}
-	for _, it := range out.Items {
-		names[it.Name] = true
-	}
-	for _, want := range []string{"mgmt", "dmz", "rtz"} {
-		if !names[want] {
-			t.Errorf("expected vcluster bucket %q; got %v", want, names)
-		}
+	if len(out.Items) != 1 || out.Items[0].Name != "host" || out.Items[0].Count != 3 {
+		t.Fatalf("expected one vcluster bucket host with 3 pods; got %+v", out)
 	}
 }
 
@@ -1310,17 +1300,17 @@ func TestVclustersFromRuntime_PerOrgBlocksDoNotCollapse(t *testing.T) {
 	}
 }
 
-// TestVclustersFromRuntime_LegacyLabelStillWins keeps the pre-#4325 path
-// working: an env that DOES carry `vcluster-role` must group by it, so
-// this fix adds a fallback rather than replacing the existing behaviour.
-func TestVclustersFromRuntime_LegacyLabelStillWins(t *testing.T) {
+// TestBuildPodRows_TierLabelIgnored_NET224 — the pre-#4325 tier label
+// `vcluster-role` on a namespace no longer names a block (NET-224 deleted
+// the join): a pod there, with no vCluster observed, is in the host bucket.
+func TestBuildPodRows_TierLabelIgnored_NET224(t *testing.T) {
 	namespaces := []*unstructured.Unstructured{mkDashNamespace("mgmt-ns", "mgmt", "")}
 	pods := []*unstructured.Unstructured{mkDashPodOnNode("mgmt-ns", "p-0", "grafana", "")}
 	rows := buildPodRows(pods, nil, nil, namespaces, nil, nil, "cid", "")
 	if len(rows) != 1 {
 		t.Fatalf("want 1 row; got %d", len(rows))
 	}
-	if id, _ := dimensionKey(rows[0], "vcluster"); id != "mgmt" {
-		t.Errorf("legacy vcluster-role label must still win; got %q", id)
+	if id, _ := dimensionKey(rows[0], "vcluster"); id != "host" {
+		t.Errorf("the tier label must not name a vcluster block; got %q", id)
 	}
 }

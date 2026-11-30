@@ -12,7 +12,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
 // applications_update_placement_shape_6136_test.go — #6136 (UAT row 16).
@@ -360,9 +359,6 @@ func TestHandleApplicationUpdate_StringFormCallerIsUnchanged_6136(t *testing.T) 
 // per-target model reaches the CR. Pre-fix `spec.placement.targets` was written
 // by nothing at all, while TopologyTab reads it as rung 2 of its chain.
 func TestHandleApplicationUpdate_EditorTargetsReachTheCR_6136(t *testing.T) {
-	instances.SetAvailableVClusterTiers("mgmt")
-	t.Cleanup(func() { instances.SetAvailableVClusterTiers("") })
-
 	cr := makeAppCR("acme", "shared-pg", "1.2.3", "singleton", []string{"me-east-215-a"})
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, client := fakeApplicationDynamicFactory(cr)
@@ -393,8 +389,8 @@ func TestHandleApplicationUpdate_EditorTargetsReachTheCR_6136(t *testing.T) {
 	// Assert on VALUES: role and standbyType are the fields the editor exists
 	// to set, and a targets list that lost them is as useless as no list.
 	primary, _ := targets[0].(map[string]interface{})
-	if primary["role"] != "Primary" || primary["region"] != "me-east-215-a" || primary["vcluster"] != "mgmt" {
-		t.Errorf("targets[0] = %v, want the Primary on me-east-215-a/mgmt", primary)
+	if primary["role"] != "Primary" || primary["region"] != "me-east-215-a" || primary["vcluster"] != "host" {
+		t.Errorf("targets[0] = %v, want the Primary on me-east-215-a/host", primary)
 	}
 	standby, _ := targets[1].(map[string]interface{})
 	if standby["role"] != "Standby" || standby["standbyType"] != "Hot" || standby["region"] != "me-east-215-b" {
@@ -418,9 +414,6 @@ func TestHandleApplicationUpdate_EditorTargetsReachTheCR_6136(t *testing.T) {
 // validator does not require it, and a third authority on target validity is
 // how the vocabularies drift apart in the first place.
 func TestValidateApplicationUpdate_RegionlessTargetIsRefused_6136(t *testing.T) {
-	instances.SetAvailableVClusterTiers("mgmt")
-	t.Cleanup(func() { instances.SetAvailableVClusterTiers("") })
-
 	mk := func(targets ...bpv1.PlacementTarget) applicationUpdateRequest {
 		return applicationUpdateRequest{Placement: &applicationPlacement{
 			Mode:    "singleton",
@@ -431,7 +424,7 @@ func TestValidateApplicationUpdate_RegionlessTargetIsRefused_6136(t *testing.T) 
 
 	t.Run("missing region is named and refused", func(t *testing.T) {
 		msg, ok := validateApplicationUpdateRequest(mk(
-			bpv1.PlacementTarget{Cluster: "mgmt-A", VCluster: "mgmt", Role: bpv1.DataRolePrimary}))
+			bpv1.PlacementTarget{Cluster: "mgmt-A", VCluster: "host", Role: bpv1.DataRolePrimary}))
 		if ok {
 			t.Fatal("a regionless target was accepted — it is now PERSISTED, so it renders an " +
 				"unsatisfiable nodeAffinity while the PUT answers 200 (#6136 / #5639)")
@@ -449,13 +442,13 @@ func TestValidateApplicationUpdate_RegionlessTargetIsRefused_6136(t *testing.T) 
 	// constrain regionless targets, not targets.
 	t.Run("CONTROL: a target with a region is accepted", func(t *testing.T) {
 		if msg, ok := validateApplicationUpdateRequest(mk(
-			bpv1.PlacementTarget{Region: "me-east-215-a", Cluster: "mgmt-A", VCluster: "mgmt", Role: bpv1.DataRolePrimary})); !ok {
+			bpv1.PlacementTarget{Region: "me-east-215-a", Cluster: "mgmt-A", VCluster: "host", Role: bpv1.DataRolePrimary})); !ok {
 			t.Fatalf("a complete target was refused: %s", msg)
 		}
 	})
 	t.Run("CONTROL: a target with a region but no cluster is still accepted", func(t *testing.T) {
 		if msg, ok := validateApplicationUpdateRequest(mk(
-			bpv1.PlacementTarget{Region: "me-east-215-a", VCluster: "mgmt", Role: bpv1.DataRolePrimary})); !ok {
+			bpv1.PlacementTarget{Region: "me-east-215-a", VCluster: "host", Role: bpv1.DataRolePrimary})); !ok {
 			t.Fatalf("a clusterless target was refused: %s — bpv1.ValidatePlacement does not require "+
 				"cluster, and this door must not become a third authority on target validity", msg)
 		}

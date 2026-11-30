@@ -103,9 +103,9 @@ type applicationPlacement struct {
 	Mode    string   `json:"mode"`
 	Regions []string `json:"regions"`
 
-	// VCluster — which vCluster the instance lands in: "host" |
-	// "mgmt" | "dmz" | "rtz". Empty = inherit the Blueprint's
-	// defaultPlacement (the silent-accept default flow).
+	// VCluster — where the instance lands: "host" only, the Application's
+	// own namespace on its region's host cluster. Empty = inherit the
+	// Blueprint's defaultPlacement (the silent-accept default flow).
 	VCluster string `json:"vcluster,omitempty"`
 
 	// Clusters — canonical cluster IDs narrowing the topology
@@ -136,21 +136,6 @@ type applicationPlacement struct {
 	// decode accept the body so the targets[]→mode fold fires. Refs #4950
 	// #4840 #3969.
 	OwnedDependencies []bpv1.OwnedDependencyOverride `json:"ownedDependencies,omitempty"`
-}
-
-// validVClusterTier — accepted spec.placement.vcluster values
-// (#3373). Delegates to the instances package so this door shares ONE
-// vocabulary AND one availability fact with POST /apps/instances.
-//
-// #5616 — it used to hold its own `{"", host, mgmt, dmz, rtz}` tuple.
-// Two independent copies of a vocabulary is how a fix lands on one door
-// and misses the other: PR #5622 removed the dead tiers from a single
-// front-end dropdown while BOTH API validators kept accepting them, so
-// a direct call, a Git edit or the MCP `create_application` tool still
-// produced a 201 followed by a permanently Degraded Application
-// (`namespaces "rtz" not found`). Availability is now enforced here too.
-func validVClusterTier(v string) bool {
-	return instances.IsKnownVClusterTier(v) && instances.VClusterTierAvailable(v)
 }
 
 // applicationInstallRequest is the body of POST
@@ -910,31 +895,15 @@ func validateApplicationInstallRequest(req applicationInstallRequest) (string, b
 			return msg, false
 		}
 	}
-	// #3373 — instance placement WHERE fields.
-	// #5616 — separate "not a tier at all" from "a real tier this
-	// Sovereign does not install": the second one needs a remedy in the
-	// message, because the operator did nothing wrong.
+	// #3373 — instance placement WHERE fields; NET-224 — "" or "host" only.
 	if !instances.IsKnownVClusterTier(req.Placement.VCluster) {
-		return "placement.vcluster must be one of " + instances.KnownVClusterTiersCSV(), false
+		return instances.UnknownTierMessage("placement.vcluster", req.Placement.VCluster), false
 	}
-	if !instances.VClusterTierAvailable(req.Placement.VCluster) {
-		return instances.UnavailableTierMessage(req.Placement.VCluster), false
-	}
-	// #5616 — the #3969 desired-state form carries the tier PER TARGET
-	// (`placement.targets[].vcluster`), and nothing validated it. That is
-	// the door the shipped PlacementEditor walks through: a freshly added
-	// target defaults to `mgmt` with no operator interaction at all
-	// (widgets/topology/PlacementEditor.tsx DEFAULT_VCLUSTERS[1]), so an
-	// untouched Apply used to commit a tier that resolves to a namespace
-	// no Sovereign creates.
+	// #5616 — the #3969 desired-state form carries the field PER TARGET
+	// (`placement.targets[].vcluster`); the same vocabulary applies.
 	for i, t := range req.Placement.Targets {
 		if !instances.IsKnownVClusterTier(t.VCluster) {
-			return fmt.Sprintf("placement.targets[%d].vcluster must be one of %s",
-				i, instances.KnownVClusterTiersCSV()), false
-		}
-		if !instances.VClusterTierAvailable(t.VCluster) {
-			return fmt.Sprintf("placement.targets[%d]: %s", i,
-				instances.UnavailableTierMessage(t.VCluster)), false
+			return instances.UnknownTierMessage(fmt.Sprintf("placement.targets[%d].vcluster", i), t.VCluster), false
 		}
 	}
 	for i, c := range req.Placement.Clusters {
@@ -1926,108 +1895,21 @@ func (h *Handler) dependsOnFromHRGraph(ctx context.Context, hrs []*unstructured.
 	return out
 }
 
-// vClusterHostSyncNamespaces — the well-known HOST namespaces into which a
-// per-tier vCluster syncs its in-vCluster resources (HTTPRoutes, Services).
-//
-// #3642 moved the 7 front-door apps (gitea/grafana/harbor/keycloak/openbao/
-// newapi/guacamole) OUT of the host and INTO the `mgmt` vCluster. The loft-sh
-// syncer mirrors each app's HTTPRoute back onto the HOST cluster, but it lands
-// the mirror in the vCluster's HOST namespace (`hostNamespace: mgmt` in
-// bp-mgmt-vcluster values), NOT in the app's in-vCluster targetNamespace
-// (gitea/grafana/openbao/…). So on hw171 every front-door HTTPRoute lives in
-// host ns `mgmt` while the HelmRelease still declares
-// `spec.targetNamespace: gitea`. A namespace filter that requires
-// `route.namespace == targetNamespace` (the pre-#3642 invariant, since the app
-// AND its route shared a host namespace) therefore matches NOTHING post-#3642
-// → externalURL comes back empty → the AppDetail "Open" button + the AppsPage
-// card button vanish for EVERY mgmt-vCluster app, even though their front doors
-// (gitea.<fqdn>, bao.<fqdn>, …) are live. This is the same #3642 regression
-// family as the harbor-core cutover bug fixed in #3927 — the host-side lookup
-// must now also search the vCluster sync namespace.
-//
-// dmz/rtz tiers (bp-dmz-vcluster/bp-rtz-vcluster) sync into `dmz`/`rtz` host
-// namespaces respectively; included so the SAME fix covers apps that later move
-// into those tiers without another regression.
-var vClusterHostSyncNamespaces = []string{"mgmt", "dmz", "rtz"}
-
 // routeNamespaceMatchesApp decides whether an HTTPRoute living in routeNS may
-// front the app whose HelmRelease declares targetNS.
-//
-// The match is intentionally NOT "any namespace": the #3150 namespace filter
-// guards against a same-subdomain route in an UNRELATED namespace being
-// returned (the `namespace filter excludes other-ns route` lock-in). We only
-// widen it to the well-known vCluster HOST sync namespaces (mgmt/dmz/rtz) where
-// the syncer deterministically mirrors an app's route post-#3642 — never to
-// arbitrary namespaces. The downstream name/host-leftmost-label/backendRef
-// match rules still have to fire, and those are collision-free across apps
-// (each owns a distinct `<release>.<fqdn>` subdomain), so widening the
-// namespace set cannot false-positive one app onto another's route.
+// front the app whose HelmRelease declares targetNS: the route must live in
+// the app's own namespace (the #3150 namespace filter: a same-subdomain route
+// in an UNRELATED namespace is never returned). NET-224 — the widening to the
+// tier vCluster sync namespaces (#3642) is deleted with the tiers.
 func routeNamespaceMatchesApp(routeNS, targetNS string) bool {
-	if targetNS == "" || routeNS == targetNS {
-		return true
-	}
-	for _, syncNS := range vClusterHostSyncNamespaces {
-		if routeNS == syncNS {
-			return true
-		}
-	}
-	return false
+	return targetNS == "" || routeNS == targetNS
 }
 
-// loft-sh / vCluster syncer annotation keys. When the per-tier vCluster
-// (#3642) syncs an in-vCluster resource down to its HOST namespace
-// (mgmt/dmz/rtz), it MANGLES the host name (`<name>-x-<vcns>-x-<vcluster>`,
-// truncated + hash-suffixed when too long) and stamps the authoritative
-// in-vCluster identity onto these annotations. We read them rather than
-// reverse-parsing the mangled name because the syncer truncates long names
-// and replaces the suffix with a hash (e.g.
-// `mimir-overrides-exporter-…-x-mimir-x--2baf76f56f`,
-// `guacamole-server-…-x-catalyst-system-x-533a6f8601`), so a pure
-// string-suffix parse is unreliable. The annotations are exact.
-const (
-	loftObjectNamespaceAnno = "vcluster.loft.sh/object-namespace"
-	loftObjectNameAnno      = "vcluster.loft.sh/object-name"
-	loftHostNamespaceAnno   = "vcluster.loft.sh/object-host-namespace"
-)
-
-// vClusterSyncedObjectNamespace returns the in-vCluster namespace a host
-// object was synced from (via the loft annotation), but ONLY when the
-// object actually lives in a known vCluster HOST sync namespace
-// (mgmt/dmz/rtz). For any object NOT in a sync namespace it returns "" —
-// so a non-vCluster object can never be reattributed to a different
-// namespace. This is the namespace-scoping guard that mirrors
-// routeNamespaceMatchesApp: we widen the lookup ONLY across the
-// deterministic sync namespaces, never arbitrarily.
-//
-// Returns "" when the object is nil, not in a sync namespace, or carries
-// no object-namespace annotation (a host-native object in mgmt/dmz/rtz,
-// e.g. the vcluster statefulset itself, has no such annotation).
-func vClusterSyncedObjectNamespace(obj *unstructured.Unstructured) string {
-	if obj == nil {
-		return ""
-	}
-	hostNS := obj.GetNamespace()
-	inSyncNS := false
-	for _, syncNS := range vClusterHostSyncNamespaces {
-		if hostNS == syncNS {
-			inSyncNS = true
-			break
-		}
-	}
-	if !inSyncNS {
-		return ""
-	}
-	anns := obj.GetAnnotations()
-	// Prefer the explicit object-host-namespace cross-check: only trust
-	// the object-namespace mapping when the syncer agrees the host
-	// namespace is this object's host landing zone. When the host-ns
-	// annotation is absent (older syncer) fall back to object-namespace
-	// alone — still gated by inSyncNS above.
-	if hn := anns[loftHostNamespaceAnno]; hn != "" && hn != hostNS {
-		return ""
-	}
-	return anns[loftObjectNamespaceAnno]
-}
+// loftObjectNameAnno is the loft-sh / vCluster syncer annotation that holds
+// the in-vCluster object name of a host object it synced down. The syncer
+// MANGLES the host name (`<name>-x-<vcns>-x-<vcluster>`, truncated +
+// hash-suffixed when too long), so the annotation is read rather than the
+// name parsed.
+const loftObjectNameAnno = "vcluster.loft.sh/object-name"
 
 // vClusterSyncedDisplayName returns the de-mangled, in-vCluster object name
 // for a host-synced object (from the loft annotation), or "" when the
@@ -2043,31 +1925,11 @@ func vClusterSyncedDisplayName(obj *unstructured.Unstructured) string {
 }
 
 // objectInAppNamespace decides whether a host object belongs to the app
-// installed in `targetNS`, accounting for the #3642 host→mgmt-vCluster
-// migration. It matches when EITHER:
-//
-//	(a) the object's own host namespace equals targetNS (pre-#3642
-//	    invariant — the app and its resources share a host namespace), OR
-//	(b) the object is synced from a per-tier vCluster (mgmt/dmz/rtz) and
-//	    its authoritative in-vCluster namespace (loft annotation) equals
-//	    targetNS — the post-#3642 case where the app's
-//	    `spec.targetNamespace` is the IN-vCluster namespace (gitea/grafana/
-//	    openbao/…) but the host-synced pods/services/etc. land in `mgmt`.
-//
-// The widening is strictly scoped: (b) only fires for objects already
-// living in a known sync namespace whose loft annotation matches targetNS,
-// so an unrelated object in another namespace can never false-positive
-// onto this app. This is the AppDetail Resources/Logs sibling of #3933's
-// routeNamespaceMatchesApp fix — same #3642 family, applied to the generic
-// resource-list namespace filter.
+// installed in `targetNS`: the object lives in that namespace. NET-224 — the
+// second case, an object synced from a tier vCluster (mgmt/dmz/rtz) whose
+// loft annotation named targetNS (#3642), is deleted with the tiers.
 func objectInAppNamespace(obj *unstructured.Unstructured, targetNS string) bool {
-	if obj == nil || targetNS == "" {
-		return false
-	}
-	if obj.GetNamespace() == targetNS {
-		return true
-	}
-	return vClusterSyncedObjectNamespace(obj) == targetNS
+	return obj != nil && targetNS != "" && obj.GetNamespace() == targetNS
 }
 
 // lookupExternalURL — G90 2026-06-01.

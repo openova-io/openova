@@ -8,6 +8,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 )
 
@@ -86,6 +87,50 @@ func TestValidateApplicationInstall_RejectsUnknownVCluster(t *testing.T) {
 	}
 	if msg, ok := validateApplicationInstallRequest(req); ok {
 		t.Fatalf("unknown vcluster must be rejected, got ok (msg=%q)", msg)
+	}
+}
+
+// NET-224 — a former tier is refused on both doors, on the flat field and
+// per target, with one message; "host" passes the same four paths.
+func TestValidateApplicationPlacement_FormerTierRefused_NET224(t *testing.T) {
+	install := func(flat string, target string) applicationInstallRequest {
+		return applicationInstallRequest{
+			BlueprintRef:    applicationBlueprintRef{Name: "bp-wp", Version: "1.0.0"},
+			Name:            "site",
+			OrganizationRef: "acme",
+			EnvironmentRef:  "acme-prod",
+			Placement: applicationPlacement{Mode: "singleton", Regions: []string{"fsn"}, VCluster: flat,
+				Targets: []bpv1.PlacementTarget{{Region: "fsn", VCluster: target, Role: bpv1.DataRolePrimary}}},
+		}
+	}
+	update := func(flat string, target string) applicationUpdateRequest {
+		return applicationUpdateRequest{Placement: &applicationPlacement{Mode: "singleton", Regions: []string{"fsn"}, VCluster: flat,
+			Targets: []bpv1.PlacementTarget{{Region: "fsn", VCluster: target, Role: bpv1.DataRolePrimary}}}}
+	}
+	for _, tier := range []string{"mgmt", "dmz", "rtz"} {
+		tail := ` "` + tier + `" is not accepted: leave it blank to inherit the Blueprint default, or choose "host"`
+		cases := []struct {
+			door string
+			got  func() (string, bool)
+			want string
+		}{
+			{"install flat", func() (string, bool) { return validateApplicationInstallRequest(install(tier, "host")) }, "placement.vcluster" + tail},
+			{"install target", func() (string, bool) { return validateApplicationInstallRequest(install("host", tier)) }, "placement.targets[0].vcluster" + tail},
+			{"update flat", func() (string, bool) { return validateApplicationUpdateRequest(update(tier, "host")) }, "placement.vcluster" + tail},
+			{"update target", func() (string, bool) { return validateApplicationUpdateRequest(update("host", tier)) }, "placement.targets[0].vcluster" + tail},
+		}
+		for _, c := range cases {
+			msg, ok := c.got()
+			if ok || msg != c.want {
+				t.Errorf("%s, vcluster %q: got (%q, %v), want (%q, false)", c.door, tier, msg, ok, c.want)
+			}
+		}
+	}
+	if msg, ok := validateApplicationInstallRequest(install("host", "host")); !ok {
+		t.Errorf("install with host must pass: %s", msg)
+	}
+	if msg, ok := validateApplicationUpdateRequest(update("host", "host")); !ok {
+		t.Errorf("update with host must pass: %s", msg)
 	}
 }
 
