@@ -16,7 +16,8 @@
 //	names    a code line holds the chart's folder (products/catalyst/chart, not a path
 //	         below it, or the parts "products", "catalyst", "chart"), or the unit is a
 //	         chart test of the umbrella (products/catalyst/chart/tests/*.sh);
-//	builds   a code line runs helm dependency (or dep) build or update, passes
+//	builds   a code line runs helm dependency (or dep) build or update, itself or through
+//	         scripts/helm-dep.sh (which runs it, retried; tools/guards/cmd/helm-dep-direct), passes
 //	         --dependency-update, holds the argument list "dependency", "build" (or
 //	         "update"), or, in Go, calls a function of its package whose body builds.
 //
@@ -74,8 +75,8 @@ const helmWord = `(?:"?\$\{?[A-Za-z_]*(?:helm|HELM)[A-Za-z_]*\}?"?|helm)`
 var (
 	shellRender = regexp.MustCompile(`(?:^|[\s;&|(` + "`" + `{=])` + helmWord + `\s+(?:[^\s|;&]+\s+)*?(?:template|lint|package|install|upgrade)(?:[\s");&|]|$)`)
 	argRender   = regexp.MustCompile(`(?:\bhelm\w*|\bHELM\w*|"helm"\)?|\[\]string\{)\s*,?\s*"(?:template|lint|package|install|upgrade)"`)
-	shellBuild  = regexp.MustCompile(`(?:^|[\s;&|(` + "`" + `{=])` + helmWord + `\s+(?:[^\s|;&]+\s+)*?(?:dependency|dep)\s+(?:build|update)(?:[\s");&|]|$)|--dependency-update\b`)
-	argBuild    = regexp.MustCompile(`"(?:dependency|dep)"\s*,\s*"(?:build|update)"`)
+	shellBuild  = regexp.MustCompile(`(?:^|[\s;&|(` + "`" + `{=])` + helmWord + `\s+(?:[^\s|;&]+\s+)*?(?:dependency|dep)\s+(?:build|update)(?:[\s");&|]|$)|helm-dep\.sh"?\s+(?:build|update)(?:[\s");&|]|$)|--dependency-update\b`)
+	argBuild    = regexp.MustCompile(`"(?:dependency|dep|helm-dep\.sh)"\)?\s*,\s*"(?:build|update)"`)
 	names       = regexp.MustCompile(regexp.QuoteMeta(Umbrella) + `/?(?:$|[^A-Za-z0-9_./*{-])|"products"\s*,\s*"catalyst"\s*,\s*"chart"\s*\)`)
 	goFunc      = regexp.MustCompile(`^func (?:\([^)]*\)\s*)?([A-Za-z_]\w*)\s*[\[(]`)
 	jobHeader   = regexp.MustCompile(`^  ([A-Za-z0-9_-]+):\s*(?:#.*)?$`)

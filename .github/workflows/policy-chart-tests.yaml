@@ -85,7 +85,7 @@ jobs:
       # render needs the dependency built first.
       - name: Build the policy chart's dependencies (the vendored kube-access-lib)
         if: steps.decide.outputs.run == 'true'
-        run: helm dependency build platform/kyverno-policies/chart
+        run: scripts/helm-dep.sh build platform/kyverno-policies/chart
 
       - name: Install PyYAML
         if: steps.decide.outputs.run == 'true'

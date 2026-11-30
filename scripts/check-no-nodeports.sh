@@ -31,6 +31,7 @@
 
 set -euo pipefail
 
+HELM_DEP="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/helm-dep.sh"
 ROOT="${ROOT:-.}"
 cd "${ROOT}"
 
@@ -430,7 +431,7 @@ else
         # with every attempt's output kept.
         for attempt in 1 2 3; do
           deprc=0
-          depout="$(timeout "${DEP_TIMEOUT}" helm dependency update "${chart}" 2>&1)" || deprc=$?
+          depout="$(HELM_DEP_TIMEOUT="${DEP_TIMEOUT}" "${HELM_DEP}" update "${chart}" 2>&1)" || deprc=$?
           if [ "${deprc}" -eq 0 ]; then break; fi
           if [ "${attempt}" -lt 3 ]; then
             echo "NOTE: ${chart} dependency fetch attempt ${attempt} failed (rc=${deprc}) — retrying" >&2

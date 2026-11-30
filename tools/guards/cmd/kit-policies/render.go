@@ -378,14 +378,14 @@ func (e *env) dependencies(dir string) error {
 		}
 	}
 	extra := []string{"HELM_REPOSITORY_CONFIG=" + e.helmRepos}
-	if _, err := e.cmd(nil, dir, extra, "helm", "dependency", "build"); err == nil {
+	if _, err := e.cmd(nil, dir, extra, filepath.Join(e.self, "scripts", "helm-dep.sh"), "build"); err == nil {
 		return nil
 	}
 	lib := filepath.Join(e.self, "scripts", "lib", "helm-dep-repos.sh")
 	if _, err := e.cmd(nil, dir, extra, "bash", "-c", `. "$1" && add_dep_repos .`, "add-dep-repos", lib); err != nil {
 		return err
 	}
-	_, err = e.cmd(nil, dir, extra, "helm", "dependency", "build")
+	_, err = e.cmd(nil, dir, extra, filepath.Join(e.self, "scripts", "helm-dep.sh"), "build")
 	return err
 }
 

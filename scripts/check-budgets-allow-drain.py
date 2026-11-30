@@ -336,7 +336,7 @@ def ensure_dependencies(chart, deps, repo_config):
                HELM_REGISTRY_CONFIG=os.path.join(here, "registry.json"), DOCKER_CONFIG=os.path.join(here, "docker"))
     err = None
     for attempt in range(3):
-        rc, _, e = run(["helm", "dependency", "update", chart], DEP_TIMEOUT, env)
+        rc, _, e = run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "helm-dep.sh"), "update", chart], DEP_TIMEOUT, env)
         if rc == 0:
             return None
         err = (e.strip().splitlines() or ["rc=%d" % rc])[-1]

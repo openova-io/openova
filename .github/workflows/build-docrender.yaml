@@ -135,7 +135,7 @@ jobs:
           set -euo pipefail
           helm lint products/chargeback/docrender/chart
           # The parent resolves the sub-chart from the local file:// path.
-          helm dependency build products/chargeback/chart
+          scripts/helm-dep.sh build products/chargeback/chart
           helm lint products/chargeback/chart
           # Renders with the renderer OFF (the default) and ON.
           helm template chargeback products/chargeback/chart --namespace chargeback \

@@ -59,7 +59,7 @@ fail() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
 ensure_deps() {
   local dir="$1"
   if grep -q '^dependencies:' "$dir/Chart.yaml" 2>/dev/null; then
-    (cd "$dir" && helm dependency build >/dev/null 2>&1) || true
+    (cd "$dir" && "$REPO_ROOT/scripts/helm-dep.sh" build >/dev/null 2>&1) || true
   fi
 }
 

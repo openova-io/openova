@@ -61,6 +61,15 @@ func fixture(t *testing.T, charts []string, base, head string) string {
 		t.Fatal(err)
 	}
 	put(checker, string(src))
+	// The checker updates dependencies through scripts/helm-dep.sh (it retries a failed download).
+	dep, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(top)), "scripts", "helm-dep.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("scripts/helm-dep.sh", string(dep))
+	if err := os.Chmod(filepath.Join(root, "scripts", "helm-dep.sh"), 0o700); err != nil { //nolint:gosec // G302: the checker runs it
+		t.Fatal(err)
+	}
 	for _, c := range charts {
 		put("platform/"+c+"/chart/Chart.yaml", "apiVersion: v2\nname: "+c+"\nversion: 0.1.0\n"+deps[c])
 		put("platform/"+c+"/chart/templates/cm.yaml", templates[c])

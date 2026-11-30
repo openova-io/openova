@@ -142,7 +142,7 @@ jobs:
         timeout-minutes: 8
         run: |
           set -euo pipefail
-          for i in 1 2 3 4 5; do helm dependency build platform/openbao/chart && break; sleep $((i * 5)); done
+          scripts/helm-dep.sh build platform/openbao/chart
           helm template openbao platform/openbao/chart --namespace "$NS" --set-file seal.stanza="$RUNNER_TEMP/stanza.hcl" \
             > "$RUNNER_TEMP/render.yaml"
           helm install openbao platform/openbao/chart --namespace "$NS" \

@@ -286,7 +286,7 @@ def sweep(root: str, budget_pct: float) -> int:
         if is_library_chart(full):
             libraries.append(chart)
             continue
-        if declares_dependencies(full) and (dep := subprocess.run(["helm", "dependency", "update", full], capture_output=True, text=True)).returncode:
+        if declares_dependencies(full) and (dep := subprocess.run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "helm-dep.sh"), "update", full], capture_output=True, text=True)).returncode:
             broken.append((chart, "helm dependency update failed: " + " ".join(dep.stderr.split())))
             continue
         try:

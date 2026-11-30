@@ -67,7 +67,7 @@ resolve_chart_deps() {
   grep -qE '^dependencies:' "$chart/Chart.yaml" || return 0
   compgen -G "$chart/charts/*.tgz" >/dev/null && return 0
   compgen -G "$chart/charts/*/Chart.yaml" >/dev/null && return 0
-  if ! helm dependency build "$chart" >/dev/null 2>&1; then
+  if ! "$(dirname "${BASH_SOURCE[0]}")/helm-dep.sh" build "$chart" >/dev/null 2>&1; then
     echo "FAIL: helm dependency build failed for $chart — the chart cannot render,"
     echo "      so every assertion below would be vacuous."
     exit 1

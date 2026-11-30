@@ -144,7 +144,7 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 # The chart depends on platform/secrets-lib (SEC-216): Helm renders it only after this build.
-"$helm" dependency build --skip-refresh "${REPO_ROOT}/products/catalyst/chart" > /dev/null || {
+HELM_BIN="$helm" "${REPO_ROOT}/scripts/helm-dep.sh" build --skip-refresh "${REPO_ROOT}/products/catalyst/chart" > /dev/null || {
   echo "ERROR: helm dependency build products/catalyst/chart failed: the seed cannot be rendered" >&2
   exit 2
 }

@@ -100,9 +100,9 @@ ensure_deps() {
       # render below into "missing in charts/ directory", which hides whether
       # the cause is the chart or the dependency's download host.
       local log; log="$(mktemp)"
-      if ! (cd "$dir" && helm dependency build >"$log" 2>&1); then
+      if ! (cd "$dir" && "$REPO_ROOT/scripts/helm-dep.sh" build >"$log" 2>&1); then
         sleep 5
-        if ! (cd "$dir" && helm dependency build >"$log" 2>&1); then
+        if ! (cd "$dir" && "$REPO_ROOT/scripts/helm-dep.sh" build >"$log" 2>&1); then
           fail "helm dependency build failed for $dir (every render of it below is invalid):
         $(tail -3 "$log")"
         fi

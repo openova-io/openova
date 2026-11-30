@@ -188,7 +188,7 @@ func withDependencies(t *testing.T, dir string) string {
 	if built, _ := filepath.Glob(filepath.Join(dir, "charts", "*.tgz")); len(built) >= len(c.Dependencies) {
 		return dir
 	}
-	if out, err := exec.Command("helm", "dependency", "build", dir).CombinedOutput(); err != nil { // #nosec G204 -- helm on a chart of the repository
+	if out, err := exec.Command(filepath.Join("..", "..", "scripts", "helm-dep.sh"), "build", dir).CombinedOutput(); err != nil { //nolint:gosec // G204: helm, through the retrying scripts/helm-dep.sh, on a chart of the repository
 		t.Fatalf("helm dependency build %s: %v\n%s", dir, err, out)
 	}
 	return dir

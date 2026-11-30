@@ -276,7 +276,7 @@ jobs:
             exit 0
           fi
           echo "Resolving $dep_count declared dependency/dependencies for $chart_dir"
-          helm dependency build "$chart_dir"
+          scripts/helm-dep.sh build "$chart_dir"
 
       # ──────────────────────────────────────────────────────────────
       # THE GATE — byte-for-byte the loop blueprint-release.yaml runs
