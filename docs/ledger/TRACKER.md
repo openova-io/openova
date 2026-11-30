@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T19:15:05Z` |
+| Last refreshed | `2026-11-30T19:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
 | 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
@@ -319,6 +320,7 @@ flowchart LR
 | 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:39 | [#9358](https://github.com/openova-io/openova/pull/9358) | #9355 | feat(openbao): the policies, auth roles, PKI roles and trans |
 | 2026-11-30T14:59 | [#9357](https://github.com/openova-io/openova/pull/9357) | fix(ci): the machine image of the local pack builds when the |  |
+| 2026-11-30T19:28 | [#9356](https://github.com/openova-io/openova/pull/9356) | #9351 | feat(compliance): scanner kinds in the cache; vulnerabilitie |
 | 2026-11-30T14:36 | [#9354](https://github.com/openova-io/openova/pull/9354) | #7087 | docs(ledger): plan update |
 | 2026-11-30T14:50 | [#9353](https://github.com/openova-io/openova/pull/9353) | #5416 | refactor(oidc-gate): the cookie secret of a gate comes from  |
 | 2026-11-30T13:58 | [#9352](https://github.com/openova-io/openova/pull/9352) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
 | 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:45 | [#9324](https://github.com/openova-io/openova/pull/9324) | #9321 | test(acceptance): the bp-cnpg-pair function test under its c |
-| 2026-11-30T14:22 | [#9323](https://github.com/openova-io/openova/pull/9323) | #8989 | test(acceptance): gate check NET-G16, a mesh certificate is  |
-| 2026-11-30T10:32 | [#9322](https://github.com/openova-io/openova/pull/9322) | #9319 | test(gate): checks FND-G16, FND-G17 and FND-G18 restore an e |
 
 ---
 
