@@ -141,7 +141,7 @@ checks:
   title: Credential issue is bound to the session identity
   owner: ACC
   state: not-built
-  runs_in: [local, cloud]
+  runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
@@ -2487,7 +2487,8 @@ checks:
   needs: []
   proof: running
   asserts: The name servers of the parent zone answer for the Sovereign's zone with a referral that names one name server per region, each with glue equal to the ExternalIP of that region's primary control-plane node; the public resolvers 1.1.1.1 and 9.9.9.9 each return the SOA and a probe record of the Sovereign's zone equal to the answer of the Sovereign's own name server within 60 seconds; the wildcard certificate of the Sovereign's zone is Ready, and the DNS-01 solver of its issuer is the webhook whose API host is the Sovereign's own PowerDNS.
-  delivered_by: SOV-310
+  implemented_by: SOV-310
+  delivered_by: NET-200
 - id: SVC-G01
   title: Catalogue honest
   owner: SVC
