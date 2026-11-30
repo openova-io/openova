@@ -1,0 +1,19 @@
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+# The debit port's caller check (BSS-124). POST /billing/metering/record
+# admits only the engine: billing posts the engine's projected token to the
+# TokenReview API and accepts the account WALLET_CALLER. Creating a
+# TokenReview needs system:auth-delegator; that is the whole grant. The token
+# billing calls with is the projected volume kube-api-access of billing.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: org-services-billing-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: billing
+    namespace: org-services
+{{- end }}
