@@ -390,11 +390,20 @@ sign that request and sets the signed certificate in pki/. No glob, so neither
 generate/exported (which returns the private key) nor cross-sign is granted.
 The Job also lists issuers/ of both mounts; the PKI engine serves that list
 without a token check (OpenBao 2.7.2 builtin/logical/pki/backend.go, the
-Unauthenticated paths), so it needs no grant here. */ -}}
+Unauthenticated paths), so it needs no grant here. SEC-310: with engines.ssh,
+in every region, also ssh/config/ca, which it reads to learn whether this
+region's SSH authority exists and writes once to make it. */ -}}
 {{- define "openbao.policy.pki-bootstrap" -}}
+{{- if .boot.pki -}}
 {{- range list "pki-root/root/generate/internal" "pki-root/root/sign-intermediate" "pki/intermediate/generate/internal" "pki/intermediate/set-signed" -}}
 path "{{ . }}" {
   capabilities = ["create", "update"]
+}
+{{ end -}}
+{{- end -}}
+{{- if .boot.ssh -}}
+path "ssh/config/ca" {
+  capabilities = ["create", "update", "read"]
 }
 {{ end -}}
 {{- end -}}
@@ -416,6 +425,19 @@ its own. */ -}}
 {{- dict "enabled" $on "primary" (eq $role "primary") "rootTTL" "87600h" "intermediateTTL" "8760h" | toJson -}}
 {{- end -}}
 
+{{- /* SEC-310 — what Job openbao-pki-bootstrap does in this region, as JSON: pki
+(the root and the intermediate: the PKI on, primary region) and ssh (this
+region's SSH authority: engines.ssh and kubernetesAuth.enabled, every region).
+The Job, its role and its policy pki-bootstrap render when either is true. */ -}}
+{{- define "openbao.bootstrap" -}}
+{{- $pki := include "openbao.pki" . | fromJson -}}
+{{- $p := false -}}
+{{- if and $pki.enabled $pki.primary }}{{ $p = true }}{{ end -}}
+{{- $s := false -}}
+{{- if and (hasKey (.Values.engines | default dict) "ssh") (.Values.kubernetesAuth | default dict).enabled }}{{ $s = true }}{{ end -}}
+{{- dict "pki" $p "ssh" $s "render" (or $p $s) | toJson -}}
+{{- end -}}
+
 {{- /*
 openbao.configAdminPolicy — the reconciler's own grant, written by the
 self-initialisation (the only privileged writer). Configuration surfaces
@@ -426,7 +448,8 @@ exact-path read-only entry wins over the wildcard), and it may enable only the
 kv mount and the mounts of `engines` (SEC-190) and, with `pki` (SEC-250), pki/
 and in the primary region pki-root/; it writes the roles of pki/, never a key,
 an issuer or a certificate (the PKI bootstrap Job does that with its own role).
-It creates and configures
+With engines.ssh (SEC-310) it writes the roles of ssh/, never its authority
+(the same Job makes it). It creates and configures
 transit keys and writes token roles (the state key and token role tofu-state,
 SEC-190), but cannot use a key or back one up, and it creates a token only
 through token role sec-g10-drill, for the restore drill (SEC-181). It CAN write
@@ -452,6 +475,9 @@ path "sys/mounts/pki" { capabilities = ["create", "update"] }
 path "sys/mounts/pki-root" { capabilities = ["create", "update"] }
 {{- end }}
 path "pki/roles/*" { capabilities = ["create", "update", "read"] }
+{{- end }}
+{{- if (include "openbao.bootstrap" . | fromJson).ssh }}
+path "ssh/roles/*" { capabilities = ["create", "update", "read"] }
 {{- end }}
 path "transit/keys/*" { capabilities = ["create", "update", "read"] }
 path "transit/keys/+/config" { capabilities = ["create", "update"] }
@@ -491,12 +517,13 @@ openbao.configOps — the ordered desired state as JSON
 {{- $pt := include "openbao.peerTrust" . | fromJson -}}
 {{- $engines := .Values.engines | default dict -}}
 {{- $pki := include "openbao.pki" . | fromJson -}}
+{{- $boot := include "openbao.bootstrap" . | fromJson -}}
 {{- $sk := .Values.stateKey | default dict -}}
 {{- $key := $sk.name | default "tofu-state" -}}
 {{- /* Helm string literals: Helm never reads them as actions (SEC-190). */ -}}
 {{- $idNs := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}" -}}
 {{- $idSa := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}" -}}
-{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers -}}
+{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot -}}
 {{- /* SEC-200: the namespaces whose birth Job writes shared values into the
 peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs := list -}}
@@ -562,7 +589,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $drill := (.Values.restoreDrill | default dict).enabled -}}
 {{- if $drill }}{{ $policies = append $policies "sec-g10-drill" }}{{ end -}}
 {{- if $pki.enabled }}{{ $policies = append $policies "pki-sign-internal" }}{{ end -}}
-{{- if and $pki.enabled $pki.primary }}{{ $policies = append $policies "pki-bootstrap" }}{{ end -}}
+{{- if $boot.render }}{{ $policies = append $policies "pki-bootstrap" }}{{ end -}}
 
 {{- /* role: name, sa (one name or a list), ns (one or a list), policies, ttl,
 maxTTL, aud (the audience a service-account token must carry; none = any). */ -}}
@@ -626,13 +653,13 @@ own role axon-credential (15 minutes, at most 15 minutes). */ -}}
 {{- /* SEC-250: cert-manager's own service account, with the token it asks for
 each ClusterIssuer of bp-cert-manager-issuers: audiences vault://<issuer> and
 openbao (serviceAccountRef.audiences). The role requires openbao, so a token
-cert-manager asked for another audience is refused. In the primary region also
-the PKI bootstrap Job. */ -}}
+cert-manager asked for another audience is refused. The bootstrap Job where it
+renders: the primary region of the PKI, and with engines.ssh every region. */ -}}
 {{- if $pki.enabled -}}
 {{- $roles = append $roles (dict "name" "cert-manager-pki" "sa" "cert-manager" "ns" "cert-manager" "policies" (list "pki-sign-internal") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
-{{- if $pki.primary -}}
-{{- $roles = append $roles (dict "name" "pki-bootstrap" "sa" "openbao-pki-bootstrap" "ns" $ns "policies" (list "pki-bootstrap") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
+{{- if $boot.render -}}
+{{- $roles = append $roles (dict "name" "pki-bootstrap" "sa" "openbao-pki-bootstrap" "ns" $ns "policies" (list "pki-bootstrap") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
 
 {{- $ops := list
@@ -681,6 +708,14 @@ the side that agrees. */ -}}
 {{- if $pki.enabled -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/internal-server" "payload" (dict "allowed_domains" (list "svc.cluster.local" "cluster.local") "allow_subdomains" true "server_flag" true "client_flag" true "max_ttl" "720h" "key_type" "any" "require_cn" false)) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "pki/roles/mesh" "payload" (dict "allow_any_name" true "server_flag" true "client_flag" true "max_ttl" "2160h" "key_type" "any" "require_cn" false)) -}}
+{{- end -}}
+{{- /* SEC-310: role node-admin of ssh/ signs user certificates for user
+catalyst only, 30 minutes unless the request names a ttl, at most 1h, with extension
+permit-pty and no other: a role with no allowed_extensions refuses every
+extension a request names (OpenBao 2.7.2 builtin/logical/ssh/
+path_issue_sign.go calculateExtensions), so no forwarding. No host keys. */ -}}
+{{- if $boot.ssh -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "ssh/roles/node-admin" "payload" (dict "key_type" "ca" "allow_user_certificates" true "allowed_users" "catalyst" "default_user" "catalyst" "ttl" "30m" "max_ttl" "1h" "default_extensions" (dict "permit-pty" ""))) -}}
 {{- end -}}
 {{- range $roles -}}
 {{- $sas := .sa }}{{ if kindIs "string" .sa }}{{ $sas = list .sa }}{{ end -}}

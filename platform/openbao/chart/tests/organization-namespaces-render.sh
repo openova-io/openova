@@ -75,7 +75,7 @@ yq ea -N 'select(.kind == "ClusterRole" and .metadata.name == "openbao-openbao-n
 yq ea -N 'select(.kind == "ClusterRoleBinding" and .metadata.name == "openbao-openbao-namespace-reader") | .roleRef.name + " " + .subjects[0].namespace + "/" + .subjects[0].name' "$TMP/one.yaml" > "$TMP/binding"
 [ "$(cat "$TMP/rules.json")" = '[{"apiGroups":[""],"resources":["namespaces"],"verbs":["get"]}]' ] && [ "$(cat "$TMP/binding")" = "openbao-openbao-namespace-reader openbao/openbao" ] \
   && pass "N3 the server's account gets namespaces, nothing else" || fail "N3 namespace read: $(cat "$TMP/rules.json") $(cat "$TMP/binding")"
-yq ea -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "organization-namespace-label") | .spec.variables[] | .name + "=" + .expression' "$TMP/one.yaml" | head -n 2 > "$TMP/vars"
+yq ea -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "organization-namespace-label") | .spec.variables[] | .name + "=" + .expression' "$TMP/one.yaml" | sed -n '1,2p' > "$TMP/vars"
 [ "$(cat "$TMP/vars")" = "$(printf "key='openova.io/tier'\nwriters=[\"system:serviceaccount:flux-system:kustomize-controller\"]")" ] \
   && [ "$(yq ea -N 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "organization-namespace-label") | .spec.policyName + " " + .spec.validationActions[0]' "$TMP/one.yaml")" = "organization-namespace-label Deny" ] \
   && pass "N3 the writer lock names openova.io/tier and kustomize-controller, and denies" || fail "N3 writer lock: $(tr '\n' ' ' < "$TMP/vars")"

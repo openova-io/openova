@@ -10,7 +10,8 @@ name: Test — bp-openbao fresh install, static seal, self-initialisation
 #       (not shamir) and no recovery key;
 #   F2  none of the four Secrets of the old init flow exists (unseal keys,
 #       root token, init trace, recovery seed), and no Job exists in namespace
-#       openbao;
+#       openbao but the bootstrap Job openbao-pki-bootstrap-<hash> (SEC-310:
+#       it makes the SSH authority of engines.ssh), which is gone within 300 s;
 #   F3  the audit device stdout/ is listed, and a request the test makes
 #       appears in the server's standard output;
 #   F4  the self-initialisation wrote policy openbao-config-admin (equal to
@@ -20,7 +21,14 @@ name: Test — bp-openbao fresh install, static seal, self-initialisation
 #       converges;
 #   F5  a token-free PUT of the root-generation attempt is refused;
 #   F6  after the OpenBao pod is deleted, the new pod is unsealed within 60
-#       seconds, with no step by anyone.
+#       seconds, with no step by anyone;
+#   F7  the SSH authority (SEC-310), after that restart: GET /v1/ssh/public_key
+#       answers a key without a token, and ssh/config/ca holds the same key;
+#       role node-admin signs a user certificate for principal catalyst whose
+#       window is 1830 s (30 minutes and the 30 s backdate of OpenBao 2.7.2's
+#       not_before_duration default), with extension permit-pty only, by that
+#       key; principal root, a ttl of 2h and an extension the role does not
+#       allow are refused with 400.
 #
 # Test-only wiring, not part of the chart: images from quay.io and Docker Hub
 # (there is no Harbor here), and one more configuration directory with an
@@ -156,6 +164,7 @@ jobs:
           echo "PASS F1 sealed=false, initialized=true, type static, no recovery key"
 
       - name: F2 no unseal, root, trace or seed Secret; no Job
+        timeout-minutes: 7
         run: |
           set -euo pipefail
           # The unseal-Secret name and the root-generation path in parts: guard G7
@@ -164,8 +173,18 @@ jobs:
             got=$(kubectl -n "$NS" get secret "$s" --ignore-not-found -o name)
             [ -z "$got" ] || { echo "FAIL F2 Secret $s exists"; exit 1; }
           done
-          jobs=$(kubectl -n "$NS" get job -o name)
-          [ -z "$jobs" ] || { echo "FAIL F2 Jobs exist: $jobs"; exit 1; }
+          # SEC-310: the bootstrap Job makes the SSH authority and is deleted as
+          # soon as it finishes (ttlSecondsAfterFinished 0), failed or not: F7
+          # proves it succeeded. Any other Job fails at once.
+          end=$(( $(date +%s) + 300 ))
+          while :; do
+            jobs=$(kubectl -n "$NS" get job -o name)
+            [ -n "$jobs" ] || break
+            other=$(printf '%s\n' "$jobs" | grep -vE '^job\.batch/openbao-pki-bootstrap-[0-9a-f]{10}$' || true)
+            [ -z "$other" ] || { echo "FAIL F2 Jobs exist: $other"; exit 1; }
+            [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F2 the bootstrap Job is still there after 300 s: $jobs"; kubectl -n "$NS" logs "$jobs" --tail=20 || true; exit 1; }
+            sleep 5
+          done
           echo "PASS F2 none of the four Secrets and no Job in namespace $NS"
 
       - name: F3 to F5 through a port-forward to openbao-0
@@ -234,6 +253,53 @@ jobs:
             sleep 1
           done
           echo "PASS F6 unsealed $(( $(date +%s) - t0 )) s after the pod was deleted"
+
+      - name: F7 the SSH authority of the region (SEC-310)
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          # The pod F6 made can answer exec before the API shows it Running, and
+          # kubectl port-forward then exits at once: start it again while it is
+          # gone, and fail with what it said when nothing answers in 60 s.
+          pf() { kubectl -n "$NS" port-forward pod/openbao-0 "$PF_PORT:8200" >> "$RUNNER_TEMP/pf7.log" 2>&1 & echo $! > "$RUNNER_TEMP/pf7.pid"; }
+          pf
+          A="http://127.0.0.1:$PF_PORT"
+          end=$(( $(date +%s) + 60 ))
+          until curl -s -o /dev/null "$A/v1/sys/health?standbyok=true"; do
+            [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F7 nothing answers on $A 60 s after the port-forward to openbao-0 started; kubectl said:"; cat "$RUNNER_TEMP/pf7.log"; exit 1; }
+            kill -0 "$(cat "$RUNNER_TEMP/pf7.pid")" 2>/dev/null || { echo "port-forward exited, starting it again: $(tail -1 "$RUNNER_TEMP/pf7.log")"; pf; }
+            sleep 0.5
+          done
+          H=(-H "X-Vault-Token: $INSPECTOR")
+          ca=$(curl -s "$A/v1/ssh/public_key")
+          case "$ca" in ssh-*) ;; *) echo "FAIL F7 GET /v1/ssh/public_key without a token answered: ${ca:-nothing}"; exit 1 ;; esac
+          held=$(curl -sf "${H[@]}" "$A/v1/ssh/config/ca" | jq -r .data.public_key)
+          [ "$held" = "$ca" ] || { echo "FAIL F7 ssh/config/ca holds '$held', not the key of /v1/ssh/public_key"; exit 1; }
+          ssh-keygen -q -t ed25519 -N '' -C f7 -f "$RUNNER_TEMP/f7"
+          body() { jq -cn --rawfile k "$RUNNER_TEMP/f7.pub" --arg p "$1" '{public_key: $k, valid_principals: $p, cert_type: "user"}'; }
+          answer() { curl -s -o "$RUNNER_TEMP/f7-answer.json" -w '%{http_code}' "${H[@]}" -X POST -d "$1" "$A/v1/ssh/sign/node-admin"; }
+          got=$(answer "$(body catalyst)")
+          [ "$got" = 200 ] || { echo "FAIL F7 signing for catalyst answered $got: $(cat "$RUNNER_TEMP/f7-answer.json")"; exit 1; }
+          jq -r .data.signed_key "$RUNNER_TEMP/f7-answer.json" > "$RUNNER_TEMP/f7-cert.pub"
+          ssh-keygen -L -f "$RUNNER_TEMP/f7-cert.pub" > "$RUNNER_TEMP/f7-cert.txt"
+          cat "$RUNNER_TEMP/f7-cert.txt"
+          read -r _ _ from _ to < <(grep -E '^ +Valid: from ' "$RUNNER_TEMP/f7-cert.txt")
+          span=$(( $(date -d "$to" +%s) - $(date -d "$from" +%s) ))
+          [ "$span" = 1830 ] || { echo "FAIL F7 the certificate is valid from $from to $to ($span s), want 1830 s"; exit 1; }
+          principals=$(sed -n '/^ *Principals:/,/^ *Critical Options:/p' "$RUNNER_TEMP/f7-cert.txt" | sed -n '2,$p' | sed '$d' | tr -d ' \t')
+          extensions=$(sed -n '/^ *Extensions:/,$p' "$RUNNER_TEMP/f7-cert.txt" | sed -n '2,$p' | tr -d ' \t')
+          [ "$principals" = catalyst ] || { echo "FAIL F7 principals '$principals', want catalyst alone"; exit 1; }
+          [ "$extensions" = permit-pty ] || { echo "FAIL F7 extensions '$extensions', want permit-pty alone"; exit 1; }
+          signer=$(sed -n -E 's/^ *Signing CA: [A-Z0-9-]+ (SHA256:[^ ]+).*$/\1/p' "$RUNNER_TEMP/f7-cert.txt")
+          own=$(printf '%s\n' "$ca" | ssh-keygen -l -f - | awk '{print $2}')
+          [ -n "$own" ] || { echo "FAIL F7 no fingerprint of the authority's key"; exit 1; }
+          [ "$signer" = "$own" ] || { echo "FAIL F7 the certificate is signed by '$signer', the authority is '$own'"; exit 1; }
+          for refused in "$(body root)" "$(body catalyst | jq -c '. + {ttl: "2h"}')" "$(body catalyst | jq -c '. + {extensions: {"permit-port-forwarding": ""}}')"; do
+            got=$(answer "$refused")
+            [ "$got" = 400 ] || { echo "FAIL F7 $(jq -c 'del(.public_key)' <<<"$refused") answered $got, want 400: $(cat "$RUNNER_TEMP/f7-answer.json")"; exit 1; }
+          done
+          kill "$(cat "$RUNNER_TEMP/pf7.pid")" 2>/dev/null || true
+          echo "PASS F7 the SSH authority answers without a token; node-admin signs catalyst for 1830 s with permit-pty only; root, 2h and port forwarding refused"
 
       - name: Diagnostics
         if: failure()

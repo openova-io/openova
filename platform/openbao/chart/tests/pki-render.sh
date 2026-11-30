@@ -16,9 +16,12 @@
 #       sys/mounts/pki, sys/mounts/pki-root and pki/roles/*.
 #   P2  secondary: pki/, its two roles, policy pki-sign-internal and role
 #       cert-manager-pki with the same payloads, and nothing that needs the
-#       primary region's OpenBao: no line of the render names pki-root or
-#       pki-bootstrap, and no Job renders.
-#   P3  chart defaults (pki off): no op, policy line or Job of the PKI; with
+#       primary region's OpenBao: no line of the render names pki-root, and
+#       the Job and policy pki-bootstrap there (SEC-310) hold no PKI step or
+#       grant: the policy is the SSH authority's grant alone.
+#   P3  pki off and engines.ssh off: no op, policy line or Job of the PKI;
+#       chart defaults (pki off, engines.ssh on): no PKI op or grant, and the
+#       Job's script names no PKI mount; with
 #       the PKI on, a region role other than primary or secondary fails the
 #       render, and so does an empty one (it is never read as primary).
 #   P4  the Job (primary): one Job openbao-pki-bootstrap-<10 hex>, service
@@ -67,6 +70,23 @@
 #       Ed25519; any other key_type takes only its own type. An RSA key of
 #       1024 bits is refused, and so is cert-manager's default key at a role
 #       of key_type ec. (The rule is applied here; no OpenBao runs.)
+#   P9  the SSH authority (SEC-310), in the primary, the secondary and with
+#       chart defaults: mount ssh/ ({"type":"ssh"}) before role node-admin
+#       (user certificates for user catalyst, 30m, at most 1h, permit-pty),
+#       role pki-bootstrap after its policy, the reconciler's grant on ssh/
+#       exactly sys/mounts/ssh and ssh/roles/* (never ssh/config/ca), one Job;
+#       engines.ssh off: no line names ssh; kubernetesAuth off: no Job. The
+#       secondary's script against the stand-in: on an empty ssh/ it writes
+#       ssh/config/ca generate_signing_key=true once and calls no PKI path; a
+#       second run writes nothing; a read refused (403), a mount not there
+#       (404, "No value found"), a 502 quoting the empty answer, the empty
+#       answer with exit 1, and a 400 with another error each end it with an
+#       error and no write. The stand-in answers an empty ssh/ as bao 2.7.2
+#       does: exit 2, "Code: 400. Errors:" and "* no default issuer currently
+#       configured" (internal/builtin/logical/ssh/storage.go fetchDefaultIssuer,
+#       api/response.go ResponseError, internal/command/read.go). Policy
+#       pki-bootstrap of the secondary grants exactly the paths the script
+#       reads and writes, each with the capability it uses.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -183,7 +203,11 @@ BOOT_POLICY=""
 for p in $BOOT_PATHS; do
   BOOT_POLICY+="path \"$p\" {"$'\n''  capabilities = ["create", "update"]'$'\n''}'$'\n'
 done
-BOOT_POLICY="${BOOT_POLICY%$'\n'}"
+# SEC-310: with engines.ssh (on in the chart) the Job also makes the region's SSH authority.
+SSH_BOOT_POLICY='path "ssh/config/ca" {
+  capabilities = ["create", "update", "read"]
+}'
+BOOT_POLICY+="$SSH_BOOT_POLICY"
 # grants <policy text> <path> <capability>: "yes" when a rule of the policy grants the capability on
 # the path, by OpenBao's matching of a policy path: exact, `+` one segment, a trailing `*` any rest.
 grants() {
@@ -236,18 +260,32 @@ done
 
 echo "[bp-openbao] P2: the secondary region renders nothing that needs the primary"
 common secondary
-n="$(grep -cE 'pki-root|pki-bootstrap' "$tmp/secondary/render.yaml" || true)"
-[ "$n" = 0 ] && pass "secondary: no line names pki-root or pki-bootstrap" || fail "secondary: $n lines name pki-root or pki-bootstrap"
-n="$(yq ea '[select(.kind == "Job")] | length' "$tmp/secondary/render.yaml")"
-[ "$n" = 0 ] && pass "secondary: no Job" || fail "secondary: $n Jobs"
+n="$(grep -c 'pki-root' "$tmp/secondary/render.yaml" || true)"
+[ "$n" = 0 ] && pass "secondary: no line names pki-root" || fail "secondary: $n lines name pki-root"
+[ "$(policy_of "$tmp/secondary" pki-bootstrap)" = "$SSH_BOOT_POLICY" ] && pass "secondary: policy pki-bootstrap is the SSH authority's grant alone" \
+  || fail "secondary: policy pki-bootstrap is: $(policy_of "$tmp/secondary" pki-bootstrap)"
+script_of() { yq ea -N 'select(.kind == "ConfigMap" and .metadata.name == "openbao-pki-bootstrap-script") | .data["bootstrap.sh"]' "$1/render.yaml"; }
+script_of "$tmp/secondary" > "$tmp/secondary/bootstrap.sh"
+n="$(grep -cE 'pki/|pki-root/|DOMAIN' "$tmp/secondary/bootstrap.sh" || true)"
+grep -qF 'ssh/config/ca' "$tmp/secondary/bootstrap.sh" && [ "$n" = 0 ] && pass "secondary: the Job's script makes the SSH authority and names no PKI mount" \
+  || fail "secondary: the Job's script names a PKI mount $n times or holds no SSH step"
 
 echo "[bp-openbao] P3: off in the chart; the region role is checked"
-mkdir -p "$tmp/off"
-helm template openbao "$chart_dir" --namespace openbao > "$tmp/off/render.yaml"
+mkdir -p "$tmp/off" "$tmp/def"
+helm template openbao "$chart_dir" --namespace openbao --set engines.ssh=null > "$tmp/off/render.yaml"
 desired "$tmp/off"
 n="$(grep -c pki "$tmp/off/manifest" || true)"; m="$(policy_of "$tmp/off" openbao-config-admin | grep -c pki || true)"
 j="$(yq ea '[select(.kind == "Job")] | length' "$tmp/off/render.yaml")"
-[ "$n" = 0 ] && [ "$m" = 0 ] && [ "$j" = 0 ] && pass "defaults: no PKI op, grant or Job" || fail "defaults: $n PKI ops, $m grant lines, $j Jobs"
+[ "$n" = 0 ] && [ "$m" = 0 ] && [ "$j" = 0 ] && pass "pki and engines.ssh off: no PKI op, grant or Job" || fail "pki and engines.ssh off: $n PKI ops, $m grant lines, $j Jobs"
+helm template openbao "$chart_dir" --namespace openbao > "$tmp/def/render.yaml"
+desired "$tmp/def"
+n="$(grep -vF pki-bootstrap "$tmp/def/manifest" | grep -c pki || true)"; m="$(policy_of "$tmp/def" openbao-config-admin | grep -c pki || true)"
+script_of "$tmp/def" > "$tmp/def/bootstrap.sh"
+s="$(grep -cE 'pki/|pki-root/|DOMAIN' "$tmp/def/bootstrap.sh" || true)"
+grep -qF 'ssh/config/ca' "$tmp/def/bootstrap.sh" && [ -s "$tmp/def/manifest" ] && [ "$n" = 0 ] && [ "$m" = 0 ] && [ "$s" = 0 ] \
+  && [ "$(policy_of "$tmp/def" pki-bootstrap)" = "$SSH_BOOT_POLICY" ] \
+  && pass "defaults: no PKI op or grant; the Job and policy pki-bootstrap hold only the SSH authority" \
+  || fail "defaults: $n PKI ops, $m grant lines, $s PKI lines in the Job's script; policy pki-bootstrap: $(policy_of "$tmp/def" pki-bootstrap)"
 if helm template openbao "$chart_dir" --set pki.enabled=true --set pki.regionRole=tertiary > /dev/null 2> "$tmp/role.err"; then
   fail "regionRole tertiary renders"
 elif grep -qF 'pki.regionRole: "tertiary" is neither primary nor secondary' "$tmp/role.err"; then
@@ -310,6 +348,13 @@ case "$1 $2" in
   "write -field=csr") echo "CSR-$(cat "$ST/logins")" ;;
   "write -field=certificate") [ -f "$ST/pki-root.issuer" ] || exit 2; echo "SIGNED($(K=csr arg "$@"))" ;;
   "write pki/intermediate/set-signed") K=certificate arg "$@" > "$ST/set-signed"; touch "$ST/pki.issuer" ;;
+  # SEC-310: ssh/ empty is the answer of bao 2.7.2 to HTTP 400 "no default issuer currently configured".
+  "read -field=public_key")
+    [ "$3" = ssh/config/ca ] || { echo "unexpected: $*" >&2; exit 2; }
+    if [ -n "$CA_ODD_OUT" ]; then printf '%s\n' "$CA_ODD_OUT" >&2; exit "$CA_ODD_RC"; fi
+    if [ -f "$ST/ssh.ca" ]; then echo "ssh-rsa AAAAB3NzaC1yc2E-stand-in"; else
+      printf 'Error reading ssh/config/ca: Error making API request.\n\nURL: GET %s/v1/ssh/config/ca\nCode: 400. Errors:\n\n* no default issuer currently configured\n' "$BAO_ADDR" >&2; exit 2; fi ;;
+  "write ssh/config/ca") [ "$*" = "write ssh/config/ca generate_signing_key=true" ] || exit 2; touch "$ST/ssh.ca" ;;
   "token revoke") ;;
   *) echo "unexpected: $*" >&2; exit 2 ;;
 esac
@@ -319,6 +364,7 @@ chmod +x "$tmp/bin/bao" "$tmp/bin/sleep"
 mkdir -p "$tmp/sa"
 printf 'the-jwt' > "$tmp/sa/token"
 mapfile -t jobenv < "$d/env"
+script_file="$tmp/bootstrap.sh"
 # run <case> [VAR=value]...: the script with the Job's environment, its token and work folders here.
 run() {
   local c="$1" w="$tmp/run-$1"
@@ -326,11 +372,11 @@ run() {
   mkdir -p "$w/work"
   set +e
   env -i PATH="$tmp/bin:/usr/bin:/bin" "${jobenv[@]}" SA_DIR="$tmp/sa" WORK_DIR="$w/work" HOME="$w/work" \
-    ST="$STATE" LOGIN_FAILS=0 LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 "$@" sh "$tmp/bootstrap.sh" > "$w/out" 2>&1
+    ST="$STATE" LOGIN_FAILS=0 LIST_ERR="" LIST_ODD="" ODD_OUT="" ODD_RC=2 CA_ODD_OUT="" CA_ODD_RC=2 "$@" sh "$script_file" > "$w/out" 2>&1
   echo $? > "$w/rc"
   set -e
 }
-writes() { grep -c '\[write\] .*\[pki' "$STATE/calls" || true; }  # every write but the login
+writes() { grep -c -E '\[write\] .*\[(pki|ssh)' "$STATE/calls" || true; }  # every write but the login
 fresh() { STATE="$tmp/$1"; mkdir -p "$STATE"; : > "$STATE/calls"; }
 CN="$domain $region intermediate"
 LOGIN="token=none [write] [-field=token] [auth/kubernetes/login] [role=pki-bootstrap] [jwt=@$tmp/sa/token]"
@@ -343,9 +389,11 @@ token=s.fake [list] [pki/issuers]
 token=s.fake [write] [-field=csr] [pki/intermediate/generate/internal] [common_name=$CN] [key_type=ec] [key_bits=256]
 token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/csr.pem] [common_name=$CN] [ttl=8760h]
 token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$tmp/run-s1/work/cert.pem]
+token=s.fake [read] [-field=public_key] [ssh/config/ca]
+token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
 token=s.fake [token] [revoke] [-self]
 EOF
-if [ "$(cat "$tmp/run-s1/rc")" = 0 ] && diff "$tmp/want1" "$STATE/calls" > "$tmp/diff1"; then pass "empty store: root, intermediate, signed by the root, set"; else fail "empty store: exit $(cat "$tmp/run-s1/rc"); $(cat "$tmp/diff1" "$tmp/run-s1/out")"; fi
+if [ "$(cat "$tmp/run-s1/rc")" = 0 ] && diff "$tmp/want1" "$STATE/calls" > "$tmp/diff1"; then pass "empty store: root, intermediate, signed by the root, set, then the SSH authority"; else fail "empty store: exit $(cat "$tmp/run-s1/rc"); $(cat "$tmp/diff1" "$tmp/run-s1/out")"; fi
 [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "SIGNED(CSR-1)" ] && pass "set-signed gets exactly the certificate the root signed" || fail "set-signed got: $(cat "$STATE/set-signed" 2>/dev/null)"
 # The paths the script writes, but the login (auth/kubernetes/login is a login path, served without a token).
 sed -n -E 's/^token=[^ ]+ \[write\] (\[-[^]]*\] )*\[([^]]*)\].*$/\2/p' "$STATE/calls" | grep -v -x -F "auth/kubernetes/login" | sort > "$tmp/written"
@@ -356,7 +404,10 @@ while read -r w; do [ "$(grants "$pol" "$w" update)" = yes ] || got+=" $w"; done
 grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort > "$tmp/granted"
 diff "$tmp/granted" "$tmp/written" > /dev/null && pass "policy pki-bootstrap grants no path the script does not write" || fail "granted and written differ: $(diff "$tmp/granted" "$tmp/written" | tr '\n' ' ')"
 n="$(grep -c -E '^token=s\.fake \[list\] \[(pki|pki-root)/issuers\]$' "$STATE/calls" || true)"
-[ "$n" = 2 ] && pass "the script reads only the issuers/ lists, which need no grant" || fail "the script lists $n times issuers/; calls: $(grep -F '[list]' "$STATE/calls" | tr '\n' ' ')"
+r="$(grep -F '[read]' "$STATE/calls" || true)"
+[ "$n" = 2 ] && [ "$r" = "token=s.fake [read] [-field=public_key] [ssh/config/ca]" ] && [ "$(grants "$pol" ssh/config/ca read)" = yes ] \
+  && pass "the script lists only the issuers/ lists, which need no grant, and reads only ssh/config/ca, which the policy grants" \
+  || fail "the script lists $n times issuers/ and reads: ${r:-nothing}; calls: $(grep -E '\[(list|read)\]' "$STATE/calls" | tr '\n' ' ')"
 : > "$STATE/calls"; run s2
 [ "$(cat "$tmp/run-s2/rc")" = 0 ] && [ "$(writes)" = 0 ] && pass "a second run writes nothing" || fail "second run: exit $(cat "$tmp/run-s2/rc"), $(writes) writes"
 fresh st3; touch "$STATE/pki-root.issuer"; run s3
@@ -463,6 +514,71 @@ for r in primary secondary; do
 done
 printf '%s' '{"key_type":"ec","key_bits":256}' > "$tmp/ec-role.json"
 [ "$(signs "$tmp/ec-role.json" RSA 2048)" = refused ] && pass "the rule can fail: a role of key_type ec refuses cert-manager's default key" || fail "a role of key_type ec signs RSA 2048"
+
+echo "[bp-openbao] P9: the SSH authority of each region (SEC-310)"
+NODE_ADMIN='{"key_type":"ca","allow_user_certificates":true,"allowed_users":"catalyst","default_user":"catalyst","ttl":"30m","max_ttl":"1h","default_extensions":{"permit-pty":""}}'
+BOOT_ROLE='{"bound_service_account_names":["openbao-pki-bootstrap"],"bound_service_account_namespaces":["openbao"],"policies":["pki-bootstrap"],"ttl":"15m","max_ttl":"1h","audience":"openbao"}'
+SSH_GRANT='path "sys/mounts/ssh" { capabilities = ["create", "update"] }
+path "ssh/roles/*" { capabilities = ["create", "update", "read"] }'
+for r in primary primary2 secondary def; do
+  d="$tmp/$r"
+  same "$r: mount ssh/" "$d/p/sys.mounts.ssh.json" '{"type":"ssh"}'
+  same "$r: role node-admin" "$d/p/ssh.roles.node-admin.json" "$NODE_ADMIN"
+  same "$r: auth role pki-bootstrap" "$d/p/auth.kubernetes.role.pki-bootstrap.json" "$BOOT_ROLE"
+  before "$d" "secrets-mount sys/mounts/ssh" "write ssh/roles/node-admin" "$r: ssh/ is mounted before its role"
+  before "$d" "write sys/policies/acl/pki-bootstrap" "write auth/kubernetes/role/pki-bootstrap" "$r: policy pki-bootstrap before role pki-bootstrap"
+  got="$(policy_of "$d" openbao-config-admin | grep -F ssh || true)"
+  [ "$got" = "$SSH_GRANT" ] && pass "$r: the reconciler's grant on ssh/ is the mount and its roles, never the authority" || fail "$r: the reconciler's grant on ssh/ is: $got"
+  n="$(yq ea '[select(.kind == "Job")] | length' "$d/render.yaml")"
+  [ "$n" = 1 ] && pass "$r: one Job" || fail "$r: $n Jobs"
+done
+n="$(grep -c ssh "$tmp/off/manifest" || true)"; m="$(policy_of "$tmp/off" openbao-config-admin | grep -c ssh || true)"
+[ -s "$tmp/off/manifest" ] && [ "$n" = 0 ] && [ "$m" = 0 ] && pass "engines.ssh off: no op or grant names ssh" || fail "engines.ssh off: $n ops and $m grant lines name ssh"
+n="$(helm template openbao "$chart_dir" --namespace openbao --set kubernetesAuth.enabled=false | yq ea '[select(.kind == "Job")] | length')"
+[ "$n" = 0 ] && pass "kubernetesAuth off: no Job (it could not log in)" || fail "kubernetesAuth off: $n Jobs"
+# The secondary's script, with the secondary's Job environment.
+yq ea -N 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | .name + "=" + .value' "$tmp/secondary/render.yaml" > "$tmp/secondary/env"
+mapfile -t jobenv < "$tmp/secondary/env"
+script_file="$tmp/secondary/bootstrap.sh"
+fresh sh1; run h1
+cat > "$tmp/wanth1" <<EOF
+$LOGIN
+token=s.fake [read] [-field=public_key] [ssh/config/ca]
+token=s.fake [write] [ssh/config/ca] [generate_signing_key=true]
+token=s.fake [token] [revoke] [-self]
+EOF
+if [ "$(cat "$tmp/run-h1/rc")" = 0 ] && [ -f "$STATE/ssh.ca" ] && diff "$tmp/wanth1" "$STATE/calls" > "$tmp/diffh1"; then
+  pass "secondary, empty ssh/: the authority is generated once, and no PKI path is called"
+else
+  fail "secondary, empty ssh/: exit $(cat "$tmp/run-h1/rc"); $(cat "$tmp/diffh1" "$tmp/run-h1/out")"
+fi
+pol="$(policy_of "$tmp/secondary" pki-bootstrap)"
+{ sed -n -E 's/^token=[^ ]+ \[(write|read)\] (\[-[^]]*\] )*\[([^]]*)\].*$/\1 \3/p' "$STATE/calls" | grep -v -x -F "write auth/kubernetes/login" || true; } > "$tmp/used-h1"
+got=""
+while read -r op p; do [ "$(grants "$pol" "$p" "$([ "$op" = read ] && echo read || echo update)")" = yes ] || got+=" $op:$p"; done < "$tmp/used-h1"
+grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort -u > "$tmp/granted-h1"
+cut -d' ' -f2 "$tmp/used-h1" | sort -u > "$tmp/usedp-h1"
+[ -s "$tmp/used-h1" ] && [ -z "$got" ] && diff "$tmp/granted-h1" "$tmp/usedp-h1" > /dev/null \
+  && pass "secondary: policy pki-bootstrap grants exactly the paths the script reads and writes, each with its capability" \
+  || fail "secondary: not granted:${got:- none}; granted $(tr '\n' ' ' < "$tmp/granted-h1"), used $(tr '\n' ' ' < "$tmp/usedp-h1")"
+: > "$STATE/calls"; run h2
+[ "$(cat "$tmp/run-h2/rc")" = 0 ] && [ "$(writes)" = 0 ] && grep -qF '[read] [-field=public_key] [ssh/config/ca]' "$STATE/calls" \
+  && pass "secondary: a second run reads the authority and writes nothing" || fail "secondary, second run: exit $(cat "$tmp/run-h2/rc"), $(writes) writes; $(cat "$tmp/run-h2/out")"
+EMPTY_LINES=$'Code: 400. Errors:\n\n* no default issuer currently configured'
+HEAD_LINES="Error reading ssh/config/ca: Error making API request."$'\n\n'"URL: GET http://openbao.openbao.svc.cluster.local:8200/v1/ssh/config/ca"
+fresh sh3; run h3 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 403. Errors:\n\n* permission denied'
+refused h3 "reading ssh/config/ca failed (exit 2)" "secondary: a refused read (403) ends the Job before any write"
+fresh sh4; run h4 CA_ODD_RC=2 CA_ODD_OUT="No value found at ssh/config/ca"
+refused h4 "reading ssh/config/ca failed (exit 2): No value found at ssh/config/ca" "secondary: ssh/ not mounted yet (404, no value) ends the Job before any write"
+fresh sh5; run h5 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 502. Raw Message:\n\n* no default issuer currently configured'
+refused h5 "reading ssh/config/ca failed (exit 2)" "secondary: a 502 that quotes the empty answer ends the Job before any write"
+fresh sh6; run h6 CA_ODD_RC=1 CA_ODD_OUT="$HEAD_LINES"$'\n'"$EMPTY_LINES"
+refused h6 "reading ssh/config/ca failed (exit 1)" "secondary: the empty answer with exit code 1, not 2, ends the Job before any write"
+fresh sh7; run h7 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\nCode: 400. Errors:\n\n* proxy: no default issuer currently configured'
+refused h7 "reading ssh/config/ca failed (exit 2)" "secondary: a 400 with another error line ends the Job before any write"
+fresh sh8; run h8 CA_ODD_RC=2 CA_ODD_OUT="$HEAD_LINES"$'\n'"$EMPTY_LINES"
+[ "$(cat "$tmp/run-h8/rc")" = 0 ] && [ -f "$STATE/ssh.ca" ] && pass "secondary: the stand-in's empty answer given through the same path is read as empty (the cases above differ only in the line they change)" \
+  || fail "secondary: the exact empty answer was not read as empty: exit $(cat "$tmp/run-h8/rc"); $(cat "$tmp/run-h8/out")"
 
 [ "$FAIL" = 0 ] || { echo "FAIL: bp-openbao internal PKI"; exit 1; }
 echo "PASS: bp-openbao internal PKI"
