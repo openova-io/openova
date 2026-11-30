@@ -319,7 +319,7 @@ epics:
 - id: CMP-070
   title: 'Epic: enforcement mode owned in Git'
   wave: W2
-  packages: [CMP-073, CMP-071, CMP-075, CMP-072, CMP-076, CMP-074]
+  packages: [CMP-073, CMP-071, CMP-075, CMP-076, CMP-072, CMP-074]
 - id: CMP-080
   title: 'Epic: decisions (waivers and remediation requests)'
   wave: W2
@@ -5147,15 +5147,41 @@ packages:
   size: M
   lane: RAILS
   depends_on: [FND-162, FND-163, FND-164, FND-165]
-  after: [FND-026, FND-017, FND-059, FND-072, FND-075, FND-078, FND-096, FND-097, FND-101, FND-107, FND-138, FND-173, FND-206, CLD-094, SOV-010, SOV-030, SOV-344, NET-013, NET-221, CTL-347, AIP-135]
+  after: [FND-026]
   touches:
+  - .github/workflows/check-guard-selftests.yaml
+  - .github/workflows/check-uat-fix-sha-citations.yaml
+  - .github/workflows/check-uat-partition-derived.yaml
+  - .github/workflows/check-walk-respects-scheduler.yaml
+  - .github/workflows/sso-flip-guard.yaml
+  - .github/workflows/sso-uat-flip.yaml
+  - .github/workflows/uat-drift-guard.yaml
+  - CLAUDE.md
+  - docs/ledger/UAT.md
+  - docs/ledger/confidence.csv
+  - docs/ledger/deleted-paths.txt
+  - docs/ledger/plan/found/FND-166.md
+  - docs/ledger/uat-artifact-audit.csv
+  - docs/ledger/uat-cycles.csv
+  - docs/ledger/uat-evidence-audit.csv
+  - docs/ledger/uat-function-rows.csv
+  - docs/ledger/uat-observations.csv
+  - docs/ledger/uat-raw.csv
+  - docs/ledger/uat-regressions-since-peak.csv
+  - docs/ledger/uat-retirements.csv
+  - docs/ledger/uat-surfaces.csv
+  - docs/ledger/uat-testcases.csv
   - scripts/check-function-rows-cite-acceptance.py
   - scripts/check-uat-fix-sha-citations.py
   - scripts/check-uat-walkability.sh
   - scripts/check-walk-respects-scheduler.sh
   - scripts/classify-uat-delivery-state.py
   - scripts/gen-uat-final-report.py
+  - scripts/plan.py
   - scripts/reset-uat.py
+  - scripts/sovereign-lifecycle.sh
+  - scripts/sso-flip-pathmatch.py
+  - scripts/test_reset_uat_assertion.py
   - scripts/test_uat_clause_identity.py
   - scripts/test_uat_sso_flip_evidence_floor.py
   - scripts/test_uat_table_shape.py
@@ -5170,12 +5196,11 @@ packages:
   - scripts/uat-artifact-audit.py
   - scripts/uat-audit.py
   - scripts/uat-backfill.py
-  - scripts/uat-confidence.py
   - scripts/uat-confidence-report.py
+  - scripts/uat-confidence.py
   - scripts/uat-console-probe.mjs
   - scripts/uat-consolidate-evidence.py
   - scripts/uat-drift-guard.py
-  - scripts/uat_html_compat.py
   - scripts/uat-name-csvs.py
   - scripts/uat-partition.py
   - scripts/uat-pivot.py
@@ -5185,42 +5210,31 @@ packages:
   - scripts/uat-snapshot.py
   - scripts/uat-sso-flip.py
   - scripts/uat-tally.py
-  - scripts/uat_to_html.py
   - scripts/uat-verify-reproducible.sh
-  - .github/workflows/check-uat-fix-sha-citations.yaml
-  - .github/workflows/check-uat-partition-derived.yaml
-  - .github/workflows/check-walk-respects-scheduler.yaml
-  - .github/workflows/uat-drift-guard.yaml
-  - .github/workflows/sso-uat-flip.yaml
-  - docs/ledger/confidence.csv
-  - docs/ledger/uat-artifact-audit.csv
-  - docs/ledger/uat-cycles.csv
-  - docs/ledger/uat-evidence-audit.csv
-  - docs/ledger/uat-function-rows.csv
-  - docs/ledger/uat-observations.csv
-  - docs/ledger/uat-raw.csv
-  - docs/ledger/uat-regressions-since-peak.csv
-  - docs/ledger/uat-retirements.csv
-  - docs/ledger/uat-surfaces.csv
-  - docs/ledger/uat-testcases.csv
-  - scripts/sovereign-lifecycle.sh
-  - scripts/plan.py
-  - docs/ledger/deleted-paths.txt
-  - CLAUDE.md
-  - docs/ledger/UAT.md
-  - .github/workflows/foundation-gate.yaml
+  - scripts/uat_html_compat.py
+  - scripts/uat_to_html.py
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c '<tr id=\"row-' docs/ledger/UAT.md"
+    expect: "286"
+  acceptance:
+  - id: A1
+    run: "python3 scripts/check-repo-hygiene.py paths && test -z \"$(git ls-files -- 'scripts/*uat*' 'scripts/*sso-flip*' '.github/workflows/*uat*' '.github/workflows/*sso-flip*' 'docs/ledger/uat-*.csv' docs/ledger/confidence.csv ':!docs/ledger/uat-row-map.csv')\" && grep -q -x -F scripts/reset-uat.py docs/ledger/deleted-paths.txt && grep -q -x -F .github/workflows/uat-drift-guard.yaml docs/ledger/deleted-paths.txt && grep -q -x -F docs/ledger/uat-observations.csv docs/ledger/deleted-paths.txt"
+  - id: A2
+    run: "python3 scripts/plan.py --self-test && python3 scripts/plan.py render --no-fetch && grep -q -E '^Console regression: [0-9]+ of 286 ' docs/ledger/TRACKER.md"
+  - id: A3
+    run: "! grep -q '<tr id=\"row-' docs/ledger/UAT.md && cd tools/guards && go run ./cmd/check-uat-row-map"
+  - id: A4
+    run: "! grep -q -i -e 'reset.uat' scripts/sovereign-lifecycle.sh && ! git grep -q -e 'scripts/uat' -e 'scripts/test_uat' -e 'reset-uat' -e 'uat-confidence' -e 'check-uat-walkability' -e 'check-walk-respects-scheduler' -e 'uat-observations' -e 'sso-flip-pathmatch' -- CLAUDE.md .github/workflows && bash scripts/tests/test-sovereign-lifecycle-flight.sh"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: The hand-walk tooling of the ledger is gone, and the regression count is printed from the row map and the verdict.
 - id: FND-170
