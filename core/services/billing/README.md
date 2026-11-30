@@ -111,6 +111,48 @@ integer), `credit_baisa` (it divided by 1000, rounded down) and `credit_omr`
 response's `credit_balance` is the whole-OMR view of what is left, rounded
 down.
 
+### The debit port — `POST /billing/metering/record` (BSS-124)
+
+The engine (bp-chargeback) settles an invoice by debiting the wallet; this
+route is the only way it does so (ADR-0028 B4).
+
+- **Caller.** Only the engine. The bearer is its projected ServiceAccount
+  token with audience `billing-wallet`. Billing judges it with one
+  `TokenReview` (`handlers/tokenreview.go`, standard library only; the pod's
+  own token and the cluster CA come from the projected volume
+  `kube-api-access` in `billing.yaml`, the right to create a TokenReview from
+  `billing-tokenreview-rbac.yaml`) and admits only the account `WALLET_CALLER`.
+  No session token is accepted: `main.go` serves this path outside the session
+  JWT check.
+- **Request.** `{"order_id", "amount_micro_omr", "reason", "metadata":
+  {"request_id"}}`. `order_id` is `orders.id` of the order that created the
+  Organization; the wallet is that order's customer. `amount_micro_omr` is
+  less than zero. `request_id` is the idempotency key (`external_ref`).
+  `customer_id`, `amount_omr` and `metadata.tenant_id` are not read.
+- **Rule.** `Store.DebitWallet` locks the customer's row (`SELECT … FOR
+  UPDATE`), so two debits of one wallet are judged one after the other. A
+  `request_id` seen before in this customer's rows is answered with the
+  existing row and nothing is debited again. A `request_id` that only another
+  customer's row holds is refused (409) and nothing is debited: the unique
+  index on `external_ref` is over all customers. A debit the balance does not
+  cover is refused whole: there is no partial debit and no overdraft; the
+  wallet may reach zero, not below.
+
+| Status | Body |
+|---|---|
+| 200 | `{"ledger_entry_id", "balance_after_omr", "balance_after_micro_omr", "duplicate": false}`; `duplicate: true` for a `request_id` seen before |
+| 400 | `{"error": "<text>"}`: invalid body, no `order_id`, no `request_id`, no `reason`, an amount that is not negative |
+| 401 | `{"error": "unauthenticated"}`: no bearer, or the TokenReview rejects it |
+| 403 | `{"error": "forbidden"}`: a valid token of another account |
+| 404 | `{"error": "unknown-order"}`: no order has this identifier |
+| 409 | `{"error": "insufficient-funds", "balance_micro_omr": <n>}`: nothing was debited |
+| 409 | `{"error": "request-id-conflict"}`: another customer's row holds this `request_id` (unique across the Sovereign); nothing was debited, and neither that customer nor its row is named |
+| 500 | `{"error": "failed to debit the wallet"}`: the database failed; nothing was debited |
+| 502 | `{"error": "token-review-failed"}`: the TokenReview call itself failed |
+
+The NATS metering consumer does not use this route; it books through
+`Store.RecordUsage`.
+
 ### Overage mode — capped or grow
 
 A package is a prepaid minimum commitment. Each order chooses what happens
@@ -181,6 +223,7 @@ is never charged twice.
 |---|---|---|
 | `CHARGEBACK_PUBLIC_URL` | `http://chargeback.chargeback.svc.cluster.local:8080` — the Sovereign placement of bp-chargeback (bootstrap-kit slot 13f: release `chargeback`, namespace `chargeback`, `service.port` 8080) | chart value `orgServices.billing.chargebackPublicURL` |
 | `CATALOG_URL` | `http://catalog.org-services.svc.cluster.local:8082` | `org-services-config` ConfigMap |
+| `WALLET_CALLER` | `system:serviceaccount:chargeback:chargeback` — the engine, bootstrap-kit slot 13f | unset in the chart: the default is the engine |
 
 The price-book client reads with a 5 s timeout and caches one document for
 60 s per pod.

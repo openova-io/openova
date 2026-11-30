@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -32,6 +33,7 @@ import (
 	kfake "k8s.io/client-go/kubernetes/fake"
 	clienttesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -372,6 +374,66 @@ func TestHandleK8sResourceRestart_HappyPath(t *testing.T) {
 	annot, _, _ := unstructured.NestedStringMap(got.Object, "spec", "template", "metadata", "annotations")
 	if _, ok := annot["kubectl.kubernetes.io/restartedAt"]; !ok {
 		t.Fatalf("restartedAt annotation not stamped; got annot=%v", annot)
+	}
+}
+
+// wantOperation fails unless events are exactly the intent and the result
+// of one operation of clusterwrite: audit type operation-<name>, the actor,
+// the detail "<name> <target>", and the result ok or error.
+func wantOperation(t *testing.T, what string, events []audit.Event, name, target, actor, result string) {
+	t.Helper()
+	if len(events) != 2 {
+		t.Fatalf("%s: %d audit events %+v, want the intent and the result of %s", what, len(events), events, name)
+	}
+	in, out := events[0], events[1]
+	if in.AuditType != "operation-"+name || in.Phase != audit.PhaseIntent || in.Actor != actor || in.Detail != name+" "+target || in.ID == "" ||
+		out.AuditType != "operation-"+name || out.Phase != audit.PhaseResult || out.Actor != actor || out.Result != result ||
+		!strings.HasPrefix(out.Detail, name+" "+target+" (intent "+in.ID+")") {
+		t.Fatalf("%s: audit events %+v, want intent and %s result of operation-%s %q by %s", what, events, result, name, target, actor)
+	}
+}
+
+// A restart is an operation: recorded on the audit stream before it runs
+// and after it ends, needing no reason and no owner tier. When the stream
+// does not take the intent event (a bus without a Publisher) the answer is
+// 503 audit-unavailable and nothing is restarted.
+func TestHandleK8sResourceRestart_AuditedBeforeAndAfter(t *testing.T) {
+	restartedAt := func(rig *k8sResourceTestRig) string {
+		got, err := rig.dyn.Resource(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}).
+			Namespace("default").Get(context.Background(), "wp", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("the Deployment default/wp is gone: %v", err)
+		}
+		at, _, _ := unstructured.NestedString(got.Object, "spec", "template", "metadata", "annotations", "kubectl.kubernetes.io/restartedAt")
+		return at
+	}
+	for _, c := range []struct {
+		durable bool
+		code    int
+	}{{true, http.StatusOK}, {false, http.StatusServiceUnavailable}} {
+		pub, config := &resourceAuditRecorder{}, audit.BusConfig{}
+		if c.durable {
+			config.Publisher = pub
+		}
+		rig := newResourceRig(t, newDeploymentObj("default", "wp", 2))
+		t.Cleanup(rig.stop)
+		rig.h.SetAuditBus(audit.NewBus(config))
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/sovereigns/alpha/k8s/deployment/default/wp/restart", nil)
+		req = req.WithContext(context.WithValue(req.Context(), auth.ClaimsKey, &auth.Claims{Tier: "admin", Email: "admin@example.test"}))
+		rec := httptest.NewRecorder()
+		rig.router().ServeHTTP(rec, req)
+		what := fmt.Sprintf("restart durable=%v", c.durable)
+		if rec.Code != c.code {
+			t.Fatalf("%s: got %d %s, want %d", what, rec.Code, rec.Body.String(), c.code)
+		}
+		if c.durable {
+			wantOperation(t, what, pub.events, "restart", "deployments default/wp", "admin@example.test", "ok")
+			if restartedAt(rig) == "" {
+				t.Fatalf("%s: the Deployment was not restarted", what)
+			}
+		} else if !strings.Contains(rec.Body.String(), `"error":"audit-unavailable"`) || restartedAt(rig) != "" {
+			t.Fatalf("%s: %s, restartedAt %q; want audit-unavailable and no restart", what, rec.Body.String(), restartedAt(rig))
+		}
 	}
 }
 

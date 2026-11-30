@@ -1,32 +1,51 @@
 package handlers
 
-// POST /billing/metering/record (#798 §C).
+// POST /billing/metering/record — the debit port (ADR-0028 B4, BSS-124).
 //
-// Synchronous "validate → INSERT credit_ledger → return balance_after"
-// path. Same payload shape as the NATS subscriber consumes; same
-// idempotency guard (request_id → external_ref → UNIQUE partial index).
+// The engine (bp-chargeback) settles an invoice by debiting the wallet of the
+// order that created the Organization. The wallet is found by order_id; a
+// debit the balance does not cover is refused whole (409, no partial debit);
+// metadata.request_id makes a retry a no-op (200, duplicate true), and a
+// request_id another customer's row holds is refused (409 request-id-conflict).
 //
-// Use case: Organization-admin pre-flight checks and the future bp-aider worker
-// that wants the balance materialised before issuing an LLM request.
-// The async NATS path is the canonical metering channel; this HTTP
-// path is a sync escape hatch for callers that need immediate balance
-// feedback.
+// Auth: only the engine. The bearer is its projected ServiceAccount token
+// (audience billing-wallet), judged by one TokenReview (tokenreview.go) and
+// admitted only when it names the account WALLET_CALLER. No session token is
+// accepted on this route, so main.go serves it outside the session JWT check.
 //
-// Auth: superadmin OR sovereign-admin (operator-admin middleware,
-// matching requireVoucherIssuer's franchisee-friendly model). End
-// users do NOT call this endpoint; their LLM traffic flows through
-// NewAPI → metering sidecar → NATS, where they have no opportunity
-// to forge the customer_id.
+// The NATS metering consumer (metering_consumer.go) does not use this route;
+// it books through Store.RecordUsage.
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
+
+// DebitRequest is the body of POST /billing/metering/record. Unknown fields
+// (customer_id, amount_omr, metadata.tenant_id) are ignored.
+type DebitRequest struct {
+	// OrderID is orders.id of the order that created the Organization (its
+	// spec.commerce.orderID). The wallet debited is that order's customer.
+	OrderID string `json:"order_id"`
+
+	// AmountMicroOMR is the debit, less than zero, in millionths of the
+	// offer's currency.
+	AmountMicroOMR int64 `json:"amount_micro_omr"`
+
+	// Reason is the ledger reason; the engine sends "usage:chargeback:<YYYY-MM>".
+	Reason string `json:"reason"`
+
+	Metadata struct {
+		// RequestID is the idempotency key (credit_ledger.external_ref); the
+		// engine sends the statement identifier.
+		RequestID string `json:"request_id"`
+	} `json:"metadata"`
+}
 
 // MeteringRecordResponse is the success body for POST
 // /billing/metering/record.
@@ -35,13 +54,12 @@ type MeteringRecordResponse struct {
 	// inserted (or the pre-existing row on a duplicate request_id).
 	LedgerEntryID string `json:"ledger_entry_id"`
 
-	// BalanceAfterOMR is the post-write balance in whole OMR (the
-	// legacy view kept for back-compat with admin UIs that don't yet
-	// understand micro-OMR).
-	BalanceAfterOMR int `json:"balance_after_omr"`
+	// BalanceAfterOMR is the post-write balance in whole units, rounded
+	// down (the view kept for callers that do not read micro-OMR).
+	BalanceAfterOMR int64 `json:"balance_after_omr"`
 
-	// BalanceAfterMicroOMR is the canonical post-write balance in
-	// micro-OMR (1 OMR = 1,000,000 micro-OMR). Use this for any math.
+	// BalanceAfterMicroOMR is the exact post-write balance in micro-OMR
+	// (1 OMR = 1,000,000 micro-OMR). Use this for any math.
 	BalanceAfterMicroOMR int64 `json:"balance_after_micro_omr"`
 
 	// Duplicate is true when the request_id was already recorded; the
@@ -49,89 +67,65 @@ type MeteringRecordResponse struct {
 	Duplicate bool `json:"duplicate"`
 }
 
+// InsufficientFundsResponse is the 409 body: nothing was debited.
+type InsufficientFundsResponse struct {
+	Error           string `json:"error"`
+	BalanceMicroOMR int64  `json:"balance_micro_omr"`
+}
+
 // RecordMetering is the HTTP handler for POST /billing/metering/record.
 func (h *Handler) RecordMetering(w http.ResponseWriter, r *http.Request) {
-	if err := requireVoucherIssuer(r); err != nil {
-		// Same auth posture as voucher issuance: superadmin (Catalyst-
-		// Zero) or sovereign-admin (Franchisee Sovereign). End users
-		// never reach this endpoint.
-		respond.Error(w, http.StatusForbidden, err.Error())
+	if status, msg := h.walletCallerRefusal(r); status != 0 {
+		respond.Error(w, status, msg)
 		return
 	}
 
-	var payload events.UsageRecordedPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	var req DebitRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
 		return
 	}
-
-	if payload.Metadata.RequestID == "" {
+	if req.Metadata.RequestID == "" {
 		respond.Error(w, http.StatusBadRequest, "metadata.request_id is required for idempotency")
 		return
 	}
-	if payload.CustomerID == "" {
-		respond.Error(w, http.StatusBadRequest, "customer_id is required")
+	if req.OrderID == "" {
+		respond.Error(w, http.StatusBadRequest, "order_id is required")
 		return
 	}
-	if payload.Reason == "" {
+	if req.Reason == "" {
 		respond.Error(w, http.StatusBadRequest, "reason is required")
 		return
 	}
-
-	// Compute canonical micro-OMR amount.
-	micro := payload.AmountMicroOMR
-	if micro == 0 && payload.AmountOMR != 0 {
-		if payload.AmountOMR < 0 {
-			micro = int64(payload.AmountOMR*1_000_000 - 0.5)
-		} else {
-			micro = int64(payload.AmountOMR*1_000_000 + 0.5)
-		}
-	}
-	if micro >= 0 {
+	if req.AmountMicroOMR >= 0 {
 		respond.Error(w, http.StatusBadRequest,
 			"amount must be negative (usage spend); top-ups go through /billing/checkout")
 		return
 	}
 
-	resolver := h.MeteringCustomerResolver
-	if resolver == nil {
-		resolver = DefaultCustomerResolver{Store: h.Store}
-	}
-	cust, err := resolver.Resolve(r.Context(), payload.CustomerID, payload.Metadata.TenantID)
-	if err != nil {
-		// Surface as 404 — the caller can correct the customer_id and
-		// retry. Do NOT 500 here: an invalid customer_id is a caller
-		// bug, not a server failure.
-		respond.Error(w, http.StatusNotFound, "customer not found: "+err.Error())
+	ledgerID, balance, dup, err := h.Store.DebitWallet(r.Context(), req.OrderID, req.AmountMicroOMR, req.Reason, req.Metadata.RequestID)
+	switch {
+	case errors.Is(err, store.ErrUnknownOrder):
+		respond.Error(w, http.StatusNotFound, "unknown-order")
 		return
-	}
-
-	metaJSON, err := json.Marshal(payload.Metadata)
-	if err != nil {
-		// Should never happen — payload.Metadata round-tripped JSON to
-		// arrive here.
-		respond.Error(w, http.StatusInternalServerError, "failed to encode metadata")
+	case errors.Is(err, store.ErrInsufficientFunds):
+		respond.JSON(w, http.StatusConflict, InsufficientFundsResponse{Error: "insufficient-funds", BalanceMicroOMR: balance})
 		return
-	}
-
-	ledgerID, balanceMicroOMR, dup, err := h.Store.RecordUsage(r.Context(), store.UsageEntry{
-		CustomerID:     cust.ID,
-		AmountMicroOMR: micro,
-		Reason:         payload.Reason,
-		ExternalRef:    payload.Metadata.RequestID,
-		Metadata:       metaJSON,
-	})
-	if err != nil {
-		slog.Error("metering: record usage failed",
-			"request_id", payload.Metadata.RequestID, "error", err)
-		respond.Error(w, http.StatusInternalServerError, "failed to record usage")
+	case errors.Is(err, store.ErrRequestIDInUse):
+		// Another customer's row holds the request_id: the caller's error.
+		// Nothing was debited; the answer names neither that customer nor its row.
+		respond.Error(w, http.StatusConflict, "request-id-conflict")
+		return
+	case err != nil:
+		slog.Error("debit port: debit failed", "request_id", req.Metadata.RequestID, "order_id", req.OrderID, "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to debit the wallet")
 		return
 	}
 
 	respond.OK(w, MeteringRecordResponse{
 		LedgerEntryID:        ledgerID,
-		BalanceAfterOMR:      int(balanceMicroOMR / 1_000_000),
-		BalanceAfterMicroOMR: balanceMicroOMR,
+		BalanceAfterOMR:      store.FloorDiv(balance, store.MicroPerOMR),
+		BalanceAfterMicroOMR: balance,
 		Duplicate:            dup,
 	})
 }

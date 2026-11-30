@@ -54,6 +54,21 @@ func main() {
 	// NATS is the only event bus: when this is empty the publisher
 	// refuses to construct and the service exits.
 	natsURL := getEnv("NATS_URL", "")
+	// WALLET_CALLER — the one account the debit port (POST
+	// /billing/metering/record) admits, as the TokenReview names it. Default:
+	// the engine, bp-chargeback in namespace chargeback.
+	walletCaller := getEnv("WALLET_CALLER", handlers.DefaultWalletCaller)
+	// The debit port's TokenReview uses the pod's projected token and the
+	// cluster CA (chart: billing.yaml volume kube-api-access). Without the CA
+	// the reviewer is nil and the port answers 401 to every call. Without the
+	// pod token the reviewer is built (it reads the token on every call) and
+	// the port answers 502 token-review-failed to every call.
+	var walletReviewer handlers.TokenReviewer
+	if kr, err := handlers.NewInClusterTokenReviewer(handlers.WalletAudience); err != nil {
+		slog.Error("debit port disabled: no in-cluster token review, every POST /billing/metering/record answers 401", "error", err)
+	} else {
+		walletReviewer = kr
+	}
 
 	pg := db.MustConnect(databaseURL)
 	defer pg.Close()
@@ -136,6 +151,9 @@ func main() {
 		// carried no Authorization header → silent 401 → voucher email
 		// never delivered despite voucher row persisting.
 		JWTSecret: jwtSecret,
+		// The debit port's caller check (handlers/tokenreview.go).
+		WalletReviewer: walletReviewer,
+		WalletCaller:   walletCaller,
 	}
 
 	// Tenant-events consumer drives the billing-side cascade on
@@ -165,8 +183,9 @@ func main() {
 
 	// NATS metering subscriber (#798 §B) — uses the same NATS connection
 	// opened for the publisher above so we have a single TCP socket per
-	// process. When NATS_URL is unset the subscriber is skipped (HTTP
-	// path POST /billing/metering/record still works for dev loops).
+	// process. When NATS_URL is unset the subscriber is skipped. (POST
+	// /billing/metering/record is not this path: it is the engine's debit
+	// port, which books through Store.DebitWallet.)
 	//
 	// t20 fix (2026-05-18): consume off CATALYST_ORG with a FilterSubject
 	// scoped to `catalyst.usage.recorded` instead of a separate
@@ -218,30 +237,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())
 
-	billingRoutes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth(jwtSecret)
-
-	// Public paths that bypass JWT validation. These match the gateway's
-	// public routes (D29 voucher-redeem zero-touch flow). The gateway
-	// passes these through with no auth header; this service must accept
-	// them OR the marketplace /redeem landing returns 401 to unauth visitors.
-	// Caught live on t132 2026-05-16 after PR #1559 made the gateway public —
-	// the billing service was still JWT-gating internally.
-	publicBillingPaths := map[string]bool{
-		"/billing/webhook":                 true, // Stripe (sig-verified)
-		"/billing/vouchers/redeem-preview": true, // D29 voucher landing
-		"/billing/plans":                   true, // marketplace pricing
-		"/billing/addons":                  true, // marketplace add-on pricing
-		"/billing/quote":                   true, // #6971 — /review + /checkout totals, quoted before sign-in; creates nothing
-	}
-
-	mux.Handle("/billing/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if publicBillingPaths[r.URL.Path] {
-			billingRoutes.ServeHTTP(w, r)
-			return
-		}
-		jwtMiddleware(billingRoutes).ServeHTTP(w, r)
-	}))
+	mux.Handle("/billing/", billingHandler(h.Routes(), middleware.JWTAuth(jwtSecret)))
 
 	handler := middleware.Chain(
 		mux,
@@ -256,6 +252,39 @@ func main() {
 		slog.Error("server error", "error", err)
 		os.Exit(1)
 	}
+}
+
+// Public paths that bypass JWT validation. These match the gateway's
+// public routes (D29 voucher-redeem zero-touch flow). The gateway
+// passes these through with no auth header; this service must accept
+// them OR the marketplace /redeem landing returns 401 to unauth visitors.
+// Caught live on t132 2026-05-16 after PR #1559 made the gateway public —
+// the billing service was still JWT-gating internally.
+var publicBillingPaths = map[string]bool{
+	"/billing/webhook":                 true, // Stripe (sig-verified)
+	"/billing/vouchers/redeem-preview": true, // D29 voucher landing
+	"/billing/plans":                   true, // marketplace pricing
+	"/billing/addons":                  true, // marketplace add-on pricing
+	"/billing/quote":                   true, // #6971 — /review + /checkout totals, quoted before sign-in; creates nothing
+}
+
+// debitPortPath is the engine's debit port. Its bearer is a projected
+// ServiceAccount token, not a session JWT, so it is served outside the
+// session check; the handler admits only the account WALLET_CALLER after a
+// TokenReview (handlers/tokenreview.go).
+const debitPortPath = "/billing/metering/record"
+
+// billingHandler serves the billing routes: the public paths and the debit
+// port without the session JWT check, every other path behind it.
+func billingHandler(routes http.Handler, jwtAuth func(http.Handler) http.Handler) http.Handler {
+	guarded := jwtAuth(routes)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if publicBillingPaths[r.URL.Path] || (r.Method == http.MethodPost && r.URL.Path == debitPortPath) {
+			routes.ServeHTTP(w, r)
+			return
+		}
+		guarded.ServeHTTP(w, r)
+	})
 }
 
 func getEnv(key, fallback string) string {

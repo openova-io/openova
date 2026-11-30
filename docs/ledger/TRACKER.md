@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T07:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T09:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,14 +309,17 @@ flowchart LR
 |---|---|---|---|
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
+| 2026-11-30T08:32 | [#9313](https://github.com/openova-io/openova/pull/9313) | #9302 | chore(api): the fabricated session surface is deleted; a req |
 | 2026-11-30T04:49 | [#9311](https://github.com/openova-io/openova/pull/9311) | #7087 | docs(ledger): plan update |
 | 2026-11-30T03:26 | [#9310](https://github.com/openova-io/openova/pull/9310) | #7087 | docs(ledger): plan update |
+| 2026-11-30T07:45 | [#9309](https://github.com/openova-io/openova/pull/9309) | #9303 | fix(organization): the model gateway and the tool server res |
 | 2026-11-30T06:16 | [#9307](https://github.com/openova-io/openova/pull/9307) | #9305 | refactor(powerdns-admin): the sign-on client secret reaches  |
 | 2026-11-30T03:26 | [#9306](https://github.com/openova-io/openova/pull/9306) | #9299 | test(acceptance): the nightly record of the checks that need |
 | 2026-11-30T02:38 | [#9301](https://github.com/openova-io/openova/pull/9301) | #7087 | docs(ledger): plan update |
 | 2026-11-30T02:39 | [#9300](https://github.com/openova-io/openova/pull/9300) | #7862 | fix(controllers): a peer region serving verdict reaches the  |
 | 2026-11-30T02:14 | [#9298](https://github.com/openova-io/openova/pull/9298) | #7087 | docs(ledger): plan update |
 | 2026-11-30T02:14 | [#9297](https://github.com/openova-io/openova/pull/9297) | #8874 | refactor(console): the cloud pages show unknown for a region |
+| 2026-11-30T08:54 | [#9296](https://github.com/openova-io/openova/pull/9296) | #9290 | fix(billing): the debit port finds the wallet by order, refu |
 | 2026-11-30T02:54 | [#9295](https://github.com/openova-io/openova/pull/9295) | #9285 | feat(openbao): SSH certificate authority, one per region, an |
 | 2026-11-30T02:59 | [#9294](https://github.com/openova-io/openova/pull/9294) | #9289 | refactor(model-gateway): task routes embeddings, rerank and  |
 | 2026-11-30T06:18 | [#9293](https://github.com/openova-io/openova/pull/9293) | #9284 | chore: API without the tier gate (NET-224) |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-11-29T22:46 | [#9275](https://github.com/openova-io/openova/pull/9275) | #9147 | refactor(keycloak): the seven sign-on client secrets are gen |
 | 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
 | 2026-11-29T22:09 | [#9272](https://github.com/openova-io/openova/pull/9272) | #9256 | feat(api): simulation credential routes for a sovereign-admi |
-| 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
-| 2026-11-29T21:57 | [#9270](https://github.com/openova-io/openova/pull/9270) | #9257 | refactor(controllers): package offer, the default offer, and |
-| 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
 
 ---
 

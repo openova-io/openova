@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"regexp"
 	"time"
 
 	_ "github.com/lib/pq"
@@ -1516,6 +1518,139 @@ func (s *Store) RecordUsage(ctx context.Context, entry UsageEntry) (ledgerID str
 		return "", 0, false, fmt.Errorf("store: record usage: commit: %w", err)
 	}
 	return ledgerID, bal.Int64, existed, nil
+}
+
+// ErrInsufficientFunds is returned by DebitWallet when the debit would take the
+// wallet below zero. Nothing is written: there is no partial debit.
+var ErrInsufficientFunds = errors.New("store: insufficient funds")
+
+// ErrUnknownOrder is returned by DebitWallet when no order has the identifier.
+var ErrUnknownOrder = errors.New("store: unknown order")
+
+// ErrRequestIDInUse is returned by DebitWallet when another customer's row
+// holds the external_ref. The unique index credit_ledger_external_ref_uniq is
+// on external_ref alone (see Migrate), so this wallet cannot get a row with
+// that key: nothing is debited, and the other customer's row is never
+// answered as this wallet's duplicate.
+var ErrRequestIDInUse = errors.New("store: request_id is held by another customer's ledger row")
+
+// orderIDPattern is the text form of orders.id (a UUID). Any other string
+// names no order, and is answered without asking Postgres to cast it.
+var orderIDPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+// qWalletRequest finds a request in one customer's rows ($1 external_ref,
+// $2 customer_id).
+const qWalletRequest = `SELECT id FROM credit_ledger WHERE external_ref = $1 AND customer_id = $2`
+
+// DebitWallet debits the wallet of the customer that placed orderID: the debit
+// port of the engine (POST /billing/metering/record). In one transaction it
+// locks that customer's row (SELECT ... FOR UPDATE), so two debits of one
+// wallet are judged one after the other; returns the existing row when
+// externalRef was seen in this customer's rows (duplicate = true, nothing
+// debited again); returns ErrRequestIDInUse when only another customer's row
+// holds externalRef (nothing debited); returns
+// ErrInsufficientFunds when balance + amountMicro < 0, with the current
+// balance as balanceAfterMicro and nothing written; and otherwise inserts one
+// credit_ledger row (amount_omr 0, amount_micro_omr = amountMicro,
+// order_id = orderID, external_ref = externalRef). amountMicro must be
+// negative. ErrUnknownOrder when no order has the identifier.
+func (s *Store) DebitWallet(ctx context.Context, orderID string, amountMicro int64, reason, externalRef string) (ledgerID string, balanceAfterMicro int64, duplicate bool, err error) {
+	if amountMicro >= 0 {
+		return "", 0, false, fmt.Errorf("store: debit wallet: amount must be negative, got %d", amountMicro)
+	}
+	if reason == "" || externalRef == "" {
+		return "", 0, false, fmt.Errorf("store: debit wallet: reason and external_ref are required")
+	}
+	if !orderIDPattern.MatchString(orderID) {
+		return "", 0, false, ErrUnknownOrder
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", 0, false, fmt.Errorf("store: debit wallet: begin tx: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var customerID string
+	err = tx.QueryRowContext(ctx,
+		`SELECT c.id FROM orders o JOIN customers c ON c.id = o.customer_id
+		 WHERE o.id = $1 FOR UPDATE OF c`,
+		orderID,
+	).Scan(&customerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, ErrUnknownOrder
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("store: debit wallet: lock customer: %w", err)
+	}
+
+	balance, err := walletBalance(ctx, tx, customerID)
+	if err != nil {
+		return "", 0, false, err
+	}
+
+	// The request is looked up in the locked customer's rows only: a row of
+	// another customer with the same external_ref is not this wallet's
+	// duplicate.
+	err = tx.QueryRowContext(ctx, qWalletRequest, externalRef, customerID).Scan(&ledgerID)
+	if err == nil {
+		return ledgerID, balance, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", 0, false, fmt.Errorf("store: debit wallet: find request: %w", err)
+	}
+
+	// balance < 0 is checked on its own: a wallet already below zero (rows
+	// written before this rule) covers nothing, and balance + amountMicro
+	// must not be computed where it could overflow.
+	if balance < 0 || balance+amountMicro < 0 {
+		return "", balance, false, ErrInsufficientFunds
+	}
+
+	// ON CONFLICT DO NOTHING gives no row when a row with this external_ref
+	// exists. The index it relies on is on external_ref alone, so that row is
+	// either this customer's, committed in the meantime by a writer that does
+	// not take the row lock (RecordUsage): a duplicate; or another customer's:
+	// ErrRequestIDInUse. Either way this transaction writes nothing.
+	err = tx.QueryRowContext(ctx,
+		`INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id, external_ref)
+		 VALUES ($1, 0, $2, $3, $4, $5)
+		 ON CONFLICT (external_ref) WHERE external_ref IS NOT NULL DO NOTHING
+		 RETURNING id`,
+		customerID, amountMicro, reason, orderID, externalRef,
+	).Scan(&ledgerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		err := tx.QueryRowContext(ctx, qWalletRequest, externalRef, customerID).Scan(&ledgerID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", 0, false, ErrRequestIDInUse
+		}
+		if err != nil {
+			return "", 0, false, fmt.Errorf("store: debit wallet: find request: %w", err)
+		}
+		return ledgerID, balance, true, nil
+	}
+	if err != nil {
+		return "", 0, false, fmt.Errorf("store: debit wallet: insert: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return "", 0, false, fmt.Errorf("store: debit wallet: commit: %w", err)
+	}
+	return ledgerID, balance + amountMicro, false, nil
+}
+
+// walletBalance is GetCreditBalanceMicroOMR inside a transaction.
+func walletBalance(ctx context.Context, tx *sql.Tx, customerID string) (int64, error) {
+	var bal sql.NullInt64
+	err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000
+		                + CAST(SUM(amount_micro_omr) AS BIGINT), 0)
+		 FROM credit_ledger WHERE customer_id = $1`,
+		customerID,
+	).Scan(&bal)
+	if err != nil {
+		return 0, fmt.Errorf("store: debit wallet: balance: %w", err)
+	}
+	return bal.Int64, nil
 }
 
 // SpendCredit records a negative credit entry against a customer, tied to an

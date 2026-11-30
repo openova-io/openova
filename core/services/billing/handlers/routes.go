@@ -64,12 +64,11 @@ func (h *Handler) Routes() http.Handler {
 	mux.HandleFunc("GET /billing/admin/revenue", h.AdminRevenue)
 	mux.HandleFunc("GET /billing/admin/orders", h.AdminOrders)
 
-	// Metering — synchronous "validate → INSERT credit_ledger →
-	// return balance_after" path (#798 §C). Same payload + idempotency
-	// guard as the NATS subscriber on `catalyst.usage.recorded`. Auth:
-	// superadmin OR sovereign-admin per requireVoucherIssuer (the
-	// operator-admin model). End-user LLM traffic flows through
-	// NewAPI → metering sidecar → NATS — never this HTTP path.
+	// The debit port (BSS-124): the engine debits the wallet of the order
+	// that created the Organization; no overdraft; idempotent on
+	// metadata.request_id. Auth: the engine's projected ServiceAccount
+	// token, judged by a TokenReview (tokenreview.go); main.go serves this
+	// path outside the session JWT check.
 	mux.HandleFunc("POST /billing/metering/record", h.RecordMetering)
 
 	return mux
