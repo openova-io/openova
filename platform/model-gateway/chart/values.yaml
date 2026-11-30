@@ -103,7 +103,7 @@ meter:
   # main here. The stub back end runs the same image (subcommand stub).
   image:
     repository: ghcr.io/openova-io/openova/services-model-meter
-    digest: sha256:5c85bd808bc6d37ae5e485b7109373484c85297c2ca347a2ede9e6644f71cfdd
+    digest: sha256:23698cf723447ff5b147b7e0d2c5ec7036327e8ac212b1895df2c42f55142662
 
 # The login the meter and stub Pods pull their image with (the image is on a
 # registry the node has no login for), as bp-axon does.
