@@ -8,9 +8,9 @@ zero-click chain. Credential topology mirrors the #3374 hubble-ui fix:
 the client secret is the LIVE Keycloak value published by bp-sso-bridge
 (AppRegistration ConfigMap -> OpenBao sso/<realm>/<clientId> ->
 ExternalSecret). Since #5416 the cookie secret rides that SAME carrier —
-bp-sso-bridge derives it once per KC client into the same OpenBao bundle,
-so both regions of a 2-region Sovereign resolve one value and a session
-minted behind either region is accepted by both.
+bp-sso-bridge draws it at random once per KC client and keeps it in Keycloak
+(SEC-222), so both regions of a 2-region Sovereign resolve one value and a
+session minted behind either region is accepted by both.
 
 Loop-safety per the pdns-admin 0.1.11 lesson: the gate's own callback
 (/oauth2/callback) is SERVED by oauth2-proxy itself, never redirected;
@@ -127,8 +127,8 @@ data:
 #5416 — client secret AND cookie secret, both from the SAME OpenBao bundle.
 
 THE DEFECT THIS CLOSES (measured live on hw290, all three gates): the cookie
-secret used to be minted by a `lookup`-or-`randAlphaNum 32` Secret template
-right here in the chart. On a 2-region Sovereign each region runs its own
+secret used to be minted by a lookup-or-random Secret template right here in
+the chart. On a 2-region Sovereign each region runs its own
 Flux/Helm against its own apiserver, so the lookup misses in the second region
 and a DIFFERENT 32-char value is generated there. One shared wildcard VIP fans
 the single gated hostname at BOTH regions' envoys, so requests round-robin and
@@ -152,11 +152,17 @@ regions, and not by luck — it is never generated per region at all. Keycloak
 (one DB shared by both regions, #4915) owns it; bp-sso-bridge reads the live
 value and publishes it to OpenBao `sso/<realm>/<clientId>`; this ExternalSecret
 delivers it into each region through the ClusterSecretStore. bp-sso-bridge
-0.2.26 adds `cookie_secret` to that same bundle — derived deterministically
-from the KC client secret, exactly the way the bundle's pre-existing
-`session_secret` (#2807, librechat's OPENID_SESSION_SECRET) already is — so the
-cookie secret now rides the proven carrier instead of being minted twice. No
-second synchronisation path is introduced.
+adds `cookie_secret` to that same bundle: since SEC-222 it is drawn at random
+once per KC client and kept as an attribute of the client in Keycloak, which
+both regions read, and no input computes it — so the cookie secret rides the
+proven carrier instead of being minted twice. No second synchronisation path
+is introduced.
+
+WHY A SECRET AND NOT A MOUNTED FILE (SEC-223): oauth2-proxy v7.6.0 takes the
+cookie secret only as --cookie-secret or OAUTH2_PROXY_COOKIE_SECRET
+(--cookie-secret-file came in v7.11.0), and its distroless image has no shell
+for the entrypoint shim, so the Secret stays: register entry oidc-gate-oidc,
+class U (scripts/secret-guard-baselines/secret-object-register.yaml).
 
 Both keys land in ONE Secret because ESO already owns this target; adding a key
 to it needs no ownership migration, whereas pointing an ExternalSecret at the
@@ -172,6 +178,8 @@ metadata:
   labels:
     {{- include "bp-oidc-gate.labels" $root | nindent 4 }}
     bp-sso-bridge.openova.io/consumer: bp-oidc-gate
+  annotations:
+    secrets.openova.io/register-id: "oidc-gate-oidc"
 spec:
   refreshInterval: {{ $root.Values.refreshInterval | default "1h" }}
   secretStoreRef:
@@ -278,8 +286,8 @@ spec:
                   name: {{ printf "%s-oidc" $gateName | quote }}
                   key: client-secret
             # #5416 — same Secret as the client secret. Region-consistent
-            # because bp-sso-bridge derives it once per KC client and both
-            # regions resolve it from the shared OpenBao bundle.
+            # because bp-sso-bridge draws it once per KC client and keeps it
+            # in Keycloak, which both regions read (SEC-222).
             - name: OAUTH2_PROXY_COOKIE_SECRET
               valueFrom:
                 secretKeyRef:
