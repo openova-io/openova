@@ -15,10 +15,12 @@
 #       SECRET_KEY, and mounts there, read-only, the CSI volume of
 #       SecretProviderClass powerdns-admin; the Pod runs as ServiceAccount
 #       powerdns-admin, which the chart renders.
-#   K3  SecretProviderClass powerdns-admin mounts exactly one object,
+#   K3  SecretProviderClass powerdns-admin mounts the object
 #       flask-secret-key, from
 #       mounted/data/powerdns-admin/sa/powerdns-admin/flask-secret-key/e1, key
-#       password, as role workload; it sets no secretObjects.
+#       password, as role workload; it sets no secretObjects. Its one other
+#       object is the sign-on client secret (SEC-345,
+#       tests/sso-mounted-render.sh).
 #   K4  the birth plan writes exactly that path, length 32, seeded from key
 #       SECRET_KEY of Secret pda-flask-key (the Secret releases up to 0.1.19
 #       wrote, kept), in this region only; Role secrets-birth-seed may get that
@@ -81,7 +83,7 @@ got="$(yq e -N "$spc | .metadata.namespace + \" \" + .spec.provider + \" \" + .s
 check "K3 namespace, provider, role, audience, no secretObjects" "$ns openbao workload openbao 0" "$got"
 yq e -N "$spc | .spec.parameters.objects" "$tmp/r.yaml" > "$tmp/objects.yaml"
 got="$(yq e -N '.[] | .objectName + " " + .secretPath + " " + .secretKey' "$tmp/objects.yaml" | tr '\n' ' ')"
-check "K3 the one object" "flask-secret-key $path password " "$got"
+check "K3 the objects" "flask-secret-key $path password client-secret mounted/data/powerdns-admin/shared/sso-oidc/e1 client_secret " "$got"
 
 echo "[bp-powerdns-admin] K4: the birth plan and its seed"
 got="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.labels["app.kubernetes.io/name"] == "secrets-birth") | .metadata.namespace + "|" + .data.plan' "$tmp/r.yaml")"
@@ -92,7 +94,7 @@ check "K4 the seed Role" " secrets pda-flask-key get " "$got"
 echo "[bp-powerdns-admin] K5: epoch 2 moves the mount, the plan and the Pod together"
 p2=mounted/data/powerdns-admin/sa/powerdns-admin/flask-secret-key/e2
 yq e -N "$spc | .spec.parameters.objects" "$tmp/e2.yaml" > "$tmp/objects2.yaml"
-got="$(yq e -N '.[] | .secretPath' "$tmp/objects2.yaml")"
+got="$(yq e -N '.[] | select(.objectName == "flask-secret-key") | .secretPath' "$tmp/objects2.yaml")"
 check "K5 the mount" "$p2" "$got"
 got="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.labels["app.kubernetes.io/name"] == "secrets-birth") | .data.plan' "$tmp/e2.yaml")"
 check "K5 the plan" "${p2#mounted/data/} 32 0 seed:pda-flask-key/SECRET_KEY self" "$got"
