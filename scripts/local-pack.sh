@@ -1784,6 +1784,81 @@ print("catalyst-local-machine:" + hashlib.sha256(s.encode()).hexdigest()[:16])' 
   expect 1 "image: when every attempt fails or hangs, image fails" img_run
   expect 0 "image: ... after exactly the allowed attempts, naming the last build step it reached" img_named_last_step
 
+  # apt-mirrors.sh of the image (the mirror list of the Containerfile), against stand-ins for
+  # apt-helper and apt-get on PATH: the probe of a mirror answers when the mirror is a line of
+  # $t/apt/answers, and apt-get update succeeds when the mirror of the source list it wrote is a
+  # line of $t/apt/updates. Each call is a line of $t/apt/calls.
+  local am="$MODULE/image/apt-mirrors.sh" am_a=http://a.test/ubuntu am_b=http://b.test/ubuntu am_opts am_list
+  am_opts=" Acquire::Retries=0 Acquire::http::Timeout=5 Acquire::https::Timeout=5 APT::Sandbox::User=root"
+  mkdir -p "$t/apt/bin"
+  cat > "$t/apt/bin/apt-helper" << 'SH'
+#!/bin/sh
+d="$(dirname "$0")/.."
+url="" opts=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) opts="$opts $2"; shift 2 ;;
+    download-file) url=$2; shift 3 ;;
+    *) exit 3 ;;
+  esac
+done
+echo "probe $url$opts" >> "$d/calls"
+grep -q -x -F -e "${url%/dists/*}" "$d/answers" || { echo "E: Failed to fetch $url  Could not connect" >&2; exit 100; }
+SH
+  cat > "$t/apt/bin/apt-get" << 'SH'
+#!/bin/sh
+d="$(dirname "$0")/.."
+[ "$*" = "update --error-on=any" ] || exit 3
+m=$(awk 'NR == 1 {print $2}' "$APT_SOURCES_LIST")
+echo "update $m" >> "$d/calls"
+grep -q -x -F -e "$m" "$d/updates"
+SH
+  chmod +x "$t/apt/bin/apt-helper" "$t/apt/bin/apt-get"
+  # am_case "<mirrors that answer the probe>" "<mirrors whose update succeeds>": words.
+  am_case() { rm -f "$t/apt/calls" "$t/apt/sources.list"; printf '%s\n' "$1" | tr ' ' '\n' > "$t/apt/answers"
+    printf '%s\n' "$2" | tr ' ' '\n' > "$t/apt/updates"; }
+  am_run() { PATH="$t/apt/bin:$PATH" APT_SOURCES_LIST="$t/apt/sources.list" APT_CODENAME=jammy sh "$am" "$@" > "$t/apt/out" 2> "$t/apt/err"; }
+  # am_used <mirror> <call>...: these calls were made, in order, and the source list names the
+  # mirror for the four pockets.
+  am_used() { local m=$1; shift; [ "$(cat "$t/apt/calls")" = "$(printf '%s\n' "$@")" ] \
+    && [ "$(cat "$t/apt/sources.list")" = "$(printf 'deb %s %s main restricted universe multiverse\n' "$m" jammy "$m" jammy-updates \
+      "$m" jammy-backports "$m" jammy-security)" ]; }
+  am_second() { am_run "$am_a" "$am_b" && am_used "$am_b" "probe $am_a/dists/jammy-security/InRelease$am_opts" \
+    "probe $am_b/dists/jammy-security/InRelease$am_opts" "update $am_b"; }
+  am_case "$am_b" "$am_b"
+  expect 0 "apt-mirrors: the first mirror does not answer the probe (5s, no retry), the second does: the build goes on with the second" am_second
+  am_update() { am_run "$am_a" "$am_b" && am_used "$am_b" "probe $am_a/dists/jammy-security/InRelease$am_opts" "update $am_a" \
+    "probe $am_b/dists/jammy-security/InRelease$am_opts" "update $am_b"; }
+  am_case "$am_a $am_b" "$am_b"
+  expect 0 "apt-mirrors: a mirror that answers the probe and fails apt-get update --error-on=any is left for the next" am_update
+  am_case "" ""
+  expect 1 "apt-mirrors: no mirror answers: the build fails" am_run "$am_a" "$am_b"
+  # am_last <line>: the last line on standard error of the run is that line.
+  am_last() { [ "$(tail -n 1 "$t/apt/err")" = "$1" ]; }
+  am_named() { am_last "apt-mirrors: no mirror answered; tried in order: $am_a (no answer to the probe), $am_b (no answer to the probe)" \
+    && [ "$(grep -c '^update' "$t/apt/calls")" = 0 ]; }
+  expect 0 "apt-mirrors: ... naming every mirror it tried, and runs no apt-get update" am_named
+  am_case "$am_a" ""
+  am_failed() { ! am_run "$am_a" && am_last "apt-mirrors: no mirror answered; tried in order: $am_a (apt-get update failed)"; }
+  expect 0 "apt-mirrors: ... or naming the update that failed" am_failed
+  am_none() { local rc=0; am_run || rc=$?; [ "$rc" = 2 ] && am_last "apt-mirrors: no mirror given (the build argument APT_MIRRORS is empty)"; }
+  expect 0 "apt-mirrors: no mirror given is refused (exit 2)" am_none
+  # The real Containerfile: its build argument APT_MIRRORS holds more than one mirror, its first
+  # command that runs apt is apt-mirrors.sh with that list, nothing else runs apt-get update, and
+  # with no mirror answering the build names each mirror of the list in its order.
+  am_list=$(sed -n 's/^ARG APT_MIRRORS="\(.*\)"$/\1/p' "$MODULE/image/Containerfile")
+  am_real() { local first want="" m
+    first=$(sed -n -E '/^ *(RUN|&&) .*(apt-get|apt-mirrors\.sh)/{p;q}' "$MODULE/image/Containerfile")
+    # shellcheck disable=SC2016,SC1003
+    [ "$first" = ' && sh /usr/local/sbin/apt-mirrors.sh $APT_MIRRORS \' ] || return 1
+    [ "$(grep -c -E '^[^#]*apt-get update' "$MODULE/image/Containerfile")" = 0 ] || return 1
+    [ "$(printf '%s\n' "$am_list" | wc -w)" -ge 2 ] || return 1
+    for m in $am_list; do want+="${want:+, }$m (no answer to the probe)"; done
+    am_case "" ""
+    # shellcheck disable=SC2086
+    ! am_run $am_list && am_last "apt-mirrors: no mirror answered; tried in order: $want"; }
+  expect 0 "apt-mirrors: the Containerfile gives apt-mirrors.sh its list of mirrors (more than one) before any other apt command" am_real
+
   expect 0 "core: the primary region also needs the console" test "$(core_for region-a region-a)" = "$CORE $CONSOLE_RELEASE"
   expect 0 "core: a secondary region does not" test "$(core_for region-b region-a)" = "$CORE"
 
