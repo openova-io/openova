@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T10:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T11:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,10 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8960](https://github.com/openova-io/openova/issues/8960) | NET-192 Gate check NET-G11: route admission by owner | Other |
-| [#8964](https://github.com/openova-io/openova/issues/8964) | SEC-217 secrets-lib writes a generated secret into a named namespace | Other |
-| [#8967](https://github.com/openova-io/openova/issues/8967) | SVC-260 provides, requires, the contract format, the registry and the install AP | Other |
-| [#8969](https://github.com/openova-io/openova/issues/8969) | SEC-216 The umbrella chart depends on secrets-lib and every renderer of it build | Other |
 | [#8975](https://github.com/openova-io/openova/issues/8975) | PRD-050 Spike: client certificates on the Organization listener | Other |
 | [#8977](https://github.com/openova-io/openova/issues/8977) | NET-223 Application controller without the tier pivot | Other |
 | [#8980](https://github.com/openova-io/openova/issues/8980) | SEC-250 PKI engine, internal issuer and mesh issuer in the primary region and on | Other |
@@ -300,6 +296,10 @@ flowchart LR
 | [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
 | [#9326](https://github.com/openova-io/openova/issues/9326) | SEC-222 Roll-out: platform/sso-bridge | Other |
 | [#9329](https://github.com/openova-io/openova/issues/9329) | INF-145 Flip INF-G11 once the database is reachable after hand-over | Other |
+| [#9331](https://github.com/openova-io/openova/issues/9331) | AIP-202 Host-side fence: every namespace of an Organization reaches the model ga | Other |
+| [#9332](https://github.com/openova-io/openova/issues/9332) | AIP-270 Virtual keys for Organization Applications (built on first need) | Other |
+| [#9333](https://github.com/openova-io/openova/issues/9333) | CMP-083 Engine exception for a waiver on an enforcing policy | Other |
+| [#9334](https://github.com/openova-io/openova/issues/9334) | FND-204 Alerts leave the cluster as events on the bus | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
 | 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:32 | [#9322](https://github.com/openova-io/openova/pull/9322) | #9319 | test(gate): checks FND-G16, FND-G17 and FND-G18 restore an e |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T00:31 | [#9286](https://github.com/openova-io/openova/pull/9286) | #9247 | feat(huawei-evs-csi): the disk driver node Pods are replaced |
 | 2026-11-30T00:26 | [#9282](https://github.com/openova-io/openova/pull/9282) | #9263 | chore: Organization controller stops writing buildingBlock ( |
 | 2026-11-29T23:19 | [#9281](https://github.com/openova-io/openova/pull/9281) | #7087 | docs(ledger): plan update |
-| 2026-11-29T23:29 | [#9280](https://github.com/openova-io/openova/pull/9280) | #9277 | fix(stalwart-tenant): the mail chart takes its certificate o |
 
 ---
 
