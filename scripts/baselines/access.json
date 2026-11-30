@@ -8,18 +8,8 @@
     "ACC-GD3": {},
     "ACC-GD4": {},
     "ACC-GD5": {},
-    "ACC-GD6": {
-      "products/catalyst/bootstrap/api/cmd/api/routes_sovereigns.go": 1,
-      "products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden": 1,
-      "products/catalyst/bootstrap/api/internal/handler/handler.go": 2,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_exec.go": 12,
-      "products/catalyst/bootstrap/api/internal/handler/k8s_exec_test.go": 9,
-      "products/catalyst/bootstrap/api/internal/handler/shells_issue.go": 6,
-      "products/catalyst/bootstrap/api/internal/handler/shells_issue_test.go": 15
-    },
-    "ACC-GD7": {
-      "products/catalyst/bootstrap/api/internal/handler/k8s_exec.go": 2
-    },
+    "ACC-GD6": {},
+    "ACC-GD7": {},
     "ACC-GD8": {}
   },
   "schema": "openova.io/guard-baseline/v1"

@@ -684,8 +684,9 @@ data:
             the chart. The import holds only the placeholder
             $(file:UTF-8:/var/run/secrets/openova/keycloak-sso-<clientId>);
             keycloak-config-cli substitutes it with that file of the Job,
-            which a projected volume takes from Secret keycloak-sso-<clientId>
-            (keycloak.keycloakConfigCli.extraVolumes).
+            which the CSI driver mounts from OpenBao through
+            SecretProviderClass keycloak-sso-clients (SEC-341, no Secret;
+            templates/keycloak-config-cli-job.yaml).
           - `kc_idp_hint=catalyst-pin` defense-in-depth: each redirectUri
             allows the per-app SSO callback; the consumer apps put
             `?kc_idp_hint=catalyst-pin` on the authorize_url they construct
@@ -1431,8 +1432,10 @@ stringData:
        — the bp-sso-bridge reconciler logs "KC master password unset" and
        sleeps the tick; reflector picks up the bitnami Secret on the
        NEXT reconcile after bp-keycloak Ready and back-fills our Secret
-       via the upgrade path. Operator overrides via
-       .Values.keycloakAdminPasswordOverride (sealed-secret replication).
+       via the upgrade path. SEC-341: Secret keycloak-admin is written by
+       ExternalSecret keycloak-admin from the store (key admin-password), and
+       the override below is refused in sovereign mode
+       (templates/generated-secrets.yaml).
 */}}
 {{- $masterAdminUser := default "admin" .Values.keycloak.auth.adminUser -}}
 {{- $masterAdminPassword := "" -}}

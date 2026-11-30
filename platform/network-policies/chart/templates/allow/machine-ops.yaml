@@ -1,0 +1,24 @@
+{{- /*
+machine-ops: bp-machine-operations (kit slot 64, INF-160). In: the kubelet
+probes port 8081 of both controllers. Out: the API server (the controllers and
+the function test), the S3 gateway of SeaweedFS (the evidence bucket), and,
+while .Values.registryHost is set, that registry host on 443: the match Jobs
+fetch the vulnerability database there (vulnerabilityDb.repository of slot
+64). The CSI provider on the node reads the binding from OpenBao and the node
+pulls the images; no pod here does either.
+*/ -}}
+{{- define "allow.machine-ops.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs, app.kubernetes.io/component: s3}}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+{{- with .Values.registryHost }}
+  - toFQDNs: [{matchName: {{ . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

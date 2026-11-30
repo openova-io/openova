@@ -9,12 +9,12 @@
 # producer "binding" binds (platform/openbao/chart/values.yaml, producers),
 # and bp-plane-isolation admits namespace seaweedfs to OpenBao.
 #
-# buckets is empty: the release renders its service account and the
-# ConfigMap object-bucket-contexts, and no Job. A platform module that needs
-# a bucket adds one Context entry to this list (the canonical shape is in
-# platform/object-bucket/chart/values.yaml) and mounts the binding at the
-# entry's binding.path; each region's Job makes the bucket in that region's
-# SeaweedFS and writes the binding to that region's OpenBao.
+# buckets holds one Context entry per platform module that needs a bucket
+# (the canonical shape is in platform/object-bucket/chart/values.yaml); the
+# module mounts the binding at the entry's binding.path. Each region's Job
+# makes the bucket in that region's SeaweedFS and writes the binding to that
+# region's OpenBao. The entries: the evidence bucket of bp-machine-operations
+# (slot 64, INF-160).
 #
 # Ring operations, not foundation: the chart ships no function test, and
 # check SVC-G06 judges every HelmRelease of the foundation ring by its
@@ -65,4 +65,11 @@ spec:
     remediation:
       retries: 3
   values:
-    buckets: []
+    buckets:
+      - name: machine-operations
+        capability: object-storage
+        contract: v1
+        alias: evidence
+        consumer: {blueprint: bp-machine-operations, application: machine-operations, namespace: machine-ops, mode: shared}
+        binding:
+          path: mounted/data/machine-ops/shared/binding-evidence/e1

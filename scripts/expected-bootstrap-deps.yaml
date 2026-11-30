@@ -154,7 +154,9 @@ slots:
     # peer stores of 15a). No cycle: bp-external-secrets-stores ←
     # {bp-external-secrets ← bp-cert-manager, bp-openbao ← bp-gateway-api,
     # bp-cnpg}; none of those reaches bp-keycloak.
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores]
+    # bp-secrets-store-csi dep (SEC-341): SecretProviderClass keycloak-admin and
+    # keycloak-sso-clients. No cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: present
   - slot: 10
     name: bp-gitea
@@ -849,6 +851,15 @@ slots:
   - slot: 63
     name: bp-object-bucket
     depends_on: [bp-seaweedfs, bp-openbao]
+    wave: present
+  # ---- Slot 64 — bp-machine-operations (INF-160): the inventory and the
+  # scans of the platform's own nodes. OpenBao holds the binding of its
+  # evidence bucket, bp-object-bucket (63) makes the bucket and writes the
+  # binding, and bp-secrets-store-csi installs the kind SecretProviderClass
+  # and the driver that mounts it.
+  - slot: 64
+    name: bp-machine-operations
+    depends_on: [bp-openbao, bp-object-bucket, bp-secrets-store-csi]
     wave: present
 
   # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.

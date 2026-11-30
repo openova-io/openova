@@ -411,8 +411,10 @@ rules:
   # scores a cluster only with that cluster's object; without this rule the
   # informer is refused and every score stays null. Read-only: the policy
   # chart renders the object and nothing in the cluster edits it.
+  # CMP-081 — the ComplianceDecision objects, read-only too: catalyst-api writes
+  # them to Git, and each region's Kustomization applies them.
   - apiGroups: ["compliance.openova.io"]
-    resources: ["compliancemodels"]
+    resources: ["compliancemodels", "compliancedecisions"]
     verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────

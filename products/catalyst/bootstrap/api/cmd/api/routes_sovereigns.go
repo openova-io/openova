@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
@@ -20,14 +22,10 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// rest of /k8s/* so RequireSession gates the upgrade handshake
 	// the same way it gates the SSE/REST surface.
 	rg.Get("/api/v1/sovereigns/{id}/k8s/logs/{ns}/{pod}/{container}", h.HandleK8sLogs)
-	// EPIC-4 X2+E (#1099) — exec session creation (Guacamole),
-	// exec WebSocket fallback (X1-style), session list + replay.
-	// Tier-developer or higher for create + WS fallback;
-	// tier-admin or higher for list; admin/owner for replay.
-	rg.Post("/api/v1/sovereigns/{id}/k8s/exec/{ns}/{pod}/{container}/session", h.HandleK8sExecSession)
+	// EPIC-4 E2 (#1099) — the pod shell: the console opens this exec
+	// WebSocket directly (ACC-101). Tier-developer or higher; a request
+	// with no claims is refused inside the handler.
 	rg.Get("/api/v1/sovereigns/{id}/k8s/exec/{ns}/{pod}/{container}", h.HandleK8sExecWebSocket)
-	rg.Get("/api/v1/sovereigns/{id}/sessions", h.HandleK8sSessionsList)
-	rg.Get("/api/v1/sovereigns/{id}/sessions/{sessionId}/replay", h.HandleK8sSessionReplay)
 	// Wave 5.69b (#2375, EPIC #1099 #1097) — Sovereign-console
 	// sidebar-entries derived from installed Blueprints'
 	// spec.consoleUI.sidebarEntry (Wave 5.69 CRD field, #2370).
@@ -44,26 +42,6 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// the console renders is the sidebar-entries GET above.
 	rg.Get("/api/v1/sovereigns/{id}/console-ui/sidebar-overrides", h.HandleConsoleUISidebarOverridesGet)
 	rg.Put("/api/v1/sovereigns/{id}/console-ui/sidebar-overrides", h.HandleConsoleUISidebarOverridesPut)
-	// qa-loop iter-7 Fix #39 — canonical UAT-matrix vocabulary
-	// surface for "issue a remote-shell session". Same business
-	// logic as POST /k8s/exec/.../session but the matrix-canonical
-	// query-param + response-field shape (`sessionId`,
-	// `guacamoleUrl`, `recordingPath`). See
-	// internal/handler/shells_issue.go for the full contract.
-	// Tier-developer or higher (same gate as the underlying
-	// HandleK8sExecSession).
-	rg.Post("/api/v1/sovereigns/{id}/shells/issue", h.HandleShellsIssue)
-	// qa-loop iter-9 Fix #43, Cluster-B (TC-231): canonical
-	// kubectl-style alias for /sessions — items envelope of
-	// recorded shell sessions on the Sovereign. Same handler.
-	rg.Get("/api/v1/sovereigns/{id}/shells/sessions", h.HandleK8sSessionsList)
-	// qa-loop iter-9 Fix #43, Cluster-A (TC-376): canonical
-	// kubectl-style alias for POST /k8s/exec/.../session — issues
-	// a Guacamole session against the named pod's default
-	// container. The handler resolves a default container name
-	// when the URL omits it (matches `kubectl exec POD --`
-	// behaviour).
-	rg.Post("/api/v1/sovereigns/{id}/k8s/pods/{ns}/{pod}/exec", h.HandleK8sExecSession)
 	// qa-loop iter-9 Fix #43, Cluster-B (TC-265): canonical
 	// search-across-kinds endpoint — items envelope of K8s
 	// resources whose name matches `?q=`.
@@ -127,6 +105,9 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/compliance/resource", h.HandleComplianceResource)
 	// The posture routes R1 to R5 and the stream R19 (CMP-045).
 	compliance.Register(rg, h.CompliancePosture())
+	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
+	// approved and revoked by a commit to every region. See internal/compliance/decisions.
+	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)
 	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
 	// compliance aggregators. Falco runtime alerts (C11-008),
 	// Trivy SBOM + CVE reports (C11-010), per-Pod + cluster-wide.

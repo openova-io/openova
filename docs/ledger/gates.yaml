@@ -885,12 +885,13 @@ checks:
 - id: CMP-G09
   title: A waiver needs a second person and ends at expiry by push
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A waiver needs a second person and ends at expiry by push
+  implementation: tests/acceptance/sovereign/internal/suite/check_decisions.go
   delivered_by: CMP-081
 - id: CMP-G10
   title: The waiver flow on the screen with two users (browser)
@@ -1417,32 +1418,35 @@ checks:
 - id: FND-G16
   title: 'Restore: etcd'
   owner: FND
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: true
   needs: []
   proof: running
   asserts: The newest scheduled etcd snapshot in the object store is younger than twice the schedule interval and restores in the form decision record 0036 fixes; the restored store lists the same namespaces as the source.
+  implementation: tests/acceptance/sovereign/internal/suite/check_restore_etcd.go
   delivered_by: FND-185
 - id: FND-G17
   title: 'Restore: database'
   owner: FND
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The newest scheduled backup of one platform database restores into a scratch cluster, and a row written before the backup is read there.
+  implementation: tests/acceptance/sovereign/internal/suite/check_restore_database.go
   delivered_by: FND-185
 - id: FND-G18
   title: 'Restore: Git'
   owner: FND
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The newest bundle of one repository restores into an empty scratch repository whose head commit equals the source's at bundle time.
+  implementation: tests/acceptance/sovereign/internal/suite/check_restore_git.go
   delivered_by: FND-185
 - id: FND-G19
   title: Observability
@@ -1606,7 +1610,7 @@ checks:
   title: Host vulnerability reports
   owner: INF
   state: expected-fail
-  runs_in: [local, cloud]
+  runs_in: [cloud]
   destructive: false
   needs: []
   proof: running

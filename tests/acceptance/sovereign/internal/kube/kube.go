@@ -6,14 +6,14 @@
 // `cat` of catalyst-api's session signer when the console session is renewed,
 // suite/signin.go, kept in memory only), and
 // `create`, `apply`, `wait`, `delete` and `rollout status` in gate checks AIP-G06, CMP-G01,
-// SEC-G01, SEC-G02, SEC-G07, CTL-G04, CTL-G07, INF-G01, INF-G02, NET-G06, NET-G10 and NET-G18 only. It never patches — every other mutation of the
+// FND-G16, FND-G17, FND-G18, SEC-G01, SEC-G02, SEC-G07, CTL-G04, CTL-G07, INF-G01, INF-G02, NET-G06, NET-G10 and NET-G18 only. It never patches — every other mutation of the
 // Sovereign goes through the console API the way a sovereign-admin would.
 // A run in self (suite/report.go) also applies one object, the conformance
 // report, with `apply`.
 // SEC-G07 (suite/check_sec_scope.go) stores nothing: its `create` and `apply`
 // are server-side dry runs, its `create token` returns a token of 10 minutes
 // that is not stored, and its one `exec` in an OpenBao server pod logs in,
-// reads two paths with the output thrown away and revokes its token. Eleven gate checks
+// reads two paths with the output thrown away and revokes its token. Fourteen gate checks
 // write to a cluster. AIP-G06 (suite/check_aip_g06.go) creates one dial Pod in the
 // namespace default of the primary region with the Dialer of check_policy_dials.go,
 // runs nc in it with `exec`, and deletes it. NET-G18 (suite/check_network_full_size.go) creates a namespace of its
@@ -35,7 +35,18 @@
 // deletes that namespace. SEC-G01 and SEC-G02 (suite/sec_probe.go) create a
 // namespace of their own in every region and one probe Pod per control-plane
 // node in it, SEC-G01 also one Secret; they run a script that only reads in
-// each Pod with `exec`, and delete that namespace.
+// each Pod with `exec`, and delete that namespace. The restore drills FND-G16,
+// FND-G17 and FND-G18 (suite/check_restore_etcd.go, check_restore_database.go
+// and check_restore_git.go) each create a namespace of their own, read their
+// Pod's output with `logs`, and delete that namespace and wait until it is
+// gone. FND-G16 creates one Pod per region on a control-plane node that mounts
+// /etc/rancher/k3s read-only and restores the newest etcd snapshot into an etcd
+// of its own, which it lists with `exec`. FND-G17 reads the object-store key
+// Secret of one database Cluster with `get secret`, creates a copy of it and one
+// Cluster that recovers the newest backup, and runs one read-only SELECT in
+// both primaries with `exec`. FND-G18 reads the key Secret of the Git bundle
+// CronJob, creates a copy of it and one Pod that clones the newest bundle. On
+// the way into a copy the check holds the key values in memory only.
 //
 // A Region with a Retry policy retries a call that got no answer or an answer
 // that means "try again" (package retry). Only the discovery sets it, for the

@@ -12,7 +12,8 @@
 #            of the first cloud (PROVIDER below; any case)
 #   ACC-GD5  platform/guacamole/chart/values.yaml, platform/k8s-ws-proxy/chart/values.yaml: lines
 #            that start, after spaces, with "tag:"
-#   ACC-GD6  files under products: lines with synthesizeSession, GuacamoleClient or HandleShellsIssue
+#   ACC-GD6  files under products: lines with synthesizeSession, GuacamoleClient or HandleShellsIssue;
+#            a hard zero since ACC-109 deleted that code: the baseline holds no count for it
 #   ACC-GD7  products/catalyst/bootstrap/api/internal/handler/k8s_exec*.go and .../accessintent/*.go:
 #            each line "if claims == nil" when it, the next line or the one after holds "return true"
 #   ACC-GD8  docs/ARCHITECTURE.md and files under platform/guacamole: lines with "recording to
@@ -29,9 +30,9 @@
 #    "allow": [{"metric": "<metric>", "path": "<repository path>", "count": 1,
 #               "reason": "<ten characters or more>", "owner": "<area prefix, three capital letters>"}]}
 # A path absent from a metric is allowed zero. An allow entry's count is subtracted first;
-# ACC-GD1 and ACC-GD2 take none. Exit 1 when a count is above its entry, when an entry is above
-# the count (lower the baseline in the same change), or when an allow entry is above the count or
-# malformed; exit 2 when the checkout or the baseline cannot be read or the arguments are wrong
+# ACC-GD1, ACC-GD2 and ACC-GD6 take none. Exit 1 when a count is above its entry, when an entry is
+# above the count (lower the baseline in the same change), when an allow entry is above the count or
+# malformed, or when the baseline holds a count for a hard zero; exit 2 when the checkout or the baseline cannot be read or the arguments are wrong
 # (nothing was judged); exit 0 otherwise. A judgement prints <metric>=<total> per metric, the
 # total before the allow entries.
 #   bash scripts/check-access-guards.sh [--root <dir>]   judge the checkout (default: this one)
@@ -60,7 +61,8 @@ TITLE = dict(zip(METRICS, ("no timer drives the gateway", "no administrator perm
     "access images are pinned by digest", "the fabricated session code does not return",
     "no route in the exec and access handlers passes without claims",
     "documents do not claim recording before it is proven")))
-NO_ALLOW = ("ACC-GD1", "ACC-GD2")
+HARD_ZERO = ("ACC-GD6",)               # no count in the baseline and no allow entry (ACC-109)
+NO_ALLOW = ("ACC-GD1", "ACC-GD2") + HARD_ZERO
 # Each of these must exist, or nothing is judged. The accessintent folder does not exist yet.
 REQUIRED = (GUAC_TEMPLATES, PROXY_TEMPLATES, GUAC_VALUES, PROXY_VALUES, "products", HANDLER, ARCH)
 OWNER = re.compile(r"^[A-Z]{3}$")
@@ -222,7 +224,8 @@ def read_baseline(root):
             raise Unreadable("%s: counts.%s must map a path to a whole number of 1 or more" % (BASELINE, metric))
     if not isinstance(doc.get("allow"), list):
         raise Unreadable("%s: allow must be a list" % BASELINE)
-    return (counts, doc["allow"]) + check_allow(doc["allow"])
+    good, fails = check_allow(doc["allow"])
+    return counts, doc["allow"], good, fails + ["%s is a hard zero: the baseline may hold no count for it (%s)" % (m, ", ".join(sorted(counts[m]))) for m in HARD_ZERO if counts[m]]
 def net(have, allow):
     """(metric -> path -> count after the allow entries, failure lines for allow entries above the count)."""
     out = {metric: {p: len(lines) for p, lines in have[metric].items()} for metric in METRICS}
@@ -293,7 +296,6 @@ PROVIDER_WORD = "h" + "cloud"          # kept apart, see PROVIDER above
 SEED_JOB = GUAC_TEMPLATES + "/seed-job.yaml"
 DAEMON = PROXY_TEMPLATES + "/daemonset.yaml"
 EXEC = HANDLER + "/k8s_exec.go"
-SHELLS = HANDLER + "/shells_issue.go"
 GREADME = GUAC + "/README.md"
 FIXTURE = {
     SEED_JOB: "apiVersion: batch/v1\nkind: Job\n---\napiVersion: batch/v1\nkind: CronJob\nspec:\n"
@@ -311,11 +313,9 @@ FIXTURE = {
     "platform/other/values.yaml": "tag: x\nstorageClass: %s-volumes\nkind: CronJob\n" % PROVIDER_WORD,
     EXEC: "package handler\n\nfunc a(claims *C) bool {\n\tif claims == nil {\n\t\treturn true\n\t}\n"
           "\treturn false\n}\n\nfunc b(claims *C) bool {\n\tif claims == nil {\n\t\t// open\n\t\treturn true\n\t}\n"
-          "\treturn false\n}\n\nfunc c(claims *C) bool {\n\tif claims == nil {\n\t\treturn false\n\t}\n\treturn true\n}\n"
-          "\ntype GuacamoleClient interface{}\n\nfunc synthesizeSession() {}\n",
+          "\treturn false\n}\n\nfunc c(claims *C) bool {\n\tif claims == nil {\n\t\treturn false\n\t}\n\treturn true\n}\n",
     HANDLER + "/k8s_exec_ws.go": "package handler\n",
     HANDLER + "/other.go": "package handler\n\nfunc d(claims *C) bool {\n\tif claims == nil {\n\t\treturn true\n\t}\n\treturn false\n}\n",
-    SHELLS: "package handler\n\n// HandleShellsIssue issues a shell.\nfunc HandleShellsIssue() { synthesizeSession() }\n",
     "core/cmd/x/main.go": "package main\n\ntype GuacamoleClient struct{}\n",
     ARCH: "# Architecture\n\n## 1. Access\n\nRecordings on SeaweedFS are kept.\n\n## 2. Later\n\n"
           "> State: target. Decision: ADR-0033\n\nTarget, not built. Full session recording to SeaweedFS.\n\n"
@@ -332,7 +332,7 @@ EXPECT = {
     "ACC-GD3": (2, {SEED_JOB: 2}),
     "ACC-GD4": (3, {GUAC_VALUES: 1, GUAC + "/chart/Chart.yaml": 1, PROXY + "/README.md": 1}),
     "ACC-GD5": (3, {GUAC_VALUES: 2, PROXY_VALUES: 1}),
-    "ACC-GD6": (4, {EXEC: 2, SHELLS: 2}),
+    "ACC-GD6": (0, {}),
     "ACC-GD7": (2, {EXEC: 2}),
     "ACC-GD8": (4, {ARCH: 2, GREADME: 1, GUAC + "/blueprint.yaml": 1}),
 }
@@ -402,10 +402,11 @@ def self_test():
         ("ACC-GD5", "an allow entry covers a tag line", both(more_tag, allow(entry())), False, None, 0, "ACC-GD5=4"),
         ("ACC-GD5", "a tag line that left fails until the baseline is lowered", less_tag, False, None, 1, "FAIL ACC-GD5: %s has 1, the baseline still says 2" % GUAC_VALUES),
         ("ACC-GD6", "the fabricated session name in a new file under products fails", add("products/console/src/session.ts", "const s = synthesizeSession()\n"), False, None, 1, "FAIL ACC-GD6: products/console/src/session.ts has 1, the baseline allows 0"),
-        ("ACC-GD6", "a name outside products is not counted", add("core/cmd/x/more.go", "package main\n\nfunc HandleShellsIssue() {}\n"), False, None, 0, "ACC-GD6=4"),
-        ("ACC-GD6", "a file that git ignores is not read", ignore("products/build/out.js", "GuacamoleClient\n"), False, None, 0, "ACC-GD6=4"),
-        ("ACC-GD6", "a folder named node_modules is never read", add("products/ui/node_modules/m/i.js", "synthesizeSession()\n"), False, None, 0, "ACC-GD6=4"),
-        ("ACC-GD6", "a deleted file that left fails until the baseline is lowered", drop(SHELLS), False, None, 1, "FAIL ACC-GD6: %s has 0, the baseline still says 2" % SHELLS),
+        ("ACC-GD6", "a name outside products is not counted", add("core/cmd/x/more.go", "package main\n\nfunc HandleShellsIssue() {}\n"), False, None, 0, "ACC-GD6=0"),
+        ("ACC-GD6", "a file that git ignores is not read", ignore("products/build/out.js", "GuacamoleClient\n"), False, None, 0, "ACC-GD6=0"),
+        ("ACC-GD6", "a folder named node_modules is never read", add("products/ui/node_modules/m/i.js", "synthesizeSession()\n"), False, None, 0, "ACC-GD6=0"),
+        ("ACC-GD6", "a baseline count that covers the name fails: ACC-GD6 is a hard zero", both(add(EXEC + ".x", "GuacamoleClient\n"), baseline(lambda doc: doc["counts"]["ACC-GD6"].__setitem__(EXEC + ".x", 1))), False, None, 1, "ACC-GD6 is a hard zero: the baseline may hold no count for it (%s.x)" % EXEC),
+        ("ACC-GD6", "ACC-GD6 takes no allow entry", both(add(EXEC + ".x", "GuacamoleClient\n"), allow(entry(metric="ACC-GD6", path=EXEC + ".x"))), False, None, 1, "ACC-GD6 takes no allow entry"),
         ("ACC-GD7", "one more route that passes without claims fails", edit(EXEC, "\t\treturn false\n\t}\n", "\t\treturn true\n\t}\n"), False, None, 1, "FAIL ACC-GD7: %s has 3, the baseline allows 2" % EXEC),
         ("ACC-GD7", "a new file of the access intent package that passes without claims fails", add(INTENT + "/grant.go", "package accessintent\n\nfunc g(claims *C) bool {\n\tif claims == nil { return true }\n\treturn false\n}\n"), False, None, 1, "FAIL ACC-GD7: %s/grant.go has 1, the baseline allows 0" % INTENT),
         ("ACC-GD7", "a return true three lines after the nil check is not counted", add(HANDLER + "/k8s_exec_far.go", "package handler\n\nfunc f(claims *C) bool {\n\tif claims == nil {\n\t\tx()\n\t\ty()\n\t\treturn true\n\t}\n\treturn false\n}\n"), False, None, 0, "ACC-GD7=2"),

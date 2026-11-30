@@ -153,3 +153,35 @@ metadata:
   name: hook-empty-value
   namespace: app-prod
   annotations: {helm.sh/hook: ""}
+# 13. Not judged: a runner Job of bp-machine-operations, kind Job in
+#     machine-ops with the operations controller's own label. Judged and
+#     denied: a plain Job of machine-ops, the label on a Deployment of
+#     machine-ops, and the label on a Job of another namespace.
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: mr-0123456789abcdef
+  namespace: machine-ops
+  labels: {app.kubernetes.io/name: machine-runner, app.kubernetes.io/managed-by: machine-controller-operations}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: plain-job
+  namespace: machine-ops
+  labels: {app.kubernetes.io/name: machine-runner}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: runner-labelled-deployment
+  namespace: machine-ops
+  labels: {app.kubernetes.io/managed-by: machine-controller-operations}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: runner-labelled-job
+  namespace: app-prod
+  labels: {app.kubernetes.io/managed-by: machine-controller-operations}

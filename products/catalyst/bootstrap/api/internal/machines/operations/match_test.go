@@ -139,7 +139,8 @@ func TestScanRunEndsWithTheMatchAndWritesTheVulnerabilityReport(t *testing.T) {
 		}
 	}
 	pod := job.Spec.Template.Spec
-	if job.Labels[LabelTask] != runner.TaskMatch || job.Annotations[AnnotationRun] != ns+"/r1" || pod.NodeName != "" || *pod.AutomountServiceAccountToken ||
+	if job.Labels[LabelTask] != runner.TaskMatch || job.Labels["app.kubernetes.io/managed-by"] != "machine-controller-operations" ||
+		job.Annotations[AnnotationRun] != ns+"/r1" || pod.NodeName != "" || *pod.AutomountServiceAccountToken ||
 		pod.HostNetwork || pod.HostPID || !*pod.SecurityContext.RunAsNonRoot || *pod.SecurityContext.RunAsUser != MatchUser || len(pod.Containers) != 1 {
 		t.Fatalf("the match Job is not a central runner Job: labels %v, pod %+v", job.Labels, pod)
 	}
@@ -153,6 +154,10 @@ func TestScanRunEndsWithTheMatchAndWritesTheVulnerabilityReport(t *testing.T) {
 		"--evidence-region=region-1 --evidence-bucket=machine-evidence --evidence-prefix=_match/r1/ --db-repository=registry.example/trivy-db:2"
 	if strings.Join(c.Args, " ") != wantArgs || c.SecurityContext.Privileged != nil || !*c.SecurityContext.ReadOnlyRootFilesystem || *c.SecurityContext.AllowPrivilegeEscalation {
 		t.Fatalf("the match container: args %q, security %+v", strings.Join(c.Args, " "), c.SecurityContext)
+	}
+	// The policy resource-requests denies a Job whose container requests no cpu or no memory.
+	if cpu, mem := c.Resources.Requests[corev1.ResourceCPU], c.Resources.Requests[corev1.ResourceMemory]; cpu.String() != "100m" || mem.String() != "512Mi" {
+		t.Fatalf("the match container requests %v, want cpu 100m and memory 512Mi", c.Resources.Requests)
 	}
 	if _, err := runner.ParseArgs(c.Args); err != nil {
 		t.Fatalf("the runner refuses the arguments of the match Job: %v", err)

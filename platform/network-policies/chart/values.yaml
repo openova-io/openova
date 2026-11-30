@@ -19,3 +19,11 @@ enabled: true
 # value stops the render. The rule template of an allow file and the rule
 # for later namespaces are in templates/allow/_README.tpl.
 enforcedNamespaces: []
+
+# This region's own registry host, as pods resolve it (contract C5,
+# LOCAL_REGISTRY_HOST), without a scheme or a port. An allow file names it
+# for the pods of its namespace that fetch an artifact from the registry
+# themselves (templates/allow/machine-ops.yaml: the vulnerability database of
+# the match Jobs), on port 443. Empty (the default): no allow file names a
+# registry. Image pulls are made by the node and need no allow rule.
+registryHost: ""

@@ -51,6 +51,8 @@ spec:
       expression: "!(object.kind == 'Service' && object.metadata.?name.orValue('').startsWith('test-service-delete-me-'))"
     - name: exclude-helm-hooks
       expression: "!('helm.sh/hook' in object.metadata.?annotations.orValue({}))"
+    - name: exclude-machine-runner-jobs
+      expression: "!(object.kind == 'Job' && object.metadata.?namespace.orValue('') == 'machine-ops' && object.metadata.?labels.orValue({})[?'app.kubernetes.io/managed-by'].orValue('') == 'machine-controller-operations')"
   variables:
     - name: labels
       expression: object.metadata.?labels.orValue({})

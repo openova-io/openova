@@ -225,7 +225,7 @@ name: bp-stalwart-tenant
 #   The fallback and the CRD gate are gone in SEC-249: the chart runs only on
 #   the host (SEC-242), whose cert-manager writes `stalwart.tls.secretName`;
 #   the chart makes no key material (tests/tls-render.sh).
-version: 0.1.19
+version: 0.1.20
 appVersion: "0.15.5"
 description: |
   Catalyst Blueprint scratch chart for a per-Org (per-vcluster) dedicated
