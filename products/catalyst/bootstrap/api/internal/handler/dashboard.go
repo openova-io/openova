@@ -271,7 +271,7 @@ func (h *Handler) GetDashboardTreemap(w http.ResponseWriter, r *http.Request) {
 		// absent. Treat as nil and the utilization path emits null.
 		podMetrics, _, _ := h.k8sCache.List(cid, "podmetrics", labels.Everything())
 		// Wave 2 Family D (treemap fan-out): the chart helpers stamp the
-		// canonical `catalyst.openova.io/{family,vcluster-role}` labels on
+		// canonical `catalyst.openova.io/family` label on
 		// the host Namespace, NOT on individual Pods. Likewise
 		// `openova.io/region` is a Node label, not a Pod label. Without
 		// enrichment, family/vcluster grouping collapses every Pod into
@@ -342,7 +342,7 @@ type podRow struct {
 	family      string  // catalyst.openova.io/family (default "other")
 	cluster     string  // cluster id (single-Sovereign per page today)
 	region      string  // openova.io/region label value (e.g. hz-hel-rtz-prod); empty on single-region
-	vcluster    string  // the vCluster block this pod belongs to: the host namespace's openova.io/organization value when that namespace hosts a vCluster (per-Org, #5932), else the legacy catalyst.openova.io/vcluster-role value; empty for host pods
+	vcluster    string  // the vCluster block this pod belongs to: the Organization of a namespace observed to host a vCluster (per-Org, #5932); empty for host pods
 	// org is the owning Organization, resolved from the pod's namespace
 	// `openova.io/organization` (or `catalyst.openova.io/organization`)
 	// label — the single join key across compliance/RBAC/billing
@@ -375,9 +375,9 @@ type podRow struct {
 // the health numerator). PVCs are matched by namespace + claim name
 // from each pod's spec.volumes[].
 //
-// Wave 2 Family D enrichment: the canonical `catalyst.openova.io/{family,
-// vcluster-role}` labels live on the host Namespace (set by bp-{mgmt,
-// dmz,rtz}-vcluster + chart helpers in platform/_template) and
+// Wave 2 Family D enrichment: the canonical `catalyst.openova.io/family`
+// label lives on the host Namespace (set by chart helpers in
+// platform/_template) and
 // `openova.io/region` is a Node label (stamped by Hetzner cloud-init).
 // When the caller passes the cluster's Namespaces + Nodes we join them
 // onto each Pod so family/vcluster/region grouping fans out beyond the
@@ -478,8 +478,7 @@ func buildPodRows(pods, pvcs, podMetrics, namespaces, nodes, replicaSets []*unst
 		key := m.GetNamespace() + "/" + m.GetName()
 		metricsByKey[key] = m
 	}
-	// Namespace-label join keys: bp-{mgmt,dmz,rtz}-vcluster stamp
-	// `catalyst.openova.io/vcluster-role` and chart helpers stamp
+	// Namespace-label join key: chart helpers stamp
 	// `catalyst.openova.io/family` on the host Namespace.
 	nsByName := map[string]*unstructured.Unstructured{}
 	for _, ns := range namespaces {
@@ -502,7 +501,7 @@ func buildPodRows(pods, pvcs, podMetrics, namespaces, nodes, replicaSets []*unst
 
 	out := make([]podRow, 0, len(pods))
 	for _, p := range pods {
-		// Derive family + vcluster-role from the pod's Namespace, then
+		// Derive family from the pod's Namespace, then
 		// fall back to pod-level labels (which a handful of charts like
 		// mimir _do_ set in their _helpers.tpl). When both are absent
 		// dimensionKey produces "other" / "host" buckets so the cell is
@@ -519,47 +518,13 @@ func buildPodRows(pods, pvcs, podMetrics, namespaces, nodes, replicaSets []*unst
 			family = "other"
 		}
 		// UAT row 103 — "a per-Org vCluster block contains ONLY that
-		// Organization's workloads". When the namespace HAS an Organization
-		// identity, the runtime-derived per-Org block (vclustersFromRuntime,
-		// which resolves to that Org's slug) WINS over the legacy
-		// `catalyst.openova.io/vcluster-role` label.
-		//
-		// Precedence is the whole bug. That legacy label's value space is a
-		// ROLE — mgmt / dmz / rtz — which is shared BY CONSTRUCTION across
-		// every namespace that carries it, so reading it first files two
-		// different Organizations' synced pods into ONE block named after the
-		// role. That is cross-Org leakage into another Org's block, i.e. the
-		// exact clause row 103 asserts, and it is silent: the layer renders a
-		// plausible block instead of failing. #5932 added the per-Org signal
-		// but only as a LAST resort, so any namespace still carrying the role
-		// label kept the collapsing behaviour.
-		//
-		// This is not dead code being tidied: platform/bp-{mgmt,dmz,rtz}-
-		// vcluster/chart/templates/namespace.yaml still stamp the label (:28,
-		// :27, :23) and clusters/omantel.omani.works/bootstrap-kit/
-		// kustomization.yaml:53 still lists slot 54, so a live estate can hold
-		// both labels at once.
-		//
-		// The role label is KEPT as the fallback for a namespace with no
-		// Organization identity, so a pre-#4325 estate that legitimately groups
-		// by role is unchanged.
-		vcluster := ""
-		if labelOr(nsLabels, "openova.io/organization", "catalyst.openova.io/organization") != "" {
-			vcluster = vclusterByNS[p.GetNamespace()]
-		}
-		if vcluster == "" {
-			vcluster = stringLabel(p, "catalyst.openova.io/vcluster-role", "")
-		}
-		if vcluster == "" {
-			vcluster = nsLabels["catalyst.openova.io/vcluster-role"]
-		}
-		// #5932: neither label exists on a per-Org vCluster, so without
-		// this fallback EVERY pod bucketed to "host" and the vCluster
-		// layer rendered one undifferentiated block. See
-		// vclustersFromRuntime for why the runtime signal is the join key.
-		if vcluster == "" {
-			vcluster = vclusterByNS[p.GetNamespace()]
-		}
+		// Organization's workloads". The block is the runtime-derived one
+		// (vclustersFromRuntime): a namespace observed to host a vCluster
+		// names its block after that Organization, so two Organizations
+		// never share a block. NET-224 — the join on the tier label
+		// `catalyst.openova.io/vcluster-role` (mgmt / dmz / rtz, shared BY
+		// CONSTRUCTION across Organizations) is deleted with the tiers.
+		vcluster := vclusterByNS[p.GetNamespace()]
 		// Derive region: pod-level label wins, then Namespace label,
 		// then the pod's host Node's region labels. Empty falls back
 		// to cluster-id in dimensionKey so single-region/single-cluster
@@ -897,9 +862,8 @@ func dimensionKey(r podRow, dim string) (string, string) {
 	case "vcluster":
 		// vCluster name is resolved in buildPodRows: an Org-identified
 		// namespace that hosts a vCluster names its block after the
-		// Organization (so two Orgs never share a block — UAT row 103);
-		// a namespace with no Org identity falls back to the legacy
-		// `catalyst.openova.io/vcluster-role` label. Pods OUTSIDE any
+		// Organization (so two Orgs never share a block — UAT row 103).
+		// Pods OUTSIDE any
 		// vCluster (the bootstrap-kit host workloads) bucket under
 		// "host" so they're visible, not silently dropped.
 		if r.vcluster != "" {

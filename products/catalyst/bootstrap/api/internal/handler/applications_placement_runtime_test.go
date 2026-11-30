@@ -277,8 +277,8 @@ func TestPlacementRuntime_LoftSyncedGrafana_BpPrefixed_TwoRegions(t *testing.T) 
 		if tgt.Role != bpv1.DataRolePrimary {
 			t.Fatalf("bp-grafana target %+v: role %q want Primary (stateless multi-region)", tgt, tgt.Role)
 		}
-		if tgt.VCluster != "mgmt" {
-			t.Fatalf("bp-grafana target %+v: vcluster %q want mgmt (loft host ns)", tgt, tgt.VCluster)
+		if tgt.VCluster != "" {
+			t.Fatalf("bp-grafana target %+v: vcluster %q want empty (NET-224: a host namespace names no tier)", tgt, tgt.VCluster)
 		}
 		regions[tgt.Region] = true
 	}

@@ -682,15 +682,14 @@ func (h *Handler) clusterRegionMap(urlID string) map[string]string {
 	return out
 }
 
-// placementOccupancy is the per-(region × cluster × vcluster) live presence
+// placementOccupancy is the per-(region × cluster) live presence
 // of a component's workloads, accumulated across the fan-out. Role is
 // inferred at the end from the cnpg signals; `anyCNPG`/`anyPrimary`/
 // `anyReplica` capture the CNPG instance-role labels we observed for this
 // occupancy.
 type placementOccupancy struct {
-	region   string
-	cluster  string
-	vcluster string
+	region  string
+	cluster string
 
 	anyCNPG    bool
 	anyPrimary bool // observed a cnpg primary instance here
@@ -699,8 +698,8 @@ type placementOccupancy struct {
 
 // derivePlacementTargets is the core: fan out across every registered
 // cluster, list its Pods + Namespaces + Nodes, keep the Pods that belong to
-// `name`, and collapse them into one PlacementTarget per (region × cluster
-// × vcluster) the component actually occupies, with an HONEST role.
+// `name`, and collapse them into one PlacementTarget per (region × cluster)
+// the component actually occupies (NET-224: no tier), with an HONEST role.
 // #6015: it additionally REPORTS which of this deployment's clusters it could
 // read. The `continue` on a List error below is still the right rendering
 // behaviour (show N-1 regions rather than nothing), but silently degrading the
@@ -725,7 +724,7 @@ func (h *Handler) derivePlacementTargets(ident componentWorkloadIdentity, declar
 	}
 
 	cov := placementRuntimeCoverage{}
-	// key = region|cluster|vcluster → occupancy.
+	// key = region|cluster → occupancy.
 	occ := map[string]*placementOccupancy{}
 	for _, cid := range clusterIDs {
 		owned := clusterOwnedByDeployment(cid, primaryID, depID, fqdn)
@@ -754,11 +753,10 @@ func (h *Handler) derivePlacementTargets(ident componentWorkloadIdentity, declar
 				continue
 			}
 			region := podRegion(p, nsByName, nodeByName, clusterRegion[cid])
-			vcluster := podVCluster(p, nsByName)
-			key := region + "|" + cid + "|" + vcluster
+			key := region + "|" + cid
 			o := occ[key]
 			if o == nil {
-				o = &placementOccupancy{region: region, cluster: cid, vcluster: vcluster}
+				o = &placementOccupancy{region: region, cluster: cid}
 				occ[key] = o
 			}
 			if role := cnpgInstanceRole(p); role != "" {
@@ -796,9 +794,8 @@ func (h *Handler) derivePlacementTargets(ident componentWorkloadIdentity, declar
 	targets := make([]bpv1.PlacementTarget, 0, len(occ))
 	for _, o := range occ {
 		t := bpv1.PlacementTarget{
-			Region:   o.region,
-			Cluster:  o.cluster,
-			VCluster: o.vcluster,
+			Region:  o.region,
+			Cluster: o.cluster,
 		}
 		switch {
 		case anyCNPG && o.anyPrimary:
@@ -939,26 +936,6 @@ func podRegion(p *unstructured.Unstructured, nsByName, nodeByName map[string]*un
 		}
 	}
 	return clusterCloudRegion
-}
-
-// podVCluster derives the vCluster tier a Pod sits in (mgmt|dmz|rtz, or ""
-// for host-placed). For a loft-synced Pod the host namespace IS the tier
-// (mgmt/dmz/rtz) and the loft annotation confirms it; otherwise the host
-// namespace's catalyst.openova.io/vcluster-role label carries it (same join
-// buildPodRows uses). Empty = host-placed (no vCluster).
-func podVCluster(p *unstructured.Unstructured, nsByName map[string]*unstructured.Unstructured) string {
-	hostNS := p.GetNamespace()
-	for _, tier := range vClusterHostSyncNamespaces {
-		if hostNS == tier {
-			return tier
-		}
-	}
-	if ns, ok := nsByName[hostNS]; ok {
-		if v := ns.GetLabels()["catalyst.openova.io/vcluster-role"]; v != "" {
-			return v
-		}
-	}
-	return ""
 }
 
 // cnpgInstanceRole returns the CNPG instance role of a Pod (primary|replica)

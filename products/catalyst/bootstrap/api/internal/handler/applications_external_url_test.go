@@ -175,39 +175,32 @@ func TestLookupExternalURL_MatchRules(t *testing.T) {
 			want:            "",
 		},
 		{
-			// #3931 — post-#3642 the app moved INTO the mgmt vCluster: its HR
-			// still declares targetNamespace `gitea`, but the syncer mirrors the
-			// HTTPRoute onto the HOST in the `mgmt` sync namespace (keeping the
-			// route's plain name `gitea`). The host-side lookup must search the
-			// mgmt sync namespace even though it differs from targetNamespace.
-			name: "mgmt-vcluster synced route resolves via sync namespace",
+			// #3931 widened the lookup to the tier vCluster sync namespace `mgmt`
+			// (#3642). NET-224 — the tiers are gone: a route in `mgmt` no longer
+			// fronts an app whose targetNamespace is `gitea`.
+			name: "former mgmt sync namespace no longer resolves (NET-224)",
 			routes: []*unstructured.Unstructured{
 				newHTTPRoute("mgmt", "gitea", "gitea.hw171.omantel.biz", "gitea-http"),
 			},
 			targetNamespace: "gitea",
 			releaseName:     "gitea",
-			want:            "https://gitea.hw171.omantel.biz",
+			want:            "",
 		},
 		{
-			// #3931 — the same widening must work via the hostname-leftmost
-			// label rule (openbao's route on the host carries host bao.<fqdn>?
-			// no — openbao keeps `openbao.<fqdn>`; use a name-divergent case:
-			// route mirrored as `guacamole-server` in mgmt, releaseName
-			// `guacamole`).
-			name: "mgmt-vcluster synced route resolves via hostname label",
+			// NET-224 — nor through the hostname-leftmost label rule: a route
+			// mirrored as `guacamole-server` into `mgmt` fronts nothing.
+			name: "former mgmt sync namespace no longer resolves via hostname label (NET-224)",
 			routes: []*unstructured.Unstructured{
 				newHTTPRoute("mgmt", "guacamole-server", "guacamole.hw171.omantel.biz", "guacamole-server"),
 			},
 			targetNamespace: "guacamole",
 			releaseName:     "guacamole",
-			want:            "https://guacamole.hw171.omantel.biz",
+			want:            "",
 		},
 		{
-			// #3931 — the widening is bounded to the well-known vCluster sync
-			// namespaces (mgmt/dmz/rtz), NOT arbitrary ones. A same-subdomain
-			// route in an UNRELATED namespace stays excluded (the #3150
-			// namespace-filter protection must survive the #3642 fix).
-			name: "unrelated namespace still excluded after mgmt widening",
+			// #3150 — a same-subdomain route in an UNRELATED namespace stays
+			// excluded.
+			name: "unrelated namespace still excluded",
 			routes: []*unstructured.Unstructured{
 				newHTTPRoute("totally-other", "gitea", "gitea.hw171.omantel.biz", "gitea-http"),
 			},
@@ -259,9 +252,9 @@ func TestLookupExternalURL_MatchRules(t *testing.T) {
 	}
 }
 
-// TestRouteNamespaceMatchesApp — #3931. Pure-function coverage for the
-// namespace-widening guard that fixes the #3642 mgmt-vCluster regression
-// without re-opening the #3150 cross-namespace false-positive.
+// TestRouteNamespaceMatchesApp — #3150, NET-224. Pure-function coverage: a
+// route matches only in the app's own namespace; the former tier vCluster
+// sync namespaces (#3642, #3931) no longer widen it.
 func TestRouteNamespaceMatchesApp(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -271,9 +264,9 @@ func TestRouteNamespaceMatchesApp(t *testing.T) {
 	}{
 		{"exact match", "gitea", "gitea", true},
 		{"empty target accepts any (CI / unset)", "anything", "", true},
-		{"mgmt sync namespace accepted for in-vcluster targetNS", "mgmt", "gitea", true},
-		{"dmz sync namespace accepted", "dmz", "someapp", true},
-		{"rtz sync namespace accepted", "rtz", "someapp", true},
+		{"former mgmt sync namespace refused (NET-224)", "mgmt", "gitea", false},
+		{"former dmz sync namespace refused (NET-224)", "dmz", "someapp", false},
+		{"former rtz sync namespace refused (NET-224)", "rtz", "someapp", false},
 		{"arbitrary unrelated namespace rejected", "totally-other", "gitea", false},
 		{"host app in its own namespace still matches", "catalyst-system", "catalyst-system", true},
 	}
