@@ -1,0 +1,102 @@
+# Objective catalyst-api-availability (ADR-0035 O9; FND-205): the Sovereign
+# API answers. 99.5 % of the scrapes of the metrics port of its pods succeed,
+# over 30 days. The indicator is the series up{job='catalyst-api'} that the
+# receiver prometheus/catalyst-api of the collector writes for each API pod
+# (platform/opentelemetry/chart/values.yaml); a region that runs no API pod
+# has no such series, and its ruler records nothing and fires nothing.
+#
+# The rules, evaluated by the ruler of each region on its own data:
+#   slo:objective:ratio            the objective, 0.995
+#   slo:sli_error:ratio_rate<w>    the share of failed scrapes over the window
+#                                  w, for w = 5m, 30m, 1h and 6h
+#   SLOErrorBudgetBurnFast         the budget burns 14.4 times too fast over
+#                                  1h and 5m (2 % of 30 days' budget in one
+#                                  hour); severity critical
+#   SLOErrorBudgetBurnSlow         6 times too fast over 6h and 30m (5 % in
+#                                  six hours); severity warning
+# An alert names the entity it is about with entity_kind and entity_name
+# (ADR-0035 O7) and reaches the bus through the Alertmanager and the alert
+# relay (O6 to O8).
+#
+# The file is YAML in flow style that is JSON once its comment lines are left
+# out, so that the standard-library test of the acceptance suite reads it
+# (tests/acceptance/sovereign/internal/suite/check_observability_objectives_test.go),
+# as it reads the dial table policy-dials.yaml. A comment is a whole line that
+# starts with #. One objective per file; the file name is the objective's name.
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "slo-catalyst-api-availability",
+    "namespace": "mimir",
+    "labels": {
+      "catalyst.openova.io/component": "objective",
+      "catalyst.openova.io/slo": "catalyst-api-availability"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "slo-catalyst-api-availability",
+        "interval": "1m",
+        "rules": [
+          {
+            "record": "slo:objective:ratio",
+            "expr": "vector(0.995)",
+            "labels": {"slo": "catalyst-api-availability"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate5m",
+            "expr": "1 - avg(avg_over_time(up{job='catalyst-api'}[5m]))",
+            "labels": {"slo": "catalyst-api-availability"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate30m",
+            "expr": "1 - avg(avg_over_time(up{job='catalyst-api'}[30m]))",
+            "labels": {"slo": "catalyst-api-availability"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate1h",
+            "expr": "1 - avg(avg_over_time(up{job='catalyst-api'}[1h]))",
+            "labels": {"slo": "catalyst-api-availability"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate6h",
+            "expr": "1 - avg(avg_over_time(up{job='catalyst-api'}[6h]))",
+            "labels": {"slo": "catalyst-api-availability"}
+          },
+          {
+            "alert": "SLOErrorBudgetBurnFast",
+            "expr": "slo:sli_error:ratio_rate1h{slo='catalyst-api-availability'} > (14.4 * (1 - 0.995)) and slo:sli_error:ratio_rate5m{slo='catalyst-api-availability'} > (14.4 * (1 - 0.995))",
+            "for": "2m",
+            "labels": {
+              "slo": "catalyst-api-availability",
+              "severity": "critical",
+              "namespace": "catalyst-system",
+              "entity_kind": "Deployment",
+              "entity_name": "catalyst-api"
+            },
+            "annotations": {
+              "summary": "The Sovereign API burns its error budget 14.4 times too fast: more than 7.2 % of the scrapes of its pods failed over the last hour and the last 5 minutes."
+            }
+          },
+          {
+            "alert": "SLOErrorBudgetBurnSlow",
+            "expr": "slo:sli_error:ratio_rate6h{slo='catalyst-api-availability'} > (6 * (1 - 0.995)) and slo:sli_error:ratio_rate30m{slo='catalyst-api-availability'} > (6 * (1 - 0.995))",
+            "for": "15m",
+            "labels": {
+              "slo": "catalyst-api-availability",
+              "severity": "warning",
+              "namespace": "catalyst-system",
+              "entity_kind": "Deployment",
+              "entity_name": "catalyst-api"
+            },
+            "annotations": {
+              "summary": "The Sovereign API burns its error budget 6 times too fast: more than 3 % of the scrapes of its pods failed over the last 6 hours and the last 30 minutes."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
