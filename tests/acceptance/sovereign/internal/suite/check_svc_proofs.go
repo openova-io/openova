@@ -41,8 +41,8 @@ import (
 // catalyst.openova.io/ring is "foundation". When it has no such label, it is
 // of the foundation ring when the candidate declares it (by namespace and
 // name) in a slot file of clusters/_template/bootstrap-kit whose number is
-// one of foundationSlots. The charts of proofExempt have no function test
-// yet: their releases are recorded and not judged. Neither is a HelmRelease
+// one of foundationSlots. The releases of proofExempt are recorded and not
+// judged. Neither is a HelmRelease
 // with spec.suspend true, as in check FND-G04: Flux runs no test of a
 // suspended release, and the kit suspends by design the releases a region
 // does not run. A follower region suspends bp-catalyst-platform and the
@@ -64,10 +64,11 @@ const ringLabel = "catalyst.openova.io/ring"
 const foundationSlots = "01 01a 02 02a 03 04 05 05a 06 06a 07 08 09 10 11 12 12a 13 13b 13c 13e 14 15 15a " +
 	"16 16a 16b 16c 16d 17 18 19 26 26b 27 27a 28 49 60 62"
 
-// proofExempt are the Blueprints of the foundation ring whose chart has no
-// function test yet.
+// proofExempt are the Blueprints of the foundation ring whose function test is
+// not judged yet: their chart has none, or (bp-cnpg-pair) its test has not
+// passed on a recorded installation.
 var proofExempt = map[string]bool{
-	"bp-cnpg-pair": true, "bp-continuum": true, "bp-reflector": true,
+	"bp-cnpg-pair": true, "bp-reflector": true,
 	"bp-sealed-secrets": true, "bp-self-sovereign-cutover": true,
 }
 

@@ -136,7 +136,7 @@ spec:
       # single-replica roll deadlock under cutover step-08 (#5022).
       # 1.0.11 (#6760): make-buckets Job -> post-install/post-upgrade Helm hook
       # so `helm upgrade` recreates the immutable Job instead of patch-failing.
-      version: 1.0.16
+      version: 1.0.20
       sourceRef:
         kind: HelmRepository
         name: bp-mimir
@@ -155,3 +155,14 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  # FND-204 (ADR-0035 O7, O8): the alert relay names its Sovereign and its
+  # region in the source of every alert event,
+  # alert-relay/<sovereign-fqdn>/<region-id>, and takes the region as the
+  # cluster of an alert whose rule sets no label cluster. The region is
+  # SOVEREIGN_REGION_CANONICAL_LABEL, which cloud-init writes on every control
+  # plane of every provider. SOVEREIGN_REGION_ID holds the same value, but only
+  # where cloud-init renders the region Kustomization (never on Hetzner).
+  values:
+    alertRelay:
+      sovereignFQDN: "${SOVEREIGN_FQDN}"
+      regionId: "${SOVEREIGN_REGION_CANONICAL_LABEL}"

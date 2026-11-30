@@ -140,12 +140,13 @@ checks:
 - id: ACC-G14
   title: Credential issue is bound to the session identity
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Credential issue is bound to the session identity
+  implementation: tests/acceptance/sovereign/internal/suite/check_acc_g14.go
   delivered_by: ACC-105
 - id: ACC-G15
   title: Session images start hardened
@@ -435,12 +436,13 @@ checks:
 - id: AIP-G18
   title: Virtual keys
   owner: AIP
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Virtual keys
+  implementation: tests/acceptance/sovereign/internal/suite/check_aip_g18.go
   delivered_by: AIP-270
 - id: AIP-G21
   title: Self-hosted aliases meet the model contract

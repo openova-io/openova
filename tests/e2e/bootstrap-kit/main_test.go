@@ -1199,7 +1199,7 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 		// Source forge — provisioning + flux/catalyst pulls.
 		"gitea": {"org-services", "catalyst-system", "external-secrets-system", "cnpg-system"},
 		// Event bus — every publisher.
-		"nats-system": {"org-services", "guacamole", "catalyst-system", "newapi"},
+		"nats-system": {"org-services", "guacamole", "catalyst-system", "newapi", "mimir"},
 		// Shared object store — its blob-storage consumers (default-off but legitimate).
 		"seaweedfs": {"gitea", "harbor", "loki", "mimir", "tempo", "velero", "guacamole", "catalyst-system"},
 		// Secrets engine — ESO reads it, CNPG operator manages adjuncts,

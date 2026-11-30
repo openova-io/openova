@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T15:15:04Z` |
+| Last refreshed | `2026-11-30T17:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9008](https://github.com/openova-io/openova/issues/9008) | CMP-042 ComplianceModel: the per-cluster loader of catalyst-api, and check CMP-G | Other |
 | [#9009](https://github.com/openova-io/openova/issues/9009) | FND-208 The size check of a pull request measures a chart that has dependencies | Other |
 | [#9010](https://github.com/openova-io/openova/issues/9010) | SEC-212 First-party proof: the auth service reads its refresh-token signing secr | Other |
 | [#9013](https://github.com/openova-io/openova/issues/9013) | CMP-095 An owner of a customer Organization cannot grant into another Organizati | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
 | [#9355](https://github.com/openova-io/openova/issues/9355) | ACC-105 OpenBao roles for the access plane | Other |
 | [#9360](https://github.com/openova-io/openova/issues/9360) | FND-193 Remove the chart bp-syft-grype, its slot and its pins | Other |
+| [#9368](https://github.com/openova-io/openova/issues/9368) | CMP-088 Scanner to the current line | Other |
 
 ---
 
@@ -307,7 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
+| 2026-11-30T16:57 | [#9366](https://github.com/openova-io/openova/pull/9366) | #7087 | docs(ledger): plan update |
+| 2026-11-30T16:38 | [#9364](https://github.com/openova-io/openova/pull/9364) | #7087 | docs(ledger): plan update |
+| 2026-11-30T15:41 | [#9361](https://github.com/openova-io/openova/pull/9361) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
+| 2026-11-30T15:39 | [#9358](https://github.com/openova-io/openova/pull/9358) | #9355 | feat(openbao): the policies, auth roles, PKI roles and trans |
 | 2026-11-30T14:59 | [#9357](https://github.com/openova-io/openova/pull/9357) | fix(ci): the machine image of the local pack builds when the |  |
 | 2026-11-30T14:36 | [#9354](https://github.com/openova-io/openova/pull/9354) | #7087 | docs(ledger): plan update |
 | 2026-11-30T14:50 | [#9353](https://github.com/openova-io/openova/pull/9353) | #5416 | refactor(oidc-gate): the cookie secret of a gate comes from  |
@@ -316,11 +321,15 @@ flowchart LR
 | 2026-11-30T14:42 | [#9342](https://github.com/openova-io/openova/pull/9342) | #9235 | test(gate): INF-G11 is required now that kit slot 64 fetches |
 | 2026-11-30T14:38 | [#9341](https://github.com/openova-io/openova/pull/9341) | #9340 | refactor(agenity): the chart draws no secret value and leave |
 | 2026-11-30T11:51 | [#9339](https://github.com/openova-io/openova/pull/9339) | #7087 | docs(ledger): plan update |
+| 2026-11-30T16:54 | [#9338](https://github.com/openova-io/openova/pull/9338) | #9332 | feat(model-gateway): virtual keys for Organization Applicati |
+| 2026-11-30T15:27 | [#9337](https://github.com/openova-io/openova/pull/9337) | #9334 | feat(observability): alerts leave the cluster as events on t |
 | 2026-11-30T14:30 | [#9336](https://github.com/openova-io/openova/pull/9336) | #9333 | feat(compliance): the engine exception of a waiver on an enf |
+| 2026-11-30T16:22 | [#9335](https://github.com/openova-io/openova/pull/9335) | #9235 | fix(organization): every pod of an Organization reaches the  |
 | 2026-11-30T11:03 | [#9330](https://github.com/openova-io/openova/pull/9330) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
 | 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
+| 2026-11-30T15:45 | [#9324](https://github.com/openova-io/openova/pull/9324) | #9321 | test(acceptance): the bp-cnpg-pair function test under its c |
 | 2026-11-30T14:22 | [#9323](https://github.com/openova-io/openova/pull/9323) | #8989 | test(acceptance): gate check NET-G16, a mesh certificate is  |
 | 2026-11-30T10:32 | [#9322](https://github.com/openova-io/openova/pull/9322) | #9319 | test(gate): checks FND-G16, FND-G17 and FND-G18 restore an e |
 | 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
@@ -328,15 +337,6 @@ flowchart LR
 | 2026-11-30T14:19 | [#9316](https://github.com/openova-io/openova/pull/9316) | #9312 | refactor(controllers): delete the unused backing-service gen |
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
-| 2026-11-30T08:32 | [#9313](https://github.com/openova-io/openova/pull/9313) | #9302 | chore(api): the fabricated session surface is deleted; a req |
-| 2026-11-30T04:49 | [#9311](https://github.com/openova-io/openova/pull/9311) | #7087 | docs(ledger): plan update |
-| 2026-11-30T03:26 | [#9310](https://github.com/openova-io/openova/pull/9310) | #7087 | docs(ledger): plan update |
-| 2026-11-30T07:45 | [#9309](https://github.com/openova-io/openova/pull/9309) | #9303 | fix(organization): the model gateway and the tool server res |
-| 2026-11-30T10:13 | [#9308](https://github.com/openova-io/openova/pull/9308) | #9304 | refactor(keycloak): the Keycloak pods read the admin passwor |
-| 2026-11-30T06:16 | [#9307](https://github.com/openova-io/openova/pull/9307) | #9305 | refactor(powerdns-admin): the sign-on client secret reaches  |
-| 2026-11-30T03:26 | [#9306](https://github.com/openova-io/openova/pull/9306) | #9299 | test(acceptance): the nightly record of the checks that need |
-| 2026-11-30T02:38 | [#9301](https://github.com/openova-io/openova/pull/9301) | #7087 | docs(ledger): plan update |
-| 2026-11-30T02:39 | [#9300](https://github.com/openova-io/openova/pull/9300) | #7862 | fix(controllers): a peer region serving verdict reaches the  |
 
 ---
 

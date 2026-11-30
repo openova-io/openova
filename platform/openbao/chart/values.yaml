@@ -308,8 +308,9 @@ stateKey:
 #                 (products/catalyst/chart): the robot tokens it reads back
 #                 under its own subtree (policy workload), the simulation back
 #                 end's model credential, enrolment credentials, migration
-#                 source credentials and the values a manager stores through
-#                 the API.
+#                 source credentials, the values a manager stores through
+#                 the API, and the virtual key of an Organization Application
+#                 in the Organization's namespace (AIP-270).
 #   sso-bridge    the reconciler of bp-sso-bridge: a copy of an application's
 #                 sign-on client bundle in that application's namespace, for a
 #                 pod that mounts its client secret as a file (SEC-344).
@@ -326,6 +327,7 @@ producers:
       - "+/shared/enrol-*"
       - "vm-migration-system/sa/vm-migration-worker/source-*"
       - "+/shared/user-*"
+      - "+/shared/model-key-*"
   - name: sso-bridge
     serviceAccount: sso-bridge-reconciler
     namespace: sso-bridge

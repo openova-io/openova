@@ -1,0 +1,98 @@
+package main
+
+import (
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+)
+
+// TestIntentClusterID: the stamped deployment id when the cache holds it, none when it does
+// not; without a stamped id the chroot alias sovereign-<SOVEREIGN_FQDN> when the cache holds
+// it, else the single cluster that is no other's "<id>-" child, else none.
+func TestIntentClusterID(t *testing.T) {
+	env := func(v string) func(string) string {
+		return func(k string) string {
+			switch k {
+			case "CATALYST_SELF_DEPLOYMENT_ID":
+				return v
+			case "SOVEREIGN_FQDN":
+				return "t1.example.org"
+			}
+			return ""
+		}
+	}
+	for _, c := range []struct {
+		name, self string
+		ids        []string
+		want       string
+	}{
+		{"the stamped id", "dep1", []string{"dep1", "dep1-b", "other"}, "dep1"},
+		{"a stamped id the cache lacks is none, not the root", "dep9", []string{"dep1", "dep1-b"}, ""},
+		{"one cluster", "", []string{"sovereign-t1.example.org"}, "sovereign-t1.example.org"},
+		{"the chroot alias beside the regions of a deployment id", "", []string{"dep1-b", "sovereign-t1.example.org", "dep1-c"}, "sovereign-t1.example.org"},
+		{"the alias of another Sovereign is no alias", "", []string{"sovereign-t2.example.org", "dep1-b"}, ""},
+		{"a stamped id wins over the alias", "dep1", []string{"sovereign-t1.example.org", "dep1"}, "dep1"},
+		{"a primary and its regions", "", []string{"dep1", "dep1-b", "dep1-c"}, "dep1"},
+		{"two unrelated clusters", "", []string{"dep1", "dep2"}, ""},
+		{"no cluster", "", nil, ""},
+	} {
+		if got := intentClusterID(c.ids, env(c.self)); got != c.want {
+			t.Errorf("%s: intentClusterID(%v) = %q, want %q", c.name, c.ids, got, c.want)
+		}
+	}
+}
+
+// TestIntentOnceKeepsNothingUntilTheCacheIsStarted: no factory yet is an error and is asked
+// again on the next call; a factory without a cluster of this Sovereign is an error too.
+func TestIntentOnceKeepsNothingUntilTheCacheIsStarted(t *testing.T) {
+	var f *k8scache.Factory
+	calls := 0
+	o := &intentOnce{factory: func() *k8scache.Factory { calls++; return f }, getenv: func(string) string { return "" }}
+	if _, err := o.get(); err == nil || !strings.Contains(err.Error(), "not started") {
+		t.Fatalf("no factory: %v", err)
+	}
+	f, err := k8scache.NewFactory(k8scache.Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.get(); err == nil || !strings.Contains(err.Error(), "is this Sovereign's own") {
+		t.Fatalf("a factory without clusters: %v", err)
+	}
+	if calls != 2 || o.deps != nil {
+		t.Fatalf("factory asked %d times, kept %v", calls, o.deps)
+	}
+}
+
+// TestIntentOnceBuildsOnce: with the cache started and the stamped id, the dependencies name
+// that cluster and the Sovereign, and a later call returns them without asking the factory.
+func TestIntentOnceBuildsOnce(t *testing.T) {
+	f, _, _ := intentTestFactory(t)
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_GITEA_TOKEN": "tok",
+		"SOVEREIGN_FQDN": "t1.example.invalid", "CATALYST_SELF_DEPLOYMENT_ID": "c2"}
+	calls := 0
+	o := &intentOnce{factory: func() *k8scache.Factory { calls++; return f }, getenv: func(k string) string { return env[k] }}
+	for i := 0; i < 2; i++ {
+		d, err := o.get()
+		if err != nil || d.ClusterID != "c2" || d.FQDN != "t1.example.invalid" || d.Git == nil || d.Cache == nil {
+			t.Fatalf("call %d: %+v, %v", i, d, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("factory asked %d times, want 1", calls)
+	}
+}
+
+// TestIntentOnceRefusesAStampedIDTheCacheLacks: CATALYST_SELF_DEPLOYMENT_ID names a cluster the
+// cache does not hold: an error that names it, nothing kept, and no other cluster taken instead.
+func TestIntentOnceRefusesAStampedIDTheCacheLacks(t *testing.T) {
+	f, _, _ := intentTestFactory(t)
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_GITEA_TOKEN": "tok",
+		"SOVEREIGN_FQDN": "t1.example.invalid", "CATALYST_SELF_DEPLOYMENT_ID": "c9"}
+	o := &intentOnce{factory: func() *k8scache.Factory { return f }, getenv: func(k string) string { return env[k] }}
+	if d, err := o.get(); err == nil || !strings.Contains(err.Error(), `holds no cluster "c9"`) || d.Git != nil || o.deps != nil {
+		t.Fatalf("a stamped id the cache lacks: %+v, %v, kept %v", d, err, o.deps)
+	}
+}

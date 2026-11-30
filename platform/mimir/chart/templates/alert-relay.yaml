@@ -1,0 +1,109 @@
+{{- /*
+alert-relay (ADR-0035 O8, FND-204): the one receiver of the Alertmanager of this
+region (mimir-distributed.alertmanager.fallbackConfig posts to
+http://alert-relay.<namespace>.svc.cluster.local:8080/webhook). It publishes
+each alert of a notification as one CloudEvent on catalyst.alert.changed.v1 to
+the bus of this region and answers 2xx only after JetStream acknowledged every
+event (core/services/alert-relay). One replica, ClusterIP only; it creates no
+stream and reads no Kubernetes object, so its ServiceAccount has no token.
+*/ -}}
+{{- $name := "alert-relay" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+  selector:
+    {{- include "bp-mimir.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  replicas: {{ int .Values.alertRelay.replicas }}
+  selector:
+    matchLabels:
+      {{- include "bp-mimir.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "bp-mimir.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.alertRelay.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $name }}
+          image: "{{ .Values.alertRelay.image.repository }}@{{ .Values.alertRelay.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: NATS_URL
+              value: {{ .Values.alertRelay.natsURL | quote }}
+            - name: SOVEREIGN_FQDN
+              value: {{ .Values.alertRelay.sovereignFQDN | quote }}
+            - name: REGION_ID
+              value: {{ .Values.alertRelay.regionId | quote }}
+            - name: PUBLISH_TIMEOUT
+              value: {{ .Values.alertRelay.publishTimeout | quote }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.alertRelay.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
