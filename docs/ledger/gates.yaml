@@ -1984,23 +1984,25 @@ checks:
 - id: PRD-G03
   title: Model endpoints private
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Model endpoints private
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_serving.go
   implemented_by: PRD-207
   delivered_by: PRD-208
 - id: PRD-G04
   title: Embeddings served inside the Sovereign
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Embeddings served inside the Sovereign
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_serving.go
   implemented_by: PRD-207
   delivered_by: PRD-208
 - id: PRD-G05
