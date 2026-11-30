@@ -929,12 +929,13 @@ checks:
 - id: CMP-G13
   title: Vulnerability counts equal the reports; unscanned is not measured
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Vulnerability counts equal the reports; unscanned is not measured
+  implementation: tests/acceptance/sovereign/internal/suite/check_vulnerabilities.go
   delivered_by: CMP-091
 - id: CMP-G14
   title: A privileged container fails configuration audit; no secret text in any response
@@ -1119,12 +1120,13 @@ checks:
 - id: CTL-G01
   title: Push apply
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Push apply
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_push_apply.go
   implemented_by: CTL-130
   delivered_by: CTL-132
 - id: CTL-G02

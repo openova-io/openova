@@ -576,9 +576,9 @@ images:
     # new chart emits only the new name, so handoverSigner never
     # initialises and /api/v1/auth/pin/issue returns 503 "handover
     # signer unavailable". ff778a36 reads both names with fallback.
-    tag: "cd9ee63"
+    tag: "2872215"
   catalystUi:
-    tag: "cd9ee63"
+    tag: "2872215"
   # 2026-08-11 (#5451): marketplaceApi / console / admin were ALL frozen at
   # "3c2f7e4" (2026-04-28) for three and a half months. Their build workflows
   # sed-ed the `image:` line of their chart template; 83ec889f0 (PR #580,
@@ -638,7 +638,7 @@ images:
   # (verified live on g8mail). 903eed4 is the image built from main AFTER
   # #4390 merged — it carries #4387 (per-Org <slug>/catalyst-tenant commit) for
   # the HR-app path too. Pin it so the cart HR apps land in the per-Org repo.
-  orgTag: "6e33a67"
+  orgTag: "45b645e"
   # Marketplace storefront image tag (the `marketplace` frontend, distinct from
   # the `marketplaceApi` backend). Bumped by .github/workflows/marketplace-build.yaml
   # on every push to core/marketplace/**. Kept as a flat, uniquely-named field
@@ -811,7 +811,7 @@ controllers:
       # re-apply, NOT the sweep). 89993b2 is a direct DESCENDANT of b23af68 so it
       # CONTAINS the #4393 Guaranteed-QoS LimitRange fix AS WELL AS #4455 + #4462.
       # Durable fix to the deploy-bump whole-file clobber tracked in #4464.
-      tag: "22b4e43"
+      tag: "1e624f7"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -928,6 +928,25 @@ controllers:
     # reads. Per docs/INVIOLABLE-PRINCIPLES.md #4, both runtime-configurable.
     poolPowerdnsURL: "https://pdns.openova.io"
     poolPowerdnsSecretName: "pool-powerdns-api-credentials"
+    # CTL-130 — the input of openova.generatedSecrets of platform/secrets-lib
+    # (rendered by templates/controllers/organization-controller-webhook-token.yaml
+    # into namespace flux-system). gitea-webhook-token is the token of the Flux
+    # Receiver sovereign-gitea, key "token": a Password generator and a
+    # PushSecret born it once at openova/apps/flux-system/gitea-webhook-token/
+    # e<epoch>, and the ExternalSecret materialises it. Register entry
+    # gitea-webhook-token, class K. Each region births its own value; a
+    # follower receives the primary's Secret from the cross-region input copy.
+    # Raising epoch rotates the token.
+    generatedSecrets:
+      gitea-webhook-token:
+        delivery: synced
+        registerId: gitea-webhook-token
+        epoch: 1
+        length: 40
+        sharedAcrossRegions: false
+        template:
+          data:
+            token: "{{ .password }}"
     # Free-form extra env vars threaded into the Pod (advanced; for one-off
     # operator-side knobs not yet promoted to a top-level value).
     env: {}
@@ -952,7 +971,7 @@ controllers:
       # 0c717f6 (2026-07-02, #4685) — freshness sweep: 8c532a7 had drifted 311
       # commits behind latest GHCR (0c717f6), surfaced the moment #4685 un-masked
       # the blanket false-red. Image published + main-reachable (verified).
-      tag: "bd07c40"
+      tag: "1e624f7"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1007,7 +1026,7 @@ controllers:
       # 6d7aacd (2026-06-24, #4236) — freshness sweep on the funnel pool-DNS PR:
       # 34ff594 had drifted 183 commits behind latest GHCR (no code change here,
       # just clearing the staleness gate so the chart ships the current binary).
-      tag: "bd07c40"
+      tag: "1e624f7"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1076,7 +1095,7 @@ controllers:
       # #2851 closed the drift gap (auto-bump + sweep + freshness guard).
       # 34ff594 (2026-06-21, #4053) — freshness sweep on the console-gateway-
       # isolation PR: 01db043 had drifted 437 commits behind latest GHCR.
-      tag: "bd07c40"
+      tag: "1e624f7"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1155,7 +1174,7 @@ services:
       # SHA. Auto-bump didn't fire because the catalyst-catalog-image-
       # built repository_dispatch hop isn't wired into catalyst-build.yaml's
       # sweep step (same #2851 class of bug — followup tracked).
-      tag: "b62be17"
+      tag: "1e624f7"
       pullPolicy: IfNotPresent
     replicas: 1
     # Gitea endpoint — empty defaults to in-cluster Service URL.

@@ -1,6 +1,7 @@
 package compliance
 
 import (
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type ownerRef struct{ kind, name string }
 type CacheResolver struct {
 	lister Lister
 	now    func() time.Time
+	models func(cluster string) *Model // the model of each cluster (ModelsFrom); nil: none
 
 	mu      sync.RWMutex
 	objects map[SubjectKey]objectFacts // Kind lower-cased
@@ -126,8 +128,7 @@ func (r *CacheResolver) TopOwner(cluster, namespace, kind, name string) SubjectK
 }
 
 // Subject returns k with the Organization, Environment and Application read
-// from the labels of the object k names. Exposure is "other" for every
-// subject.
+// from the labels of the object k names, and its Exposure by rule E.
 func (r *CacheResolver) Subject(k SubjectKey) Subject {
 	f, _ := r.facts(k.Cluster, k.Namespace, k.Kind, k.Name)
 	s := Subject{
@@ -135,12 +136,145 @@ func (r *CacheResolver) Subject(k SubjectKey) Subject {
 		Organization: labelOr(f.labels, organizationLabels),
 		Environment:  labelOr(f.labels, environmentLabels),
 		Application:  labelOr(f.labels, applicationLabels),
-		Exposure:     "other",
 	}
 	if i := strings.LastIndex(s.Environment, "-"); i >= 0 {
 		s.EnvironmentType = s.Environment[i+1:]
 	}
+	s.Exposure = r.exposure(k, s.EnvironmentType)
 	return s
+}
+
+// ModelsFrom makes models the source of the model of each cluster, which
+// rule E and the vulnerability adapter read, and returns r. Without it no
+// subject is production and Model returns nil.
+func (r *CacheResolver) ModelsFrom(models func(cluster string) *Model) *CacheResolver {
+	r.models = models
+	return r
+}
+
+// Model returns the model of the cluster, nil when it has none.
+func (r *CacheResolver) Model(cluster string) *Model {
+	if r.models == nil {
+		return nil
+	}
+	return r.models(cluster)
+}
+
+// exposure is rule E: internet when an HTTPRoute of the cache has a backend
+// Service whose selector matches the Pod template labels of the workload k;
+// else production when the environment type is one of the model's
+// mandatoryCap.environmentTypes; else other.
+func (r *CacheResolver) exposure(k SubjectKey, environmentType string) string {
+	if r.routed(k) {
+		return ExposureInternet
+	}
+	if m := r.Model(k.Cluster); m != nil && environmentType != "" && slices.Contains(m.MandatoryCap.EnvironmentTypes, environmentType) {
+		return ExposureProduction
+	}
+	return ExposureOther
+}
+
+// routed reports whether an HTTPRoute of the cache names, as a backend, a
+// Service of k's namespace whose non-empty selector matches the Pod template
+// labels of the workload k. A backend of another kind, of another group or
+// with no such Service in the cache does not count.
+func (r *CacheResolver) routed(k SubjectKey) bool {
+	tmpl, ok := r.template(k)
+	if !ok || r.lister == nil {
+		return false
+	}
+	podLabels, _, _ := unstructured.NestedStringMap(tmpl, "metadata", "labels")
+	if len(podLabels) == 0 {
+		return false
+	}
+	routes, _, err := r.lister.List(k.Cluster, "httproute", labels.Everything())
+	if err != nil || len(routes) == 0 {
+		return false
+	}
+	services, _, err := r.lister.List(k.Cluster, "service", labels.Everything())
+	if err != nil {
+		return false
+	}
+	selectors := map[string]map[string]string{}
+	for _, svc := range services {
+		if svc.GetNamespace() == k.Namespace {
+			selectors[svc.GetName()], _, _ = unstructured.NestedStringMap(svc.Object, "spec", "selector")
+		}
+	}
+	for _, route := range routes {
+		rules, _, _ := unstructured.NestedSlice(route.Object, "spec", "rules")
+		for _, rule := range rules {
+			rm, _ := rule.(map[string]any)
+			refs, _, _ := unstructured.NestedSlice(rm, "backendRefs")
+			for _, ref := range refs {
+				b, _ := ref.(map[string]any)
+				group, _, _ := unstructured.NestedString(b, "group")
+				kind, _, _ := unstructured.NestedString(b, "kind")
+				ns, _, _ := unstructured.NestedString(b, "namespace")
+				name, _, _ := unstructured.NestedString(b, "name")
+				if ns == "" {
+					ns = route.GetNamespace()
+				}
+				sel := selectors[name]
+				if group == "" && (kind == "" || kind == "Service") && ns == k.Namespace && len(sel) > 0 &&
+					labels.SelectorFromSet(sel).Matches(labels.Set(podLabels)) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// Containers returns the names of the containers of the Pod template of the
+// workload k, read from the cache, and false when the cache does not hold k,
+// its kind has no Pod template, or the template names no container.
+func (r *CacheResolver) Containers(k SubjectKey) ([]string, bool) {
+	tmpl, ok := r.template(k)
+	if !ok {
+		return nil, false
+	}
+	cs, _, _ := unstructured.NestedSlice(tmpl, "spec", "containers")
+	var names []string
+	for _, c := range cs {
+		if m, ok := c.(map[string]any); ok {
+			if n, _ := m["name"].(string); n != "" {
+				names = append(names, n)
+			}
+		}
+	}
+	return names, len(names) > 0
+}
+
+// template returns the Pod template of the workload k from the cache (for a
+// Pod, the Pod itself), and false when the cache does not hold k or its kind
+// has none. The returned map is the cache's own: it is only read.
+func (r *CacheResolver) template(k SubjectKey) (map[string]any, bool) {
+	kind := strings.ToLower(k.Kind)
+	path := map[string][]string{
+		"pod": nil, "deployment": {"spec", "template"}, "statefulset": {"spec", "template"}, "daemonset": {"spec", "template"},
+		"replicaset": {"spec", "template"}, "job": {"spec", "template"}, "cronjob": {"spec", "jobTemplate", "spec", "template"},
+	}
+	p, known := path[kind]
+	if !known || r.lister == nil || k.Name == "" {
+		return nil, false
+	}
+	items, _, err := r.lister.List(k.Cluster, kind, labels.Everything())
+	if err != nil {
+		return nil, false
+	}
+	for _, it := range items {
+		if it.GetName() != k.Name || it.GetNamespace() != k.Namespace {
+			continue
+		}
+		if len(p) == 0 {
+			return it.Object, true
+		}
+		v, _, _ := unstructured.NestedFieldNoCopy(it.Object, p...)
+		m, isMap := v.(map[string]any)
+		return m, isMap
+	}
+	return nil, false
 }
 
 // Now returns the time of the resolver's clock.

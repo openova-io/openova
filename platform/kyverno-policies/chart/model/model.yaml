@@ -6,7 +6,7 @@
 #
 # version is raised by any change to weights, bands, caps or mappings: it is
 # shown beside every score.
-version: "1.0.0"
+version: "1.1.0"
 levels:
   - name: L5
     min: 90
@@ -84,8 +84,23 @@ axes:
     group: security
     type: checks
     naText: No Service in view has an exposure result.
+  - id: vulnerabilities
+    title: Vulnerabilities
+    group: security
+    type: checks
+    naText: No workload in view has a vulnerability report of the scanner.
 # The rules of a waiver (CMP-081); crds/compliancemodel.yaml describes each field.
 waivers:
   requiredApprovals: 1
   maxDays: 90
   reasonCodes: [false-positive, compensating-control, fix-scheduled, vendor-dependency, accepted-risk]
+# Rule V (CMP-091): the deadline of a vulnerability in days from its
+# publication date, by severity and by the exposure of its workload (rule E);
+# crds/compliancemodel.yaml describes each field.
+vulnerability:
+  onlyFixable: true
+  deadlines:
+    critical: {internet: 7, production: 14, other: 30}
+    high: {internet: 15, production: 30, other: 60}
+    medium: {internet: 30, production: 60, other: 90}
+    low: {internet: 90, production: 180, other: 365}

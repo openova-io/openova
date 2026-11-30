@@ -1,11 +1,15 @@
 package main
 
 import (
+	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/topologyread"
 )
 
@@ -108,12 +112,13 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
 	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)
+	// The probe of journey J6 (CTL-130): the owner commits one label change of
+	// the placeholder intent-root, and J6 times its push to the writer cluster.
+	rg.Post("/api/v1/sovereigns/{id}/intent/probe", newIntentProbe(d.log, os.Getenv).ServeHTTP)
 	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
-	// compliance aggregators. Falco runtime alerts (C11-008),
-	// Trivy SBOM + CVE reports (C11-010), per-Pod + cluster-wide.
+	// compliance aggregator: Falco runtime alerts (C11-008). The Trivy
+	// reports are read by compliance.Register, route R12 (CMP-091).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/falco", h.HandleComplianceFalco)
-	rg.Get("/api/v1/sovereigns/{id}/compliance/sbom", h.HandleComplianceSBOMPod)
-	rg.Get("/api/v1/sovereigns/{id}/compliance/sbom/summary", h.HandleComplianceSBOMSummary)
 	// QA-loop iter-11 Fix #48 — Networking page surface. Each
 	// endpoint joins live K8s objects from the in-process k8scache
 	// Indexer (Cilium NetworkPolicies, ClusterMesh ConfigMaps,
@@ -289,4 +294,23 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/continuum/{name}/settings", h.HandleContinuumSettingsGet)
 	rg.Get("/api/v1/sovereigns/{id}/dr/quorum/status", h.HandleDRQuorumStatus)
 	rg.Get("/api/v1/sovereigns/{id}/dr/replication-status", h.HandleDRReplicationStatus)
+}
+
+// newIntentProbe builds the probe route of journey J6 (CTL-130) on the fleet
+// repository with the commit library of package intent (intentGitConfig).
+// Without that configuration the route has no Git and a probe answers 503.
+// getenv is os.Getenv in production.
+func newIntentProbe(log *slog.Logger, getenv func(string) string) *intent.Probe {
+	p := &intent.Probe{Repo: compliance.FleetRepo, FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN"))}
+	cfg, err := intentGitConfig(getenv)
+	if err == nil {
+		var w *gitwrite.Client
+		if w, err = gitwrite.New(cfg); err == nil {
+			p.Git = w
+		}
+	}
+	if err != nil {
+		log.Warn("intent probe: the commit library is not configured; a probe answers 503", "err", err)
+	}
+	return p
 }

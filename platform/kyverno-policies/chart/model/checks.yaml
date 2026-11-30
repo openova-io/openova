@@ -354,3 +354,35 @@ checks:
     remediation: >-
       Expose the Service directly instead: a ClusterIP Service fronted by a
       gateway route, or the cilium LB-IPAM address.
+  # vulnerabilities (security; CMP-091, rule V: one finding per workload,
+  # from the scanner's vulnerability reports and the deadlines of
+  # model.yaml vulnerability)
+  - id: vuln-critical-within-deadline
+    title: Critical vulnerabilities are fixed within their deadline
+    source: trivy-vulnerability
+    axis: vulnerabilities
+    severity: critical
+    mandatory: true
+    ownerSide: organization
+    description: >-
+      No critical vulnerability of a container image of the workload is past
+      its deadline: its publication date plus the days of the model for its
+      exposure. A workload with a container the scanner has not reported is
+      not measured.
+    remediation: >-
+      Rebuild or upgrade the image to the fixed version of each overdue
+      critical vulnerability, then let the scanner report it again.
+  - id: vuln-high-within-deadline
+    title: High vulnerabilities are fixed within their deadline
+    source: trivy-vulnerability
+    axis: vulnerabilities
+    severity: high
+    ownerSide: organization
+    description: >-
+      No high vulnerability of a container image of the workload is past its
+      deadline: its publication date plus the days of the model for its
+      exposure. A workload with a container the scanner has not reported is
+      not measured.
+    remediation: >-
+      Rebuild or upgrade the image to the fixed version of each overdue high
+      vulnerability, then let the scanner report it again.

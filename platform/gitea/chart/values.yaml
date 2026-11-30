@@ -93,6 +93,12 @@ gitea:
       # the db provider (it reuses the configured database engine).
       session:
         PROVIDER: db
+      # CTL-130 — Gitea delivers webhooks only to this host: the Flux
+      # Receiver of its own cluster, which the one system webhook calls
+      # (core/controllers/organization/internal/hooks). Gitea refuses every
+      # other webhook host.
+      webhook:
+        ALLOWED_HOST_LIST: webhook-receiver.flux-system.svc.cluster.local
       # G91.gitea (#2653) — global OAuth2-client toggles. Per-provider
       # config (clientId/secret/autoDiscoverUrl) lives under `gitea.oauth`
       # below; these are the global app.ini knobs.

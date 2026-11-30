@@ -10,9 +10,9 @@
 # templates/compliance-model.yaml from the data files under model/. Nobody
 # edits it in the cluster. The schema holds only the fields CMP-041 reads
 # (version, levels, mandatoryCap, severityWeights, groups, axes, checks,
-# exemptions) and those package internal/compliance/decisions reads
-# (waivers, checks[].waivable; CMP-081); a field enters it with the package
-# that adds its reader.
+# exemptions), those package internal/compliance/decisions reads (waivers,
+# checks[].waivable; CMP-081) and vulnerability, which the loader and rule V
+# read (CMP-091); a field enters it with the package that adds its reader.
 # Helm installs this file before the templates; kit slot 27a replaces it on
 # upgrade (install.crds and upgrade.crds CreateReplace).
 apiVersion: apiextensions.k8s.io/v1
@@ -230,3 +230,41 @@ spec:
                       type: array
                       minItems: 1
                       items: {type: string, pattern: '^[a-z][a-z0-9-]*$'}
+                vulnerability:
+                  description: Rule V (CMP-091). Which vulnerabilities of the scanner's reports have a clock, and their deadlines in days from the publication date by severity and by the exposure of the workload (rule E). Required by the loader while a check has the source trivy-vulnerability.
+                  type: object
+                  required: [onlyFixable, deadlines]
+                  properties:
+                    onlyFixable: {type: boolean, description: When set a vulnerability with no fixed version is never overdue.}
+                    deadlines:
+                      type: object
+                      required: [critical, high, medium, low]
+                      properties:
+                        critical:
+                          type: object
+                          required: [internet, production, other]
+                          properties:
+                            internet: {type: integer, minimum: 1, maximum: 3650}
+                            production: {type: integer, minimum: 1, maximum: 3650}
+                            other: {type: integer, minimum: 1, maximum: 3650}
+                        high:
+                          type: object
+                          required: [internet, production, other]
+                          properties:
+                            internet: {type: integer, minimum: 1, maximum: 3650}
+                            production: {type: integer, minimum: 1, maximum: 3650}
+                            other: {type: integer, minimum: 1, maximum: 3650}
+                        medium:
+                          type: object
+                          required: [internet, production, other]
+                          properties:
+                            internet: {type: integer, minimum: 1, maximum: 3650}
+                            production: {type: integer, minimum: 1, maximum: 3650}
+                            other: {type: integer, minimum: 1, maximum: 3650}
+                        low:
+                          type: object
+                          required: [internet, production, other]
+                          properties:
+                            internet: {type: integer, minimum: 1, maximum: 3650}
+                            production: {type: integer, minimum: 1, maximum: 3650}
+                            other: {type: integer, minimum: 1, maximum: 3650}

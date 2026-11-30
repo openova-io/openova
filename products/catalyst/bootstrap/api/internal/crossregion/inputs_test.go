@@ -35,13 +35,15 @@ func newSync(primary kubernetes.Interface, follower kubernetes.Interface, dyn dy
 // the follower with the primary's value, a missing source is skipped, the
 // primary is never written, and a pass that changes nothing records no
 // delivery. These are the #4158/#4915 cases of the Keycloak admin copy,
-// which moved here, plus the two Secrets #7902 adds.
+// which moved here, plus the two Secrets #7902 adds and the Receiver token
+// of CTL-130.
 func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	ctx := context.Background()
 	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
 	seedSecret(t, primary, "keycloak", "keycloak-admin", map[string]string{"admin-password": "primary"})
 	seedSecret(t, primary, "keycloak", "catalyst-kc-master-admin-credentials", map[string]string{"master-realm-admin-password": "primary"})
 	seedSecret(t, primary, helmwatch.FluxNamespace, "openova-org-tenants-git-auth", map[string]string{"username": "gitea_admin", "password": "primary"})
+	seedSecret(t, primary, helmwatch.FluxNamespace, "gitea-webhook-token", map[string]string{"token": "primary"})
 	// harbor-admin is not made on the primary yet: skipped, not an error.
 	seedSecret(t, follower, "keycloak", "keycloak-admin", map[string]string{"admin-password": "follower-own"})
 	seedSecret(t, follower, "keycloak", "catalyst-kc-master-admin-credentials", map[string]string{"master-realm-admin-password": "follower-own"})
@@ -56,6 +58,7 @@ func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 		{"keycloak", "keycloak-admin", "admin-password", "primary"},
 		{"keycloak", "catalyst-kc-master-admin-credentials", "master-realm-admin-password", "primary"},
 		{helmwatch.FluxNamespace, "openova-org-tenants-git-auth", "password", "primary"},
+		{helmwatch.FluxNamespace, "gitea-webhook-token", "token", "primary"},
 		{"harbor", "harbor-admin", "HARBOR_ADMIN_PASSWORD", "follower-own"},
 	} {
 		if got, _ := secretValue(t, follower, c.ns, c.name, c.key); got != c.want {

@@ -28,6 +28,7 @@ package k8scache
 import (
 	"fmt"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
@@ -79,6 +80,13 @@ type Kind struct {
 	// synchronous-network-free startup fast path is preserved (a dead
 	// kubeconfig can never block boot). See factory.go AddCluster.
 	Optional bool
+
+	// Trim — when set, the informer's transform calls it on every
+	// object of the kind before the object enters the store, so the
+	// store, the fanout and the snapshot hold only what it keeps. It
+	// edits the object in place. CMP-091: the scanner's reports, whose
+	// findings carry long texts nobody reads from the cache.
+	Trim func(*unstructured.Unstructured)
 }
 
 // The informer kind names of the engine's two cluster-scoped policy kinds of
@@ -100,6 +108,70 @@ const KindComplianceModel = "compliancemodel"
 // KindComplianceDecision is the registry name of the ComplianceDecision
 // kind, a waiver of one check (CMP-081).
 const KindComplianceDecision = "compliancedecision"
+
+// The registry names of the two report kinds of the scanner that are
+// trimmed (CMP-091). The read model judges vulnerabilities from the first.
+const (
+	KindVulnerabilityReport = "vulnerabilityreport"
+	KindExposedSecretReport = "exposedsecretreport"
+)
+
+// The fields of one entry of report.vulnerabilities that
+// TrimVulnerabilityReport keeps, and of one entry of report.secrets that
+// TrimExposedSecretReport keeps. The matched text of a secret (match) and
+// its title are never kept.
+var (
+	vulnerabilityKept = []string{"vulnerabilityID", "resource", "installedVersion", "fixedVersion", "severity", "score", "publishedDate", "title", "primaryLink"}
+	exposedSecretKept = []string{"ruleID", "category", "severity", "target"}
+)
+
+// TrimVulnerabilityReport keeps, of each entry of report.vulnerabilities,
+// only the fields of vulnerabilityKept; the rest of the object is left as
+// it is. Spike CMP-S3 measured about 490 bytes per entry, most of it the
+// description and the links.
+func TrimVulnerabilityReport(u *unstructured.Unstructured) {
+	trimEntries(u, vulnerabilityKept, "report", "vulnerabilities")
+}
+
+// TrimExposedSecretReport keeps, of each entry of report.secrets, only the
+// fields of exposedSecretKept: the matched secret text never enters the
+// cache.
+func TrimExposedSecretReport(u *unstructured.Unstructured) {
+	trimEntries(u, exposedSecretKept, "report", "secrets")
+}
+
+// trimEntries replaces each map entry of the list at path with a map of
+// the keys of keep that it has. It copies nothing else.
+func trimEntries(u *unstructured.Unstructured, keep []string, path ...string) {
+	if u == nil {
+		return
+	}
+	m := u.Object
+	for _, p := range path[:len(path)-1] {
+		next, ok := m[p].(map[string]any)
+		if !ok {
+			return
+		}
+		m = next
+	}
+	items, ok := m[path[len(path)-1]].([]any)
+	if !ok {
+		return
+	}
+	for i, it := range items {
+		e, ok := it.(map[string]any)
+		if !ok {
+			continue
+		}
+		kept := make(map[string]any, len(keep))
+		for _, k := range keep {
+			if v, ok := e[k]; ok {
+				kept[k] = v
+			}
+		}
+		items[i] = kept
+	}
+}
 
 // DefaultKinds is the built-in registry — every Sovereign starts with
 // these GVRs registered. Per ADR-0001 §5 these are the K8s objects the
@@ -258,6 +330,22 @@ var DefaultKinds = []Kind{
 	// (CMP-016). The read model of internal/compliance loads each cluster's
 	// object; without it every score of the cluster is null.
 	{Name: KindComplianceModel, GVR: schema.GroupVersionResource{Group: "compliance.openova.io", Version: "v1alpha1", Resource: "compliancemodels"}, Namespaced: false, Optional: true},
+	// CMP-091 — the six report kinds of the scanner (trivy-operator,
+	// group aquasecurity.github.io, version v1alpha1). Optional: the
+	// definitions arrive with the Blueprint bp-trivy, and the informer of a
+	// kind starts when its definition does (CMP-016). The read model of
+	// internal/compliance judges vulnerabilities from the vulnerability
+	// reports (rule V); route R12 reads their trimmed findings. The two
+	// kinds with long findings are trimmed before an object enters the
+	// cache. Spike CMP-S3 counted, per container, one vulnerability and one
+	// exposed-secret report; per workload and Service one configuration
+	// audit; one per Role and ClusterRole; one per benchmark.
+	{Name: KindVulnerabilityReport, GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "vulnerabilityreports"}, Namespaced: true, Optional: true, Trim: TrimVulnerabilityReport},
+	{Name: "configauditreport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "configauditreports"}, Namespaced: true, Optional: true},
+	{Name: KindExposedSecretReport, GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "exposedsecretreports"}, Namespaced: true, Optional: true, Trim: TrimExposedSecretReport},
+	{Name: "rbacassessmentreport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "rbacassessmentreports"}, Namespaced: true, Optional: true},
+	{Name: "clusterrbacassessmentreport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "clusterrbacassessmentreports"}, Namespaced: false, Optional: true},
+	{Name: "clustercompliancereport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "clustercompliancereports"}, Namespaced: false, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//
