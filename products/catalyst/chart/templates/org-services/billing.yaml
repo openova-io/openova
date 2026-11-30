@@ -16,7 +16,23 @@ spec:
         app: org-billing
     spec:
       serviceAccountName: billing
+      # No automounted token. The one API call billing makes — the debit
+      # port's TokenReview (core/services/billing/handlers/tokenreview.go,
+      # allowed by billing-tokenreview-rbac.yaml) — uses the projected
+      # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false
+      volumes:
+        - name: kube-api-access
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -25,6 +41,10 @@ spec:
           imagePullPolicy: Always
           ports:
             - containerPort: 8085
+          volumeMounts:
+            - name: kube-api-access
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           env:
             - name: PG_USER
               valueFrom:

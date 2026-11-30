@@ -140,12 +140,11 @@ type Handler struct {
 	// round-tripper that captures requests without network I/O.
 	NotificationClient *http.Client
 
-	// MeteringCustomerResolver is the resolver POST
-	// /billing/metering/record uses to map NewAPI external_id (the
-	// Organization-vcluster Keycloak user UUID) to the billing customer row. Tests
-	// substitute a fake; production leaves it nil so RecordMetering
-	// falls back to DefaultCustomerResolver wired against h.Store.
-	MeteringCustomerResolver CustomerResolver
+	// WalletReviewer judges the bearer of POST /billing/metering/record (the
+	// debit port) with a TokenReview; WalletCaller is the one account it
+	// admits (setting WALLET_CALLER). A nil reviewer refuses every call.
+	WalletReviewer TokenReviewer
+	WalletCaller   string
 
 	// JWTSecret is the raw bytes of `org-services-secrets/JWT_SECRET` — the SAME
 	// Secret value the notification service reads via secretKeyRef on

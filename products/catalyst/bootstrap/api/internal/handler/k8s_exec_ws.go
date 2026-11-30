@@ -1,7 +1,6 @@
-// k8s_exec_ws.go — EPIC-4 Slice E2 (#1099). Direct WebSocket exec
-// fallback for when the Guacamole iframe is blocked (CSP, network
-// policy, recording disabled). The UI's ExecPanel detects iframe
-// failure via 5s timeout and switches to this URL.
+// k8s_exec_ws.go — EPIC-4 Slice E2 (#1099). The pod shell of the
+// console: the ExecPanel opens this WebSocket directly (ACC-101); no
+// session is created first and no remote-desktop gateway is involved.
 //
 // Endpoint:
 //
@@ -13,13 +12,10 @@
 // browser to the apiserver. The xterm.js client maintains the terminal
 // state-machine.
 //
-// REUSES `auth.RequireSession` and `viewerTierAllowsLogs` (same as
-// /k8s/logs). Tier-developer or higher gate matches HandleK8sExecSession.
-//
-// Implementation note: this handler does NOT need to dial Guacamole.
-// The fallback path is intentionally Guacamole-less so a Sovereign with
-// `bp-guacamole.enabled = false` still gets a working browser shell —
-// just without server-side recording.
+// The route sits behind `auth.RequireSession` (same group as
+// /k8s/logs), and the handler itself refuses a request that carries no
+// claims or a tier below developer (execSessionCallerAuthorized).
+// Nothing is recorded on this path.
 package handler
 
 import (
@@ -37,9 +33,9 @@ import (
 	catauth "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 )
 
-// k8sExecUpgrader is the WebSocket upgrader for the exec fallback.
-// CheckOrigin is permissive — auth lives in the chi middleware
-// (RequireSession), not here.
+// k8sExecUpgrader is the WebSocket upgrader of the exec route.
+// CheckOrigin is permissive — the session comes from the chi middleware
+// (RequireSession) and the claims gate runs before the upgrade.
 var k8sExecUpgrader = websocket.Upgrader{
 	ReadBufferSize:   4096,
 	WriteBufferSize:  4096,
@@ -100,8 +96,7 @@ func (h *Handler) HandleK8sExecWebSocket(w http.ResponseWriter, r *http.Request)
 	if command != "" {
 		// Whitespace-split is intentionally simple — operators can
 		// override via the `?command=...` param but most paths use
-		// /bin/sh and don't need shell-quoting. Anything more complex
-		// uses the Guacamole path.
+		// /bin/sh and don't need shell-quoting.
 		cmd = strings.Fields(command)
 		if len(cmd) == 0 {
 			cmd = []string{"/bin/sh"}
@@ -138,6 +133,30 @@ func (h *Handler) HandleK8sExecWebSocket(w http.ResponseWriter, r *http.Request)
 	defer conn.Close()
 
 	pumpExecStream(ctx, conn, stream, h.log)
+}
+
+// execSessionCallerAuthorized — tier-developer or higher gate of the
+// exec route (`workloads.exec/console` per EPIC-3 §6.2). A request with
+// no claims is refused: a shell into a Pod is never opened for a caller
+// the session middleware did not identify.
+//
+// G78 #2625 (2026-05-31): the tier hierarchy per Claims.Tier comment is
+// `viewer < developer < operator < admin < owner`, so admin and owner
+// pass along with developer and operator, as does any caller that
+// applicationInstallCallerAuthorized admits (a privileged realm role or
+// the registered Sovereign operator).
+func execSessionCallerAuthorized(claims *catauth.Claims) bool {
+	if claims == nil {
+		return false
+	}
+	if applicationInstallCallerAuthorized(claims) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(claims.Tier)) {
+	case "developer", "operator", "admin", "owner":
+		return true
+	}
+	return false
 }
 
 // execClusterIDKey is the unexported context key under which
