@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T09:30:06Z` |
+| Last refreshed | `2026-11-30T10:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8952](https://github.com/openova-io/openova/issues/8952) | FND-132 The conformance run of a pull request installs the kit charts of that pu | Other |
 | [#8956](https://github.com/openova-io/openova/issues/8956) | CMP-094 Vulnerability scanning produces reports in every region | Other |
 | [#8960](https://github.com/openova-io/openova/issues/8960) | NET-192 Gate check NET-G11: route admission by owner | Other |
 | [#8964](https://github.com/openova-io/openova/issues/8964) | SEC-217 secrets-lib writes a generated secret into a named namespace | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9319](https://github.com/openova-io/openova/issues/9319) | FND-185 Restore drills as gate checks | Other |
 | [#9320](https://github.com/openova-io/openova/issues/9320) | NET-134 Mesh role on the PKI engine and the issuer sovereign-mesh-ca | Other |
 | [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
+| [#9326](https://github.com/openova-io/openova/issues/9326) | SEC-222 Roll-out: platform/sso-bridge | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
 | 2026-11-30T09:18 | [#9317](https://github.com/openova-io/openova/pull/9317) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T00:00 | [#9278](https://github.com/openova-io/openova/pull/9278) | #9260 | feat(api): kit keys are set at provisioning (SOV-761) |
 | 2026-11-29T22:35 | [#9276](https://github.com/openova-io/openova/pull/9276) | #7087 | docs(ledger): plan update |
 | 2026-11-29T22:46 | [#9275](https://github.com/openova-io/openova/pull/9275) | #9147 | refactor(keycloak): the seven sign-on client secrets are gen |
-| 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
 
 ---
 

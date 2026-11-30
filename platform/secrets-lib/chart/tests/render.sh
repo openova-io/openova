@@ -83,11 +83,22 @@
 #       the namespace's objects and the value that is not per release; a
 #       joined value keeps its key; a name of 63 characters renders;
 #       perRelease false renders as no perRelease, byte for byte;
-#   F1-F88 every refused input fails the render with its message; F33 is a
+#   R21 pushToPeers (SEC-341), primary of two regions and the other region:
+#       in the primary every plan line reaches this region only and no Job
+#       names a peer; the shared seeded value goes to the peer by PushSecret
+#       <name>-e<epoch> from key password of its Secret, exactly; a generated
+#       value keeps its own PushSecret; pushToPeers false, null and one
+#       region render as without it, byte for byte; the other region renders
+#       as without it: the ExternalSecrets and a birth Job that only copies,
+#       with no activeDeadlineSeconds and a Secret volume that is not
+#       optional; a Job with a value to write keeps 1800 s (R2), the copy Job
+#       of R6 has none;
+#   F1-F92 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
 #       external of SEC-228, F67 and F68 the seedFrom of a synced value, F69
-#       to F82 the readers of SEC-225, F83 to F88 the perRelease of SEC-264.
+#       to F82 the readers of SEC-225, F83 to F88 the perRelease of SEC-264,
+#       F89 to F92 the pushToPeers of SEC-341.
 #
 # Tools: helm, grep, awk, diff. No yq: the acceptance job runs it as is.
 set -euo pipefail
@@ -115,6 +126,7 @@ EOF
 cat > "$FX/templates/all.yaml" <<'EOF'
 {{- $in := dict "ctx" . "secrets" .Values.generatedSecrets "peers" .Values.peers "primary" .Values.primary "self" .Values.self }}
 {{- if hasKey .Values "namespace" }}{{ $_ := set $in "namespace" .Values.namespace }}{{ end }}
+{{- if hasKey .Values "pushToPeers" }}{{ $_ := set $in "pushToPeers" .Values.pushToPeers }}{{ end }}
 {{- if .Values.stores }}{{ include "openova.secretStores" (ternary (dict "ctx" . "namespace" .Values.namespace) . (hasKey .Values "namespace")) }}{{ end }}
 {{- include "openova.generatedSecrets" $in }}
 EOF
@@ -1169,6 +1181,114 @@ printf 'generatedSecrets: {db-password: {delivery: mounted, epoch: 1, scope: sha
 REL="$L51" r "$TMP/r20l.v" "$TMP/r20l.yaml" && [ "$(plan "$TMP/r20l.yaml")" = "acme/shared/$L51-db-password/e1 32 0 - self" ] || r20="$r20 sixty-three($(cat "$TMP/r20l.yaml.err"))"
 [ -z "$r20" ] && pass "R20 perRelease: every object and path of a per-release value carries <release>-<name> for blog-a and for blog-b, a joined value keeps its key, the value that is not per release is the namespace's; 63 characters render; perRelease false is no perRelease" || fail "R20:$r20"
 
+# ── R21 ─────────────────────────────────────────────────────────────────
+# pushToPeers (SEC-341), the primary of two regions: a shared seeded value
+# with a template and a mounted copy, a shared mounted value, an unshared
+# seeded value and a generated value.
+cat > "$TMP/r21.v" <<'EOV'
+self: hw-a
+peers: [hw-b]
+primary: true
+pushToPeers: true
+generatedSecrets:
+  admin:
+    delivery: synced
+    registerId: r-admin
+    epoch: 1
+    seedFrom: {name: admin, key: admin-password}
+    template: {data: {password: "{{ .password }}", admin-password: "{{ .password }}"}}
+    mountedCopies: [{serviceAccount: app}]
+  client:
+    delivery: mounted
+    epoch: 1
+    serviceAccount: app
+  own:
+    delivery: synced
+    registerId: r-own
+    epoch: 2
+    sharedAcrossRegions: false
+    seedFrom: {name: own-old, key: k}
+  fresh:
+    delivery: synced
+    registerId: r-fresh
+    epoch: 1
+EOV
+cat > "$TMP/r21.want" <<'EOV'
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: admin-e1
+  namespace: "acme"
+  labels:
+    secrets.openova.io/library: secrets-lib
+spec:
+  refreshInterval: 1h
+  updatePolicy: IfNotExists
+  deletionPolicy: None
+  secretStoreRefs:
+    - kind: ClusterSecretStore
+      name: vault-hw-b
+  selector:
+    secret:
+      name: admin
+  data:
+    - match:
+        secretKey: password
+        remoteRef:
+          remoteKey: openova/apps/acme/admin/e1
+          property: password
+EOV
+# nodeadline <file> <Job>: the Job has no activeDeadlineSeconds and says why.
+nodeadline() { doc "$1" Job "$2" > "$TMP/nd.doc"; ! grep -q '^  activeDeadlineSeconds:' "$TMP/nd.doc" && grep -qxF '  # No deadline: this Job only copies Secrets into mounted/, and its Pod' "$TMP/nd.doc"; }
+r21=""
+if ! r "$TMP/r21.v" "$TMP/r21.yaml"; then r21=" render($(tr '\n' ' ' < "$TMP/r21.yaml.err"))"
+else
+  S21="$(seedname "$TMP/r21.yaml")"; J21="$(jobname "$TMP/r21.yaml" || true)"
+  [ "$(kinds "$TMP/r21.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Password=1 PushSecret=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r21="$r21 kinds($(kinds "$TMP/r21.yaml"))"
+  # The shared seeded value goes to the peer from its Secret, never by a Job.
+  doc "$TMP/r21.yaml" PushSecret admin-e1 > "$TMP/r21.got"
+  diff -u "$TMP/r21.want" "$TMP/r21.got" > "$TMP/r21.diff" || r21="$r21 push($(tr '\n' ' ' < "$TMP/r21.diff"))"
+  [ "$(planof "$TMP/r21.yaml" "$S21")" = "$(printf '%s\n' 'openova/apps/acme/admin/e1 32 0 seed:admin/admin-password self' 'openova/apps/acme/own/e2 32 0 seed:own-old/k self')" ] \
+    || r21="$r21 seed-plan($(planof "$TMP/r21.yaml" "$S21" | tr '\n' ';'))"
+  [ "$(planof "$TMP/r21.yaml" "$J21")" = "$(printf '%s\n' 'acme/sa/app/admin/e1 0 0 /etc/secrets-birth/copy-0/password self' 'acme/sa/app/client/e1 32 0 - self')" ] \
+    || r21="$r21 birth-plan($(planof "$TMP/r21.yaml" "$J21" | tr '\n' ';'))"
+  for j in "$S21" "$J21"; do
+    has "$TMP/r21.yaml" Job "$j" '            - {name: PEERS, value: ""}' || r21="$r21 peers[$j]"
+    has "$TMP/r21.yaml" Job "$j" '  activeDeadlineSeconds: 1800' || r21="$r21 deadline[$j]"
+  done
+  # The generated value is pushed by its own PushSecret, to the peer too, as without pushToPeers.
+  has "$TMP/r21.yaml" PushSecret fresh-e1 '      name: vault-hw-b' && has "$TMP/r21.yaml" PushSecret fresh-e1 '      name: openbao' || r21="$r21 generated-push"
+  # Without pushToPeers the same values reach the peer through the Jobs (R17), and no PushSecret of admin.
+  grep -v '^pushToPeers:' "$TMP/r21.v" > "$TMP/r21o.v"
+  r "$TMP/r21o.v" "$TMP/r21o.yaml" || r21="$r21 off-render"
+  [ "$(planof "$TMP/r21o.yaml" "$(seedname "$TMP/r21o.yaml")" | head -n 1)" = 'openova/apps/acme/admin/e1 32 0 seed:admin/admin-password all' ] \
+    && [ -z "$(doc "$TMP/r21o.yaml" PushSecret admin-e1)" ] || r21="$r21 off-differs"
+  # false and null are no pushToPeers, byte for byte; so is pushToPeers in one region.
+  for v in false null; do
+    sed "s/^pushToPeers: true/pushToPeers: $v/" "$TMP/r21.v" > "$TMP/r21$v.v"; r "$TMP/r21$v.v" "$TMP/r21$v.yaml" || r21="$r21 $v-render"
+    cmp -s "$TMP/r21$v.yaml" "$TMP/r21o.yaml" || r21="$r21 $v-differs"
+  done
+  grep -v -E '^(self|peers|primary):' "$TMP/r21.v" > "$TMP/r21s.v"; grep -v '^pushToPeers:' "$TMP/r21s.v" > "$TMP/r21so.v"
+  r "$TMP/r21s.v" "$TMP/r21s.yaml" && r "$TMP/r21so.v" "$TMP/r21so.yaml" && cmp -s "$TMP/r21s.yaml" "$TMP/r21so.yaml" || r21="$r21 one-region-differs"
+  # The other region: the ExternalSecrets, its own seeded value, and a Job that only copies.
+  sed 's/^self: hw-a/self: hw-b/; s/^peers: \[hw-b\]/peers: [hw-a]/; s/^primary: true/primary: false/' "$TMP/r21.v" > "$TMP/r21b.v"
+  r "$TMP/r21b.v" "$TMP/r21b.yaml" || r21="$r21 b-render"
+  J21B="$(jobname "$TMP/r21b.yaml" || true)"; S21B="$(seedname "$TMP/r21b.yaml")"
+  [ "$(kinds "$TMP/r21b.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r21="$r21 b-kinds($(kinds "$TMP/r21b.yaml"))"
+  [ "$(planof "$TMP/r21b.yaml" "$J21B")" = 'acme/sa/app/admin/e1 0 0 /etc/secrets-birth/copy-0/password self' ] || r21="$r21 b-birth-plan($(planof "$TMP/r21b.yaml" "$J21B" | tr '\n' ';'))"
+  [ "$(planof "$TMP/r21b.yaml" "$S21B")" = 'openova/apps/acme/own/e2 32 0 seed:own-old/k self' ] || r21="$r21 b-seed-plan"
+  nodeadline "$TMP/r21b.yaml" "$J21B" || r21="$r21 b-copy-job-deadline"
+  doc "$TMP/r21b.yaml" Job "$J21B" > "$TMP/r21b.job"
+  grep -qxF '            secretName: admin' "$TMP/r21b.job" && ! grep -q 'optional:' "$TMP/r21b.job" || r21="$r21 b-copy-volume"
+  has "$TMP/r21b.yaml" Job "$S21B" '  activeDeadlineSeconds: 1800' || r21="$r21 b-seed-deadline"
+  grep -v '^pushToPeers:' "$TMP/r21b.v" > "$TMP/r21bo.v"
+  r "$TMP/r21bo.v" "$TMP/r21bo.yaml" && cmp -s "$TMP/r21b.yaml" "$TMP/r21bo.yaml" || r21="$r21 b-differs-from-no-push"
+  # A Job with a value to write keeps its deadline (R2), a Job of copies alone has none (R6).
+  has "$TMP/r2.yaml" Job "$J2" '  activeDeadlineSeconds: 1800' || r21="$r21 r2-deadline"
+  nodeadline "$TMP/r6.yaml" "$J6" || r21="$r21 r6-deadline"
+fi
+[ -z "$r21" ] && pass "R21 pushToPeers (SEC-341): in the primary every plan line reaches this region only and no Job names a peer; PushSecret admin-e1 writes key password of Secret admin into vault-hw-b; a generated value keeps its own PushSecret; false, null and one region render as without it; the other region renders the ExternalSecrets and a copy Job with no deadline that waits for its Secret, as without it; a Job with a value to write keeps 1800 s" || fail "R21:$r21"
+
 # ── R19 ─────────────────────────────────────────────────────────────────
 # secret-not-in-env (SEC-256) refuses a container variable whose name matches
 # its pattern, in any case, and whose value is not empty. The pattern is read
@@ -1314,6 +1434,14 @@ REL=blog.a refused F85 'generatedSecrets.x: the per-release name "blog.a-x" must
 refused F86 'generatedSecrets.a: the per-release name "fx-a" is the name of a value of this chart' "generatedSecrets: {a: {$M, perRelease: true}, fx-a: {$M}}"
 refused F87 "generatedSecrets.x: readers is not for a per-release value (perRelease): a reader's path has one value" "generatedSecrets: {x: {$D, perRelease: true, readers: [{$RD}]}}"
 REL="$L51" refused F88 "copies[0]: the per-release name \"$L51-db-uri-copy2\" must be at most 63 characters" "generatedSecrets: {x: {$S, perRelease: true, copies: [{name: db-uri-copy2}]}}"
+# SEC-341: pushToPeers. A shared seeded value goes to the peers from its own Secret, key password.
+P='pushToPeers: true'
+refused F89 "openova.generatedSecrets: pushToPeers must be true or false" "$(printf 'pushToPeers: "yes"\ngeneratedSecrets: {x: {%s}}' "$D")"
+refused F90 "generatedSecrets.x: a shared seeded value of pushToPeers takes no readers" "$(printf '%s\ngeneratedSecrets: {x: {%s, readers: [{%s}]}}' "$P" "$D" "$RD")"
+refused F91 "generatedSecrets.w: generatedSecrets.x joins this shared seeded value of pushToPeers, which goes to the peers from a Secret of its own" \
+  "$(printf '%s\ngeneratedSecrets: {x: {%s, join: [w]}, w: {delivery: synced, epoch: 1, seedFrom: {name: a, key: b}}}' "$P" "$S")"
+refused F92 "generatedSecrets.x: pushToPeers pushes key password of Secret x, so template data must hold password" \
+  "$(printf "%s\ngeneratedSecrets: {x: {%s, template: {data: {token: '{{ .password }}'}}}}" "$P" "$D")"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: secrets-lib render"; exit 1; fi
 echo "PASS: secrets-lib render — stores, generated secrets, birth Job, shim"

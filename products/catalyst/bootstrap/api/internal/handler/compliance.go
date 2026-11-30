@@ -65,6 +65,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler/jsonutil"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -328,7 +329,7 @@ func (c *ComplianceConfig) defaults() {
 		c.SubscribeKinds = []string{
 			"policyreport",
 			"clusterpolicyreport",
-			k8scache.KindComplianceEvaluator, k8scache.KindComplianceModel, // the score model of each cluster (CMP-042)
+			k8scache.KindComplianceEvaluator, k8scache.KindComplianceModel, k8scache.KindComplianceDecision, // the score model and the waivers of each cluster (CMP-042, CMP-081)
 		}
 		// The policy kinds: their events give the policy metadata of a
 		// cluster the Factory does not hold (policyMetaOf).
@@ -468,7 +469,7 @@ func NewComplianceHandler(
 		k8sCache:         k8sCache,
 		publisher:        publisher,
 		resolver:         resolver,
-		model:            compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}).ReadModelsFrom(lister),
+		model:            compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister)),
 		policyMetaByName: map[string]map[string]policyMeta{},
 		policyObjects:    map[[3]string]policyMeta{},
 		stream:           compliance.NewStream(cfg.SSEEventBuffer),
@@ -531,7 +532,8 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	if c.ready != nil {
 		close(c.ready)
 	}
-
+	expiry := decisions.StartExpiry(decisions.NewSource(c.k8sCache), c.k8sCache.Clusters, c.resolver.Now, func(cl string) { c.publishChanges(ctx, cl, compliance.KindDecision, c.model.Current(cl), nil) })
+	defer expiry.Stop() // the watch ends: a timer that is set never fires
 	for {
 		select {
 		case <-ctx.Done():
@@ -543,6 +545,7 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 				return
 			}
 			c.onEvent(ctx, ev)
+			expiry.Observe(ev.Kind) // a waiver or a model can move the nearest end of a waiver (CMP-081)
 		}
 	}
 }
@@ -571,10 +574,7 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 			c.stream.Changed(ev.Cluster, compliance.KindPolicy, sovereign)
 		}
 	case c.model.Handles(ev.Kind):
-		kind := compliance.KindFinding
-		if ev.Kind == k8scache.KindComplianceModel {
-			kind = compliance.KindModel
-		}
+		kind := compliance.ChangeKind(ev.Kind)
 		current, gone := c.model.Apply(ev)
 		c.publishChanges(ctx, ev.Cluster, kind, current, gone)
 	case c.isWorkloadKind(ev.Kind):

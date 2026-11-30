@@ -15,18 +15,26 @@
 #   3. The bitnami subchart is wired at it (keycloak.auth.existingSecret=
 #      keycloak-admin) so it does NOT create its own `keycloak` Secret and
 #      does NOT regenerate the password.
-#   4. keycloak-config-cli's KEYCLOAK_PASSWORD reads from `keycloak-admin`
+#   4. keycloak-config-cli reads the password from `keycloak-admin`
 #      (so the config-cli credential MATCHES what the StatefulSet boots with).
 #   5. The StatefulSet's admin-password file is projected from `keycloak-admin`
 #      (so KC_BOOTSTRAP_ADMIN_PASSWORD_FILE and config-cli stay in lockstep).
 #   6. .Values.keycloakAdminPasswordOverride is the highest-priority source
 #      (sealed-secret / external replication) — stable by construction.
+#
+# SEC-341: these six hold for an Organization's Keycloak (tenant mode), which
+# keeps templates/admin-credentials.yaml, so the chart is rendered in tenant
+# mode here. In sovereign mode the password is the store's value
+# generatedSecrets.keycloak-admin, seeded from that Secret, and the Keycloak
+# pods read it as a mounted file: tests/admin-password-mounted.sh.
 set -euo pipefail
 
 CHART_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$CHART_DIR"
 
-COMMON_ARGS=(--set sovereignFQDN=hw00.omani.works --set gateway.host=auth.hw00.omani.works)
+COMMON_ARGS=(--set sovereignFQDN=hw00.omani.works --set gateway.host=auth.hw00.omani.works
+  --set realmConfig.tenant.enabled=true --set realmConfig.tenant.subdomain=acme
+  --set realmConfig.tenant.realmName=org-acme --set realmConfig.tenant.parentDomain=omani.homes)
 
 render() {
   helm template kc-stable "$CHART_DIR" "${COMMON_ARGS[@]}" "$@" 2>/dev/null
@@ -65,14 +73,15 @@ if [ -n "$BITNAMI_SECRET" ] && [ "$BITNAMI_SECRET" != "null" ]; then
 fi
 echo "PASS 3: bitnami subchart does NOT mint its own keycloak Secret (existingSecret wired)"
 
-# Test 4: keycloak-config-cli reads KEYCLOAK_PASSWORD from keycloak-admin
-CFG_SECRET="$(echo "$OUT" | yq 'select(.kind=="Job") | .spec.template.spec.containers[].env[] | select(.name=="KEYCLOAK_PASSWORD") | .valueFrom.secretKeyRef.name')"
-CFG_KEY="$(echo "$OUT" | yq 'select(.kind=="Job") | .spec.template.spec.containers[].env[] | select(.name=="KEYCLOAK_PASSWORD") | .valueFrom.secretKeyRef.key')"
-if [ "$CFG_SECRET" != "keycloak-admin" ] || [ "$CFG_KEY" != "admin-password" ]; then
-  echo "FAIL 4: keycloak-config-cli KEYCLOAK_PASSWORD reads $CFG_SECRET/$CFG_KEY, expected keycloak-admin/admin-password"
+# Test 4: keycloak-config-cli reads the password from keycloak-admin (since
+# SEC-341 as the configtree file keycloak.password, no variable)
+CFG_SECRET="$(echo "$OUT" | yq 'select(.kind=="Job") | .spec.template.spec.volumes[] | select(.name=="openova-admin") | .secret.secretName')"
+CFG_KEY="$(echo "$OUT" | yq 'select(.kind=="Job") | .spec.template.spec.volumes[] | select(.name=="openova-admin") | .secret.items[0].key + ">" + .secret.items[0].path')"
+if [ "$CFG_SECRET" != "keycloak-admin" ] || [ "$CFG_KEY" != "admin-password>keycloak.password" ]; then
+  echo "FAIL 4: keycloak-config-cli reads $CFG_SECRET/$CFG_KEY, expected keycloak-admin/admin-password>keycloak.password"
   exit 1
 fi
-echo "PASS 4: keycloak-config-cli KEYCLOAK_PASSWORD := keycloak-admin/admin-password"
+echo "PASS 4: keycloak-config-cli keycloak.password := keycloak-admin/admin-password"
 
 # Test 5: the StatefulSet projects the admin-password from keycloak-admin
 PROJECTED="$(echo "$OUT" | yq 'select(.kind=="StatefulSet") | .spec.template.spec.volumes[] | select(.name=="keycloak-secrets") | .projected.sources[].secret.name' | grep -x "keycloak-admin" || true)"

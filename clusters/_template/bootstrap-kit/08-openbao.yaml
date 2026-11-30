@@ -339,9 +339,13 @@ spec:
       # logs in at each peer as secrets-birth-<ns>. chargeback (SEC-257): the
       # billing engine's master key (slot 13f, app-encryption-key) is declared
       # shared; bp-chargeback has no peers value, so each region births its
-      # own key. The kit's other mounted value (org-services
-      # jwt-refresh-secret) is not shared.
-      birthNamespaces: [chargeback]
+      # own key. keycloak (SEC-341): the sign-on client secrets (mounted) and
+      # the admin password (synced, seeded) of slot 09 are declared shared;
+      # no Job of bp-keycloak logs in at a peer either (the library's
+      # pushToPeers: the primary writes its own store, a PushSecret carries the
+      # admin password to the peers). The kit's other mounted value
+      # (org-services jwt-refresh-secret) is not shared.
+      birthNamespaces: [chargeback, keycloak]
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its

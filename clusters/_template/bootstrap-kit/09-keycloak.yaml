@@ -85,13 +85,18 @@ spec:
     # bp-gitea slot 10 + bp-harbor slot 19 already carry).
     - name: bp-postgres-shared
       namespace: flux-system
-    # SEC-221: the chart renders the sign-on client secrets as External
-    # Secrets objects (SecretStore, Password, PushSecret, ExternalSecret) of
-    # platform/secrets-lib. Their kinds come from bp-external-secrets (slot
-    # 15) and the peer stores the primary pushes to from this release; slot
-    # 15a waits for both. No cycle: 15a's chain (bp-external-secrets,
+    # SEC-221: the chart renders External Secrets objects of
+    # platform/secrets-lib (since SEC-341 the SecretStore and the
+    # ExternalSecret of the admin password), and in the primary of several
+    # regions the library's PushSecret keycloak-admin-e<epoch> into the peer
+    # stores of this release. Their kinds come from bp-external-secrets (slot
+    # 15); slot 15a waits for both. No cycle: 15a's chain (bp-external-secrets,
     # bp-openbao, and theirs) never reaches bp-keycloak.
     - name: bp-external-secrets-stores
+      namespace: flux-system
+    # SEC-341: SecretProviderClass keycloak-admin and keycloak-sso-clients, and
+    # their CSI mounts, need slot 15b. No cycle: 15b waits only for bp-openbao.
+    - name: bp-secrets-store-csi
       namespace: flux-system
   chart:
     spec:
@@ -327,6 +332,60 @@ spec:
     timeout: 30m
     remediation:
       retries: 1
+  # SEC-341 — the Keycloak pods read the admin password as a file mounted from
+  # the store, not from Secret keycloak-admin, which the upstream StatefulSet
+  # names in its projected volume keycloak-secrets under every value. This
+  # post-render drops that source (the `test` operations fail the release if
+  # the upstream order changes; the database password stays), mounts
+  # SecretProviderClass keycloak-admin at /var/run/secrets/openova and appends
+  # ConfigMap keycloak-admin-file to envFrom, last, so its
+  # KC_BOOTSTRAP_ADMIN_PASSWORD_FILE wins. Not subchart values: they are the
+  # same for an Organization's Keycloak, whose password is not in the store.
+  # The chart refuses the annotation outside sovereign mode, and this slot,
+  # which runs sovereign mode, sets it (values keycloak.statefulsetAnnotations
+  # below) and is the one release with this patch.
+  # platform/keycloak/chart/tests/admin-password-mounted.sh applies this patch.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target:
+              group: apps
+              version: v1
+              kind: StatefulSet
+              name: keycloak
+              annotationSelector: bp-keycloak.openova.io/admin-password-mount=keycloak-admin
+            patch: |
+              - op: test
+                path: /spec/template/spec/volumes/1/name
+                value: keycloak-secrets
+              - op: test
+                path: /spec/template/spec/volumes/1/projected/sources/0/secret/name
+                value: keycloak-admin
+              - op: remove
+                path: /spec/template/spec/volumes/1/projected/sources/0
+              - op: add
+                path: /spec/template/spec/volumes/-
+                value:
+                  name: openova-admin
+                  csi:
+                    driver: secrets-store.csi.k8s.io
+                    readOnly: true
+                    volumeAttributes:
+                      secretProviderClass: keycloak-admin
+              - op: test
+                path: /spec/template/spec/containers/0/name
+                value: keycloak
+              - op: add
+                path: /spec/template/spec/containers/0/volumeMounts/-
+                value:
+                  name: openova-admin
+                  mountPath: /var/run/secrets/openova
+                  readOnly: true
+              - op: add
+                path: /spec/template/spec/containers/0/envFrom/-
+                value:
+                  configMapRef:
+                    name: keycloak-admin-file
   # Per-Sovereign overrides — issue #387 + #604 + qa-loop iter-12 Fix #53A:
   # Wire the per-Sovereign hostname into the HTTPRoute template and
   # sovereign realm ConfigMap (catalyst-ui redirect URIs). The HTTPRoute
@@ -351,9 +410,14 @@ spec:
         name: bp-keycloak
         namespace: flux-system
     sovereignFQDN: ${SOVEREIGN_FQDN}
-    # SEC-221: where the sign-on client secrets are born. The regions share
-    # one realm, so the primary region generates each value and pushes it to
-    # every peer's store too; a secondary reads it (bp-keycloak.secretRegions).
+    # SEC-221, SEC-341: where the chart's store values are born. The regions
+    # share one realm in one database: the primary writes each value in its own
+    # store and imports the realm; the library's PushSecret writes the admin
+    # password into every peer's store; a secondary reads it, copies it for its
+    # pods and imports nothing (bp-keycloak.secretRegions, bp-keycloak.follower,
+    # the library's pushToPeers). No Job logs in at a peer: its OpenBao is
+    # reached over the cluster mesh alone, which the parent connects after the
+    # primary's kit is Ready.
     # The same registry inputs slot 15a gives bp-external-secrets-stores.
     # MUST stay quoted: SOVEREIGN_REGIONS_JSON is a JSON array string.
     secretRegions:
@@ -419,6 +483,12 @@ spec:
     # plain `user` value below carries the username instead (it matches
     # the hub Secret's role by construction).
     keycloak:
+      # SEC-341: the annotation by which the post-render above selects the
+      # StatefulSet. Set here, by the one release with that post-render, which
+      # runs sovereign mode and so renders SecretProviderClass keycloak-admin;
+      # the chart refuses it outside sovereign mode.
+      statefulsetAnnotations:
+        bp-keycloak.openova.io/admin-password-mount: keycloak-admin
       postgresql:
         enabled: ${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
       externalDatabase:
