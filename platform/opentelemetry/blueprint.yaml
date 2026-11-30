@@ -9,7 +9,7 @@ spec:
   lifecycle: experimental
   card:
     title: OpenTelemetry Collector
-    description: Vendor-neutral telemetry collector (OTLP receiver/forwarder). Sibling to bp-alloy — Catalyst supports both; per-Sovereign overlays choose one. The OpenTelemetry Operator + default Instrumentation CR live in bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split.
+    description: The one telemetry collector of every cluster (ADR-0035) — one pod per node, with a metrics, a logs and a traces pipeline that write to the Mimir, Loki and Tempo of the region; workloads send OTLP to its Service. The OpenTelemetry Operator + default Instrumentation CR live in bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split.
     icon: opentelemetry.svg
     docs: https://opentelemetry.io/docs/collector/
   topology:

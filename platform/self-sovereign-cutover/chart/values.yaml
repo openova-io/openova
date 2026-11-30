@@ -1351,7 +1351,6 @@ helmRepositories:
     - "bp-seaweedfs"
     - "bp-harbor"
     - "bp-opentelemetry"
-    - "bp-alloy"
     - "bp-loki"
     - "bp-mimir"
     - "bp-tempo"

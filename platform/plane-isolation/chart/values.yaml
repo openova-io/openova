@@ -221,19 +221,16 @@ components:
     gatewayIngress: false
     allowIngressFrom:
       - grafana                    # grafana queries loki
-      - alloy                      # the node-level telemetry shipper pushes logs
       - opentelemetry              # the otel collector pushes logs
   - namespace: mimir               # metrics store
     gatewayIngress: false
     allowIngressFrom:
       - grafana                    # grafana queries mimir
-      - alloy                      # alloy remote-writes metrics
       - opentelemetry              # otel collector remote-writes metrics
   - namespace: tempo               # trace store
     gatewayIngress: false
     allowIngressFrom:
       - grafana                    # grafana queries tempo
-      - alloy                      # alloy ships traces
       - opentelemetry              # otel collector ships traces
   - namespace: opentelemetry       # OTLP collector + OTel operator (no public route)
     gatewayIngress: false
@@ -254,17 +251,7 @@ components:
     apiserverWebhookSelector:
       app.kubernetes.io/name: opentelemetry-operator
     allowIngressFrom:
-      - alloy                      # alloy forwards OTLP logs/metrics/traces to the collector
-                                   # (slot 21-alloy → opentelemetry-collector:4317). The otel
-                                   # collector is its own de-vcluster'd host ns; without its own
-                                   # default-deny it was un-policied/wide-open (Refs #4325).
       - catalyst-system            # catalyst-api + app workloads may emit OTLP to the collector
-  - namespace: alloy               # node telemetry shipper (DaemonSet, no public route)
-    gatewayIngress: false
-    allowIngressFrom: []           # alloy is a pure SOURCE (tails node logs, pushes to loki/
-                                   # mimir/tempo/otel) — nothing dials INTO it. Default-deny
-                                   # ingress + same-ns + flux is correct; it gets its own
-                                   # default-deny so the alloy plane is segmented post-#4325.
   # ── rtz-tier shared platform components ────────────────────────────────
   - namespace: valkey              # shared cache (no public route)
     gatewayIngress: false

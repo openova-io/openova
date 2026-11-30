@@ -1053,7 +1053,7 @@ func kubectlApply(t *testing.T, manifest string) error {
 //   - newapi       -> {keycloak,nats-system,valkey,vllm}                     (admin OIDC, metering, cache, inference)
 //   - guacamole    -> {keycloak,nats-system,seaweedfs}                       (OIDC, audit, recordings)
 //   - grafana      -> {keycloak,loki,mimir,tempo} + cnpg-system(its PG)      (SSO + datasource queries + state DB)
-//   - alloy/otel   -> {loki,mimir,tempo,opentelemetry}                       (observability shippers)
+//   - opentelemetry -> {loki,mimir,tempo}                                    (the one collector, ADR-0035)
 func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	root := repoRoot(t)
 	chartDir := filepath.Join(root, "platform", "plane-isolation", "chart")
@@ -1214,11 +1214,11 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 		// Dashboards — SSO + ESO + its own Postgres backend.
 		"grafana": {"external-secrets-system", "cnpg-system"},
 		// Log/metric/trace stores — their queriers + shippers.
-		"loki":  {"grafana", "alloy", "opentelemetry"},
-		"mimir": {"grafana", "alloy", "opentelemetry"},
-		"tempo": {"grafana", "alloy", "opentelemetry"},
-		// OTLP collector — alloy forwards + catalyst-system emits.
-		"opentelemetry": {"alloy", "catalyst-system"},
+		"loki":  {"grafana", "opentelemetry"},
+		"mimir": {"grafana", "opentelemetry"},
+		"tempo": {"grafana", "opentelemetry"},
+		// OTLP collector — catalyst-system emits.
+		"opentelemetry": {"catalyst-system"},
 		// Shared cache — its clients.
 		"valkey": {"org-services", "newapi"},
 		// In-cluster inference channel.

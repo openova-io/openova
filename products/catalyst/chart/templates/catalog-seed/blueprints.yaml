@@ -85,63 +85,6 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
-  name: bp-alloy
-  labels:
-    catalyst.openova.io/managed-by: catalog-seed
-    catalyst.openova.io/origin: openova-public
-    catalyst.openova.io/curation: openova-public
-    app.kubernetes.io/managed-by: {{ $managedBy }}
-    app.kubernetes.io/instance: {{ $instance }}
-spec:
-  version: 1.0.3
-  visibility: unlisted
-  class: platform-component
-  lifecycle: experimental
-  card:
-    title: Alloy
-    description: Grafana Alloy — telemetry collector (logs/metrics/traces, OTLP-native) for the LGTM observability stack.
-    icon: alloy.svg
-    docs: https://grafana.com/docs/alloy/latest/
-  topology:
-    supported: [singleton]
-    defaults:
-      multi-region: singleton
-      single-region: singleton
-    perTopology:
-      singleton:
-        replication:
-          backend: none
-          mode: none
-        placement:
-          tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
-          roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
-  endpoints: []
-  sso:
-    realm: sovereign
-    protocolMapper: oidc
-    silentLogin: false
-  placementSchema:
-    modes: [single-region]
-    default: single-region
-  manifests:
-    chart: bp-alloy
-  source:
-    kind: HelmRepository
-    type: oci
-    url: oci://ghcr.io/openova-io
-    chart: bp-alloy
-    version: 1.0.3
----
-apiVersion: catalyst.openova.io/v1
-kind: Blueprint
-metadata:
   name: bp-axon
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -2874,7 +2817,7 @@ spec:
   lifecycle: experimental
   card:
     title: OpenTelemetry Collector
-    description: Vendor-neutral telemetry collector (OTLP receiver/forwarder). Sibling to bp-alloy — Catalyst supports both; per-Sovereign overlays choose one. The OpenTelemetry Operator + default Instrumentation CR live in bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split.
+    description: The one telemetry collector of every cluster (ADR-0035) — one pod per node, with a metrics, a logs and a traces pipeline that write to the Mimir, Loki and Tempo of the region; workloads send OTLP to its Service. The OpenTelemetry Operator + default Instrumentation CR live in bp-opentelemetry-operator (slot 19c) — Wave 5.41 chart-split.
     icon: opentelemetry.svg
     docs: https://opentelemetry.io/docs/collector/
   topology:

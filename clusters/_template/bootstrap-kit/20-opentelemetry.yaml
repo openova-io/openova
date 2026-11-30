@@ -1,7 +1,9 @@
 # bp-opentelemetry — Catalyst Blueprint #20 (W2.K2 Observability batch).
-# OpenTelemetry Collector — pipeline source for the LGTM stack
-# (Loki / Mimir / Tempo). Receives OTLP from workloads and fans out
-# logs → Loki, metrics → Mimir, traces → Tempo.
+# OpenTelemetry Collector — the one collector of every cluster
+# (docs/adr/0035-observability-pipeline.md, FND-203): a DaemonSet, one pod
+# per node, that reads the container logs and the kubelet of its node,
+# receives OTLP from workloads and writes logs → Loki, metrics → Mimir,
+# traces → Tempo of its region.
 #
 # Wrapper chart:  platform/opentelemetry/chart/
 # Reconciled by:  Flux on the new Sovereign's k3s control plane, AFTER
@@ -13,13 +15,8 @@
 #   - bp-cert-manager (slot 02) — TLS for OTLP-HTTPS receiver and any
 #     Collector webhooks.
 #
-# Hard-but-implicit dependencies (CRDs, NOT sibling Blueprints):
-#   - opentelemetry.io/v1beta1.OpenTelemetryCollector — provided by the
-#     OpenTelemetry Operator subchart bundled in this Blueprint.
-#
-# disableWait: the OTel Collector chart deploys multiple components
-# (operator, collector DaemonSet/Deployment, instrumentation CR). Helm
-# `--wait` would block on every Pod becoming Ready, which can't happen
+# disableWait: the collector is a DaemonSet. Helm `--wait` would block on
+# every node's Pod becoming Ready, which can't happen
 # until downstream backends (Loki/Mimir/Tempo, slots 22–24) are up to
 # accept exports. The HelmRelease itself reports Ready as soon as
 # manifests apply cleanly; runtime convergence is observed via kubectl.

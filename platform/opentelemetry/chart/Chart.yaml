@@ -12,12 +12,10 @@ description: |
   values flow into the upstream subchart under the
   `opentelemetry-collector:` key in values.yaml.
 
-  The OTel Collector is the vendor-neutral counterpart to bp-alloy;
-  Catalyst supports both in the observability stack and per-Sovereign
-  overlays choose one. Default deployment mode is `deployment` (a single
-  collector pod handling OTLP traffic from in-cluster apps) — DaemonSet /
-  StatefulSet are values toggles for node-level collection / WAL
-  persistence respectively.
+  The OTel Collector is the one collector of every cluster (ADR-0035,
+  FND-203). It runs in mode `daemonset`, one pod
+  per node, with a metrics, a logs and a traces pipeline that write to
+  the region's Mimir, Loki and Tempo; workloads send OTLP to its Service.
 
   Wave 5.41 (#2227) reverted the Wave 5.36 Operator subchart bundling —
   the Operator + CRDs live in bp-opentelemetry-operator (slot 19c). This

@@ -6,6 +6,11 @@
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every operationally-
 # meaningful value is configurable; cluster overlays in clusters/<sovereign>/
 # may override any of these without rebuilding the Blueprint OCI artifact.
+#
+# ADR-0035 (FND-203): this is the ONE collector of every cluster (O1). It runs
+# one pod on every node (O2), with three pipelines that each write to the store
+# of the region (O3), and its Service is the one endpoint workloads send to
+# (O5). chart/tests/pipelines.sh proves the rendered configuration.
 
 catalystBlueprint:
   upstream:
@@ -15,11 +20,17 @@ catalystBlueprint:
 
 # ─── Upstream chart values (subchart key: opentelemetry-collector) ───────
 opentelemetry-collector:
-  # Mode — required by the upstream chart. `deployment` is the solo-Sovereign
-  # default (one collector pod, scaled to 1). Per-Sovereign overlays MAY set
-  # `daemonset` for node-level collection or `statefulset` for WAL
-  # persistence. The chart will refuse to render without `mode` set.
-  mode: deployment
+  # O2: one pod on every node, all pods with one configuration. Container
+  # logs and the kubelet's metrics are read on the node they come from, and
+  # each pod scrapes only targets on its own node, so no target is scraped
+  # twice. The Service keeps internalTrafficPolicy Local (the upstream
+  # default for a daemonset): a workload's OTLP reaches the pod of its node.
+  mode: daemonset
+
+  # Every node, tainted or not: a node without its collector loses its logs
+  # and its kubelet's metrics.
+  tolerations:
+    - operator: Exists
 
   # Pin upstream Collector image — DO NOT use floating tags. Use the
   # contrib distribution (`otel/opentelemetry-collector-contrib`) so that
@@ -40,10 +51,6 @@ opentelemetry-collector:
   command:
     name: otelcol-contrib
 
-  # Solo-Sovereign minimum — single replica. Per-Sovereign overlays bump
-  # via the upstream `replicaCount:` value once HA is sized.
-  replicaCount: 1
-
   # Resources — modest defaults; the memory_limiter processor's defaults
   # (limit_percentage: 80, spike_limit_percentage: 25) reference these.
   #
@@ -56,6 +63,7 @@ opentelemetry-collector:
   # 78f585b1b79ef965 2026-05-31). Actual usage observed: 210m / 1000m
   # request = 21% — heavy over-provision. 200m request is true
   # right-size; limits stay generous at 1 CPU for burst capacity.
+  # One pod per node since ADR-0035 O2, so the cost grows with the nodes.
   resources:
     requests:
       cpu: 200m
@@ -64,13 +72,28 @@ opentelemetry-collector:
       cpu: 1
       memory: 512Mi
 
-  # Presets — DEFAULT FALSE. Each preset adds opinionated pipelines
-  # (filelog/hostmetrics/k8sattributes/etc.). Per-Sovereign overlays opt
-  # into the ones they need; defaulting on would surprise operators with
-  # cluster-scoped RBAC + log volume mounts.
+  # The container log files under /var/log/pods belong to root with mode
+  # 0640. The collector keeps the image's non-root user and runs with the
+  # root GROUP, which reads them; it writes nothing to its own filesystem.
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 0
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+
+  # Presets — each adds opinionated pipelines and cluster-scoped RBAC, so
+  # only the one ADR-0035 O3 names is on: logsCollection reads the container
+  # log files of its node (receiver `filelog`, the collector's own logs
+  # excluded) into the `logs` pipeline. The kubelet's container metrics come
+  # from the cAdvisor scrape below, not from kubeletMetrics: cAdvisor names
+  # them `container_memory_working_set_bytes` with the labels `namespace` and
+  # `pod`, the series the API queries (k8s_resource_metrics_mimir.go).
   presets:
     logsCollection:
-      enabled: false
+      enabled: true
     hostMetrics:
       enabled: false
     kubernetesAttributes:
@@ -82,7 +105,116 @@ opentelemetry-collector:
     clusterMetrics:
       enabled: false
 
-  # Service — ClusterIP; ingress wired by per-Sovereign overlays.
+  # ADR-0035 O3: the three pipelines. Each has the processors memory_limiter
+  # and then batch; the exporter `debug` leaves every pipeline; the receivers
+  # are OTLP, the node's container logs, the node's kubelet, the API's pods on
+  # the node, and the collector's scrape of its own metrics (upstream
+  # `prometheus`). Every writer sends `X-Scope-OrgID: anonymous`: the metric
+  # store files the data under the tenant Grafana reads; the log and trace
+  # stores run without tenants and ignore it.
+  config:
+    exporters:
+      debug: null
+      # The metric store, OTLP over HTTP; the gateway passes /otlp/v1/metrics
+      # to the distributor.
+      otlp_http/mimir:
+        endpoint: http://mimir-gateway.mimir.svc.cluster.local:80/otlp
+        headers:
+          X-Scope-OrgID: anonymous
+      # The log store, OTLP over HTTP (/otlp/v1/logs).
+      otlp_http/loki:
+        endpoint: http://loki.loki.svc.cluster.local:3100/otlp
+        headers:
+          X-Scope-OrgID: anonymous
+      # The trace store, OTLP over gRPC.
+      otlp_grpc/tempo:
+        endpoint: tempo.tempo.svc.cluster.local:4317
+        tls:
+          insecure: true
+        headers:
+          X-Scope-OrgID: anonymous
+    receivers:
+      jaeger: null
+      zipkin: null
+      # The kubelet of this node: its cAdvisor endpoint, with the service
+      # account's token (ClusterRole below: nodes/metrics get). The kubelet's
+      # serving certificate is verified with the cluster CA.
+      prometheus/kubelet:
+        config:
+          scrape_configs:
+            - job_name: kubelet-cadvisor
+              scrape_interval: 30s
+              scheme: https
+              metrics_path: /metrics/cadvisor
+              authorization:
+                credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+              tls_config:
+                ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+              static_configs:
+                - targets: ["${env:OTEL_K8S_NODE_IP}:10250"]
+                  labels:
+                    node: "${env:OTEL_K8S_NODE_NAME}"
+      # The metrics port of the API's pods on this node: the compliance
+      # gauges (catalyst_compliance_*). Pods of catalyst-system labelled
+      # app.kubernetes.io/name=catalyst-api, on the node of this pod only.
+      prometheus/catalyst-api:
+        config:
+          scrape_configs:
+            - job_name: catalyst-api
+              scrape_interval: 30s
+              metrics_path: /metrics
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces:
+                    names: [catalyst-system]
+                  selectors:
+                    - role: pod
+                      field: "spec.nodeName=${env:OTEL_K8S_NODE_NAME}"
+                      label: "app.kubernetes.io/name=catalyst-api"
+              relabel_configs:
+                - source_labels: [__meta_kubernetes_pod_container_port_number]
+                  regex: "8080"
+                  action: keep
+                - source_labels: [__meta_kubernetes_namespace]
+                  target_label: namespace
+                - source_labels: [__meta_kubernetes_pod_name]
+                  target_label: pod
+    service:
+      pipelines:
+        metrics:
+          receivers: [otlp, prometheus, prometheus/kubelet, prometheus/catalyst-api]
+          processors: [memory_limiter, batch]
+          exporters: [otlp_http/mimir]
+        # The preset logsCollection appends the receiver filelog.
+        logs:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [otlp_http/loki]
+        traces:
+          receivers: [otlp]
+          processors: [memory_limiter, batch]
+          exporters: [otlp_grpc/tempo]
+
+  # O5: the Service `opentelemetry-opentelemetry-collector` keeps its name
+  # and its OTLP ports, gRPC 4317 and HTTP 4318, the endpoint the default
+  # Instrumentation `opentelemetry/default` names. The jaeger and zipkin
+  # receivers are gone, so are their ports; no port binds the node (no
+  # hostPort): workloads send to the Service, never to a node address.
+  ports:
+    otlp:
+      hostPort: null
+    otlp-http:
+      hostPort: null
+    jaeger-compact:
+      enabled: false
+    jaeger-thrift:
+      enabled: false
+    jaeger-grpc:
+      enabled: false
+    zipkin:
+      enabled: false
+
+  # Service — ClusterIP; a daemonset renders it only when enabled.
   service:
     enabled: true
     type: ClusterIP
@@ -100,23 +232,29 @@ opentelemetry-collector:
   prometheusRule:
     enabled: false
 
-  # NetworkPolicy — DEFAULT FALSE.
+  # NetworkPolicy — DEFAULT FALSE. The egress to the kubelet is the
+  # CiliumNetworkPolicy of templates/kubelet-egress-cnp.yaml.
   networkPolicy:
     enabled: false
 
-  # PodDisruptionBudget — disabled at solo-Sovereign scale (1 replica).
+  # PodDisruptionBudget — not for a daemonset.
   podDisruptionBudget:
     enabled: false
 
-  # ServiceAccount + RBAC — chart manages its own.
+  # ServiceAccount + RBAC — chart manages its own. The ClusterRole holds what
+  # the two scrapes need and nothing more: the kubelet's metrics endpoint,
+  # and the pods the API's scrape discovers.
   serviceAccount:
     create: true
   clusterRole:
-    create: false
-
-  # Default ports — keep upstream defaults (OTLP gRPC 4317 + HTTP 4318).
-  # Per-Sovereign overlays disable jaeger / zipkin / prometheus receivers
-  # via the `ports:` block when they're not needed.
+    create: true
+    rules:
+      - apiGroups: [""]
+        resources: ["nodes/metrics"]
+        verbs: ["get"]
+      - apiGroups: [""]
+        resources: ["pods"]
+        verbs: ["get", "list", "watch"]
 
 # ─── Catalyst overlay values (consumed by templates/ in this chart) ──────
 # Wave 5.41 (#2227): the OpenTelemetry Operator + default Instrumentation

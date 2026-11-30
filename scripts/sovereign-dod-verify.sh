@@ -173,7 +173,7 @@ REQUIRED_HRS=(
     bp-falco bp-trivy bp-sigstore bp-syft-grype
     bp-nats-jetstream bp-valkey bp-seaweedfs
     bp-crossplane bp-crossplane-claims
-    bp-mimir bp-tempo bp-alloy
+    bp-mimir bp-tempo
     bp-newapi bp-vllm
     bp-opentelemetry bp-opentelemetry-operator
     bp-reloader bp-reflector bp-vpa

@@ -57,7 +57,6 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 06a | 06a-bp-self-sovereign-cutover.yaml | bp-self-sovereign-cutover | self-sovereign-cutover | catalyst | bp-self-sovereign-cutover | bp-gitea, bp-harbor, bp-dragonfly | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 19c | 19c-opentelemetry-operator.yaml | bp-opentelemetry-operator | opentelemetry-operator | opentelemetry | bp-opentelemetry-operator | bp-cert-manager | - | same |
 | 20 | 20-opentelemetry.yaml | bp-opentelemetry | opentelemetry | opentelemetry | bp-opentelemetry | bp-cert-manager, bp-opentelemetry-operator | - | same |
-| 21 | 21-alloy.yaml | bp-alloy | alloy | alloy | bp-alloy | bp-opentelemetry | - | same |
 | 22 | 22-loki.yaml | bp-loki | loki | loki | bp-loki | - | - | same |
 | 23 | 23-mimir.yaml | bp-mimir | mimir | mimir | bp-mimir | - | - | same |
 | 24 | 24-tempo.yaml | bp-tempo | tempo | tempo | bp-tempo | - | - | same |
