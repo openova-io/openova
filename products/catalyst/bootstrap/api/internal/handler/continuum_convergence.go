@@ -30,6 +30,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/continuummove"
 )
 
 // continuumLastSwitchover — status.lastSwitchover, relayed verbatim.
@@ -56,7 +58,7 @@ type continuumConvergence struct {
 	Converged bool `json:"converged"`
 	// SwitchoverInProgress — the controller is running the 7-step sequence.
 	SwitchoverInProgress bool `json:"switchoverInProgress"`
-	// Step — status.message while SwitchoverInProgress ("step N/7 — <name>").
+	// Step — while SwitchoverInProgress, continuummove.StepLine ("step N/M — <phase>: <message>").
 	Step string `json:"step,omitempty"`
 	// LastSwitchoverRecord — status.lastSwitchover {at, from, to, result}.
 	LastSwitchoverRecord *continuumLastSwitchover `json:"lastSwitchover,omitempty"`
@@ -64,6 +66,8 @@ type continuumConvergence struct {
 	// message: WHY it is not converged / what blocks it / when it retries.
 	ConvergeReason  string `json:"convergeReason,omitempty"`
 	ConvergeMessage string `json:"convergeMessage,omitempty"`
+	// Transition — the move on record with its steps and Jobs group (continuummove.Of); nil when none.
+	Transition *continuummove.Transition `json:"transition,omitempty"`
 }
 
 // continuumObservedPrimary — status.primaryRegion, the region serving writes.
@@ -120,14 +124,10 @@ func continuumConvergenceFromCR(cr *unstructured.Unstructured, fallbackObserved 
 	out.DesiredPrimaryRegion = continuumDesiredPrimary(cr)
 	out.ObservedPrimaryRegion = continuumObservedPrimary(cr)
 
-	phase, _, _ := unstructured.NestedString(cr.Object, "status", "phase")
-	if b, ok, _ := unstructured.NestedBool(cr.Object, "status", "switchoverInProgress"); ok {
-		out.SwitchoverInProgress = b
-	} else {
-		out.SwitchoverInProgress = phase == "SwitchingOver"
-	}
+	out.SwitchoverInProgress = continuummove.Moving(cr)
+	out.Transition = continuummove.Of(cr, out.SwitchoverInProgress, continuummove.JobsGroup(cr.GetNamespace(), cr.GetName(), transitionSlug(activityEntriesOf(cr))))
 	if out.SwitchoverInProgress {
-		out.Step, _, _ = unstructured.NestedString(cr.Object, "status", "message")
+		out.Step = continuummove.StepLine(cr, out.Transition)
 	}
 
 	cond, hasCond := continuumCondition(cr, "Converged")

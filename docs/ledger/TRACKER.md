@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T01:00:04Z` |
+| Last refreshed | `2026-11-30T02:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,11 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8916](https://github.com/openova-io/openova/issues/8916) | FND-044 A tested command of an acceptance command is not read through a command  | Other |
-| [#8922](https://github.com/openova-io/openova/issues/8922) | ACC-113 The sign-in probe no longer expects the removed remote-access web page | Other |
-| [#8925](https://github.com/openova-io/openova/issues/8925) | CMP-089 The trivy operator stays within its memory in every region | Other |
-| [#8928](https://github.com/openova-io/openova/issues/8928) | CLD-125 Check CLD-G07 reads the provider packs in the region the API runs in | Other |
-| [#8931](https://github.com/openova-io/openova/issues/8931) | NET-222 Blueprint data without tiers | Other |
 | [#8936](https://github.com/openova-io/openova/issues/8936) | CMP-023 The policies route shows the mode the engine carries after the audit win | Other |
 | [#8940](https://github.com/openova-io/openova/issues/8940) | CMP-079 Validate policies to ValidatingPolicy: forbid-nodeport-service and the l | Other |
 | [#8944](https://github.com/openova-io/openova/issues/8944) | NET-191 Organization listeners admit only their Organization | Other |
@@ -300,6 +295,11 @@ flowchart LR
 | [#9285](https://github.com/openova-io/openova/issues/9285) | SEC-310 SSH certificate authority | Other |
 | [#9289](https://github.com/openova-io/openova/issues/9289) | AIP-145 Task routes: embeddings, rerank and transcription, with their metering | Other |
 | [#9290](https://github.com/openova-io/openova/issues/9290) | BSS-124 The debit port: found by order, no overdraft, engine only | Other |
+| [#9299](https://github.com/openova-io/openova/issues/9299) | AIP-135 Nightly record for the checks that need a real model | Other |
+| [#9302](https://github.com/openova-io/openova/issues/9302) | ACC-109 Delete the fabricated session surface in the API | Other |
+| [#9303](https://github.com/openova-io/openova/issues/9303) | AIP-170 Model gateway and tool server resolve inside Organization vclusters | Other |
+| [#9304](https://github.com/openova-io/openova/issues/9304) | SEC-341 Upstream pods to injection: Keycloak | Other |
+| [#9305](https://github.com/openova-io/openova/issues/9305) | SEC-345 Upstream pods to injection: PowerDNS and its administration interface | Other |
 
 ---
 
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T02:14 | [#9298](https://github.com/openova-io/openova/pull/9298) | #7087 | docs(ledger): plan update |
+| 2026-11-30T02:14 | [#9297](https://github.com/openova-io/openova/pull/9297) | #8874 | refactor(console): the cloud pages show unknown for a region |
+| 2026-11-30T01:02 | [#9292](https://github.com/openova-io/openova/pull/9292) | #7087 | docs(ledger): plan update |
+| 2026-11-30T01:12 | [#9291](https://github.com/openova-io/openova/pull/9291) | #9235 | fix(machine-operations): the controller and the runner accep |
 | 2026-11-30T00:46 | [#9288](https://github.com/openova-io/openova/pull/9288) | #7087 | docs(ledger): plan update |
 | 2026-11-30T00:31 | [#9286](https://github.com/openova-io/openova/pull/9286) | #9247 | feat(huawei-evs-csi): the disk driver node Pods are replaced |
 | 2026-11-30T00:26 | [#9282](https://github.com/openova-io/openova/pull/9282) | #9263 | chore: Organization controller stops writing buildingBlock ( |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
 | 2026-11-29T11:11 | [#9242](https://github.com/openova-io/openova/pull/9242) | #7087 | docs(ledger): plan update |
 | 2026-11-29T10:59 | [#9241](https://github.com/openova-io/openova/pull/9241) | #7087 | docs(ledger): plan update |
-| 2026-11-29T12:01 | [#9238](https://github.com/openova-io/openova/pull/9238) | #9237 | test(charts): a function test for the Continuum chart (SVC-1 |
-| 2026-11-29T10:29 | [#9236](https://github.com/openova-io/openova/pull/9236) | #7087 | docs(ledger): plan update |
-| 2026-11-29T10:03 | [#9233](https://github.com/openova-io/openova/pull/9233) | #7087 | docs(ledger): plan update |
-| 2026-11-29T11:53 | [#9232](https://github.com/openova-io/openova/pull/9232) | #8977 | chore: Application controller without the tier pivot (NET-22 |
 
 ---
 

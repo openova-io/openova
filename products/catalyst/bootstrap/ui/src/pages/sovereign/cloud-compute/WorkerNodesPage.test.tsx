@@ -20,7 +20,13 @@ import { infrastructureTopologyFixture } from '@/test/fixtures/infrastructure-to
 import { useWizardStore } from '@/entities/deployment/store'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 
-function renderPage() {
+// The fixture with no provider on its first region, and the provider shown in a detail drawer (CLD-123).
+const regions = infrastructureTopologyFixture.topology.regions.map((r, i) => (i === 0 ? { ...r, provider: '' } : r))
+const noProvider = { ...infrastructureTopologyFixture, topology: { ...infrastructureTopologyFixture.topology, regions } }
+const named = infrastructureTopologyFixture.topology.regions[1].provider
+const providerOf = (id: string) => screen.getByTestId(id).querySelector('.cloud-list-detail-row-value')?.textContent
+
+function renderPage(data = infrastructureTopologyFixture) {
   useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
   globalThis.fetch = (() =>
     Promise.resolve({
@@ -33,7 +39,7 @@ function renderPage() {
     getParentRoute: () => rootRoute,
     path: '/provision/$deploymentId/cloud',
     component: () => (
-      <CloudPage disableStream initialDataOverride={infrastructureTopologyFixture} deploymentsOverride={[]} />
+      <CloudPage disableStream initialDataOverride={data} deploymentsOverride={[]} />
     ),
   })
   const computeRoute = createRoute({
@@ -89,5 +95,14 @@ describe('WorkerNodesPage', () => {
     const body = screen.getByTestId('cloud-worker-nodes-detail-body')
     expect(body.textContent).toContain('eu-w-0')
     expect(body.textContent).toContain('10.0.1.10')
+  })
+
+  it('shows unknown as the provider of a region that has none, else the provider of the region (CLD-123)', async () => {
+    expect(named).not.toBe('')
+    renderPage(noProvider)
+    fireEvent.click(await screen.findByTestId('cloud-worker-nodes-row-node-eu-w-0'))
+    expect(providerOf('cloud-worker-nodes-detail-provider')).toBe('unknown')
+    fireEvent.click(screen.getByTestId('cloud-worker-nodes-row-node-hel-w-0'))
+    expect(providerOf('cloud-worker-nodes-detail-provider')).toBe(named)
   })
 })

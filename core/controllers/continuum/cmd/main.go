@@ -179,6 +179,7 @@ func main() {
 		HTTP:   &http.Client{Timeout: 5 * time.Second},
 		URLFor: func(r string) string { return strings.ReplaceAll(tmpl, "{region}", r) },
 	}
+	obs.Standbys = peers.Standbys(region, reg.IDs())
 	c := &controller.Controller{
 		Dyn:      dyn,
 		Store:    controller.GiteaStore{Client: gitea.New(env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"), os.Getenv("GITEA_TOKEN"))},
@@ -202,6 +203,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/v1/observations", observe.Handler(obs))
 	mux.Handle("/v1/clusters", observe.ClusterHandler(obs))
+	mux.Handle("/v1/serving", observe.ServingHandler(obs))
 	if err := mgr.Add(observationServer{addr: env("OBSERVATIONS_ADDR", ":8082"), h: mux}); err != nil {
 		fmt.Fprintf(os.Stderr, "add observation server: %v\n", err)
 		os.Exit(1)

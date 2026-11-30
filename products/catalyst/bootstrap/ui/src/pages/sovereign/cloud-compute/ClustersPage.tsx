@@ -8,8 +8,8 @@
  * carried alongside for the detail drawer.
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every
- * provider / region / status string flows from the shared tree —
- * there's no inlined "k3s" or "fsn1".
+ * provider / region / status string flows from the shared tree, and a
+ * region without a provider shows "unknown" (CLD-123).
  */
 
 import { useMemo, useState } from 'react'
@@ -195,7 +195,7 @@ export function ClustersPage() {
                     >
                       <td className="cloud-list-cell cloud-list-cell-name">{row.cluster.name}</td>
                       <td className="cloud-list-cell">{row.region.providerRegion}</td>
-                      <td className="cloud-list-cell">{row.region.provider}</td>
+                      <td className="cloud-list-cell" data-testid={`${TEST_ID}-provider-${row.id}`}>{row.region.provider || 'unknown'}</td>
                       <td className="cloud-list-cell cloud-list-cell-mono">{row.cluster.version}</td>
                       <td className="cloud-list-cell"><StatusPill status={row.cluster.status} /></td>
                       <td className="cloud-list-cell">{row.cluster.nodeCount}</td>
@@ -228,7 +228,7 @@ export function ClustersPage() {
             <DetailRow label="Name" value={openRow.cluster.name} />
             <DetailRow label="ID" value={openRow.cluster.id} mono />
             <DetailRow label="Region" value={openRow.region.providerRegion} />
-            <DetailRow label="Provider" value={openRow.region.provider} />
+            <DetailRow label="Provider" value={openRow.region.provider || 'unknown'} testId={`${TEST_ID}-detail-provider`} />
             <DetailRow label="Type" value={openRow.cluster.version} mono />
             <DetailRow label="Status" value={<StatusPill status={openRow.cluster.status} />} />
             <DetailRow label="Worker count" value={openRow.region.workerCount} />

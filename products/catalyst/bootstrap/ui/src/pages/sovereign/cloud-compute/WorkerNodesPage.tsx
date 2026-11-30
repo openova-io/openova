@@ -218,7 +218,7 @@ export function WorkerNodesPage() {
             <DetailRow label="Kubelet" value={openRow.cluster.version} mono />
             <DetailRow label="Parent cluster" value={openRow.cluster.name} />
             <DetailRow label="Region" value={openRow.region.providerRegion} />
-            <DetailRow label="Provider" value={openRow.region.provider} />
+            <DetailRow label="Provider" value={openRow.region.provider || 'unknown'} testId={`${TEST_ID}-detail-provider`} />
           </>
         ) : null}
       </CloudListDetailDrawer>

@@ -5,7 +5,12 @@
 // it — the HelmRelease's own Ready condition and the values Flux applied, the
 // CNPG Cluster's own status (demotionToken, lastPromotionToken, phase, Ready
 // condition), the Application's own per-region Serving condition (ADR-0015
-// D7). The package only READS (get/list); it has no write path.
+// D7). The package only READS (get/list); it has no write path. GET
+// /v1/serving runs the functional probe (core/controllers/pkg/serving: the
+// endpoint answers AND a database that requires synchronous replication has
+// its standby) for this region's legs, so the writer region's
+// application-controller gets a Serving verdict for a region whose API it
+// cannot read.
 //
 // Regions do not share an API server, so each region's Continuum serves its
 // own observations over HTTP (GET /v1/observations) behind a region-addressable
@@ -33,6 +38,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
+	"github.com/openova-io/openova/core/controllers/pkg/serving"
 )
 
 // GVRs read by the observer.
@@ -79,12 +85,25 @@ type Observer struct {
 	// Reboot reads the region's reboot agent for the peers (nil = not
 	// reported).
 	Reboot RebootReader
+	// Prober runs the functional endpoint probe (pkg/serving); nil = the
+	// production HTTP prober.
+	Prober serving.Prober
+	// Standbys finds a named synchronous standby that is not in this
+	// region (Peers.Standbys); nil = such a standby is unobservable.
+	Standbys serving.StandbyLookup
 
 	// A peer asks once per group per tick; the agent is read once per
 	// rebootReadEvery and the read is shared.
 	mu         sync.Mutex
 	rebootAt   time.Time
 	rebootLast *transition.RebootStatus
+}
+
+func (o *Observer) prober() serving.Prober {
+	if o.Prober != nil {
+		return o.Prober
+	}
+	return serving.HTTPProber{}
 }
 
 // RebootReader reads a region's reboot agent (internal/reboot.Agent).
@@ -151,34 +170,62 @@ func targetNamespace(hr *unstructured.Unstructured) string {
 	return hr.GetNamespace()
 }
 
-func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberStatus {
-	ms := transition.MemberStatus{Serving: transition.Unknown}
+// releases finds the member's HelmReleases in this region. An empty result
+// carries the reason.
+func (o *Observer) releases(ctx context.Context, t Target) ([]unstructured.Unstructured, string) {
 	var hrs []unstructured.Unstructured
 	if t.HelmRelease != "" {
 		ns, name, _ := strings.Cut(t.HelmRelease, "/")
 		hr, err := o.Dyn.Resource(HelmReleaseGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
 		if err != nil {
-			ms.ReleaseMessage = fmt.Sprintf("HelmRelease %s: %v", t.HelmRelease, err)
-			return ms
+			return nil, fmt.Sprintf("HelmRelease %s: %v", t.HelmRelease, err)
 		}
-		hrs = append(hrs, *hr)
-	} else {
-		sel := fmt.Sprintf("%s=%s,%s=%s", LabelApp, t.App, LabelRegion, o.Region)
-		l, err := o.Dyn.Resource(HelmReleaseGVR).Namespace("").List(ctx, metav1.ListOptions{LabelSelector: sel})
-		if err != nil {
-			ms.ReleaseMessage = "list HelmReleases: " + err.Error()
-			return ms
+		return append(hrs, *hr), ""
+	}
+	sel := fmt.Sprintf("%s=%s,%s=%s", LabelApp, t.App, LabelRegion, o.Region)
+	l, err := o.Dyn.Resource(HelmReleaseGVR).Namespace("").List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if err != nil {
+		return nil, "list HelmReleases: " + err.Error()
+	}
+	for _, hr := range l.Items {
+		if hr.GetNamespace() == t.Namespace || targetNamespace(&hr) == t.Namespace {
+			hrs = append(hrs, hr)
 		}
-		for _, hr := range l.Items {
-			if hr.GetNamespace() == t.Namespace || targetNamespace(&hr) == t.Namespace {
-				hrs = append(hrs, hr)
-			}
-		}
-		sort.Slice(hrs, func(i, j int) bool { return hrs[i].GetName() < hrs[j].GetName() })
-		if len(hrs) == 0 {
-			ms.ReleaseMessage = "no HelmRelease labelled " + sel
-			return ms
-		}
+	}
+	sort.Slice(hrs, func(i, j int) bool { return hrs[i].GetName() < hrs[j].GetName() })
+	if len(hrs) == 0 {
+		return nil, "no HelmRelease labelled " + sel
+	}
+	return hrs, ""
+}
+
+// ServingOf runs the functional probe (pkg/serving — the same one the
+// application-controller runs in its own region) for the member's
+// HelmReleases in THIS region: every HTTPRoute they installed, and every CNPG
+// Cluster they installed that requires synchronous replication. It is how a
+// region that does not hold the Application still gets a Serving verdict: the
+// writer region's application-controller asks for it over /v1/serving.
+func (o *Observer) ServingOf(ctx context.Context, t Target, path string) serving.Verdict {
+	hrs, why := o.releases(ctx, t)
+	if len(hrs) == 0 {
+		return serving.Verdict{Status: "Unknown", Reason: serving.ReasonServingProbeUnverifiable,
+			Message: "region " + o.Region + ": " + why}
+	}
+	var vs []serving.Verdict
+	for i := range hrs {
+		ns := targetNamespace(&hrs[i])
+		vs = append(vs, serving.ProbeRoutes(ctx, o.Dyn, o.prober(), ns, hrs[i].GetName(), path)...)
+		vs = append(vs, serving.SyncStandbys(ctx, o.Dyn, ns, releaseName(&hrs[i]), o.Standbys)...)
+	}
+	return serving.Worst(vs)
+}
+
+func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberStatus {
+	ms := transition.MemberStatus{Serving: transition.Unknown}
+	hrs, why := o.releases(ctx, t)
+	if len(hrs) == 0 {
+		ms.ReleaseMessage = why
+		return ms
 	}
 	ms.Observed = true
 	ms.ReleaseReady = true
@@ -398,6 +445,95 @@ func (p Peers) Fetch(ctx context.Context, region string, targets []Target) (map[
 		return nil, nil, fmt.Errorf("observations: asked %s, answered by %s", region, body.Region)
 	}
 	return body.Members, body.Reboot, nil
+}
+
+// peerStandbyWait bounds one peer lookup made inside GET /v1/serving: the
+// asking application-controller waits 3 s for the whole answer.
+const peerStandbyWait = 2 * time.Second
+
+// Standbys is this region's serving.StandbyLookup: a named synchronous
+// standby that is not in this region is asked for at every other region's
+// observer in turn (GET /v1/clusters), the lookup the application-controller
+// makes for its own region. self is this region; regions are all of them.
+func (p Peers) Standbys(self string, regions []string) serving.StandbyLookup {
+	return func(ctx context.Context, namespace, name string) (serving.Standby, bool) {
+		for _, rg := range regions {
+			if rg == self {
+				continue
+			}
+			if st, ok := p.cluster(ctx, rg, namespace, name); ok {
+				return st, true
+			}
+		}
+		return serving.Standby{}, false
+	}
+}
+
+// cluster reads region's view of one CNPG Cluster; ok=false when the region
+// did not answer or has no such Cluster.
+func (p Peers) cluster(ctx context.Context, region, namespace, name string) (serving.Standby, bool) {
+	hc := p.HTTP
+	if hc == nil {
+		hc = &http.Client{Timeout: peerStandbyWait}
+	}
+	ctx, cancel := context.WithTimeout(ctx, peerStandbyWait)
+	defer cancel()
+	u := strings.TrimRight(p.URLFor(region), "/") + "/v1/clusters?namespace=" + url.QueryEscape(namespace) + "&name=" + url.QueryEscape(name)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return serving.Standby{}, false
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return serving.Standby{}, false
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Region string `json:"region"`
+		transition.DBStatus
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(resp.Body).Decode(&body) != nil || !body.Found || body.Region != region {
+		return serving.Standby{}, false
+	}
+	return serving.Standby{Region: region, Ready: body.Ready, Primary: body.Primary, Phase: body.Phase}, true
+}
+
+// ServingResponse is the GET /v1/serving body.
+type ServingResponse struct {
+	Region string `json:"region"`
+	serving.Verdict
+}
+
+// ServingHandler serves this region's functional Serving verdict for one
+// member: GET /v1/serving?namespace=<ns>&app=<app>[&path=<healthPath>]
+// [&helmRelease=<ns>/<name>]. Read-only (lists, gets, one HTTP GET per route
+// through this region's own gateway).
+func ServingHandler(o *Observer) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "read-only", http.StatusMethodNotAllowed)
+			return
+		}
+		q := r.URL.Query()
+		t := Target{Namespace: q.Get("namespace"), App: q.Get("app"), HelmRelease: q.Get("helmRelease")}
+		if t.Namespace == "" || t.App == "" {
+			http.Error(w, "namespace and app are required", http.StatusBadRequest)
+			return
+		}
+		path := q.Get("path")
+		if path == "" {
+			path = "/"
+		}
+		// The path is appended to the route hostname: anything that does not
+		// start with "/" ("@other.host/", ".other.host/") would change the
+		// host the probe asks the gateway for.
+		if !strings.HasPrefix(path, "/") {
+			http.Error(w, "path must start with /", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ServingResponse{Region: o.Region, Verdict: o.ServingOf(r.Context(), t, path)})
+	})
 }
 
 // ClusterHandler serves this region's view of ONE CNPG Cluster by name:
