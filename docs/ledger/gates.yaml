@@ -1525,7 +1525,7 @@ checks:
   asserts: Node host scans
   implementation: tests/acceptance/sovereign/internal/suite/check_inf_g02.go
   implemented_by: INF-133
-  delivered_by: INF-160
+  delivered_by: INF-320
 - id: INF-G03
   title: Virtual machine by Git
   owner: INF
