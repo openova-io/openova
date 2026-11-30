@@ -24,6 +24,9 @@ import (
 // The other way round, every policy object of the engine in that region must
 // be listed (CMP-024): a route that leaves a policy out shows no mode for it,
 // and comparing only what the route lists would pass on that missing data.
+// A listed policy whose source is not the engine (kyverno) is judged by the
+// API itself, from an evaluator or the scanner's reports, and may have no
+// engine object; one of source kyverno, or of no source, must have one.
 const (
 	complianceModeID   = "CMP-G02"
 	legacyPolicies     = "clusterpolicies.kyverno.io"
@@ -35,7 +38,6 @@ const (
 	notServed          = "the server doesn't have a resource type" // kubectl says this of a kind the cluster does not serve
 	modeEnforce        = "enforce"
 	modeAudit          = "audit"
-	sourceEvaluator    = "evaluator" // a policy that the API judges itself may have no engine object
 )
 
 // namespacedPolicyKinds are read in every namespace; their objects are keyed
@@ -187,7 +189,7 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 				}
 			}
 			switch {
-			case !found && p.Source == sourceEvaluator:
+			case !found && p.Source != "" && p.Source != sourceKyverno:
 				noObject = append(noObject, p.Name)
 			case !found:
 				differ = append(differ, p.Name+": the engine has no policy object of that name")
@@ -201,7 +203,7 @@ func (c complianceModeCheck) Run(ctx context.Context, cc *CheckContext, rec Step
 		sort.Strings(differ)
 		sort.Strings(noObject)
 		sort.Strings(unlisted)
-		ev["compared"], ev["differ"], ev["evaluator_policies_without_object"], ev["engine_objects_not_listed"] = compared, len(differ), noObject, unlisted
+		ev["compared"], ev["differ"], ev["derived_policies_without_object"], ev["engine_objects_not_listed"] = compared, len(differ), noObject, unlisted
 		var problems []string
 		if len(differ) > 0 {
 			problems = append(problems, fmt.Sprintf("%d of %d policies differ: %s", len(differ), len(listed.Items), strings.Join(differ, "; ")))

@@ -416,6 +416,14 @@ rules:
   - apiGroups: ["compliance.openova.io"]
     resources: ["compliancemodels", "compliancedecisions"]
     verbs: ["get", "list", "watch"]
+  # CMP-091 — the six report kinds of the scanner (k8scache kinds
+  # vulnerabilityreport and the five beside it, module kinds of bp-trivy). The
+  # read model judges vulnerabilities from the cached reports (rule V) and
+  # route R12 lists them; without this rule the informers are refused.
+  # Read-only: the scanner writes the reports.
+  - apiGroups: ["aquasecurity.github.io"]
+    resources: ["vulnerabilityreports", "configauditreports", "exposedsecretreports", "rbacassessmentreports", "clusterrbacassessmentreports", "clustercompliancereports"]
+    verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────
   # APPLICATION CRD — backs slice I (#1152) install-flow handler +

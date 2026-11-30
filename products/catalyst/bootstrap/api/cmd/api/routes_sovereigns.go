@@ -116,11 +116,9 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// the placeholder intent-root, and J6 times its push to the writer cluster.
 	rg.Post("/api/v1/sovereigns/{id}/intent/probe", newIntentProbe(d.log, os.Getenv).ServeHTTP)
 	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
-	// compliance aggregators. Falco runtime alerts (C11-008),
-	// Trivy SBOM + CVE reports (C11-010), per-Pod + cluster-wide.
+	// compliance aggregator: Falco runtime alerts (C11-008). The Trivy
+	// reports are read by compliance.Register, route R12 (CMP-091).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/falco", h.HandleComplianceFalco)
-	rg.Get("/api/v1/sovereigns/{id}/compliance/sbom", h.HandleComplianceSBOMPod)
-	rg.Get("/api/v1/sovereigns/{id}/compliance/sbom/summary", h.HandleComplianceSBOMSummary)
 	// QA-loop iter-11 Fix #48 — Networking page surface. Each
 	// endpoint joins live K8s objects from the in-process k8scache
 	// Indexer (Cilium NetworkPolicies, ClusterMesh ConfigMaps,

@@ -333,7 +333,8 @@ func sourceKey(a Adapter, ev k8scache.Event) ObjectRef {
 // finding, and those that lost their last one, both in key order. A finding
 // whose source no producer owns is dropped and counted. An event of kind
 // k8scache.KindComplianceModel goes to ApplyModel; an object that does not
-// load is logged with warn and changes nothing. An event of kind
+// load is logged with warn and changes nothing. After it the objects of a
+// ModelReader's kinds are applied again (reapply). An event of kind
 // k8scache.KindComplianceDecision changes no finding: the waivers are read
 // from their source, and every subject of the cluster is returned, since
 // its results may have changed.
@@ -341,6 +342,9 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	if ev.Kind == k8scache.KindComplianceModel {
 		current, err := rm.ApplyModel(ev)
 		rm.warnModel(ev.Cluster, err)
+		if gone := rm.reapply(ev); gone != nil {
+			return rm.subjectsOf(ev.Cluster), gone
+		}
 		return current, nil
 	}
 	if ev.Kind == k8scache.KindComplianceDecision {
@@ -410,6 +414,65 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	sortSubjects(current)
 	sortSubjects(gone)
 	return current, gone
+}
+
+// ModelReader is implemented by an adapter whose findings read the model of
+// the cluster (rule V reads its deadlines, CMP-091). When a model event
+// arrives, the read model applies every object of the adapter's kinds that
+// its store holds again: a report that arrived before the model, whose
+// findings no producer owned yet, then counts, and a changed deadline
+// changes the verdicts it decides.
+type ModelReader interface {
+	ReadsModel()
+}
+
+// reapply applies again, after the model event ev, every object of the
+// event's cluster that the store holds of the kinds of a ModelReader. It
+// returns nil when it applied nothing, else the subjects that lost their
+// last finding (possibly none, never nil).
+func (rm *ReadModel) reapply(ev k8scache.Event) []Subject {
+	if rm.store == nil {
+		return nil
+	}
+	var gone []Subject
+	for kind, a := range rm.adapters {
+		if _, ok := a.(ModelReader); !ok {
+			continue
+		}
+		objs, _, err := rm.store.List(ev.Cluster, kind, nil)
+		if err != nil {
+			continue
+		}
+		if gone == nil {
+			gone = []Subject{}
+		}
+		for _, o := range objs {
+			_, g := rm.Apply(k8scache.Event{Cluster: ev.Cluster, Kind: kind, Type: k8scache.EventModified, Object: o, At: ev.At})
+			gone = append(gone, g...)
+		}
+	}
+	if len(gone) == 0 {
+		return gone
+	}
+	present := map[SubjectKey]bool{}
+	for _, s := range rm.subjectsOf(ev.Cluster) {
+		present[s.Key] = true
+	}
+	out := []Subject{}
+	for _, s := range gone {
+		if !present[s.Key] {
+			present[s.Key] = true // once
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// Model returns the model of the cluster, nil when it has none. The
+// resolver's rule E and the adapters that read the model use it
+// (CacheResolver.ModelsFrom).
+func (rm *ReadModel) Model(cluster string) *Model {
+	return rm.modelOf(cluster)
 }
 
 // Refresh reads the facts of subject k again from the resolver, when k has a

@@ -223,19 +223,20 @@ type findingRow struct {
 	DecisionState  string       `json:"decisionState,omitempty"`
 }
 
-// subjectRow is one subject. The fields vulnerabilities and runtimeOpen come
-// with CMP-091 and CMP-101.
+// subjectRow is one subject. Vulnerabilities sums the findings of rule V
+// (CMP-091); the field runtimeOpen comes with CMP-101.
 type subjectRow struct {
-	Subject          subjectRef `json:"subject"`
-	Organization     string     `json:"organization"`
-	Environment      string     `json:"environment"`
-	Application      string     `json:"application"`
-	Exposure         string     `json:"exposure"`
-	Score            *int       `json:"score"`
-	Level            string     `json:"level"`
-	Capped           bool       `json:"capped"`
-	Counts           countsRow  `json:"counts"`
-	MandatoryFailing int        `json:"mandatoryFailing"`
+	Subject          subjectRef          `json:"subject"`
+	Organization     string              `json:"organization"`
+	Environment      string              `json:"environment"`
+	Application      string              `json:"application"`
+	Exposure         string              `json:"exposure"`
+	Score            *int                `json:"score"`
+	Level            string              `json:"level"`
+	Capped           bool                `json:"capped"`
+	Counts           countsRow           `json:"counts"`
+	MandatoryFailing int                 `json:"mandatoryFailing"`
+	Vulnerabilities  vulnerabilityCounts `json:"vulnerabilities"`
 }
 
 func postureOf(p Posture) postureRow {
@@ -343,7 +344,8 @@ func (sc scoped) findingRows(check, axis string, result Result) (rows []findingR
 func (sc scoped) subjectRow(j judged) subjectRow {
 	s := j.subject
 	row := subjectRow{Subject: subjectRef(s.Key), Organization: s.Organization, Environment: s.Environment, Application: s.Application,
-		Exposure: s.Exposure, Score: j.score, Capped: j.capped, Counts: countsRow(j.counts), MandatoryFailing: j.failing}
+		Exposure: s.Exposure, Score: j.score, Capped: j.capped, Counts: countsRow(j.counts), MandatoryFailing: j.failing,
+		Vulnerabilities: countsOf(sc.view.bySubject[s.Key])}
 	if j.score != nil {
 		row.Level = sc.model.level(*j.score)
 	}
