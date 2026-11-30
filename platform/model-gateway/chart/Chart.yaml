@@ -9,7 +9,7 @@ description: |
   the stub back end model-stub and the network fence). ClusterIP only. The
   chart renders no Secret object. See README.md.
 type: application
-version: 0.1.7
+version: 0.1.8
 appVersion: "v1.7.0"
 
 # The upstream charts of agentgateway at the version spike AIP-010 proved
