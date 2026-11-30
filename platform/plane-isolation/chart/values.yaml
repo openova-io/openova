@@ -185,6 +185,10 @@ components:
                                    # Without this carve-out the key is never written, the
                                    # CSI mount fails and the billing pod never starts, on
                                    # one region too.
+      - keycloak                   # SEC-341: the seed and birth Jobs of kit slot 09 write the
+                                   # admin password and the sign-on client secrets at
+                                   # openbao.openbao.svc:8200 (auth role secrets-birth); without
+                                   # it no Keycloak pod mounts them, on one region too.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values

@@ -28,7 +28,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 06 | 06-bp-dragonfly.yaml | bp-dragonfly | dragonfly | dragonfly | bp-dragonfly | bp-cilium | - | same |
 | 07 | 07-nats-jetstream.yaml | bp-nats-jetstream | nats-jetstream | nats-system | bp-nats-jetstream | storage-ready | - | same |
 | 08 | 08-openbao.yaml | bp-openbao | openbao | openbao | bp-openbao | bp-gateway-api, bp-cnpg | - | same |
-| 09 | 09-keycloak.yaml | bp-keycloak | keycloak | keycloak | bp-keycloak | bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores | - | same |
+| 09 | 09-keycloak.yaml | bp-keycloak | keycloak | keycloak | bp-keycloak | bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi | - | same |
 | 10 | 10-gitea.yaml | bp-gitea | gitea | gitea | bp-gitea | bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared | - | same |
 | 11 | 11-powerdns.yaml | bp-powerdns | powerdns | powerdns | bp-powerdns | bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores | - | same |
 | 11a | 11a-bp-powerdns-admin.yaml | bp-powerdns-admin | powerdns-admin | powerdns-admin | bp-powerdns-admin | bp-powerdns, bp-cnpg, bp-postgres-shared-b, bp-keycloak, bp-sso-bridge, bp-external-secrets-stores, bp-reflector, bp-gateway-api, bp-secrets-store-csi | - | same |

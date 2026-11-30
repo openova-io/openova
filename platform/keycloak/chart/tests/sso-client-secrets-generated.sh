@@ -4,10 +4,9 @@
 #
 # Before SEC-221 each was the SHA-256 of the release name, the namespace and
 # the client id (plus a salt where one was set). Now each is a value of
-# generatedSecrets (platform/secrets-lib): a Password generator and a
-# PushSecret write it once at openova/apps/keycloak/keycloak-sso-<client>/e1,
-# ExternalSecret keycloak-sso-<client> writes Secret keycloak-sso-<client>
-# (key password), the realm import Job mounts that key as the file
+# generatedSecrets (platform/secrets-lib), mounted since SEC-341: the birth Job
+# writes it once at mounted/keycloak/sa/keycloak/keycloak-sso-<client>/e1, no
+# Secret holds it, the realm import Job mounts it as the file
 # /var/run/secrets/openova/keycloak-sso-<client>, and keycloak-config-cli
 # substitutes the placeholder $(file:UTF-8:<that file>) of the realm import
 # with it.
@@ -15,17 +14,17 @@
 # Asserts, on the chart as kit slot 09 installs it (release keycloak, namespace
 # keycloak):
 #   1. each client's secret in the realm import is exactly its placeholder;
-#   2. each value is born by a Password and a PushSecret into SecretStore
-#      openbao at its path, and ExternalSecret keycloak-sso-<client> writes
-#      Secret keycloak-sso-<client> from that path, with register id
-#      keycloak-sso-client-secrets;
+#   2. each value is a line of the birth Job at its path, and no Secret,
+#      ExternalSecret, Password or PushSecret of it is rendered;
 #   3. the realm import Job sets substitution on and refuses an unresolved
-#      placeholder, mounts key password of each Secret at its file, read-only;
+#      placeholder, mounts SecretProviderClass keycloak-sso-clients, whose
+#      objects read each value's path, read-only at the files;
 #      every placeholder of the import names a mounted file and every mounted
 #      file has its placeholder;
-#   4. two regions: the primary also pushes each value to the peer's store
-#      (ClusterSecretStore vault-<peer>); the secondary generates nothing and
-#      renders the seven ExternalSecrets only;
+#   4. two regions: no Job of either region logs in at the peer (reached over
+#      the cluster mesh alone, after the primary's kit is Ready); the primary
+#      writes each value in its own region and imports the realm; the
+#      secondary generates nothing and renders no realm import Job;
 #   5. tenant mode renders no generated value and its realm holds no
 #      placeholder;
 #   6. a region role other than primary and secondary is refused.
@@ -78,71 +77,76 @@ for c in $CLIENTS; do
 done
 echo "PASS 1: each of the 7 sign-on clients' secret is its placeholder"
 
-# 2. born in the store, written to a Secret by an ExternalSecret
+# plan RENDER: the lines of the birth Job's plan (no comment)
+plan() {
+  B="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$1")" \
+    yq -N 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$1" | grep -v '^#' | grep . || true
+}
+SA="$(yq -N 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .spec.template.spec.serviceAccountName' "$TMP/one.yaml")"
+[ -n "$SA" ] || fail "the realm import Job names no account"
+
+# 2. born in the store by the birth Job; no Secret of any kind
+plan "$TMP/one.yaml" >"$TMP/plan"
 for c in $CLIENTS; do
   n="keycloak-sso-$c"
-  path="openova/apps/keycloak/$n/e1"
-  [ "$(count "$TMP/one.yaml" Password "$n-e1")" = 1 ] || fail "2: no Password $n-e1"
-  N="$n-e1" yq -o=json 'select(.kind == "PushSecret" and .metadata.name == strenv(N))' "$TMP/one.yaml" >"$TMP/push.json"
-  jq -e --arg n "$n-e1" --arg p "$path" '.metadata.namespace == "keycloak" and .spec.updatePolicy == "IfNotExists"
-      and ([.spec.secretStoreRefs[] | .kind + "/" + .name] == ["SecretStore/openbao"])
-      and .spec.selector.generatorRef.kind == "Password" and .spec.selector.generatorRef.name == $n
-      and ([.spec.data[] | .match.remoteRef.remoteKey] == [$p])' "$TMP/push.json" >/dev/null \
-    || fail "2: PushSecret $n-e1 does not push its Password to SecretStore openbao at $path alone"
-  N="$n" yq -o=json 'select(.kind == "ExternalSecret" and .metadata.name == strenv(N))' "$TMP/one.yaml" >"$TMP/es.json"
-  jq -e --arg n "$n" --arg p "$path" '.metadata.namespace == "keycloak" and .spec.target.name == $n
-      and .metadata.annotations["secrets.openova.io/register-id"] == "keycloak-sso-client-secrets"
-      and .spec.secretStoreRef.kind == "SecretStore" and .spec.secretStoreRef.name == "openbao"
-      and ([.spec.data[] | .secretKey + "=" + .remoteRef.key + "#" + .remoteRef.property] == ["password=" + $p + "#password"])' "$TMP/es.json" >/dev/null \
-    || fail "2: ExternalSecret $n does not write Secret $n key password from $path"
+  grep -q -x -F "keycloak/sa/$SA/$n/e1 32 0 - self" "$TMP/plan" || fail "2: the birth Job's plan has no line for $n at keycloak/sa/$SA/$n/e1"
+  for k in Secret ExternalSecret Password PushSecret; do
+    [ "$(count "$TMP/one.yaml" "$k" "$n")" = 0 ] && [ "$(count "$TMP/one.yaml" "$k" "$n-e1")" = 0 ] || fail "2: the render holds a $k of $n"
+  done
 done
-[ "$(count "$TMP/one.yaml" SecretStore openbao)" = 1 ] || fail "2: no SecretStore openbao in namespace keycloak"
-[ "$(count "$TMP/one.yaml" ServiceAccount eso-reader)" = 1 ] || fail "2: no ServiceAccount eso-reader"
-echo "PASS 2: 7 values born by Password and PushSecret, each written to its Secret by an ExternalSecret"
+echo "PASS 2: 7 values born by the birth Job below account $SA; no Secret, ExternalSecret, Password or PushSecret of them"
 
 # 3. the realm import Job substitutes every placeholder from a mounted file
 jq -e '[.containers[0].env[] | select(.name == "IMPORT_VARSUBSTITUTION_ENABLED") | .value] == ["true"]' "$TMP/pod.json" >/dev/null \
   || fail "3: the realm import Job does not set IMPORT_VARSUBSTITUTION_ENABLED=true"
 jq -e '[.containers[0].env[] | select(.name == "IMPORT_VARSUBSTITUTION_UNDEFINEDISERROR") | .value] == ["true"]' "$TMP/pod.json" >/dev/null \
   || fail "3: the realm import Job does not refuse an unresolved placeholder"
-jq -e --arg d "$DIR" '[.containers[0].volumeMounts[] | select(.mountPath == $d) | .name + "/" + (.readOnly | tostring)] == ["openova-sso-client-secrets/true"]' "$TMP/pod.json" >/dev/null \
-  || fail "3: the Job does not mount volume openova-sso-client-secrets read-only at $DIR alone"
-jq -r '.volumes[] | select(.name == "openova-sso-client-secrets") | .projected.sources[] | .secret | .name + " " + (.optional | tostring) + " " + ([.items[] | .key + ">" + .path] | join(","))' "$TMP/pod.json" | sort >"$TMP/sources"
-for c in $CLIENTS; do printf 'keycloak-sso-%s true password>keycloak-sso-%s\n' "$c" "$c"; done | sort >"$TMP/sources.want"
-cmp -s "$TMP/sources" "$TMP/sources.want" || fail "3: the projected volume is not key password of each of the 7 Secrets at its file: $(diff "$TMP/sources.want" "$TMP/sources" | tr '\n' ' ')"
+jq -e --arg d "$DIR" '[.containers[0].volumeMounts[] | select(.mountPath == $d) | .name + "/" + (.readOnly | tostring)] == ["openova-sso-clients/true"]' "$TMP/pod.json" >/dev/null \
+  || fail "3: the Job does not mount volume openova-sso-clients read-only at $DIR alone"
+jq -e '[.volumes[] | select(.name == "openova-sso-clients") | .csi | .driver + "|" + (.readOnly | tostring) + "|" + .volumeAttributes.secretProviderClass] == ["secrets-store.csi.k8s.io|true|keycloak-sso-clients"]' "$TMP/pod.json" >/dev/null \
+  || fail "3: volume openova-sso-clients is not the CSI volume of SecretProviderClass keycloak-sso-clients"
+yq -N 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-sso-clients") | .spec.parameters.objects' "$TMP/one.yaml" \
+  | yq -N '.[] | .objectName + " " + .secretPath + " " + .secretKey' | sort >"$TMP/objects"
+for c in $CLIENTS; do printf 'keycloak-sso-%s mounted/data/keycloak/sa/%s/keycloak-sso-%s/e1 password\n' "$c" "$SA" "$c"; done | sort >"$TMP/objects.want"
+cmp -s "$TMP/objects" "$TMP/objects.want" || fail "3: the objects of SecretProviderClass keycloak-sso-clients are not each value's file at its path: $(diff "$TMP/objects.want" "$TMP/objects" | tr '\n' ' ')"
 grep -o '\$(file:UTF-8:[^)]*)' "$TMP/realm.json" | sed -e "s#^\\\$(file:UTF-8:$DIR/##" -e 's/)$//' | sort -u >"$TMP/placeholders"
-awk '{ sub(/^password>/, "", $3); print $3 }' "$TMP/sources" | sort -u >"$TMP/files"
+awk '{ print $1 }' "$TMP/objects" | sort -u >"$TMP/files"
 [ "$(lines "$TMP/placeholders")" = 7 ] || fail "3: the realm import holds $(lines "$TMP/placeholders") file placeholders below $DIR, want 7"
 cmp -s "$TMP/placeholders" "$TMP/files" || fail "3: the placeholders of the import and the files of the Job differ: $(diff "$TMP/placeholders" "$TMP/files" | tr '\n' ' ')"
 grep -c '\$(' "$TMP/realm.json" >"$TMP/dollar"
 [ "$(cat "$TMP/dollar")" = 7 ] || fail "3: the realm import holds a \$( that is not one of the 7 placeholders"
 echo "PASS 3: the Job mounts each of the 7 values as the file its placeholder names, and refuses an unresolved one"
 
-# 4. one value in every region: the primary pushes to the peer, the secondary waits
-cat >"$TMP/pri.yaml" <<EOF
-secretRegions:
-  selfRegion: me-east-215-a
-  regions: '$REGIONS'
-  regionRole: primary
-EOF
-cat >"$TMP/sec.yaml" <<EOF
-secretRegions:
-  selfRegion: me-east-215-b
-  regions: '$REGIONS'
-  regionRole: secondary
-EOF
+# 4. two regions: each Job writes its own region only (a peer's OpenBao is
+#    reached over the cluster mesh alone, which the parent connects after the
+#    primary's kit is Ready: a Job that logs in at the peer first fails every
+#    attempt on a fresh install); the primary is the one writer of each value
+#    and the realm's one importer; the secondary births nothing and imports
+#    nothing
+printf "secretRegions:\n  selfRegion: me-east-215-a\n  regions: '%s'\n  regionRole: primary\n" "$REGIONS" >"$TMP/pri.yaml"
+printf "secretRegions:\n  selfRegion: me-east-215-b\n  regions: '%s'\n  regionRole: secondary\n" "$REGIONS" >"$TMP/sec.yaml"
 render "$TMP/a.yaml" -f "$TMP/pri.yaml" || fail "4: the primary's render failed: $(cat "$TMP/a.yaml.err")"
 render "$TMP/b.yaml" -f "$TMP/sec.yaml" || fail "4: the secondary's render failed: $(cat "$TMP/b.yaml.err")"
+plan "$TMP/a.yaml" >"$TMP/plan-a"
+plan "$TMP/b.yaml" >"$TMP/plan-b"
 for c in $CLIENTS; do
-  N="keycloak-sso-$c-e1" yq -o=json 'select(.kind == "PushSecret" and .metadata.name == strenv(N))' "$TMP/a.yaml" >"$TMP/push-a.json"
-  jq -e -s 'length == 1 and ([.[0].spec.secretStoreRefs[] | .kind + "/" + .name] == ["SecretStore/openbao", "ClusterSecretStore/vault-me-east-215-b"])' "$TMP/push-a.json" >/dev/null \
-    || fail "4: the primary renders no single PushSecret keycloak-sso-$c-e1 that pushes to its own store and to vault-me-east-215-b"
-  [ "$(count "$TMP/b.yaml" ExternalSecret "keycloak-sso-$c")" = 1 ] || fail "4: the secondary renders no ExternalSecret keycloak-sso-$c"
+  grep -q -x -F "keycloak/sa/$SA/keycloak-sso-$c/e1 32 0 - self" "$TMP/plan-a" || fail "4: the primary's birth Job does not write keycloak-sso-$c in its own region alone"
+  if grep -q -F "/keycloak-sso-$c/" "$TMP/plan-b"; then fail "4: the secondary's birth Job writes keycloak-sso-$c: it would make a second value"; fi
 done
-yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .metadata.name' "$TMP/b.yaml" >"$TMP/b.names"
-n=$(lines "$TMP/b.names")
-[ "$n" = 0 ] || fail "4: the secondary renders $n Password or PushSecret objects: it would generate a second value"
-echo "PASS 4: the primary pushes each value to the peer's store too; the secondary only reads"
+for f in a b; do
+  awk 'NF >= 5 && $5 != "self"' "$TMP/plan-$f" >"$TMP/reach-$f"
+  [ "$(lines "$TMP/reach-$f")" = 0 ] || fail "4: a plan line of region $f reaches the peers, unreachable until the mesh exists: $(tr '\n' ' ' <"$TMP/reach-$f")"
+  yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-"))) | .spec.template.spec.containers[0].env[] | select(.name == "PEERS") | .value' "$TMP/$f.yaml" | grep . >"$TMP/peers-$f" || true
+  [ "$(lines "$TMP/peers-$f")" = 0 ] || fail "4: a Job of region $f logs in at the peers $(tr '\n' ' ' <"$TMP/peers-$f")"
+done
+[ "$(count "$TMP/a.yaml" Job "$JOB")" = 1 ] || fail "4: the primary renders no realm import Job $JOB"
+[ "$(count "$TMP/b.yaml" Job "$JOB")" = 0 ] || fail "4: the secondary renders the realm import Job $JOB: the primary imports the one realm of the database the regions share"
+[ "$(count "$TMP/b.yaml" SecretProviderClass keycloak-sso-clients)" = 0 ] || fail "4: the secondary renders SecretProviderClass keycloak-sso-clients, whose paths it never writes"
+yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .metadata.name' "$TMP/a.yaml" "$TMP/b.yaml" | grep '^keycloak-sso-' >"$TMP/ab.names" || true
+yq -N 'select(.kind == "Password" or .kind == "PushSecret") | .metadata.name' "$TMP/b.yaml" >>"$TMP/ab.names"
+n=$(lines "$TMP/ab.names")
+[ "$n" = 0 ] || fail "4: $n Password or PushSecret objects of a sign-on client secret, or in the secondary: $(tr '\n' ' ' <"$TMP/ab.names")"
+echo "PASS 4: two regions: every Job writes its own region only; the primary births each value and imports the realm; the secondary births and imports nothing"
 
 # 5. tenant mode: no generated value, no placeholder
 render "$TMP/t.yaml" --set realmConfig.tenant.enabled=true --set realmConfig.tenant.subdomain=acme \

@@ -154,7 +154,9 @@ slots:
     # peer stores of 15a). No cycle: bp-external-secrets-stores ←
     # {bp-external-secrets ← bp-cert-manager, bp-openbao ← bp-gateway-api,
     # bp-cnpg}; none of those reaches bp-keycloak.
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores]
+    # bp-secrets-store-csi dep (SEC-341): SecretProviderClass keycloak-admin and
+    # keycloak-sso-clients. No cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: present
   - slot: 10
     name: bp-gitea
