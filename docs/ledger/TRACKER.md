@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T22:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-30T22:30:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9040](https://github.com/openova-io/openova/issues/9040) | AIP-115 No Organization can take the slug axon | Other |
 | [#9043](https://github.com/openova-io/openova/issues/9043) | SEC-218 Every kit slot whose chart renders a SecretProviderClass depends on bp-s | Other |
 | [#9047](https://github.com/openova-io/openova/issues/9047) | CMP-087 Gate check CMP-G06 after the move of the access policy | Other |
 | [#9049](https://github.com/openova-io/openova/issues/9049) | FND-134 A conformance run runs the pull request's own catalyst-api image | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9375](https://github.com/openova-io/openova/issues/9375) | INF-410 OpenBao SSH role and sign policy for runners | Other |
 | [#9382](https://github.com/openova-io/openova/issues/9382) | CMP-111 Derived checks on events and deadlines; backup recency | Other |
 | [#9385](https://github.com/openova-io/openova/issues/9385) | FND-205 Declared objectives, and the observability gate check | Other |
+| [#9392](https://github.com/openova-io/openova/issues/9392) | CLD-168 The catalyst API no longer copies the postgres hub Secrets that External | Other |
 
 ---
 
