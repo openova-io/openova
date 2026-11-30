@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T12:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-30T12:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8980](https://github.com/openova-io/openova/issues/8980) | SEC-250 PKI engine, internal issuer and mesh issuer in the primary region and on | Other |
-| [#8981](https://github.com/openova-io/openova/issues/8981) | SEC-251 Spike: how a secondary region's OpenBao has its intermediate signed by t | Other |
 | [#8983](https://github.com/openova-io/openova/issues/8983) | SEC-344 Upstream pods to injection: Grafana | Other |
 | [#8994](https://github.com/openova-io/openova/issues/8994) | FND-133 The conformance run of a pull request installs the kit charts of that pu | Other |
 | [#8997](https://github.com/openova-io/openova/issues/8997) | ACC-106 Session agent and session images | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9334](https://github.com/openova-io/openova/issues/9334) | FND-204 Alerts leave the cluster as events on the bus | Other |
 | [#9340](https://github.com/openova-io/openova/issues/9340) | SEC-244 Roll-out: products/agenity | Other |
 | [#9344](https://github.com/openova-io/openova/issues/9344) | SOV-310 DNS zones delegated to the Sovereign: its own zone, the webhook on its o | Other |
+| [#9346](https://github.com/openova-io/openova/issues/9346) | CTL-130 Receiver and system webhook | Other |
+| [#9347](https://github.com/openova-io/openova/issues/9347) | SEC-223 Roll-out: platform/oidc-gate | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T12:39 | [#9343](https://github.com/openova-io/openova/pull/9343) | #7087 | docs(ledger): plan update |
 | 2026-11-30T11:51 | [#9339](https://github.com/openova-io/openova/pull/9339) | #7087 | docs(ledger): plan update |
 | 2026-11-30T11:03 | [#9330](https://github.com/openova-io/openova/pull/9330) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T01:12 | [#9291](https://github.com/openova-io/openova/pull/9291) | #9235 | fix(machine-operations): the controller and the runner accep |
 | 2026-11-30T00:46 | [#9288](https://github.com/openova-io/openova/pull/9288) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:11 | [#9287](https://github.com/openova-io/openova/pull/9287) | #9264 | test(acceptance): gate checks PRD-G01, PRD-G03 and PRD-G04 o |
-| 2026-11-30T00:31 | [#9286](https://github.com/openova-io/openova/pull/9286) | #9247 | feat(huawei-evs-csi): the disk driver node Pods are replaced |
 
 ---
 
