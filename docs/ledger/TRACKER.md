@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T19:00:05Z` |
+| Last refreshed | `2026-11-30T19:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9013](https://github.com/openova-io/openova/issues/9013) | CMP-095 An owner of a customer Organization cannot grant into another Organizati | Other |
-| [#9015](https://github.com/openova-io/openova/issues/9015) | NET-195 Organization listener: client-certificate validation or TLS passthrough, | Other |
 | [#9032](https://github.com/openova-io/openova/issues/9032) | CMP-086 The access policy moves into the policy chart | Other |
 | [#9036](https://github.com/openova-io/openova/issues/9036) | SEC-196 Hand-over identity sovereign-ops | Other |
 | [#9040](https://github.com/openova-io/openova/issues/9040) | AIP-115 No Organization can take the slug axon | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9368](https://github.com/openova-io/openova/issues/9368) | CMP-088 Scanner to the current line | Other |
 | [#9370](https://github.com/openova-io/openova/issues/9370) | NET-227 Narrow the kinds | Other |
 | [#9372](https://github.com/openova-io/openova/issues/9372) | AIP-275 The meter refuses a stopped Organization | Other |
+| [#9374](https://github.com/openova-io/openova/issues/9374) | CTL-801 Git copy: each region's Git server has its own database, and the writer  | Other |
+| [#9375](https://github.com/openova-io/openova/issues/9375) | INF-410 OpenBao SSH role and sign policy for runners | Other |
 
 ---
 
@@ -314,6 +314,7 @@ flowchart LR
 | 2026-11-30T17:16 | [#9365](https://github.com/openova-io/openova/pull/9365) | #9335 | fix(organization): the signer key set resolves inside Organi |
 | 2026-11-30T16:38 | [#9364](https://github.com/openova-io/openova/pull/9364) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:57 | [#9363](https://github.com/openova-io/openova/pull/9363) | #9360 | chore: remove the chart bp-syft-grype, its kit slot and its  |
+| 2026-11-30T19:06 | [#9362](https://github.com/openova-io/openova/pull/9362) | #9346 | feat(controllers): a Flux Receiver in every region and one G |
 | 2026-11-30T15:41 | [#9361](https://github.com/openova-io/openova/pull/9361) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:39 | [#9358](https://github.com/openova-io/openova/pull/9358) | #9355 | feat(openbao): the policies, auth roles, PKI roles and trans |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T15:45 | [#9324](https://github.com/openova-io/openova/pull/9324) | #9321 | test(acceptance): the bp-cnpg-pair function test under its c |
 | 2026-11-30T14:22 | [#9323](https://github.com/openova-io/openova/pull/9323) | #8989 | test(acceptance): gate check NET-G16, a mesh certificate is  |
 | 2026-11-30T10:32 | [#9322](https://github.com/openova-io/openova/pull/9322) | #9319 | test(gate): checks FND-G16, FND-G17 and FND-G18 restore an e |
-| 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
 
 ---
 
