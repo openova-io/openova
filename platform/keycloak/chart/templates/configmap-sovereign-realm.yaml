@@ -1431,8 +1431,10 @@ stringData:
        — the bp-sso-bridge reconciler logs "KC master password unset" and
        sleeps the tick; reflector picks up the bitnami Secret on the
        NEXT reconcile after bp-keycloak Ready and back-fills our Secret
-       via the upgrade path. Operator overrides via
-       .Values.keycloakAdminPasswordOverride (sealed-secret replication).
+       via the upgrade path. SEC-341: Secret keycloak-admin is written by
+       ExternalSecret keycloak-admin from the store (key admin-password), and
+       the override below is refused in sovereign mode
+       (templates/generated-secrets.yaml).
 */}}
 {{- $masterAdminUser := default "admin" .Values.keycloak.auth.adminUser -}}
 {{- $masterAdminPassword := "" -}}

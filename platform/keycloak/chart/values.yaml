@@ -156,17 +156,17 @@ sso:
   # the seed Secret of first boot; an upgrade without the salt is not refused.
   requireSalt: false
 
-# generatedSecrets (SEC-221) — the secrets of the seven sign-on clients the
-# sovereign realm pre-declares, one value each, born in the store by
-# platform/secrets-lib (templates/generated-secrets.yaml; the library's README
-# holds the field reference). Each is `delivery: synced`: the reader is the
-# realm import Job of the upstream chart, which mounts no CSI volume today, so
-# ExternalSecret keycloak-sso-<client> writes Secret keycloak-sso-<client>
-# (key password) and the Job mounts it as a file
-# (keycloak.keycloakConfigCli.extraVolumes below). Register entry
-# keycloak-sso-client-secrets (class U, removal SEC-341). The default
+# generatedSecrets (SEC-221, SEC-341) — the values of this chart in the store,
+# through platform/secrets-lib in sovereign mode only
+# (templates/generated-secrets.yaml; the library's README holds the field
+# reference). The secrets of the seven sign-on clients the sovereign realm
+# pre-declares are `delivery: mounted`: no Secret holds them, and the realm
+# import Job reads each as the file its placeholder names. The default
 # sharedAcrossRegions (true) keeps one value in every region: the regions share
-# one realm (secretRegions below).
+# one realm (secretRegions below), so the primary's Jobs write each peer too,
+# and namespace keycloak is in bp-openbao peerTrust.birthNamespaces (kit slot
+# 08). serviceAccount keycloak is the account of the Keycloak pods and the
+# realm import Job of release keycloak (kit slot 09).
 #
 # A value is never seeded from what Keycloak holds: before SEC-221 it was the
 # SHA-256 of the release name, the namespace and the client id (plus the salt
@@ -175,35 +175,53 @@ sso:
 # Keycloak, and bp-sso-bridge, which reads each client's secret back from
 # Keycloak, writes them to OpenBao sso/<client> for the applications on its
 # next tick. Raising `epoch` rotates a value the same way.
+#
+# keycloak-admin (SEC-341) — the master realm's `admin` password, seeded from
+# Secret keycloak-admin that earlier releases wrote (keep): an upgrade keeps the
+# password the database holds, a fresh install gets a new value. Its
+# ExternalSecret writes that Secret back (keys admin-password and password) for
+# the readers outside the Keycloak pods (register entry keycloak-admin, class
+# T); the birth Job copies it below mounted/, where the pods read it as a file.
 generatedSecrets:
+  keycloak-admin:
+    delivery: synced
+    registerId: keycloak-admin
+    epoch: 1
+    seedFrom: {name: keycloak-admin, key: admin-password}
+    template:
+      data:
+        password: "{{ .password }}"
+        admin-password: "{{ .password }}"
+    mountedCopies:
+      - serviceAccount: keycloak
   keycloak-sso-grafana:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
   keycloak-sso-gitea:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
   keycloak-sso-harbor:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
   keycloak-sso-openbao:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
   keycloak-sso-guacamole:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
   keycloak-sso-powerdns-admin:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
   keycloak-sso-hubble-ui:
-    delivery: synced
-    registerId: keycloak-sso-client-secrets
+    delivery: mounted
     epoch: 1
+    serviceAccount: keycloak
 
 # secretRegions (SEC-221) — where generatedSecrets are born
 # (templates/_helpers.tpl, bp-keycloak.secretRegions). Kit slot 09 sets the
@@ -283,6 +301,8 @@ catalystApiServerClientSecret: ""
 # empty for self-bootstrap (lookup-or-generate). Set only when replicating a
 # known admin password from a sealed-secret / external store. Per
 # INVIOLABLE-PRINCIPLES #10 NEVER commit a real value here.
+# SEC-341: tenant mode only. In sovereign mode the password is the store's
+# value generatedSecrets.keycloak-admin, and a set override fails the render.
 keycloakAdminPasswordOverride: ""
 
 # ─── SMTP for outbound realm email (welcome / password-reset) (issue #604) ─
@@ -477,6 +497,11 @@ keycloak:
     # BOTH the StatefulSet's KC_BOOTSTRAP_ADMIN_PASSWORD and
     # keycloak-config-cli's KEYCLOAK_PASSWORD read keycloak.secretName/
     # secretKey → this same Secret, so they stay in lockstep.
+    # SEC-341: in sovereign mode ExternalSecret keycloak-admin writes this
+    # Secret from the store; the Keycloak pods read the mounted copy instead
+    # (the realm import Job of this chart, and the StatefulSet through the
+    # post-render of kit slot 09). The name stays so the subchart creates no
+    # `keycloak` Secret of its own.
     existingSecret: "keycloak-admin"
     passwordSecretKey: "admin-password"
   production: true
@@ -519,6 +544,11 @@ keycloak:
     configFile: "cluster/cache-ispn.xml"
   podAnnotations:
     checksum/cache-ispn: '{{ include "bp-keycloak.cacheIspnXml" . | sha256sum }}'
+  # SEC-341: the post-render of kit slot 09 selects the StatefulSet by this
+  # annotation (it mounts SecretProviderClass keycloak-admin of this chart), so
+  # it leaves the StatefulSet of a release without that class unchanged.
+  statefulsetAnnotations:
+    bp-keycloak.openova.io/admin-password-mount: keycloak-admin
   extraVolumes:
     - name: cache-ispn
       configMap:
@@ -822,42 +852,23 @@ keycloak:
           | tail -25 || true
         echo "############################################################################"
         exit "$rc"
-    # ─── SEC-221: the sign-on client secrets are files of the Job ────────────
+    # ─── SEC-221, SEC-341: the sign-on client secrets are files of the Job ───
     #
     # The realm import (templates/configmap-sovereign-realm.yaml) holds the
     # placeholder $(file:UTF-8:/var/run/secrets/openova/keycloak-sso-<client>)
     # for each of the seven pre-declared sign-on clients. keycloak-config-cli
-    # substitutes it with the file, which the projected volume below takes
-    # from key password of Secret keycloak-sso-<client>, written by the
-    # ExternalSecret of generatedSecrets. A placeholder that cannot be
+    # substitutes it with the file, which the Secrets Store CSI driver mounts
+    # from the store's value keycloak-sso-<client> (generatedSecrets above,
+    # SecretProviderClass keycloak-sso-clients). A placeholder that cannot be
     # resolved fails the import (UNDEFINEDISERROR, and a file lookup that
     # cannot read its file): a client is never created with the placeholder
-    # text as its secret. Each source is optional, so the Job's Pod starts in
-    # tenant mode, whose realm holds none of these clients and renders none of
-    # these Secrets; in Sovereign mode a Pod that starts before a Secret
-    # exists fails the import, and the Job's next attempt (backoffLimit below)
-    # reads it. A file, not a variable: no value passes through the
+    # text as its secret. A file, not a variable: no value passes through the
     # environment of the Job.
     extraEnvVars:
       - name: IMPORT_VARSUBSTITUTION_ENABLED
         value: "true"
       - name: IMPORT_VARSUBSTITUTION_UNDEFINEDISERROR
         value: "true"
-    extraVolumes:
-      - name: openova-sso-client-secrets
-        projected:
-          sources:
-            - secret: {name: keycloak-sso-grafana, optional: true, items: [{key: password, path: keycloak-sso-grafana}]}
-            - secret: {name: keycloak-sso-gitea, optional: true, items: [{key: password, path: keycloak-sso-gitea}]}
-            - secret: {name: keycloak-sso-harbor, optional: true, items: [{key: password, path: keycloak-sso-harbor}]}
-            - secret: {name: keycloak-sso-openbao, optional: true, items: [{key: password, path: keycloak-sso-openbao}]}
-            - secret: {name: keycloak-sso-guacamole, optional: true, items: [{key: password, path: keycloak-sso-guacamole}]}
-            - secret: {name: keycloak-sso-powerdns-admin, optional: true, items: [{key: password, path: keycloak-sso-powerdns-admin}]}
-            - secret: {name: keycloak-sso-hubble-ui, optional: true, items: [{key: password, path: keycloak-sso-hubble-ui}]}
-    extraVolumeMounts:
-      - name: openova-sso-client-secrets
-        mountPath: /var/run/secrets/openova
-        readOnly: true
     # 100m: a config-import job does not need 500m; the bitnami default
     # request wedged 25m Pending on hw130 (4 nodes "Insufficient cpu" by
     # REQUESTS while real usage sat at 3-20%) blocking the admin seed.
@@ -865,7 +876,11 @@ keycloak:
       requests:
         cpu: 100m
         memory: 256Mi
-    enabled: true
+    # SEC-341: the upstream Job is off (it reads KEYCLOAK_PASSWORD from the
+    # Secret under every value, and Helm does not post-render a hook); this
+    # chart's own Job, templates/keycloak-config-cli-job.yaml, runs the import
+    # under the same name, labels and hook with the values of this block.
+    enabled: false
     # Run the realm-import Job as a Helm post-install/post-upgrade/post-rollback
     # hook (bitnami subchart default — annotations defined on the Job template
     # via .Values.keycloakConfigCli.annotations: helm.sh/hook = post-install,

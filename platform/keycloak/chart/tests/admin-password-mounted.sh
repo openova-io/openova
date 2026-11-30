@@ -1,0 +1,257 @@
+#!/usr/bin/env bash
+# SEC-341 — the Keycloak pods read the admin password as a file mounted from
+# the store; Secret keycloak-admin stays only for its readers outside them.
+# The chart is rendered as kit slot 09 installs it (release and namespace
+# keycloak), then StatefulSet keycloak is patched with the post-render of slot
+# 09 (its JSON 6902 operations, applied by yq; another operation is refused).
+#   M1  no pod of the Keycloak account names Secret keycloak-admin; only the
+#       library's birth Job does, which copies it into the store.
+#   M2  the StatefulSet mounts SecretProviderClass keycloak-admin and takes
+#       ConfigMap keycloak-admin-file last in envFrom, which points Keycloak at
+#       the mounted file; the projected volume keeps the database password.
+#   M3  the realm import Job (the upstream Job's name, hook and account) reads
+#       the password as the configtree file keycloak.password, no variable.
+#   M4  that class reads the path the birth Job copies Secret keycloak-admin to.
+#   M5  a fresh install and an upgrade end with one value in the store and in
+#       the Secret: Helm renders no Secret, Password or PushSecret of it; the
+#       seed Job writes the store from key admin-password of Secret
+#       keycloak-admin (an earlier release's, kept by Helm) or, where it does
+#       not exist, a new value; the ExternalSecret writes every key from that
+#       one path. Two regions: the primary seeds every region.
+#   M6  the Secret keeps the keys its readers outside the pods read, named from
+#       their files (configmap-sovereign-realm.yaml, the host bridge of
+#       bp-catalyst-platform, crossregion/inputs.go of catalyst-api).
+#   M7  M1 and M2 can fail: without the post-render the StatefulSet names the
+#       Secret; a StatefulSet without the chart's annotation is left unchanged.
+#   M8  tenant mode keeps Secret keycloak-admin and renders no store object.
+#   M9  keycloakAdminPasswordOverride is refused in sovereign mode.
+# Usage: tests/admin-password-mounted.sh [chart dir]. helm, jq and yq (CI:
+# v4.44.3; plain selections and index access only).
+set -euo pipefail
+shopt -s inherit_errexit
+
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+SLOT="${SLOT:-$CHART_DIR/../../../clusters/_template/bootstrap-kit/09-keycloak.yaml}"
+REPO="$(cd "$CHART_DIR/../../.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+FAIL=0
+pass() { echo "  PASS  $1"; }
+fail() { echo "  FAIL  $1"; FAIL=1; }
+die() { echo "FAIL: $*" >&2; exit 1; }
+
+[ -f "$SLOT" ] || die "no slot file at $SLOT (set SLOT)"
+cd "$CHART_DIR"
+if [ ! -f charts/secrets-lib-0.1.0.tgz ]; then helm dependency build >/dev/null; fi
+
+render() { # OUT [helm flags...]
+  local out="$1"
+  shift
+  helm template keycloak "$CHART_DIR" --namespace keycloak --set sovereignFQDN=hw00.omani.works "$@" >"$out" 2>"$out.err"
+}
+EXTDB=(--set keycloak.postgresql.enabled=false --set keycloak.externalDatabase.host=pg.test --set keycloak.externalDatabase.existingSecret=keycloak-database-secret)
+
+# The post-render of the slot: one kustomize patch of StatefulSet keycloak.
+yq 'select(.kind == "HelmRelease") | .spec.postRenderers[0].kustomize.patches[0]' "$SLOT" >"$TMP/p.yaml"
+yq '.patch' "$TMP/p.yaml" >"$TMP/ops.yaml"
+sel="$(yq '.target.annotationSelector' "$TMP/p.yaml")"
+[ "$(yq '.target.kind + "/" + .target.name' "$TMP/p.yaml")" = StatefulSet/keycloak ] || die "the slot's post-render does not target StatefulSet keycloak"
+case "$sel" in *=*) ;; *) die "the slot's post-render selects by no annotation ('$sel')" ;; esac
+
+ptr() { # JSON pointer -> yq path; refuses what this applier cannot read
+  local p="$1" out="" tok
+  case "$p" in /*) ;; *) return 1 ;; esac
+  IFS=/ read -r -a toks <<<"${p#/}"
+  for tok in "${toks[@]}"; do
+    if [[ "$tok" =~ ^[0-9]+$ ]]; then out="$out[$tok]"
+    elif [[ "$tok" =~ ^[A-Za-z0-9_.-]+$ ]]; then out="$out[\"$tok\"]"
+    else return 1; fi
+  done
+  printf '.%s' "$out"
+}
+# postrender IN OUT: the StatefulSet keycloak of IN with the slot's patch,
+# applied as kustomize does when the target's annotation matches; every other
+# document unchanged.
+postrender() {
+  local in="$1" out="$2" n i op path q
+  yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$in" >"$TMP/sts.yaml"
+  yq 'select((.kind == "StatefulSet" and .metadata.name == "keycloak") | not)' "$in" >"$TMP/rest.yaml"
+  K="${sel%%=*}" V="${sel#*=}" yq '.metadata.annotations[strenv(K)] == strenv(V)' "$TMP/sts.yaml" >"$TMP/match"
+  if [ "$(cat "$TMP/match")" = true ]; then
+    n="$(yq 'length' "$TMP/ops.yaml")"
+    for ((i = 0; i < n; i++)); do
+      op="$(yq ".[$i].op" "$TMP/ops.yaml")"
+      path="$(yq ".[$i].path" "$TMP/ops.yaml")"
+      yq ".[$i].value" "$TMP/ops.yaml" >"$TMP/val.yaml"
+      case "$op" in
+        test)
+          q="$(ptr "$path")" || die "post-render: cannot read path $path"
+          [ "$(yq -o=json -I=0 "$q" "$TMP/sts.yaml")" = "$(yq -o=json -I=0 '.' "$TMP/val.yaml")" ] || return 1 ;;
+        remove)
+          q="$(ptr "$path")" || die "post-render: cannot read path $path"
+          yq -i "del($q)" "$TMP/sts.yaml" ;;
+        add)
+          case "$path" in */-) ;; *) die "post-render: add at $path is not an append, which this applier does not read" ;; esac
+          q="$(ptr "${path%/-}")" || die "post-render: cannot read path $path"
+          yq -i "$q += [load(\"$TMP/val.yaml\")]" "$TMP/sts.yaml" ;;
+        *) die "post-render: operation $op is not one this applier reads" ;;
+      esac
+    done
+  fi
+  { cat "$TMP/rest.yaml"; echo "---"; cat "$TMP/sts.yaml"; } >"$out"
+}
+# names_admin RENDER: each workload that names Secret keycloak-admin, as
+# <kind>/<name>/<account>, sorted.
+names_admin() {
+  yq -N 'select(.kind == "StatefulSet" or .kind == "Deployment" or .kind == "Job" or .kind == "DaemonSet" or .kind == "Pod")
+    | select([.. | select(tag == "!!map") | select(.secretKeyRef.name == "keycloak-admin" or .secretRef.name == "keycloak-admin" or .secretName == "keycloak-admin" or (has("secret") and .secret.name == "keycloak-admin"))] | length > 0)
+    | .kind + "/" + .metadata.name + "/" + (.spec.template.spec.serviceAccountName // .spec.serviceAccountName // "-")' "$1" | sort
+}
+
+echo "=== SEC-341 admin password mounted (bp-keycloak) ==="
+render "$TMP/r.yaml" || die "the render failed: $(cat "$TMP/r.yaml.err")"
+render "$TMP/x.yaml" "${EXTDB[@]}" || die "the render with an external database failed: $(cat "$TMP/x.yaml.err")"
+postrender "$TMP/r.yaml" "$TMP/r.post.yaml" || die "the post-render's test operations fail on the chart's render"
+postrender "$TMP/x.yaml" "$TMP/x.post.yaml" || die "the post-render's test operations fail on the render with an external database"
+SA="$(yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak") | .spec.template.spec.serviceAccountName' "$TMP/r.post.yaml")"
+[ -n "$SA" ] || die "the StatefulSet keycloak names no account"
+
+echo "[M1] no pod of the Keycloak account names Secret keycloak-admin"
+for f in r x; do
+  names_admin "$TMP/$f.post.yaml" >"$TMP/$f.names"
+  bad="$(grep -c "/$SA\$" "$TMP/$f.names" || true)"
+  other="$(grep -v -c '^Job/secrets-birth-[0-9a-f]\{10\}/secrets-birth$' "$TMP/$f.names" || true)"
+  if [ "$bad" = 0 ] && [ "$other" = 0 ] && [ "$(grep -c . "$TMP/$f.names" || true)" = 1 ]; then
+    pass "M1 ($f) only $(cat "$TMP/$f.names") names it; no pod of account $SA does"
+  else
+    fail "M1 ($f) the workloads that name keycloak-admin: $(tr '\n' ' ' <"$TMP/$f.names")"
+  fi
+done
+
+echo "[M2] the StatefulSet mounts the admin password and points Keycloak at it"
+for f in r x; do
+  yq -o=json 'select(.kind == "StatefulSet" and .metadata.name == "keycloak") | .spec.template.spec' "$TMP/$f.post.yaml" >"$TMP/$f.sts.json"
+  if jq -e '
+      ([.volumes[] | select(.name == "openova-admin") | .csi | .driver + "|" + (.readOnly | tostring) + "|" + .volumeAttributes.secretProviderClass] == ["secrets-store.csi.k8s.io|true|keycloak-admin"])
+      and ([.containers[] | select(.name == "keycloak") | .volumeMounts[] | select(.name == "openova-admin") | .mountPath + "|" + (.readOnly | tostring)] == ["/var/run/secrets/openova|true"])
+      and ([.containers[] | select(.name == "keycloak") | .envFrom[-1].configMapRef.name] == ["keycloak-admin-file"])
+      and ([.volumes[] | select(.name == "keycloak-secrets") | .projected.sources[] | .secret.name] | length == 1)' "$TMP/$f.sts.json" >/dev/null; then
+    pass "M2 ($f) CSI volume openova-admin at /var/run/secrets/openova, envFrom keycloak-admin-file last, one source left in keycloak-secrets"
+  else
+    fail "M2 ($f) the StatefulSet's volumes, mounts or envFrom are not as the post-render should leave them"
+  fi
+done
+db="$(jq -r '[.volumes[] | select(.name == "keycloak-secrets") | .projected.sources[] | .secret.name] | join(",")' "$TMP/x.sts.json")"
+[ "$db" = keycloak-database-secret ] && pass "M2 the projected volume keeps the database binding keycloak-database-secret" || fail "M2 the projected volume holds '$db'"
+file="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-admin-file") | .data.KC_BOOTSTRAP_ADMIN_PASSWORD_FILE' "$TMP/r.yaml")"
+objs="$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$TMP/r.yaml" | yq '[.[].objectName] | join(",")')"
+[ "$file" = /var/run/secrets/openova/admin-password ] && [ "$objs" = "admin-password,keycloak.password" ] \
+  && pass "M2 KC_BOOTSTRAP_ADMIN_PASSWORD_FILE is object admin-password of SecretProviderClass keycloak-admin" \
+  || fail "M2 KC_BOOTSTRAP_ADMIN_PASSWORD_FILE '$file', objects '$objs'"
+
+echo "[M3] the realm import Job reads the admin password as a file"
+yq -o=json 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli")' "$TMP/r.post.yaml" >"$TMP/job.json"
+dir="$(jq -r '[.spec.template.spec.containers[0].env[] | select(.name == "SPRING_CONFIG_IMPORT") | .value] | if length == 1 then .[0] else "" end' "$TMP/job.json" | sed -n 's#^configtree:\(/.*\)/$#\1#p')"
+mv="$(jq -r --arg d "$dir" '[.spec.template.spec.containers[0].volumeMounts[] | select(.mountPath == $d) | .name] | join(",")' "$TMP/job.json")"
+spc="$(jq -r --arg v "$mv" '[.spec.template.spec.volumes[] | select(.name == $v) | .csi.volumeAttributes.secretProviderClass] | join(",")' "$TMP/job.json")"
+if [ -n "$dir" ] && [ "$spc" = keycloak-admin ] && jq -e --arg sa "$SA" '
+    .metadata.annotations["helm.sh/hook"] == "post-install,post-upgrade,post-rollback"
+    and .spec.template.spec.serviceAccountName == $sa
+    and ([.spec.template.spec.containers[0].env[] | select(.name == "KEYCLOAK_PASSWORD")] | length == 0)' "$TMP/job.json" >/dev/null; then
+  pass "M3 Job keycloak-keycloak-config-cli (hook, account $SA) imports configtree:$dir/, SecretProviderClass keycloak-admin, no KEYCLOAK_PASSWORD"
+else
+  fail "M3 the realm import Job does not read the admin password from SecretProviderClass keycloak-admin as a configtree (dir '$dir', volume '$mv', class '$spc')"
+fi
+
+echo "[M4] the mounted path is the path the birth Job writes"
+spath="$(yq 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-admin") | .spec.parameters.objects' "$TMP/r.yaml" | yq '[.[].secretPath] | unique | join(",")')"
+birth="$(yq 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
+copy="$(B="$birth" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$TMP/r.yaml" | grep ' /etc/secrets-birth/copy-[0-9]*/password self$' || true)"
+vol="$(printf '%s' "$copy" | sed -n 's#.* /etc/secrets-birth/\(copy-[0-9]*\)/password self$#\1#p')"
+src="$(B="$birth" V="$vol" yq 'select(.kind == "Job" and .metadata.name == strenv(B)) | .spec.template.spec.volumes[] | select(.name == strenv(V)) | .secret.secretName + "#" + .secret.items[0].key' "$TMP/r.yaml")"
+if [ "$spath" = "mounted/data/${copy%% *}" ] && [ "${copy%% *}" = "keycloak/sa/$SA/keycloak-admin/e1" ] && [ "$src" = "keycloak-admin#password" ]; then
+  pass "M4 $spath is the copy of key password of Secret keycloak-admin that $birth writes"
+else
+  fail "M4 SecretProviderClass path '$spath', birth copy line '$copy', its source '$src'"
+fi
+
+echo "[M5] one value in the store and in the Secret, on a fresh install and on an upgrade"
+own="$(yq -N 'select((.kind == "Secret" and .metadata.name == "keycloak-admin") or ((.kind == "Password" or .kind == "PushSecret") and (.metadata.name | test("^keycloak-admin")))) | .kind + "/" + .metadata.name' "$TMP/r.yaml")"
+[ -z "$own" ] && pass "M5 Helm renders no Secret keycloak-admin and no Password or PushSecret of it" || fail "M5 rendered: $own"
+seed="$(yq 'select(.kind == "Job" and (.metadata.name | test("^secrets-seed-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/r.yaml")"
+plan="$(S="$seed" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(S)) | .data.plan' "$TMP/r.yaml" | grep -v '^#' | grep . || true)"
+[ -n "$seed" ] && [ "$plan" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password self" ] \
+  && pass "M5 $seed: the store's value is key admin-password of Secret keycloak-admin, or a new value only where that Secret does not exist" \
+  || fail "M5 the seed Job '$seed' has the plan '$plan'"
+role="$(yq 'select(.kind == "Role" and .metadata.name == "secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
+[ "$role" = "get keycloak-admin" ] && pass "M5 the seed Job may get Secret keycloak-admin and no other" || fail "M5 Role secrets-birth-seed: '$role'"
+yq -o=json 'select(.kind == "ExternalSecret" and .metadata.name == "keycloak-admin")' "$TMP/r.yaml" >"$TMP/es.json"
+if jq -e -s 'length == 1 and (.[0] |
+    .spec.target.name == "keycloak-admin" and .metadata.annotations["secrets.openova.io/register-id"] == "keycloak-admin"
+    and ([.spec.data[] | .secretKey + "=" + .remoteRef.key + "#" + .remoteRef.property] == ["password=openova/apps/keycloak/keycloak-admin/e1#password"])
+    and ([.spec.target.template.data | to_entries[] | select(.value != "{{ .password }}")] | length == 0)
+    and (.spec.target.template.type // "Opaque") == "Opaque")' "$TMP/es.json" >/dev/null; then
+  pass "M5 ExternalSecret keycloak-admin writes every key of Secret keycloak-admin from the path the seed Job writes"
+else
+  fail "M5 ExternalSecret keycloak-admin does not write Secret keycloak-admin from openova/apps/keycloak/keycloak-admin/e1 alone"
+fi
+REGIONS='[{"cloudRegion":"me-east-215-a"},{"cloudRegion":"me-east-215-b"}]'
+printf "secretRegions:\n  selfRegion: me-east-215-a\n  regions: '%s'\n  regionRole: primary\n" "$REGIONS" >"$TMP/pri.yaml"
+printf "secretRegions:\n  selfRegion: me-east-215-b\n  regions: '%s'\n  regionRole: secondary\n" "$REGIONS" >"$TMP/sec.yaml"
+render "$TMP/a.yaml" -f "$TMP/pri.yaml" || die "the primary's render failed: $(cat "$TMP/a.yaml.err")"
+render "$TMP/b.yaml" -f "$TMP/sec.yaml" || die "the secondary's render failed: $(cat "$TMP/b.yaml.err")"
+pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep . || true)"
+sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .metadata.name' "$TMP/b.yaml")"
+eb="$(yq -N 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/b.yaml")"
+[ "$pa" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password all" ] && [ -z "$sb" ] && [ "$eb" = keycloak-admin ] \
+  && pass "M5 two regions: the primary seeds every region, the secondary seeds nothing and reads" \
+  || fail "M5 two regions: primary plan '$pa', secondary seed '$sb', secondary ExternalSecrets '$eb'"
+
+echo "[M6] the Secret keeps the keys its readers outside the Keycloak pods read"
+jq -r '.spec.target.template.data | keys[]' "$TMP/es.json" | sort >"$TMP/keys"
+key_of() { # FILE LOOKUP KEYPATTERN: the key a reader takes from Secret keycloak-admin
+  if grep -q -F -- "$2" "$1"; then grep -o -- "$3" "$1" | sed 's/.*"\(.*\)"/\1/' | sort -u; fi
+}
+realm="$(key_of "$CHART_DIR/templates/configmap-sovereign-realm.yaml" 'lookup "v1" "Secret" .Release.Namespace "keycloak-admin"' 'index \$stableAdmin\.data "[^"]*"')"
+bridge="$(key_of "$REPO/products/catalyst/chart/templates/catalyst-keycloak-credentials-host-bridge.yaml" 'lookup "v1" "Secret" $stableNs "keycloak-admin"' 'index \$stable\.data "[^"]*"')"
+copied="$(grep -c -F '{Namespace: "keycloak", Name: "keycloak-admin"},' "$REPO/products/catalyst/bootstrap/api/internal/crossregion/inputs.go" || true)"
+for r in "the realm template:$realm" "the host bridge:$bridge" "inputs.go (copied whole, $copied entry):admin-password"; do
+  k="${r#*:}"
+  if [ -n "$k" ] && [ "$(printf '%s\n' "$k" | grep -c .)" = 1 ] && grep -q -x -F -- "$k" "$TMP/keys" && [ "$copied" = 1 ]; then
+    pass "M6 ${r%%:*} reads key $k, which the ExternalSecret writes"
+  else
+    fail "M6 ${r%%:*}: key '$k' is not one key the ExternalSecret writes ($(tr '\n' ' ' <"$TMP/keys"))"
+  fi
+done
+
+echo "[M7] the checks can fail"
+names_admin "$TMP/r.yaml" >"$TMP/raw.names"
+grep -q -x "StatefulSet/keycloak/$SA" "$TMP/raw.names" && pass "M7 without the post-render the StatefulSet names keycloak-admin (M1 can fail)" \
+  || fail "M7 without the post-render: $(tr '\n' ' ' <"$TMP/raw.names")"
+render "$TMP/old.yaml" --set keycloak.statefulsetAnnotations=null || die "the render without the annotation failed: $(cat "$TMP/old.yaml.err")"
+postrender "$TMP/old.yaml" "$TMP/old.post.yaml" || die "the post-render applied to a StatefulSet without the annotation"
+a="$(yq -o=json -I=0 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$TMP/old.yaml")"
+b="$(yq -o=json -I=0 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$TMP/old.post.yaml")"
+[ -n "$a" ] && [ "$a" = "$b" ] && pass "M7 a StatefulSet without the annotation renders unchanged" || fail "M7 the post-render changed a StatefulSet without the annotation"
+
+echo "[M8] an Organization's Keycloak keeps the Secret"
+render "$TMP/t.yaml" --set realmConfig.tenant.enabled=true --set realmConfig.tenant.subdomain=acme \
+  --set realmConfig.tenant.realmName=org-acme --set realmConfig.tenant.parentDomain=omani.homes \
+  || die "the tenant render failed: $(cat "$TMP/t.yaml.err")"
+keep="$(yq 'select(.kind == "Secret" and .metadata.name == "keycloak-admin") | .metadata.annotations["helm.sh/resource-policy"]' "$TMP/t.yaml")"
+store="$(yq -N 'select(.kind == "SecretProviderClass" or .kind == "ExternalSecret" or .kind == "SecretStore" or (.kind == "Job" and (.metadata.name | test("^secrets-")))) | .kind + "/" + .metadata.name' "$TMP/t.yaml")"
+csi="$(yq -N '.. | select(tag == "!!map" and has("csi")) | .name' "$TMP/t.yaml")"
+ref="$(yq 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .spec.template.spec.volumes[] | select(.name == "openova-admin") | .secret.secretName + "/" + .secret.items[0].key + ">" + .secret.items[0].path' "$TMP/t.yaml")"
+[ "$keep" = keep ] && [ -z "$store" ] && [ -z "$csi" ] && [ "$ref" = "keycloak-admin/admin-password>keycloak.password" ] \
+  && pass "M8 tenant mode: Secret keycloak-admin (keep), the Job reads it as its configtree file, no store or CSI object" \
+  || fail "M8 tenant mode: keep '$keep', store objects '$store', CSI '$csi', the Job's admin volume '$ref'"
+
+echo "[M9] the override is refused in sovereign mode"
+if ! render "$TMP/o.yaml" --set keycloakAdminPasswordOverride=pinned && grep -q 'keycloakAdminPasswordOverride is set, but in sovereign mode' "$TMP/o.yaml.err"; then
+  pass "M9 refused, naming the store's value"
+else
+  fail "M9 not refused for its reason: $(cat "$TMP/o.yaml.err")"
+fi
+
+[ "$FAIL" = 0 ] || { echo "FAIL: SEC-341 admin password mounted"; exit 1; }
+echo "PASS: SEC-341 admin password mounted"

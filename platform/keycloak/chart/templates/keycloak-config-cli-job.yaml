@@ -1,0 +1,149 @@
+{{- /*
+The realm import Job (SEC-341), in place of the upstream subchart's
+(keycloak.keycloakConfigCli.enabled false), which reads KEYCLOAK_PASSWORD from
+the Secret under every value, out of reach of a post-render because Helm does
+not post-render a hook (docs/ledger/plan/spikes/SEC-335.md). It keeps that Job's
+name, labels, hook, account, image, security context and environment, and reads
+block keycloak.keycloakConfigCli as it did. It reads the admin password as the
+file keycloak.password of a Spring Boot configtree (SPRING_CONFIG_IMPORT), no
+variable: in sovereign mode from SecretProviderClass keycloak-admin, with the
+files the placeholders name from keycloak-sso-clients; in tenant mode (or with
+no realm) from key admin-password of Secret keycloak-admin
+(templates/admin-credentials.yaml).
+*/ -}}
+{{- $rc := .Values.realmConfig | default dict -}}
+{{- $tenant := and $rc.tenant $rc.tenant.enabled -}}
+{{- if or .Values.sovereignRealm.enabled $tenant }}
+{{- $kc := .Values.keycloak | default dict -}}
+{{- $cli := $kc.keycloakConfigCli | default dict -}}
+{{- $sovereign := include "bp-keycloak.sovereignMode" . -}}
+{{- $full := include "bp-keycloak.kcFullname" . -}}
+{{- $img := $cli.image | default dict -}}
+{{- $registry := ((.Values.global | default dict).imageRegistry) | default $img.registry -}}
+{{- $check := $cli.availabilityCheck | default dict -}}
+{{- $cleanup := $cli.cleanupAfterFinished | default dict -}}
+{{- $auth := $kc.auth | default dict -}}
+{{- $ports := $kc.containerPorts | default dict -}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-keycloak-config-cli" $full | trunc 63 | trimSuffix "-" }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: flux
+    app.kubernetes.io/name: keycloak
+    app.kubernetes.io/component: keycloak-config-cli
+    app.kubernetes.io/part-of: keycloak
+  annotations:
+    helm.sh/hook: post-install,post-upgrade,post-rollback
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-weight: "5"
+spec:
+  backoffLimit: {{ $cli.backoffLimit | default 1 }}
+  {{- if $cleanup.enabled }}
+  ttlSecondsAfterFinished: {{ $cleanup.seconds }}
+  {{- end }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/managed-by: flux
+        app.kubernetes.io/name: keycloak
+        app.kubernetes.io/component: keycloak-config-cli
+        app.kubernetes.io/part-of: keycloak
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ include "bp-keycloak.kcServiceAccount" . }}
+      automountServiceAccountToken: false
+      securityContext:
+        fsGroup: 1001
+        fsGroupChangePolicy: Always
+      containers:
+        - name: keycloak-config-cli
+          image: {{ printf "%s/%s:%s" $registry $img.repository $img.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          {{- with $cli.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $cli.args }}
+          args:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            privileged: false
+            readOnlyRootFilesystem: true
+            runAsGroup: 1001
+            runAsNonRoot: true
+            runAsUser: 1001
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: KEYCLOAK_URL
+              value: {{ printf "http://%s-headless:%d%s" $full (int ($ports.http | default 8080)) ($kc.httpRelativePath | default "/") | quote }}
+            - name: KEYCLOAK_USER
+              value: {{ $auth.adminUser | default "admin" | quote }}
+            - name: SPRING_CONFIG_IMPORT
+              value: configtree:/var/run/secrets/keycloak-admin/
+            - name: IMPORT_FILES_LOCATIONS
+              value: /config/*
+            - name: KEYCLOAK_AVAILABILITYCHECK_ENABLED
+              value: {{ $check.enabled | default false | quote }}
+            {{- if and $check.enabled $check.timeout }}
+            - name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT
+              value: {{ $check.timeout | quote }}
+            {{- end }}
+            {{- with $cli.extraEnvVars }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: empty-dir
+              mountPath: /tmp
+              subPath: tmp-dir
+            - name: config-volume
+              mountPath: /config
+            - name: openova-admin
+              mountPath: /var/run/secrets/keycloak-admin
+              readOnly: true
+            {{- if $sovereign }}
+            - name: openova-sso-clients
+              mountPath: /var/run/secrets/openova
+              readOnly: true
+            {{- end }}
+          {{- with $cli.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: empty-dir
+          emptyDir: {}
+        - name: config-volume
+          configMap:
+            name: {{ tpl (required "keycloak.keycloakConfigCli.existingConfigmap is required: the realm import's ConfigMap" $cli.existingConfigmap) . }}
+        {{- if $sovereign }}
+        - name: openova-admin
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: keycloak-admin
+        - name: openova-sso-clients
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: keycloak-sso-clients
+        {{- else }}
+        - name: openova-admin
+          secret:
+            secretName: {{ $auth.existingSecret | default "keycloak-admin" }}
+            items:
+              - key: {{ $auth.passwordSecretKey | default "admin-password" }}
+                path: keycloak.password
+        {{- end }}
+{{- end }}
