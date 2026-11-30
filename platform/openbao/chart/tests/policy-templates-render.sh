@@ -5,11 +5,11 @@
 # openbao-config-desired, templates/_config.tpl) carries, besides what it
 # carried before:
 #
-#   T1  one secrets-mount op per entry of `engines`: mounted/ (kv version 2)
-#       and transit/ (transit), after the kv mount and before any policy; the
-#       reconciler's own grant may create exactly these mounts, configure
-#       transit keys and write token roles, and nothing else of transit or
-#       auth/token;
+#   T1  one secrets-mount op per entry of `engines`: mounted/ (kv version 2),
+#       ssh/ (SEC-310) and transit/ (transit), after the kv mount and before
+#       any policy; the reconciler's own grant may create exactly these
+#       mounts, configure transit keys and write token roles, and nothing
+#       else of transit or auth/token;
 #   T2  policies workload, eso-ns, tofu-state, tofu-state-backup,
 #       tofu-state-mint and sovereign-admin, each with exactly the text below:
 #       one policy for every namespace, the identity of the caller written as
@@ -87,13 +87,14 @@ check() {
   local r=$1 key=$2 p n
   value "$r" manifest | grep . > "$TMP/manifest"
   # T1
-  [ "$(sed -n '2,4p' "$TMP/manifest" | tr '\n' ';')" = "secrets-mount sys/mounts/secret;secrets-mount sys/mounts/mounted;secrets-mount sys/mounts/transit;" ] \
-    || echo "T1 ops 2 to 4 are not the kv, mounted and transit mounts: $(sed -n '2,4p' "$TMP/manifest" | tr '\n' ';')"
+  [ "$(sed -n '2,5p' "$TMP/manifest" | tr '\n' ';')" = "secrets-mount sys/mounts/secret;secrets-mount sys/mounts/mounted;secrets-mount sys/mounts/ssh;secrets-mount sys/mounts/transit;" ] \
+    || echo "T1 ops 2 to 5 are not the kv, mounted, ssh and transit mounts: $(sed -n '2,5p' "$TMP/manifest" | tr '\n' ';')"
   [ "$(payload "$r" sys.mounts.mounted.json)" = '{"options":{"version":"2"},"type":"kv"}' ] || echo "T1 mounted/ payload $(payload "$r" sys.mounts.mounted.json)"
   [ "$(payload "$r" sys.mounts.transit.json)" = '{"type":"transit"}' ] || echo "T1 transit/ payload $(payload "$r" sys.mounts.transit.json)"
   policy "$r" openbao-config-admin > "$TMP/admin.hcl"
   grep -E '^path "(sys/mounts/|transit/|auth/token/)' "$TMP/admin.hcl" > "$TMP/admin-new.txt" || true
   printf '%s\n' 'path "sys/mounts/secret" { capabilities = ["create", "update"] }' 'path "sys/mounts/mounted" { capabilities = ["create", "update"] }' \
+    'path "sys/mounts/ssh" { capabilities = ["create", "update"] }' \
     'path "sys/mounts/transit" { capabilities = ["create", "update"] }' 'path "transit/keys/*" { capabilities = ["create", "update", "read"] }' \
     'path "transit/keys/+/config" { capabilities = ["create", "update"] }' 'path "auth/token/roles/*" { capabilities = ["create", "update", "read"] }' > "$TMP/admin-new.want"
   cmp -s "$TMP/admin-new.txt" "$TMP/admin-new.want" || echo "T1 config-admin grants on mounts, transit and auth/token: $(tr '\n' ';' < "$TMP/admin-new.txt")"

@@ -25,6 +25,11 @@
 #     never appears and wedge the release.
 #   - bp-catalyst-platform — the console this BSS component is linked from,
 #     and the catalyst-api the lane-D adapter dials.
+#   - bp-secrets-store-csi (SEC-257) — the chart renders SecretProviderClass
+#     chargeback (the billing engine's master key), a kind whose CRD slot 15b
+#     installs; before it the install fails with `no matches for kind`. The
+#     driver's release waits for bp-openbao, where the chart's birth Job
+#     writes the key. tools/guards/cmd/kit-spc-depends holds the edge.
 #   Namespace-pinned to flux-system on every edge (hw91: a namespace-less
 #   dependsOn resolves in the HR's OWN namespace — the #3191 dangling-dep
 #   wedge shape).
@@ -68,14 +73,16 @@ spec:
   suspend: ${SECONDARY_HR_SUSPEND:=false}
   interval: 1m
   releaseName: chargeback
-  # Its own namespace: the chart renders a private CNPG Cluster + two hook
-  # Jobs with namespace-scoped RBAC; co-locating with catalyst-system would
-  # widen those Roles onto the umbrella's Secrets.
+  # Its own namespace: the chart renders a private CNPG Cluster, a hook Job
+  # and a birth Job with namespace-scoped RBAC; co-locating with
+  # catalyst-system would widen those Roles onto the umbrella's Secrets.
   targetNamespace: chargeback
   dependsOn:
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-catalyst-platform
+      namespace: flux-system
+    - name: bp-secrets-store-csi
       namespace: flux-system
   chart:
     spec:
@@ -96,8 +103,8 @@ spec:
         name: bp-chargeback
         namespace: flux-system
   # Event-driven install: readiness is signalled via Flux dependsOn, never
-  # via spec.timeout watchdogs. The hooks (app-key pre-install, db-dsn-sync
-  # post-install) are the only blocking steps and complete in seconds once
+  # via spec.timeout watchdogs. The db-dsn-sync post-install hook is the only
+  # blocking step and completes in seconds once
   # CNPG has minted the `-app` Secret.
   install:
     createNamespace: true

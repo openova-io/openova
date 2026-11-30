@@ -80,6 +80,12 @@ name: foundation-gate
 #              suite/reach.go): the suite writes no record, the sign-in check is not run, nothing
 #              is committed, the job fails with the annotation "Gate run NOT MEASURED", and its
 #              output result is NOT-MEASURED. Such a run is not one of the two runs the gate needs.
+# The nightly record (AIP-135): the schedule runs the jobs above at 23:00 UTC on the environment that
+# the repository variable GATE_NIGHTLY_ENV names, the Sovereign that holds the sign-in of the
+# simulation back end, with the capability model-simulation, so the checks whose needs hold it run.
+# The run names no candidate: its record has an empty candidate.id, and the verdict
+# (acceptance-gate.py pass rule 1) does not count it. While the variable is empty the run stops
+# after the job unit, NOT MEASURED, and says so in a warning.
 # Secrets: ACCEPTANCE_KUBECONFIG_A and ACCEPTANCE_KUBECONFIG_B (base64 of the kubeconfigs of the
 # regions that start as Primary and as Standby), ACCEPTANCE_CATALYST_SESSION (optional owner
 # session; when empty the run mints one from the Sovereign's own signer), and, of the environment
@@ -196,9 +202,16 @@ on:
       - 'docs/ledger/gates.yaml'
       - 'docs/adr/**'
   merge_group:
+  schedule:
+    - cron: '0 23 * * *' # the nightly record (AIP-135), 03:00 in Muscat (UTC+4)
 
 permissions:
   contents: read
+
+env:
+  # The environment label: the input env, or in a run of the schedule the variable GATE_NIGHTLY_ENV.
+  # A job's name and its concurrency group cannot read env and repeat the expression.
+  GATE_ENV: ${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
 
 jobs:
   unit:
@@ -206,6 +219,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
+      - name: "Nightly record: NOT MEASURED, no environment is named"
+        if: github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV == ''
+        run: |
+          msg="The repository variable GATE_NIGHTLY_ENV names no environment, so this run of the schedule dials no Sovereign and writes no record."
+          { echo '### NOT MEASURED'; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning title=Nightly record NOT MEASURED::$msg"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
@@ -308,11 +327,11 @@ jobs:
           echo "Candidate rc/$CANDIDATE_ID verified at commit $commit" >> "$GITHUB_STEP_SUMMARY"
 
   addresses:
-    name: control-plane addresses of ${{ inputs.env }}
+    name: control-plane addresses of ${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
     needs: [unit, candidate]
     if: >-
       ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' &&
-      needs.unit.result == 'success' &&
+      (github.event_name != 'schedule' || vars.GATE_NIGHTLY_ENV != '') && needs.unit.result == 'success' &&
       (needs.candidate.result == 'success' || (inputs.candidate_id == '' && needs.candidate.result == 'skipped')) }}
     runs-on: ubuntu-latest
     environment: gate
@@ -383,7 +402,7 @@ jobs:
           JOB_IMAGE: ${{ steps.images.outputs.job }}
           GH_TOKEN: ${{ github.token }}
           GATE_RESOURCES: ${{ vars.GATE_PARENT_RESOURCES }} # empty: the defaults of scripts/gate-parent-job.sh
-          ENV_LABEL: ${{ inputs.env }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
         run: |
           set -euo pipefail
           if [ -z "$KA" ] || [ -z "$KB" ]; then echo "::error::ACCEPTANCE_KUBECONFIG_A/B secrets are not set"; exit 2; fi
@@ -451,11 +470,11 @@ jobs:
           { echo '### Ports 2379 and 12379 from a runner hosted by GitHub'; echo; echo '```'; echo "$peer" | tr ',' '\n'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
 
   live:
-    name: live gate run on ${{ inputs.env }}
+    name: live gate run on ${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
     needs: [unit, candidate, addresses, outside]
     if: >-
       ${{ !cancelled() && github.event_name != 'pull_request' && github.event_name != 'merge_group' &&
-      needs.unit.result == 'success' &&
+      (github.event_name != 'schedule' || vars.GATE_NIGHTLY_ENV != '') && needs.unit.result == 'success' &&
       (needs.candidate.result == 'success' || (inputs.candidate_id == '' && needs.candidate.result == 'skipped')) }}
     runs-on: ubuntu-latest
     environment: gate
@@ -463,7 +482,7 @@ jobs:
       GATE_DISCOVERY: ${{ inputs.discovery == true }}
     timeout-minutes: 330
     concurrency: # one live run per Sovereign: two would move the same Primary under each other
-      group: foundation-gate-${{ inputs.env }}
+      group: foundation-gate-${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
       cancel-in-progress: false
     permissions:
       contents: read
@@ -550,8 +569,8 @@ jobs:
           ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
-          MORE_CAPABILITIES: ${{ inputs.capabilities }}
-          ENV_LABEL: ${{ inputs.env }}
+          MORE_CAPABILITIES: ${{ github.event_name == 'schedule' && 'model-simulation' || inputs.capabilities }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
           EXECUTION: ${{ steps.mode.outputs.execution }}
           JOB_IMAGE: ${{ needs.addresses.outputs.job_image }}
           PROBE_IMAGE: ${{ needs.addresses.outputs.probe_image }}
@@ -641,7 +660,7 @@ jobs:
         if: steps.mode.outputs.execution == 'hosted' && steps.run.outputs.not_measured != 'true'
         env:
           KA: ${{ runner.temp }}/kube/a.yaml
-          ENV_LABEL: ${{ inputs.env }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
         run: |
           set +e
@@ -719,7 +738,7 @@ jobs:
         if: always() && steps.sso.outcome != 'skipped'
         env:
           KA: ${{ runner.temp }}/kube/a.yaml
-          ENV_LABEL: ${{ inputs.env }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
         run: |
           set +e
@@ -834,7 +853,7 @@ jobs:
         env:
           KA: ${{ runner.temp }}/kube/a.yaml
           KB: ${{ runner.temp }}/kube/b.yaml
-          ENV_LABEL: ${{ inputs.env }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
           # Playwright 1.59 has no Chromium build for ubuntu-latest (26.04 since 2026-11): it takes the 24.04 build,
           # which the job harness proves on the same machine on every pull request.
@@ -918,7 +937,7 @@ jobs:
         if: always() && steps.console.outcome != 'skipped'
         env:
           KA: ${{ runner.temp }}/kube/a.yaml
-          ENV_LABEL: ${{ inputs.env }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
           GATE_RUN: ${{ github.run_id }}
         run: |
           set +e
@@ -970,7 +989,7 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           # The traces stay on the machine: a trace holds the requests of the test with its session cookie.
-          name: console-regression-${{ inputs.env }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: console-regression-${{ env.GATE_ENV }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/console/results/*.json
             ${{ runner.temp }}/console/test-results/**/*.png
@@ -1043,7 +1062,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: gate-${{ inputs.env }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: gate-${{ env.GATE_ENV }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             candidate/docs/ledger/acceptance/*.json
             ${{ runner.temp }}/acceptance.log
@@ -1059,7 +1078,7 @@ jobs:
         env:
           REC: ${{ steps.record.outputs.file }}
           RESULT: ${{ steps.record.outputs.result }}
-          ENV_LABEL: ${{ inputs.env }}
+          ENV_LABEL: ${{ env.GATE_ENV }}
         run: |
           set -euo pipefail
           git config user.name hatiyildiz

@@ -20,6 +20,7 @@ const (
 	MeterCacheRead  = "llm.tokens.cache_read"
 	MeterCacheWrite = "llm.tokens.cache_write"
 	MeterOutput     = "llm.tokens.output"
+	MeterAudio      = "llm.audio.seconds"
 	MeterRequests   = "llm.requests"
 )
 
@@ -41,7 +42,8 @@ type Measure struct {
 // MeasuresFrom maps the usage block of the back end to the measures of the event:
 // input is prompt tokens less cached and cache-write tokens, never below 0; cache_read is the
 // cached tokens; cache_write is the cache-write tokens; output is the completion tokens, which
-// include the reasoning tokens. A token measure of 0 is left out; llm.requests is always 1.
+// include the reasoning tokens; llm.audio.seconds is the length of a transcribed recording in
+// whole seconds. A measure of 0 is left out; llm.requests is always 1.
 func MeasuresFrom(u Usage) []Measure {
 	var out []Measure
 	add := func(meter string, q int64) {
@@ -53,6 +55,7 @@ func MeasuresFrom(u Usage) []Measure {
 	add(MeterCacheRead, u.CachedTokens)
 	add(MeterCacheWrite, u.CacheWriteTokens)
 	add(MeterOutput, u.CompletionTokens)
+	add(MeterAudio, u.AudioSeconds)
 	return append(out, Measure{Meter: MeterRequests, Quantity: 1})
 }
 

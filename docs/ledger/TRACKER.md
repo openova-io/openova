@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T02:30:05Z` |
+| Last refreshed | `2026-11-30T03:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8936](https://github.com/openova-io/openova/issues/8936) | CMP-023 The policies route shows the mode the engine carries after the audit win | Other |
 | [#8940](https://github.com/openova-io/openova/issues/8940) | CMP-079 Validate policies to ValidatingPolicy: forbid-nodeport-service and the l | Other |
 | [#8944](https://github.com/openova-io/openova/issues/8944) | NET-191 Organization listeners admit only their Organization | Other |
 | [#8950](https://github.com/openova-io/openova/issues/8950) | CMP-066 Delete what is left: stub and test-only set; move the access policy home | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9303](https://github.com/openova-io/openova/issues/9303) | AIP-170 Model gateway and tool server resolve inside Organization vclusters | Other |
 | [#9304](https://github.com/openova-io/openova/issues/9304) | SEC-341 Upstream pods to injection: Keycloak | Other |
 | [#9305](https://github.com/openova-io/openova/issues/9305) | SEC-345 Upstream pods to injection: PowerDNS and its administration interface | Other |
+| [#9312](https://github.com/openova-io/openova/issues/9312) | SVC-360 Delete the unused backing-service generator (after the topology freeze) | Other |
 
 ---
 
@@ -307,8 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T03:26 | [#9310](https://github.com/openova-io/openova/pull/9310) | #7087 | docs(ledger): plan update |
+| 2026-11-30T03:26 | [#9306](https://github.com/openova-io/openova/pull/9306) | #9299 | test(acceptance): the nightly record of the checks that need |
+| 2026-11-30T02:38 | [#9301](https://github.com/openova-io/openova/pull/9301) | #7087 | docs(ledger): plan update |
+| 2026-11-30T02:39 | [#9300](https://github.com/openova-io/openova/pull/9300) | #7862 | fix(controllers): a peer region serving verdict reaches the  |
 | 2026-11-30T02:14 | [#9298](https://github.com/openova-io/openova/pull/9298) | #7087 | docs(ledger): plan update |
 | 2026-11-30T02:14 | [#9297](https://github.com/openova-io/openova/pull/9297) | #8874 | refactor(console): the cloud pages show unknown for a region |
+| 2026-11-30T02:54 | [#9295](https://github.com/openova-io/openova/pull/9295) | #9285 | feat(openbao): SSH certificate authority, one per region, an |
+| 2026-11-30T02:59 | [#9294](https://github.com/openova-io/openova/pull/9294) | #9289 | refactor(model-gateway): task routes embeddings, rerank and  |
 | 2026-11-30T01:02 | [#9292](https://github.com/openova-io/openova/pull/9292) | #7087 | docs(ledger): plan update |
 | 2026-11-30T01:12 | [#9291](https://github.com/openova-io/openova/pull/9291) | #9235 | fix(machine-operations): the controller and the runner accep |
 | 2026-11-30T00:46 | [#9288](https://github.com/openova-io/openova/pull/9288) | #7087 | docs(ledger): plan update |
@@ -324,19 +330,13 @@ flowchart LR
 | 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
 | 2026-11-29T21:57 | [#9270](https://github.com/openova-io/openova/pull/9270) | #9257 | refactor(controllers): package offer, the default offer, and |
 | 2026-11-29T20:56 | [#9268](https://github.com/openova-io/openova/pull/9268) | #7087 | docs(ledger): plan update |
+| 2026-11-30T03:12 | [#9267](https://github.com/openova-io/openova/pull/9267) | #9259 | refactor(chargeback): the billing engine master key is mount |
 | 2026-11-29T20:05 | [#9266](https://github.com/openova-io/openova/pull/9266) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:48 | [#9265](https://github.com/openova-io/openova/pull/9265) | #7087 | docs(ledger): plan update |
 | 2026-11-29T19:09 | [#9261](https://github.com/openova-io/openova/pull/9261) | #7087 | docs(ledger): plan update |
 | 2026-11-29T18:15 | [#9255](https://github.com/openova-io/openova/pull/9255) | #7087 | docs(ledger): plan update |
 | 2026-11-29T17:38 | [#9254](https://github.com/openova-io/openova/pull/9254) | #7087 | docs(ledger): plan update |
 | 2026-11-29T17:48 | [#9253](https://github.com/openova-io/openova/pull/9253) | #7087 | docs(ledger): plan update |
-| 2026-11-29T13:09 | [#9252](https://github.com/openova-io/openova/pull/9252) | #9251 | refactor(powerdns-admin): the Flask key is a mounted value o |
-| 2026-11-29T12:36 | [#9250](https://github.com/openova-io/openova/pull/9250) | #7087 | docs(ledger): plan update |
-| 2026-11-29T21:38 | [#9249](https://github.com/openova-io/openova/pull/9249) | #8787 | feat(model-gateway): chart bp-model-gateway with the gateway |
-| 2026-11-29T12:31 | [#9248](https://github.com/openova-io/openova/pull/9248) | #9243 | fix(billing): checkout books exact amounts in the wallet (BS |
-| 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
-| 2026-11-29T11:11 | [#9242](https://github.com/openova-io/openova/pull/9242) | #7087 | docs(ledger): plan update |
-| 2026-11-29T10:59 | [#9241](https://github.com/openova-io/openova/pull/9241) | #7087 | docs(ledger): plan update |
 
 ---
 

@@ -259,6 +259,14 @@ kubernetesAuth:
 #             (role eso-ns), read by the pod's own identity (role workload)
 #             at mounted/data/<ns>/sa/<sa>/... and mounted/data/<ns>/shared/...
 #   transit/  the key that encrypts infrastructure state (stateKey below)
+#   ssh/      this region's SSH certificate authority (SEC-310), one per
+#             region, generated inside OpenBao by Job openbao-pki-bootstrap
+#             (templates/pki-bootstrap-job.yaml) while the mount holds none;
+#             the key never leaves it. The reconciler writes role node-admin
+#             (user certificates for user catalyst only, 30 minutes, at most
+#             1h, extension permit-pty only) and may write the roles of ssh/,
+#             never the authority. Its public key is read without a token at
+#             GET /v1/ssh/public_key. Rendered with kubernetesAuth.enabled.
 engines:
   mounted:
     type: kv
@@ -266,6 +274,8 @@ engines:
       version: "2"
   transit:
     type: transit
+  ssh:
+    type: ssh
 # The transit key for infrastructure state, transit/keys/<name>, type
 # aes256-gcm96. It is created exportable and with a plaintext backup allowed
 # (both one-way) so that the one offline backup can be taken
@@ -374,7 +384,8 @@ restoreDrill:
 # only while its mount holds no issuer.
 #
 # A secondary region renders nothing that needs the primary region's OpenBao:
-# no pki-root/, no Job, no role pki-bootstrap. It gets pki/, its two roles and
+# no pki-root/, and the Job and role pki-bootstrap there hold no PKI step or
+# grant (only the SSH authority of engines.ssh). It gets pki/, its two roles and
 # role cert-manager-pki, but its pki/ holds no intermediate, so OpenBao refuses
 # every signing request there. Signing a secondary region's intermediate with
 # the primary's root needs a path between the regions that is not decided yet;

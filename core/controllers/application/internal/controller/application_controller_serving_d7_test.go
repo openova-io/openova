@@ -7,7 +7,11 @@ package controller
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -316,5 +320,178 @@ func TestD7_LastTransitionTime_OnlyOnStatusChange(t *testing.T) {
 		if ltt := d7Cond(t, d7AppConds(t, got), typ)["lastTransitionTime"]; ltt == old {
 			t.Errorf("%s lastTransitionTime not restamped on a True→False change", typ)
 		}
+	}
+}
+
+// peerPrimaryApp is an active-hot-standby Application whose Primary is in
+// region B, a region this controller instance (region A) does not run in:
+// the shape after a planned move of the Primary. Region A's leg is Ready.
+func peerPrimaryApp(t *testing.T, peerURL string) *Reconciler {
+	t.Helper()
+	app := makeAppWithTargets("acme", "obs", "acme-prod", "bp-grafana", "1.0.6",
+		"active-hotstandby",
+		[]string{testRegionB, testRegionA},
+		[]map[string]interface{}{
+			{"region": testRegionB, "cluster": "mgmt-B", "vcluster": "mgmt", "role": "Primary"},
+			{"region": testRegionA, "cluster": "mgmt-A", "vcluster": "mgmt", "role": "Standby", "standbyType": "Hot"},
+		})
+	fg := newFakeGitea()
+	fg.orgsExist["acme"] = true
+	r := newReconciler(t, fg, app, makeMultiRegionEnv("acme-prod", "acme", "prod"), makeOrg("acme"),
+		makeBlueprintNoTopology("bp-grafana", "1.0.6", "primary+standby"), readyHR("obs-mgmt-a", "acme", "True"))
+	r.Cfg.PeerObserverURLTemplate = peerURL
+	return r
+}
+
+// peerObserver is region B's Continuum observer answering GET /v1/serving
+// with body, recording each query it was asked.
+func peerObserver(t *testing.T, body string, asked *[]url.Values) *httptest.Server {
+	t.Helper()
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/serving" {
+			http.NotFound(w, r)
+			return
+		}
+		mu.Lock()
+		*asked = append(*asked, r.URL.Query())
+		mu.Unlock()
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func d7RegionServingOf(t *testing.T, app *unstructured.Unstructured, region string) map[string]interface{} {
+	t.Helper()
+	regions, _, _ := unstructured.NestedSlice(app.Object, "status", "regions")
+	for _, rg := range regions {
+		rm := rg.(map[string]interface{})
+		if rm["name"] == region {
+			conds, _ := rm["conditions"].([]interface{})
+			return d7Cond(t, conds, ConditionServing)
+		}
+	}
+	t.Fatalf("status.regions has no row %s: %v", region, regions)
+	return nil
+}
+
+// TestD7_PeerPrimaryServing_ApplicationReady — with the Primary in region B
+// the aggregate Serving is region B's verdict from its Continuum observer, so
+// the Application becomes Ready. Before, region B read as not observable and
+// the Application stayed Ready=Unknown after every planned move.
+func TestD7_PeerPrimaryServing_ApplicationReady(t *testing.T) {
+	var asked []url.Values
+	srv := peerObserver(t, `{"region":"`+testRegionB+`","status":"True","reason":"Serving","message":"GET https://obs.acme.omani.homes/ answered HTTP 200 via gateway kube-system/cilium-gateway"}`, &asked)
+	r := peerPrimaryApp(t, srv.URL)
+	reconcileFromCluster(t, r, "acme", "obs")
+	got := readApp(t, r, "acme", "obs")
+	if st := readyConditionStatus(t, got); st != "True" {
+		_, reason, msg := readPhaseAndReason(t, got)
+		t.Fatalf("Ready = %q (%s: %s), want True", st, reason, msg)
+	}
+	s := d7Cond(t, d7AppConds(t, got), ConditionServing)
+	if s["status"] != "True" || s["reason"] != ReasonServing || !strings.Contains(s["message"].(string), "obs.acme.omani.homes") {
+		t.Fatalf("Serving = %v, want region B's True verdict verbatim", s)
+	}
+	if rs := d7RegionServingOf(t, got, testRegionB); rs["status"] != "True" {
+		t.Fatalf("region B Serving = %v, want True", rs)
+	}
+	srv.Close() // waits for the handler, so asked is complete
+	if len(asked) == 0 {
+		t.Fatal("region B's observer was never asked")
+	}
+	q := asked[0]
+	if q.Get("namespace") != "acme" || q.Get("app") != "obs" || q.Get("helmRelease") != "acme/obs-mgmt-b" || q.Get("path") != "/" {
+		t.Fatalf("query = %v, want namespace=acme app=obs helmRelease=acme/obs-mgmt-b path=/", q)
+	}
+}
+
+// TestD7_PeerPrimaryNotServing_Degraded — region B's False verdict reaches
+// the Application as Ready=False with its reason and message verbatim.
+func TestD7_PeerPrimaryNotServing_Degraded(t *testing.T) {
+	var asked []url.Values
+	srv := peerObserver(t, `{"region":"`+testRegionB+`","status":"False","reason":"EndpointNotServing","message":"GET https://obs.acme.omani.homes/ answered HTTP 503 via gateway kube-system/cilium-gateway"}`, &asked)
+	r := peerPrimaryApp(t, srv.URL)
+	reconcileFromCluster(t, r, "acme", "obs")
+	got := readApp(t, r, "acme", "obs")
+	phase, reason, msg := readPhaseAndReason(t, got)
+	if phase != PhaseDegraded || reason != ReasonEndpointNotServing || !strings.Contains(msg, "HTTP 503") {
+		t.Fatalf("phase/reason/message = %q/%q/%q, want Degraded/%s carrying HTTP 503", phase, reason, msg, ReasonEndpointNotServing)
+	}
+	if st := readyConditionStatus(t, got); st != "False" {
+		t.Fatalf("Ready = %q, want False", st)
+	}
+}
+
+// TestD7_PeerSilent_NotObservable — when region B's observer does not answer
+// there is no verdict: Serving and Ready are Unknown with reason
+// ServingNotObservable and the message says why. Never True.
+func TestD7_PeerSilent_NotObservable(t *testing.T) {
+	var asked []url.Values
+	srv := peerObserver(t, "", &asked)
+	addr := srv.URL
+	srv.Close()
+	r := peerPrimaryApp(t, addr)
+	reconcileFromCluster(t, r, "acme", "obs")
+	got := readApp(t, r, "acme", "obs")
+	if st := readyConditionStatus(t, got); st != "Unknown" {
+		t.Fatalf("Ready = %q, want Unknown", st)
+	}
+	s := d7Cond(t, d7AppConds(t, got), ConditionServing)
+	if s["status"] != "Unknown" || s["reason"] != ReasonServingNotObservable || !strings.Contains(s["message"].(string), "GET /v1/serving") {
+		t.Fatalf("Serving = %v, want Unknown/%s naming the failed GET /v1/serving", s, ReasonServingNotObservable)
+	}
+}
+
+// TestD7_PeerAnswerForAnotherRegion_NotObservable — an answer that names a
+// region other than the one asked is not that region's verdict.
+func TestD7_PeerAnswerForAnotherRegion_NotObservable(t *testing.T) {
+	var asked []url.Values
+	srv := peerObserver(t, `{"region":"`+testRegionA+`","status":"True","reason":"Serving","message":"ok"}`, &asked)
+	r := peerPrimaryApp(t, srv.URL)
+	reconcileFromCluster(t, r, "acme", "obs")
+	got := readApp(t, r, "acme", "obs")
+	s := d7Cond(t, d7AppConds(t, got), ConditionServing)
+	if s["status"] != "Unknown" || s["reason"] != ReasonServingNotObservable || !strings.Contains(s["message"].(string), "answered by region") {
+		t.Fatalf("Serving = %v, want Unknown/%s naming the wrong region", s, ReasonServingNotObservable)
+	}
+	if st := readyConditionStatus(t, got); st == "True" {
+		t.Fatal("Ready must not be True on another region's answer")
+	}
+}
+
+// TestD7_PeerAnswerRejected_NotObservable — an answer that is not HTTP 200,
+// does not decode, or carries a status outside True/False/Unknown is no
+// answer: region B is Unknown/ServingNotObservable naming the cause, and the
+// Application is never Ready=True on it.
+func TestD7_PeerAnswerRejected_NotObservable(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		code  int
+		body  string
+		cause string
+	}{
+		{"not 200", http.StatusInternalServerError, `{"region":"` + testRegionB + `","status":"True","reason":"Serving"}`, "answered HTTP 500"},
+		{"no JSON", http.StatusOK, "not json", "GET /v1/serving: invalid character"},
+		{"bad status", http.StatusOK, `{"region":"` + testRegionB + `","status":"Maybe","reason":"Serving"}`, `answered status "Maybe"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			t.Cleanup(srv.Close)
+			r := peerPrimaryApp(t, srv.URL)
+			reconcileFromCluster(t, r, "acme", "obs")
+			got := readApp(t, r, "acme", "obs")
+			s := d7Cond(t, d7AppConds(t, got), ConditionServing)
+			if s["status"] != "Unknown" || s["reason"] != ReasonServingNotObservable || !strings.Contains(s["message"].(string), tc.cause) {
+				t.Fatalf("Serving = %v, want Unknown/%s naming %q", s, ReasonServingNotObservable, tc.cause)
+			}
+			if st := readyConditionStatus(t, got); st == "True" {
+				t.Fatal("Ready must not be True on a rejected answer")
+			}
+		})
 	}
 }

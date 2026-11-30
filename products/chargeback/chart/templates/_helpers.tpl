@@ -176,8 +176,40 @@ creates — the one drift that would leave the feature silently answering 503.
 {{- default (printf "%s-db-dsn" (include "chargeback.fullname" .)) .Values.cnpg.dsnSecretName -}}
 {{- end -}}
 
-{{- define "chargeback.appKeySecretName" -}}
-{{- default (printf "%s-app-key" (include "chargeback.fullname" .)) .Values.encryptionKey.secretName -}}
+{{- /*
+chargeback.appKeyPath (SEC-257) — the store path of the master key, the
+mounted value generatedSecrets.app-encryption-key of platform/secrets-lib:
+mounted/data/<namespace>/sa/<serviceAccount>/app-encryption-key/e<epoch>,
+serviceAccount the billing pod's. The pod reads it as a file through
+SecretProviderClass <fullname>, so rendering is refused unless the value is
+mounted and of scope sa. That class reads key password at this path, so
+rendering is also refused when the value sets key (another key in the
+document) or perRelease (another name in the path).
+*/ -}}
+{{- define "chargeback.appKeyPath" -}}
+{{- $k := index (.Values.generatedSecrets | default dict) "app-encryption-key" | default dict -}}
+{{- if ne (toString $k.delivery) "mounted" }}{{ fail "generatedSecrets.app-encryption-key must be a mounted value: the billing pod reads the master key as a file" }}{{ end -}}
+{{- if ne (toString ($k.scope | default "sa")) "sa" }}{{ fail "generatedSecrets.app-encryption-key must have scope sa: only the billing pod reads it" }}{{ end -}}
+{{- if hasKey $k "key" }}{{ fail "generatedSecrets.app-encryption-key.key is not allowed: SecretProviderClass reads the key password" }}{{ end -}}
+{{- if hasKey $k "perRelease" }}{{ fail "generatedSecrets.app-encryption-key.perRelease is not allowed: SecretProviderClass reads the path of the value's own name" }}{{ end -}}
+{{- printf "mounted/data/%s/sa/%s/app-encryption-key/e%d" .Release.Namespace (include "chargeback.serviceAccountName" .) (int $k.epoch) -}}
+{{- end -}}
+
+{{- /*
+chargeback.appKeyNames (SEC-257) — sets the two names of the master key that
+follow the release, on .Values.generatedSecrets.app-encryption-key, before
+templates/generated-secrets.yaml hands that map to the library (call it there
+only, once): serviceAccount, the billing pod's service account, and seedFrom,
+key APP_ENCRYPTION_KEY of Secret <fullname>-app-key, which the chart's key
+Job wrote before SEC-257. A seed of another name finds no Secret: a new random
+key would be born and no stored AK/SK envelope would open again. Rendering is
+refused when the values set either one.
+*/ -}}
+{{- define "chargeback.appKeyNames" -}}
+{{- $k := index .Values.generatedSecrets "app-encryption-key" -}}
+{{- range list "serviceAccount" "seedFrom" }}{{ if hasKey $k . }}{{ fail (printf "generatedSecrets.app-encryption-key.%s is set by the chart from the release name; do not set it" .) }}{{ end }}{{ end -}}
+{{- $_ := set $k "serviceAccount" (include "chargeback.serviceAccountName" .) -}}
+{{- $_ = set $k "seedFrom" (dict "name" (printf "%s-app-key" (include "chargeback.fullname" .)) "key" "APP_ENCRYPTION_KEY") -}}
 {{- end -}}
 
 {{/*

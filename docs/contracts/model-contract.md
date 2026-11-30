@@ -15,14 +15,19 @@ Base URL inside a Sovereign: `http://model-gateway.model-gateway.svc.cluster.loc
 
 | Method and path | Offered from | Purpose |
 |---|---|---|
-| `POST /v1/chat/completions` | AIP-140 | OpenAI Chat Completions. Every back end serves it. |
-| `GET /v1/models` | AIP-140 | Lists the aliases as model objects. The field `owned_by` of each object is the back-end key of the alias. |
+| `POST /v1/chat/completions` | AIP-140 | OpenAI Chat Completions. Every chat back end serves it. |
+| `GET /v1/models` | AIP-140 | Lists the aliases as model objects. The field `owned_by` of each object is the back-end key of the alias; for an alias of back end `transcription` the gateway's own value (section 1.6). |
+| `POST /v1/embeddings` | AIP-145 | Vectors of the input (section 1.6), for an alias of back end `embedding`. |
+| `POST /v1/rerank` | AIP-145 | Documents ordered by relevance to a query (section 1.6), for an alias of back end `rerank`. |
+| `POST /v1/audio/transcriptions` | AIP-145 | The text of a recording (section 1.6), for an alias of back end `transcription`. |
 
 The Anthropic Messages route, `POST /v1/messages`, is not offered. No caller needs it. A package that brings its first caller adds it, together with a gate check of its own.
 
 Request header: `Authorization: Bearer <credential>`. The credential is an agent token (section 2), or a virtual key once AIP-270 has built them. The gateway removes every request header whose name starts with `x-openova-`.
 
-Back-end keys: `simulation` (Axon), `selfhosted` (a self-hosted serving engine), `stub` (a scripted back end for gate checks). AIP-320 adds `upstream`, the model plane of a parent Sovereign. An alias whose back end is not `simulation` or `upstream` keeps the request inside the Sovereign.
+Back-end keys: the chat back ends `simulation` (Axon), `selfhosted` (a self-hosted serving engine), `stub` (a scripted back end for gate checks); the task back ends `embedding`, `rerank` and `transcription` (AIP-145), one per task route. AIP-320 adds `upstream`, the model plane of a parent Sovereign. An alias whose back end is not `simulation` or `upstream` keeps the request inside the Sovereign.
+
+The keys are a closed list of the alias document, the values of kit slot 81. Each back end has a `url` and `enabled`. The task back ends are disabled by default; slot 81 sets each `enabled` by a substitution of the kit key of its serving slot: `MODEL_PLANE_EMBEDDINGS` for `embedding` and `rerank`, `MODEL_PLANE_TRANSCRIPTION` for `transcription`. An alias that names a disabled chat back end fails the render of the gateway chart. An alias whose back end is a disabled task back end is not rendered: it is skipped, not refused, and a request for it gets 404 `model_not_found`.
 
 ### 1.2 Aliases
 
@@ -32,7 +37,7 @@ Back-end keys: `simulation` (Axon), `selfhosted` (a self-hosted serving engine),
 | `agent-fast` | Short reads and summaries | back end `simulation`, upstream model `sim-fast` | back end `selfhosted`, the same or a smaller model |
 | `conformance-echo` | Gate checks only | back end `stub` | back end `stub` |
 
-A request whose `model` is not an alias gets HTTP 404 with the error code `model_not_found`. A new alias is added by a work package that names its first reader. A change of back end is a change of the alias mapping in Git; it never changes a caller.
+A request whose `model` is not an alias gets HTTP 404 with the error code `model_not_found`. A new alias is added by a work package that names its first reader. A change of back end is a change of the alias mapping in Git; it never changes a caller. The aliases of the task back ends are added that way, together with the `url` of their back end in slot 81.
 
 ### 1.3 Request fields of `POST /v1/chat/completions`
 
@@ -82,6 +87,18 @@ The body of an error is `{"error": {"message": "<text>", "type": "<type>", "code
 | 502 | `backend_error` | The back end failed. | Retry once. |
 | 503 | `simulation_credential_invalid` | The simulation credential is absent, expired beyond refresh, or rejected. | Do not retry. A sovereign-admin must act. |
 | 504 | `backend_timeout` | No first byte came within the first-byte time-out of the alias, a value of the gateway chart (AIP-140). | Retry once. |
+
+### 1.6 Task routes
+
+The three task routes are on the same base URL, behind the same credential check, with the same removal and setting of the identity headers (section 3), and with the error table of section 1.5. The gateway sends each request with its path unchanged to the meter of the alias's back end, and the meter forwards the request body as it came.
+
+| Route | Request | Response |
+|---|---|---|
+| `POST /v1/embeddings` | OpenAI Embeddings: `model`, `input` (a string or a list of strings) | OpenAI: `{"object": "list", "data": [{"object": "embedding", "index", "embedding"}], "model", "usage": {"prompt_tokens", "total_tokens"}}` |
+| `POST /v1/rerank` | `{"model", "query", "documents": [string], "top_n"}` | `{"results": [{"index", "relevance_score"}]}`, and `usage.total_tokens` when the back end reports it |
+| `POST /v1/audio/transcriptions` | multipart: `file`, `model`, optional `language`, `response_format` `json` or `verbose_json` | `{"text"}`; `verbose_json` adds `duration`, the length of the recording in seconds. The back end may add `usage` of type `duration` (`seconds`) or of type `tokens` (`input_tokens`, `output_tokens`). |
+
+A model of back end `embedding` or `rerank` is of the gateway's Custom provider with the format `Embeddings` or `Rerank`, and its `owned_by` is the back-end key. The Custom provider has no format for transcription: a model of back end `transcription` is of the gateway's OpenAI provider with its meter as base URL (spike AIP-010, T13), and that provider has no setting for `owned_by`.
 
 ## 2. Agent token
 
@@ -203,9 +220,19 @@ How the measures are computed from the usage block of the back end:
 | `llm.tokens.cache_read` | `prompt_tokens_details.cached_tokens`, 0 when absent |
 | `llm.tokens.cache_write` | `prompt_tokens_details.cache_write_tokens`, 0 when absent |
 | `llm.tokens.output` | `completion_tokens`; reasoning tokens are part of it |
+| `llm.audio.seconds` | the length of a transcribed recording in whole seconds, a part of a second counted as one (task routes, below) |
 | `llm.requests` | 1 |
 
-A token measure whose quantity is 0 is left out. `llm.requests` is always present. The event carries no price, no amount, no user and no agent name.
+A token or audio measure whose quantity is 0 is left out. `llm.requests` is always present. The event carries no price, no amount, no user and no agent name.
+
+The task routes of section 1.6 (AIP-145) read the quantities their answer reports:
+
+| Route | Measures |
+|---|---|
+| `POST /v1/embeddings`, `POST /v1/rerank` | `llm.tokens.input`: `usage.prompt_tokens`, or `usage.total_tokens` when `prompt_tokens` is absent or 0 |
+| `POST /v1/audio/transcriptions` | `llm.audio.seconds`: `usage.seconds` of a `usage` of type `duration`, else `duration` of a `verbose_json` answer. `llm.tokens.input` and `llm.tokens.output`: `input_tokens` and `output_tokens` of a `usage` of type `tokens` |
+
+An answer that reports none of these, or whose JSON body is larger than 8 MiB, is counted by `llm.requests` alone. So is a streamed answer (`text/event-stream`, for example a transcription asked with the form field `stream`): it needs no `data: [DONE]`, it counts once the back end has ended it, and the meter reads no quantity from its events.
 
 One whole message body:
 
@@ -222,7 +249,7 @@ One whole message body:
                        {"meter": "llm.requests", "quantity": 1}]}}
 ```
 
-The meter publishes at most one event per request: exactly one when the back end answered with a 2xx status and a usage block was read, streamed or not; none for an error, a refusal, or a stream that the caller abandoned before its usage chunk.
+The meter publishes at most one event per request: exactly one when the back end answered with a 2xx status and a usage block was read, streamed or not; for a task route, exactly one for every 2xx answer; none for an error, a refusal, a stream that the caller abandoned before its usage chunk, or a task stream that broke off before the back end ended it.
 
 The subject `catalyst.usage.recorded`, without a version, is a different subject. It loses its only producer in AIP-111. Its consumer and its registry entry belong to area BSS.
 
