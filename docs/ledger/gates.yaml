@@ -1609,7 +1609,7 @@ checks:
 - id: INF-G11
   title: Host vulnerability reports
   owner: INF
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
