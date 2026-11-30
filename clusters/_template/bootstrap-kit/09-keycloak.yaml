@@ -341,7 +341,8 @@ spec:
   # ConfigMap keycloak-admin-file to envFrom, last, so its
   # KC_BOOTSTRAP_ADMIN_PASSWORD_FILE wins. Not subchart values: they are the
   # same for an Organization's Keycloak, whose password is not in the store.
-  # The annotation selects only a chart that renders the class.
+  # The chart sets the annotation in every mode (keycloak.statefulsetAnnotations);
+  # this slot, which runs sovereign mode, is the one release with this patch.
   # platform/keycloak/chart/tests/admin-password-mounted.sh applies this patch.
   postRenderers:
     - kustomize:

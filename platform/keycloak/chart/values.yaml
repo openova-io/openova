@@ -552,8 +552,10 @@ keycloak:
   podAnnotations:
     checksum/cache-ispn: '{{ include "bp-keycloak.cacheIspnXml" . | sha256sum }}'
   # SEC-341: the post-render of kit slot 09 selects the StatefulSet by this
-  # annotation (it mounts SecretProviderClass keycloak-admin of this chart), so
-  # it leaves the StatefulSet of a release without that class unchanged.
+  # annotation and mounts SecretProviderClass keycloak-admin of this chart. The
+  # value is static, so the StatefulSet of tenant mode, which renders no such
+  # class, carries it too: kit slot 09 (sovereign mode) is the one release with
+  # that post-render; an Organization's HelmRelease has none.
   statefulsetAnnotations:
     bp-keycloak.openova.io/admin-password-mount: keycloak-admin
   extraVolumes:

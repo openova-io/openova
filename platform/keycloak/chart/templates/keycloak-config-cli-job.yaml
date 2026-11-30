@@ -3,29 +3,33 @@ The realm import Job (SEC-341), in place of the upstream subchart's
 (keycloak.keycloakConfigCli.enabled false), which reads KEYCLOAK_PASSWORD from
 the Secret under every value, out of reach of a post-render because Helm does
 not post-render a hook (docs/ledger/plan/spikes/SEC-335.md). It keeps that Job's
-name, labels, hook, account, image, security context and environment, and reads
-block keycloak.keycloakConfigCli as it did. It reads the admin password as the
-file keycloak.password of a Spring Boot configtree (SPRING_CONFIG_IMPORT), no
-variable: in sovereign mode from SecretProviderClass keycloak-admin, with the
-files the placeholders name from keycloak-sso-clients; in tenant mode (or with
-no realm) from key admin-password of Secret keycloak-admin
-(templates/admin-credentials.yaml).
+name, labels app.kubernetes.io/{instance,name,component,part-of}, hook, account,
+image, security context and environment, and reads of block
+keycloak.keycloakConfigCli the fields command, args, extraEnvVars, resources,
+image, availabilityCheck, backoffLimit, cleanupAfterFinished and
+existingConfigmap (the upstream Job's podAnnotations, podLabels, nodeSelector,
+tolerations, extraEnvVarsCM/Secret, image.pullPolicy and image.digest are not
+read; none is set). It reads the admin password as the file keycloak.password
+of a Spring Boot configtree (SPRING_CONFIG_IMPORT), no variable: in sovereign
+mode from SecretProviderClass keycloak-admin, with the files the placeholders
+name from keycloak-sso-clients; in tenant mode (or with no realm) from key
+admin-password of Secret keycloak-admin (templates/admin-credentials.yaml).
 Not rendered in a follower region (bp-keycloak.follower): the primary imports
 the one realm of the database the regions share.
 */ -}}
-{{- $rc := .Values.realmConfig | default dict -}}
+{{- $rc := .Values.realmConfig -}}
 {{- $tenant := and $rc.tenant $rc.tenant.enabled -}}
 {{- if and (or .Values.sovereignRealm.enabled $tenant) (not (include "bp-keycloak.follower" .)) }}
-{{- $kc := .Values.keycloak | default dict -}}
-{{- $cli := $kc.keycloakConfigCli | default dict -}}
+{{- $kc := .Values.keycloak -}}
+{{- $cli := $kc.keycloakConfigCli -}}
 {{- $sovereign := include "bp-keycloak.sovereignMode" . -}}
 {{- $full := include "bp-keycloak.kcFullname" . -}}
-{{- $img := $cli.image | default dict -}}
-{{- $registry := ((.Values.global | default dict).imageRegistry) | default $img.registry -}}
-{{- $check := $cli.availabilityCheck | default dict -}}
-{{- $cleanup := $cli.cleanupAfterFinished | default dict -}}
-{{- $auth := $kc.auth | default dict -}}
-{{- $ports := $kc.containerPorts | default dict -}}
+{{- $img := $cli.image -}}
+{{- $registry := .Values.global.imageRegistry | default $img.registry -}}
+{{- $check := $cli.availabilityCheck -}}
+{{- $cleanup := $cli.cleanupAfterFinished -}}
+{{- $auth := $kc.auth -}}
+{{- $ports := $kc.containerPorts -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -42,7 +46,7 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
     helm.sh/hook-weight: "5"
 spec:
-  backoffLimit: {{ $cli.backoffLimit | default 1 }}
+  backoffLimit: {{ $cli.backoffLimit }}
   {{- if $cleanup.enabled }}
   ttlSecondsAfterFinished: {{ $cleanup.seconds }}
   {{- end }}
@@ -87,15 +91,15 @@ spec:
               type: RuntimeDefault
           env:
             - name: KEYCLOAK_URL
-              value: {{ printf "http://%s-headless:%d%s" $full (int ($ports.http | default 8080)) ($kc.httpRelativePath | default "/") | quote }}
+              value: {{ printf "http://%s-headless:%d%s" $full (int $ports.http) $kc.httpRelativePath | quote }}
             - name: KEYCLOAK_USER
-              value: {{ $auth.adminUser | default "admin" | quote }}
+              value: {{ $auth.adminUser | quote }}
             - name: SPRING_CONFIG_IMPORT
               value: configtree:/var/run/secrets/keycloak-admin/
             - name: IMPORT_FILES_LOCATIONS
               value: /config/*
             - name: KEYCLOAK_AVAILABILITYCHECK_ENABLED
-              value: {{ $check.enabled | default false | quote }}
+              value: {{ $check.enabled | quote }}
             {{- if and $check.enabled $check.timeout }}
             - name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT
               value: {{ $check.timeout | quote }}
@@ -143,9 +147,9 @@ spec:
         {{- else }}
         - name: openova-admin
           secret:
-            secretName: {{ $auth.existingSecret | default "keycloak-admin" }}
+            secretName: {{ $auth.existingSecret }}
             items:
-              - key: {{ $auth.passwordSecretKey | default "admin-password" }}
+              - key: {{ $auth.passwordSecretKey }}
                 path: keycloak.password
         {{- end }}
 {{- end }}

@@ -684,8 +684,9 @@ data:
             the chart. The import holds only the placeholder
             $(file:UTF-8:/var/run/secrets/openova/keycloak-sso-<clientId>);
             keycloak-config-cli substitutes it with that file of the Job,
-            which a projected volume takes from Secret keycloak-sso-<clientId>
-            (keycloak.keycloakConfigCli.extraVolumes).
+            which the CSI driver mounts from OpenBao through
+            SecretProviderClass keycloak-sso-clients (SEC-341, no Secret;
+            templates/keycloak-config-cli-job.yaml).
           - `kc_idp_hint=catalyst-pin` defense-in-depth: each redirectUri
             allows the per-app SSO callback; the consumer apps put
             `?kc_idp_hint=catalyst-pin` on the authorize_url they construct
