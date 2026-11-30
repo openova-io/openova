@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T00:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T00:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T00:31 | [#9286](https://github.com/openova-io/openova/pull/9286) | #9247 | feat(huawei-evs-csi): the disk driver node Pods are replaced |
 | 2026-11-30T00:26 | [#9282](https://github.com/openova-io/openova/pull/9282) | #9263 | chore: Organization controller stops writing buildingBlock ( |
 | 2026-11-29T23:19 | [#9281](https://github.com/openova-io/openova/pull/9281) | #7087 | docs(ledger): plan update |
 | 2026-11-29T23:29 | [#9280](https://github.com/openova-io/openova/pull/9280) | #9277 | fix(stalwart-tenant): the mail chart takes its certificate o |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T10:03 | [#9233](https://github.com/openova-io/openova/pull/9233) | #7087 | docs(ledger): plan update |
 | 2026-11-29T11:53 | [#9232](https://github.com/openova-io/openova/pull/9232) | #8977 | chore: Application controller without the tier pivot (NET-22 |
 | 2026-11-29T09:45 | [#9231](https://github.com/openova-io/openova/pull/9231) | #7087 | docs(ledger): plan update |
-| 2026-11-29T12:44 | [#9230](https://github.com/openova-io/openova/pull/9230) | #9228 | refactor(stalwart-tenant): the administrator password is a s |
 
 ---
 
