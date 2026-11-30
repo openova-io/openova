@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T20:15:03Z` |
+| Last refreshed | `2026-11-30T20:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:01 | [#9380](https://github.com/openova-io/openova/pull/9380) | #7087 | docs(ledger): plan update |
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T11:03 | [#9330](https://github.com/openova-io/openova/pull/9330) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
-| 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
 
 ---
 
