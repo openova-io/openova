@@ -2,14 +2,11 @@ package controller
 
 // placement_recon.go — #3969 application-centric Placement: the
 // RECONCILE-PATH wiring that connects the already-built model layer
-// (pkg/apis/blueprint/v1alpha1 placement_target.go + recon_status.go) +
-// the backingservice cascade generator (pkg/backingservice/generate.go)
-// to the live application-controller. Before this file the model + the
-// generator were fully built + unit-tested but NEVER invoked from a
-// reconcile pass; the desired-state targets were parsed nowhere, the
-// capability gate fired nowhere, the cascade to owned deps ran nowhere,
-// and no recon status was written. This file closes §8a / §8b / §8d / the
-// capability gate of the EPIC.
+// (pkg/apis/blueprint/v1alpha1 placement_target.go + recon_status.go)
+// to the live application-controller: the desired-state targets are
+// parsed, the capability gate fires and the recon status is written.
+// The backing-service cascade it once drove was deleted with its
+// generator (SVC-360, ADR-0020); `requires` and the Context replace it.
 //
 // It carries NO "effectiveClass", "observed", "declared", or "mandate"
 // concept — those are deleted by the ticket. Status is the ONE recon
@@ -24,7 +21,6 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/internal/placement"
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
-	"github.com/openova-io/openova/core/controllers/pkg/backingservice"
 )
 
 // ReasonInvalidPlacement — #3969. Stamped on
@@ -114,68 +110,6 @@ func blueprintPlacementCapability(bp *unstructured.Unstructured) bpv1alpha1.Plac
 	return bpv1alpha1.NormalizeCapability(bpv1alpha1.PlacementCapability(s))
 }
 
-// blueprintBackingServices reads spec.backingServices[] from a Blueprint —
-// the {type, mode, instanceRef, database, role, secretName} declarations
-// the consumer binds. Returns the typed slice; nil when absent. Used to
-// drive the #3969 owned-dependency cascade (private bindings follow the
-// consumer's placement by default).
-func blueprintBackingServices(bp *unstructured.Unstructured) []bpv1alpha1.BackingServiceSpec {
-	if bp == nil {
-		return nil
-	}
-	raw, found, err := unstructured.NestedSlice(bp.Object, "spec", "backingServices")
-	if err != nil || !found || len(raw) == 0 {
-		return nil
-	}
-	out := make([]bpv1alpha1.BackingServiceSpec, 0, len(raw))
-	for _, it := range raw {
-		m, ok := it.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		out = append(out, bpv1alpha1.BackingServiceSpec{
-			Type:        stringField(m, "type"),
-			Mode:        bpv1alpha1.BackingServiceMode(stringField(m, "mode")),
-			InstanceRef: stringField(m, "instanceRef"),
-			Database:    stringField(m, "database"),
-			Role:        stringField(m, "role"),
-			SecretName:  stringField(m, "secretName"),
-		})
-	}
-	return out
-}
-
-// resolveBackingPlacement runs the #3969 cascade for a consumer's owned +
-// shared backing services (§8a/§8b/§8e). For each declared backing
-// service it calls backingservice.Generate threading the consumer's
-// resolved desired-state targets so an OWNED (private) instance follows
-// the consumer's placement by default (Primary↔Primary, Standby↔Standby),
-// unless decoupled via an OwnedDependencyOverride{Follow:false}. SHARED
-// instances never cascade — they get a SOFT recommendation only.
-//
-// It is pure + read-only: it returns the resolved bindings (carrying
-// InstanceTargets / Followed / Recommendations) for the controller to
-// project + surface. It never blocks; an unsupported backing-service type
-// is the only error (a malformed declaration must fail loudly).
-func resolveBackingPlacement(
-	consumerBlueprint, consumerName, consumerNamespace string,
-	backingServices []bpv1alpha1.BackingServiceSpec,
-	targets []bpv1alpha1.PlacementTarget,
-	owned []bpv1alpha1.OwnedDependencyOverride,
-) ([]backingservice.Binding, error) {
-	if len(backingServices) == 0 {
-		return nil, nil
-	}
-	in := backingservice.Input{
-		ConsumerBlueprint: consumerBlueprint,
-		ConsumerName:      consumerName,
-		ConsumerNamespace: consumerNamespace,
-		Targets:           targets,
-		OwnedOverrides:    owned,
-	}
-	return backingservice.GenerateAll(backingServices, in)
-}
-
 // observedTargetsFromPlan rolls the resolved placement plan + the
 // per-region HR readback up into the §7.4 ObservedTarget slice that
 // DeriveReconStatus consumes. Each region in the plan becomes one
@@ -244,17 +178,16 @@ func observedTargetsFromPlan(
 }
 
 // effectivePlacementTargets returns the placement targets the #3969
-// read-model (backing-service cascade + observed-target rollup) should ride
-// on. When the Application declares explicit desired-state targets
+// read-model (the observed-target rollup) should ride on. When the
+// Application declares explicit desired-state targets
 // (spec.placement.targets[]) they win verbatim. Otherwise — the legacy
 // string-mode case, which is what the spine producer stamps
 // (active-passive / active-hot-standby / singleton) AND every pre-#3969
 // Application — we DERIVE the targets from the already-resolved placement
-// plan (placementTargetsFromPlan), so the cascade + the observed rollup
-// "ride on Seam 3" instead of seeing an empty target list. This is the
-// thread the EPIC calls for: spine CRs carry a legacy placement string, but
-// the consumer placement reaching backingservice.Input.Targets is the real
-// primary+standby target set, region-matched.
+// plan (placementTargetsFromPlan), so the observed rollup "rides on
+// Seam 3" instead of seeing an empty target list: spine CRs carry a legacy
+// placement string, but the rollup sees the real primary+standby target
+// set, region-matched.
 func effectivePlacementTargets(declared []bpv1alpha1.PlacementTarget, plan placement.Plan) []bpv1alpha1.PlacementTarget {
 	if len(declared) > 0 {
 		return declared

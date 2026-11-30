@@ -377,104 +377,6 @@ type MultiInstanceSpec struct {
 	IsolationLevel string `json:"isolationLevel,omitempty"`
 }
 
-// ProducesInstancesSpec — declares that THIS Blueprint is an OPERATOR /
-// engine that PRODUCES shareable data-instances of another Blueprint. It
-// is the DECLARED, app-agnostic replacement for the former hardcoded
-// "postgres operator" knowledge: any operator Blueprint (CNPG, a future
-// Redis/Valkey operator, a Kafka operator, …) that carries this stanza
-// gets the engine-card / instance-creation treatment uniformly — NO
-// engine-name literal anywhere in the platform engine.
-//
-// The contract pairs an OPERATOR Blueprint (this one, typically
-// `visibility: unlisted`) with the INSTANCE Blueprint it provisions:
-//
-//	# platform/cnpg/blueprint.yaml (the OPERATOR / engine):
-//	spec:
-//	  visibility: unlisted
-//	  producesInstances:
-//	    kind: postgres            # the engine-class id (db engine kind)
-//	    instanceBlueprint: bp-postgres   # the listed instance card
-//
-// The instance Blueprint (bp-postgres) keeps declaring `multiInstance`
-// + `contextSchema` (the per-instance + per-Context machinery). What
-// `producesInstances` adds is the explicit operator→instance edge the
-// engine reads instead of inferring it from a `card.family: postgres`
-// label or a `Type == "postgres"` string check.
-//
-// Consumed by:
-//   - the backing-service generator (core/controllers/pkg/backingservice):
-//     it resolves a consumer's `backingServices[].type: <kind>` to the
-//     instance Blueprint HR prefix via the producer registry built from
-//     these declarations, instead of the hardcoded `bp-postgres-` literal.
-//   - the catalog projector / console engine-card surface: an operator
-//     Blueprint with this stanza is the "engine class" shown once; the
-//     `instanceBlueprint`'s installs are the data-instance cards.
-type ProducesInstancesSpec struct {
-	// Kind — the engine-class identifier the instances are OF
-	// (e.g. `postgres`, `redis`, `kafka`). This is the value a consumer
-	// Blueprint names in `backingServices[].type` and the label the
-	// console renders on the engine-class card. REQUIRED.
-	Kind string `json:"kind"`
-
-	// InstanceBlueprint — the id of the INSTANCE Blueprint this operator
-	// provisions (e.g. `bp-postgres`). Each install of that Blueprint is
-	// one shareable data-instance; the Flux HR a consumer `dependsOn` is
-	// `<instanceBlueprint>-<instanceName>`. REQUIRED.
-	InstanceBlueprint string `json:"instanceBlueprint"`
-}
-
-// BackingServiceMode is the binding mode a consumer requests for a
-// backing service: a dedicated private instance, or a share of a named
-// existing instance. See ADR-0010.
-type BackingServiceMode string
-
-const (
-	// BackingServiceModePrivate — the consumer gets its OWN dedicated
-	// data-instance (one CNPG Cluster per consumer). This is the legacy
-	// 1:1 shape and the default when `mode` is omitted.
-	BackingServiceModePrivate BackingServiceMode = "private"
-
-	// BackingServiceModeShared — the consumer SHARES a named existing
-	// data-instance (referenced via InstanceRef). The generator adds an
-	// isolated Database + a per-consumer role + a reflected Secret to
-	// that instance, and points the consumer's dependsOn at it.
-	BackingServiceModeShared BackingServiceMode = "shared"
-)
-
-// BackingServiceSpec — a consumer Blueprint's declared need for a
-// backing service (ADR-0010). The catalyst-layer generator
-// (core/controllers/pkg/backingservice) translates each entry into the
-// declarative binding YAML: a CNPG `Database` CR + a
-// `Cluster.spec.managed.roles[]` entry + a reflected connection Secret +
-// a Flux `dependsOn` edge from the consumer HR to the data-instance HR.
-//
-// NO controller and NO Crossplane are involved — the generated objects
-// are CNPG's own declarative CRDs, applied by Flux.
-type BackingServiceSpec struct {
-	// Type — the backing-service engine. Postgres first; the model
-	// generalises (redis, clickhouse) via the same field later.
-	Type string `json:"type"`
-
-	// Mode — private (dedicated instance, default) | shared (share a
-	// named instance via InstanceRef).
-	Mode BackingServiceMode `json:"mode,omitempty"`
-
-	// InstanceRef — the data-instance (bp-postgres install) name to
-	// share. REQUIRED when Mode is shared; ignored when private.
-	InstanceRef string `json:"instanceRef,omitempty"`
-
-	// Database — the isolated database name to provision for this
-	// consumer on the instance. Defaults to the consumer's app name.
-	Database string `json:"database,omitempty"`
-
-	// Role — the per-consumer login role. Defaults to the database name.
-	Role string `json:"role,omitempty"`
-
-	// SecretName — the connection Secret name reflected into the
-	// consumer's namespace. Defaults to `<database>-database-secret`.
-	SecretName string `json:"secretName,omitempty"`
-}
-
 // ── #3373 PLACEMENT — instance-level placement types ────────────────
 //
 // Founder-ratified law (#3373 §2): "Placement is an INSTANCE property
@@ -570,10 +472,10 @@ type InstancePlacement struct {
 	// the deprecated Mode posture enum.
 	Targets []PlacementTarget `json:"targets,omitempty"`
 
-	// OwnedDependencies — #3969: per-owned-dependency cascade overrides.
-	// An owned (private) backing service follows the consumer's placement
-	// by DEFAULT; an entry here with Follow:false decouples it (the user
-	// pins it). Absent ⇒ every owned dep follows.
+	// OwnedDependencies — #3969: per-owned-dependency overrides, parsed
+	// and validated with Targets. The backing-service cascade that applied
+	// them was deleted with its generator (SVC-360, ADR-0020); no
+	// generator reads them now.
 	OwnedDependencies []OwnedDependencyOverride `json:"ownedDependencies,omitempty"`
 }
 
@@ -590,19 +492,10 @@ type InstancePlacement struct {
 // typed kubebuilder types, BlueprintSpecExtension's fields fold into
 // the parent struct verbatim (same JSON keys).
 type BlueprintSpecExtension struct {
-	Topology        *Topology            `json:"topology,omitempty"`
-	Endpoints       []EndpointSpec       `json:"endpoints,omitempty"`
-	SSO             *SSOSpec             `json:"sso,omitempty"`
-	MultiInstance   *MultiInstanceSpec   `json:"multiInstance,omitempty"`
-	BackingServices []BackingServiceSpec `json:"backingServices,omitempty"`
-
-	// ProducesInstances — when set, declares this Blueprint is the
-	// OPERATOR/engine that provisions shareable instances of another
-	// (instance) Blueprint. The DECLARED replacement for the hardcoded
-	// "postgres operator" knowledge: any operator Blueprint that sets it
-	// gets the engine-card / instance-creation treatment uniformly. See
-	// ProducesInstancesSpec.
-	ProducesInstances *ProducesInstancesSpec `json:"producesInstances,omitempty"`
+	Topology      *Topology          `json:"topology,omitempty"`
+	Endpoints     []EndpointSpec     `json:"endpoints,omitempty"`
+	SSO           *SSOSpec           `json:"sso,omitempty"`
+	MultiInstance *MultiInstanceSpec `json:"multiInstance,omitempty"`
 
 	// DefaultPlacement — #3373: the class-level placement SUGGESTION
 	// every instance of this Blueprint inherits unless its own

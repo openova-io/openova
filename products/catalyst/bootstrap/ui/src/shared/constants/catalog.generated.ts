@@ -55,14 +55,6 @@ export interface BlueprintCardEntry {
   /** #3370 — the Context declaration (null when not shareable). */
   contextSchema: BlueprintContextSchema | null
   /**
-   * #3648 — the DECLARED operator→instance edge. Set on an OPERATOR
-   * Blueprint (e.g. bp-cnpg) that produces shareable instances of another
-   * (instance) Blueprint; the platform reads kind + instanceBlueprint
-   * instead of inferring the pairing from a "postgres" literal. null
-   * unless this is an instance-producing operator.
-   */
-  producesInstances: BlueprintProducesInstances | null
-  /**
    * #3375 — declared topology + DR contract, lifted verbatim from the
    * Blueprint's `spec.topology` (the same source docs/topology-matrix.md
    * promotes). Read back by the AppDetail Topology tab for every app so
@@ -80,17 +72,6 @@ export interface BlueprintCardEntry {
    * any placeholder for a headless app (no transient chip).
    */
   hasUserUIEndpoint: boolean
-}
-
-/**
- * #3648 — the operator→instance declaration. `kind` is the engine-class
- * id a consumer names in `backingServices[].type` (e.g. "postgres");
- * `instanceBlueprint` is the instance Blueprint id this operator
- * provisions (e.g. "bp-postgres") — the dependsOn HR prefix.
- */
-export interface BlueprintProducesInstances {
-  kind: string
-  instanceBlueprint: string
 }
 
 /**
@@ -171,7 +152,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -215,7 +195,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -246,7 +225,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -286,7 +264,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -315,7 +292,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -379,7 +355,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -443,7 +418,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -493,7 +467,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -543,7 +516,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -590,7 +562,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -630,7 +601,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -680,7 +650,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -734,7 +703,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -780,10 +748,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": {
-      "kind": "postgres",
-      "instanceBlueprint": "bp-postgres"
-    },
     "topology": {
       "supported": [
         "singleton"
@@ -843,7 +807,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby"
@@ -893,7 +856,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -933,7 +895,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -975,7 +936,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1015,7 +975,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1055,7 +1014,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1105,7 +1063,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1155,7 +1112,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1205,7 +1161,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1255,7 +1210,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1305,7 +1259,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -1374,7 +1327,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -1438,7 +1390,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -1502,7 +1453,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -1566,7 +1516,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1606,7 +1555,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1656,7 +1604,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -1706,7 +1653,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -1777,7 +1723,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -1844,7 +1789,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -1908,7 +1852,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -1972,7 +1915,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2022,7 +1964,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2072,7 +2013,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2128,7 +2068,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -2203,7 +2142,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -2267,7 +2205,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2316,7 +2253,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -2385,7 +2321,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -2449,7 +2384,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2482,7 +2416,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -2546,7 +2479,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -2610,7 +2542,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -2681,7 +2612,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -2748,7 +2678,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-hot-standby",
@@ -2814,7 +2743,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2877,7 +2805,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -2952,7 +2879,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         "binding"
       ]
     },
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -2982,7 +2908,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -3046,7 +2971,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -3119,7 +3043,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3165,7 +3088,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3205,7 +3127,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3255,7 +3176,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3297,7 +3217,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3369,7 +3288,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         "credentialSecret"
       ]
     },
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton",
@@ -3433,7 +3351,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3473,7 +3390,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3518,7 +3434,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3560,7 +3475,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3610,7 +3524,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3660,7 +3573,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3716,7 +3628,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3766,7 +3677,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3806,7 +3716,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3846,7 +3755,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3901,7 +3809,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -3941,7 +3848,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -4018,7 +3924,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     ],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4064,7 +3969,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -4128,7 +4032,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4178,7 +4081,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -4242,7 +4144,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4282,7 +4183,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -4351,7 +4251,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -4415,7 +4314,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4465,7 +4363,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
         "credentialSecret"
       ]
     },
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",
@@ -4529,7 +4426,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4569,7 +4465,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4623,7 +4518,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4683,7 +4577,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-active",
@@ -4747,7 +4640,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "singleton"
@@ -4795,7 +4687,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "depends": [],
     "shareable": false,
     "contextSchema": null,
-    "producesInstances": null,
     "topology": {
       "supported": [
         "active-passive",

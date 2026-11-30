@@ -202,7 +202,6 @@ def entry(rel, doc, errors):
         return None
     slug = name[3:]
     ctx = mapping(spec.get("contextSchema"))
-    prod = mapping(spec.get("producesInstances"))
     deps = spec.get("depends")
     for key, values in (("class", CLASSES), ("lifecycle", LIFECYCLES)):
         if spec.get(key) not in values:
@@ -233,9 +232,6 @@ def entry(rel, doc, errors):
             "needs": strings(ctx.get("needs")),
             "produces": strings(ctx.get("produces")),
         },
-        "producesInstances": {"kind": prod["kind"], "instanceBlueprint": prod["instanceBlueprint"]} if (
-            prod and isinstance(prod.get("kind"), str) and prod["kind"].strip()
-            and isinstance(prod.get("instanceBlueprint"), str) and prod["instanceBlueprint"].strip()) else None,
         "topology": topology(spec.get("topology")),
         "hasUserUIEndpoint": spec["hasUserUIEndpoint"] if isinstance(spec.get("hasUserUIEndpoint"), bool)
         else has_user_ui(spec.get("endpoints")),
@@ -719,14 +715,6 @@ export interface BlueprintCardEntry {
   /** #3370 — the Context declaration (null when not shareable). */
   contextSchema: BlueprintContextSchema | null
   /**
-   * #3648 — the DECLARED operator→instance edge. Set on an OPERATOR
-   * Blueprint (e.g. bp-cnpg) that produces shareable instances of another
-   * (instance) Blueprint; the platform reads kind + instanceBlueprint
-   * instead of inferring the pairing from a "postgres" literal. null
-   * unless this is an instance-producing operator.
-   */
-  producesInstances: BlueprintProducesInstances | null
-  /**
    * #3375 — declared topology + DR contract, lifted verbatim from the
    * Blueprint's `spec.topology` (the same source docs/topology-matrix.md
    * promotes). Read back by the AppDetail Topology tab for every app so
@@ -744,17 +732,6 @@ export interface BlueprintCardEntry {
    * any placeholder for a headless app (no transient chip).
    */
   hasUserUIEndpoint: boolean
-}
-
-/**
- * #3648 — the operator→instance declaration. `kind` is the engine-class
- * id a consumer names in `backingServices[].type` (e.g. "postgres");
- * `instanceBlueprint` is the instance Blueprint id this operator
- * provisions (e.g. "bp-postgres") — the dependsOn HR prefix.
- */
-export interface BlueprintProducesInstances {
-  kind: string
-  instanceBlueprint: string
 }
 
 /**

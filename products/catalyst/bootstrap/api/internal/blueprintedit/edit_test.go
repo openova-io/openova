@@ -47,6 +47,7 @@ func TestCheck(t *testing.T) {
 		{"added and removed", live, "  lifecycle: supported\n", "  shareable: false\n", "changes spec.lifecycle, spec.shareable;"},
 		{"no live object", "", "title: Redis", "title: Redis", ""},
 		{"no live object, no class", "", "  class: data-service\n", "", "blueprint-schema-invalid: at '/spec': missing properties: 'class'"},
+		{"producesInstances is refused (SVC-360)", "", "  class: data-service\n", "  class: data-service\n  producesInstances:\n    kind: postgres\n    instanceBlueprint: bp-postgres\n", "blueprint-schema-invalid: at '/spec': not failed"},
 		{"invalid visibility", live, "visibility: listed", "visibility: everyone", "blueprint-schema-invalid: at '/spec/visibility'"},
 		{"unreadable live object", "a: [", "title: Redis", "title: Redis", "the live Blueprint cannot be read: "},
 		{"live object not a mapping", "- a\n", "title: Redis", "title: Redis", "the live Blueprint cannot be read: "},

@@ -1,10 +1,10 @@
 // Tests for #3969 — the application-centric Placement reconcile-path
 // wiring this PR adds: spec.placement.targets[] / ownedDependencies[]
-// parsing, the Blueprint capability reader, the owned-dep cascade input,
-// the observed-target rollup, and the ONE recon status block.
+// parsing, the Blueprint capability reader, the observed-target rollup,
+// and the ONE recon status block.
 //
 // The model layer (ValidatePlacement / DerivePattern / DeriveReconStatus)
-// + the backingservice cascade are unit-tested in their own packages;
+// is unit-tested in its own package;
 // these tests pin the CONTROLLER-SIDE glue that was previously absent
 // (the gap the EPIC's §8 called out: "model built, never invoked").
 package controller
@@ -144,53 +144,6 @@ func TestBlueprintPlacementCapability(t *testing.T) {
 	bp.Object["spec"].(map[string]interface{})["placementCapability"] = "nonsense"
 	if got := blueprintPlacementCapability(bp); got != bpv1alpha1.CapabilityPrimaryStandby {
 		t.Errorf("unrecognised capability = %q, want primary+standby", got)
-	}
-}
-
-func TestBlueprintBackingServices(t *testing.T) {
-	bp := makeBlueprint("bp-keycloak", "1.0.0", nil, []string{"single-region"})
-	bp.Object["spec"].(map[string]interface{})["backingServices"] = []interface{}{
-		map[string]interface{}{"type": "postgres", "mode": "private"},
-	}
-	got := blueprintBackingServices(bp)
-	if len(got) != 1 || got[0].Type != "postgres" || got[0].Mode != bpv1alpha1.BackingServiceModePrivate {
-		t.Errorf("backingServices = %+v, want one private postgres", got)
-	}
-	if blueprintBackingServices(makeBlueprint("bp-y", "1.0.0", nil, nil)) != nil {
-		t.Error("absent backingServices must return nil")
-	}
-}
-
-// --- owned-dep cascade: the consumer's targets reach the owned instance ---
-
-func TestResolveBackingPlacement_OwnedFollowsByDefault(t *testing.T) {
-	targets := []bpv1alpha1.PlacementTarget{
-		{Region: "region-a", Cluster: "mgmt-A", Role: bpv1alpha1.DataRolePrimary},
-		{Region: "region-b", Cluster: "mgmt-B", Role: bpv1alpha1.DataRoleStandby, StandbyType: bpv1alpha1.StandbyHot},
-	}
-	bss := []bpv1alpha1.BackingServiceSpec{{Type: "postgres", Mode: bpv1alpha1.BackingServiceModePrivate}}
-
-	// No override ⇒ the owned instance follows by default + carries the targets.
-	bindings, err := resolveBackingPlacement("bp-keycloak", "keycloak", "acme", bss, targets, nil)
-	if err != nil {
-		t.Fatalf("resolveBackingPlacement: %v", err)
-	}
-	if len(bindings) != 1 {
-		t.Fatalf("bindings len = %d, want 1", len(bindings))
-	}
-	if !bindings[0].Followed || len(bindings[0].InstanceTargets) != 2 {
-		t.Errorf("owned dep must follow by default with 2 targets, got followed=%v targets=%d",
-			bindings[0].Followed, len(bindings[0].InstanceTargets))
-	}
-
-	// Explicit follow:false ⇒ decoupled (no cascade).
-	owned := []bpv1alpha1.OwnedDependencyOverride{{Name: "keycloak-pg", Follow: false}}
-	bindings, err = resolveBackingPlacement("bp-keycloak", "keycloak", "acme", bss, targets, owned)
-	if err != nil {
-		t.Fatalf("resolveBackingPlacement decoupled: %v", err)
-	}
-	if bindings[0].Followed {
-		t.Errorf("follow:false must decouple the owned dep, got followed=true")
 	}
 }
 
