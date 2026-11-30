@@ -2,11 +2,17 @@ package gitops
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -81,6 +87,67 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 			t.Errorf("vcluster.yaml has an un-proxied image registry %q — harbor-proxy-pull will DENY the StatefulSet\nfull contents:\n%s", trimmed, vcl)
 		}
 	}
+	// AIP-170: the vCluster mirrors exactly three host Services, in this order:
+	// keycloak and the model gateway under their host names, the tool server's
+	// host Service openova-mcp-bp-openova-mcp (release openova-mcp, chart
+	// bp-openova-mcp) as openova-mcp/openova-mcp. The whole networking block
+	// is compared, so a missing, fourth or retargeted entry or another
+	// networking key fails.
+	var hr struct {
+		Spec struct {
+			Values struct {
+				Networking any `json:"networking"`
+			} `json:"values"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(vcl), &hr); err != nil {
+		t.Fatalf("vcluster.yaml does not decode: %v", err)
+	}
+	wantNetworking := map[string]any{"replicateServices": map[string]any{"fromHost": []any{
+		map[string]any{"from": "keycloak/keycloak", "to": "keycloak/keycloak"},
+		map[string]any{"from": "model-gateway/model-gateway", "to": "model-gateway/model-gateway"},
+		map[string]any{"from": "catalyst-system/openova-mcp-bp-openova-mcp", "to": "openova-mcp/openova-mcp"},
+	}}}
+	if !reflect.DeepEqual(hr.Spec.Values.Networking, wantNetworking) {
+		t.Errorf("spec.values.networking = %v, want %v", hr.Spec.Values.Networking, wantNetworking)
+	}
+	// Apart from those two added entries, vcluster.yaml is byte for byte the
+	// render of these inputs before AIP-170: SHA-256 52f7a671...f1ae over 13350
+	// bytes. A later change of the template states its new digest here.
+	added := "          - from: model-gateway/model-gateway\n            to: model-gateway/model-gateway\n" +
+		"          - from: catalyst-system/openova-mcp-bp-openova-mcp\n            to: openova-mcp/openova-mcp\n"
+	if n := strings.Count(vcl, added); n != 1 {
+		t.Fatalf("vcluster.yaml holds the two mirrored entries of AIP-170 %d times, want 1:\n%s", n, vcl)
+	}
+	rest := strings.Replace(vcl, added, "", 1)
+	if got, want := fmt.Sprintf("%x", sha256.Sum256([]byte(rest))), "52f7a671d35ef018e8c786eafe80d1bd8c81277465903fc4c65623ae8504f1ae"; got != want || len(rest) != 13350 {
+		t.Errorf("vcluster.yaml without the two entries of AIP-170 is %d bytes with SHA-256 %s, want the render of main before AIP-170: 13350 bytes, %s", len(rest), got, want)
+	}
+	// AIP-170: the vCluster creates the namespace of the 'to' of every
+	// replicated Service. ISO-1 fails an Organization whose kubeconfig lists one
+	// of ISO-1's host namespaces by name, so no 'to' namespace may be one.
+	var rs struct {
+		Spec struct {
+			Values struct {
+				Networking struct {
+					ReplicateServices struct {
+						FromHost []struct {
+							To string `json:"to"`
+						} `json:"fromHost"`
+					} `json:"replicateServices"`
+				} `json:"networking"`
+			} `json:"values"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal([]byte(vcl), &rs); err != nil || len(rs.Spec.Values.Networking.ReplicateServices.FromHost) == 0 {
+		t.Fatalf("vcluster.yaml decodes with no replicated Service (%v), so the ISO-1 check proves nothing", err)
+	}
+	host := iso1HostNamespaces(t)
+	for _, e := range rs.Spec.Values.Networking.ReplicateServices.FromHost {
+		if ns, svc, ok := strings.Cut(e.To, "/"); !ok || ns == "" || svc == "" || slices.Contains(host, ns) {
+			t.Errorf("replicated Service to %q is not <namespace>/<Service> in a namespace other than ISO-1's host namespaces %v (%s)", e.To, host, iso1Source)
+		}
+	}
 	// namespace.yaml must carry the canonical labels.
 	ns := string(out["vcluster/namespace.yaml"])
 	for _, want := range []string{
@@ -94,6 +161,54 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 			t.Errorf("namespace.yaml missing %q\nfull contents:\n%s", want, ns)
 		}
 	}
+}
+
+// iso1Source is the source of the acceptance check ISO-1. It lives in the
+// module tests/acceptance/sovereign, whose internal package this module cannot
+// import, so the test reads ISO-1's list from the source itself.
+const iso1Source = "../../../../../tests/acceptance/sovereign/internal/suite/check_org_isolation.go"
+
+// iso1HostNamespaces returns the names of ISO-1's variable isoHostNamespaces:
+// the host namespaces that the kubeconfig of an Organization must not list by
+// name, whatever their UID.
+func iso1HostNamespaces(t *testing.T) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), iso1Source, nil, 0)
+	if err != nil {
+		t.Fatalf("ISO-1's source cannot be read and parsed, so the test proves nothing: %v", err)
+	}
+	var names []string
+	found := 0
+	ast.Inspect(f, func(n ast.Node) bool {
+		vs, ok := n.(*ast.ValueSpec)
+		if !ok || len(vs.Names) != 1 || vs.Names[0].Name != "isoHostNamespaces" {
+			return true
+		}
+		found++
+		if len(vs.Values) != 1 {
+			t.Fatalf("%s: isoHostNamespaces has %d values, want one literal list", iso1Source, len(vs.Values))
+		}
+		lit, ok := vs.Values[0].(*ast.CompositeLit)
+		if !ok {
+			t.Fatalf("%s: isoHostNamespaces is not a literal list", iso1Source)
+		}
+		for _, e := range lit.Elts {
+			b, ok := e.(*ast.BasicLit)
+			if !ok || b.Kind != token.STRING {
+				t.Fatalf("%s: isoHostNamespaces holds %T, not a string", iso1Source, e)
+			}
+			s, err := strconv.Unquote(b.Value)
+			if err != nil {
+				t.Fatalf("%s: isoHostNamespaces holds %s: %v", iso1Source, b.Value, err)
+			}
+			names = append(names, s)
+		}
+		return false
+	})
+	if found != 1 || len(names) == 0 {
+		t.Fatalf("%s declares isoHostNamespaces %d times with %d names, want once with at least one, so the test proves nothing", iso1Source, found, len(names))
+	}
+	return names
 }
 
 // TestRender_ProvisioningRBACAndVclusterTargetNS_4991 locks in the two #4991

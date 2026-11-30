@@ -870,6 +870,23 @@ metadata:
     openova.io/display-name: {{ .DisplayName | quote }}
 `
 
+// vclusterTemplate is the HelmRelease of an Organization's vCluster. Its list
+// networking.replicateServices.fromHost mirrors three host Services into the
+// vCluster: keycloak/keycloak and the model gateway model-gateway/model-gateway
+// under their host names, and the tool server, whose host Service is
+// catalyst-system/openova-mcp-bp-openova-mcp (the fullname of chart
+// bp-openova-mcp under release openova-mcp of kit slot 13d), as
+// openova-mcp/openova-mcp. So inside the vCluster the names
+// model-gateway.model-gateway.svc.cluster.local and
+// openova-mcp.openova-mcp.svc.cluster.local resolve (AIP-170). No virtual
+// namespace of this list may bear the name of a host platform namespace: the
+// acceptance check ISO-1 fails an Organization whose vCluster lists one
+// (isoHostNamespaces, tests/acceptance/sovereign/internal/suite/
+// check_org_isolation.go), so the tool server is not mirrored into
+// catalyst-system. The names do not answer yet: orgFenceTemplate denies egress
+// to every namespace but the Organization's and OrgFenceAllowNamespaces; the
+// allow rules and dial rows for the two Services are AIP-202's (AIP-171 adds
+// them for the signer key set). Axon and the meter are not mirrored.
 const vclusterTemplate = `apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -1088,6 +1105,10 @@ spec:
         fromHost:
           - from: keycloak/keycloak
             to: keycloak/keycloak
+          - from: model-gateway/model-gateway
+            to: model-gateway/model-gateway
+          - from: catalyst-system/openova-mcp-bp-openova-mcp
+            to: openova-mcp/openova-mcp
     # #4785: REGISTER the Gateway-API HTTPRoute CRD inside the per-Org vcluster so
     # a customer app's chart (bp-wordpress etc.) can CREATE its ingress HTTPRoute.
     # A vanilla vcluster has NO gateway.networking.k8s.io CRD, and vcluster 0.33.4
