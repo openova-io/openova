@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T12:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T13:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8983](https://github.com/openova-io/openova/issues/8983) | SEC-344 Upstream pods to injection: Grafana | Other |
-| [#8994](https://github.com/openova-io/openova/issues/8994) | FND-133 The conformance run of a pull request installs the kit charts of that pu | Other |
 | [#8997](https://github.com/openova-io/openova/issues/8997) | ACC-106 Session agent and session images | Other |
 | [#9003](https://github.com/openova-io/openova/issues/9003) | SOV-760 Kit keys are set by commit and at provisioning | Other |
 | [#9008](https://github.com/openova-io/openova/issues/9008) | CMP-042 ComplianceModel: the per-cluster loader of catalyst-api, and check CMP-G | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9344](https://github.com/openova-io/openova/issues/9344) | SOV-310 DNS zones delegated to the Sovereign: its own zone, the webhook on its o | Other |
 | [#9346](https://github.com/openova-io/openova/issues/9346) | CTL-130 Receiver and system webhook | Other |
 | [#9347](https://github.com/openova-io/openova/issues/9347) | SEC-223 Roll-out: platform/oidc-gate | Other |
+| [#9350](https://github.com/openova-io/openova/issues/9350) | AIP-171 The signer key set resolves inside Organization virtual clusters | Other |
+| [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
 
 ---
 
