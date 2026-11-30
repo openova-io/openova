@@ -1,0 +1,45 @@
+# CTL-130 — the push trigger of this region.
+#
+# Gitea posts every push to one system webhook, which the
+# organization-controller keeps at this Receiver's status.webhookPath
+# (core/controllers/organization/internal/hooks). The Receiver then
+# reconciles the three source families at once, selected by the name and the
+# labels they already carry: this region's sovereign-region source
+# (gitrepository.yaml), every per-Organization source the
+# organization-controller renders (per_org_flux.go) and the catalogue source
+# (products/catalyst/chart/templates/catalog-sovereign-flux/
+# catalog-sovereign-gitrepository.yaml). Every push re-fetches every selected
+# source. The sources keep their interval, so delivery still works when the
+# hook is lost.
+#
+# Type github: Gitea sends the same signature header (X-Hub-Signature-256)
+# and event header (X-GitHub-Event) as GitHub (spike CTL-050 S1). The token
+# is the Secret gitea-webhook-token, key "token", born by the platform chart
+# (products/catalyst/chart/templates/controllers/
+# organization-controller-webhook-token.yaml). Gitea calls the cluster-local
+# host webhook-receiver.flux-system.svc.cluster.local, so each region's
+# Gitea calls the Receiver of its own cluster.
+apiVersion: notification.toolkit.fluxcd.io/v1
+kind: Receiver
+metadata:
+  name: sovereign-gitea
+  namespace: flux-system
+spec:
+  type: github
+  events: ["push"]
+  secretRef:
+    name: gitea-webhook-token
+  resources:
+    - apiVersion: source.toolkit.fluxcd.io/v1
+      kind: GitRepository
+      name: sovereign-region
+    - apiVersion: source.toolkit.fluxcd.io/v1
+      kind: GitRepository
+      name: "*"
+      matchLabels:
+        catalyst.openova.io/component: per-org-vcluster-source
+    - apiVersion: source.toolkit.fluxcd.io/v1
+      kind: GitRepository
+      name: "*"
+      matchLabels:
+        catalyst.openova.io/component: catalog-sovereign-source

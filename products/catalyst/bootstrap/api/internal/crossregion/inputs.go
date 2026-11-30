@@ -68,6 +68,13 @@ var CopiedSecrets = []CopiedSecret{
 	// regions' Gitea share one database, so the primary's token is valid in
 	// the follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "openova-org-tenants-git-auth"},
+	// CTL-130. The token of the Flux Receiver sovereign-gitea
+	// (clusters/_template/sovereign-region/base/receiver.yaml). The one
+	// system webhook lives in the shared database, so both regions' Gitea
+	// post it, each to the Receiver of its own cluster, with the secret and
+	// the webhook path (a digest of the token) of the primary's token. The
+	// platform chart that births it is suspended in a follower.
+	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
 	// shared database with the PRIMARY's password, so the follower's own

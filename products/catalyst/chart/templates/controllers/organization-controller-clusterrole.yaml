@@ -166,4 +166,13 @@ rules:
   - apiGroups: ["kustomize.toolkit.fluxcd.io"]
     resources: ["kustomizations"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # CTL-130: the gitea-system-hook reconciler watches the Flux Receiver
+  # flux-system/sovereign-gitea and keeps the Gitea system webhook at its
+  # status.webhookPath (core/controllers/organization/internal/hooks). It
+  # reads the token from the Secret the Receiver names, under the secrets
+  # rule above. Read-only: the Receiver is applied by Flux from
+  # clusters/_template/sovereign-region/base/receiver.yaml.
+  - apiGroups: ["notification.toolkit.fluxcd.io"]
+    resources: ["receivers"]
+    verbs: ["get", "list", "watch"]
 {{- end }}

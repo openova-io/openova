@@ -223,6 +223,7 @@ POST /api/v1/sovereigns/{id}/blueprints/publish handler.(*Handler).HandleBluepri
 POST /api/v1/sovereigns/{id}/compliance/decisions decisions.(*Routes).create-fm 2
 POST /api/v1/sovereigns/{id}/compliance/decisions/{name}/approvals decisions.(*Routes).approve-fm 2
 POST /api/v1/sovereigns/{id}/compliance/decisions/{name}/revocation decisions.(*Routes).revoke-fm 2
+POST /api/v1/sovereigns/{id}/intent/probe intent.(*Probe).ServeHTTP-fm 2
 POST /api/v1/sovereigns/{id}/k8s/apply handler.(*Handler).HandleK8sMultiApply-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/apply handler.(*Handler).HandleK8sResourceApply-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/dry-run handler.(*Handler).HandleK8sResourceDryRun-fm 2

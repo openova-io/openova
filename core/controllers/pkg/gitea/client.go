@@ -38,6 +38,9 @@
 //	POST   /api/v1/repos/{owner}/{repo}/contents/{path}
 //	PUT    /api/v1/repos/{owner}/{repo}/contents/{path}
 //	DELETE /api/v1/repos/{owner}/{repo}/contents/{path}
+//	GET    /api/v1/admin/hooks                   (EnsureSystemHook)
+//	POST   /api/v1/admin/hooks
+//	PATCH  /api/v1/admin/hooks/{id}
 //
 // Authentication: a static admin access-token (the catalyst-api
 // service-account token managed by Sovereign-admin) — passed via
@@ -886,4 +889,93 @@ func pathEscapeSegments(p string) string {
 		parts[i] = url.PathEscape(s)
 	}
 	return strings.Join(parts, "/")
+}
+
+// ----------------------------------------------------------------------
+// System webhook (CTL-130)
+// ----------------------------------------------------------------------
+
+// SystemHook is one instance-wide webhook.
+type SystemHook struct {
+	ID     int64
+	URL    string
+	Events []string
+	Active bool
+}
+
+// systemHookPageSize is the page size of the admin hook list.
+const systemHookPageSize = 50
+
+// hookJSON is a webhook as the admin hook endpoints read and write it.
+type hookJSON struct {
+	ID     int64             `json:"id,omitempty"`
+	Type   string            `json:"type,omitempty"`
+	Config map[string]string `json:"config"`
+	Events []string          `json:"events"`
+	Active bool              `json:"active"`
+}
+
+// EnsureSystemHook makes exactly one active system webhook exist for hookURL:
+// type "gitea", content type "json", events ["push"], secret = secret.
+// It lists GET /api/v1/admin/hooks, creates with POST /api/v1/admin/hooks when
+// none has that URL, and updates with PATCH /api/v1/admin/hooks/{id} when the
+// events or the active flag differ. It deletes nothing. It needs an admin token.
+//
+// Every write sends config.is_system_webhook "true": without it Gitea 1.22
+// stores a default webhook, which the list never shows and which fires only
+// for repositories created afterwards, so every call would add one more
+// (spike CTL-050 S1, docs/ledger/plan/spikes/CTL-050.md).
+func (c *Client) EnsureSystemHook(ctx context.Context, hookURL, secret string) (SystemHook, error) {
+	if strings.TrimSpace(hookURL) == "" || secret == "" {
+		return SystemHook{}, errors.New("gitea: EnsureSystemHook requires a non-empty url and secret")
+	}
+	want := hookJSON{
+		Type:   "gitea",
+		Config: map[string]string{"url": hookURL, "content_type": "json", "secret": secret, "is_system_webhook": "true"},
+		Events: []string{"push"},
+		Active: true,
+	}
+	// Gitea 1.22 ignores page and limit on this route and answers every system
+	// hook at once, so each page repeats the whole list: a page that brings no
+	// hook not seen before ends the list, as a short page does.
+	seen := map[int64]bool{}
+	for page := 1; ; page++ {
+		var list []hookJSON
+		endpoint := fmt.Sprintf("/admin/hooks?page=%d&limit=%d", page, systemHookPageSize)
+		if _, _, err := c.do(ctx, http.MethodGet, endpoint, nil, &list); err != nil {
+			return SystemHook{}, err
+		}
+		fresh := 0
+		for _, h := range list {
+			if seen[h.ID] {
+				continue
+			}
+			seen[h.ID] = true
+			fresh++
+			if h.Config["url"] != hookURL {
+				continue
+			}
+			if h.Active && len(h.Events) == 1 && h.Events[0] == "push" {
+				return systemHookOf(h), nil
+			}
+			var out hookJSON
+			if _, _, err := c.do(ctx, http.MethodPatch, fmt.Sprintf("/admin/hooks/%d", h.ID),
+				hookJSON{Config: want.Config, Events: want.Events, Active: true}, &out); err != nil {
+				return SystemHook{}, err
+			}
+			return systemHookOf(out), nil
+		}
+		if fresh == 0 || len(list) < systemHookPageSize {
+			break
+		}
+	}
+	var out hookJSON
+	if _, _, err := c.do(ctx, http.MethodPost, "/admin/hooks", want, &out); err != nil {
+		return SystemHook{}, err
+	}
+	return systemHookOf(out), nil
+}
+
+func systemHookOf(h hookJSON) SystemHook {
+	return SystemHook{ID: h.ID, URL: h.Config["url"], Events: h.Events, Active: h.Active}
 }

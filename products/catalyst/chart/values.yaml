@@ -928,6 +928,25 @@ controllers:
     # reads. Per docs/INVIOLABLE-PRINCIPLES.md #4, both runtime-configurable.
     poolPowerdnsURL: "https://pdns.openova.io"
     poolPowerdnsSecretName: "pool-powerdns-api-credentials"
+    # CTL-130 — the input of openova.generatedSecrets of platform/secrets-lib
+    # (rendered by templates/controllers/organization-controller-webhook-token.yaml
+    # into namespace flux-system). gitea-webhook-token is the token of the Flux
+    # Receiver sovereign-gitea, key "token": a Password generator and a
+    # PushSecret born it once at openova/apps/flux-system/gitea-webhook-token/
+    # e<epoch>, and the ExternalSecret materialises it. Register entry
+    # gitea-webhook-token, class K. Each region births its own value; a
+    # follower receives the primary's Secret from the cross-region input copy.
+    # Raising epoch rotates the token.
+    generatedSecrets:
+      gitea-webhook-token:
+        delivery: synced
+        registerId: gitea-webhook-token
+        epoch: 1
+        length: 40
+        sharedAcrossRegions: false
+        template:
+          data:
+            token: "{{ .password }}"
     # Free-form extra env vars threaded into the Pod (advanced; for one-off
     # operator-side knobs not yet promoted to a top-level value).
     env: {}
