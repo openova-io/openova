@@ -28993,6 +28993,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/crossregion/inputs.go
   - products/catalyst/bootstrap/api/internal/crossregion/inputs_test.go
   - products/catalyst/bootstrap/api/internal/handler/blueprints.go
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh_follower_inputs_test.go
   - products/catalyst/chart/templates/api-deployment-kustomize.yaml
   - products/catalyst/chart/templates/api-deployment.yaml
   - products/catalyst/chart/templates/controllers/application-controller-deployment.yaml
@@ -29014,7 +29015,7 @@ packages:
   - id: A1
     run: "set -o pipefail; cd core/controllers && go build ./... && go vet ./pkg/gitea/ ./application/cmd/ ./environment/cmd/ ./organization/cmd/ && go test -count=1 ./pkg/gitea/ ./organization/... > /dev/null && out=\"$(NO_COLOR=1 go test -count=1 -v -run '_CTL801$' ./pkg/gitea/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(EnsureRepo_CopiesToEveryFollowerThenMirrors|EnsureRepo_ALostFollowerNeverFailsTheWriter|EnsureRepo_AnExistingMirrorIsPushedNotDuplicated|EnsureRepo_NoFollowerNoCopy|EnsureSystemHook_KeptOnEveryFollower|FollowersFromEnv)_CTL801 ')\" && test \"$n\" = 6 && a=\"$(grep -c -F 'giteaClient := gitea.NewWithFollowers(' application/cmd/main.go)\" && e=\"$(grep -c -F 'giteaClient := gitea.NewWithFollowers(' environment/cmd/main.go)\" && o=\"$(grep -c -F 'giteaClient := gitea.NewWithFollowers(' organization/cmd/main.go)\" && test \"$a$e$o\" = 111"
   - id: A2
-    run: "set -o pipefail; cd products/catalyst/bootstrap/api && go build ./... && go vet ./internal/crossregion/ && out=\"$(NO_COLOR=1 go test -count=1 -v ./internal/crossregion/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: TestInputSync_(CopiesEveryFollowerInput|FollowerGitCredentialIsTheAdminCredential_CTL801) ')\" && test \"$n\" = 2 && g=\"$(grep -c -F 'gc := gitea.NewWithFollowers(base, tok, os.Getenv)' internal/handler/blueprints.go)\" && test \"$g\" = 1"
+    run: "set -o pipefail; cd products/catalyst/bootstrap/api && go build ./... && go vet ./internal/crossregion/ && out=\"$(NO_COLOR=1 go test -count=1 -v ./internal/crossregion/)\" && hout=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair$' ./internal/handler/)\" && n=\"$(printf '%s\\n%s\\n' \"$out\" \"$hout\" | grep -c -E '^--- PASS: Test(InputSync_CopiesEveryFollowerInput|InputSync_FollowerGitCredentialIsTheAdminCredential_CTL801|AutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair) ')\" && test \"$n\" = 3 && g=\"$(grep -c -F 'gc := gitea.NewWithFollowers(base, tok, os.Getenv)' internal/handler/blueprints.go)\" && test \"$g\" = 1 && h=\"$(grep -c -F '\"password\": \"primary-gitea-admin\"' internal/handler/clustermesh_follower_inputs_test.go)\" && test \"$h\" = 1"
   - id: A3
     run: "set -o pipefail; helm dependency build platform/gitea/chart > /dev/null && w=\"$(helm template gitea platform/gitea/chart --namespace gitea --set mirror.followers=hw-b --set platformRepos.regionId=hw-a --set platformRepos.writerRegionId=hw-a)\" && d=\"$(printf '%s\\n' \"$w\" | grep -c -x -F '  allowedDomains: \"gitea-hw-b.gitea.svc.cluster.local\"')\" && j=\"$(printf '%s\\n' \"$w\" | grep -c -E '^  name: gitea-mirror-backfill-[0-9a-f]{8}$')\" && e=\"$(printf '%s\\n' \"$w\" | grep -A5 -x -F '            - name: GITEA__migrations__ALLOWED_DOMAINS' | tr -d ' \\n')\" && test \"$e\" = '-name:GITEA__migrations__ALLOWED_DOMAINSvalueFrom:configMapKeyRef:key:allowedDomainsname:gitea-mirroroptional:true' && f=\"$(helm template gitea platform/gitea/chart --namespace gitea --set mirror.followers=hw-b --set platformRepos.follower=true)\" && fd=\"$(printf '%s\\n' \"$f\" | grep -c -x -F '  allowedDomains: \"\"')\" && fj=\"$(printf '%s\\n' \"$f\" | grep -c -E '^  name: gitea-mirror-backfill-' || true)\" && o=\"$(helm template gitea platform/gitea/chart --namespace gitea)\" && od=\"$(printf '%s\\n' \"$o\" | grep -c -x -F '  allowedDomains: \"\"')\" && oj=\"$(printf '%s\\n' \"$o\" | grep -c -E '^  name: gitea-mirror-backfill-' || true)\" && test \"$d $j $fd $fj $od $oj\" = \"1 1 1 0 1 0\""
   - id: A4
@@ -29026,7 +29027,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Every region's Git server runs on its own database cluster gitea-pg; the Git server's admin credential is one value in every region, copied by the parent to every follower before the mesh exists, and it is the one credential every cross-region Git access uses; every creation of a repository by the controllers and the API makes the repository on each follower region's Git server and then a push mirror with sync on commit on the writer's, the organization-controller keeps the system webhook on every region's Git server, and a one-time backfill Job of bp-gitea does both for the repositories the writer holds; the writer reaches a follower's Git server through a stub Service and the cross-region rules of both regions; the follower's one-minute pull job, its egress and its polling entry are deleted.
 - id: CTL-802
