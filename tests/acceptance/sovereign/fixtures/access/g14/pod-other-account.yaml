@@ -1,0 +1,46 @@
+# Fixture of check ACC-G14 (internal/suite/check_acc_g14.go): a pod with the
+# credential volume of the session pod's mount class in namespace guacamole,
+# service account default, without the session labels. The check fills in
+# ${NAME}, ${CLASS} and ${IMAGE}, creates it as the suite and deletes it.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${NAME}
+  namespace: guacamole
+  labels:
+    acc-check: acc-g14
+spec:
+  serviceAccountName: default
+  automountServiceAccountToken: false
+  restartPolicy: Never
+  activeDeadlineSeconds: 600
+  terminationGracePeriodSeconds: 20
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: ${IMAGE}
+      command: ["sleep", "600"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: creds, mountPath: /var/run/secrets/openova, readOnly: true}
+  volumes:
+    - name: creds
+      csi:
+        driver: secrets-store.csi.k8s.io
+        readOnly: true
+        volumeAttributes:
+          secretProviderClass: ${CLASS}
