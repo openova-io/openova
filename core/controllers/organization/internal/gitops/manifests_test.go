@@ -939,7 +939,8 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 // with the list written out below, so a missing store rule, a wider one (any
 // port, any pod of openbao, another namespace) or any further egress rule
 // fails. The list is decoded untyped, so a field the comparison does not name
-// (toCIDR, toFQDNs, toServices) cannot slip through either.
+// (toCIDR, toFQDNs, toServices) cannot slip through either. AIP-202 adds the
+// model gateway's proxy pods and the tool server's pods on TCP 8080.
 func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *testing.T) {
 	t.Parallel()
 	type obj = map[string]any
@@ -960,6 +961,15 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "openbao", "k8s:app.kubernetes.io/name": "openbao", "k8s:component": "server"},
 			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
 		}}, "toPorts": ports("8200", "TCP")},
+		// AIP-202: the model gateway's proxy pods and the tool server's pods.
+		obj{"toEndpoints": list{obj{
+			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "model-gateway", "k8s:catalyst.openova.io/model-plane": "gateway"},
+			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
+		}}, "toPorts": ports("8080", "TCP")},
+		obj{"toEndpoints": list{obj{
+			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "catalyst-system", "k8s:app.kubernetes.io/instance": "openova-mcp"},
+			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
+		}}, "toPorts": ports("8080", "TCP")},
 	}
 	for _, tier := range []string{"org", "corporate"} {
 		for _, plan := range []string{"s", "m"} {
@@ -986,8 +996,9 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 					t.Fatalf("tier %s plan %s %s: the policy no longer selects every pod (%v): re-point this test", tier, plan, tree, doc.Spec.EndpointSelector)
 				}
 				if !reflect.DeepEqual(doc.Spec.Egress, want) {
-					t.Errorf("tier %s plan %s %s/%s egress:\n got %v\nwant %v (DNS, the API server, the namespace itself and "+
-						"the store's server Pods on TCP 8200 in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
+					t.Errorf("tier %s plan %s %s/%s egress:\n got %v\nwant %v (DNS, the API server, the namespace itself, "+
+						"the store's server Pods on TCP 8200, and the model gateway's and the tool server's Pods on TCP 8080 "+
+						"(AIP-202), the last three in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
 				}
 			}
 		}

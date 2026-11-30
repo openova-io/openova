@@ -26,5 +26,14 @@
   {"name": "default-to-git", "from": {"namespace": "default"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"},
   {"name": "default-to-shared-postgres", "from": {"namespace": "default"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"},
   {"name": "machine-ops-to-evidence-store", "from": {"namespace": "machine-ops"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "allow"},
-  {"name": "machine-ops-to-git", "from": {"namespace": "machine-ops"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"}
+  {"name": "machine-ops-to-git", "from": {"namespace": "machine-ops"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"},
+# AIP-202: the pods of an Organization reach the model gateway and the tool
+# server, which its vCluster mirrors. The host namespace is that of the
+# Organization conformance. A dial Pod with the label vcluster.loft.sh/managed-by
+# stands for a pod synced out of the vCluster, which the organization fence
+# selects; one without it for a pod on the host, such as the agent runtime.
+  {"name": "org-synced-to-model-gateway", "from": {"namespace": "conformance", "labels": {"vcluster.loft.sh/managed-by": "vcluster"}}, "to": {"namespace": "model-gateway", "service": "model-gateway", "port": 8080}, "expect": "allow"},
+  {"name": "org-host-to-model-gateway", "from": {"namespace": "conformance"}, "to": {"namespace": "model-gateway", "service": "model-gateway", "port": 8080}, "expect": "allow"},
+  {"name": "org-synced-to-tool-server", "from": {"namespace": "conformance", "labels": {"vcluster.loft.sh/managed-by": "vcluster"}}, "to": {"namespace": "catalyst-system", "service": "openova-mcp-bp-openova-mcp", "port": 8080}, "expect": "allow"},
+  {"name": "org-host-to-tool-server", "from": {"namespace": "conformance"}, "to": {"namespace": "catalyst-system", "service": "openova-mcp-bp-openova-mcp", "port": 8080}, "expect": "allow"}
  ]}
