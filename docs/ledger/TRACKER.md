@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T14:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T14:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -314,9 +314,11 @@ flowchart LR
 | 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
 | 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
+| 2026-11-30T14:22 | [#9323](https://github.com/openova-io/openova/pull/9323) | #8989 | test(acceptance): gate check NET-G16, a mesh certificate is  |
 | 2026-11-30T10:32 | [#9322](https://github.com/openova-io/openova/pull/9322) | #9319 | test(gate): checks FND-G16, FND-G17 and FND-G18 restore an e |
 | 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
 | 2026-11-30T09:18 | [#9317](https://github.com/openova-io/openova/pull/9317) | #7087 | docs(ledger): plan update |
+| 2026-11-30T14:19 | [#9316](https://github.com/openova-io/openova/pull/9316) | #9312 | refactor(controllers): delete the unused backing-service gen |
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
 | 2026-11-30T08:32 | [#9313](https://github.com/openova-io/openova/pull/9313) | #9302 | chore(api): the fabricated session surface is deleted; a req |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-30T02:59 | [#9294](https://github.com/openova-io/openova/pull/9294) | #9289 | refactor(model-gateway): task routes embeddings, rerank and  |
 | 2026-11-30T06:18 | [#9293](https://github.com/openova-io/openova/pull/9293) | #9284 | chore: API without the tier gate (NET-224) |
 | 2026-11-30T01:02 | [#9292](https://github.com/openova-io/openova/pull/9292) | #7087 | docs(ledger): plan update |
-| 2026-11-30T01:12 | [#9291](https://github.com/openova-io/openova/pull/9291) | #9235 | fix(machine-operations): the controller and the runner accep |
-| 2026-11-30T00:46 | [#9288](https://github.com/openova-io/openova/pull/9288) | #7087 | docs(ledger): plan update |
 
 ---
 
