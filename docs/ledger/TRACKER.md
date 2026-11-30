@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T15:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T15:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -316,6 +316,7 @@ flowchart LR
 | 2026-11-30T14:42 | [#9342](https://github.com/openova-io/openova/pull/9342) | #9235 | test(gate): INF-G11 is required now that kit slot 64 fetches |
 | 2026-11-30T14:38 | [#9341](https://github.com/openova-io/openova/pull/9341) | #9340 | refactor(agenity): the chart draws no secret value and leave |
 | 2026-11-30T11:51 | [#9339](https://github.com/openova-io/openova/pull/9339) | #7087 | docs(ledger): plan update |
+| 2026-11-30T15:27 | [#9337](https://github.com/openova-io/openova/pull/9337) | #9334 | feat(observability): alerts leave the cluster as events on t |
 | 2026-11-30T14:30 | [#9336](https://github.com/openova-io/openova/pull/9336) | #9333 | feat(compliance): the engine exception of a waiver on an enf |
 | 2026-11-30T11:03 | [#9330](https://github.com/openova-io/openova/pull/9330) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T06:16 | [#9307](https://github.com/openova-io/openova/pull/9307) | #9305 | refactor(powerdns-admin): the sign-on client secret reaches  |
 | 2026-11-30T03:26 | [#9306](https://github.com/openova-io/openova/pull/9306) | #9299 | test(acceptance): the nightly record of the checks that need |
 | 2026-11-30T02:38 | [#9301](https://github.com/openova-io/openova/pull/9301) | #7087 | docs(ledger): plan update |
-| 2026-11-30T02:39 | [#9300](https://github.com/openova-io/openova/pull/9300) | #7862 | fix(controllers): a peer region serving verdict reaches the  |
 
 ---
 
