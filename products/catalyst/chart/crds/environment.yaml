@@ -96,7 +96,7 @@ spec:
                     Format mirrors NAMING §4.1: {provider}-{region}-{bb}-{envType}
                   items:
                     type: object
-                    required: [provider, region, buildingBlock]
+                    required: [provider, region]
                     properties:
                       provider:
                         type: string
