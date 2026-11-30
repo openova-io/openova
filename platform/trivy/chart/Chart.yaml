@@ -13,17 +13,17 @@ description: |
   convention so scan results align with Blueprint installation units.
 type: application
 version: 1.0.9
-appVersion: "0.30.1"
+appVersion: "0.36.1"
 keywords: [catalyst, blueprint, trivy, security, scanner, vulnerability]
 maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
 
-# Pinned to aquasecurity/trivy-operator 0.32.1 (appVersion 0.30.1) —
-# current stable on 2026-04-29. Per docs/INVIOLABLE-PRINCIPLES.md #4
-# (never hardcode) the version is operator-bumpable via PR + Blueprint
-# release.
+# Pinned to aquasecurity/trivy-operator 0.38.1 (appVersion 0.36.1) —
+# the newest release on 2026-11-30, published 2026-10-29 (CMP-088). Per
+# docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the version is
+# operator-bumpable via PR + Blueprint release.
 dependencies:
   - name: trivy-operator
-    version: "0.32.1"
+    version: "0.38.1"
     repository: "https://aquasecurity.github.io/helm-charts/"

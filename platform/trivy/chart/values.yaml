@@ -19,7 +19,7 @@ global:
 catalystBlueprint:
   upstream:
     chart: trivy-operator
-    version: "0.32.1"
+    version: "0.38.1"
     repo: "https://aquasecurity.github.io/helm-charts/"
 
 # ─── Upstream chart values (subchart key: trivy-operator) ────────────────
@@ -48,16 +48,18 @@ trivy-operator:
   image:
     registry: harbor.openova.io/proxy-dockerhub
     repository: aquasec/trivy-operator
-    tag: "0.30.1"
+    tag: "0.36.1"
     pullPolicy: IfNotPresent
 
   # Trivy scanner image (used for vuln scans inside scan jobs). Same
   # Harbor-proxy reroute off mirror.gcr.io as the operator image above (#5281).
+  # The tag is the scanner that upstream chart 0.38.1 carries for operator
+  # 0.36.1 (CMP-088), stated so that a chart bump cannot move it unseen.
   trivy:
     image:
       registry: harbor.openova.io/proxy-dockerhub
       repository: aquasec/trivy
-      tag: "0.70.0"
+      tag: "0.76.1"
       pullPolicy: IfNotPresent
     resources:
       requests:
