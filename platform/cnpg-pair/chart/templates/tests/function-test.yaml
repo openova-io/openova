@@ -1,0 +1,133 @@
+{{- /*
+Function test of bp-cnpg-pair (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
+
+It is the replication probe the chart carried as templates/tests/test-replication.yaml,
+with the same image and assertions. In the primary region's namespace it passes when:
+  1. the primary CNPG Cluster reports the condition Ready True;
+  2. the CNPG-managed Service <fullname>-primary-mesh exists, so the replica
+     region's externalCluster.host resolves;
+  3. that Service carries the annotation service.cilium.io/global "true";
+  4. pg_isready succeeds against the primary's -rw endpoint.
+The cross-region pg_stat_wal_receiver assertion runs on the replica cluster
+(qa-loop matrix C-DB-1), not here.
+
+It renders only when cnpgPair.enabled on side=primary: every object it judges
+exists only in the primary region (chart 0.2.0 side-gating). It asks the Ready
+condition every 5 seconds until 60 seconds before its bound T,
+functionTest.timeoutSeconds (default 300), the Pod's activeDeadlineSeconds.
+The image is the PostgreSQL image of the Cluster, for pg_isready; the probe also
+runs kubectl and ends with "the image has no kubectl" when the image lacks it.
+*/ -}}
+{{- if and .Values.cnpgPair.enabled (include "cnpg-pair.isPrimarySide" .) }}
+{{- $ft := .Values.functionTest | default dict }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cnpg-pair.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cnpg-pair.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["clusters"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cnpg-pair.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-function-test
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ .Release.Name }}-function-test
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cnpg-pair.labels" . | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  serviceAccountName: {{ .Release.Name }}-function-test
+  containers:
+    - name: function-test
+      # The harbor-proxy-pull prefix (kyverno glob `*/proxy-*/*`), so a hardened
+      # cluster admits the Pod.
+      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4-1
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests: {cpu: "10m", memory: "32Mi"}
+        limits: {cpu: "100m", memory: "128Mi"}
+      env:
+        - name: HOME
+          value: /tmp
+        - name: PRIMARY
+          value: {{ include "cnpg-pair.primaryName" . | quote }}
+        - name: MESH
+          value: {{ include "cnpg-pair.replicationServiceName" . | quote }}
+      volumeMounts: [{name: tmp, mountPath: /tmp}]
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
+          command -v kubectl >/dev/null 2>&1 || fail "the image has no kubectl"
+          NS="$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)"
+          echo "[function-test] waiting for the primary Cluster ${PRIMARY} to report Ready True ..."
+          ready=""
+          while [ "${SECONDS}" -lt {{ $wait }} ]; do
+            ready="$(kubectl -n "${NS}" get cluster.postgresql.cnpg.io "${PRIMARY}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+            [ "${ready}" = "True" ] && break
+            sleep 5
+          done
+          if [ "${ready}" != "True" ]; then
+            kubectl -n "${NS}" describe cluster.postgresql.cnpg.io "${PRIMARY}" 2>&1 | tail -40
+            fail "the primary Cluster ${PRIMARY} did not report Ready True within {{ $wait }} seconds (last '${ready}')"
+          fi
+          kubectl -n "${NS}" get service "${MESH}" >/dev/null 2>&1 || fail "the Service ${MESH} is missing: managed.services.additional did not take effect"
+          ann="$(kubectl -n "${NS}" get service "${MESH}" -o jsonpath='{.metadata.annotations.service\.cilium\.io/global}' 2>/dev/null)"
+          [ "${ann}" = "true" ] || fail "the Service ${MESH} does not carry service.cilium.io/global=true (got '${ann}')"
+          pg_isready -h "${PRIMARY}-rw.${NS}.svc.cluster.local" -p 5432 -t 30 >/tmp/answer 2>&1 || fail "pg_isready against ${PRIMARY}-rw.${NS}.svc.cluster.local:5432 failed: $(tr '\n' ' ' </tmp/answer | cut -c1-160)"
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the primary Cluster ${PRIMARY} is Ready, its global Service ${MESH} exists and its -rw endpoint accepts connections"
+  volumes: [{name: tmp, emptyDir: {}}]
+{{- end }}
