@@ -13,6 +13,8 @@ Application it mirrors the transition onto:
   applications.apps.openova.io/status          get,patch
   helmreleases.helm.toolkit.fluxcd.io          get,list,watch   (applied primary + Ready)
   clusters.postgresql.cnpg.io                  get,list,watch   (demotionToken, lastPromotionToken, Ready)
+  httproutes.gateway.networking.k8s.io         get,list         (GET /v1/serving: the routes it probes)
+  ""/services                                  get              (GET /v1/serving: the gateway Service)
   coordination.k8s.io/leases                   get,list,watch,create,update,patch (in-region leader election
                                                                  between this region's replicas only)
   ""/events                                    create,patch
@@ -52,6 +54,15 @@ rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
     verbs: ["get", "list", "watch"]
+  # /v1/serving — the functional endpoint probe (core/controllers/pkg/serving)
+  # for this region's legs: the app's HTTPRoutes and the gateway Service they
+  # attach to. Read-only.
+  - apiGroups: ["gateway.networking.k8s.io"]
+    resources: ["httproutes"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["services"]
+    verbs: ["get"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch"]

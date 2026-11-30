@@ -33,10 +33,19 @@
 //     from here is UNKNOWN, never assumed present. No SQL, no credentials: the
 //     native objects already carry the answer.
 //
-// Region scope. This controller instance observes only its own region's
-// cluster. A region it cannot observe reports Serving=Unknown with reason
-// ServingNotObservable — never True. Aggregate Serving: False if any observed
-// region is False, else the primary region's verdict.
+// Both probes live in core/controllers/pkg/serving.
+//
+// Region scope. This controller instance probes only its own region's
+// cluster. For a plan region whose legs another region's Flux applies, it asks
+// that region's Continuum observer (GET /v1/serving on
+// continuum-<region-id>:8082, which runs BOTH probes from
+// core/controllers/pkg/serving there — after a planned move the new writer's
+// synchronous standby is checked in its own region). A region with no leg of
+// this Application, or whose observer does not answer, reports Serving=Unknown
+// with reason ServingNotObservable — never True. Aggregate Serving: False if
+// this region is False, else the Primary region's verdict, so after a planned
+// move of the Primary to a peer region the Application follows that region's
+// verdict.
 //
 // An app that declares nothing probe-able (no HTTPRoute, no sync-required
 // database) reports Serving=Unknown reason NoFunctionalProbeDeclared. That one
@@ -48,19 +57,17 @@ package controller
 
 import (
 	"context"
-	"crypto/tls"
+	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
-	"sort"
+	"net/url"
 	"strings"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/core/controllers/internal/placement"
+	"github.com/openova-io/openova/core/controllers/pkg/serving"
 )
 
 // Serving condition vocabulary.
@@ -69,8 +76,8 @@ const (
 
 	ReasonServing                      = "Serving"
 	ReasonEndpointNotServing           = "EndpointNotServing"
-	ReasonSynchronousStandbyMissing    = "SynchronousStandbyNotStreaming"
-	ReasonSynchronousStandbyUnobserved = "SynchronousStandbyUnobservable"
+	ReasonSynchronousStandbyMissing    = serving.ReasonSynchronousStandbyMissing
+	ReasonSynchronousStandbyUnobserved = serving.ReasonSynchronousStandbyUnobserved
 	ReasonServingNotObservable         = "ServingNotObservable"
 	ReasonNoFunctionalProbe            = "NoFunctionalProbeDeclared"
 	ReasonServingProbeUnverifiable     = "ServingProbeUnverifiable"
@@ -82,9 +89,9 @@ const (
 
 var (
 	// HTTPRouteGVR — Gateway API HTTPRoute (the app's declared route).
-	HTTPRouteGVR = schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}
+	HTTPRouteGVR = serving.HTTPRouteGVR
 	// ServiceGVR — core Service (the gateway's in-cluster address).
-	ServiceGVR = schema.GroupVersionResource{Group: "", Version: "v1", Resource: "services"}
+	ServiceGVR = serving.ServiceGVR
 )
 
 // condValue is one condition's {status, reason, message}.
@@ -94,65 +101,14 @@ type condValue struct {
 	Message string
 }
 
-// ServingProbe is one HTTP probe target.
-type ServingProbe struct {
-	// Addr — host:port to dial (the region gateway Service).
-	Addr string
-	// Host — the route hostname (Host header + TLS SNI).
-	Host string
-	// Path — the declared health path.
-	Path string
-	// TLS — dial with TLS (ServerName=Host).
-	TLS bool
-}
-
-// ServingProber performs one HTTP probe and returns the response status code.
-// Injectable so tests never open sockets.
-type ServingProber interface {
-	Probe(ctx context.Context, p ServingProbe) (int, error)
-}
-
-// httpServingProber is the production prober: dial the gateway Service, send
-// Host = route hostname, never follow redirects, 5s budget.
-type httpServingProber struct{}
-
-func (httpServingProber) Probe(ctx context.Context, p ServingProbe) (int, error) {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
-			return dialer.DialContext(ctx, network, p.Addr)
-		},
-		// We are testing ROUTING (gateway → route → backend), not the
-		// certificate chain; cert validity is cert-manager's Ready condition.
-		TLSClientConfig:   &tls.Config{ServerName: p.Host, InsecureSkipVerify: true}, //nolint:gosec
-		DisableKeepAlives: true,
-	}
-	client := &http.Client{
-		Transport: tr,
-		Timeout:   5 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-	scheme := "http"
-	if p.TLS {
-		scheme = "https"
-	}
-	path := p.Path
-	if path == "" {
-		path = "/"
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+p.Host+path, nil)
-	if err != nil {
-		return 0, err
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	_ = resp.Body.Close()
-	return resp.StatusCode, nil
-}
+// ServingProbe, ServingProber and the production prober are the shared
+// core/controllers/pkg/serving implementation — the Continuum observer runs
+// the SAME probe for the regions this controller cannot see.
+type (
+	ServingProbe      = serving.Probe
+	ServingProber     = serving.Prober
+	httpServingProber = serving.HTTPProber
+)
 
 func (r *Reconciler) prober() ServingProber {
 	if r.Prober != nil {
@@ -173,8 +129,9 @@ type servingResult struct {
 	byRegion  map[string]condValue
 }
 
-// observeServing runs the functional probes for the local region and returns
-// per-region + aggregate verdicts. Read-only (lists + gets + HTTP GETs).
+// observeServing runs the functional probes for the local region, asks the
+// peer regions' Continuum observers for theirs, and returns per-region +
+// aggregate verdicts. Read-only (lists + gets + HTTP GETs).
 func (r *Reconciler) observeServing(
 	ctx context.Context,
 	app *unstructured.Unstructured,
@@ -182,7 +139,6 @@ func (r *Reconciler) observeServing(
 	plan placement.Plan,
 	perClusterStatus []map[string]interface{},
 ) servingResult {
-	local := r.Cfg.LocalRegionID
 	refs := make([]servingRef, 0, len(perClusterStatus))
 	for _, pcs := range perClusterStatus {
 		hr, _ := pcs["hr"].(string)
@@ -213,21 +169,18 @@ func (r *Reconciler) observeServing(
 	localVerdict := worstServing(probed)
 
 	localName := r.localPlanRegion(plan)
+	path := blueprintHealthPath(bp)
 	res := servingResult{byRegion: map[string]condValue{}}
 	for _, rp := range plan.Regions {
 		if rp.Name == localName {
 			res.byRegion[rp.Name] = localVerdict
 			continue
 		}
-		res.byRegion[rp.Name] = condValue{
-			Status: "Unknown",
-			Reason: ReasonServingNotObservable,
-			Message: fmt.Sprintf("region %s is not observable from the application-controller in region %s",
-				rp.Name, local),
-		}
+		res.byRegion[rp.Name] = r.peerRegionServing(ctx, app, rp.Name, refs, path)
 	}
 
-	// Aggregate: any observed False wins; else the primary region's verdict.
+	// Aggregate: this region's False wins; else the Primary region's verdict
+	// (a peer region's False reaches the aggregate only as the Primary's).
 	if localVerdict.Status == "False" {
 		res.aggregate = localVerdict
 		return res
@@ -269,35 +222,108 @@ func (r *Reconciler) localPlanRegion(plan placement.Plan) string {
 	return plan.Regions[0].Name
 }
 
-// worstServing rolls probe verdicts up: False > Unknown(observability) > True.
-// No probes at all = NoFunctionalProbeDeclared.
-func worstServing(vs []condValue) condValue {
+// peerRegionServing is the Serving verdict of plan region name, which this
+// controller instance does not run in: the answer of that region's Continuum
+// observer for every leg placed there, rolled up by worstServing. Unknown with
+// reason ServingNotObservable when the region has no leg of this Application,
+// when this instance observes every leg itself (no LocalRegionID), or when the
+// observer does not answer for one of the legs.
+func (r *Reconciler) peerRegionServing(ctx context.Context, app *unstructured.Unstructured, name string, refs []servingRef, path string) condValue {
+	local := r.Cfg.LocalRegionID
+	notObservable := condValue{
+		Status: "Unknown",
+		Reason: ReasonServingNotObservable,
+		Message: fmt.Sprintf("region %s is not observable from the application-controller in region %s",
+			name, local),
+	}
+	if local == "" {
+		return notObservable
+	}
+	id := name
+	if c, err := r.Cfg.Regions.Canonical(name); err == nil && c != "" {
+		id = c
+	}
+	if id == local {
+		return notObservable
+	}
+	var vs []condValue
+	for _, ref := range refs {
+		if ref.region != id {
+			continue
+		}
+		v, err := r.askPeerServing(ctx, id, app, ref, path)
+		if err != nil {
+			notObservable.Message += ": " + err.Error()
+			return notObservable
+		}
+		vs = append(vs, v)
+	}
 	if len(vs) == 0 {
-		return condValue{
-			Status:  "Unknown",
-			Reason:  ReasonNoFunctionalProbe,
-			Message: "no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication",
-		}
+		return notObservable
 	}
-	var unknown *condValue
-	var msgs []string
-	for i := range vs {
-		switch vs[i].Status {
-		case "False":
-			return vs[i]
-		case "Unknown":
-			if unknown == nil {
-				unknown = &vs[i]
-			}
-		default:
-			msgs = append(msgs, vs[i].Message)
-		}
+	return worstServing(vs)
+}
+
+// peerServingAnswer is the Continuum observer's GET /v1/serving body
+// (core/controllers/continuum/internal/observe ServingResponse).
+type peerServingAnswer struct {
+	Region  string `json:"region"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// askPeerServing asks the Continuum observer of region for the Serving verdict
+// of one leg: GET /v1/serving?namespace=<app ns>&app=<app>&helmRelease=<hr ns>/<hr>&path=<health path>.
+// An error means no verdict: the observer did not answer, answered with a
+// status other than 200, sent a body that does not decode, answered for
+// another region, or sent a status outside True, False and Unknown.
+func (r *Reconciler) askPeerServing(ctx context.Context, region string, app *unstructured.Unstructured, ref servingRef, path string) (condValue, error) {
+	tmpl := strings.TrimSpace(r.Cfg.PeerObserverURLTemplate)
+	if tmpl == "" {
+		tmpl = DefaultPeerObserverURLTemplate
 	}
-	if unknown != nil {
-		return *unknown
+	q := url.Values{}
+	q.Set("namespace", app.GetNamespace())
+	q.Set("app", app.GetName())
+	q.Set("helmRelease", ref.namespace+"/"+ref.hr)
+	q.Set("path", path)
+	u := strings.ReplaceAll(tmpl, "{region}", region) + "/v1/serving?" + q.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return condValue{}, err
 	}
-	sort.Strings(msgs)
-	return condValue{Status: "True", Reason: ReasonServing, Message: strings.Join(msgs, "; ")}
+	resp, err := peerObserverHTTP.Do(req)
+	if err != nil {
+		return condValue{}, fmt.Errorf("GET /v1/serving: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return condValue{}, fmt.Errorf("GET /v1/serving answered HTTP %d", resp.StatusCode)
+	}
+	var a peerServingAnswer
+	if err := json.NewDecoder(resp.Body).Decode(&a); err != nil {
+		return condValue{}, fmt.Errorf("GET /v1/serving: %w", err)
+	}
+	if a.Region != region {
+		return condValue{}, fmt.Errorf("GET /v1/serving asked region %s, answered by region %q", region, a.Region)
+	}
+	switch a.Status {
+	case "True", "False", "Unknown":
+	default:
+		return condValue{}, fmt.Errorf("GET /v1/serving answered status %q", a.Status)
+	}
+	return condValue{Status: a.Status, Reason: a.Reason, Message: a.Message}, nil
+}
+
+// worstServing is serving.Worst over condValues: False > Unknown > True, and
+// no probes at all = NoFunctionalProbeDeclared.
+func worstServing(vs []condValue) condValue {
+	in := make([]serving.Verdict, len(vs))
+	for i, v := range vs {
+		in[i] = serving.Verdict(v)
+	}
+	return condValue(serving.Worst(in))
 }
 
 // blueprintHealthPath returns the declared health path: the launchDefault
@@ -332,241 +358,32 @@ func blueprintHealthPath(bp *unstructured.Unstructured) string {
 
 // probeHTTPRoutes probes every HTTPRoute the HR installed.
 func (r *Reconciler) probeHTTPRoutes(ctx context.Context, bp *unstructured.Unstructured, ref servingRef) []condValue {
-	seen := map[string]bool{}
-	var routes []unstructured.Unstructured
-	for _, sel := range []string{InstanceLabel + "=" + ref.hr, "helm.toolkit.fluxcd.io/name=" + ref.hr} {
-		list, err := r.Dynamic.Resource(HTTPRouteGVR).Namespace(ref.namespace).List(ctx, metav1.ListOptions{LabelSelector: sel})
-		if err != nil {
-			if backingKindAbsent(err) {
-				continue
-			}
-			return []condValue{{
-				Status:  "Unknown",
-				Reason:  ReasonServingProbeUnverifiable,
-				Message: fmt.Sprintf("could not list HTTPRoutes in %s for %s: %v", ref.namespace, ref.hr, err),
-			}}
-		}
-		for _, it := range list.Items {
-			if !seen[it.GetName()] {
-				seen[it.GetName()] = true
-				routes = append(routes, it)
-			}
-		}
-	}
-	path := blueprintHealthPath(bp)
-	out := make([]condValue, 0, len(routes))
-	for i := range routes {
-		out = append(out, r.probeOneRoute(ctx, &routes[i], path))
+	return fromVerdicts(serving.ProbeRoutes(ctx, r.Dynamic, r.prober(), ref.namespace, ref.hr, blueprintHealthPath(bp)))
+}
+
+func fromVerdict(v serving.Verdict) condValue {
+	return condValue{Status: v.Status, Reason: v.Reason, Message: v.Message}
+}
+
+func fromVerdicts(vs []serving.Verdict) []condValue {
+	out := make([]condValue, 0, len(vs))
+	for _, v := range vs {
+		out = append(out, fromVerdict(v))
 	}
 	return out
-}
-
-func (r *Reconciler) probeOneRoute(ctx context.Context, rt *unstructured.Unstructured, path string) condValue {
-	id := rt.GetNamespace() + "/" + rt.GetName()
-	hosts, _, _ := unstructured.NestedStringSlice(rt.Object, "spec", "hostnames")
-	parents, _, _ := unstructured.NestedSlice(rt.Object, "spec", "parentRefs")
-	if len(hosts) == 0 || hosts[0] == "" || len(parents) == 0 {
-		return condValue{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-			Message: fmt.Sprintf("HTTPRoute %s declares no hostname or no parent Gateway; nothing to probe", id)}
-	}
-	pm, _ := parents[0].(map[string]interface{})
-	gw, _ := pm["name"].(string)
-	gwNS, _ := pm["namespace"].(string)
-	if gwNS == "" {
-		gwNS = rt.GetNamespace()
-	}
-	if gw == "" {
-		return condValue{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-			Message: fmt.Sprintf("HTTPRoute %s parentRefs[0] names no Gateway", id)}
-	}
-	svcName := "cilium-gateway-" + gw
-	svc, err := r.Dynamic.Resource(ServiceGVR).Namespace(gwNS).Get(ctx, svcName, metav1.GetOptions{})
-	if err != nil {
-		return condValue{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-			Message: fmt.Sprintf("gateway Service %s/%s for HTTPRoute %s not readable: %v", gwNS, svcName, id, err)}
-	}
-	port, useTLS, ok := gatewayProbePort(svc)
-	if !ok {
-		return condValue{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-			Message: fmt.Sprintf("gateway Service %s/%s exposes no 443/8443/80/8080 port", gwNS, svcName)}
-	}
-	p := ServingProbe{
-		Addr: fmt.Sprintf("%s.%s.svc.cluster.local:%d", svcName, gwNS, port),
-		Host: hosts[0],
-		Path: path,
-		TLS:  useTLS,
-	}
-	scheme := "http"
-	if useTLS {
-		scheme = "https"
-	}
-	target := fmt.Sprintf("%s://%s%s via gateway %s/%s", scheme, p.Host, p.Path, gwNS, gw)
-	code, err := r.prober().Probe(ctx, p)
-	if err != nil {
-		return condValue{Status: "False", Reason: ReasonEndpointNotServing,
-			Message: fmt.Sprintf("GET %s failed: %v", target, err)}
-	}
-	if code >= 500 {
-		return condValue{Status: "False", Reason: ReasonEndpointNotServing,
-			Message: fmt.Sprintf("GET %s answered HTTP %d", target, code)}
-	}
-	return condValue{Status: "True", Reason: ReasonServing,
-		Message: fmt.Sprintf("GET %s answered HTTP %d", target, code)}
-}
-
-// gatewayProbePort picks the TLS listener (443/8443 or a port named https*),
-// else the plain one (80/8080).
-func gatewayProbePort(svc *unstructured.Unstructured) (int64, bool, bool) {
-	ports, _, _ := unstructured.NestedSlice(svc.Object, "spec", "ports")
-	var plain int64
-	for _, p := range ports {
-		pm, ok := p.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		n, _ := pm["port"].(int64)
-		name, _ := pm["name"].(string)
-		if n == 443 || n == 8443 || strings.HasPrefix(name, "https") {
-			return n, true, true
-		}
-		if plain == 0 && (n == 80 || n == 8080) {
-			plain = n
-		}
-	}
-	if plain != 0 {
-		return plain, false, true
-	}
-	return 0, false, false
 }
 
 // probeSyncStandbys checks every backing CNPG Cluster the HR installed that
-// requires synchronous replication.
+// requires synchronous replication (the shared serving.SyncStandbys; a
+// cross-region standby is looked up at the peer observers' /v1/clusters).
 func (r *Reconciler) probeSyncStandbys(ctx context.Context, ref servingRef) []condValue {
-	list, err := r.Dynamic.Resource(CNPGClusterGVR).Namespace(ref.namespace).List(ctx, metav1.ListOptions{
-		LabelSelector: InstanceLabel + "=" + ref.hr,
-	})
-	if err != nil {
-		if backingKindAbsent(err) {
-			return nil
-		}
-		return []condValue{{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-			Message: fmt.Sprintf("could not list CNPG Clusters in %s for %s: %v", ref.namespace, ref.hr, err)}}
-	}
-	var out []condValue
-	for i := range list.Items {
-		if v, ok := r.syncStandbyVerdict(ctx, &list.Items[i]); ok {
-			out = append(out, v)
-		}
-	}
-	return out
+	return fromVerdicts(serving.SyncStandbys(ctx, r.Dynamic, ref.namespace, ref.hr, r.standbyInPeers))
 }
 
-// syncStandbyVerdict returns (verdict, true) for a Cluster that requires
-// synchronous replication, (_, false) for one that does not (no claim).
-func (r *Reconciler) syncStandbyVerdict(ctx context.Context, c *unstructured.Unstructured) (condValue, bool) {
-	id := c.GetNamespace() + "/" + c.GetName()
-	// A replica cluster (spec.replica.enabled) is not the writer.
-	if en, _, _ := unstructured.NestedBool(c.Object, "spec", "replica", "enabled"); en {
-		return condValue{}, false
-	}
-	required := int64(0)
-	durability, _, _ := unstructured.NestedString(c.Object, "spec", "postgresql", "synchronous", "dataDurability")
-	if sync, ok, _ := unstructured.NestedMap(c.Object, "spec", "postgresql", "synchronous"); ok && sync != nil {
-		// CNPG default dataDurability is "required" when synchronous is set.
-		if durability == "" || durability == "required" {
-			if n, ok := sync["number"].(int64); ok {
-				required = n
-			} else {
-				required = 1
-			}
-		}
-	}
-	legacy := ""
-	if required == 0 {
-		if m, ok, _ := unstructured.NestedInt64(c.Object, "spec", "minSyncReplicas"); ok && m > 0 {
-			required = m
-			legacy = " (spec.minSyncReplicas)"
-		}
-	}
-	if required == 0 {
-		return condValue{}, false
-	}
-	if durability == "" {
-		durability = "required"
-	}
-
-	available := int64(0)
-	// In-cluster replicas.
-	instances, _, _ := unstructured.NestedInt64(c.Object, "spec", "instances")
-	readyInst, hasReady, _ := unstructured.NestedInt64(c.Object, "status", "readyInstances")
-	if hasReady && readyInst > 1 && instances > 1 {
-		inCluster := readyInst - 1
-		if max, ok, _ := unstructured.NestedInt64(c.Object, "spec", "postgresql", "synchronous", "maxStandbyNamesFromCluster"); ok && max < inCluster {
-			inCluster = max
-		}
-		if inCluster > 0 {
-			available += inCluster
-		}
-	}
-	// Named external standbys.
-	var named []string
-	for _, k := range []string{"standbyNamesPre", "standbyNamesPost"} {
-		if ss, ok, _ := unstructured.NestedStringSlice(c.Object, "spec", "postgresql", "synchronous", k); ok {
-			named = append(named, ss...)
-		}
-	}
-	var problems []string
-	unobserved := ""
-	for _, n := range named {
-		sb, err := r.Dynamic.Resource(CNPGClusterGVR).Namespace(c.GetNamespace()).Get(ctx, n, metav1.GetOptions{})
-		if err != nil {
-			// Not in this region: a cross-region standby. Ask the peer
-			// regions' Continuum observers (ADR-0015 D8) instead of
-			// reporting it unobservable forever (Refs #7067).
-			if st, ok := r.observeStandbyInPeers(ctx, c.GetNamespace(), n); ok {
-				if st.Ready && !st.Primary {
-					available++
-				} else {
-					problems = append(problems, fmt.Sprintf("standby %s is not ready: %s", n, st))
-				}
-				continue
-			}
-			if unobserved == "" {
-				unobserved = n
-			}
-			continue
-		}
-		st, rsn, msg := readReadyCondition(sb)
-		if st == "True" {
-			available++
-			continue
-		}
-		if st == "" {
-			st = "absent"
-		}
-		detail := fmt.Sprintf("standby %s is not ready (Ready=%s", n, st)
-		if msg != "" {
-			detail += ": " + msg
-		} else if rsn != "" {
-			detail += ": " + rsn
-		}
-		problems = append(problems, detail+")")
-	}
-	if available >= required {
-		return condValue{Status: "True", Reason: ReasonServing,
-			Message: fmt.Sprintf("primary %s has %d of %d required synchronous standby(s)", id, available, required)}, true
-	}
-	head := fmt.Sprintf("primary %s requires %d synchronous standby(s) (dataDurability=%s)%s", id, required, durability, legacy)
-	if len(problems) > 0 {
-		return condValue{Status: "False", Reason: ReasonSynchronousStandbyMissing,
-			Message: head + "; " + strings.Join(problems, "; ") + " — every commit blocks"}, true
-	}
-	if unobserved != "" {
-		return condValue{Status: "Unknown", Reason: ReasonSynchronousStandbyUnobserved,
-			Message: fmt.Sprintf("%s; standby %s is not observable from this region", head, unobserved)}, true
-	}
-	return condValue{Status: "False", Reason: ReasonSynchronousStandbyMissing,
-		Message: fmt.Sprintf("%s; %d available — every commit blocks", head, available)}, true
+// standbyInPeers is observeStandbyInPeers as a serving.StandbyLookup.
+func (r *Reconciler) standbyInPeers(ctx context.Context, namespace, name string) (serving.Standby, bool) {
+	st, ok := r.observeStandbyInPeers(ctx, namespace, name)
+	return serving.Standby{Region: st.Region, Ready: st.Ready, Primary: st.Primary, Phase: st.Phase}, ok
 }
 
 // withRegionServing stamps each status.regions[] row's `conditions` with its
