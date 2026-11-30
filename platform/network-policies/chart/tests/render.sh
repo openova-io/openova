@@ -395,6 +395,9 @@ mutants=0
 mutant() {
   local name="$1" rule="$2" file="$3" expr="$4" dir="$TMP/mutant-$1"
   cp -R "$CHART_DIR" "$dir"
+  # A mutant judges the helper on this test's own files (net-dummy, broken.txt, accepted.txt),
+  # never on the rules of a real namespace, which a narrowed helper may refuse first.
+  rm -f "$dir"/templates/allow/[a-z0-9]*.yaml
   sed -i "$expr" "$dir/$file"
   if cmp -s "$dir/$file" "$CHART_DIR/$file"; then
     echo "FAIL: self-test $name: the change did not apply to $file; the test is out of date." >&2

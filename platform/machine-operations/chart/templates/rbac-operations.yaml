@@ -12,8 +12,12 @@ metadata:
     {{- include "bp-machine-operations.labels" . | nindent 4 }}
     app.kubernetes.io/component: operations
 ---
-# The service account of the node-mode runner Jobs. It has no role and no
-# token: a Job writes no object.
+# The service account of the runner Jobs (the node Jobs and the match Job). It
+# has no role and no token: a Job writes no object. Its pull secrets
+# (imagePullSecrets, as the controller pods have) reach every runner Pod, which
+# names none itself, through the service-account admission of the API server:
+# the runner image is first-party, and after the cutover the Sovereign's
+# registry serves it to a pull with a login only.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -23,6 +27,10 @@ metadata:
     {{- include "bp-machine-operations.labels" . | nindent 4 }}
     app.kubernetes.io/component: runner
 automountServiceAccountToken: false
+{{- with .Values.imagePullSecrets }}
+imagePullSecrets:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole

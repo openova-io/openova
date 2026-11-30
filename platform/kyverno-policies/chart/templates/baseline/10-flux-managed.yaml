@@ -184,6 +184,16 @@ spec:
           */}}
     - name: exclude-helm-hooks
       expression: "!('helm.sh/hook' in object.metadata.?annotations.orValue({}))"
+          {{- /*
+            INF-160: the runner Jobs that the operations controller of
+            bp-machine-operations creates at run time in machine-ops. Their
+            MachineRun is in another namespace and cannot own them, so the
+            controller stamps its own label (internal/machines/operations/job.go,
+            LabelManagedBy), as the CNPG operator does above. Only kind Job, only
+            in machine-ops, only with that label is not judged.
+          */}}
+    - name: exclude-machine-runner-jobs
+      expression: "!(object.kind == 'Job' && object.metadata.?namespace.orValue('') == 'machine-ops' && object.metadata.?labels.orValue({})[?'app.kubernetes.io/managed-by'].orValue('') == 'machine-controller-operations')"
   variables:
     - name: labels
       expression: object.metadata.?labels.orValue({})

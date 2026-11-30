@@ -30,6 +30,10 @@ spec:
         app.kubernetes.io/component: operations
     spec:
       serviceAccountName: machine-controller-operations
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65534

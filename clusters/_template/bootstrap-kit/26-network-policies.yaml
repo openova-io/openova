@@ -95,8 +95,17 @@ spec:
   # without a recorded exception. The legacy default-deny set, which returned
   # 403 on the console entry path (#3188), renders only with
   # legacyBaseline.enabled, and this slot does not set it.
+  # enforcedNamespaces puts the namespaces of the list under default deny;
+  # each receives only what its allow file templates/allow/<namespace>.yaml
+  # of the chart lets in and out. machine-ops: bp-machine-operations (slot 64).
+  # registryHost is this region's registry, LOCAL_REGISTRY_HOST of contract C5,
+  # with the default of the scanner of slot 30: the allow file of machine-ops
+  # lets its match Jobs fetch the vulnerability database there.
   values:
     enabled: true
+    enforcedNamespaces:
+      - machine-ops
+    registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
   install:
     timeout: 5m
     disableWait: true

@@ -15,3 +15,7 @@ namespaces:
     kind: Namespace
     metadata:
       name: app-prod
+  - apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: machine-ops

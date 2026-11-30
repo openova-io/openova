@@ -152,6 +152,21 @@ path "mounted/data/{{ .ns }}/shared/*" {
 }
 {{ end -}}
 
+{{- /* INF-160 — the readers of the evidence binding of bp-machine-operations
+(kit slot 64): the runner Jobs, role machine-runner, and the operations
+controller, role machine-controller. Each reads that one binding path and
+nothing else; the SSH sign line joins machine-runner only (INF-410). */ -}}
+{{- define "openbao.policy.machine-runner" -}}
+path "mounted/data/machine-ops/shared/binding-evidence/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
+{{- define "openbao.policy.machine-evidence-read" -}}
+path "mounted/data/machine-ops/shared/binding-evidence/*" {
+  capabilities = ["read"]
+}
+{{ end -}}
+
 {{- /* The namespace's External Secrets identity: creates values below its own
 namespace of mounted/ (never reads one back) and keeps its own namespace of
 the apps prefix. A PushSecret to a kv v2 store writes custom_metadata
@@ -581,7 +596,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- $policies := list "external-secrets-read" "external-secrets-push" "sso-bridge-write" "sso-configure-admin" -}}
 {{- if $capi.enabled }}{{ $policies = append $policies "catalyst-api-write" }}{{ end -}}
 {{- if $pt.peers }}{{ $policies = concat $policies (list "openbao-peer-token" $aud) }}{{ end -}}
-{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth") -}}
+{{- $policies = concat $policies (list "workload" "eso-ns" "tofu-state" "tofu-state-backup" "tofu-state-mint" "sovereign-ops" "sovereign-admin" "secrets-birth" "machine-runner" "machine-evidence-read") -}}
 {{- $on := include "openbao.organizationNamespaces" . | fromJson -}}
 {{- if $pt.peers }}{{ $policies = append $policies "org-birth" }}{{ end -}}
 {{- $bk := .Values.backup | default dict -}}
@@ -610,6 +625,11 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
 {{- /* SEC-200: the birth Job of any namespace (service account secrets-birth). */ -}}
 {{- $roles = append $roles (dict "name" "secrets-birth" "sa" "secrets-birth" "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- /* INF-160: the runner Jobs (service accounts mr-*) and the operations
+controller of bp-machine-operations, both of namespace machine-ops. */ -}}
+{{- $roles = concat $roles (list
+  (dict "name" "machine-runner" "sa" "mr-*" "ns" "machine-ops" "policies" (list "machine-runner") "ttl" "15m" "max" "1h" "aud" "openbao")
+  (dict "name" "machine-controller" "sa" "machine-controller-operations" "ns" "machine-ops" "policies" (list "machine-evidence-read") "ttl" "15m" "max" "1h" "aud" "openbao")) -}}
 {{- /* SEC-259: the birth and seed Jobs of an Organization's namespace, bound
 by its label (a selector, never a list of namespaces): one role per tier. */ -}}
 {{- $orgPolicies := list "secrets-birth" -}}

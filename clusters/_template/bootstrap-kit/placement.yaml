@@ -382,6 +382,9 @@ spec:
     # ── bp-object-bucket (63, SVC-275) — the platform buckets ──
     - {file: 63-bp-object-bucket.yaml, hr: bp-object-bucket, vcluster: host, target: host, namespace: seaweedfs,
        justification: "SVC-275 — a key scoped to one bucket is made from the SeaweedFS namespace only (spike SVC-250, outcome 2), so the one object-storage instance runs beside the kit's SeaweedFS in its host namespace"}
+    # ── bp-machine-operations (64, INF-160) — machine operations ──
+    - {file: 64-bp-machine-operations.yaml, hr: bp-machine-operations, vcluster: host, target: host, namespace: machine-ops,
+       justification: "INF-160 — the inventory reads the host cluster's Nodes and each runner Job mounts its node's file system: a plane of the host's own machines, in its own host namespace"}
     # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — harbor → native host ns ──
     # Inverse of the #3642 host-bridge: harbor runs natively in host ns
     # `harbor`, rendering its OWN HTTPRoute (registry.${SOVEREIGN_FQDN}) + SSO
