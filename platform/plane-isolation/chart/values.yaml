@@ -221,6 +221,8 @@ components:
                                    # JetStream (platform/newapi metering-sidecar NATS_URL →
                                    # nats-jetstream.nats-system.svc:4222, #798). De-vcluster'd
                                    # newapi host ns post-#4325 (Refs #4325).
+      - mimir                      # FND-204: the alert relay of bp-mimir publishes every alert
+                                   # on catalyst.alert.changed.v1 (ADR-0035 O8)
   - namespace: loki                # log store (Grafana backend, no public route)
     gatewayIngress: false
     allowIngressFrom:
