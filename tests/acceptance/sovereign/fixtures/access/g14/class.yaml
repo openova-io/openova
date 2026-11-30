@@ -1,0 +1,35 @@
+# Fixture of check ACC-G14 (internal/suite/check_acc_g14.go): the mount class of
+# a session pod of kind pod (ADR-0033), role access-session-platform, three
+# objects from one call of pki/issue/access-exec for the URI name of a fixed
+# target. The check fills in ${NAMESPACE}, ${NAME} and ${UID}, creates the class
+# in namespace guacamole and a copy in its own namespace, and deletes both. It
+# names no secretObjects, so the driver writes no Secret.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: ${NAME}
+  namespace: ${NAMESPACE}
+  labels:
+    acc-check: acc-g14
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+    roleName: access-session-platform
+    audience: openbao
+    objects: |
+      - objectName: exec-cert
+        secretPath: pki/issue/access-exec
+        method: PUT
+        secretArgs: {common_name: "session-${UID}", uri_sans: "urn:openova:access:exec:acc-conformance:acc-conformance:main", ttl: 5m}
+        secretKey: certificate
+      - objectName: exec-key
+        secretPath: pki/issue/access-exec
+        method: PUT
+        secretArgs: {common_name: "session-${UID}", uri_sans: "urn:openova:access:exec:acc-conformance:acc-conformance:main", ttl: 5m}
+        secretKey: private_key
+      - objectName: exec-ca
+        secretPath: pki/issue/access-exec
+        method: PUT
+        secretArgs: {common_name: "session-${UID}", uri_sans: "urn:openova:access:exec:acc-conformance:acc-conformance:main", ttl: 5m}
+        secretKey: issuing_ca

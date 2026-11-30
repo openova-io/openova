@@ -32,4 +32,9 @@ func registerSessionOrganizations(rg chi.Router, d routeDeps) {
 	// bearer session. See internal/handler/org_suspend.go.
 	rg.Post("/api/v1/organizations/{id}/suspend", h.HandleSuspendOrganization)
 	rg.Post("/api/v1/organizations/{id}/resume", h.HandleResumeOrganization)
+	// Virtual keys of the Organization's Applications, the credential at the
+	// model gateway (AIP-270). Intent routes for a sovereign-admin: the key
+	// goes to OpenBao, its hash to the fleet repository. See internal/modelkeys.
+	rg.Post("/api/v1/organizations/{id}/model-keys", d.modelKeys.Create)
+	rg.Delete("/api/v1/organizations/{id}/model-keys/{name}", d.modelKeys.Delete)
 }

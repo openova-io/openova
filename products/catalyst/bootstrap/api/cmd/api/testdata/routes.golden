@@ -8,6 +8,7 @@ DELETE /api/v1/org/billing/vouchers/revoke/{code} handler.(*Handler).HandleRevok
 DELETE /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceDelete-fm 2
 DELETE /api/v1/org/users/{uuid} handler.(*Handler).HandleDeleteOrgUser-fm 2
 DELETE /api/v1/organizations/{id} handler.(*Handler).HandleDeleteOrganization-fm 2
+DELETE /api/v1/organizations/{id}/model-keys/{name} modelkeys.(*Route).Delete-fm 2
 DELETE /api/v1/sovereign/parent-domains/{name} handler.(*Handler).DeleteParentDomain-fm 2
 DELETE /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationDelete-fm 2
 DELETE /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name} handler.(*Handler).HandleK8sResourceDelete-fm 2
@@ -202,6 +203,7 @@ POST /api/v1/org/commerce/{kind} handler.(*Handler).HandleOrgCommerceCreate-fm 2
 POST /api/v1/org/organizations/{slug}/enter handler.(*Handler).HandleEnterOrg-fm 2
 POST /api/v1/org/users handler.(*Handler).HandleCreateOrgUser-fm 2
 POST /api/v1/organizations handler.(*Handler).HandleCreateOrganization-fm 2
+POST /api/v1/organizations/{id}/model-keys modelkeys.(*Route).Create-fm 2
 POST /api/v1/organizations/{id}/reconcile handler.(*Handler).HandleReconcileOrganization-fm 2
 POST /api/v1/organizations/{id}/resume handler.(*Handler).HandleResumeOrganization-fm 2
 POST /api/v1/organizations/{id}/suspend handler.(*Handler).HandleSuspendOrganization-fm 2

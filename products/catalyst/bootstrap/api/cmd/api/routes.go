@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"os"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -12,6 +13,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
@@ -33,6 +35,9 @@ type routeDeps struct {
 	tokens *agenttoken.Tokens
 	// providers serves the cloud profile routes. buildRouter makes it.
 	providers *providersapi.Routes
+	// modelKeys serves the virtual-key routes of Organization Applications
+	// (internal/modelkeys). buildRouter makes it.
+	modelKeys *modelkeys.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -47,6 +52,7 @@ func buildRouter(d routeDeps) chi.Router {
 	d.self = sovself.New(h.SovereignSelf, log)
 	d.tokens = agenttoken.New(h.GetHandoverSigner(), jobauth.InCluster, h.AuditBus(), log)
 	d.providers = providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster))
+	d.modelKeys = modelkeys.New(log, os.Getenv("CATALYST_OPENBAO_ADDR"), (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
