@@ -11,6 +11,9 @@ Port 8080 is the proxy; port 9090 the admin listener (/healthz, /readyz,
 /metrics, /internal/events/{requestId}). meter-<backend> is one Service per
 enabled back end, each selecting every meter Pod; model-meter is the headless
 Service of the StatefulSet, on the admin port.
+
+The meter refuses a stopped Organization (AIP-275): its Pods mount the token of
+model-meter, which may list and watch the Organization objects and nothing else.
 */ -}}
 {{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
 apiVersion: v1
@@ -21,6 +24,32 @@ metadata:
   labels:
     {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
 automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: model-meter-organizations
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+rules:
+  - apiGroups: [orgs.openova.io]
+    resources: [organizations]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: model-meter-organizations
+  labels:
+    {{- include "model-gateway.labels" (dict "name" "model-meter" "ctx" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: model-meter-organizations
+subjects:
+  - kind: ServiceAccount
+    name: model-meter
+    namespace: {{ .Release.Namespace }}
 ---
 apiVersion: v1
 kind: Service
@@ -81,7 +110,7 @@ spec:
         policy.cilium.io/enforced: "true"
     spec:
       serviceAccountName: model-meter
-      automountServiceAccountToken: false
+      automountServiceAccountToken: true
       enableServiceLinks: false
       imagePullSecrets:
         {{- toYaml .Values.imagePullSecrets | nindent 8 }}

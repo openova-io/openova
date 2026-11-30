@@ -122,7 +122,7 @@ func newStreamRig(t *testing.T, serve func(w http.ResponseWriter, r *http.Reques
 	}))
 	t.Cleanup(backend.Close)
 	h, err := NewHandler(Config{Backends: map[string]Backend{"meter-simulation": {Name: "simulation", URL: backend.URL}},
-		Publisher: rg.pub, Source: testSource, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
+		Publisher: rg.pub, Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

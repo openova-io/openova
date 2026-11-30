@@ -23,6 +23,9 @@
 //
 // The meter does not create the stream CATALYST_ORG: the chart bp-nats-jetstream declares it.
 // When the bus cannot be reached at start, every event is spooled.
+// serve lists the Organization objects (rule 7 of meter/meter.go) with the token of its
+// ServiceAccount before it opens a listener; it exits with 1 when no list succeeds within a
+// minute.
 package main
 
 import (
@@ -40,6 +43,8 @@ import (
 
 	"github.com/openova-io/openova/core/services/model-meter/meter"
 	"github.com/openova-io/openova/core/services/shared/events"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
 )
 
 // version is set by the build: -ldflags "-X main.version=<version>".
@@ -111,7 +116,14 @@ func serve() int {
 	defer cancelDrain()
 	go publisher.DrainSpoolLoop(drainCtx, 30*time.Second)
 
-	handler, err := meter.NewHandler(meter.Config{Backends: backends, Publisher: publisher, Source: source})
+	watchCtx, stopWatch := context.WithCancel(context.Background())
+	defer stopWatch()
+	orgs, err := watchOrganizations(watchCtx)
+	if err != nil {
+		slog.Error("the Organization objects cannot be watched", "error", err)
+		return 1
+	}
+	handler, err := meter.NewHandler(meter.Config{Backends: backends, Publisher: publisher, Source: source, Orgs: orgs})
 	if err != nil {
 		slog.Error("invalid configuration", "error", err)
 		return 1
@@ -158,6 +170,19 @@ func serve() int {
 		}
 	}
 	return 0
+}
+
+// watchOrganizations watches the Organization objects with the in-cluster credential of the Pod.
+func watchOrganizations(ctx context.Context) (meter.Organizations, error) {
+	cfg, err := rest.InClusterConfig()
+	if err != nil {
+		return nil, err
+	}
+	client, err := dynamic.NewForConfig(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return meter.WatchOrganizations(ctx, client, time.Minute)
 }
 
 // stub serves the scripted back end on addr until a signal arrives on stop. It returns 1 when

@@ -31,6 +31,10 @@
 //  6. Every request, whatever its outcome, produces one JSON log line, one entry in the ring
 //     of the last RingSize requests and one count in the metrics of the admin listener
 //     (admin.go). None of them holds the text of the request or of the answer.
+//  7. A request whose Organization is stopped (Organizations, organizations.go: its object has
+//     spec.suspended true or spec.overageStoppedUntil later than now) gets 403
+//     organization_stopped and is not forwarded. No usage event is published for it. An
+//     Organization with no object is forwarded.
 package meter
 
 import (
@@ -163,6 +167,7 @@ type Config struct {
 	Ring      *Ring        // nil: a ring of RingSize
 	Now       func() time.Time
 	NewID     func() (string, error) // nil: NewEventID
+	Orgs      Organizations          // required: the view of rule 7
 }
 
 type route struct {
@@ -175,6 +180,7 @@ type Handler struct {
 	routes  map[string]route
 	pub     Publisher
 	source  string
+	orgs    Organizations
 	log     *slog.Logger
 	ring    *Ring
 	metrics *Metrics
@@ -208,7 +214,10 @@ func NewHandler(c Config) (*Handler, error) {
 	if c.Source == "" {
 		return nil, errors.New("meter: no event source")
 	}
-	h := &Handler{routes: map[string]route{}, pub: c.Publisher, source: c.Source, log: c.Logger, ring: c.Ring, metrics: NewMetrics(), now: c.Now, newID: c.NewID}
+	if c.Orgs == nil {
+		return nil, errors.New("meter: no view of the Organization objects")
+	}
+	h := &Handler{routes: map[string]route{}, pub: c.Publisher, source: c.Source, orgs: c.Orgs, log: c.Logger, ring: c.Ring, metrics: NewMetrics(), now: c.Now, newID: c.NewID}
 	if h.log == nil {
 		h.log = slog.Default()
 	}
@@ -270,6 +279,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rec.HTTPStatus = writeError(w, http.StatusMisdirectedRequest, "misdirected_request", "no back end is configured for this host")
 	case idErr != nil:
 		rec.HTTPStatus = writeError(w, http.StatusBadRequest, "missing_identity", "an identity header is absent or empty")
+	case h.orgs.Stopped(id.Organization, start):
+		rec.HTTPStatus = writeError(w, http.StatusForbidden, "organization_stopped", "the Organization is suspended or stopped for overage")
 	default:
 		ex := &exchange{task: taskRoute(r)}
 		if status, code, message := prepare(r, ex); status != 0 {

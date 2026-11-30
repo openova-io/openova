@@ -180,7 +180,7 @@ func TestStubBehindTheMeterGivesTheMeasureFormula(t *testing.T) {
 	t.Cleanup(stub.Close)
 	pub := &fakePublisher{}
 	h, err := NewHandler(Config{Backends: map[string]Backend{"meter-stub": {Name: "stub", URL: stub.URL}}, Publisher: pub,
-		Source: testSource, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
+		Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}

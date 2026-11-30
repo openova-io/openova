@@ -123,7 +123,7 @@ func TestTranscriptionRequestIsForwardedAsItCame(t *testing.T) {
 	t.Cleanup(backend.Close)
 	pub := &fakePublisher{}
 	h, err := NewHandler(Config{Backends: map[string]Backend{"meter-transcription": {Name: "transcription", URL: backend.URL}},
-		Publisher: pub, Source: testSource, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
+		Publisher: pub, Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func TestStreamedTaskAnswerGivesOneEventWhenTheBackEndEndsIt(t *testing.T) {
 			t.Cleanup(backend.Close)
 			pub := &fakePublisher{}
 			h, err := NewHandler(Config{Backends: map[string]Backend{"meter-transcription": {Name: "transcription", URL: backend.URL}},
-				Publisher: pub, Source: testSource, Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
+				Publisher: pub, Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
 			if err != nil {
 				t.Fatal(err)
 			}

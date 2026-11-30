@@ -23,7 +23,8 @@
 #       registry ConfigMaps, asked only when no token verified
 #   R5  the identity headers of either credential and x-request-id; no
 #       made-up alias; no credential reaches a meter
-#   R6  the meter: replicas, spool claim, image, BACKENDS, bus, event source
+#   R6  the meter: replicas, spool claim, image, BACKENDS, bus, event source,
+#       and its token and ClusterRole for the Organization objects (AIP-275)
 #   R7  the Services: one meter Service per enabled back end, the stub, and in
 #       every other region the global Service model-gateway alone
 #   R8  the parameters object and the Gateway
@@ -121,8 +122,8 @@ edited() { n_edit=$((n_edit + 1)); yq "$1" "$V" > "$TMP/edit-$n_edit.yaml"; echo
 echo "[bp-model-gateway] R1: the kinds of each part and region"
 is "slot 81a renders the CRDs, the controller and the Namespace" "$(kinds "$TMP/ctl.yaml")" \
   "ClusterRole ClusterRole ClusterRoleBinding ClusterRoleBinding CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition Deployment Namespace Role RoleBinding Service ServiceAccount "
-is "slot 81 in the primary region renders the gateway, the meter and the stub" "$(kinds "$G")" \
-  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
+is "slot 81 in the primary region renders the gateway, the meter with its read of the Organization objects, and the stub" "$(kinds "$G")" \
+  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
 exposed=0
@@ -288,6 +289,12 @@ is "the meter is probed on its admin port" \
   "/healthz admin /readyz admin"
 is "the meter's root filesystem is read-only and it runs as no root" \
   "$(yq "($c.securityContext.readOnlyRootFilesystem | tostring) + \" \" + (.spec.template.spec.securityContext.runAsNonRoot | tostring)" "$TMP/sts.yaml")" "true true"
+is "the meter Pods mount the token of ServiceAccount model-meter, the stub Pods do not" \
+  "$(yq '.spec.template.spec.serviceAccountName + " " + (.spec.template.spec.automountServiceAccountToken | tostring)' "$TMP/sts.yaml") $(doc "$G" Deployment model-stub | yq '.spec.template.spec.automountServiceAccountToken')" \
+  "model-meter true false"
+is "ServiceAccount model-meter may list and watch the Organization objects and nothing else (AIP-275)" \
+  "$(doc "$G" ClusterRoleBinding model-meter-organizations | yq '.roleRef.kind + "/" + .roleRef.name + " " + (.subjects | length | tostring) + " " + .subjects[0].kind + "/" + .subjects[0].namespace + "/" + .subjects[0].name') $(doc "$G" ClusterRole model-meter-organizations | yq '(.rules | length | tostring) + " " + (.rules[0].apiGroups | join(",")) + " " + (.rules[0].resources | join(",")) + " " + (.rules[0].verbs | join(","))')" \
+  "ClusterRole/model-meter-organizations 1 ServiceAccount/model-gateway/model-meter 1 orgs.openova.io organizations list,watch"
 
 echo "[bp-model-gateway] R7: the Services"
 want_meter_svcs="$(yq '.backends | to_entries | .[] | select(.value.enabled == true) | "meter-" + .key' "$V" | sort | tr '\n' ' ')"
@@ -352,9 +359,12 @@ is "the meter: port 8080 from the gateway's Pods only, 9090 from Prometheus only
 is "the label the meter admits is the label the proxy Pods carry" \
   "$(yq '.spec.ingress[0].fromEndpoints[0].matchLabels["catalyst.openova.io/model-plane"]' "$TMP/cnp-meter.yaml")" \
   "$(yq '.spec.deployment.spec.template.metadata.labels["catalyst.openova.io/model-plane"]' "$TMP/params.yaml")"
-got_egress="$(yq '.spec.egress[] | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' "$TMP/cnp-meter.yaml" | sort | tr '\n' ' ')"
+got_egress="$(yq '.spec.egress[] | select(has("toEndpoints")) | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' "$TMP/cnp-meter.yaml" | sort | tr '\n' ' ')"
 want_egress="$( { echo "kube-system:53"; yq '.backends | to_entries | .[] | select(.value.enabled == true) | .value.url' "$V" | sed -E 's|^http://[^.]+\.([^.]+)\.svc\.cluster\.local:([0-9]+)$|\1:\2|'; yq '.meter.natsURL' "$V" | sed -E 's|^nats://[^.]+\.([^.]+)\.svc\.cluster\.local:([0-9]+)$|\1:\2|'; } | sort | tr '\n' ' ')"
-is "the meter dials DNS, the namespace and port of each enabled back end, and the bus, nothing else" "$got_egress" "$want_egress"
+is "the meter dials by Pod DNS, the namespace and port of each enabled back end, and the bus, nothing else" "$got_egress" "$want_egress"
+is "beside them the meter dials the Kubernetes API alone, on 443 and 6443, where it watches the Organization objects" \
+  "$(yq '[.spec.egress[] | select(has("toEndpoints") | not)] | (length | tostring) + " " + (.[0].toEntities | join(",")) + " " + (.[0].toPorts[0].ports | map(.port) | join(","))' "$TMP/cnp-meter.yaml")" \
+  "1 kube-apiserver 443,6443"
 is "the stub: port 8081 from the meter Pods only" \
   "$(doc "$G" CiliumNetworkPolicy model-stub | yq '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + ":" + .spec.ingress[0].toPorts[0].ports[0].port + " " + (.spec.ingress | length | tostring)')" \
   "model-stub model-meter:8081 1"
@@ -522,7 +532,7 @@ is "BACKENDS maps the Host of each task back end's meter Service to its url" \
   "$(yq -p json -o yaml '. | to_entries | .[] | select(.value.backend == "embedding" or .value.backend == "rerank" or .value.backend == "transcription") | .key + " " + .value.backend + " " + .value.url' "$TMP/task-backends.json" | sort | tr '\n' ';')" \
   "meter-embedding.model-gateway.svc.cluster.local embedding http://bge.model-serving.svc.cluster.local:7997;meter-rerank.model-gateway.svc.cluster.local rerank http://bge.model-serving.svc.cluster.local:7997;meter-transcription.model-gateway.svc.cluster.local transcription http://speech.model-serving.svc.cluster.local:8000;"
 is "the meter dials the namespace and port of each task back end too, nothing else" \
-  "$(doc "$T" CiliumNetworkPolicy model-meter | yq '.spec.egress[] | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' | sort | tr '\n' ' ')" \
+  "$(doc "$T" CiliumNetworkPolicy model-meter | yq '.spec.egress[] | select(has("toEndpoints")) | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' | sort | tr '\n' ' ')" \
   "axon:3000 kube-system:53 model-gateway:8081 model-serving:7997 model-serving:7997 model-serving:8000 nats-system:4222 "
 deadline() { doc "$1" AgentgatewayPolicy "backend-timeout-$2" | yq '.spec.targetRefs[0].name + " " + .spec.backend.http.requestTimeout'; }
 is "each task back end's deadline is the largest request time-out of its aliases, on its meter Service" \
