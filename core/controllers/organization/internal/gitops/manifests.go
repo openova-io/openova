@@ -19,6 +19,7 @@ package gitops
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"strings"
 	"text/template"
 
@@ -883,10 +884,10 @@ metadata:
 // acceptance check ISO-1 fails an Organization whose vCluster lists one
 // (isoHostNamespaces, tests/acceptance/sovereign/internal/suite/
 // check_org_isolation.go), so the tool server is not mirrored into
-// catalyst-system. The names do not answer yet: orgFenceTemplate denies egress
-// to every namespace but the Organization's and OrgFenceAllowNamespaces; the
-// allow rules and dial rows for the two Services are AIP-202's (AIP-171 adds
-// them for the signer key set). Axon and the meter are not mirrored.
+// catalyst-system. The names answer because agentPlaneServices opens the pods
+// behind the two Services on port 8080 in the host-side policy and exempts
+// exactly those pods from the egress deny of orgFenceTemplate (AIP-202). Axon
+// and the meter are not mirrored.
 const vclusterTemplate = `apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -1576,6 +1577,29 @@ spec:
               protocol: TCP
             - port: "9187"
               protocol: TCP
+    # CALLERS OF THE AGENT RUNTIME (AIP-202). The Organization's agent runtime
+    # install (bp-kagent) runs in this namespace on the host and serves its API
+    # on port 8083, Service kagent-controller (placement and a2aURLTemplate of
+    # docs/ledger/plan/spikes/AIP-030.yaml). One rule per caller, port 8083
+    # only: catalyst-api, ops-records, and the agent substrate in ate-system,
+    # the callers rule measured by test T10 of that spike. The install's
+    # Service is not global, so its callers are in this cluster and no
+    # selector names the cluster label. The pods the vCluster syncs stay
+    # closed to these callers: the organization fence (org-fence.yaml) denies
+    # them ingress from every namespace but this one and flux-system, and a
+    # deny wins.
+{{- range .AgentRuntimeCallers }}
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+{{- if .Name }}
+            k8s:app.kubernetes.io/name: {{ .Name }}
+{{- end }}
+      toPorts:
+        - ports:
+            - port: "{{ $.AgentRuntimeAPIPort }}"
+              protocol: TCP
+{{- end }}
   egress:
     # CLUSTER DNS — 53 UDP + TCP to kube-system CoreDNS.
     #
@@ -1656,6 +1680,27 @@ spec:
         - ports:
             - port: "8200"
               protocol: TCP
+    # THE MODEL GATEWAY AND THE TOOL SERVER (AIP-202): one rule per entry of
+    # agentPlaneServices. Every pod of the Organization reaches them, the pods
+    # of every namespace of its vCluster as well as its agent runtime on the
+    # host. Only the pods behind each Service, only its port. Both run in the
+    # primary region behind a global Service, so the cluster label term keeps
+    # Cilium from narrowing the selector to the local cluster. The
+    # organization fence (org-fence.yaml) exempts exactly these pods from its
+    # egress deny.
+{{- range .AgentPlane }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Namespace }}
+            k8s:{{ .LabelKey }}: {{ .LabelValue }}
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "{{ .Port }}"
+              protocol: TCP
+{{- end }}
 `
 
 // networkPolicyDoc is the apps-tree filename for the default-deny +
@@ -1691,17 +1736,74 @@ const ciliumNetworkPolicyDoc = "ciliumnetworkpolicy.yaml"
 //   - org-fence denies ingress from every namespace but the Organization's own
 //     and flux-system, egress to every namespace but the Organization's own and
 //     OrgFenceAllowNamespaces, and egress to the entities host and remote-node.
+//     Its egress deny exempts the pods of agentPlaneServices (AIP-202): it
+//     denies every other pod of their namespaces, one selector per entry, the
+//     namespace In that entry's namespace and its pod label NotIn its value.
+//     An entry whose namespace OrgFenceAllowNamespaces names already opens
+//     that namespace whole and renders no selector of its own.
 //   - org-fence-api denies egress to the entity kube-apiserver.
 //
-// Each deny selector carries three terms. The namespace label Exists term
-// names the namespace key, so Cilium does not narrow the selector to this
-// policy's own namespace; the cluster label Exists term names the cluster
-// key, so Cilium does not narrow it to the local cluster and the deny reaches
-// the pods of the peer region; and with both a reserved identity, which has
-// neither label, is never denied (precedent
-// platform/postgres/chart/templates/dr-failback.yaml). The gateway reaches a
-// pod as the entity ingress, which the fence does not deny. The fence denies
-// no internet egress.
+// Each deny selector names the namespace key (an Exists or In term), so Cilium
+// does not narrow the selector to this policy's own namespace; it carries the
+// cluster label Exists term, which names the cluster key, so Cilium does not
+// narrow it to the local cluster and the deny reaches the pods of the peer
+// region; and with both a reserved identity, which has neither label, is never
+// denied (precedent platform/postgres/chart/templates/dr-failback.yaml). The
+// gateway reaches a pod as the entity ingress, which the fence does not deny.
+// The fence denies no internet egress.
+
+// agentPlaneService is a platform Service that every pod of an Organization
+// reaches (AIP-202): the pods behind it, by their namespace and one label, and
+// its port.
+type agentPlaneService struct {
+	Namespace, LabelKey, LabelValue string
+	Port                            int
+}
+
+// agentPlaneServices are the host Services the vCluster mirrors besides
+// keycloak (vclusterTemplate, AIP-170): the model gateway's proxy pods
+// (platform/model-gateway, label catalyst.openova.io/model-plane) and the tool
+// server's pods (kit slot 13d: release openova-mcp, which its Service selects
+// by the label app.kubernetes.io/instance, in namespace catalyst-system;
+// products/openova-mcp/chart/templates/_helpers.tpl, selectorLabels). The
+// host-side policy opens each on its port; the
+// organization fence exempts each from its egress deny. Their namespaces are
+// distinct: the fence denies the other pods of an entry's namespace by one
+// label, so a second entry in the same namespace would be denied by the first.
+var agentPlaneServices = []agentPlaneService{
+	{Namespace: "model-gateway", LabelKey: "catalyst.openova.io/model-plane", LabelValue: "gateway", Port: 8080},
+	{Namespace: "catalyst-system", LabelKey: "app.kubernetes.io/instance", LabelValue: "openova-mcp", Port: 8080},
+}
+
+// agentRuntimeCaller is a workload outside the Organization that may call the
+// API of its agent runtime install: the pods of Namespace with the label
+// app.kubernetes.io/name Name, or every pod of Namespace when Name is empty.
+type agentRuntimeCaller struct{ Namespace, Name string }
+
+// agentRuntimeCallers are the callers of the values of bp-kagent
+// (catalyst-api and ops-records) and the agent substrate's namespace
+// ate-system, the shape test T10 of spike AIP-030 measured
+// (docs/ledger/plan/spikes/AIP-030.md). agentRuntimeAPIPort is the port of
+// the install's API, from a2aURLTemplate of docs/ledger/plan/spikes/AIP-030.yaml.
+var agentRuntimeCallers = []agentRuntimeCaller{
+	{Namespace: "catalyst-system", Name: "catalyst-api"},
+	{Namespace: "ops-records", Name: "ops-records"},
+	{Namespace: "ate-system"},
+}
+
+const agentRuntimeAPIPort = 8083
+
+// fenceExemptions is the part of agentPlaneServices whose namespace the
+// allow list of the fence does not name.
+func fenceExemptions(allow []string) []agentPlaneService {
+	var out []agentPlaneService
+	for _, s := range agentPlaneServices {
+		if !slices.Contains(allow, s.Namespace) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
 
 // DefaultOrgFenceAllowNamespaces is the default of the controller flag
 // --org-fence-allow-namespaces: the cluster resolver (kube-system) and the
@@ -1781,6 +1883,22 @@ spec:
                 - {{ .Slug | quote }}
 {{- range .OrgFenceAllowNamespaces }}
                 - {{ . | quote }}
+{{- end }}
+{{- range .FenceExemptions }}
+                - {{ .Namespace | quote }}
+{{- end }}
+{{- range .FenceExemptions }}
+        - matchExpressions:
+            - key: k8s:io.kubernetes.pod.namespace
+              operator: In
+              values:
+                - {{ .Namespace | quote }}
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+            - key: k8s:{{ .LabelKey }}
+              operator: NotIn
+              values:
+                - {{ .LabelValue | quote }}
 {{- end }}
     - toEntities:
         - host
@@ -2097,6 +2215,15 @@ type renderView struct {
 	// IncludedText states what plan-quota holds for the applications every
 	// Organization is given (includedCreditFor).
 	IncludedText string
+
+	// AIP-202. AgentPlane is agentPlaneServices, which the host-side policy
+	// opens; FenceExemptions the part the fence exempts (fenceExemptions);
+	// AgentRuntimeCallers and AgentRuntimeAPIPort the callers rule of the
+	// host-side policy.
+	AgentPlane          []agentPlaneService
+	FenceExemptions     []agentPlaneService
+	AgentRuntimeCallers []agentRuntimeCaller
+	AgentRuntimeAPIPort int
 }
 
 // limitRangeDefaults derives the per-container defaults the LimitRange seeds
@@ -2231,6 +2358,11 @@ func Render(in Inputs) (map[string][]byte, error) {
 		PlatformScopeReadRole: PlatformScopeReadRoleName,
 		CoreDNSText:           podOverheadText(corednsOverhead),
 		VClusterPodText:       podOverheadText(vclusterPodOverhead),
+
+		AgentPlane:          agentPlaneServices,
+		FenceExemptions:     fenceExemptions(in.OrgFenceAllowNamespaces),
+		AgentRuntimeCallers: agentRuntimeCallers,
+		AgentRuntimeAPIPort: agentRuntimeAPIPort,
 	}
 	if retired {
 		view.RetiredPlan = RetiredPlanFlexi
