@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T23:00:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T23:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9049](https://github.com/openova-io/openova/issues/9049) | FND-134 A conformance run runs the pull request's own catalyst-api image | Other |
 | [#9053](https://github.com/openova-io/openova/issues/9053) | NET-331 Port 80 answers the console host | Other |
 | [#9057](https://github.com/openova-io/openova/issues/9057) | CLD-068 A cloud adoption Workspace recovers after a plan that timed out | Other |
 | [#9058](https://github.com/openova-io/openova/issues/9058) | SEC-163 The secrets store's Jobs | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9392](https://github.com/openova-io/openova/issues/9392) | CLD-168 The catalyst API no longer copies the postgres hub Secrets that External | Other |
 | [#9394](https://github.com/openova-io/openova/issues/9394) | FND-037 Retire the shell verifier | Other |
 | [#9396](https://github.com/openova-io/openova/issues/9396) | AIP-320 Model access for a Sovereign that holds no login: backend kind upstream  | Other |
+| [#9399](https://github.com/openova-io/openova/issues/9399) | FND-166 Retire the ledger tooling | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T23:02 | [#9395](https://github.com/openova-io/openova/pull/9395) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:51 | [#9393](https://github.com/openova-io/openova/pull/9393) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:35 | [#9391](https://github.com/openova-io/openova/pull/9391) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:07 | [#9389](https://github.com/openova-io/openova/pull/9389) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T14:50 | [#9353](https://github.com/openova-io/openova/pull/9353) | #5416 | refactor(oidc-gate): the cookie secret of a gate comes from  |
 | 2026-11-30T13:58 | [#9352](https://github.com/openova-io/openova/pull/9352) | #7087 | docs(ledger): plan update |
 | 2026-11-30T12:39 | [#9343](https://github.com/openova-io/openova/pull/9343) | #7087 | docs(ledger): plan update |
-| 2026-11-30T14:42 | [#9342](https://github.com/openova-io/openova/pull/9342) | #9235 | test(gate): INF-G11 is required now that kit slot 64 fetches |
 
 ---
 
