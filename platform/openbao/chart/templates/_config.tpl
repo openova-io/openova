@@ -584,7 +584,7 @@ peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 namespace's seed Job writes through (secrets-lib `readers`): a list of
 {namespace: <the producing namespace>, readers: [<reader namespace>/<Secret
 name>, ...]}. Each entry renders policy secrets-birth-readers-<ns> and role
-secrets-birth-readers-<ns> (service account secrets-birth of <ns>, policies
+secrets-birth-readers-<ns> (the birth service accounts of <ns>, below; policies
 secrets-birth and that one), and its reader paths in the peer policy
 secrets-birth-peer-<ns>. A reader path has one writer. */ -}}
 {{- $readerOf := dict -}}
@@ -656,8 +656,14 @@ maxTTL, aud (the audience a service-account token must carry; none = any). */ -}
   (dict "name" "workload" "sa" "*" "ns" "*" "policies" (list "workload") "ttl" "15m" "max" "1h" "aud" "openbao")
   (dict "name" "eso-ns" "sa" "eso-reader" "ns" "*" "policies" (list "eso-ns") "ttl" "15m" "max" "1h")
   (dict "name" "tofu-state-mint" "sa" "eso-reader" "ns" "crossplane-system" "policies" (list "eso-ns" "tofu-state-mint") "ttl" "15m" "max" "1h")) -}}
-{{- /* SEC-200: the birth Job of any namespace (service account secrets-birth). */ -}}
-{{- $roles = append $roles (dict "name" "secrets-birth" "sa" "secrets-birth" "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- /* SEC-200: the birth Job of any namespace. Its service account is
+<release>-secrets-birth (secrets-lib names it per release, so several releases
+install into one namespace), or secrets-birth, the name of a release whose
+library came before. Kubernetes auth matches each bound name as a glob
+(path_login.go: strutil.StrListContainsGlob), so *-secrets-birth admits the
+first and no other name; the policies name the namespace, never the account. */ -}}
+{{- $birthSAs := list "secrets-birth" "*-secrets-birth" -}}
+{{- $roles = append $roles (dict "name" "secrets-birth" "sa" $birthSAs "ns" "*" "policies" (list "secrets-birth") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- /* INF-160: the runner Jobs (service accounts mr-*) and the operations
 controller of bp-machine-operations, both of namespace machine-ops. */ -}}
 {{- $roles = concat $roles (list
@@ -675,11 +681,11 @@ by its label (a selector, never a list of namespaces): one role per tier. */ -}}
 {{- $orgPolicies := list "secrets-birth" -}}
 {{- if $pt.peers }}{{ $orgPolicies = append $orgPolicies "org-birth" }}{{ end -}}
 {{- range $on.tiers -}}
-{{- $roles = append $roles (dict "name" (printf "org-birth-%s" .) "sa" "secrets-birth" "selector" (dict "matchLabels" (dict $on.label .)) "policies" $orgPolicies "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- $roles = append $roles (dict "name" (printf "org-birth-%s" .) "sa" $birthSAs "selector" (dict "matchLabels" (dict $on.label .)) "policies" $orgPolicies "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
 {{- /* SEC-225: the seed Job of a namespace of birthReaders, which writes through. */ -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}
-{{- $roles = append $roles (dict "name" (printf "secrets-birth-readers-%s" $rn) "sa" "secrets-birth" "ns" $rn "policies" (list "secrets-birth" (printf "secrets-birth-readers-%s" $rn)) "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- $roles = append $roles (dict "name" (printf "secrets-birth-readers-%s" $rn) "sa" $birthSAs "ns" $rn "policies" (list "secrets-birth" (printf "secrets-birth-readers-%s" $rn)) "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
 {{- /* SEC-180: the backup CronJob (templates/backup-snapshot.yaml), with a token
 for audience openbao; rendered with it, when backup.enabled. */ -}}

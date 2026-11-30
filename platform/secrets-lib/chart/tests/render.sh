@@ -48,8 +48,8 @@
 #       key; the joined value is born (Password, PushSecret) but renders no
 #       ExternalSecret; a copy carries both; the other region reads only;
 #   R14 seedFrom (SEC-226): each plan line of a seeded value has source
-#       seed:<Secret>/<key>; Role secrets-birth-seed grants get on exactly the
-#       Secrets of this region's plan, bound to secrets-birth; the Job gets an
+#       seed:<Secret>/<key>; Role fx-secrets-birth-seed grants get on exactly the
+#       Secrets of this region's plan, bound to fx-secrets-birth; the Job gets an
 #       API token (no audience) and the cluster CA; a plan without a seed
 #       renders none of it;
 #   R15 source external (SEC-228), primary of two regions and the other
@@ -79,10 +79,14 @@
 #   R20 perRelease (SEC-264), two releases blog-a and blog-b of one chart in
 #       acme, primary of two regions: each object and path of a per-release
 #       value (mounted, synced with join, copy and mountedCopies, seeded)
-#       carries <release>-<name>, exactly, and the two releases share only
-#       the namespace's objects and the value that is not per release; a
-#       joined value keeps its key; a name of 63 characters renders;
-#       perRelease false renders as no perRelease, byte for byte;
+#       carries <release>-<name>, exactly; each release renders its own
+#       birth identity (ServiceAccount <release>-secrets-birth, Role and
+#       RoleBinding <release>-secrets-birth-seed), so the two releases share
+#       no kind and name, only the plan line of the value that is not per
+#       release; a joined value keeps its key; names of 63 characters render
+#       (a value's, the ServiceAccount's, the seed Role's); perRelease false
+#       renders as no perRelease, byte for byte, and names only the birth
+#       identity per release;
 #   R21 pushToPeers (SEC-341), primary of two regions and the other region:
 #       in the primary every plan line reaches this region only and no Job
 #       names a peer; the shared seeded value goes to the peer by PushSecret
@@ -93,12 +97,14 @@
 #       with no activeDeadlineSeconds and a Secret volume that is not
 #       optional; a Job with a value to write keeps 1800 s (R2), the copy Job
 #       of R6 has none;
-#   F1-F92 every refused input fails the render with its message; F33 is a
+#   F1-F95 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
 #       external of SEC-228, F67 and F68 the seedFrom of a synced value, F69
 #       to F82 the readers of SEC-225, F83 to F88 the perRelease of SEC-264,
-#       F89 to F92 the pushToPeers of SEC-341.
+#       F89 to F92 the pushToPeers of SEC-341, F93 to F95 the birth identity
+#       per release (a ServiceAccount or seed Role name over 63 characters
+#       or not [a-z0-9-]).
 #
 # Tools: helm, grep, awk, diff. No yq: the acceptance job runs it as is.
 set -euo pipefail
@@ -218,7 +224,7 @@ doc "$TMP/r2.yaml" Job "$J2" > "$TMP/r2.job"
 r2=""
 [ "$(kinds "$TMP/r2.yaml")" = "ConfigMap=1 Job=1 ServiceAccount=1 " ] || r2="$r2 kinds($(kinds "$TMP/r2.yaml"))"
 [ "$(plan "$TMP/r2.yaml")" = "acme/sa/wordpress/db-password/e1 32 0 - self" ] || r2="$r2 plan($(plan "$TMP/r2.yaml"))"
-for l in '      serviceAccountName: secrets-birth' '      automountServiceAccountToken: false' \
+for l in '      serviceAccountName: fx-secrets-birth' '      automountServiceAccountToken: false' \
          '            - {name: BAO_ROLE, value: secrets-birth}' '            - {name: PEERS, value: ""}' \
          '                  audience: openbao' '          values: [3]' '      - action: FailJob' \
          '          args: ["/etc/secrets-birth/plan/birth.sh"]'; do
@@ -772,7 +778,7 @@ cat > "$TMP/r14.want" <<'EOF'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: secrets-birth-seed
+  name: fx-secrets-birth-seed
   namespace: "acme"
   labels:
     app.kubernetes.io/name: secrets-birth
@@ -785,7 +791,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: secrets-birth-seed
+  name: fx-secrets-birth-seed
   namespace: "acme"
   labels:
     app.kubernetes.io/name: secrets-birth
@@ -793,10 +799,10 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: secrets-birth-seed
+  name: fx-secrets-birth-seed
 subjects:
   - kind: ServiceAccount
-    name: secrets-birth
+    name: fx-secrets-birth
     namespace: "acme"
 EOF
 r14=""
@@ -805,7 +811,7 @@ J14="$(jobname "$TMP/r14.yaml")"
 [ "$(plan "$TMP/r14.yaml")" = "$(printf '%s\n' 'acme/shared/again/e1 32 0 seed:chargeback-master-key/other self' 'acme/shared/fresh/e1 32 0 - self' \
   'acme/sa/chargeback/master-key/e1 43 0 seed:chargeback-master-key/master-key self key' 'acme/shared/signing/e2 32 0 seed:old.signing/tls.key all')" ] \
   || r14="$r14 plan($(plan "$TMP/r14.yaml" | tr '\n' ';'))"
-{ doc "$TMP/r14.yaml" Role secrets-birth-seed; doc "$TMP/r14.yaml" RoleBinding secrets-birth-seed; } > "$TMP/r14.got"
+{ doc "$TMP/r14.yaml" Role fx-secrets-birth-seed; doc "$TMP/r14.yaml" RoleBinding fx-secrets-birth-seed; } > "$TMP/r14.got"
 diff -u "$TMP/r14.want" "$TMP/r14.got" || r14="$r14 role"
 [ "$(kinds "$TMP/r14.yaml")" = "ConfigMap=1 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r14="$r14 kinds($(kinds "$TMP/r14.yaml"))"
 doc "$TMP/r14.yaml" Job "$J14" > "$TMP/r14.job"
@@ -823,8 +829,8 @@ grep -qE 'seed_read|KUBE_|secrets-birth-seed|kube-root-ca' "$TMP/r2.yaml" && r14
 # The other region: its plan holds no shared value, so its Role names only its own seed.
 sed 's/^self: hw-a/self: hw-b/; s/^peers: \[hw-b\]/peers: [hw-a]/; s/^primary: true/primary: false/' "$TMP/r14.v" > "$TMP/r14b.v"
 r "$TMP/r14b.v" "$TMP/r14b.yaml" || r14="$r14 b-render"
-has "$TMP/r14b.yaml" Role secrets-birth-seed '    resourceNames: ["chargeback-master-key"]' || r14="$r14 b-role"
-[ -z "$r14" ] && pass "R14 seedFrom (SEC-226): plan sources seed:<Secret>/<key>; Role secrets-birth-seed (get on chargeback-master-key and old.signing only) bound to secrets-birth; the Job's API token and CA; the other region's Role names only its own seed; no seed, none of it" || fail "R14:$r14"
+has "$TMP/r14b.yaml" Role fx-secrets-birth-seed '    resourceNames: ["chargeback-master-key"]' || r14="$r14 b-role"
+[ -z "$r14" ] && pass "R14 seedFrom (SEC-226): plan sources seed:<Secret>/<key>; Role fx-secrets-birth-seed (get on chargeback-master-key and old.signing only) bound to ServiceAccount fx-secrets-birth (release fx); the Job's API token and CA; the other region's Role names only its own seed; no seed, none of it" || fail "R14:$r14"
 
 # ── R15 ─────────────────────────────────────────────────────────────────
 cat > "$TMP/r15.v" <<'EOF'
@@ -1008,7 +1014,7 @@ else
   for l in '            - {name: MOUNT, value: secret}' '            - {name: BAO_ROLE, value: secrets-birth}' \
            '            - {name: PEERS, value: "hw-b=http://openbao-hw-b.openbao.svc.cluster.local:8200"}' \
            '            - {name: KUBE_API, value: "https://kubernetes.default.svc"}' '            - {name: KUBE_NAMESPACE, value: "acme"}' \
-           '            - {name: kube, mountPath: /var/run/secrets/openova-birth-kube, readOnly: true}' '      serviceAccountName: secrets-birth' \
+           '            - {name: kube, mountPath: /var/run/secrets/openova-birth-kube, readOnly: true}' '      serviceAccountName: fx-secrets-birth' \
            '        app.kubernetes.io/name: secrets-birth' "            name: $S17"; do
     grep -qxF -- "$l" "$TMP/r17.seed" || r17="$r17 seed-job-line[$l]"
   done
@@ -1020,7 +1026,7 @@ else
   done
   has "$TMP/r17.yaml" ConfigMap "$S17" '  # <path under secret/> <length> <symbols> <source: - = new random value | empty = placeholder | seed:<Secret>/<key> = that key of that Secret, a new random value only when the Secret does not exist | file> <reach: all | self> [<key>, default password]' \
     || r17="$r17 seed-plan-comment"
-  has "$TMP/r17.yaml" Role secrets-birth-seed '    resourceNames: ["app-db","old-master","pdns-old"]' || r17="$r17 role"
+  has "$TMP/r17.yaml" Role fx-secrets-birth-seed '    resourceNames: ["app-db","old-master","pdns-old"]' || r17="$r17 role"
   # The seed Job runs the birth script of a plan with a seed (R14), the same text.
   scriptof "$TMP/r17.yaml" "$S17" > "$TMP/r17.sh"; scriptof "$TMP/r14.yaml" "$J14" > "$TMP/r14.sh"
   [ -s "$TMP/r17.sh" ] && grep -q 'seed_read() {' "$TMP/r17.sh" && cmp -s "$TMP/r17.sh" "$TMP/r14.sh" || r17="$r17 script"
@@ -1040,14 +1046,14 @@ else
   [ "$(kinds "$TMP/r17b.yaml")" = "ConfigMap=2 ExternalSecret=3 Job=2 Role=1 RoleBinding=1 ServiceAccount=1 " ] || r17="$r17 b-kinds($(kinds "$TMP/r17b.yaml"))"
   [ "$(planof "$TMP/r17b.yaml" "$S17B")" = 'openova/apps/acme/api-key/e2 32 0 seed:pdns-old/api-key self' ] || r17="$r17 b-seed-plan($(planof "$TMP/r17b.yaml" "$S17B" | tr '\n' ';'))"
   has "$TMP/r17b.yaml" Job "$S17B" '            - {name: PEERS, value: ""}' || r17="$r17 b-peers"
-  has "$TMP/r17b.yaml" Role secrets-birth-seed '    resourceNames: ["old-master","pdns-old"]' || r17="$r17 b-role"
+  has "$TMP/r17b.yaml" Role fx-secrets-birth-seed '    resourceNames: ["old-master","pdns-old"]' || r17="$r17 b-role"
   # Alone: a single seeded synced value renders the seed Job and no birth Job.
   printf 'generatedSecrets: {x: {delivery: synced, registerId: r, epoch: 1, seedFrom: {name: s, key: k}}}\n' > "$TMP/r17s.v"
   r "$TMP/r17s.v" "$TMP/r17s.yaml" || r17="$r17 s-render"
   [ "$(kinds "$TMP/r17s.yaml")" = "ConfigMap=1 ExternalSecret=1 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] && [ -z "$(jobname "$TMP/r17s.yaml")" ] \
     && [ "$(planof "$TMP/r17s.yaml" "$(seedname "$TMP/r17s.yaml")")" = 'openova/apps/acme/x/e1 32 0 seed:s/k self' ] || r17="$r17 alone($(kinds "$TMP/r17s.yaml"))"
 fi
-[ -z "$r17" ] && pass "R17 seedFrom on a synced value (SEC-254): no Password or PushSecret for it; Job secrets-seed-<hash> (mount secret, the API token, no Secret volume, the birth script of R14) writes openova/apps/acme/<name>/e<epoch> from seed:<Secret>/<key>, a shared value also to the peer; the birth Job keeps the mounted seed and the mounted copy; Role secrets-birth-seed names every seed; the ExternalSecrets are those of the unseeded values; the other region seeds only its own value; alone, only the seed Job" || fail "R17:$r17"
+[ -z "$r17" ] && pass "R17 seedFrom on a synced value (SEC-254): no Password or PushSecret for it; Job secrets-seed-<hash> (mount secret, the API token, no Secret volume, the birth script of R14) writes openova/apps/acme/<name>/e<epoch> from seed:<Secret>/<key>, a shared value also to the peer; the birth Job keeps the mounted seed and the mounted copy; Role fx-secrets-birth-seed names every seed; the ExternalSecrets are those of the unseeded values; the other region seeds only its own value; alone, only the seed Job" || fail "R17:$r17"
 
 # ── R18 ─────────────────────────────────────────────────────────────────
 # readers (SEC-225), the primary of two regions: a shared seeded value read in
@@ -1100,7 +1106,7 @@ else
     || r18="$r18 plan-comment"
   scriptof "$TMP/r18.yaml" "$S18" > "$TMP/r18.sh"
   for l in '    probe() {' '        reader:*)' '              r="$(put "$id" "$path" password "$v")"'; do grep -qxF -- "$l" "$TMP/r18.sh" || r18="$r18 script-line[$l]"; done
-  has "$TMP/r18.yaml" Role secrets-birth-seed '    resourceNames: ["old-local","old-plain","powerdns-api-credentials"]' || r18="$r18 role"
+  has "$TMP/r18.yaml" Role fx-secrets-birth-seed '    resourceNames: ["old-local","old-plain","powerdns-api-credentials"]' || r18="$r18 role"
   # Nothing renders in a reader's namespace: the reader's chart reads its own prefix.
   grep -qE '^  namespace: "?(external-dns|powerdns-admin|catalyst)"?$' "$TMP/r18.yaml" && r18="$r18 object-in-a-reader-namespace"
   # The same values without readers: the objects of every value but the seed
@@ -1109,7 +1115,7 @@ else
   grep -v -e '^    readers:' -e '^      - {namespace: ' "$TMP/r18.v" > "$TMP/r18n.v"
   r "$TMP/r18n.v" "$TMP/r18n.yaml" || r18="$r18 readerless-render"
   S18N="$(seedname "$TMP/r18n.yaml")"
-  for k in "ExternalSecret api-key" "ExternalSecret local" "ExternalSecret plain" "Role secrets-birth-seed" "RoleBinding secrets-birth-seed" "ServiceAccount secrets-birth"; do
+  for k in "ExternalSecret api-key" "ExternalSecret local" "ExternalSecret plain" "Role fx-secrets-birth-seed" "RoleBinding fx-secrets-birth-seed" "ServiceAccount fx-secrets-birth"; do
     doc "$TMP/r18.yaml" $k > "$TMP/r18.o"; doc "$TMP/r18n.yaml" $k > "$TMP/r18n.o"
     [ -s "$TMP/r18.o" ] && cmp -s "$TMP/r18.o" "$TMP/r18n.o" || r18="$r18 same[$k]"
   done
@@ -1155,7 +1161,7 @@ for rel in blog-a blog-b; do
   f="$TMP/r20${rel#blog-}.yaml"
   want="$(printf '%s\n' 'ConfigMap secrets-birth-H' 'ConfigMap secrets-seed-H' "ExternalSecret \"$rel-db-uri\"" "ExternalSecret $rel-db-owner" "ExternalSecret $rel-seeded" \
     'Job secrets-birth-H' 'Job secrets-seed-H' "Password $rel-db-owner-e2" "Password $rel-salt-e1" "PushSecret $rel-db-owner-e2" "PushSecret $rel-salt-e1" \
-    'Role secrets-birth-seed' 'RoleBinding secrets-birth-seed' 'ServiceAccount secrets-birth' | LC_ALL=C sort)"
+    "Role $rel-secrets-birth-seed" "RoleBinding $rel-secrets-birth-seed" "ServiceAccount $rel-secrets-birth" | LC_ALL=C sort)"
   [ "$(names "$f")" = "$want" ] || r20="$r20 $rel-names($(names "$f" | tr '\n' ';'))"
   want="$(printf '%s\n' "acme/sa/wordpress/$rel-db-owner/e2 0 0 /etc/secrets-birth/copy-0/password self" "acme/sa/wordpress/$rel-db-password/e1 32 0 - all" \
     'acme/shared/site-key/e1 32 0 - all' "openova/apps/acme/$rel-seeded/e1 32 0 seed:old/k all")"
@@ -1174,12 +1180,26 @@ done
 sed 's/perRelease: true/perRelease: false/' "$TMP/r20.v" > "$TMP/r20f.v"; sed 's/, perRelease: true//' "$TMP/r20.v" > "$TMP/r20n.v"
 REL=blog-a r "$TMP/r20f.v" "$TMP/r20f.yaml"; REL=blog-a r "$TMP/r20n.v" "$TMP/r20n.yaml"
 diff -q "$TMP/r20f.yaml" "$TMP/r20n.yaml" >/dev/null || r20="$r20 false-differs"
-names "$TMP/r20n.yaml" | grep -qxF 'ExternalSecret db-owner' && ! grep -q blog-a "$TMP/r20n.yaml" || r20="$r20 unprefixed($(names "$TMP/r20n.yaml" | tr '\n' ';'))"
-# The longest per-release name renders: 51 + 1 + 11 = 63 characters (F84 is 64).
-L52="$(printf '%052d' 0 | tr 0 a)"; L51="${L52%a}"
-printf 'generatedSecrets: {db-password: {delivery: mounted, epoch: 1, scope: shared, perRelease: true}}\n' > "$TMP/r20l.v"
-REL="$L51" r "$TMP/r20l.v" "$TMP/r20l.yaml" && [ "$(plan "$TMP/r20l.yaml")" = "acme/shared/$L51-db-password/e1 32 0 - self" ] || r20="$r20 sixty-three($(cat "$TMP/r20l.yaml.err"))"
-[ -z "$r20" ] && pass "R20 perRelease: every object and path of a per-release value carries <release>-<name> for blog-a and for blog-b, a joined value keeps its key, the value that is not per release is the namespace's; 63 characters render; perRelease false is no perRelease" || fail "R20:$r20"
+# Without perRelease only the birth identity carries the release: ServiceAccount
+# blog-a-secrets-birth (the Jobs' account and the binding's subject), Role and
+# RoleBinding blog-a-secrets-birth-seed.
+names "$TMP/r20n.yaml" | grep -qxF 'ExternalSecret db-owner' && [ "$(grep -v -E '^ *(name|serviceAccountName): blog-a-secrets-birth(-seed)?$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
+  && [ "$(grep -c -E '^ *(name|serviceAccountName): blog-a-secrets-birth(-seed)?$' "$TMP/r20n.yaml")" = 7 ] || r20="$r20 unprefixed($(names "$TMP/r20n.yaml" | tr '\n' ';'))"
+# The two releases share no kind and name (two releases install into one
+# namespace); the names as rendered, each hash in full.
+rawnames() { awk '/^---/ { m = 0; k = "" } /^kind: / { k = $2 } /^metadata:/ { m = 1 } m && /^  name: / { print k " " $2; m = 0 }' "$1" | LC_ALL=C sort; }
+rawnames "$TMP/r20a.yaml" > "$TMP/r20a.names"; rawnames "$TMP/r20b.yaml" > "$TMP/r20b.names"
+[ -s "$TMP/r20a.names" ] && [ -z "$(LC_ALL=C comm -12 "$TMP/r20a.names" "$TMP/r20b.names")" ] || r20="$r20 shared($(LC_ALL=C comm -12 "$TMP/r20a.names" "$TMP/r20b.names" | tr '\n' ';'))"
+# The longest per-release names render: 49 + 1 + 13 = 63 characters, the value's
+# and the ServiceAccount's <release>-secrets-birth (F84 and F93 are 64).
+L52="$(printf '%052d' 0 | tr 0 a)"; L51="${L52%a}"; L50="${L51%a}"; L49="${L50%a}"; L45="${L49%aaaa}"; L44="${L45%a}"
+printf 'generatedSecrets: {db-password-x: {delivery: mounted, epoch: 1, scope: shared, perRelease: true}}\n' > "$TMP/r20l.v"
+REL="$L49" r "$TMP/r20l.v" "$TMP/r20l.yaml" && [ "$(plan "$TMP/r20l.yaml")" = "acme/shared/$L49-db-password-x/e1 32 0 - self" ] \
+  && has "$TMP/r20l.yaml" ServiceAccount "$L49-secrets-birth" "  name: $L49-secrets-birth" || r20="$r20 sixty-three($(cat "$TMP/r20l.yaml.err"))"
+# With a seed the Role <release>-secrets-birth-seed is the longest: 44 + 1 + 18 = 63 (F94 is 64).
+printf 'generatedSecrets: {x: {delivery: mounted, epoch: 1, scope: shared, seedFrom: {name: a, key: b}}}\n' > "$TMP/r20s.v"
+REL="$L44" r "$TMP/r20s.v" "$TMP/r20s.yaml" && has "$TMP/r20s.yaml" RoleBinding "$L44-secrets-birth-seed" "    name: $L44-secrets-birth" || r20="$r20 sixty-three-seed($(cat "$TMP/r20s.yaml.err"))"
+[ -z "$r20" ] && pass "R20 perRelease: every object and path of a per-release value carries <release>-<name> for blog-a and for blog-b, a joined value keeps its key, the value that is not per release is in each release's plan; the birth identity is each release's own (ServiceAccount <release>-secrets-birth, Role and RoleBinding <release>-secrets-birth-seed), so the two releases share no kind and name; 63 characters render; perRelease false is no perRelease and names only the birth identity per release" || fail "R20:$r20"
 
 # ── R21 ─────────────────────────────────────────────────────────────────
 # pushToPeers (SEC-341), the primary of two regions: a shared seeded value
@@ -1434,6 +1454,12 @@ REL=blog.a refused F85 'generatedSecrets.x: the per-release name "blog.a-x" must
 refused F86 'generatedSecrets.a: the per-release name "fx-a" is the name of a value of this chart' "generatedSecrets: {a: {$M, perRelease: true}, fx-a: {$M}}"
 refused F87 "generatedSecrets.x: readers is not for a per-release value (perRelease): a reader's path has one value" "generatedSecrets: {x: {$D, perRelease: true, readers: [{$RD}]}}"
 REL="$L51" refused F88 "copies[0]: the per-release name \"$L51-db-uri-copy2\" must be at most 63 characters" "generatedSecrets: {x: {$S, perRelease: true, copies: [{name: db-uri-copy2}]}}"
+# The birth identity is per release: a release name of 50 makes ServiceAccount
+# <release>-secrets-birth 64 characters, of 45 with a seed Role
+# <release>-secrets-birth-seed 64 (R20 renders 49 and 44).
+REL="$L50" refused F93 "ServiceAccount <release>-secrets-birth: the per-release name \"$L50-secrets-birth\" must be at most 63 characters of [a-z0-9-] (a DNS label)" "generatedSecrets: {x: {$M}}"
+REL="$L45" refused F94 "Role <release>-secrets-birth-seed: the per-release name \"$L45-secrets-birth-seed\" must be at most 63 characters of [a-z0-9-] (a DNS label)" "generatedSecrets: {x: {$M, seedFrom: {name: a, key: b}}}"
+REL=blog.a refused F95 'ServiceAccount <release>-secrets-birth: the per-release name "blog.a-secrets-birth" must be at most 63 characters of [a-z0-9-]' "generatedSecrets: {x: {$M}}"
 # SEC-341: pushToPeers. A shared seeded value goes to the peers from its own Secret, key password.
 P='pushToPeers: true'
 refused F89 "openova.generatedSecrets: pushToPeers must be true or false" "$(printf 'pushToPeers: "yes"\ngeneratedSecrets: {x: {%s}}' "$D")"

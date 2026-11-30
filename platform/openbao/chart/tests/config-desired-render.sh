@@ -52,9 +52,18 @@
 #   C10 SEC-225 (shell, yq and jq): each entry of birthReaders renders policy
 #       secrets-birth-readers-<ns> (create, nothing else, at each reader path
 #       below openova/apps/) before role secrets-birth-readers-<ns> (service
-#       account secrets-birth of <ns>, audience openbao, policies
-#       secrets-birth and that one, 15m / 1h); role secrets-birth is
-#       unchanged; with peers, secrets-birth-peer-<ns> also creates at those
+#       accounts secrets-birth and *-secrets-birth of <ns>, audience
+#       openbao, policies secrets-birth and that one, 15m / 1h); role
+#       secrets-birth binds the same names in every namespace, and every
+#       birth role (secrets-birth, secrets-birth-readers-<ns>,
+#       org-birth-<tier>) admits the per-release accounts of secrets-lib
+#       (fx-secrets-birth, bp-stalwart-tenant-secrets-birth) and the name
+#       before (secrets-birth) and refuses every other name (eso-reader,
+#       default, secrets-birth-x, secrets-birthday, x-secrets-birth-seed),
+#       matched as OpenBao 2.7.2 matches them (go-glob: `*` is any run of
+#       characters, nothing else is special; the shell's case does the same
+#       for names and patterns of [a-z0-9*-] alone, which is checked);
+#       with peers, secrets-birth-peer-<ns> also creates at those
 #       paths and a namespace without readers keeps its two lines; the
 #       default renders none; the render refuses a value that is not a list,
 #       a bad or repeated namespace, an entry without readers, a reader that
@@ -368,12 +377,34 @@ printf 'path "secret/data/openova/apps/catalyst/powerdns-api-credentials/*" {\n 
 printf 'path "mounted/data/acme/*" {\n  capabilities = ["create"]\n}\npath "secret/data/openova/apps/acme/*" {\n  capabilities = ["create"]\n}\n' > "$TMP/want-peer-acme.hcl"
 check "C10 policy secrets-birth-readers-powerdns: create, and nothing else, at each of its reader paths" \
   same_policy "$TMP/readers.yaml" secrets-birth-readers-powerdns "$TMP/want-readers.hcl"
-check "C10 role secrets-birth-readers-powerdns binds secrets-birth of powerdns, audience openbao, policies secrets-birth and secrets-birth-readers-powerdns, 15m / 1h" \
-  same_role "$TMP/readers.yaml" secrets-birth-readers-powerdns '{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespaces":["powerdns"],"max_ttl":"1h","policies":["secrets-birth","secrets-birth-readers-powerdns"],"ttl":"15m"}'
+check "C10 role secrets-birth-readers-powerdns binds secrets-birth and *-secrets-birth of powerdns, audience openbao, policies secrets-birth and secrets-birth-readers-powerdns, 15m / 1h" \
+  same_role "$TMP/readers.yaml" secrets-birth-readers-powerdns '{"audience":"openbao","bound_service_account_names":["secrets-birth","*-secrets-birth"],"bound_service_account_namespaces":["powerdns"],"max_ttl":"1h","policies":["secrets-birth","secrets-birth-readers-powerdns"],"ttl":"15m"}'
 check "C10 one policy and one role per producing namespace, each policy before the roles" \
   test "$(ops_named "$TMP/readers.yaml" secrets-birth-readers-)" = "$(printf 'write sys/policies/acl/secrets-birth-readers-keycloak\nwrite sys/policies/acl/secrets-birth-readers-powerdns\nwrite auth/kubernetes/role/secrets-birth-readers-keycloak\nwrite auth/kubernetes/role/secrets-birth-readers-powerdns')"
 check "C10 role secrets-birth keeps every namespace and its one policy" \
-  same_role "$TMP/readers.yaml" secrets-birth '{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}'
+  same_role "$TMP/readers.yaml" secrets-birth '{"audience":"openbao","bound_service_account_names":["secrets-birth","*-secrets-birth"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}'
+# admits <render> <role> <name>: the role's bound names admit the service
+# account name as OpenBao 2.7.2 does (path_login.go: one "*" alone admits any
+# name, else strutil.StrListContainsGlob, go-glob). Names and patterns are of
+# [a-z0-9*-] alone, where the shell's case matches as go-glob.
+admits() {
+  local p
+  while IFS= read -r p; do
+    case "$p" in *[!a-z0-9*-]*|'') return 2 ;; esac
+    # shellcheck disable=SC2254
+    case "$3" in $p) return 0 ;; esac
+  done < <(desired "$1" "auth.kubernetes.role.$2.json" | jq -r '.bound_service_account_names[]')
+  return 1
+}
+birth_names() {  # $1 render, $2 role: admits the per-release and old names, refuses the others
+  local n
+  for n in fx-secrets-birth bp-stalwart-tenant-secrets-birth secrets-birth; do admits "$1" "$2" "$n" || return 1; done
+  for n in eso-reader default secrets-birth-x secrets-birthday x-secrets-birth-seed; do
+    if admits "$1" "$2" "$n"; then return 1; elif [ $? -ne 1 ]; then return 1; fi
+  done
+}
+check "C10 roles secrets-birth, secrets-birth-readers-powerdns and org-birth-org admit fx-secrets-birth, bp-stalwart-tenant-secrets-birth and secrets-birth, and refuse eso-reader, default, secrets-birth-x, secrets-birthday and x-secrets-birth-seed" \
+  test "$(birth_names "$TMP/readers.yaml" secrets-birth && echo y)$(birth_names "$TMP/readers.yaml" secrets-birth-readers-powerdns && echo y)$(birth_names "$TMP/default.yaml" org-birth-org && echo y)" = yyy
 check "C10 two regions: the peer policy secrets-birth-peer-powerdns also creates at its reader paths; acme, without readers, keeps its two lines" \
   test "$(same_policy "$TMP/readers2.yaml" secrets-birth-peer-powerdns "$TMP/want-peer-readers.hcl" && echo y)$(same_policy "$TMP/readers2.yaml" secrets-birth-peer-acme "$TMP/want-peer-acme.hcl" && echo y)" = yy
 check "C10 the default renders no reader policy or role" test -z "$(ops_named "$TMP/default.yaml" secrets-birth-readers)"

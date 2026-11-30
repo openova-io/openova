@@ -14,7 +14,7 @@
 #      jwt-refresh-secret from key password of
 #      mounted/data/org-services/sa/auth/jwt-refresh-secret/e1, no secretObjects.
 #   4. The birth Job of platform/secrets-lib runs in org-services as
-#      secrets-birth and its plan holds the one line that writes that path
+#      <release>-secrets-birth and its plan holds the one line that writes that path
 #      (mounted/ + the line's path): 64 characters, no symbols, this region only.
 #      (That OpenBao admits this Job: platform/plane-isolation/chart/tests/
 #      openbao-birth-ingress.sh.)
@@ -93,7 +93,7 @@ check "3 its spec is provider and parameters only: no secretObjects" \
   "$(q "${spc}"' | .[0].spec | keys | sort | join(",")' "${f}")" "parameters,provider"
 
 check "4 one birth Job in org-services" "$(q "${job}"' | length' "${f}")" 1
-check "4 the Job runs as secrets-birth" "$(q "${job}"' | .[0].spec.template.spec.serviceAccountName' "${f}")" secrets-birth
+check "4 the Job runs as smoke-secrets-birth (the release's)" "$(q "${job}"' | .[0].spec.template.spec.serviceAccountName' "${f}")" smoke-secrets-birth
 check "4 the plan writes the e1 path: 64 characters, no symbols, a new random value, this region" \
   "$(q "${plan}" "${f}")" "org-services/sa/auth/jwt-refresh-secret/e1 64 0 - self"
 check "4 the plan's path is the object's path" "mounted/data/$(q "${plan}" "${f}" | cut -d' ' -f1)" "${path1}"

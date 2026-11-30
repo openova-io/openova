@@ -33,7 +33,7 @@ dependencies:
 
 **`namespace`** (SEC-217) — the namespace of every value and of every object
 the template renders for it: the Password, PushSecret and ExternalSecret,
-the birth Job, its ServiceAccount `secrets-birth` and plan ConfigMap, the
+the birth Job, its ServiceAccount `<release>-secrets-birth` and plan ConfigMap, the
 paths `mounted/<ns>/...` and `openova/apps/<ns>/...`, and the peer roles
 `secrets-birth-<ns>` and `openbao-peer-birth-<ns>`. Absent or null: the
 release's namespace. A chart whose reader runs in another namespace names
@@ -88,7 +88,7 @@ generatedSecrets:
 ```
 
 - **mounted** — no Secret, ExternalSecret or PushSecret. The birth Job
-  (`secrets-birth-<hash of the plan>`, service account `secrets-birth`,
+  (`secrets-birth-<hash of the plan>`, service account `<release>-secrets-birth`,
   OpenBao role `secrets-birth`) writes the value at
   `mounted/<ns>/sa/<sa>/<name>/e<epoch>` or `mounted/<ns>/shared/<name>/e<epoch>`
   with create-only rights. A shared value is written by the primary region's
@@ -118,11 +118,11 @@ generatedSecrets:
   is never read against the Secret or replaced. A Secret without the key, an
   empty value, a value that is not printable ASCII and any other answer of the
   API (a 403 too) fail the run before anything is written (exit 1), never a
-  random value. The Job reads as its ServiceAccount `secrets-birth`, with a
+  random value. The Job reads as its ServiceAccount `<release>-secrets-birth`, with a
   projected token of the API's audience and the cluster CA
-  (`kube-root-ca.crt`); Role `secrets-birth-seed` grants `get` on exactly the
+  (`kube-root-ca.crt`); Role `<release>-secrets-birth-seed` grants `get` on exactly the
   Secrets its plan names (`resourceNames`) and RoleBinding
-  `secrets-birth-seed` binds it. The value passes only through pipes and the
+  `<release>-secrets-birth-seed` binds it. The value passes only through pipes and the
   Job's memory directory: never an argument, the environment or the log. A
   plan without a seed renders none of this, and the same script. Raising the
   epoch of a seeded value writes the Secret's value again at the new path
@@ -177,7 +177,7 @@ generatedSecrets:
   exist, a value the store holds never read against it or replaced). No
   Password and no PushSecret: a PushSecret beside it could write a random
   value first. The seed Job `secrets-seed-<hash of its plan>` (the birth
-  script, mount `secret/`, the same ServiceAccount, Role `secrets-birth-seed`
+  script, mount `secret/`, the same ServiceAccount, Role `<release>-secrets-birth-seed`
   and API token) is the value's one writer, create-only, at
   `openova/apps/<ns>/<name>/e<epoch>` (key `password`): here, and for a
   shared value of the primary in every peer through the peer trust (role
@@ -237,10 +237,23 @@ generatedSecrets:
   name is at most 63 characters of `[a-z0-9-]` (a DNS label; a Helm release
   name may hold 53 characters and dots) and is no other value's name. `readers` is
   refused: a reader's path has one value. Not per release: `serviceAccount`,
-  `seedFrom` and the namespace's own objects (ServiceAccount
-  `secrets-birth`, Role and RoleBinding `secrets-birth-seed`, the stores),
-  which two releases in one namespace both render and Helm lets one release
-  own. Absent or `false`: as before, byte for byte.
+  `seedFrom` and the stores (`openova.secretStores`). Absent or `false`: as
+  before, byte for byte.
+- **The birth identity is always per release**: ServiceAccount
+  `<release>-secrets-birth` (the birth and seed Jobs run as it) and, with a
+  seed, Role and RoleBinding `<release>-secrets-birth-seed`, whatever
+  `perRelease` says, so several releases that use the library install into
+  one namespace (an Organization's: `bp-stalwart-tenant` and each
+  Application release beside it). Helm refuses to install an object another
+  release owns; a fixed name made the second release fail. Each name is at
+  most 63 characters of `[a-z0-9-]` (`openova.secretsReleaseName`): a
+  release name of at most 49 characters, 44 with a seed, and no dot.
+  bp-openbao's birth roles (`secrets-birth`, `secrets-birth-readers-<ns>`,
+  `org-birth-<tier>`) bind the service accounts `secrets-birth` (a release
+  whose library came before) and `*-secrets-birth`; Kubernetes auth matches
+  each as a glob. The Job's name hashes its ServiceAccount too: an upgrade
+  that renames the account runs a new Job (a Job's template cannot change in
+  place), which writes nothing the store already holds.
 
 ```yaml
 generatedSecrets:
@@ -386,7 +399,12 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   external of SEC-228; R17, F45, F67 and F68 the seedFrom of a synced value
   (SEC-254); R18 and F69 to F82 the readers of SEC-225; R20 and F83 to F88
   the perRelease of SEC-264; R21 and F89 to F92 the pushToPeers of SEC-341
-  and the birth Job that only copies.
+  and the birth Job that only copies; R20 and F93 to F95 the birth identity
+  per release.
+- `chart/tests/one-namespace.sh` — four releases in one namespace (two of a
+  per-release fixture, `bp-stalwart-tenant`, `bp-powerdns-admin`): no kind
+  and name twice, and each Job runs as its release's own ServiceAccount,
+  bound by its own Role and RoleBinding.
 - `chart/tests/eso-takeover/run.sh <work directory>` — fact X3 (above):
   `x3_test.go` (T1 to T6) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again

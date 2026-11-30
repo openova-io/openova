@@ -83,9 +83,12 @@
 # (login-jwt) instead of Kubernetes TokenReview (there is no API server here;
 # the login request has the same shape); L10 reads its Secrets from a KV
 # mount at the API's path (below), over plain HTTP, so the CA is not used. The Job's stand-in role carries the
-# policies of the rendered role secrets-birth and maps the token's claims to
-# the alias metadata service_account_namespace and service_account_name, as
-# Kubernetes auth does (the same stand-in as tests/e2e/bp-openbao-config-live.sh).
+# policies of the rendered role secrets-birth, binds its service account
+# names as globs (bound_claims_type glob; the Job's token names the rendered
+# Job's account, fx-secrets-birth, and L3 shows another name refused) and maps
+# the token's claims to the alias metadata service_account_namespace and
+# service_account_name, as Kubernetes auth does (the same stand-in as
+# tests/e2e/bp-openbao-config-live.sh).
 #
 # Tools: bash, helm, jq, openssl, curl, wget, tar. The bao binary: BAO_BIN,
 # else the OpenBao release tarball of OPENBAO_VERSION (the version the
@@ -175,6 +178,11 @@ envof() { sed -n "s/^ *- {name: $1, value: \"\{0,1\}\([^\"}]*\)\"\{0,1\}}\$/\1/p
 [ "$(envof PEER_OIDC_ROLE)" = openbao-peer-birth-acme ] && [ "$(envof PEER_ROLE)" = secrets-birth-acme ] && [ "$(envof BAO_ROLE)" = secrets-birth ] \
   || die "the rendered Job does not name roles secrets-birth, secrets-birth-acme and openbao-peer-birth-acme"
 [ "$(envof PEERS)" = "$B=$(host "$B")" ] || die "the rendered Job does not name peer $B: $(envof PEERS)"
+# jobsa <render>: the account of the render's birth or seed Job, which
+# secrets-lib names per release, <release>-secrets-birth; the Job's token names it.
+jobsa() { sed -n 's/^      serviceAccountName: //p' "$1" | head -n 1; }
+JOBSA="$(jobsa "$TMP/fx.yaml")"
+[ "$JOBSA" = fx-secrets-birth ] || die "the rendered Job of release fx runs as '$JOBSA', not fx-secrets-birth"
 # The same chart, still released in acme, with the namespace input org-services (L9).
 FX9="$TMP/fx9"; cp -R "$FX" "$FX9"
 printf 'namespace: org-services\ngeneratedSecrets:\n  auth-signing: {delivery: mounted, epoch: 1, serviceAccount: auth, sharedAcrossRegions: false}\n' > "$FX9/values.yaml"
@@ -288,15 +296,18 @@ done
 setup "$AURL" "$TMP/desired-A"; setup "$BURL" "$TMP/desired-B"
 reconcile "$AURL" "$TMP/desired-A"; reconcile "$BURL" "$TMP/desired-B"; reconcile "$AURL" "$TMP/desired-A"
 curl -sf "${RT[@]}" "$BURL/v1/auth/jwt-peer-$A/role/secrets-birth-acme" >/dev/null || die "B's reconciler did not write role secrets-birth-acme on jwt-peer-$A"
-pols="$(jq -c .policies "$TMP/desired-A/auth.kubernetes.role.secrets-birth.json")"
-curl -sf "${RT[@]}" -X POST -o /dev/null -d "{\"role_type\":\"jwt\",\"user_claim\":\"sub\",\"bound_audiences\":[\"openbao-live\"],\"bound_claims\":{\"/kubernetes.io/sa\":\"secrets-birth\"},\"claim_mappings\":{\"/kubernetes.io/namespace\":\"service_account_namespace\",\"/kubernetes.io/sa\":\"service_account_name\"},\"token_policies\":$pols,\"token_ttl\":\"15m\"}" \
-  "$AURL/v1/auth/login-jwt/role/secrets-birth" || die "the stand-in role secrets-birth was refused"
+# The stand-in of the rendered role secrets-birth: its policies, and its
+# service account names matched as globs, as Kubernetes auth matches them.
+jq -c '{role_type: "jwt", user_claim: "sub", bound_audiences: ["openbao-live"], token_policies: .policies, token_ttl: "15m",
+  bound_claims_type: "glob", bound_claims: {"/kubernetes.io/sa": .bound_service_account_names},
+  claim_mappings: {"/kubernetes.io/namespace": "service_account_namespace", "/kubernetes.io/sa": "service_account_name"}}' "$TMP/desired-A/auth.kubernetes.role.secrets-birth.json" \
+  | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/login-jwt/role/secrets-birth" || die "the stand-in role secrets-birth was refused"
 
 # run <namespace> <log> [PEERS] -> the exit code of one birth run in region A;
 # its role, region and mount are those of the Job of FXY (default fx.yaml)
 run() {
   local rc=0 peers="${3:-$B=$BURL}" fxy="${FXY:-$TMP/fx.yaml}"
-  mkdir -p "$TMP/work"; mint "$1" secrets-birth > "$TMP/job.jwt"
+  mkdir -p "$TMP/work"; mint "$1" "$(jobsa "$fxy")" > "$TMP/job.jwt"
   BAO_ADDR="$AURL" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE="$(envof BAO_ROLE "$fxy")" JWT_FILE="$TMP/job.jwt" \
     SELF_REGION="$(envof SELF_REGION "$fxy")" PEERS="$peers" PEER_ROLE="secrets-birth-$1" PEER_OIDC_ROLE="openbao-peer-birth-$1" \
     PLAN_FILE="${PLAN:-$TMP/plan}" WORK_DIR="$TMP/work" MOUNT="$(envof MOUNT "$fxy")" timeout 120 sh "${BIRTH:-$TMP/birth.sh}" > "$2" 2>&1 || rc=$?
@@ -332,11 +343,12 @@ else fail "L2 rc=$rc: $(tr '\n' ' ' < "$TMP/run2.log")"; fi
 # ── L3 ────────────────────────────────────────────────────────────────────
 login() { curl -s -X POST -d "{\"role\":\"$2\",\"jwt\":\"$3\"}" "$1" | jq -r '.auth.client_token // empty'; }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
-ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birth)")"
+ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme "$JOBSA")")"
 idt="$(curl -s -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-acme" | jq -r '.data.token // empty')"
 tb="$(login "$BURL/v1/auth/jwt-peer-$A/login" secrets-birth-acme "$idt")"
 l3=""
 [ -n "$ta" ] && [ -n "$tb" ] || l3="$l3 login(A=${ta:+ok} B=${tb:+ok})"
+[ -z "$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birthday)")" ] || l3="$l3 another-account-logs-in"
 [ "$(code -H "X-Vault-Token: $ta" "$AURL/v1/mounted/data/$TOK")" = 403 ] || l3="$l3 A-read"
 [ "$(code -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-other2")" = 403 ] || l3="$l3 A-mints-other2"
 [ "$(code -H "X-Vault-Token: $tb" "$BURL/v1/mounted/data/$TOK")" = 403 ] || l3="$l3 B-read"
@@ -346,7 +358,7 @@ l3=""
 [ "$(code -H "X-Vault-Token: $tb" -X POST -d '{"data":{"password":"x"}}' "$BURL/v1/mounted/data/other/shared/x/e1")" = 403 ] || l3="$l3 B-other-namespace"
 [ "$(code -H "X-Vault-Token: $tb" -X POST -d '{"data":{"password":"x"}}' "$BURL/v1/mounted/data/acme/shared/probe/e1")" = 200 ] || l3="$l3 B-create"
 [ "$(rd "$BURL" $TOK)" = "$va" ] || l3="$l3 B-value-changed"
-[ -z "$l3" ] && pass "L3 rights: A's token reads no value and mints no other namespace's token; B's create-only role creates below acme/ and is refused read, overwrite, list, metadata and another namespace" || fail "L3:$l3"
+[ -z "$l3" ] && pass "L3 rights: account fx-secrets-birth logs in, secrets-birthday does not; A's token reads no value and mints no other namespace's token; B's create-only role creates below acme/ and is refused read, overwrite, list, metadata and another namespace" || fail "L3:$l3"
 
 # ── L4 ────────────────────────────────────────────────────────────────────
 curl -sf "${RT[@]}" -X DELETE "$BURL/v1/mounted/metadata/$TOK" >/dev/null
@@ -529,7 +541,7 @@ for r in A B; do
   [ -n "$te" ] && [ "$(curl -s -H "X-Vault-Token: $te" "$u/v1/secret/data/$D11" | jq -r '.data.data.password // empty')" = "$SEED11" ] || l11="$l11 eso-read-$r"
 done
 # The Job's rights below secret/: in A its own token, in B the peer trust's.
-ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birth)")"
+ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme "$JOBSA")")"
 idt="$(curl -s -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-acme" | jq -r '.data.token // empty')"
 tb="$(login "$BURL/v1/auth/jwt-peer-$A/login" secrets-birth-acme "$idt")"
 [ -n "$ta" ] && [ -n "$tb" ] || l11="$l11 login(A=${ta:+ok} B=${tb:+ok})"
@@ -564,7 +576,7 @@ L12=openova/apps/acme/local-key/e1; C12=openova/apps/catalyst/acme-local/e1
 rr="$TMP/desired-A/auth.kubernetes.role.secrets-birth-readers-acme.json"
 [ -s "$rr" ] || die "the desired state of A has no role secrets-birth-readers-acme"
 jq -c '{role_type: "jwt", user_claim: "sub", bound_audiences: ["openbao-live"], token_policies: .policies, token_ttl: "15m",
-  bound_claims: {"/kubernetes.io/sa": .bound_service_account_names, "/kubernetes.io/namespace": .bound_service_account_namespaces},
+  bound_claims_type: "glob", bound_claims: {"/kubernetes.io/sa": .bound_service_account_names, "/kubernetes.io/namespace": .bound_service_account_namespaces},
   claim_mappings: {"/kubernetes.io/namespace": "service_account_namespace", "/kubernetes.io/sa": "service_account_name"}}' "$rr" \
   | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/login-jwt/role/secrets-birth-readers-acme" || die "the stand-in role secrets-birth-readers-acme was refused"
 names12="$(sed -n 's/^    resourceNames: //p' "$TMP/fx12.yaml" | jq -r '.[]' | tr '\n' ' ')"
@@ -596,12 +608,12 @@ for r in A B; do
   [ "$(code -H "X-Vault-Token: $te" "$u/v1/secret/data/$P12")$(code -H "X-Vault-Token: $te" "$u/v1/secret/data/$Y12")" = 403403 ] || l12="$l12 reader-reads-another-prefix-$r"
 done
 # The Job's rights at a reader's path: create, and nothing else; the grant is the reader role's alone.
-ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint acme secrets-birth)")"
+ta="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint acme "$JOBSA")")"
 idt="$(curl -s -H "X-Vault-Token: $ta" "$AURL/v1/identity/oidc/token/openbao-peer-birth-acme" | jq -r '.data.token // empty')"
 tb="$(login "$BURL/v1/auth/jwt-peer-$A/login" secrets-birth-acme "$idt")"
-tp="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme secrets-birth)")"
+tp="$(login "$AURL/v1/auth/login-jwt/login" secrets-birth "$(mint acme "$JOBSA")")"
 [ -n "$ta" ] && [ -n "$tb" ] && [ -n "$tp" ] || l12="$l12 login(A=${ta:+ok} B=${tb:+ok} plain=${tp:+ok})"
-[ -z "$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint other2 secrets-birth)")" ] || l12="$l12 another-namespace-logs-in"
+[ -z "$(login "$AURL/v1/auth/login-jwt/login" secrets-birth-readers-acme "$(mint other2 "$JOBSA")")" ] || l12="$l12 another-namespace-logs-in"
 rights12() {  # $1 region $2 address $3 token
   [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/data/$X12")" = 403 ] || l12="$l12 $1-reads"
   [ "$(code -H "X-Vault-Token: $3" "$2/v1/secret/metadata/$X12")" = 403 ] || l12="$l12 $1-metadata"
@@ -646,13 +658,13 @@ l13=""
 [ "$(cat "$TMP/plan13-blog-a")" = "$P13A 32 0 - all" ] && [ "$(cat "$TMP/plan13-blog-b")" = "$P13B 32 0 - all" ] \
   || l13="$l13 plans($(cat "$TMP/plan13-blog-a" "$TMP/plan13-blog-b" | tr '\n' ';'))"
 for rel in blog-a blog-b; do
-  rc=0; PLAN="$TMP/plan13-$rel" run acme "$TMP/run13-$rel.log" || rc=$?
+  rc=0; FXY="$TMP/fx13-$rel.yaml" PLAN="$TMP/plan13-$rel" run acme "$TMP/run13-$rel.log" || rc=$?
   [ "$rc" = 0 ] || l13="$l13 $rel(rc=$rc: $(tr '\n' ' ' < "$TMP/run13-$rel.log"))"
 done
 a13="$(rd "$AURL" $P13A)"; b13="$(rd "$AURL" $P13B)"
 [ "${#a13}" = 32 ] && [ "${#b13}" = 32 ] && [ "$a13" != "$b13" ] && [ "$(rd "$BURL" $P13A)" = "$a13" ] && [ "$(rd "$BURL" $P13B)" = "$b13" ] \
   && [ "$(ver "$AURL" $P13A)$(ver "$BURL" $P13A)$(ver "$AURL" $P13B)$(ver "$BURL" $P13B)" = 1111 ] || l13="$l13 values(${#a13}/${#b13})"
-rc=0; PLAN="$TMP/plan13-blog-a" run acme "$TMP/run13-again.log" || rc=$?
+rc=0; FXY="$TMP/fx13-blog-a.yaml" PLAN="$TMP/plan13-blog-a" run acme "$TMP/run13-again.log" || rc=$?
 [ "$rc" = 0 ] && ! grep -q ': written in ' "$TMP/run13-again.log" && [ "$(rd "$AURL" $P13A)$(rd "$AURL" $P13B)" = "$a13$b13" ] || l13="$l13 second-run(rc=$rc)"
 # The Pod's read, as the policy workload that bp-openbao renders: its own account's path, not another's.
 curl -sf "${RT[@]}" -X POST -o /dev/null -d '{"role_type":"jwt","user_claim":"sub","bound_audiences":["openbao-live"],"claim_mappings":{"/kubernetes.io/namespace":"service_account_namespace","/kubernetes.io/sa":"service_account_name"},"token_policies":["workload"],"token_ttl":"15m"}' \

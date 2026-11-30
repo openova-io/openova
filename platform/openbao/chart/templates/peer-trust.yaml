@@ -87,8 +87,8 @@ spec:
 #   - ESO (a peer's primary pushing shared material into this OpenBao);
 #   - a peer's OpenBao + openbao-config reconciler (OIDC discovery of
 #     THIS region's issuer);
-#   - the birth Job of any namespace (service account secrets-birth,
-#     platform/secrets-lib): the primary's Job writes a shared tier B value
+#   - the birth Job of any namespace (pod label app.kubernetes.io/name
+#     secrets-birth, platform/secrets-lib): the primary's Job writes a shared tier B value
 #     into EVERY region's OpenBao itself (SEC-200); the same rule admits
 #     the Job of this cluster.
 # enableDefaultDeny false (#7901): these two policies only ADD their allow.

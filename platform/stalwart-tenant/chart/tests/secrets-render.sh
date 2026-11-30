@@ -8,7 +8,7 @@
 #       holds those already (the Organization controller's eso-stores.yaml).
 #   R2  the seed Job's plan is exactly the one value, seeded from key
 #       ADMIN_PASSWORD of Secret stalwart-admin, for this region only, and
-#       Role secrets-birth-seed lets it get that one Secret and no other.
+#       Role stalwart-tenant-secrets-birth-seed (the release's) lets it get that one Secret and no other.
 #   R3  ExternalSecret stalwart-admin (register id stalwart-admin, store
 #       SecretStore openbao) reads the path the seed Job writes and writes
 #       Secret stalwart-admin of type Opaque (the type of the Secret it takes
@@ -53,8 +53,8 @@ plan=""
 [ -n "$seed" ] && plan="$(q "select(.kind == \"ConfigMap\" and .metadata.name == \"$seed\") | .data.plan" "$TMP/r.yaml")"
 want="openova/apps/acme/stalwart-admin/e1 32 0 seed:stalwart-admin/ADMIN_PASSWORD self"
 [ -n "$seed" ] && [ "$plan" = "$want" ] && pass "R2 Job $seed seeds the value from key ADMIN_PASSWORD, here only" || fail "R2 Job '$seed', plan: $(printf '%s' "$plan" | tr '\n' ';')"
-role="$(q 'select(.kind == "Role" and .metadata.name == "secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resources | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
-[ "$role" = "get secrets stalwart-admin" ] && pass "R2 Role secrets-birth-seed: get on Secret stalwart-admin only" || fail "R2 Role rules: '$role'"
+role="$(q 'select(.kind == "Role" and .metadata.name == "stalwart-tenant-secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resources | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
+[ "$role" = "get secrets stalwart-admin" ] && pass "R2 Role stalwart-tenant-secrets-birth-seed: get on Secret stalwart-admin only" || fail "R2 Role rules: '$role'"
 
 echo "[bp-stalwart-tenant] R3: the ExternalSecret"
 es='select(.kind == "ExternalSecret" and .metadata.name == "stalwart-admin")'

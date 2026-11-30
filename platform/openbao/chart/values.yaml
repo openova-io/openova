@@ -591,8 +591,9 @@ peerTrust:
 # role by a selector of matchLabels only (internal/builtin/credential/
 # kubernetes/namespace_validator.go refuses match expressions), so each tier
 # gets its own role:
-#   org-birth-<tier>  the birth and seed Jobs (service account secrets-birth)
-#                     of every namespace labelled <label>=<tier>, audience
+#   org-birth-<tier>  the birth and seed Jobs (service accounts secrets-birth
+#                     and *-secrets-birth: secrets-lib names it
+#                     <release>-secrets-birth) of every namespace labelled <label>=<tier>, audience
 #                     openbao, 15 minutes, at most 1h, policy secrets-birth,
 #                     whose paths are templated on the caller's namespace.
 #                     With peers it also gets policy org-birth: it mints

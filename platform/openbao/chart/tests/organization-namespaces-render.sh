@@ -46,7 +46,7 @@ tiers="$(sed -n 's|^[[:space:]]*// Tier is \(.*\)\.$|\1|p' "$repo/core/controlle
 [ "$tiers" = "org corporate" ] || fail "N1 the Organization controller states the tiers as '$tiers'"
 n1=""
 for t in $tiers; do
-  want='{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespace_selector":"{\"matchLabels\":{\"openova.io/tier\":\"'"$t"'\"}}","max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}'
+  want='{"audience":"openbao","bound_service_account_names":["secrets-birth","*-secrets-birth"],"bound_service_account_namespace_selector":"{\"matchLabels\":{\"openova.io/tier\":\"'"$t"'\"}}","max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}'
   got="$(pl "$TMP/one.yaml" "auth/kubernetes/role/org-birth-$t" | jq -cS .)"
   [ "$got" = "$want" ] || n1="$n1 role-$t($got)"
 done
@@ -55,7 +55,7 @@ done
 
 echo "[bp-openbao] N2: two regions"
 n2=""
-want='{"audience":"openbao","bound_service_account_names":["secrets-birth"],"bound_service_account_namespace_selector":"{\"matchLabels\":{\"openova.io/tier\":\"org\"}}","max_ttl":"1h","policies":["secrets-birth","org-birth"],"ttl":"15m"}'
+want='{"audience":"openbao","bound_service_account_names":["secrets-birth","*-secrets-birth"],"bound_service_account_namespace_selector":"{\"matchLabels\":{\"openova.io/tier\":\"org\"}}","max_ttl":"1h","policies":["secrets-birth","org-birth"],"ttl":"15m"}'
 [ "$(pl "$TMP/two.yaml" auth/kubernetes/role/org-birth-org | jq -cS .)" = "$want" ] || n2="$n2 role-org"
 [ "$(pl "$TMP/two.yaml" sys/policies/acl/org-birth | jq -r .policy)" = "$(printf 'path "identity/oidc/token/openbao-peer-org-birth" {\n  capabilities = ["read"]\n}')" ] || n2="$n2 mint-policy"
 want='{"client_id":"openbao-peer-org-birth","key":"openbao-peer-push","template":"{\"openova_namespace\":{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}},\"openova_region\":\"'"$A"'\"}","ttl":"15m"}'
