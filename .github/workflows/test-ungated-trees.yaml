@@ -50,6 +50,7 @@ on:
   pull_request:
     paths:
       - 'core/pool-domain-manager/**'
+      - 'core/services/alert-relay/**'
       - 'core/services/auth/**'
       - 'core/services/catalog/**'
       - 'core/services/domain/**'
@@ -72,6 +73,7 @@ on:
     branches: [main]
     paths:
       - 'core/pool-domain-manager/**'
+      - 'core/services/alert-relay/**'
       - 'core/services/auth/**'
       - 'core/services/catalog/**'
       - 'core/services/domain/**'
@@ -121,6 +123,7 @@ jobs:
           # core/pool-domain-manager is deliberately NOT in this list — it
           # has its own `pool-domain-manager` job below with a Postgres
           # service container (#5741 follow-up).
+          - core/services/alert-relay
           - core/services/auth
           - core/services/catalog
           - core/services/domain

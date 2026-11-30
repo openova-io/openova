@@ -63,6 +63,25 @@ mimir-distributed:
     replicas: 1
     zoneAwareReplication:
       enabled: false
+    # ADR-0035 O6 (FND-204): every alert leaves through one receiver, the webhook
+    # of the alert relay (templates/alert-relay.yaml), which publishes it on the
+    # bus. No tenant has an Alertmanager configuration of its own, so this
+    # fallback is the configuration of the tenant `anonymous` that the ruler
+    # sends to. send_resolved: the resolution is an event too. group_by '...'
+    # groups by every label, so one notification carries one alert. The
+    # upstream chart writes this text into a ConfigMap without templating, so
+    # the URL names the relay's Service in the kit's namespace `mimir` (slot 23,
+    # targetNamespace); tests/alert-relay.sh checks it against the rendered
+    # Service.
+    fallbackConfig: |
+      route:
+        receiver: alert-relay
+        group_by: ['...']
+      receivers:
+        - name: alert-relay
+          webhook_configs:
+            - url: http://alert-relay.mimir.svc.cluster.local:8080/webhook
+              send_resolved: true
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -344,6 +363,13 @@ mimir-distributed:
       # Caught live on otech43.
       ingester:
         push_grpc_method_enabled: true
+        # ADR-0035 O4 (FND-204): the replication factor equals the number of
+        # ingesters (mimir-distributed.ingester.replicas above). Under the
+        # upstream factor 3 with one ingester the store refuses every query
+        # and every write. An overlay that scales the ingesters sets both;
+        # tests/alert-relay.sh fails when they differ.
+        ring:
+          replication_factor: 1
       # #4347 — re-inject the MinIO S3 backend wiring. The upstream
       # mimir-distributed config template only injects the blocks /
       # ruler / alertmanager S3 stanzas when `minio.enabled=true`; since
@@ -442,6 +468,45 @@ mimir-distributed:
 mimirOverlay:
   networkPolicy:
     enabled: false
+
+# ─── Alert relay (ADR-0035 O8, FND-204) ──────────────────────────────────
+#
+# core/services/alert-relay, rendered by templates/alert-relay.yaml: the one
+# receiver of the Alertmanager (mimir-distributed.alertmanager.fallbackConfig).
+# It publishes every alert that fires or is resolved as one CloudEvent on the
+# subject catalyst.alert.changed.v1 to the bus of its own region and answers
+# 2xx only after JetStream acknowledged every event of a notification, so the
+# Alertmanager sends a notification again until it is on the bus. One replica
+# behind a ClusterIP Service. The bus takes no credential today
+# (platform/nats-jetstream/chart/values.yaml), so none is mounted.
+alertRelay:
+  replicas: 1
+  # The event source is alert-relay/<sovereignFQDN>/<regionId>, and regionId
+  # is the cluster of an alert whose rule sets no label cluster. Kit slot 23
+  # sets both from ${SOVEREIGN_FQDN} and ${SOVEREIGN_REGION_CANONICAL_LABEL}; while either
+  # is empty the relay does not start and its log names the variable.
+  sovereignFQDN: ""
+  regionId: ""
+  natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+  publishTimeout: 5s
+  # The image services-build.yaml builds from core/services/alert-relay, by
+  # digest. Its job pin-alert-relay writes the digest of each build of main
+  # here, the only line it changes. Until that job has run once the digest is
+  # the zero digest, which names no image.
+  image:
+    repository: ghcr.io/openova-io/openova/services-alert-relay
+    digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
+  # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
+  imagePullSecrets:
+    - name: ghcr-pull
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi
 
 # ─── Compliance recording rules + alerts (EPIC-1 #1096 slice S2) ─────────
 #
