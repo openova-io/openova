@@ -1924,12 +1924,13 @@ checks:
 - id: NET-G16
   title: Mesh issuer ready in every region, one root
   owner: NET
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: 'Mesh issuer ready: a certificate from sovereign-mesh-ca is Ready in every region and all chain to one root'
+  implementation: tests/acceptance/sovereign/internal/suite/check_mesh_issuer.go
   delivered_by: NET-134
 - id: NET-G17
   title: A managed cluster passes the conformance profile of its class
