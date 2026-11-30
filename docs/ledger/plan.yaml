@@ -21875,8 +21875,13 @@ packages:
   depends_on: [NET-222, NET-223, NET-224, NET-226]
   after: [FND-011]
   touches:
+  - core/controllers/application/internal/controller/application_controller.go
+  - core/controllers/application/internal/controller/fallback_release_names_generate_test.go
+  - core/controllers/application/internal/controller/fallback_release_names_golden_test.go
   - core/controllers/application/internal/controller/placement_canonical_cluster_7067_test.go
   - core/controllers/application/internal/controller/placement_canonical_cluster.go
+  - core/controllers/application/internal/controller/testdata/fallback-release-names.golden
+  - core/controllers/application/internal/controller/testdata/fallback-release-names.input.jsonl
   - core/controllers/application/internal/render/fanout.go
   - core/controllers/application/internal/render/fanout_test.go
   - core/controllers/internal/clusterregistry/registry.go
@@ -21994,7 +21999,9 @@ packages:
   - id: A3
     run: "f=products/catalyst/chart/crds/tests/blueprint-sample-invalid.yaml && for n in bp-bad-prefixed-cluster-id bp-bad-placement-tier bp-bad-placementschema-vcluster bp-bad-defaultplacement-vcluster bp-bad-allowedplacements-tier; do test \"$(grep -c -x -F \"  name: $n\" \"$f\")\" = 1 || exit 1; done && v=products/catalyst/chart/crds/tests/blueprint-sample-valid.yaml && grep -q -x -F '          clusters: [A, B]' \"$v\" && grep -q -x -F '  allowedPlacements: [host]' \"$v\" && ! grep -q -E '(mgmt|dmz|rtz)-[A-Z0-9]|tier: (mgmt|dmz|rtz)' \"$v\""
   - id: A4
-    run: "grep -q -x 'func TestReleaseToken(t \\*testing.T) {' core/controllers/internal/clusterregistry/registry_test.go && grep -q -x 'func TestHRNameFor_TodaysNamesForOldAndNewIdentifierForms(t \\*testing.T) {' core/controllers/application/internal/render/fanout_test.go && grep -q -x 'func TestFanoutHRs_BareIdentifiersRenderTodaysReleaseNames(t \\*testing.T) {' core/controllers/application/internal/render/fanout_test.go && grep -q -F '{\"rtz-B\", \"app-rtz-b\"},' core/controllers/application/internal/controller/placement_canonical_cluster_7067_test.go && cd core/controllers && go test -count=1 ./internal/clusterregistry/ ./application/internal/render/ ./application/internal/controller/"
+    run: "grep -q -x 'func TestReleaseToken(t \\*testing.T) {' core/controllers/internal/clusterregistry/registry_test.go && grep -q -x 'func TestReleaseTokens(t \\*testing.T) {' core/controllers/internal/clusterregistry/registry_test.go && grep -q -x 'func TestHRNameFor_FirstInstallNames(t \\*testing.T) {' core/controllers/application/internal/render/fanout_test.go && grep -q -x 'func TestFanoutHRs_ExistingReleaseKeepsItsName(t \\*testing.T) {' core/controllers/application/internal/render/fanout_test.go && grep -q -F '{\"rtz-B\", \"app-rtz-b\"},' core/controllers/application/internal/controller/placement_canonical_cluster_7067_test.go && cd core/controllers && go test -count=1 ./internal/clusterregistry/ ./application/internal/render/ ./application/internal/controller/"
+  - id: A5
+    run: "c=core/controllers/application/internal/controller && grep -q -x 'func TestFallbackReleaseNames_ExistingReleasesKeepTheirNames(t \\*testing.T) {' \"$c/fallback_release_names_golden_test.go\" && grep -q -x 'func TestFallbackReleaseNames_FirstInstallIsRtz(t \\*testing.T) {' \"$c/fallback_release_names_golden_test.go\" && grep -q -x 'func TestStoredOldFormClustersKeepTheirDeclaredRoles(t \\*testing.T) {' \"$c/fallback_release_names_golden_test.go\" && printf '%s  %s\\n' f839d0550f98fa6f79ee8baac556e3a1a50d4f1f120bcc34a04033442506d0ae \"$c/testdata/fallback-release-names.golden\" 25546bcabff9d0cfbf42740d3628a3a70aa94a896577c2291008b7edee49bf00 \"$c/testdata/fallback-release-names.input.jsonl\" | sha256sum -c --quiet && cd core/controllers && go test -count=1 -run '^(TestFallbackReleaseNames_ExistingReleasesKeepTheirNames|TestFallbackReleaseNames_FirstInstallIsRtz|TestStoredOldFormClustersKeepTheirDeclaredRoles)$' ./application/internal/controller/"
   rollback: revert
   adr: null
   due: null
@@ -22002,7 +22009,7 @@ packages:
     files: 108
     lines: 3000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Blueprint and Application kinds admit only the host placement and a cluster identifier that is the region alone, every Blueprint file and the catalogue name their clusters without the retired tier prefix, and every release on a Sovereign keeps its name.
 - id: NET-228
@@ -28711,7 +28718,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-060, CTL-162, CTL-260, NET-223]
-  after: [FND-011, CLD-114, NET-071, NET-080, NET-170, SVC-190, SVC-360, CTL-020, CTL-340, CTL-345, CTL-347, CTL-350, CTL-420, CTL-801, CMP-045, CMP-111, BSS-040, AIP-111, ACC-103]
+  after: [FND-011, CLD-114, NET-071, NET-080, NET-170, NET-227, SVC-190, SVC-360, CTL-020, CTL-340, CTL-345, CTL-347, CTL-350, CTL-420, CTL-801, CMP-045, CMP-111, BSS-040, AIP-111, ACC-103]
   touches:
   - core/controllers/application/cmd/main.go
   - core/controllers/application/internal/controller/application_controller.go
@@ -35021,7 +35028,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-140]
-  after: [FND-011, FND-089, FND-095, FND-096, FND-099, FND-193, FND-203, FND-204, CLD-114, SOV-035, SOV-151, SOV-175, SOV-310, SOV-322, SEC-103, SEC-104, SEC-105, SEC-212, SEC-218, SEC-221, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-341, NET-030, NET-032, NET-040, NET-096, NET-102, NET-135, NET-195, NET-212, NET-221, NET-222, NET-226, NET-227, NET-322, SVC-060, SVC-162, SVC-164, SVC-166, SVC-170, SVC-185, SVC-220, SVC-230, SVC-260, SVC-270, SVC-275, SVC-360, CTL-041, CTL-160, CTL-346, CTL-347, CMP-042, CMP-043, BSS-141, AIP-070, AIP-145, AIP-221, AIP-270, AIP-275, INF-050, INF-110, INF-120, INF-160, ACC-050, ACC-103, PRD-201, PRD-304]
+  after: [FND-011, FND-089, FND-095, FND-096, FND-099, FND-193, FND-203, FND-204, CLD-114, SOV-035, SOV-151, SOV-175, SOV-310, SOV-322, SEC-103, SEC-104, SEC-105, SEC-212, SEC-218, SEC-221, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-341, NET-030, NET-032, NET-040, NET-096, NET-102, NET-135, NET-195, NET-212, NET-221, NET-222, NET-226, NET-227, NET-322, SVC-060, SVC-162, SVC-164, SVC-166, SVC-170, SVC-185, SVC-220, SVC-230, SVC-260, SVC-270, SVC-275, SVC-360, CTL-041, CTL-160, CTL-346, CTL-347, CMP-042, CMP-043, BSS-141, AIP-070, AIP-145, AIP-221, AIP-270, AIP-275, AIP-320, INF-050, INF-110, INF-120, INF-160, ACC-050, ACC-103, PRD-201, PRD-304]
   touches:
   - platform/model-gateway/chart/tests/kit/81a-bp-model-gateway-controller.yaml
   - platform/model-gateway/chart/tests/kit/81-bp-model-gateway.yaml
@@ -36535,7 +36542,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [AIP-203, FND-203]
-  after: [FND-011, AIP-145, AIP-270, AIP-275]
+  after: [FND-011, AIP-145, AIP-270, AIP-275, AIP-320]
   touches:
   - platform/model-gateway/chart/**
   - platform/kagent/chart/**
@@ -36672,25 +36679,40 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-270, AIP-131]
-  after: [FND-011, SOV-151, CTL-041, AIP-145, AIP-275]
+  after: [FND-011]
   touches:
-  - platform/model-gateway/chart/**
-  - clusters/_template/bootstrap-kit/81-bp-model-gateway.yaml
-  - core/services/model-meter/**
+  - core/services/model-meter/main.go
+  - core/services/model-meter/meter/meter.go
+  - core/services/model-meter/meter/upstream_test.go
+  - docs/contracts/model-contract.md
+  - platform/model-gateway/README.md
+  - platform/model-gateway/chart/templates/_helpers.tpl
+  - platform/model-gateway/chart/templates/ciliumnetworkpolicy.yaml
+  - platform/model-gateway/chart/templates/meter.yaml
+  - platform/model-gateway/chart/tests/render.sh
+  - platform/model-gateway/chart/values.yaml
   resources: []
   flips: [AIP-G05, AIP-G11]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "awk '/CredentialFile/{n++} END{print n+0}' core/services/model-meter/meter/meter.go"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "cd core/services/model-meter && go vet ./... && go test -count=1 ./... && o=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestUpstreamGetsTheKeyAndNoIdentity|TestUpstreamWithoutAUsableKeyGets502AndIsNotForwarded|TestUpstreamReadsTheKeyForEveryRequest|TestBackendWithoutACredentialFileKeepsTheHeaders|TestACredentialFileNeedsHTTPSAndAnAbsolutePath)$' ./meter/)\" && test \"$(printf '%s\\n' \"$o\" | grep -c -E '^ *--- PASS: ')\" = 10"
+  - id: A2
+    run: "c=platform/model-gateway/chart && d=\"$(mktemp -d)\" && { ls \"$c\"/charts/*.tgz > /dev/null 2>&1 || helm dependency build \"$c\" > /dev/null; } && helm template model-gateway \"$c\" --namespace model-gateway --set crdsAndController=false --set auth.issuer=https://console.t1.example.org --set meter.eventSource=model-gateway/t1.example.org/region-a --set backends.upstream.enabled=true --set backends.upstream.url=https://models.parent.example.org > \"$d/gw.yaml\" && awk -v d=\"$d\" '/^---/{f=\"\"; k=\"\"; b=\"\"; next} f != \"\" {print > f; next} {b = b $0 \"\\n\"} /^kind: /{k = $2} k != \"\" && /^  name: /{f = d \"/\" k \".\" $2; printf \"%s\", b > f}' \"$d/gw.yaml\" && test \"$(grep -c -x 'kind: Secret' \"$d/gw.yaml\" || true)\" = 0 && test \"$(awk '/^spec:$/{f=1} f' \"$d/SecretProviderClass.model-meter-upstream\" | tr '\\n' '|')\" = 'spec:|  provider: openbao|  parameters:|    openbaoAddress: \"http://openbao.openbao.svc.cluster.local:8200\"|    roleName: workload|    audience: openbao|    objects: ||      - objectName: key|        secretPath: mounted/data/model-gateway/sa/model-meter/upstream-key/e1|        secretKey: key|' && grep -q -F '\\\"meter-upstream.model-gateway.svc.cluster.local\\\":{\\\"backend\\\":\\\"upstream\\\",\\\"credentialFile\\\":\\\"/var/run/secrets/openova/upstream/key\\\",\\\"url\\\":\\\"https://models.parent.example.org\\\"}' \"$d/StatefulSet.model-meter\" && grep -q -x -F '              mountPath: /var/run/secrets/openova/upstream' \"$d/StatefulSet.model-meter\" && grep -q -x -F '              secretProviderClass: model-meter-upstream' \"$d/StatefulSet.model-meter\" && grep -q -x -F '    catalyst.openova.io/model-backend: upstream' \"$d/Service.meter-upstream\" && grep -q -x -F '              - matchPattern: \"*\"' \"$d/CiliumNetworkPolicy.model-meter\" && test \"$(awk '$0 == \"    - toFQDNs:\" {f = 1} f && /^    - toEndpoints:$/ {exit} f' \"$d/CiliumNetworkPolicy.model-meter\" | tr '\\n' '|')\" = '    - toFQDNs:|        - matchName: \"models.parent.example.org\"|      toPorts:|        - ports:|            - port: \"443\"|              protocol: TCP|'"
+  - id: A3
+    run: "c=platform/model-gateway/chart; s='--namespace model-gateway --set crdsAndController=false --set auth.issuer=https://console.t1.example.org --set meter.eventSource=model-gateway/t1.example.org/region-a'; d=\"$(mktemp -d)\"; ls \"$c\"/charts/*.tgz > /dev/null 2>&1 || helm dependency build \"$c\" > /dev/null; helm template model-gateway \"$c\" $s > \"$d/off.yaml\"; test \"$(grep -c -E 'SecretProviderClass|meter-upstream|toFQDNs|credentialFile|matchPattern' \"$d/off.yaml\" || true)\" = 0; code=0; out=\"$(helm template model-gateway \"$c\" $s --set backends.upstream.enabled=true 2>&1)\" || code=$?; test \"$code\" = 1; grep -q -F 'backends.upstream.url is required when backends.upstream.enabled is true' <<<\"$out\"; code=0; out=\"$(helm template model-gateway \"$c\" $s --set backends.upstream.enabled=true --set backends.upstream.url=https://models.parent.example.org:8443/v1 2>&1)\" || code=$?; test \"$code\" = 1; grep -q -F \"backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path\" <<<\"$out\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: As before, but the upstream back end is off by default and is switched on per child by an explicit value.
+  delivers: The model gateway has a back end upstream, off by default and switched on per child by an explicit value, through which a Sovereign that holds no model sign-in sends its aliases to the model gateway of its parent with a virtual key mounted from its own OpenBao and without the identity headers of its callers.
 - id: INF-010
   title: Guard for the machine plane
   area: INF
