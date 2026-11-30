@@ -56,6 +56,7 @@ func TestRunScansEachNodeAndRecordsTheResult(t *testing.T) {
 	}
 	job, pod := jobs[0], jobs[0].Spec.Template.Spec
 	if job.Name != JobName(ns+"/r1", ns+"/cp-1") || job.Namespace != jobNS || job.Annotations[AnnotationRun] != ns+"/r1" ||
+		job.Labels["app.kubernetes.io/managed-by"] != "machine-controller-operations" || len(job.OwnerReferences) != 0 ||
 		*job.Spec.BackoffLimit != 0 || *job.Spec.ActiveDeadlineSeconds != 3600 || *job.Spec.TTLSecondsAfterFinished != 86400 {
 		t.Errorf("the Job is %s/%s with spec %+v", job.Namespace, job.Name, job.Spec)
 	}
@@ -63,7 +64,7 @@ func TestRunScansEachNodeAndRecordsTheResult(t *testing.T) {
 		pod.RestartPolicy != corev1.RestartPolicyNever || len(pod.Tolerations) != 1 || pod.Tolerations[0].Operator != corev1.TolerationOpExists {
 		t.Errorf("the pod is not a node-mode runner pod: %+v", pod)
 	}
-	if v := pod.Volumes; len(v) != 4 || v[0].HostPath.Path != "/" || v[1].CSI.Driver != "secrets-store.csi.k8s.io" || v[1].CSI.VolumeAttributes["secretProviderClass"] != "evidence-store" ||
+	if v := pod.Volumes; len(v) != 4 || v[0].HostPath.Path != "/" || v[1].CSI.Driver != "secrets-store.csi.k8s.io" || v[1].CSI.VolumeAttributes["secretProviderClass"] != "evidence-store-runner" ||
 		v[2].EmptyDir.Medium != corev1.StorageMediumMemory || v[3].EmptyDir.Medium != corev1.StorageMediumMemory {
 		t.Errorf("the volumes are %+v", pod.Volumes)
 	}
@@ -81,6 +82,10 @@ func TestRunScansEachNodeAndRecordsTheResult(t *testing.T) {
 		sc := c.SecurityContext
 		if strings.Join(c.Args, " ") != wantArgs[c.Name] || c.Image != w.runs.Settings.RunnerImage || *sc.RunAsUser != 0 || !*sc.ReadOnlyRootFilesystem || *sc.AllowPrivilegeEscalation || sc.Privileged != nil {
 			t.Errorf("container %s: args %q, security %+v", c.Name, strings.Join(c.Args, " "), sc)
+		}
+		// The policy resource-requests denies a Job whose container requests no cpu or no memory.
+		if cpu, mem := c.Resources.Requests[corev1.ResourceCPU], c.Resources.Requests[corev1.ResourceMemory]; cpu.String() != "50m" || mem.String() != "128Mi" {
+			t.Errorf("container %s requests %v, want cpu 50m and memory 128Mi", c.Name, c.Resources.Requests)
 		}
 		if _, err := runner.ParseArgs(c.Args); err != nil {
 			t.Errorf("container %s: the runner refuses its arguments: %v", c.Name, err)

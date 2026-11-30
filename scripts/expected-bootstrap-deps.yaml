@@ -852,6 +852,15 @@ slots:
     name: bp-object-bucket
     depends_on: [bp-seaweedfs, bp-openbao]
     wave: present
+  # ---- Slot 64 — bp-machine-operations (INF-160): the inventory and the
+  # scans of the platform's own nodes. OpenBao holds the binding of its
+  # evidence bucket, bp-object-bucket (63) makes the bucket and writes the
+  # binding, and bp-secrets-store-csi installs the kind SecretProviderClass
+  # and the driver that mounts it.
+  - slot: 64
+    name: bp-machine-operations
+    depends_on: [bp-openbao, bp-object-bucket, bp-secrets-store-csi]
+    wave: present
 
   # ---- Slot 80 — bp-newapi multi-tenant LLM marketplace gateway. Issue #799.
   # Sequenced past the W2.K4 numbering plan (slots 36-48) so it never

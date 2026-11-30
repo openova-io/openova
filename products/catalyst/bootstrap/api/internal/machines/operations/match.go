@@ -51,7 +51,7 @@ func (s Settings) MatchJob(run *v1alpha1.MachineRun, keys []string) *batchv1.Job
 	no, yes, user := false, true, int64(MatchUser)
 	backoff, deadline, ttl := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds)
 	limit := resource.MustParse(MatchWorkLimit)
-	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", LabelTask: runner.TaskMatch}
+	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", LabelTask: runner.TaskMatch, LabelManagedBy: ManagedBy}
 	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name}
 	args := []string{
 		"--task=" + runner.TaskMatch, "--run=" + run.Namespace + "/" + run.Name, "--sbom-keys=" + strings.Join(keys, ","),
@@ -78,6 +78,7 @@ func (s Settings) MatchJob(run *v1alpha1.MachineRun, keys []string) *batchv1.Job
 		Containers: []corev1.Container{{
 			Name: runner.TaskMatch, Image: s.RunnerImage, Args: args,
 			Env:                    []corev1.EnvVar{{Name: "HOME", Value: WorkMountPath}, {Name: "TMPDIR", Value: WorkMountPath}},
+			Resources:              requests(MatchCPU, MatchMemory),
 			TerminationMessagePath: corev1.TerminationMessagePathDefault,
 			SecurityContext: &corev1.SecurityContext{ReadOnlyRootFilesystem: &yes, AllowPrivilegeEscalation: &no,
 				Capabilities: &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}}},

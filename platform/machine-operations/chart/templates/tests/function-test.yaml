@@ -1,0 +1,116 @@
+{{- /*
+Function test of bp-machine-operations (docs/RUNBOOKS.md section 4.5, INF-160).
+It passes when both controller Deployments are Available and the source
+catalyst-infra/nodes is Ready until 60 seconds before its bound T, read with
+curl and its own token; a Role per namespace grants get on those three objects
+only. T is functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds: the
+kit states the install timeout of its release there; without it T is 300. It
+renders only while enabled and sources.nodes.enabled are true.
+*/ -}}
+{{- if and .Values.enabled .Values.sources.nodes.enabled }}
+{{- $bound := int ((.Values.functionTest | default dict).timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
+{{- $name := printf "%s-function-test" .Release.Name }}
+{{- $hook := dict "helm.sh/hook" "test" "helm.sh/hook-weight" "-10" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" }}
+{{- $grants := list (dict "ns" .Release.Namespace "group" "apps" "resource" "deployments" "names" (list "machine-controller-inventory" "machine-controller-operations")) (dict "ns" "catalyst-infra" "group" "machines.openova.io" "resource" "machinesources" "names" (list "nodes")) }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+{{- range $grants }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ .ns }}
+  labels:
+    {{- include "bp-machine-operations.labels" $ | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+rules:
+  - apiGroups: [{{ .group | quote }}]
+    resources: [{{ .resource | quote }}]
+    resourceNames: {{ toJson .names }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ .ns }}
+  labels:
+    {{- include "bp-machine-operations.labels" $ | nindent 4 }}
+  annotations:
+    {{- toYaml $hook | nindent 4 }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ $.Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ $name }}
+  apiGroup: rbac.authorization.k8s.io
+{{- end }}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-machine-operations.labels" . | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  serviceAccountName: {{ $name }}
+  containers:
+    - name: function-test
+      image: {{ (.Values.functionTest | default dict).image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {cpu: 100m, memory: 128Mi}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+        seccompProfile: {type: RuntimeDefault}
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          sa=/var/run/secrets/kubernetes.io/serviceaccount
+          status() {  # $1 API path, $2 condition type: its status, or none
+            curl -sS --fail --max-time 15 --cacert "$sa/ca.crt" -H "Authorization: Bearer $(cat "$sa/token")" \
+              "https://${KUBERNETES_SERVICE_HOST}:${KUBERNETES_SERVICE_PORT}$1" 2>/dev/null \
+              | jq -r --arg t "$2" '[.status.conditions[]? | select(.type == $t)][0].status // "none"'
+          }
+          deadline=$(( $(date +%s) + {{ $wait }} ))
+          while :; do
+            reason=""
+            for d in machine-controller-inventory machine-controller-operations; do
+              s="$(status "/apis/apps/v1/namespaces/{{ .Release.Namespace }}/deployments/$d" Available)"
+              [ "$s" = True ] || reason="$reason; Deployment $d Available is ${s:-unreadable}"
+            done
+            s="$(status /apis/machines.openova.io/v1alpha1/namespaces/catalyst-infra/machinesources/nodes Ready)"
+            [ "$s" = True ] || reason="$reason; MachineSource catalyst-infra/nodes Ready is ${s:-unreadable}"
+            [ -z "$reason" ] && break
+            [ "$(date +%s)" -lt "$deadline" ] || fail "not ready within {{ $wait }} seconds${reason}"
+            sleep 10
+          done
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} both controllers are Available and the source catalyst-infra/nodes is Ready"
+{{- end }}

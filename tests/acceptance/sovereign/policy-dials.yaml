@@ -24,5 +24,7 @@
  "dials": [
   {"name": "default-to-openbao", "from": {"namespace": "default"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"},
   {"name": "default-to-git", "from": {"namespace": "default"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"},
-  {"name": "default-to-shared-postgres", "from": {"namespace": "default"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"}
+  {"name": "default-to-shared-postgres", "from": {"namespace": "default"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"},
+  {"name": "machine-ops-to-evidence-store", "from": {"namespace": "machine-ops"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "allow"},
+  {"name": "machine-ops-to-git", "from": {"namespace": "machine-ops"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"}
  ]}

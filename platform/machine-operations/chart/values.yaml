@@ -1,8 +1,9 @@
 # bp-machine-operations values.
 #
 # At these defaults the chart renders nothing: only the definitions of crds/
-# are installed. The kit slot that installs the Blueprint sets `enabled`,
-# `image`, `runner.image`, `evidence.endpoint` and `evidence.region`.
+# are installed. The kit slot that installs the Blueprint (slot 64) sets
+# `enabled`, `image`, `runner.image`, `evidence.endpoint`, `evidence.region`,
+# `evidence.bucket` and `evidence.binding`.
 
 # Switches the chart on: the Deployments of the inventory and the operations
 # controller, their service accounts and access rules, the service account of
@@ -13,6 +14,14 @@ enabled: false
 # full reference (registry/repository:tag). Required when `enabled` is true:
 # the render fails while it is empty.
 image: ""
+
+# The pull secrets of both controller pods and of the service account mr-node
+# of the runner Jobs, whose Pods receive them from it. ghcr-pull, which
+# Reflector mirrors into every namespace, holds the login of the registry that
+# serves the first-party images, also after the cutover
+# (tools/guards/cmd/pull-credentials).
+imagePullSecrets:
+  - name: ghcr-pull
 
 sources:
   nodes:
@@ -27,15 +36,28 @@ runner:
   image: ""
 
 evidence:
-  # The S3 endpoint of the evidence bucket, https://host[:port], and its
-  # region. Required when `enabled` is true: the render fails while either is
-  # empty. The key of the bucket is not a value: the operations controller and
-  # the runner Jobs read it from the CSI volume of the SecretProviderClass
-  # evidence-store.
+  # The S3 endpoint of the evidence bucket, https://host[:port] (http only
+  # for a host that ends in .svc or .svc.cluster.local), and its region.
+  # Required when `enabled` is true: the render fails while either is empty.
+  # The key of the bucket is not a value: the operations controller and the
+  # runner Jobs read it from the CSI volumes of the SecretProviderClasses
+  # evidence-store and evidence-store-runner.
   endpoint: ""
   region: ""
   # The bucket that holds every file a run stores.
   bucket: machine-evidence
+  # The OpenBao path of the bucket's binding (contract object-storage v1),
+  # mounted/data/<release namespace>/shared/<name>/e<N>: the binding.path of
+  # the bucket's Context in the platform bucket instance (kit slot 63). Set,
+  # the chart renders the SecretProviderClasses evidence-store (the
+  # controller, OpenBao role machine-controller) and evidence-store-runner
+  # (the runner Jobs, role machine-runner), which mount the binding's key
+  # pair. Empty, it renders none, and the release namespace must hold both.
+  binding: ""
+
+openbao:
+  # The OpenBao the CSI provider reads the binding from.
+  address: http://openbao.openbao.svc.cluster.local:8200
 
 runs:
   # How long a finished MachineRun is kept before the controller deletes it.

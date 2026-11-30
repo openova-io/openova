@@ -228,8 +228,24 @@ func dialRun(t *testing.T, f *dialFake, repoRoot, want string) *runner {
 	return r
 }
 
+// storesTable writes, in a folder of its own, a dial table of the three rows that deny the
+// namespace default the three stores, the rows the repository's table starts with
+// (TestReadDialTable_Repository): the runs below judge the check, and the repository's
+// table gains rows with every namespace that comes under default deny.
+func storesTable(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	hostFile(t, root, policyDialsTable, 0o600, []byte(`{"schema": "openova.io/policy-dials/v1", "dials": [
+  {"name": "default-to-openbao", "from": {"namespace": "default"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"},
+  {"name": "default-to-git", "from": {"namespace": "default"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "deny"},
+  {"name": "default-to-shared-postgres", "from": {"namespace": "default"}, "to": {"namespace": "shared-data", "service": "shared-pg-rw", "port": 5432}, "expect": "deny"}
+]}
+`))
+	return root
+}
+
 func TestPolicyDialsCheck(t *testing.T) {
-	root := filepath.Join("..", "..", "..", "..", "..")
+	root := storesTable(t)
 	control := dialControlHost + ":53"
 	stores := []string{"openbao.openbao.svc.cluster.local:8200", "gitea-http.gitea.svc.cluster.local:3000", "shared-pg-rw.shared-data.svc.cluster.local:5432"}
 	answers := func(outcome string, control2 string) map[string]string {
@@ -269,7 +285,7 @@ func TestPolicyDialsCheck(t *testing.T) {
 }
 
 func TestPolicyDialsCheck_Faults(t *testing.T) {
-	root := filepath.Join("..", "..", "..", "..", "..")
+	root := storesTable(t)
 	f := &dialFake{t: t, waitErr: errors.New("timed out waiting for the condition")}
 	if r := dialRun(t, f, root, "is not Ready: timed out waiting for the condition"); len(r.run.Steps) != 4 || len(f.deleted) != 2 {
 		t.Errorf("Pods that are not Ready: want no row step and both Pods deleted, got %d steps and %v", len(r.run.Steps), f.deleted)

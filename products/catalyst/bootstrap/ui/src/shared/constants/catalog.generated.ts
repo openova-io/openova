@@ -5334,6 +5334,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "operations"
   },
   {
+    "id": "bp-machine-operations",
+    "slug": "machine-operations",
+    "label": "machine-operations",
+    "file": "64-bp-machine-operations.yaml",
+    "order": 64,
+    "ring": "operations"
+  },
+  {
     "id": "bp-newapi",
     "slug": "newapi",
     "label": "newapi",

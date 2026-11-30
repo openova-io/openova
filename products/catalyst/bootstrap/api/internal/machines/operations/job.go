@@ -8,6 +8,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
@@ -28,7 +29,7 @@ type Settings struct {
 // The fixed parts of a node-mode runner Job.
 const (
 	NodeServiceAccount    = "mr-node"
-	EvidenceProviderClass = "evidence-store"
+	EvidenceProviderClass = "evidence-store-runner" // the class of the runner Jobs, OpenBao role machine-runner
 	EvidenceMountPath     = "/var/run/secrets/evidence-store"
 	WorkMountPath         = "/run/machine-runner"
 	HostMountPath         = "/host"
@@ -37,7 +38,27 @@ const (
 	AnnotationRun         = "machines.openova.io/run"
 	AnnotationMachine     = "machines.openova.io/machine"
 	LabelJobName          = "batch.kubernetes.io/job-name" // set by the Job controller on the Pods of a Job
+	// LabelManagedBy names this controller on every runner Job. A Job is created by the
+	// controller, never by Flux, and its MachineRun is in another namespace, so it cannot be
+	// the Job's owner: the policy flux-managed of bp-kyverno-policies admits a Job of
+	// namespace machine-ops that carries this label (templates/baseline/10-flux-managed.yaml).
+	LabelManagedBy = "app.kubernetes.io/managed-by"
+	ManagedBy      = "machine-controller-operations"
+	// The requests of every runner container. The policy resource-requests of
+	// bp-kyverno-policies (templates/baseline/05-resource-requests.yaml) judges Jobs and
+	// denies one whose container requests no cpu or no memory once it enforces.
+	NodeTaskCPU    = "50m"   // one task on a node: facts, inventory, hardening or patch
+	NodeTaskMemory = "128Mi" // its tools read the node and write a few files
+	MatchCPU       = "100m"  // the match: Trivy over the stored bills of materials
+	MatchMemory    = "512Mi" // the vulnerability database is opened in memory
 )
+
+// requests are the resources a runner container asks the scheduler for.
+func requests(cpu, memory string) corev1.ResourceRequirements {
+	return corev1.ResourceRequirements{Requests: corev1.ResourceList{
+		corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(memory),
+	}}
+}
 
 // Task is one container of a runner Job: the task name and the arguments of the runner.
 type Task struct {
@@ -87,7 +108,7 @@ func (s Settings) TaskArgs(task string, run *v1alpha1.MachineRun, m *v1alpha1.Ma
 func (s Settings) NodeJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []Task) *batchv1.Job {
 	no, yes, root := false, true, int64(0)
 	backoff, deadline, ttl := int32(0), int64(JobDeadlineSeconds), int32(JobTTLSeconds)
-	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", "machines.openova.io/mode": runner.ModeNode}
+	labels := map[string]string{"app.kubernetes.io/name": "machine-runner", "machines.openova.io/mode": runner.ModeNode, LabelManagedBy: ManagedBy}
 	annotations := map[string]string{AnnotationRun: run.Namespace + "/" + run.Name, AnnotationMachine: m.Namespace + "/" + m.Name}
 	pod := corev1.PodSpec{
 		ServiceAccountName:           NodeServiceAccount,
@@ -108,6 +129,7 @@ func (s Settings) NodeJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks [
 		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "work-" + t.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
 		pod.Containers = append(pod.Containers, corev1.Container{
 			Name: t.Name, Image: s.RunnerImage, Args: t.Args,
+			Resources:              requests(NodeTaskCPU, NodeTaskMemory),
 			TerminationMessagePath: corev1.TerminationMessagePathDefault,
 			SecurityContext:        &corev1.SecurityContext{RunAsUser: &root, ReadOnlyRootFilesystem: &yes, AllowPrivilegeEscalation: &no},
 			VolumeMounts: []corev1.VolumeMount{
