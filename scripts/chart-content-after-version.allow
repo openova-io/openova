@@ -31,11 +31,6 @@ platform/hcloud-ccm/chart 1.0.0 c11521ba7fd8352428d03b04badc848eb80121e1 publish
 platform/livekit/chart 1.0.0 c11521ba7fd8352428d03b04badc848eb80121e1 published 1.0.0 was pushed from this commit (run 26867731418)
 platform/velero/chart 1.2.2 c11521ba7fd8352428d03b04badc848eb80121e1 published 1.2.2 was pushed from this commit (run 26867731418)
 
-# Run 25147033851 (push of #220) built the chart at this commit and succeeded; in that release
-# workflow a chart that builds is always pushed. The change adds the library subchart the
-# hollow-chart gate demands before it publishes anything.
-platform/syft-grype/chart 1.0.0 1689ffcd1a8891e780fc07d676da03fb36624a75 published 1.0.0 was pushed from this commit (run 25147033851)
-
 # Run 25615938912 (push of #1261) built the chart at this commit and succeeded, as above.
 platform/qa-app/chart 0.1.0 ba4a632298d010be9ca800dfb767daa238ec89a0 published 0.1.0 was pushed from this commit (run 25615938912)
 

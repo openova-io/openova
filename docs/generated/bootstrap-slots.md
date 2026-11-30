@@ -70,7 +70,6 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
 | 32 | 32-sigstore.yaml | bp-sigstore | sigstore | sigstore-system | bp-sigstore | bp-cert-manager | - | same |
-| 33 | 33-syft-grype.yaml | bp-syft-grype | syft-grype | syft-grype | bp-syft-grype | bp-cert-manager | - | same |
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | `suspend=${HCLOUD_HR_SUSPEND:=false}` | same |
 | 34a | 34a-bp-velero-hcs.yaml | bp-velero-hcs | velero | velero | bp-velero-hcs | - | `suspend=${HUAWEI_HR_SUSPEND:=true}` | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.vllm.enabled=${SOVEREIGN_VLLM_ENABLED:-false}` | same |

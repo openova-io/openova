@@ -537,10 +537,6 @@ slots:
     name: bp-sigstore
     depends_on: [bp-cert-manager]
     wave: W2.K3
-  - slot: 33
-    name: bp-syft-grype
-    depends_on: [bp-cert-manager]
-    wave: W2.K3
   - slot: 34
     name: bp-velero
     # No dependsOn — Velero on Hetzner Sovereigns writes DIRECTLY to

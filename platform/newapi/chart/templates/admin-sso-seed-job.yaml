@@ -238,7 +238,7 @@ SA/Role/RoleBinding/ConfigMap, yet the CronJob — already spawning child Jobs
 — was left orphaned, firing forever against a ServiceAccount that no longer
 existed. This is the canonical "long-lived CronJob must not be a Helm hook"
 defect: every other long-lived CronJob in this repo (openbao
-snapshot-replication, self-sovereign-cutover mirror-resync, syft-grype, flux
+snapshot-replication, self-sovereign-cutover mirror-resync, flux
 stuck-HR-recovery) is a plain release-managed resource with its OWN
 release-managed RBAC — bp-newapi was the odd one out.
 

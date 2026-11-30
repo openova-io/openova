@@ -44,7 +44,7 @@ function installTarget(j: JobRow): string {
  * namespace of the Job.
  */
 async function applyFixtureJob(name: string, deadlineSeconds: number, extra: Record<string, unknown> = {}): Promise<string> {
-  const crons = (await list('a', 'cronjobs.batch')).filter((c) => field(c, 'spec.suspend') !== true && !['kube-system', 'syft-grype', 'trivy-system'].includes(c.metadata.namespace ?? ''))
+  const crons = (await list('a', 'cronjobs.batch')).filter((c) => field(c, 'spec.suspend') !== true && !['kube-system', 'trivy-system'].includes(c.metadata.namespace ?? ''))
   expect(crons.length, 'a CronJob of the candidate whose template the fixture reuses').toBeGreaterThan(0)
   const cron = crons[0]
   const ns = cron.metadata.namespace ?? ''

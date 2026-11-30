@@ -269,3 +269,6 @@ products/catalyst/bootstrap/api/internal/handler/k8s_exec_test.go
 products/catalyst/bootstrap/api/internal/handler/shells_issue.go
 products/catalyst/bootstrap/api/internal/handler/shells_issue_test.go
 core/controllers/pkg/backingservice
+platform/syft-grype
+clusters/_template/bootstrap-kit/33-syft-grype.yaml
+products/catalyst/bootstrap/ui/public/component-logos/syft-grype.png

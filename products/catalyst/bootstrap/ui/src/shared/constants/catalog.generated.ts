@@ -4130,45 +4130,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-syft-grype",
-    "slug": "syft-grype",
-    "title": "Syft + Grype",
-    "summary": "SBOM generation (Syft) + vulnerability scanning (Grype) for the Sovereign supply chain — produces and scans image bills-of-materials in the CI/admission path.",
-    "icon": "grype.svg",
-    "tagline": null,
-    "tags": [],
-    "visibility": "unlisted",
-    "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "1.0.1",
-    "depends": [],
-    "shareable": false,
-    "contextSchema": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": null,
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "mgmt-A"
-            ],
-            "roles": {
-              "mgmt-A": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": false
-  },
-  {
     "id": "bp-tempo",
     "slug": "tempo",
     "title": "Tempo",
@@ -4860,7 +4821,6 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/stalwart-tenant/blueprint.yaml",
   "platform/storage-ready/blueprint.yaml",
   "platform/stunner/blueprint.yaml",
-  "platform/syft-grype/blueprint.yaml",
   "platform/tempo/blueprint.yaml",
   "platform/temporal/blueprint.yaml",
   "platform/trivy/blueprint.yaml",
@@ -5134,14 +5094,6 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "sigstore",
     "file": "32-sigstore.yaml",
     "order": 32,
-    "ring": "security-scanning"
-  },
-  {
-    "id": "bp-syft-grype",
-    "slug": "syft-grype",
-    "label": "syft-grype",
-    "file": "33-syft-grype.yaml",
-    "order": 33,
     "ring": "security-scanning"
   },
   {
