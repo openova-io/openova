@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"strings"
 
@@ -15,7 +16,9 @@ import (
 // routes (the cluster of the request and the read model), with the commit
 // library of package intent (intentGitConfig). Without that configuration
 // the routes have no Git and a write answers 503; without a cache they read
-// no decision and no model. getenv is os.Getenv in production.
+// no decision and no model. With Git it starts the sweep that removes the
+// engine exception of a waiver that ended, for the life of the process.
+// getenv is os.Getenv in production.
 func newDecisionRoutes(log *slog.Logger, h *handler.Handler, getenv func(string) string) *decisions.Routes {
 	var store compliance.Lister
 	clusters := func() []string { return nil }
@@ -35,5 +38,7 @@ func newDecisionRoutes(log *slog.Logger, h *handler.Handler, getenv func(string)
 	if err != nil {
 		log.Warn("compliance decisions: the commit library is not configured; a write answers 503", "err", err)
 	}
+	route.Log = log
+	route.Start(context.Background()) // the sweep of the engine exceptions of ended waivers (CMP-083); nothing without Git
 	return route
 }

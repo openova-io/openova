@@ -5,12 +5,16 @@ package decisions
 // cluster in name order that holds it. R9 to R11 commit the same file to every
 // region (write) and nothing to the cluster; R10 and R11 change the file of
 // the first region with compare-and-swap (change), so two approvers never
-// overwrite each other. A write answers 202 with the commit and the files.
+// overwrite each other. The approval that makes a waiver active on an
+// enforcing policy adds its engine exception in the same commit, and the
+// revocation deletes it (render.go). A write answers 202 with the commit and
+// the files.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -43,6 +47,10 @@ type Routes struct {
 	Target   func(r *http.Request) (compliance.Target, bool) // the cluster and the read model of the request, as for R1 to R5; nil or false: 503
 	OrgOf    func(cluster, namespace string) string          // the Organization of a namespace (Source.OrgOf); nil: none
 	Now      func() time.Time                                // time.Now when nil
+	Log      *slog.Logger                                    // the sweep's log (expiry.go); slog.Default() when nil
+
+	sweep sweeper                                 // the sweep of the exception files (expiry.go)
+	after func(time.Duration, func()) func() bool // time.AfterFunc when nil; returns the timer's Stop
 }
 
 // Register registers R8 to R11.
@@ -100,11 +108,15 @@ func (rt *Routes) policy(w http.ResponseWriter, r *http.Request) (string, Policy
 	return cluster, p, usable(w, p)
 }
 
-func (rt *Routes) now() time.Time {
+func (rt *Routes) now() time.Time { return rt.instant().Truncate(time.Second) }
+
+// instant is the time now, not truncated: the sweep compares it with the end
+// of a waiver.
+func (rt *Routes) instant() time.Time {
 	if rt.Now != nil {
-		return rt.Now().UTC().Truncate(time.Second)
+		return rt.Now().UTC()
 	}
-	return time.Now().UTC().Truncate(time.Second)
+	return time.Now().UTC()
 }
 
 // refuse writes {"error": code, "message": text} with the extra fields.
@@ -361,8 +373,8 @@ func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-decision", err.Error(), nil)
 		return
 	}
-	rt.write(w, r, changeID, "Request waiver "+d.Name, identityOf(c), func(context.Context) (Decision, string, error) {
-		return d, gitwrite.AbsentSHA, nil
+	rt.write(w, r, changeID, "Request waiver "+d.Name, identityOf(c), func(context.Context) (Decision, string, []policyFile, error) {
+		return d, gitwrite.AbsentSHA, nil, nil
 	})
 }
 
@@ -383,24 +395,25 @@ type verdictRequest struct {
 }
 
 // open reads the session and the body in of R10 or R11, refuses a note of
-// more than 500 characters and reads the policy; false after it answered.
-func (rt *Routes) open(w http.ResponseWriter, r *http.Request, in any, note *string) (*auth.Claims, Policy, bool) {
+// more than 500 characters and reads the cluster of the request and its
+// policy; false after it answered.
+func (rt *Routes) open(w http.ResponseWriter, r *http.Request, in any, note *string) (*auth.Claims, string, Policy, bool) {
 	c, ok := session(w, r)
 	if !ok || !decode(w, r, in) {
-		return nil, Policy{}, false
+		return nil, "", Policy{}, false
 	}
 	if utf8.RuneCountInString(*note) > 500 {
 		badParameter(w, "note", "the note has at most 500 characters")
-		return nil, Policy{}, false
+		return nil, "", Policy{}, false
 	}
-	_, p, ok := rt.policy(w, r)
-	return c, p, ok
+	cluster, p, ok := rt.policy(w, r)
+	return c, cluster, p, ok
 }
 
 // R10 POST /decisions/{name}/approvals
 func (rt *Routes) approve(w http.ResponseWriter, r *http.Request) {
 	var in verdictRequest
-	c, p, ok := rt.open(w, r, &in, &in.Note)
+	c, cluster, p, ok := rt.open(w, r, &in, &in.Note)
 	switch {
 	case !ok:
 		return
@@ -417,19 +430,20 @@ func (rt *Routes) approve(w http.ResponseWriter, r *http.Request) {
 		summary = "Reject waiver "
 	}
 	name := chi.URLParam(r, "name")
-	rt.change(w, r, name, summary+name, me, func(cur Decision) (Decision, error) {
+	rt.change(w, r, name, summary+name, me, func(_ context.Context, cur Decision) (Decision, []policyFile, error) {
 		now := rt.now()
 		switch st := State(cur.Spec, p, now); {
 		case sameEmail(cur.Spec.RequestedBy.Email, me.Email):
-			return cur, &refusal{status: http.StatusForbidden, code: "self-approval", msg: "the requester of a waiver never gives its verdict"}
+			return cur, nil, &refusal{status: http.StatusForbidden, code: "self-approval", msg: "the requester of a waiver never gives its verdict"}
 		case st != StatePending:
-			return cur, &refusal{status: http.StatusConflict, code: "not-pending", msg: "the waiver is " + st, extra: map[string]any{"state": st}}
+			return cur, nil, &refusal{status: http.StatusConflict, code: "not-pending", msg: "the waiver is " + st, extra: map[string]any{"state": st}}
 		case decidedBy(cur.Spec, me.Email):
-			return cur, &refusal{status: http.StatusConflict, code: "already-decided", msg: "this person gave a verdict on the waiver already"}
+			return cur, nil, &refusal{status: http.StatusConflict, code: "already-decided", msg: "this person gave a verdict on the waiver already"}
 		}
 		next := cur
 		next.Spec.Approvals = append(append([]Approval{}, cur.Spec.Approvals...), Approval{By: me, At: now, Verdict: in.Verdict, Note: in.Note})
-		return next, nil
+		files, err := rt.approvalException(cluster, next, p, now) // the waiver becomes active on an enforcing policy
+		return next, files, err
 	})
 }
 
@@ -441,54 +455,86 @@ type revocationRequest struct {
 // R11 POST /decisions/{name}/revocation
 func (rt *Routes) revoke(w http.ResponseWriter, r *http.Request) {
 	var in revocationRequest
-	c, p, ok := rt.open(w, r, &in, &in.Note)
+	c, _, p, ok := rt.open(w, r, &in, &in.Note)
 	if !ok {
 		return
 	}
 	me := identityOf(c)
 	name := chi.URLParam(r, "name")
-	rt.change(w, r, name, "Revoke waiver "+name, me, func(cur Decision) (Decision, error) {
+	rt.change(w, r, name, "Revoke waiver "+name, me, func(ctx context.Context, cur Decision) (Decision, []policyFile, error) {
 		now := rt.now()
 		st := State(cur.Spec, p, now)
 		requester := sameEmail(cur.Spec.RequestedBy.Email, me.Email)
 		switch {
 		case Final(st):
-			return cur, &refusal{status: http.StatusConflict, code: "already-final", msg: "the waiver is " + st, extra: map[string]any{"state": st}}
+			return cur, nil, &refusal{status: http.StatusConflict, code: "already-final", msg: "the waiver is " + st, extra: map[string]any{"state": st}}
 		case !Approver(c) && (!requester || st != StatePending):
-			return cur, &refusal{status: http.StatusForbidden, code: "not-approver", msg: "the requester withdraws a pending waiver; an approver revokes one in any state"}
+			return cur, nil, &refusal{status: http.StatusForbidden, code: "not-approver", msg: "the requester withdraws a pending waiver; an approver revokes one in any state"}
 		}
 		next := cur
 		next.Spec.Revoked = &Revocation{By: me, At: now, Note: in.Note}
-		return next, nil
+		files, err := rt.revocationException(ctx, name) // the same commit deletes the engine exception
+		return next, files, err
 	})
 }
 
 // change reads the decision file from the first region, applies step, checks
-// the four admission rules and writes the result with compare-and-swap.
-func (rt *Routes) change(w http.ResponseWriter, r *http.Request, name, summary string, author Identity, step func(Decision) (Decision, error)) {
+// the four admission rules and writes the result, and the files step adds,
+// with compare-and-swap.
+func (rt *Routes) change(w http.ResponseWriter, r *http.Request, name, summary string, author Identity, step func(context.Context, Decision) (Decision, []policyFile, error)) {
 	if !nameRE.MatchString(name) {
 		refuse(w, http.StatusNotFound, "decision-not-found", "no decision has the name "+name, nil)
 		return
 	}
-	rt.write(w, r, gitwrite.NewChangeID(), summary, author, func(ctx context.Context) (Decision, string, error) {
+	rt.write(w, r, gitwrite.NewChangeID(), summary, author, func(ctx context.Context) (Decision, string, []policyFile, error) {
 		cur, sha, err := rt.read(ctx, name)
 		if err != nil {
-			return Decision{}, "", err
+			return Decision{}, "", nil, err
 		}
-		next, err := step(cur)
+		next, files, err := step(ctx, cur)
 		if err != nil {
-			return Decision{}, "", err
+			return Decision{}, "", nil, err
 		}
 		if err := Admit(&cur.Spec, next.Spec); err != nil {
-			return Decision{}, "", &refusal{status: http.StatusUnprocessableEntity, code: "invalid-decision", msg: err.Error()}
+			return Decision{}, "", nil, &refusal{status: http.StatusUnprocessableEntity, code: "invalid-decision", msg: err.Error()}
 		}
-		return next, sha, nil
+		return next, sha, files, nil
 	})
 }
 
 // path is the decision file in the policy folder of one region.
 func (rt *Routes) path(region, name string) string {
-	return "clusters/" + rt.FQDN + "/regions/" + region + "/platform/" + compliance.PolicyModule + "/" + Dir + name + ".yaml"
+	return rt.regionFile(region, Dir+name+".yaml")
+}
+
+// regionFile is the file rel of the policy folder of one region.
+func (rt *Routes) regionFile(region, rel string) string {
+	return "clusters/" + rt.FQDN + "/regions/" + region + "/" + policyDir + rel
+}
+
+// policyFile is one more file of a decision's commit: rel below the policy
+// folder, the object it holds (nil: the file is deleted) and the
+// compare-and-swap value of its copy in the first region ("" for none).
+type policyFile struct {
+	rel     string
+	obj     *unstructured.Unstructured
+	ifMatch string
+}
+
+// commit writes files, each a path below the policy folder, to every region
+// of the Sovereign in one commit: compliance.WriteAll for several files. The
+// compare-and-swap value of a file applies to the first region's copy.
+func (rt *Routes) commit(ctx context.Context, files []gitwrite.FileChange, c gitwrite.Change) (gitwrite.Result, error) {
+	regions, err := compliance.Regions(ctx, rt.Git, rt.FQDN)
+	if err != nil {
+		return gitwrite.Result{}, err
+	}
+	c.Scope, c.Repo, c.Files = compliance.PolicyScope(rt.FQDN, regions), compliance.FleetRepo, make([]gitwrite.FileChange, 0, len(files))
+	for _, f := range files {
+		f.Path = policyDir + f.Path
+		c.Files = append(c.Files, f)
+	}
+	return gitwrite.WriteAllRegions(ctx, rt.Git, rt.FQDN, regions, c)
 }
 
 // read returns the decision file of the first region by name and its blob.
@@ -514,9 +560,11 @@ func (rt *Routes) read(ctx context.Context, name string) (Decision, string, erro
 	return Decision{}, "", errors.New("decisions: the file of " + name + " does not parse: " + err.Error())
 }
 
-// write aligns the regions, builds the decision and commits it to every
-// region; on a conflict it aligns again, builds again and commits once more.
-func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID, summary string, author Identity, build func(context.Context) (Decision, string, error)) {
+// write aligns the regions, builds the decision and commits it, with the
+// files the build adds, to every region; on a conflict it aligns again,
+// builds again and commits once more. A commit that adds an engine
+// exception moves the sweep's timer to the end of the waiver (expiry.go).
+func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID, summary string, author Identity, build func(context.Context) (Decision, string, []policyFile, error)) {
 	if rt.Git == nil || rt.FQDN == "" {
 		refuse(w, http.StatusServiceUnavailable, "git-unavailable", "the commit library is not configured", nil)
 		return
@@ -524,29 +572,33 @@ func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID, summar
 	ctx := r.Context()
 	var res gitwrite.Result
 	var d Decision
+	var extra []policyFile
 	err := errors.New("not tried")
 	for try := 0; try < 2; try++ {
 		if _, err = compliance.EnsurePolicyFiles(ctx, rt.Git, rt.FQDN); err != nil && !gitwrite.IsConflict(err) {
 			break
 		}
 		var ifMatch string
-		var content []byte
-		if d, ifMatch, err = build(ctx); err != nil {
+		var files []gitwrite.FileChange
+		if d, ifMatch, extra, err = build(ctx); err != nil {
 			break
 		}
 		obj, oerr := d.Object()
 		if oerr == nil {
-			content, oerr = compliance.Serialize(obj, changeID)
+			files, oerr = serializeAll(changeID, append([]policyFile{{rel: Dir + d.Name + ".yaml", obj: obj, ifMatch: ifMatch}}, extra...))
 		}
 		if err = oerr; err != nil {
 			break
 		}
-		res, err = compliance.WriteAll(ctx, rt.Git, rt.FQDN, Dir+d.Name+".yaml", content, ifMatch, gitwrite.Change{
+		res, err = rt.commit(ctx, files, gitwrite.Change{
 			Summary: summary, ChangeID: changeID, Via: gitwrite.ViaAPI,
 			Author: gitwrite.Identity{Name: author.Name, Email: author.Email}, Trailers: map[string]string{"Decision": d.Name}})
 		if !gitwrite.IsConflict(err) {
 			break
 		}
+	}
+	if err == nil && d.Spec.ExpiresAt != nil && slices.ContainsFunc(extra, func(f policyFile) bool { return f.obj != nil }) {
+		rt.armSweep(*d.Spec.ExpiresAt)
 	}
 	var ref *refusal
 	switch {
@@ -564,15 +616,45 @@ func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID, summar
 		return
 	}
 	targets := make([]map[string]string, 0, len(res.Files))
+	etag := ""
 	for _, f := range res.Files {
-		targets = append(targets, map[string]string{"apiVersion": APIVersion, "kind": Kind, "namespace": "", "name": d.Name, "path": f.Path, "op": string(gitwrite.OpUpsert)})
+		t := map[string]string{"apiVersion": APIVersion, "kind": Kind, "namespace": "", "name": d.Name, "path": f.Path, "op": string(gitwrite.OpUpsert)}
+		switch {
+		case strings.Contains(f.Path, "/"+policyDir+ExceptionDir):
+			t["apiVersion"], t["kind"], t["namespace"] = ExceptionAPIVersion, ExceptionKind, ExceptionNamespace
+		case etag == "":
+			etag = f.BlobSHA // the decision file of the first region
+		}
+		if f.BlobSHA == "" {
+			t["op"] = string(gitwrite.OpDelete)
+		}
+		targets = append(targets, t)
 	}
 	w.Header().Set("Catalyst-Change-Id", changeID)
-	if len(res.Files) > 0 {
-		w.Header().Set("ETag", `"`+res.Files[0].BlobSHA+`"`)
+	if etag != "" {
+		w.Header().Set("ETag", `"`+etag+`"`)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"changeId": changeID, "commit": res.Commit, "noop": !res.Committed, "state": "committed",
 		"repo": compliance.FleetRepo.Owner + "/" + compliance.FleetRepo.Name, "targets": targets})
+}
+
+// serializeAll returns the file changes of files: a file with an object
+// holds it as compliance.Serialize writes it with changeID, a file without
+// one is deleted.
+func serializeAll(changeID string, files []policyFile) ([]gitwrite.FileChange, error) {
+	out := make([]gitwrite.FileChange, 0, len(files))
+	for _, f := range files {
+		c := gitwrite.FileChange{Path: f.rel, Op: gitwrite.OpDelete, IfMatch: f.ifMatch}
+		if f.obj != nil {
+			b, err := compliance.Serialize(f.obj, changeID)
+			if err != nil {
+				return nil, err
+			}
+			c.Op, c.Content = gitwrite.OpUpsert, b
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // parseFile reads the object of a policy file.
