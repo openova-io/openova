@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T21:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-30T21:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T21:22 | [#9386](https://github.com/openova-io/openova/pull/9386) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:11 | [#9384](https://github.com/openova-io/openova/pull/9384) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:01 | [#9380](https://github.com/openova-io/openova/pull/9380) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T11:51 | [#9339](https://github.com/openova-io/openova/pull/9339) | #7087 | docs(ledger): plan update |
 | 2026-11-30T16:54 | [#9338](https://github.com/openova-io/openova/pull/9338) | #9332 | feat(model-gateway): virtual keys for Organization Applicati |
 | 2026-11-30T15:27 | [#9337](https://github.com/openova-io/openova/pull/9337) | #9334 | feat(observability): alerts leave the cluster as events on t |
-| 2026-11-30T14:30 | [#9336](https://github.com/openova-io/openova/pull/9336) | #9333 | feat(compliance): the engine exception of a waiver on an enf |
 
 ---
 
