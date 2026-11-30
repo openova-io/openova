@@ -163,17 +163,19 @@ sso:
 # pre-declares are `delivery: mounted`: no Secret holds them, and the realm
 # import Job reads each as the file its placeholder names. The default
 # sharedAcrossRegions (true) keeps one value: the regions share one realm in one
-# database (secretRegions below), whose one writer is the primary. Its Jobs
-# write its own store only (the chart hands the library no peers, as
-# bp-chargeback does): a peer's OpenBao is reached over the cluster mesh alone,
-# which the parent connects after the primary's kit is Ready. A secondary
-# region seeds and births nothing of these values and runs no realm import, so
-# it needs no sign-on client secret; the primary's PushSecret writes the admin
-# password into its store (templates/generated-secrets.yaml). Namespace
-# keycloak stays in bp-openbao peerTrust.birthNamespaces (kit slot 08), as the
-# guard kit-birth-namespaces asks of a shared value. serviceAccount keycloak is
-# the account of the Keycloak pods and the realm import Job of release keycloak
-# (kit slot 09).
+# database (secretRegions below), whose one writer is the primary. The chart
+# passes the library the peers with pushToPeers, so no Job logs in at a peer: a
+# peer's OpenBao is reached over the cluster mesh alone, which the parent
+# connects after the primary's kit is Ready. The primary's Jobs write its own
+# store, and the library's PushSecret keycloak-admin-e<epoch> writes the admin
+# password into each peer's store. A secondary region seeds and births nothing
+# of these values and runs no realm import, so it needs no sign-on client
+# secret: it reads the admin password (ExternalSecret keycloak-admin) and
+# copies it below mounted/ with a Job that waits for it, with no deadline.
+# Namespace keycloak stays in bp-openbao peerTrust.birthNamespaces (kit slot
+# 08), as the guard kit-birth-namespaces asks of a shared value. serviceAccount
+# keycloak is the account of the Keycloak pods and the realm import Job of
+# release keycloak (kit slot 09).
 #
 # A value is never seeded from what Keycloak holds: before SEC-221 it was the
 # SHA-256 of the release name, the namespace and the client id (plus the salt
@@ -502,7 +504,7 @@ keycloak:
     # existingSecret pinned to a `keep`-annotated parent Secret the password
     # is STABLE across reinstall + re-home and can never regenerate.
     # BOTH the StatefulSet's KC_BOOTSTRAP_ADMIN_PASSWORD and
-    # keycloak-config-cli's KEYCLOAK_PASSWORD read keycloak.secretName/
+    # keycloak-config-cli's password file read keycloak.secretName/
     # secretKey → this same Secret, so they stay in lockstep.
     # SEC-341: in sovereign mode ExternalSecret keycloak-admin writes this
     # Secret from the store; the Keycloak pods read the mounted copy instead
@@ -551,13 +553,12 @@ keycloak:
     configFile: "cluster/cache-ispn.xml"
   podAnnotations:
     checksum/cache-ispn: '{{ include "bp-keycloak.cacheIspnXml" . | sha256sum }}'
-  # SEC-341: the post-render of kit slot 09 selects the StatefulSet by this
-  # annotation and mounts SecretProviderClass keycloak-admin of this chart. The
-  # value is static, so the StatefulSet of tenant mode, which renders no such
-  # class, carries it too: kit slot 09 (sovereign mode) is the one release with
-  # that post-render; an Organization's HelmRelease has none.
-  statefulsetAnnotations:
-    bp-keycloak.openova.io/admin-password-mount: keycloak-admin
+  # SEC-341: no statefulsetAnnotations here. Kit slot 09 sets the annotation
+  # bp-keycloak.openova.io/admin-password-mount: keycloak-admin, by which its
+  # post-render selects the StatefulSet and mounts SecretProviderClass
+  # keycloak-admin, so only the release that renders that class carries it; an
+  # Organization's HelmRelease sets none, and the chart refuses it outside
+  # sovereign mode (templates/generated-secrets.yaml).
   extraVolumes:
     - name: cache-ispn
       configMap:
@@ -887,15 +888,16 @@ keycloak:
         memory: 256Mi
     # SEC-341: the upstream Job is off (it reads KEYCLOAK_PASSWORD from the
     # Secret under every value, and Helm does not post-render a hook); this
-    # chart's own Job, templates/keycloak-config-cli-job.yaml, runs the import
-    # under the same name, labels and hook with the values of this block.
+    # chart's own Job, templates/keycloak-config-cli-job.yaml, is the upstream
+    # Job's template in the subchart's context, with every field of this
+    # block, and reads the admin password as a file.
     enabled: false
     # Run the realm-import Job as a Helm post-install/post-upgrade/post-rollback
-    # hook (bitnami subchart default — annotations defined on the Job template
-    # via .Values.keycloakConfigCli.annotations: helm.sh/hook = post-install,
-    # post-upgrade,post-rollback with weight 5). The realm is provisioned
-    # exactly once per fresh release; re-run on upgrade is idempotent
-    # (config-cli reconciles the realm to spec).
+    # hook (bitnami subchart default — the Job template sets these annotations
+    # when useHelmHooks is true and merges .Values.keycloakConfigCli.annotations:
+    # helm.sh/hook = post-install,post-upgrade,post-rollback with weight 5). The
+    # realm is provisioned exactly once per fresh release; re-run on upgrade is
+    # idempotent (config-cli reconciles the realm to spec).
     # keycloak-config-cli image via Harbor proxy-cache (#3263) — the realm-
     # import Job's Pod is subject to harbor-proxy-pull (Enforce) + resource-
     # requests (Enforce) like every other gated workload. A bare

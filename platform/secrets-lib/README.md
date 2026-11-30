@@ -28,7 +28,7 @@ dependencies:
 | Template | Input | Renders |
 |---|---|---|
 | `openova.secretStores` | the root context, or `dict "ctx" . "namespace" <name>` | ServiceAccount `eso-reader`, SecretStore `openbao` (mount `secret`, role `eso-ns`) |
-| `openova.generatedSecrets` | `dict "ctx" . "secrets" .Values.generatedSecrets "peers" <list> "primary" <bool> "self" <region>` and optional `"namespace" <name>` | per value, below |
+| `openova.generatedSecrets` | `dict "ctx" . "secrets" .Values.generatedSecrets "peers" <list> "primary" <bool> "self" <region>` and optional `"namespace" <name>` and `"pushToPeers" <bool>` | per value, below |
 | `openova.envFromFiles` | `dict "map" <var: file> "exec" <list>` | `command` and `args` of the shim |
 
 **`namespace`** (SEC-217) — the namespace of every value and of every object
@@ -41,6 +41,20 @@ it here; the birth Job then runs there, because OpenBao lets a birth Job
 create only below its own namespace (`mounted/data/<ns>/*`). Give the same
 `namespace` to `openova.secretStores` for a synced value. The namespace must
 exist, and the release must be allowed to write there.
+
+**`pushToPeers`** (SEC-341) — `true` or `false` (default `false`, also when
+absent or null): no Job of this call logs in at a peer. It is for a chart of
+the kit's foundation ring, installed before the regions are joined: a peer's
+OpenBao is reached over the cluster mesh alone, which is connected after the
+primary's kit is Ready, so a birth or seed Job of such a chart that logs in at
+a peer fails every attempt on a fresh install. In the primary of several
+regions every plan line then reaches this region only (`self`), and a shared
+seeded synced value reaches each peer by a PushSecret from its own Secret
+(below); a shared mounted value, which no Secret holds, stays in the
+primary's store. A region that is not the primary renders as without it: the
+ExternalSecrets of the shared synced values, and for each `mountedCopies`
+entry a birth Job that only copies (no deadline, below). `false` renders byte
+for byte as before.
 
 ```yaml
 generatedSecrets:
@@ -176,6 +190,23 @@ generatedSecrets:
   which mounts Secret `<name>`: it starts once that Secret exists, and
   copies its key `password` as it is then (on a Sovereign that runs the
   chart today, the Secret that existed before the store held the seed).
+- **synced, `seedFrom`, shared, `pushToPeers`** (SEC-341) — the seed Job
+  writes this region only, and the primary renders PushSecret
+  `<name>-e<epoch>`: key `password` of Secret `<name>` (which the
+  ExternalSecret writes from the seed) into ClusterSecretStore `vault-<peer>`
+  of each peer at `openova/apps/<ns>/<name>/e<epoch>`, `IfNotExists`,
+  `deletionPolicy: None`. External Secrets retries it until the peer
+  answers, and the peer's ExternalSecret reads that path; the peer's birth
+  Job of a `mountedCopies` entry starts once its Secret lands. Such a value
+  takes no `readers` (no Job writes a peer's store), no value joins it, and
+  its `template.data`, if given, holds `password: "{{ .password }}"`. The
+  namespace's peer role (`peerTrust.birthNamespaces`) is then not used.
+- **A birth Job that only copies** (SEC-341) — a plan whose every line is a
+  `mountedCopies` copy (a single region with no other value, or a region
+  that is not the primary) has no `activeDeadlineSeconds`: its Pod waits for
+  each Secret, a volume that is not optional, however late it lands (a
+  peer's value comes over the cluster mesh). Every other Job ends after
+  1800 s.
 - **synced, `seedFrom`, `readers`** (SEC-225) — a value read in another
   namespace is written through by its producer (ADR-0018 S20, as SEC-192).
   Each entry names the reader: `namespace` (not the value's own), `name`
@@ -286,7 +317,10 @@ outside `[a-z0-9-]+`, keys that are empty, not Secret keys or repeated, a
 chart that is not a chart name, and one reader path for two values; and
 (SEC-264) a `perRelease` that is not a boolean, a per-release name (or a
 copy's) longer than 63 characters or outside `[a-z0-9-]`, one that is the
-name of another value, and `readers` on a per-release value.
+name of another value, and `readers` on a per-release value; and (SEC-341)
+a `pushToPeers` that is not a boolean, and on a shared seeded value of
+`pushToPeers` `readers`, a value that joins it and template data whose
+`password` is not `{{ .password }}`.
 
 ## Configuration
 
@@ -295,7 +329,8 @@ name of another value, and `readers` on a per-release value.
 (default `openbao`), `birthImage` (default the Harbor proxy of
 `curlimages/curl:8.10.1`).
 
-A namespace whose Job writes shared values into the peers is listed in
+A namespace whose Job writes shared values into the peers (not with
+`pushToPeers`) is listed in
 bp-openbao `peerTrust.birthNamespaces` of every region. A namespace whose
 seed Job writes through to readers (SEC-225) is an entry of bp-openbao
 `birthReaders` of every region, `{namespace: <ns>, readers:
@@ -350,7 +385,8 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   F46 to F51 the seedFrom of SEC-226; R15, R16 and F52 to F66 the source
   external of SEC-228; R17, F45, F67 and F68 the seedFrom of a synced value
   (SEC-254); R18 and F69 to F82 the readers of SEC-225; R20 and F83 to F88
-  the perRelease of SEC-264.
+  the perRelease of SEC-264; R21 and F89 to F92 the pushToPeers of SEC-341
+  and the birth Job that only copies.
 - `chart/tests/eso-takeover/run.sh <work directory>` — fact X3 (above):
   `x3_test.go` (T1 to T6) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again

@@ -2,8 +2,9 @@
 # SEC-341 — the Keycloak pods read the admin password as a file mounted from
 # the store; Secret keycloak-admin stays only for its readers outside them.
 # The chart is rendered as kit slot 09 installs it (release and namespace
-# keycloak), then StatefulSet keycloak is patched with the post-render of slot
-# 09 (its JSON 6902 operations, applied by yq; another operation is refused).
+# keycloak, with the slot's annotation keycloak.statefulsetAnnotations), then
+# StatefulSet keycloak is patched with the post-render of slot 09 (its JSON
+# 6902 operations, applied by yq; another operation is refused).
 #   M1  no pod of the Keycloak account names Secret keycloak-admin; only the
 #       library's birth Job does, which copies it into the store.
 #   M2  the StatefulSet mounts SecretProviderClass keycloak-admin and takes
@@ -17,18 +18,27 @@
 #       seed Job writes the store from key admin-password of Secret
 #       keycloak-admin (an earlier release's, kept by Helm) or, where it does
 #       not exist, a new value; the ExternalSecret writes every key from that
-#       one path. Two regions: no Job logs in at the peer, whose OpenBao is
-#       reached over the cluster mesh alone (connected after the primary's
-#       kit is Ready); the primary seeds its own region and pushes the value
-#       into the peer's store once (PushSecret); the secondary seeds nothing,
-#       reads it and copies it below mounted/.
+#       one path. Two regions (the library's pushToPeers): no Job logs in at
+#       the peer, whose OpenBao is reached over the cluster mesh alone
+#       (connected after the primary's kit is Ready); the primary seeds its
+#       own region, imports the realm and pushes the value into the peer's
+#       store once (PushSecret); the secondary seeds nothing, imports nothing
+#       (no realm import Job, no keycloak-sso-clients), reads the value and
+#       copies it below mounted/ with a Job that has no deadline and waits for
+#       the Secret; its Keycloak pods mount it through the post-render too.
 #   M6  the Secret keeps the keys its readers outside the pods read, named from
 #       their files (configmap-sovereign-realm.yaml, the host bridge of
 #       bp-catalyst-platform, crossregion/inputs.go of catalyst-api).
 #   M7  M1 and M2 can fail: without the post-render the StatefulSet names the
-#       Secret; a StatefulSet without the chart's annotation is left unchanged.
-#   M8  tenant mode keeps Secret keycloak-admin and renders no store object.
+#       Secret; the chart sets no annotation itself, and a StatefulSet without
+#       it is left unchanged.
+#   M8  tenant mode keeps Secret keycloak-admin and renders no store object;
+#       the slot's annotation is refused there (no class to mount).
 #   M9  keycloakAdminPasswordOverride is refused in sovereign mode.
+#   M10 the realm import Job equals the upstream subchart's Job, with every
+#       field of keycloak.keycloakConfigCli set to a probe value, but for
+#       KEYCLOAK_PASSWORD (SPRING_CONFIG_IMPORT in its place) and the admin
+#       volumes, in sovereign and in tenant mode.
 # Usage: tests/admin-password-mounted.sh [chart dir]. helm, jq and yq (CI:
 # v4.44.3; plain selections and index access only).
 set -euo pipefail
@@ -58,6 +68,10 @@ EXTDB=(--set keycloak.postgresql.enabled=false --set keycloak.externalDatabase.h
 # The post-render of the slot: one kustomize patch of StatefulSet keycloak.
 yq 'select(.kind == "HelmRelease") | .spec.postRenderers[0].kustomize.patches[0]' "$SLOT" >"$TMP/p.yaml"
 yq '.patch' "$TMP/p.yaml" >"$TMP/ops.yaml"
+# The annotation the post-render selects, as the slot sets it (values
+# keycloak.statefulsetAnnotations); a sovereign render below takes it (ANN).
+yq 'select(.kind == "HelmRelease") | {"keycloak": {"statefulsetAnnotations": .spec.values.keycloak.statefulsetAnnotations}}' "$SLOT" >"$TMP/ann.yaml"
+ANN=(-f "$TMP/ann.yaml")
 sel="$(yq '.target.annotationSelector' "$TMP/p.yaml")"
 [ "$(yq '.target.kind + "/" + .target.name' "$TMP/p.yaml")" = StatefulSet/keycloak ] || die "the slot's post-render does not target StatefulSet keycloak"
 case "$sel" in *=*) ;; *) die "the slot's post-render selects by no annotation ('$sel')" ;; esac
@@ -113,8 +127,8 @@ names_admin() {
 }
 
 echo "=== SEC-341 admin password mounted (bp-keycloak) ==="
-render "$TMP/r.yaml" || die "the render failed: $(cat "$TMP/r.yaml.err")"
-render "$TMP/x.yaml" "${EXTDB[@]}" || die "the render with an external database failed: $(cat "$TMP/x.yaml.err")"
+render "$TMP/r.yaml" "${ANN[@]}" || die "the render failed: $(cat "$TMP/r.yaml.err")"
+render "$TMP/x.yaml" "${ANN[@]}" "${EXTDB[@]}" || die "the render with an external database failed: $(cat "$TMP/x.yaml.err")"
 postrender "$TMP/r.yaml" "$TMP/r.post.yaml" || die "the post-render's test operations fail on the chart's render"
 postrender "$TMP/x.yaml" "$TMP/x.post.yaml" || die "the post-render's test operations fail on the render with an external database"
 SA="$(yq 'select(.kind == "StatefulSet" and .metadata.name == "keycloak") | .spec.template.spec.serviceAccountName' "$TMP/r.post.yaml")"
@@ -202,8 +216,8 @@ fi
 REGIONS='[{"cloudRegion":"me-east-215-a"},{"cloudRegion":"me-east-215-b"}]'
 printf "secretRegions:\n  selfRegion: me-east-215-a\n  regions: '%s'\n  regionRole: primary\n" "$REGIONS" >"$TMP/pri.yaml"
 printf "secretRegions:\n  selfRegion: me-east-215-b\n  regions: '%s'\n  regionRole: secondary\n" "$REGIONS" >"$TMP/sec.yaml"
-render "$TMP/a.yaml" -f "$TMP/pri.yaml" || die "the primary's render failed: $(cat "$TMP/a.yaml.err")"
-render "$TMP/b.yaml" -f "$TMP/sec.yaml" || die "the secondary's render failed: $(cat "$TMP/b.yaml.err")"
+render "$TMP/a.yaml" "${ANN[@]}" -f "$TMP/pri.yaml" || die "the primary's render failed: $(cat "$TMP/a.yaml.err")"
+render "$TMP/b.yaml" "${ANN[@]}" -f "$TMP/sec.yaml" || die "the secondary's render failed: $(cat "$TMP/b.yaml.err")"
 pa="$(yq 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' "$TMP/a.yaml" | grep -v '^#' | grep . || true)"
 sb="$(yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .metadata.name' "$TMP/b.yaml")"
 eb="$(yq -N 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/b.yaml")"
@@ -232,6 +246,27 @@ if [ -z "$pb" ] && jq -e -s 'length == 1 and (.[0] |
 else
   fail "M5 two regions: the primary's PushSecret is not the one copy of Secret keycloak-admin into vault-me-east-215-b (secondary PushSecrets '$pb')"
 fi
+# The secondary: one realm, imported by the primary; its Keycloak pods read the
+# pushed password through a copy Job that waits for Secret keycloak-admin
+# however late it lands (it comes over the mesh), with no deadline.
+imp() { yq -N 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .metadata.name' "$1"; }
+spcs() { yq -N 'select(.kind == "SecretProviderClass") | .metadata.name' "$1" | sort | tr '\n' ' '; }
+bj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$")))' "$TMP/b.yaml")"
+aj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .spec.activeDeadlineSeconds' "$TMP/a.yaml")"
+bdl="$(printf '%s\n' "$bj" | yq '.spec.activeDeadlineSeconds')"
+bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName + "/" + (.secret.optional // false | tostring)] | join(",")')"
+if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
+   && [ "$(spcs "$TMP/a.yaml")" = "keycloak-admin keycloak-sso-clients " ] && [ "$(spcs "$TMP/b.yaml")" = "keycloak-admin " ] \
+   && [ "$aj" = 1800 ] && [ "$bdl" = null ] && [ "$bopt" = "keycloak-admin/false" ]; then
+  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin (a volume that is not optional) and has no deadline; the primary's keeps 1800 s"
+else
+  fail "M5 two regions: import Jobs '$(imp "$TMP/a.yaml")'/'$(imp "$TMP/b.yaml")', classes '$(spcs "$TMP/a.yaml")'/'$(spcs "$TMP/b.yaml")', deadlines '$aj'/'$bdl', secondary copy volumes '$bopt'"
+fi
+postrender "$TMP/b.yaml" "$TMP/b.post.yaml" || die "the post-render's test operations fail on the secondary's render"
+names_admin "$TMP/b.post.yaml" >"$TMP/b.names"
+[ "$(grep -c "/$SA\$" "$TMP/b.names" || true)" = 0 ] && [ "$(grep -c -x '^Job/secrets-birth-[0-9a-f]\{10\}/secrets-birth$' "$TMP/b.names" || true)" = 1 ] \
+  && pass "M5 two regions: the secondary's Keycloak pods mount the password too (post-render); only its copy Job names Secret keycloak-admin" \
+  || fail "M5 two regions: the secondary's workloads that name keycloak-admin: $(tr '\n' ' ' <"$TMP/b.names")"
 
 echo "[M6] the Secret keeps the keys its readers outside the Keycloak pods read"
 jq -r '.spec.target.template.data | keys[]' "$TMP/es.json" | sort >"$TMP/keys"
@@ -254,11 +289,13 @@ echo "[M7] the checks can fail"
 names_admin "$TMP/r.yaml" >"$TMP/raw.names"
 grep -q -x "StatefulSet/keycloak/$SA" "$TMP/raw.names" && pass "M7 without the post-render the StatefulSet names keycloak-admin (M1 can fail)" \
   || fail "M7 without the post-render: $(tr '\n' ' ' <"$TMP/raw.names")"
-render "$TMP/old.yaml" --set keycloak.statefulsetAnnotations=null || die "the render without the annotation failed: $(cat "$TMP/old.yaml.err")"
+render "$TMP/old.yaml" || die "the render without the slot's annotation failed: $(cat "$TMP/old.yaml.err")"
 postrender "$TMP/old.yaml" "$TMP/old.post.yaml" || die "the post-render applied to a StatefulSet without the annotation"
 a="$(yq -o=json -I=0 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$TMP/old.yaml")"
 b="$(yq -o=json -I=0 'select(.kind == "StatefulSet" and .metadata.name == "keycloak")' "$TMP/old.post.yaml")"
-[ -n "$a" ] && [ "$a" = "$b" ] && pass "M7 a StatefulSet without the annotation renders unchanged" || fail "M7 the post-render changed a StatefulSet without the annotation"
+ann="$(yq -N 'select(.kind == "StatefulSet" and .metadata.name == "keycloak") | .metadata.annotations["bp-keycloak.openova.io/admin-password-mount"]' "$TMP/old.yaml")"
+[ -n "$a" ] && [ "$a" = "$b" ] && [ "$ann" = null ] && pass "M7 the chart sets no annotation (the slot does), and a StatefulSet without it renders unchanged" \
+  || fail "M7 the chart's own annotation '$ann', or the post-render changed a StatefulSet without the annotation"
 
 echo "[M8] an Organization's Keycloak keeps the Secret"
 render "$TMP/t.yaml" --set realmConfig.tenant.enabled=true --set realmConfig.tenant.subdomain=acme \
@@ -271,13 +308,54 @@ ref="$(yq 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config
 [ "$keep" = keep ] && [ -z "$store" ] && [ -z "$csi" ] && [ "$ref" = "keycloak-admin/admin-password>keycloak.password" ] \
   && pass "M8 tenant mode: Secret keycloak-admin (keep), the Job reads it as its configtree file, no store or CSI object" \
   || fail "M8 tenant mode: keep '$keep', store objects '$store', CSI '$csi', the Job's admin volume '$ref'"
+TENANT=(--set realmConfig.tenant.enabled=true --set realmConfig.tenant.subdomain=acme --set realmConfig.tenant.realmName=org-acme --set realmConfig.tenant.parentDomain=omani.homes)
+if ! render "$TMP/ta.yaml" "${ANN[@]}" "${TENANT[@]}" && grep -q 'outside sovereign mode the chart renders no such class' "$TMP/ta.yaml.err"; then
+  pass "M8 the annotation the post-render selects is refused in tenant mode, which renders no SecretProviderClass keycloak-admin"
+else
+  fail "M8 the annotation is not refused in tenant mode: $(cat "$TMP/ta.yaml.err")"
+fi
 
 echo "[M9] the override is refused in sovereign mode"
-if ! render "$TMP/o.yaml" --set keycloakAdminPasswordOverride=pinned && grep -q 'keycloakAdminPasswordOverride is set, but in sovereign mode' "$TMP/o.yaml.err"; then
+if ! render "$TMP/o.yaml" "${ANN[@]}" --set keycloakAdminPasswordOverride=pinned && grep -q 'keycloakAdminPasswordOverride is set, but in sovereign mode' "$TMP/o.yaml.err"; then
   pass "M9 refused, naming the store's value"
 else
   fail "M9 not refused for its reason: $(cat "$TMP/o.yaml.err")"
 fi
+
+echo "[M10] the realm import Job is the upstream Job, field for field, but for the password"
+# Both Jobs rendered side by side (the upstream one switched on), with every
+# field of keycloak.keycloakConfigCli that the upstream Job reads set to a probe
+# value: after the password's own lines are taken out of each, they are equal.
+UP=(--set keycloak.keycloakConfigCli.enabled=true --set-string keycloak.keycloakConfigCli.podAnnotations.probe=a
+  --set-string keycloak.keycloakConfigCli.podLabels.probe=l --set-string keycloak.keycloakConfigCli.nodeSelector.probe=n
+  --set 'keycloak.keycloakConfigCli.tolerations[0].key=probe' --set 'keycloak.keycloakConfigCli.tolerations[0].operator=Exists'
+  --set keycloak.keycloakConfigCli.extraEnvVarsCM=probe-cm --set keycloak.keycloakConfigCli.extraEnvVarsSecret=probe-secret
+  --set keycloak.keycloakConfigCli.image.digest=sha256:0000000000000000000000000000000000000000000000000000000000000000
+  --set keycloak.keycloakConfigCli.image.pullPolicy=Always --set-string keycloak.keycloakConfigCli.annotations.probe=x
+  --set 'keycloak.keycloakConfigCli.hostAliases[0].ip=10.0.0.1' --set 'keycloak.keycloakConfigCli.hostAliases[0].hostnames[0]=probe'
+  --set 'keycloak.keycloakConfigCli.initContainers[0].name=probe' --set 'keycloak.keycloakConfigCli.initContainers[0].image=probe'
+  --set 'keycloak.keycloakConfigCli.extraVolumes[0].name=probe' --set 'keycloak.keycloakConfigCli.extraVolumes[0].emptyDir.medium=Memory'
+  --set 'keycloak.keycloakConfigCli.extraVolumeMounts[0].name=probe' --set 'keycloak.keycloakConfigCli.extraVolumeMounts[0].mountPath=/probe'
+  --set keycloak.keycloakConfigCli.automountServiceAccountToken=false)
+srcdoc() { awk -v s="# Source: $2" '/^---/ { on = 0; next } $0 == s { on = 1; next } on' "$1"; }
+OURS='del(.spec.template.spec.containers[0].env[] | select(.name == "SPRING_CONFIG_IMPORT")) | del(.spec.template.spec.containers[0].volumeMounts[] | select(.name == "openova-admin" or .name == "openova-sso-clients")) | del(.spec.template.spec.volumes[] | select(.name == "openova-admin" or .name == "openova-sso-clients"))'
+for m in sovereign tenant; do
+  if [ "$m" = sovereign ]; then render "$TMP/u.yaml" "${ANN[@]}" "${UP[@]}" || die "the render with the upstream Job failed: $(cat "$TMP/u.yaml.err")"
+  else render "$TMP/u.yaml" "${TENANT[@]}" "${UP[@]}" || die "the tenant render with the upstream Job failed: $(cat "$TMP/u.yaml.err")"; fi
+  srcdoc "$TMP/u.yaml" bp-keycloak/charts/keycloak/templates/keycloak-config-cli-job.yaml >"$TMP/up.yaml"
+  srcdoc "$TMP/u.yaml" bp-keycloak/templates/keycloak-config-cli-job.yaml >"$TMP/our.yaml"
+  yq '[.spec.template.spec.containers[0].env[].name] | join(",")' "$TMP/up.yaml" | sed 's/KEYCLOAK_PASSWORD/SPRING_CONFIG_IMPORT/' >"$TMP/up.env"
+  yq '[.spec.template.spec.containers[0].env[].name] | join(",")' "$TMP/our.yaml" >"$TMP/our.env"
+  yq -o=json -I=0 'del(.spec.template.spec.containers[0].env[] | select(.name == "KEYCLOAK_PASSWORD")) | sort_keys(..)' "$TMP/up.yaml" >"$TMP/up.json"
+  yq -o=json -I=0 "$OURS | sort_keys(..)" "$TMP/our.yaml" >"$TMP/our.json"
+  probes="$(grep -o -F probe "$TMP/our.json" | grep -c . || true)"
+  if [ -s "$TMP/up.json" ] && cmp -s "$TMP/up.json" "$TMP/our.json" && cmp -s "$TMP/up.env" "$TMP/our.env" && [ "$probes" -ge 10 ] \
+     && grep -q -F '"automountServiceAccountToken":false' "$TMP/our.json" && grep -q -F '@sha256:0000' "$TMP/our.json"; then
+    pass "M10 ($m) equal to the upstream Job but for KEYCLOAK_PASSWORD (SPRING_CONFIG_IMPORT in its place) and the admin volumes; $probes probe values carried"
+  else
+    fail "M10 ($m) the chart's Job differs from the upstream Job beyond the password: $(diff <(tr ',' '\n' <"$TMP/up.json") <(tr ',' '\n' <"$TMP/our.json") | head -n 8 | tr '\n' ' ')"
+  fi
+done
 
 [ "$FAIL" = 0 ] || { echo "FAIL: SEC-341 admin password mounted"; exit 1; }
 echo "PASS: SEC-341 admin password mounted"

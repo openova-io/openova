@@ -2,117 +2,141 @@
 The realm import Job (SEC-341), in place of the upstream subchart's
 (keycloak.keycloakConfigCli.enabled false), which reads KEYCLOAK_PASSWORD from
 the Secret under every value, out of reach of a post-render because Helm does
-not post-render a hook (docs/ledger/plan/spikes/SEC-335.md). It keeps that Job's
-name, labels app.kubernetes.io/{instance,name,component,part-of}, hook, account,
-image, security context and environment, and reads of block
-keycloak.keycloakConfigCli the fields command, args, extraEnvVars, resources,
-image, availabilityCheck, backoffLimit, cleanupAfterFinished and
-existingConfigmap (the upstream Job's podAnnotations, podLabels, nodeSelector,
-tolerations, extraEnvVarsCM/Secret, image.pullPolicy and image.digest are not
-read; none is set). It reads the admin password as the file keycloak.password
-of a Spring Boot configtree (SPRING_CONFIG_IMPORT), no variable: in sovereign
-mode from SecretProviderClass keycloak-admin, with the files the placeholders
-name from keycloak-sso-clients; in tenant mode (or with no realm) from key
-admin-password of Secret keycloak-admin (templates/admin-credentials.yaml).
-Not rendered in a follower region (bp-keycloak.follower): the primary imports
-the one realm of the database the regions share.
+not post-render a hook (docs/ledger/plan/spikes/SEC-335.md). It is the Job of
+charts/keycloak-25.2.0.tgz (templates/keycloak-config-cli-job.yaml), rendered in
+the subchart's own context (.Subcharts.keycloak) with its own helpers, so every
+field that Job renders from keycloak.keycloakConfigCli, keycloak.commonLabels,
+keycloak.commonAnnotations and keycloak.useHelmHooks stays as it was. Two
+changes, both tested by tests/admin-password-mounted.sh (M3, M10):
+  - no variable KEYCLOAK_PASSWORD: the Job reads the admin password as the
+    file keycloak.password of a Spring Boot configtree (SPRING_CONFIG_IMPORT,
+    at the place of that variable), from volume openova-admin: in sovereign
+    mode SecretProviderClass keycloak-admin, and SecretProviderClass
+    keycloak-sso-clients at /var/run/secrets/openova for the files the realm's
+    placeholders name; in tenant mode (or with no realm) the key of Secret
+    keycloak.secretName that the upstream variable read
+    (templates/admin-credentials.yaml);
+  - so volumeMounts is always rendered, those mounts last.
+It renders where the chart has a realm to import (sovereignRealm.enabled, or
+tenant mode), and not in a follower region (bp-keycloak.follower): the primary
+imports the one realm of the database the regions share.
 */ -}}
-{{- $rc := .Values.realmConfig -}}
-{{- $tenant := and $rc.tenant $rc.tenant.enabled -}}
-{{- if and (or .Values.sovereignRealm.enabled $tenant) (not (include "bp-keycloak.follower" .)) }}
-{{- $kc := .Values.keycloak -}}
-{{- $cli := $kc.keycloakConfigCli -}}
+{{- if and (or .Values.sovereignRealm.enabled .Values.realmConfig.tenant.enabled) (not (include "bp-keycloak.follower" .)) }}
 {{- $sovereign := include "bp-keycloak.sovereignMode" . -}}
-{{- $full := include "bp-keycloak.kcFullname" . -}}
-{{- $img := $cli.image -}}
-{{- $registry := .Values.global.imageRegistry | default $img.registry -}}
-{{- $check := $cli.availabilityCheck -}}
-{{- $cleanup := $cli.cleanupAfterFinished -}}
-{{- $auth := $kc.auth -}}
-{{- $ports := $kc.containerPorts -}}
+{{- $s := index .Subcharts "keycloak" -}}
+{{- $cli := $s.Values.keycloakConfigCli -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ printf "%s-keycloak-config-cli" $full | trunc 63 | trimSuffix "-" }}
-  namespace: {{ .Release.Namespace | quote }}
-  labels:
-    app.kubernetes.io/instance: {{ .Release.Name }}
-    app.kubernetes.io/managed-by: flux
-    app.kubernetes.io/name: keycloak
+  name: {{ printf "%s-keycloak-config-cli" (include "common.names.fullname" $s) | trunc 63 | trimSuffix "-" }}
+  namespace: {{ include "common.names.namespace" $s | quote }}
+  labels: {{- include "common.labels.standard" (dict "customLabels" $s.Values.commonLabels "context" $s) | nindent 4 }}
     app.kubernetes.io/component: keycloak-config-cli
     app.kubernetes.io/part-of: keycloak
-  annotations:
-    helm.sh/hook: post-install,post-upgrade,post-rollback
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-    helm.sh/hook-weight: "5"
+  {{- $defaultAnnotations := ternary (dict "helm.sh/hook" "post-install,post-upgrade,post-rollback" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded" "helm.sh/hook-weight" "5") (dict) $s.Values.useHelmHooks }}
+  {{- $annotations := include "common.tplvalues.merge" (dict "values" (list $cli.annotations $s.Values.commonAnnotations $defaultAnnotations) "context" $s) }}
+  annotations: {{- include "common.tplvalues.render" (dict "value" $annotations "context" $s) | nindent 4 }}
 spec:
   backoffLimit: {{ $cli.backoffLimit }}
-  {{- if $cleanup.enabled }}
-  ttlSecondsAfterFinished: {{ $cleanup.seconds }}
+  {{- if $cli.cleanupAfterFinished.enabled }}
+  ttlSecondsAfterFinished: {{ $cli.cleanupAfterFinished.seconds }}
   {{- end }}
   template:
     metadata:
-      labels:
-        app.kubernetes.io/instance: {{ .Release.Name }}
-        app.kubernetes.io/managed-by: flux
-        app.kubernetes.io/name: keycloak
+      {{- $podLabels := include "common.tplvalues.merge" (dict "values" (list $cli.podLabels $s.Values.commonLabels) "context" $s) }}
+      labels: {{- include "common.labels.standard" (dict "customLabels" $podLabels "context" $s) | nindent 8 }}
         app.kubernetes.io/component: keycloak-config-cli
         app.kubernetes.io/part-of: keycloak
+      annotations:
+        {{- if and $cli.configuration (not $cli.existingConfigmap) }}
+        checksum/configuration: {{ include (print $s.Template.BasePath "/keycloak-config-cli-configmap.yaml") $s | sha256sum }}
+        {{- end }}
+        {{- if $cli.podAnnotations }}
+        {{- include "common.tplvalues.render" (dict "value" $cli.podAnnotations "context" $s) | nindent 8 }}
+        {{- end }}
     spec:
       restartPolicy: Never
-      serviceAccountName: {{ include "bp-keycloak.kcServiceAccount" . }}
-      automountServiceAccountToken: false
-      securityContext:
-        fsGroup: 1001
-        fsGroupChangePolicy: Always
+      serviceAccountName: {{ template "keycloak.serviceAccountName" $s }}
+      {{- include "keycloak.imagePullSecrets" $s | nindent 6 }}
+      {{- if $cli.podSecurityContext.enabled }}
+      securityContext: {{- include "common.compatibility.renderSecurityContext" (dict "secContext" $cli.podSecurityContext "context" $s) | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: {{ $cli.automountServiceAccountToken }}
+      {{- if $cli.hostAliases }}
+      hostAliases: {{- include "common.tplvalues.render" (dict "value" $cli.hostAliases "context" $s) | nindent 8 }}
+      {{- end }}
+      {{- if $cli.nodeSelector }}
+      nodeSelector: {{- include "common.tplvalues.render" (dict "value" $cli.nodeSelector "context" $s) | nindent 8 }}
+      {{- end }}
+      {{- if $cli.tolerations }}
+      tolerations: {{- include "common.tplvalues.render" (dict "value" $cli.tolerations "context" $s) | nindent 8 }}
+      {{- end }}
+      {{- if $cli.initContainers }}
+      initContainers: {{- include "common.tplvalues.render" (dict "value" $cli.initContainers "context" $s) | nindent 8 }}
+      {{- end }}
       containers:
         - name: keycloak-config-cli
-          image: {{ printf "%s/%s:%s" $registry $img.repository $img.tag | quote }}
-          imagePullPolicy: IfNotPresent
-          {{- with $cli.command }}
+          image: {{ template "keycloak.keycloakConfigCli.image" $s }}
+          imagePullPolicy: {{ $cli.image.pullPolicy }}
           command:
-            {{- toYaml . | nindent 12 }}
+          {{- if $cli.command }}
+            {{- include "common.tplvalues.render" (dict "value" $cli.command "context" $s) | nindent 12 }}
+          {{- else }}
+            - java
           {{- end }}
-          {{- with $cli.args }}
           args:
-            {{- toYaml . | nindent 12 }}
+          {{- if $cli.args }}
+            {{- include "common.tplvalues.render" (dict "value" $cli.args "context" $s) | nindent 12 }}
+          {{- else }}
+            - -jar
+            - /opt/bitnami/keycloak-config-cli/keycloak-config-cli.jar
           {{- end }}
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-                - ALL
-            privileged: false
-            readOnlyRootFilesystem: true
-            runAsGroup: 1001
-            runAsNonRoot: true
-            runAsUser: 1001
-            seccompProfile:
-              type: RuntimeDefault
+          {{- if $cli.containerSecurityContext.enabled }}
+          securityContext: {{- include "common.compatibility.renderSecurityContext" (dict "secContext" $cli.containerSecurityContext "context" $s) | nindent 12 }}
+          {{- end }}
           env:
+            # ref: https://github.com/adorsys/keycloak-config-cli?tab=readme-ov-file#configuration
             - name: KEYCLOAK_URL
-              value: {{ printf "http://%s-headless:%d%s" $full (int $ports.http) $kc.httpRelativePath | quote }}
+              value: {{ printf "http://%s:%d%s" (include "keycloak.headless.serviceName" $s) ($s.Values.containerPorts.http | int) ($s.Values.httpRelativePath) }}
             - name: KEYCLOAK_USER
-              value: {{ $auth.adminUser | quote }}
+              value: {{ $s.Values.auth.adminUser | quote }}
             - name: SPRING_CONFIG_IMPORT
               value: configtree:/var/run/secrets/keycloak-admin/
+            {{- if or $cli.configuration $cli.existingConfigmap }}
             - name: IMPORT_FILES_LOCATIONS
               value: /config/*
+            {{- end }}
             - name: KEYCLOAK_AVAILABILITYCHECK_ENABLED
-              value: {{ $check.enabled | quote }}
-            {{- if and $check.enabled $check.timeout }}
+              value: {{ $cli.availabilityCheck.enabled | quote }}
+            {{- if and $cli.availabilityCheck.enabled $cli.availabilityCheck.timeout }}
             - name: KEYCLOAK_AVAILABILITYCHECK_TIMEOUT
-              value: {{ $check.timeout | quote }}
+              value: {{ $cli.availabilityCheck.timeout }}
             {{- end }}
-            {{- with $cli.extraEnvVars }}
-            {{- toYaml . | nindent 12 }}
+            {{- if $cli.extraEnvVars }}
+            {{- include "common.tplvalues.render" (dict "value" $cli.extraEnvVars "context" $s) | nindent 12 }}
             {{- end }}
+          {{- if or $cli.extraEnvVarsCM $cli.extraEnvVarsSecret }}
+          envFrom:
+            {{- if $cli.extraEnvVarsCM }}
+            - configMapRef:
+                name: {{ tpl $cli.extraEnvVarsCM $s }}
+            {{- end }}
+            {{- if $cli.extraEnvVarsSecret }}
+            - secretRef:
+                name: {{ tpl $cli.extraEnvVarsSecret $s }}
+            {{- end }}
+          {{- end }}
           volumeMounts:
             - name: empty-dir
               mountPath: /tmp
               subPath: tmp-dir
+            {{- if or $cli.configuration $cli.existingConfigmap }}
             - name: config-volume
               mountPath: /config
+            {{- end }}
+            {{- if $cli.extraVolumeMounts }}
+            {{- include "common.tplvalues.render" (dict "value" $cli.extraVolumeMounts "context" $s) | nindent 12 }}
+            {{- end }}
             - name: openova-admin
               mountPath: /var/run/secrets/keycloak-admin
               readOnly: true
@@ -121,16 +145,25 @@ spec:
               mountPath: /var/run/secrets/openova
               readOnly: true
             {{- end }}
-          {{- with $cli.resources }}
-          resources:
-            {{- toYaml . | nindent 12 }}
+          {{- if $cli.resources }}
+          resources: {{- toYaml $cli.resources | nindent 12 }}
+          {{- else if ne $cli.resourcesPreset "none" }}
+          resources: {{- include "common.resources.preset" (dict "type" $cli.resourcesPreset) | nindent 12 }}
           {{- end }}
+        {{- if $cli.sidecars }}
+        {{- include "common.tplvalues.render" (dict "value" $cli.sidecars "context" $s) | nindent 8 }}
+        {{- end }}
       volumes:
         - name: empty-dir
           emptyDir: {}
+        {{- if or $cli.configuration $cli.existingConfigmap }}
         - name: config-volume
           configMap:
-            name: {{ tpl (required "keycloak.keycloakConfigCli.existingConfigmap is required: the realm import's ConfigMap" $cli.existingConfigmap) . }}
+            name: {{ include "keycloak.keycloakConfigCli.configmapName" $s }}
+        {{- end }}
+        {{- if $cli.extraVolumes }}
+        {{- include "common.tplvalues.render" (dict "value" $cli.extraVolumes "context" $s) | nindent 8 }}
+        {{- end }}
         {{- if $sovereign }}
         - name: openova-admin
           csi:
@@ -147,9 +180,9 @@ spec:
         {{- else }}
         - name: openova-admin
           secret:
-            secretName: {{ $auth.existingSecret }}
+            secretName: {{ include "keycloak.secretName" $s }}
             items:
-              - key: {{ $auth.passwordSecretKey }}
+              - key: {{ include "keycloak.secretKey" $s }}
                 path: keycloak.password
         {{- end }}
 {{- end }}
