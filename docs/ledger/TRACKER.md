@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T08:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-30T08:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
+| 2026-11-30T08:32 | [#9313](https://github.com/openova-io/openova/pull/9313) | #9302 | chore(api): the fabricated session surface is deleted; a req |
 | 2026-11-30T04:49 | [#9311](https://github.com/openova-io/openova/pull/9311) | #7087 | docs(ledger): plan update |
 | 2026-11-30T03:26 | [#9310](https://github.com/openova-io/openova/pull/9310) | #7087 | docs(ledger): plan update |
 | 2026-11-30T07:45 | [#9309](https://github.com/openova-io/openova/pull/9309) | #9303 | fix(organization): the model gateway and the tool server res |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
 | 2026-11-29T22:09 | [#9272](https://github.com/openova-io/openova/pull/9272) | #9256 | feat(api): simulation credential routes for a sovereign-admi |
 | 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
-| 2026-11-29T21:57 | [#9270](https://github.com/openova-io/openova/pull/9270) | #9257 | refactor(controllers): package offer, the default offer, and |
 
 ---
 
