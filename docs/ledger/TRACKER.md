@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T15:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-11-30T15:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
 | 2026-11-30T14:59 | [#9357](https://github.com/openova-io/openova/pull/9357) | fix(ci): the machine image of the local pack builds when the |  |
 | 2026-11-30T14:36 | [#9354](https://github.com/openova-io/openova/pull/9354) | #7087 | docs(ledger): plan update |
 | 2026-11-30T14:50 | [#9353](https://github.com/openova-io/openova/pull/9353) | #5416 | refactor(oidc-gate): the cookie secret of a gate comes from  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T03:26 | [#9306](https://github.com/openova-io/openova/pull/9306) | #9299 | test(acceptance): the nightly record of the checks that need |
 | 2026-11-30T02:38 | [#9301](https://github.com/openova-io/openova/pull/9301) | #7087 | docs(ledger): plan update |
 | 2026-11-30T02:39 | [#9300](https://github.com/openova-io/openova/pull/9300) | #7862 | fix(controllers): a peer region serving verdict reaches the  |
-| 2026-11-30T02:14 | [#9298](https://github.com/openova-io/openova/pull/9298) | #7087 | docs(ledger): plan update |
 
 ---
 
