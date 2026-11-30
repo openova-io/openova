@@ -19,10 +19,13 @@ import (
 // Checks PRD-G03 and PRD-G04, the model plane of the AI hub.
 //
 // PRD-G03, Model endpoints private. In every region the check reads every
-// Service of namespace model-serving, each with the Helm release that owns it,
-// and every route object of the Gateway API (each kind whose name ends in
-// "routes") and every Ingress: none may name a Service of model-serving as its
-// backend. In a region with such a Service, every TCP port of it is dialed
+// Service of namespace model-serving, each with the Helm release that owns it:
+// none may be reachable from outside the cluster (spec.type LoadBalancer or
+// NodePort, an entry in spec.externalIPs, or an address in
+// status.loadBalancer.ingress). It reads every route object of the Gateway API
+// (each kind whose name ends in "routes") and every Ingress: none may name a
+// Service of model-serving as its backend. In a region with such a Service,
+// every TCP port of it is dialed
 // from a Pod of namespace default, which must be denied (the dial times out,
 // with a ready endpoint), and from a Pod of namespace model-gateway that
 // carries the meter's label, which must connect. The dials are the Dialer of
@@ -74,10 +77,11 @@ type prdServingCheck struct{ kubectl kubectlFunc }
 
 func (prdServingCheck) ID() string { return prdG03ID }
 
-// prdService is a Service of model-serving: its name, its release and its TCP ports.
+// prdService is a Service of model-serving: its name, its release, its TCP ports, and what makes it
+// reachable from outside the cluster (empty: nothing).
 type prdService struct {
-	name, release string
-	ports         []int
+	name, release, exposed string
+	ports                  []int
 }
 
 func (c prdServingCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
@@ -103,6 +107,18 @@ func (c prdServingCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 		}) {
 			continue
 		}
+		step("region "+region.ID+": no Service of namespace model-serving is reachable from outside the cluster", func(ev Evidence) error {
+			exposed := []string{}
+			for _, s := range svcs {
+				if s.exposed != "" {
+					exposed = append(exposed, s.name+" ("+s.exposed+")")
+				}
+			}
+			if ev["exposed"] = exposed; len(exposed) > 0 {
+				return fmt.Errorf("%d Services of %s are reachable from outside the cluster: %s", len(exposed), prdServingNS, strings.Join(exposed, "; "))
+			}
+			return nil
+		})
 		step("region "+region.ID+": no route object names a Service of namespace model-serving", func(ev Evidence) error {
 			refs, kinds, err := c.routeRefs(ctx, region)
 			ev["kinds"], ev["selecting"] = kinds, refs
@@ -143,7 +159,7 @@ func (c prdServingCheck) services(ctx context.Context, region kube.Region) ([]pr
 	}
 	out := []prdService{}
 	for _, o := range items {
-		s := prdService{name: o.Name(), release: o.Str("metadata", "annotations", prdReleaseKey)}
+		s := prdService{name: o.Name(), release: o.Str("metadata", "annotations", prdReleaseKey), exposed: prdExposure(o)}
 		for _, p := range o.Objects("spec", "ports") {
 			if pr := p.Str("protocol"); pr == "" || pr == "TCP" {
 				s.ports = append(s.ports, p.Int("port"))
@@ -155,6 +171,22 @@ func (c prdServingCheck) services(ctx context.Context, region kube.Region) ([]pr
 		out = append(out, s)
 	}
 	return out, nil
+}
+
+// prdExposure says what makes the Service o reachable from outside the cluster: its type
+// LoadBalancer or NodePort, its externalIPs, the addresses of its load balancer status. Empty: none.
+func prdExposure(o kube.Object) string {
+	why := []string{}
+	if t := o.Str("spec", "type"); t == "LoadBalancer" || t == "NodePort" {
+		why = append(why, "type "+t)
+	}
+	if ips, _ := o.Get("spec", "externalIPs").([]any); len(ips) > 0 {
+		why = append(why, fmt.Sprintf("externalIPs %v", ips))
+	}
+	for _, in := range o.Objects("status", "loadBalancer", "ingress") {
+		why = append(why, "load balancer address "+in.Str("ip")+in.Str("hostname"))
+	}
+	return strings.Join(why, ", ")
 }
 
 // routeRefs returns "<kind> <namespace>/<name> -> <service>" for every backend of a route object or
