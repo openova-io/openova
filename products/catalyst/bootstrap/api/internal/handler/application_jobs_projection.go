@@ -41,6 +41,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/continuummove"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 )
 
@@ -164,10 +165,9 @@ func projectApplicationObjects(store *jobs.Store, depID string, apps, continuums
 		if len(entries) == 0 {
 			continue
 		}
-		group := jobs.TopologyTransitionGroupPrefix + obj.GetNamespace() + "-" + obj.GetName()
+		group := continuummove.JobsGroup(obj.GetNamespace(), obj.GetName(), transitionSlug(entries))
 		display := "Topology transition " + obj.GetKind() + " " + obj.GetNamespace() + "/" + obj.GetName()
 		if t := transitionSlug(entries); t != "" {
-			group += "-" + t
 			display += " (" + t + ")"
 		}
 		bridge := jobs.NewActivityBridge(store, depID, group, display)
