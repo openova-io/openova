@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T02:45:03Z` |
+| Last refreshed | `2026-11-30T03:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -311,6 +311,8 @@ flowchart LR
 | 2026-11-30T02:39 | [#9300](https://github.com/openova-io/openova/pull/9300) | #7862 | fix(controllers): a peer region serving verdict reaches the  |
 | 2026-11-30T02:14 | [#9298](https://github.com/openova-io/openova/pull/9298) | #7087 | docs(ledger): plan update |
 | 2026-11-30T02:14 | [#9297](https://github.com/openova-io/openova/pull/9297) | #8874 | refactor(console): the cloud pages show unknown for a region |
+| 2026-11-30T02:54 | [#9295](https://github.com/openova-io/openova/pull/9295) | #9285 | feat(openbao): SSH certificate authority, one per region, an |
+| 2026-11-30T02:59 | [#9294](https://github.com/openova-io/openova/pull/9294) | #9289 | refactor(model-gateway): task routes embeddings, rerank and  |
 | 2026-11-30T01:02 | [#9292](https://github.com/openova-io/openova/pull/9292) | #7087 | docs(ledger): plan update |
 | 2026-11-30T01:12 | [#9291](https://github.com/openova-io/openova/pull/9291) | #9235 | fix(machine-operations): the controller and the runner accep |
 | 2026-11-30T00:46 | [#9288](https://github.com/openova-io/openova/pull/9288) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-29T13:09 | [#9252](https://github.com/openova-io/openova/pull/9252) | #9251 | refactor(powerdns-admin): the Flask key is a mounted value o |
 | 2026-11-29T12:36 | [#9250](https://github.com/openova-io/openova/pull/9250) | #7087 | docs(ledger): plan update |
 | 2026-11-29T21:38 | [#9249](https://github.com/openova-io/openova/pull/9249) | #8787 | feat(model-gateway): chart bp-model-gateway with the gateway |
-| 2026-11-29T12:31 | [#9248](https://github.com/openova-io/openova/pull/9248) | #9243 | fix(billing): checkout books exact amounts in the wallet (BS |
-| 2026-11-29T11:40 | [#9244](https://github.com/openova-io/openova/pull/9244) | #7087 | docs(ledger): plan update |
 
 ---
 
