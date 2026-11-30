@@ -906,12 +906,13 @@ checks:
 - id: CMP-G11
   title: An approved waiver admits under an enforcing policy until expiry
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: An approved waiver admits under an enforcing policy until expiry
+  implementation: tests/acceptance/sovereign/internal/suite/check_decision_exception.go
   delivered_by: CMP-083
 - id: CMP-G12
   title: A remediation request changes no result and resolves
