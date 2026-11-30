@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T20:00:04Z` |
+| Last refreshed | `2026-11-30T20:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9032](https://github.com/openova-io/openova/issues/9032) | CMP-086 The access policy moves into the policy chart | Other |
 | [#9036](https://github.com/openova-io/openova/issues/9036) | SEC-196 Hand-over identity sovereign-ops | Other |
 | [#9040](https://github.com/openova-io/openova/issues/9040) | AIP-115 No Organization can take the slug axon | Other |
 | [#9043](https://github.com/openova-io/openova/issues/9043) | SEC-218 Every kit slot whose chart renders a SecretProviderClass depends on bp-s | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9372](https://github.com/openova-io/openova/issues/9372) | AIP-275 The meter refuses a stopped Organization | Other |
 | [#9374](https://github.com/openova-io/openova/issues/9374) | CTL-801 Git copy: each region's Git server has its own database, and the writer  | Other |
 | [#9375](https://github.com/openova-io/openova/issues/9375) | INF-410 OpenBao SSH role and sign policy for runners | Other |
+| [#9382](https://github.com/openova-io/openova/issues/9382) | CMP-111 Derived checks on events and deadlines; backup recency | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T20:01 | [#9380](https://github.com/openova-io/openova/pull/9380) | #7087 | docs(ledger): plan update |
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
 | 2026-11-30T10:42 | [#9327](https://github.com/openova-io/openova/pull/9327) | #9326 | refactor(sso-bridge): the session, cookie and crypto secrets |
 | 2026-11-30T10:05 | [#9325](https://github.com/openova-io/openova/pull/9325) | #7087 | docs(ledger): plan update |
-| 2026-11-30T15:45 | [#9324](https://github.com/openova-io/openova/pull/9324) | #9321 | test(acceptance): the bp-cnpg-pair function test under its c |
 
 ---
 
