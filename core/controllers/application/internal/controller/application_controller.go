@@ -1029,23 +1029,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			// topology variant's PlacementSpec.Clusters for THIS
 			// instance. Copy-on-write: the Blueprint-derived variant
 			// is shared state and must not be mutated.
-			fanoutVariant := variant
-			if len(spec.PlacementClusters) > 0 {
-				v := *variant
-				p := *variant.Placement
-				p.Clusters = spec.PlacementClusters
-				if len(p.Roles) > 0 {
-					roles := make(map[string]string, len(spec.PlacementClusters))
-					for _, c := range spec.PlacementClusters {
-						if role, ok := p.Roles[c]; ok {
-							roles[c] = role
-						}
-					}
-					p.Roles = roles
-				}
-				v.Placement = &p
-				fanoutVariant = &v
-			}
+			fanoutVariant := narrowToStoredClusters(variant, spec.PlacementClusters)
 
 			// #3370 — resolve spec.dependsOn[] backing refs to concrete
 			// Flux HelmRelease edges. A bootstrap-owned backing instance
@@ -1118,6 +1102,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				Endpoints:     r.resolveAppEndpoints(app, bp, org, envSpec.OrganizationRef),
 				Identity:      r.resolveOrgIdentity(org),
 				AppName:       app.GetName(),
+				Existing:      recordedReleaseNames(app),
 				AppNamespace:  app.GetNamespace(),
 				Topology:      choice,
 				Variant:       fanoutVariant,
@@ -3376,6 +3361,79 @@ func fanoutOwnerLabels(envSpec envParsedSpec, app *unstructured.Unstructured) ma
 		"catalyst.openova.io/env-type":     envSpec.EnvType,
 		LabelAppUID:                        string(app.GetUID()),
 	}
+}
+
+// recordedReleaseNames are the names of the releases this Application
+// already has, per region id: status.perCluster[].hr by
+// status.perCluster[].region, recorded by the reconcile that rendered those
+// releases into the region files (NET-227). The fan-out keeps a recorded name
+// (render.FanoutInputs.Existing), so stripping the tier prefix from the
+// Blueprint data renames no release: a renamed release is an uninstall and a
+// fresh install. The names are read from the object Reconcile holds, so this
+// costs no call; the region file of each region would cost a Gitea read per
+// region on every reconcile of an Application outside Continuum governance.
+func recordedReleaseNames(app *unstructured.Unstructured) map[string][]string {
+	rows, _, _ := unstructured.NestedSlice(app.Object, "status", "perCluster")
+	out := map[string][]string{}
+	for _, row := range rows {
+		m, ok := row.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		hr, _ := m["hr"].(string)
+		region, _ := m["region"].(string)
+		if hr == "" || region == "" {
+			continue
+		}
+		out[region] = append(out[region], hr)
+	}
+	return out
+}
+
+// narrowToStoredClusters is the variant an Application renders when its
+// spec.placement.clusters narrows the Blueprint's (#3373): the stored list in
+// place of the Blueprint's clusters, each with the role the Blueprint declares
+// for it. Copy-on-write: the Blueprint-derived variant is shared state. A
+// stored identifier that is not a key of the Blueprint's roles takes the role
+// declared for the cluster of the same region (clusterregistry.Position): a
+// list stored before NET-227 names `rtz-A`/`mgmt-A` where the data now names
+// `A`, and without this lookup it would find no role, so a singleton would
+// render passive on every leg and an active-passive pair could swap.
+func narrowToStoredClusters(variant *bpv1alpha1.TopologyVariant, stored []string) *bpv1alpha1.TopologyVariant {
+	if len(stored) == 0 {
+		return variant
+	}
+	v := *variant
+	p := *variant.Placement
+	p.Clusters = stored
+	if len(p.Roles) > 0 {
+		declared := p.Roles
+		keys := make([]string, 0, len(declared))
+		for k := range declared {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		roles := make(map[string]string, len(stored))
+		for _, c := range stored {
+			if role, ok := declared[c]; ok {
+				roles[c] = role
+				continue
+			}
+			pos, ok := clusterregistry.Position(c)
+			if !ok {
+				continue
+			}
+			for _, k := range keys {
+				if kp, kok := clusterregistry.Position(k); kok && kp == pos {
+					roles[c] = declared[k]
+					break
+				}
+			}
+		}
+		p.Roles = roles
+	}
+	v.Placement = &p
+	return &v
 }
 
 // placementClusters returns the variant's PlacementSpec.Clusters slice

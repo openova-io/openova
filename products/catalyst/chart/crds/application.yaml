@@ -131,7 +131,7 @@ spec:
                   #     ownedDependencies: [{name, follow}],
                   #     regions:  [<host-cluster>, ...]   ([0] = primary),
                   #     clusters: [<canonical-cluster-id>, ...],
-                  #     vcluster: host|mgmt|dmz|rtz }
+                  #     vcluster: host }
                   #
                   #   `targets[]` is the canonical desired state when the
                   #   operator chose WHERE (the pattern is DERIVED from it and
@@ -139,9 +139,10 @@ spec:
                   #   declares only a posture is `{mode}`. Every other key is
                   #   optional and defaults from the Blueprint
                   #   (spec.defaultPlacement + placementSchema). The
-                  #   application-controller validates vcluster against
-                  #   {host,mgmt,dmz,rtz}, the Blueprint's allowedPlacements
-                  #   and the placementCapability gate at reconcile time.
+                  #   application-controller checks the placementCapability
+                  #   gate at reconcile time; a vcluster selects nothing (the
+                  #   tiers are retired, NET-223): every release lands on the
+                  #   region's host cluster.
                   #
                   # LEGACY, read only: the pre-#3969 bare STRING (the posture
                   #   alone, incl. the single-region / active-hotstandby
@@ -519,7 +520,9 @@ spec:
                   properties:
                     vcluster:
                       type: string
-                      enum: [host, mgmt, dmz, rtz]
+                      # The controller writes host: every release lands on
+                      # the region's host cluster (NET-223, NET-227).
+                      enum: [host, ""]
                     source:
                       type: string
                       description: |

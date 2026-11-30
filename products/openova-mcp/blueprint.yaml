@@ -75,13 +75,13 @@ spec:
           # Host-native (#4325 de-vcluster): tier MUST be '' — a per-Org
           # install lands in the Org's own namespace on the host; the
           # sovereign-mode instance lands in catalyst-system via the
-          # bootstrap-kit slot. `rtz-A` is the region-cluster designator
+          # bootstrap-kit slot. `A` is the region-cluster designator
           # (region pin), NOT a vCluster name.
           tier: ''
           clusters:
-            - rtz-A
+            - A
           roles:
-            rtz-A: singleton
+            A: singleton
   # No `endpoints:` — the MCP is an agent-facing JSON-RPC API, not a
   # browser UI; there is nothing for the console's Launch button to open.
   # Agents reach it at https://mcp.<sovereign-fqdn>/mcp (sovereign mode)

@@ -20,9 +20,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region

@@ -16,8 +16,8 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active ONLY. One-shot Jobs at handover (dormant on standby
-  #   until activated). No cross-cluster sync; if mgmt-A is lost mid-cutover
+  #   A=Active ONLY. One-shot Jobs at handover (dormant on standby
+  #   until activated). No cross-cluster sync; if A is lost mid-cutover
   #   the cutover must be re-run from standby once promoted.
   topology:
     supported: [singleton]
@@ -28,9 +28,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # No external endpoint — one-shot Jobs only.

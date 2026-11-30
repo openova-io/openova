@@ -121,9 +121,8 @@ spec:
                   type: string
                   enum: [org, corporate]
                   description: |
-                    org = self-service signup, no DMZ, per-Org Keycloak realm.
-                    corporate = managed onboarding, dedicated DMZ vCluster
-                    auto-provisioned (EPIC-5 #1100), per-Sovereign realm
+                    org = self-service signup, per-Org Keycloak realm.
+                    corporate = managed onboarding, per-Sovereign realm
                     federation.
                 planSlug:
                   type: string

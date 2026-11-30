@@ -280,8 +280,8 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
   endpoints: []

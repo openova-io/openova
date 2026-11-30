@@ -7,13 +7,15 @@ import (
 
 // canonicalizeTargetClusters rewrites every placement target's `cluster` to
 // the canonical cluster id of the target's REGION (ADR-0015 D3, Refs #7067):
-// `rtz-<region letter>`, the letter being the region's position in the
-// region registry — exactly the ids the topology resolver derives for an
-// Application created without targets (rtz-A, rtz-B, …). A target's
-// vCluster no longer changes the id: the tier pivot is gone (NET-223).
+// the region letter alone (NET-227), the letter being the region's position
+// in the region registry — exactly the ids the Blueprint data names for an
+// Application created without targets (A, B, …). A target's vCluster no
+// longer changes the id: the tier pivot is gone (NET-223).
 //
-// The cluster token names the per-region HelmRelease (`<app>-<cluster>`).
-// The console's Topology Save sends its own cluster identifiers
+// The cluster token names the per-region HelmRelease of a first install
+// (render.HRNameFor: `<app>-rtz-<letter>` for a region letter); a release
+// that already exists in the region keeps its name (render.FanoutInputs
+// .Existing). The console's Topology Save sends its own cluster identifiers
 // (`<deployment-id>`, `<deployment-id>-me-east-215-b-1`), so a placement edit
 // RENAMED both releases: the old ones were pruned and new ones installed —
 // the app went down mid-move (live hw307 2026-11-11). The region is the

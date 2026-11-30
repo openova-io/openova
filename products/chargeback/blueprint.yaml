@@ -53,12 +53,12 @@ spec:
           # Host-native (#4325 de-vcluster): tier MUST be '' — a per-Org
           # install lands in the Org's own namespace on the host; the
           # Sovereign BSS instance lands in `chargeback` via the
-          # bootstrap-kit slot. `rtz-A` is the region-cluster designator.
+          # bootstrap-kit slot. `A` is the region-cluster designator.
           tier: ''
           clusters:
-            - rtz-A
+            - A
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
     - name: ui
       hostnameTemplate: "chargeback.{{.SovereignFQDN}}"

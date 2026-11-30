@@ -23,7 +23,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. PG (session + connection config) via
+  #   A=Active, B=Passive. PG (session + connection config) via
   #   bp-cnpg-pair sync. Switchover: bp-continuum PG flip + DNS flip for
   #   guac.<sov> (~30s); in-progress remote-desktop sessions drop.
   topology:
@@ -45,16 +45,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   endpoints:

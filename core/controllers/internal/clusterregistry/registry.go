@@ -1,16 +1,13 @@
 // Package clusterregistry reads the cluster identifiers of a Blueprint
 // topology (spec.topology.perTopology.<bcp>.placement.clusters[]) and of a
-// placement target as a REGION: the letter at the end of the identifier is
-// the region's position in the placement (A = the first region, B = the
-// second).
+// placement target as a REGION: the identifier is the region's position in
+// the placement (A = the first region, B = the second).
 //
-// An identifier is `<region>` or `<prefix>-<region>`. The prefix (`mgmt`,
-// `dmz` or `rtz`) is the name of a retired tier. It carries no meaning: no
-// identifier is resolved through it and no release is placed by it. It is
-// still accepted because the stored identifiers carry it and the identifier
-// pattern of the Blueprint kind (products/catalyst/chart/crds/blueprint.yaml)
-// admits only the prefixed form until NET-227 strips both. The bare form is
-// accepted already, so the data may lose its prefix without a change here.
+// An identifier is written as its region alone (`A`). The old form
+// `<prefix>-<region>` (`rtz-A`), whose prefix (`mgmt`, `dmz` or `rtz`) names
+// a retired tier, is still READ: an object stored before NET-227 stripped the
+// prefix from the Blueprint data carries it. The prefix carries no meaning:
+// no identifier is resolved through it and no release is placed by it.
 //
 // ADR-0015 D1: every per-region HelmRelease is committed to its OWN region's
 // Git path and applied by that region's own Flux, so an identifier is always
@@ -18,7 +15,7 @@
 //
 // The package is pure data + pure functions: no K8s client, no I/O.
 //
-// Refs #3375 (DoD-4) · NET-223.
+// Refs #3375 (DoD-4) · NET-223 · NET-227.
 package clusterregistry
 
 import (
@@ -26,15 +23,16 @@ import (
 	"strings"
 )
 
-// legacyPrefixes are the retired tier names an identifier may still carry in
-// front of its region letter (see the package comment).
+// legacyPrefixes are the retired tier names an identifier stored before
+// NET-227 may still carry in front of its region letter.
 var legacyPrefixes = []string{"mgmt", "dmz", "rtz"}
 
-// wirePrefix is the prefix String writes. The identifier pattern of the
-// Blueprint kind admits only a prefixed identifier until NET-227, and `rtz-`
-// is the prefix every identifier the controller derives has carried, so the
-// per-cluster HelmRelease names (`<app>-rtz-a`) stay as they are.
-const wirePrefix = "rtz"
+// releasePrefix is the prefix of the cluster half of the name a first install
+// of a per-cluster HelmRelease gets (`<app>-rtz-a`): the controller wrote
+// every identifier it derived as `rtz-<region>` before NET-227, and the
+// per-Organization Blueprints named their clusters `rtz-A`/`rtz-B`.
+// ReleaseToken puts it back in front of a bare region.
+const releasePrefix = "rtz"
 
 // Region is the region letter of a cluster identifier. "A" is the FIRST
 // region of a placement, "B" is the SECOND region.
@@ -65,15 +63,16 @@ type ClusterID struct {
 	Region Region
 }
 
-// String renders the wire form `rtz-<region>` (e.g. "rtz-A"), the form the
-// identifier pattern of the Blueprint kind admits today (see wirePrefix).
+// String renders the wire form: the region alone (e.g. "A"), the only form
+// the identifier pattern of the Blueprint kind
+// (products/catalyst/chart/crds/blueprint.yaml) admits since NET-227.
 func (c ClusterID) String() string {
-	return fmt.Sprintf("%s-%s", wirePrefix, c.Region)
+	return string(c.Region)
 }
 
-// Parse reads the region of a cluster identifier: `<region>` or
-// `<prefix>-<region>` with a retired tier name as the prefix. The region is
-// upper-cased on parse, so "rtz-b", "rtz-B" and "b" resolve identically.
+// Parse reads the region of a cluster identifier: `<region>`, or the old
+// form `<prefix>-<region>` with a retired tier name as the prefix. The region
+// is upper-cased on parse, so "rtz-b", "rtz-B" and "b" resolve identically.
 //
 // Returns an error for an unknown prefix, an unknown region or a malformed
 // string — the caller surfaces this as Ready=False reason=Invalid (same shape
@@ -106,6 +105,36 @@ func Position(id string) (int, bool) {
 		return 0, false
 	}
 	return int(region[0] - 'A'), true
+}
+
+// ReleaseToken is the cluster half of the name a FIRST install of a
+// per-cluster HelmRelease gets (render.HRNameFor composes `<app>-<token>`).
+// A bare region letter, one upper-case letter as the identifier pattern writes
+// it (`A`, the form the data takes since NET-227), gets the prefix `rtz-`
+// back (`rtz-A`). Anything else — an identifier in the old prefixed form, as
+// a stored object still carries it, or a cluster name outside the registry
+// such as `x` — is returned unchanged. A release that already exists keeps
+// the name it has, whatever this token says (render.FanoutInputs.Existing).
+func ReleaseToken(id string) string {
+	if len(id) != 1 || id[0] < 'A' || id[0] > 'Z' {
+		return id
+	}
+	return releasePrefix + "-" + id
+}
+
+// ReleaseTokens are the cluster halves a release in the region of id may
+// carry: `rtz-<L>`, `mgmt-<L>` and `dmz-<L>` in that order, L the region
+// letter of id (Position). Before NET-227 the fan-out named a release after
+// the identifier of its cluster, and the Blueprint data named a region with
+// any of the three retired prefixes, so an existing release of the region may
+// carry any of them. ok is false when id has no region letter.
+func ReleaseTokens(id string) ([]string, bool) {
+	p, ok := Position(id)
+	if !ok {
+		return nil, false
+	}
+	l := string(rune('A' + p))
+	return []string{releasePrefix + "-" + l, "mgmt-" + l, "dmz-" + l}, true
 }
 
 // regionPart returns the upper-cased region part of `<region>` or

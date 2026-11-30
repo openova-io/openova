@@ -30,7 +30,7 @@ spec:
     logs: stdout
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. Stateless API; config from CRDs +
+  #   A=Active, B=Passive. Stateless API; config from CRDs +
   #   values. DB persistence lives in bp-cnpg-pair (out-of-scope here).
   #   Switchover: bp-continuum DNS flip.
   # Placement tier is '' (host) in every variant: #4325 removed the mgmt
@@ -40,7 +40,7 @@ spec:
   # Organization's own namespace (the platform stack of
   # core/controllers/organization/internal/gitops/manifests.go). A `mgmt`
   # tier addressed the HelmRelease to `mgmt` and failed the Organization's
-  # whole region-apps Kustomization. The mgmt-A/-B IDs only pin regions.
+  # whole region-apps Kustomization. The A/B IDs only pin regions.
   topology:
     supported:
       - active-passive
@@ -60,16 +60,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # #5389 (2026-07-27) — this used to read `endpoints: []` with the note
   # "internal — exposed via Catalyst's API ingress (api.<sov>) not as a

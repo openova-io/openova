@@ -60,7 +60,7 @@ GLYPH_TO_ROLE = {
     # blank cells render as just whitespace or '⬜'
 }
 
-# Canonical cluster IDs (header order in every table in the audit).
+# The audit's cluster columns (header order in every table); a stub keeps the region only (NET-227).
 CLUSTERS = ["mgmt-A", "mgmt-B", "dmz-A", "dmz-B", "rtz-A", "rtz-B"]
 
 # Best-effort mapping from the audit's "State preservation" + "Switchover"
@@ -166,7 +166,7 @@ def parse_audit_tables(path: Path) -> list[dict[str, Any]]:
             for cluster, cell in zip(CLUSTERS, cluster_cells):
                 role = parse_role_cell(cell)
                 if role is not None:
-                    roles[cluster] = role
+                    roles.setdefault(cluster.split("-")[1], role)
             # Skip rows where every cluster cell is blank.
             if not roles:
                 continue
@@ -190,10 +190,6 @@ def derive_topology(row: dict[str, Any]) -> dict[str, Any]:
         "clusters": list(roles.keys()),
         "roles": dict(roles),
     }
-    # Derive tier from majority cluster prefix.
-    tiers = {c.split("-")[0] for c in roles}
-    if len(tiers) == 1:
-        placement["tier"] = tiers.pop()
 
     # Topology pattern selection:
     if role_set == {"singleton"}:

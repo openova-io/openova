@@ -60,9 +60,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: console
     hostnameTemplate: agenity.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -225,9 +225,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -311,16 +311,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: console
     hostnameTemplate: console.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -385,14 +385,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -434,14 +430,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -483,9 +475,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -534,9 +526,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: chargeback.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -593,14 +585,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints:
   - name: hubble
     hostnameTemplate: hubble.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -649,9 +637,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -712,14 +700,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -856,10 +840,10 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -898,9 +882,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -942,9 +926,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -978,9 +962,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1033,14 +1017,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -1071,14 +1051,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1120,14 +1096,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1177,14 +1149,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1229,14 +1197,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -1287,16 +1251,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: gitea.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -1356,16 +1320,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: grafana.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -1453,16 +1417,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: guacamole.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -1530,16 +1494,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: registry.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -1605,9 +1569,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -1654,16 +1618,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -1732,16 +1696,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: auth.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -1801,16 +1765,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: active
+            A: active
+            B: active
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: kserve.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -1856,14 +1820,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1905,14 +1865,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1966,16 +1922,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: langfuse.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -2036,10 +1992,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints:
   - name: ui
     hostnameTemplate: litmus.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -2116,16 +2072,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: active
+            A: active
+            B: active
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: livekit.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -2183,16 +2139,16 @@ spec:
           rpoSeconds: 60
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -2268,16 +2224,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: matrix.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -2332,16 +2288,16 @@ spec:
           rpoSeconds: 60
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -2404,16 +2360,16 @@ spec:
           rpoSeconds: 30
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -2471,16 +2427,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: active
+            A: active
+            B: active
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -2534,16 +2490,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: newapi.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -2660,16 +2616,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: api
     hostnameTemplate: bao.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -2723,9 +2679,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: console
     hostnameTemplate: openclaw.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -2791,9 +2747,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   multiInstance:
     enabled: false
 ---
@@ -2826,14 +2782,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -2886,9 +2838,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -2985,9 +2937,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
       active-hot-standby:
         replication:
           backend: cnpg-pair
@@ -2999,10 +2951,10 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
   multiInstance:
     enabled: true
     maxPerOrg: 0
@@ -3049,9 +3001,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ns1
     hostnameTemplate: ns1.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -3104,9 +3056,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: pdns-admin.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -3156,14 +3108,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3205,14 +3153,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3269,14 +3213,10 @@ spec:
           mode: async
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints:
   - name: s3
     hostnameTemplate: s3.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -3329,14 +3269,10 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints: []
   multiInstance:
     enabled: false
@@ -3377,9 +3313,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -3418,9 +3354,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
   - name: cosign
     hostnameTemplate: cosign.{{ "{{" }}.SovereignFQDN{{ "}}" }}
@@ -3534,9 +3470,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -3579,16 +3515,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -3648,16 +3584,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: webmail
     hostnameTemplate: mail.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -3736,16 +3672,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: active
+            A: active
+            B: active
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: turn
     hostnameTemplate: turn.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -3793,16 +3729,16 @@ spec:
           rpoSeconds: 60
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
   sso:
     realm: sovereign
@@ -3878,16 +3814,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: temporal.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -3930,9 +3866,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -3998,16 +3934,16 @@ spec:
           rtoSeconds: 30
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: wire
     hostnameTemplate: valkey.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -4057,9 +3993,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -4094,14 +4030,10 @@ spec:
           mode: async
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4147,14 +4079,10 @@ spec:
           mode: async
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B, dmz-A, dmz-B, rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4216,16 +4144,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: active
+            A: active
+            B: active
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: vllm.{{ "{{" }}.OrgDomain{{ "}}" }}
@@ -4282,9 +4210,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -4368,10 +4296,10 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       active-hot-standby:
         replication:
           backend: cnpg-pair
@@ -4383,16 +4311,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [rtz-A, rtz-B]
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: "{{ "{{" }}.AppName{{ "}}" }}.{{ "{{" }}.OrgDomain{{ "}}" }}"

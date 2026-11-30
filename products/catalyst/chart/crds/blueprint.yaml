@@ -360,40 +360,24 @@ spec:
                       maximum: 5
                     vcluster:
                       type: string
-                      # G92.1 #2660 (2026-06-01) — Blueprint authors
-                      # declare WHICH per-region vCluster the rendered
-                      # HelmRelease installs INTO. Empty / unset =
-                      # install onto the host k3s (substrate
-                      # Blueprints per G92.6 #2665 — Cilium-agent,
-                      # Flux, Kyverno, cert-manager, ESO,
-                      # CNPG-operator). The application-controller
-                      # reads this field and stamps
-                      # spec.kubeConfig.secretRef on the rendered HR
-                      # so Flux helm-controller pivots into the
-                      # vCluster apiserver. Per
-                      # docs/SOVEREIGN-MULTI-REGION-DOD.md §A4 the
-                      # three vClusters partition workloads:
-                      #   dmz  — Cilium-Gateway, WAF-Coraza,
-                      #          HTTPRoutes, Stalwart (#2663)
-                      #   mgmt — catalyst-api/ui, Keycloak, OpenBao,
-                      #          NATS, gitea, harbor (#2661 + #2662)
-                      #   rtz  — Tenant Applications, Sandbox,
-                      #          per-Org CNPG (#2664)
-                      enum:
-                        - dmz
-                        - mgmt
-                        - rtz
+                      # G92.1 #2660 introduced this knob to name a
+                      # per-region tier vCluster the rendered
+                      # HelmRelease installed into. The tiers are
+                      # retired (NET-223): every release lands on the
+                      # region's host cluster, so the only values left
+                      # are host and the empty string, both meaning
+                      # the host (NET-227).
+                      enum: [host, ""]
                   x-kubernetes-preserve-unknown-fields: true
                 # ── #3373 PLACEMENT — class-level SUGGESTION + allow-list ──
                 # Founder-ratified law: placement is an INSTANCE property
                 # (Application.spec.placement); the Blueprint declares the
-                # DEFAULT the user accepts silently and the set of tiers an
-                # instance MAY choose in the provisioning journey's generic
-                # advanced selector. Supersedes (but coexists with) the
-                # legacy single-knob placementSchema.vcluster above:
-                # resolution order in the application-controller is
-                #   instance > defaultPlacement.vcluster >
-                #   placementSchema.vcluster > host.
+                # DEFAULT the user accepts silently and the placements an
+                # instance MAY choose. Since the tiers are retired (NET-223)
+                # no vcluster value selects anything: the application-
+                # controller places every release on the region's host
+                # cluster, and the values are narrowed to host and the
+                # empty string (NET-227).
                 defaultPlacement:
                   type: object
                   description: |
@@ -404,7 +388,9 @@ spec:
                   properties:
                     vcluster:
                       type: string
-                      enum: [host, mgmt, dmz, rtz]
+                      # Tier vClusters are retired (NET-223, NET-227):
+                      # host and the empty string both mean the host.
+                      enum: [host, ""]
                     regions:
                       type: array
                       items:
@@ -417,14 +403,15 @@ spec:
                 allowedPlacements:
                   type: array
                   description: |
-                    #3373 — vCluster tiers an instance of this Blueprint MAY
-                    be placed in. Empty/absent = unrestricted. The
-                    application-controller fails an Application whose
-                    effective vcluster is not in this list; the console's
-                    generic advanced selector renders its options from it.
+                    #3373 — the placements an instance of this Blueprint MAY
+                    take. The tier vClusters are retired (NET-223): the
+                    application-controller places every release on the
+                    region's host cluster and only logs a tier an older
+                    object still names, so the values left are host and the
+                    empty string (NET-227).
                   items:
                     type: string
-                    enum: [host, mgmt, dmz, rtz]
+                    enum: [host, ""]
                 depends:
                   type: array
                   items:
@@ -687,15 +674,21 @@ spec:
                             placement: &PLACEMENT_SPEC
                               type: object
                               properties:
+                                # The tiers are retired (NET-223): the empty
+                                # string, the host, is the only tier left.
                                 tier:
                                   type: string
-                                  enum: [mgmt, dmz, rtz, ""]
+                                  enum: [""]
+                                # A cluster identifier is its region alone
+                                # (A = the first region of the placement, B =
+                                # the second); the retired tier prefix
+                                # is no longer admitted (NET-227).
                                 clusters:
                                   type: array
                                   x-kubernetes-list-type: set
                                   items:
                                     type: string
-                                    pattern: '^(mgmt|dmz|rtz)-[A-Z0-9]+$'
+                                    pattern: '^[A-Z0-9]+$'
                                 roles:
                                   type: object
                                   additionalProperties:
