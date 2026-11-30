@@ -274,6 +274,7 @@ type RedactedRequest struct {
 	ClusterMeshName         string                 `json:"clusterMeshName,omitempty"`
 	ClusterMeshID           int                    `json:"clusterMeshId,omitempty"`
 	GitopsBranch            string                 `json:"gitopsBranch,omitempty"`
+	KitKeys                 map[string]string      `json:"kitKeys,omitempty"` // kit keys of the variables document; none holds a secret (contract C5, rule 5)
 }
 
 // Redact returns a RedactedRequest derived from req with every
@@ -325,6 +326,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		ClusterMeshName:         req.ClusterMeshName,
 		ClusterMeshID:           req.ClusterMeshID,
 		GitopsBranch:            req.GitopsBranch,
+		KitKeys:                 maps.Clone(req.KitKeys),
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -454,6 +456,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		ClusterMeshName:         r.ClusterMeshName,
 		ClusterMeshID:           r.ClusterMeshID,
 		GitopsBranch:            r.GitopsBranch,
+		KitKeys:                 maps.Clone(r.KitKeys),
 	}
 }
 

@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-29T22:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-30T00:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8904](https://github.com/openova-io/openova/issues/8904) | CMP-078 Mutate policies to MutatingPolicy: app-label-mutate | Other |
-| [#8906](https://github.com/openova-io/openova/issues/8906) | FND-043 An acceptance loop of a ticket stops at its first failing pass | Other |
 | [#8910](https://github.com/openova-io/openova/issues/8910) | SOV-163 The platform repositories Job runs in the primary region only and stops  | Other |
 | [#8913](https://github.com/openova-io/openova/issues/8913) | CMP-084 Validate policies to ValidatingPolicy: flux-managed, and the CronJob gua | Other |
 | [#8916](https://github.com/openova-io/openova/issues/8916) | FND-044 A tested command of an acceptance command is not read through a command  | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
 | [#9269](https://github.com/openova-io/openova/issues/9269) | CMP-081 ComplianceDecision: kind, admission rule, routes, effect on findings | Other |
 | [#9277](https://github.com/openova-io/openova/issues/9277) | SEC-249 The mail chart's TLS comes from the host's cert-manager | Other |
+| [#9284](https://github.com/openova-io/openova/issues/9284) | NET-224 API without the tier gate | Other |
+| [#9285](https://github.com/openova-io/openova/issues/9285) | SEC-310 SSH certificate authority | Other |
 
 ---
 
@@ -307,7 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-29T23:19 | [#9281](https://github.com/openova-io/openova/pull/9281) | #7087 | docs(ledger): plan update |
+| 2026-11-29T23:29 | [#9280](https://github.com/openova-io/openova/pull/9280) | #9277 | fix(stalwart-tenant): the mail chart takes its certificate o |
 | 2026-11-29T22:35 | [#9276](https://github.com/openova-io/openova/pull/9276) | #7087 | docs(ledger): plan update |
+| 2026-11-29T22:46 | [#9275](https://github.com/openova-io/openova/pull/9275) | #9147 | refactor(keycloak): the seven sign-on client secrets are gen |
 | 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
 | 2026-11-29T22:09 | [#9272](https://github.com/openova-io/openova/pull/9272) | #9256 | feat(api): simulation credential routes for a sovereign-admi |
 | 2026-11-29T21:35 | [#9271](https://github.com/openova-io/openova/pull/9271) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-11-29T12:44 | [#9230](https://github.com/openova-io/openova/pull/9230) | #9228 | refactor(stalwart-tenant): the administrator password is a s |
 | 2026-11-29T10:02 | [#9229](https://github.com/openova-io/openova/pull/9229) | #9227 | feat(compliance): the posture routes, the change stream and  |
 | 2026-11-29T09:23 | [#9226](https://github.com/openova-io/openova/pull/9226) | #7087 | docs(ledger): plan update |
-| 2026-11-29T09:49 | [#9225](https://github.com/openova-io/openova/pull/9225) | #9224 | feat(controllers): add the fleet intent path and its Kustomi |
-| 2026-11-29T09:10 | [#9223](https://github.com/openova-io/openova/pull/9223) | #7087 | docs(ledger): plan update |
-| 2026-11-29T19:34 | [#9222](https://github.com/openova-io/openova/pull/9222) | #9218 | fix(axon): data-URL image parts and json_schema response for |
 
 ---
 

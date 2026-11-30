@@ -25091,7 +25091,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [CTL-240, SVC-040, SVC-160, SVC-190]
-  after: [FND-011, FND-096, FND-099, FND-102, CLD-114, SOV-035, SEC-216, NET-032, NET-102, NET-195, NET-212, NET-226, SVC-170, SVC-185, SVC-260, CTL-160, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, BSS-141, AIP-115, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-103]
+  after: [FND-011, FND-096, FND-099, FND-102, CLD-114, SOV-035, SEC-216, NET-032, NET-102, NET-195, NET-212, NET-226, SVC-170, SVC-185, SVC-260, CTL-160, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, BSS-141, AIP-115, INF-110, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-103]
   touches:
   - products/catalyst/chart/crds/blueprint.yaml
   - .github/workflows/preflight-blueprint-crd-cel.yaml
@@ -37008,6 +37008,8 @@ packages:
   - platform/kyverno-policies/chart/tests/flux-managed/resources.yaml
   - platform/kyverno-policies/chart/tests/flux-managed/values.yaml
   - platform/machine-operations/chart/ci/nodeport-render-values.yaml
+  - platform/machine-operations/chart/templates/deployment-inventory.yaml
+  - platform/machine-operations/chart/templates/deployment-operations.yaml
   - platform/machine-operations/chart/templates/secretproviderclass.yaml
   - platform/machine-operations/chart/templates/tests/function-test.yaml
   - platform/machine-operations/chart/tests/evidence-store-render.sh
@@ -37022,6 +37024,7 @@ packages:
   - products/catalyst/bootstrap/api/cmd/machine-controller/main.go
   - products/catalyst/bootstrap/api/cmd/machine-controller/main_test.go
   - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/api/internal/intent/crds/schemas.json
   - products/catalyst/bootstrap/api/internal/machines/operations/evidence.go
   - products/catalyst/bootstrap/api/internal/machines/operations/job.go
   - products/catalyst/bootstrap/api/internal/machines/operations/match.go
@@ -37048,7 +37051,7 @@ packages:
   - id: A1
     run: "bash platform/machine-operations/chart/tests/evidence-store-render.sh && bash platform/machine-operations/chart/tests/evidence-store-render.sh --self-test"
   - id: A2
-    run: "s=clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml && d=\"$(mktemp -d)\" && test \"$(yq 'select(.kind == \"Namespace\") | .metadata.name' \"$s\")\" = catalyst-infra && test \"$(yq 'select(.kind == \"HelmRelease\") | .metadata.name + \",\" + .spec.targetNamespace + \",\" + (.spec.install.createNamespace | tostring) + \",\" + .spec.install.crds + \",\" + .spec.upgrade.crds + \",\" + .spec.chart.spec.chart + \",\" + .spec.chart.spec.sourceRef.name' \"$s\")\" = \"bp-machine-operations,machine-ops,true,CreateReplace,CreateReplace,bp-machine-operations,bp-flux\" && test \"$(yq 'select(.kind == \"HelmRelease\") | (.spec.dependsOn | length | tostring) + \":\" + .spec.dependsOn[0].name + \",\" + .spec.dependsOn[1].name + \",\" + .spec.dependsOn[2].name' \"$s\")\" = \"3:bp-openbao,bp-object-bucket,bp-secrets-store-csi\" && test \"$(grep -c -x -F '  - 64-bp-machine-operations.yaml' clusters/_template/bootstrap-kit/kustomization.yaml)\" = 1 && test \"$(grep -c -x -F '  - slot: 36' scripts/expected-bootstrap-deps.yaml)\" = 1 && yq 'select(.kind == \"HelmRelease\") | .spec.values' \"$s\" > \"$d/v.yaml\" && helm template machine-operations platform/machine-operations/chart --namespace machine-ops -f \"$d/v.yaml\" > \"$d/r.yaml\" && test \"$(yq ea '[select(.kind == \"Deployment\" or .kind == \"SecretProviderClass\") | .kind + \"/\" + .metadata.namespace + \"/\" + .metadata.name] | join(\",\")' \"$d/r.yaml\")\" = \"Deployment/machine-ops/machine-controller-inventory,Deployment/machine-ops/machine-controller-operations,SecretProviderClass/machine-ops/evidence-store,SecretProviderClass/machine-ops/evidence-store-runner\" && test \"$(yq ea '[select(.kind == \"Secret\")] | length' \"$d/r.yaml\")\" = 0 && test \"$(grep -c -w -F catalyst-infra core/services/tenant/handlers/handlers.go)\" = 1 && test \"$(grep -c -w -F catalyst-infra products/catalyst/chart/crds/organization.yaml)\" = 1 && bash scripts/check-bootstrap-deps.sh && bash scripts/check-bootstrap-kit-pin-sync.sh && python3 scripts/check-reserved-slugs.py"
+    run: "s=clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml && d=\"$(mktemp -d)\" && test \"$(yq 'select(.kind == \"Namespace\") | .metadata.name' \"$s\")\" = catalyst-infra && test \"$(yq 'select(.kind == \"HelmRelease\") | .metadata.name + \",\" + .spec.targetNamespace + \",\" + (.spec.install.createNamespace | tostring) + \",\" + .spec.install.crds + \",\" + .spec.upgrade.crds + \",\" + .spec.chart.spec.chart + \",\" + .spec.chart.spec.sourceRef.name' \"$s\")\" = \"bp-machine-operations,machine-ops,true,CreateReplace,CreateReplace,bp-machine-operations,bp-flux\" && test \"$(yq 'select(.kind == \"HelmRelease\") | (.spec.dependsOn | length | tostring) + \":\" + .spec.dependsOn[0].name + \",\" + .spec.dependsOn[1].name + \",\" + .spec.dependsOn[2].name' \"$s\")\" = \"3:bp-openbao,bp-object-bucket,bp-secrets-store-csi\" && test \"$(grep -c -x -F '  - 64-bp-machine-operations.yaml' clusters/_template/bootstrap-kit/kustomization.yaml)\" = 1 && test \"$(grep -c -x -F '  - slot: 36' scripts/expected-bootstrap-deps.yaml)\" = 1 && yq 'select(.kind == \"HelmRelease\") | .spec.values' \"$s\" > \"$d/v.yaml\" && helm template machine-operations platform/machine-operations/chart --namespace machine-ops -f \"$d/v.yaml\" > \"$d/r.yaml\" && test \"$(yq ea '[select(.kind == \"Deployment\" or .kind == \"SecretProviderClass\") | .kind + \"/\" + .metadata.namespace + \"/\" + .metadata.name] | join(\",\")' \"$d/r.yaml\")\" = \"Deployment/machine-ops/machine-controller-inventory,Deployment/machine-ops/machine-controller-operations,SecretProviderClass/machine-ops/evidence-store,SecretProviderClass/machine-ops/evidence-store-runner\" && test \"$(yq ea '[select(.kind == \"Secret\")] | length' \"$d/r.yaml\")\" = 0 && test \"$(yq ea '[select(.kind == \"Deployment\") | .spec.template.spec.imagePullSecrets[0].name] | join(\",\")' \"$d/r.yaml\")\" = \"ghcr-pull,ghcr-pull\" && test \"$(grep -c -w -F catalyst-infra core/services/tenant/handlers/handlers.go)\" = 1 && test \"$(grep -c -w -F catalyst-infra products/catalyst/chart/crds/organization.yaml)\" = 1 && bash scripts/check-bootstrap-deps.sh && bash scripts/check-bootstrap-kit-pin-sync.sh && python3 scripts/check-reserved-slugs.py"
   - id: A3
     run: "cd products/catalyst/bootstrap/api && d=\"$(mktemp -d)\" && NO_COLOR=1 go test -count=1 -v -run '^(TestKitSlotSettingsAreAccepted|TestOperationsNeedsItsSettings|TestCheckEndpointTakesHTTPOnlyInsideTheCluster)$' ./cmd/machine-controller/ ./internal/machines/runner/ > \"$d/out\" && test \"$(grep -c -E '^--- PASS: Test(KitSlotSettingsAreAccepted|OperationsNeedsItsSettings|CheckEndpointTakesHTTPOnlyInsideTheCluster) ' \"$d/out\")\" = 3 && NO_COLOR=1 go test -count=1 ./internal/machines/operations/"
   - id: A4
@@ -37066,7 +37069,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Kit slot 64 installs bp-machine-operations in namespace machine-ops, under default deny, after bp-openbao, bp-object-bucket and bp-secrets-store-csi; its controllers accept the in-cluster http endpoint of the evidence bucket, read the bucket's binding through one class per OpenBao role, the runner Jobs are admitted by the policy flux-managed by the controller's label, the chart ships its function test, and gate check INF-G02 is required.
 - id: INF-170

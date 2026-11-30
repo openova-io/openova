@@ -52,6 +52,8 @@ import (
 	"sync/atomic"
 	"time"
 	_ "time/tzdata" // the API image holds no zoneinfo files: Validate checks sovereignTimeZone against this copy
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
@@ -413,6 +415,12 @@ type Request struct {
 	// of the variables document, UTC when it is empty; kured's default reboot
 	// span, 01:00 to 05:00, is read in it (kit slot 04b).
 	SovereignTimeZone string `json:"sovereignTimeZone,omitempty"`
+
+	// KitKeys sets kit keys at provisioning (SOV-761): key to value.
+	// AdmitRequest refuses a key that SettableKitKeys does not hold, Validate
+	// a value that is not one line of text, and childVariables writes each
+	// pair into the variables document, so the pair reaches variables.env.
+	KitKeys map[string]string `json:"kitKeys,omitempty"`
 
 	// ParentDomains — the canonical multi-domain payload introduced by
 	// issue #826 (sub-1 of epic #825 — Multi-domain Sovereign). The
@@ -920,6 +928,11 @@ func (r *Request) Validate() error {
 	if tz := strings.TrimSpace(r.SovereignTimeZone); tz != "" {
 		if _, err := time.LoadLocation(tz); err != nil || tz == "Local" {
 			return fmt.Errorf("sovereignTimeZone %q is not a time zone of the IANA database", tz)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(r.KitKeys)) {
+		if v := r.KitKeys[key]; !utf8.ValidString(v) || strings.ContainsFunc(v, unicode.IsControl) {
+			return &providers.FieldError{Field: "kitKeys." + key, Message: "the value must be valid UTF-8 without a control character: it is one line of variables.env"}
 		}
 	}
 	if len(r.Regions) > 0 {
@@ -3056,8 +3069,9 @@ func writeTfvars(deployDir string, req Request) error {
 		"qa_fixtures_enabled":     map[bool]string{true: "true", false: "false"}[req.QATestEnabled],
 		"qa_test_session_enabled": map[bool]string{true: "true", false: "false"}[req.QATestEnabled],
 
-		// The variables document (contract C5), the module input
-		// `variables`. Its HANDOVER_AUTO replaces fire_cutover_on_handover.
+		// The variables document (contract C5) with the request's kit
+		// keys, the module input `variables`. Its HANDOVER_AUTO replaces
+		// fire_cutover_on_handover.
 		"variables": doc,
 
 		// Wildcard cert staging-LE selector (Fix #123 — qa-loop iter-1 LE
@@ -3472,11 +3486,30 @@ var legacyOriginByName = map[string]string{
 // init(). Work package SOV-940 deletes it.
 var OriginRegistryByProvider = map[string]string{}
 
+// SettableKitKeys holds the kit keys that a create request may set in
+// kitKeys: the list docs/contracts/c5-kit-keys-settable.txt, which cmd/api
+// parses and checks against the kit keys of contract C5 at start
+// (newKitKeysRoute). While it is empty every key is refused.
+var SettableKitKeys map[string]bool
+
+// refuseUnsettableKitKeys names the first key of kitKeys, in key order, that
+// settable does not hold.
+func refuseUnsettableKitKeys(kitKeys map[string]string, settable map[string]bool) error {
+	for _, key := range slices.Sorted(maps.Keys(kitKeys)) {
+		if !settable[key] {
+			return &providers.FieldError{Field: "kitKeys." + key, Message: "not a settable kit key (docs/contracts/c5-kit-keys-settable.txt)"}
+		}
+	}
+	return nil
+}
+
 // childVariables returns the variables document (contract C5) of a new
 // Sovereign: what the parent serves to a child (upstream.Served), with the
 // keys of this child filled in. Every proxy name gets its origin address in
-// ORIGIN_PROXY_ENDPOINTS_JSON (SOV-135). It fails when the document breaks
-// the contract.
+// ORIGIN_PROXY_ENDPOINTS_JSON (SOV-135). The kit keys of the request
+// (kitKeys, SOV-761) are added to it: a contract key there is refused, and
+// upstream.FromMap refuses a key that is not a kit key. It fails when the
+// document breaks the contract.
 func childVariables(req Request, apiURL string) (map[string]string, error) {
 	parentFQDN, own, err := legacyOwnVariables(apiURL)
 	if err != nil {
@@ -3503,6 +3536,12 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 		}
 	}
 	doc := v.ToMap()
+	for key, value := range req.KitKeys {
+		if _, contract := doc[key]; contract {
+			return nil, fmt.Errorf("variables document: kitKeys holds %s, a key of contract C5", key)
+		}
+		doc[key] = value
+	}
 	if _, err := upstream.FromMap(doc); err != nil {
 		return nil, fmt.Errorf("variables document: %w", err)
 	}
@@ -3513,12 +3552,13 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 }
 
 // addVariablesIfMissing brings the module input `variables` of a kept
-// tofu.auto.tfvars.json to exactly the keys of contract C5, the only key set
-// the provider modules accept. A missing key gets the value of a new document,
-// built for req with the file's own catalyst_api_url. A key the contract no
-// longer has is dropped. Held values stay. A file without `variables` (one
-// written before SOV-131) gets the whole new document. A file whose document
-// already has exactly the contract keys is not written.
+// tofu.auto.tfvars.json to the keys of contract C5, which the provider
+// modules require, and the kit keys it holds (kitKeys, SOV-761). A missing
+// contract key gets the value of a new document, built for req with the file's
+// own catalyst_api_url. Any other key is dropped. Held values stay. A file
+// without `variables` (one written before SOV-131) gets the whole new
+// document. A file whose document already has exactly those keys is not
+// written.
 func addVariablesIfMissing(path string, req Request) error {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -3546,6 +3586,11 @@ func addVariablesIfMissing(path string, req Request) error {
 			}
 		}
 		doc[key] = fresh[key]
+	}
+	for _, key := range upstream.KitKeys() {
+		if value, ok := kept[key]; ok {
+			doc[key] = value
+		}
 	}
 	if fresh == nil && len(kept) == len(doc) {
 		return nil
