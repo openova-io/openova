@@ -270,7 +270,7 @@ refused() {  # $1 the message the render must fail with, rest: helm flags
   ! "${R[@]}" "$@" > /dev/null 2> "$TMP/err" && grep -q -F -- "$msg" "$TMP/err"
 }
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' 'axon/sa/axon/model-credential/*' \
-  '+/shared/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' > "$TMP/want-capi.hcl"
+  '+/shared/enrol-*' 'vm-migration-system/sa/vm-migration-worker/source-*' '+/shared/user-*' '+/shared/model-key-*' > "$TMP/want-capi.hcl"
 producer_text '+/shared/binding-*' 'pack-x/sa/probe/binding-x/e1' > "$TMP/want-binding.hcl"
 producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
@@ -284,7 +284,7 @@ path "mounted/metadata/axon/sa/axon/model-credential/*" {
 EOF
 "${R[@]}" --set-json 'producers=[{"name":"binding","serviceAccount":"binding-producer","namespace":"pack-x","paths":["+/shared/binding-*","pack-x/sa/probe/binding-x/e1"]}]' > "$TMP/binding.yaml"
 "${R[@]}" --set-json 'producers=[]' > "$TMP/noproducer.yaml"
-check "C8 producer-catalyst-api: create + update on its five patterns, read + delete on their metadata, no read" \
+check "C8 producer-catalyst-api: create + update on its six patterns, read + delete on their metadata, no read" \
   same_policy "$TMP/default.yaml" producer-catalyst-api "$TMP/want-capi.hcl"
 check "C8 role producer-catalyst-api binds catalyst-api-cutover-driver of catalyst-system, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-catalyst-api '{"audience":"openbao","bound_service_account_names":["catalyst-api-cutover-driver"],"bound_service_account_namespaces":["catalyst-system"],"max_ttl":"1h","policies":["producer-catalyst-api"],"ttl":"15m"}'

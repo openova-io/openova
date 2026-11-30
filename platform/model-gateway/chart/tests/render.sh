@@ -18,8 +18,11 @@
 #   R3  one model per alias: owned_by (providerOverride) the back-end key, the
 #       meter Service of that back end, the one format Completions, model
 #       renamed to upstreamModel
-#   R4  the token policy: issuer, audience, the key set of catalyst-api
-#   R5  the identity headers and x-request-id; no made-up alias
+#   R4  the credential policy: the agent token's issuer, audience and the key
+#       set of catalyst-api; the virtual key (AIP-270) from the labelled
+#       registry ConfigMaps, asked only when no token verified
+#   R5  the identity headers of either credential and x-request-id; no
+#       made-up alias; no credential reaches a meter
 #   R6  the meter: replicas, spool claim, image, BACKENDS, bus, event source
 #   R7  the Services: one meter Service per enabled back end, the stub, and in
 #       every other region the global Service model-gateway alone
@@ -213,24 +216,38 @@ while [ "$i" -lt "$n_alias" ]; do
   i=$((i + 1))
 done
 
-echo "[bp-model-gateway] R4: the token policy"
+echo "[bp-model-gateway] R4: the credential policy"
 doc "$G" AgentgatewayPolicy model-auth > "$TMP/auth.yaml"
 jw=".spec.traffic.jwtAuthentication"
-is "agent tokens of this Sovereign's issuer, with the audience model-gateway, strictly" \
-  "$(yq "$jw.mode + \" \" + $jw.providers[0].issuer + \" \" + $jw.providers[0].audiences[0] + \" \" + ($jw.providers | length | tostring)" "$TMP/auth.yaml")" \
-  "Strict https://console.$FQDN model-gateway 1"
+# Permissive: a token that does not verify leaves jwt null, and the key policy below then refuses
+# the request, so no request passes without one valid credential.
+is "agent tokens of this Sovereign's issuer, with the audience model-gateway; one that does not verify goes on to the key" \
+  "$(yq "$jw.mode + \" \" + $jw.providers[0].issuer + \" \" + $jw.providers[0].audiences[0] + \" \" + ($jw.providers | length | tostring) + \" \" + ($jw | has(\"location\") | tostring)" "$TMP/auth.yaml")" \
+  "Permissive https://console.$FQDN model-gateway 1 false"
 is "the key set of catalyst-api, through a reference to its Service" \
   "$(yq "$jw.providers[0].jwks.remote.backendRef.kind + \" \" + $jw.providers[0].jwks.remote.backendRef.name + \" \" + $jw.providers[0].jwks.remote.backendRef.namespace + \" \" + ($jw.providers[0].jwks.remote.backendRef.port | tostring) + \" \" + $jw.providers[0].jwks.remote.jwksPath" "$TMP/auth.yaml")" \
   "Service catalyst-api catalyst-system 8080 api/v1/auth/signers.jwks"
 is "the policy holds the listener llm and rewrites Host to the meter Service" \
   "$(yq '.spec.targetRefs[0].kind + " " + .spec.targetRefs[0].name + " " + .spec.targetRefs[0].sectionName + " " + .spec.traffic.hostRewrite.mode' "$TMP/auth.yaml")" \
   "Gateway model-gateway llm Auto"
+ak=".spec.traffic.apiKeyAuthentication"
+# The selector names the label catalyst-api gives every registry ConfigMap (internal/modelkeys);
+# the gateway reads ConfigMaps of the policy's own namespace only.
+is "virtual keys from the ConfigMaps labelled agentgateway.dev/apikey=true, checked when present" \
+  "$(yq "$ak.mode + \" \" + ($ak.configMapSelector.matchLabels | to_entries | .[0].key) + \"=\" + $ak.configMapSelector.matchLabels[\"agentgateway.dev/apikey\"] + \" \" + ($ak.configMapSelector.matchLabels | length | tostring) + \" \" + ($ak | has(\"secretRef\") | tostring) + \" \" + ($ak | has(\"secretSelector\") | tostring)" "$TMP/auth.yaml")" \
+  "Optional agentgateway.dev/apikey=true 1 false false"
+# The key is asked for only when no token verified, and then it is never absent: the value after
+# "Bearer " in any letter case, or "" without such a header, which is no key. Optional refuses a
+# present key that is not registered with 401.
+is "the key is the bearer value when jwt is null, \"\" without one, and none when a token verified" \
+  "$(yq "$ak.location.expression" "$TMP/auth.yaml")" \
+  'jwt == null ? (("authorization" in request.headers && request.headers["authorization"].lowerAscii().startsWith("bearer ")) ? request.headers["authorization"].substring(7) : "") : null'
 
-echo "[bp-model-gateway] R5: the identity headers and x-request-id"
+echo "[bp-model-gateway] R5: the identity headers, x-request-id and no credential to a meter"
 hdr() { H="$1" yq '.spec.traffic.transformation.request.set[] | select(.name == strenv(H)) | .value' "$TMP/auth.yaml"; }
-is "x-openova-organization from org_id" "$(hdr x-openova-organization)" "jwt.org_id"
-is "x-openova-principal from agent" "$(hdr x-openova-principal)" "jwt.agent"
-is "x-openova-principal-kind is agent" "$(hdr x-openova-principal-kind)" "'agent'"
+is "x-openova-organization from org_id, or from the key's metadata organization" "$(hdr x-openova-organization)" "jwt == null ? apiKey.organization : jwt.org_id"
+is "x-openova-principal from agent, or from the key's metadata name" "$(hdr x-openova-principal)" "jwt == null ? apiKey.name : jwt.agent"
+is "x-openova-principal-kind is agent for a token, application for a key" "$(hdr x-openova-principal-kind)" "jwt == null ? 'application' : 'agent'"
 # No made-up alias: a request that names no model gets an empty header, which the meter refuses
 # (core/services/model-meter/meter/meter_test.go, TestEmptyIdentityHeaderGets400).
 is "x-openova-alias is the model the caller named, else empty" "$(hdr x-openova-alias)" "default(llm.requestModel, '')"
@@ -243,6 +260,8 @@ is "the response carries the same x-request-id" \
   "$(yq '.spec.traffic.transformation.response.set[0].name + " " + .spec.traffic.transformation.response.set[0].value' "$TMP/auth.yaml")" \
   'x-request-id request.headers["x-request-id"]'
 is "the request sets exactly these five headers" "$(yq '.spec.traffic.transformation.request.set | length' "$TMP/auth.yaml")" "5"
+is "the Authorization header is removed, so no credential reaches a meter" \
+  "$(yq '(.spec.traffic.transformation.request.remove | length | tostring) + " " + .spec.traffic.transformation.request.remove[0]' "$TMP/auth.yaml")" "1 authorization"
 
 echo "[bp-model-gateway] R6: the meter"
 doc "$G" StatefulSet model-meter > "$TMP/sts.yaml"

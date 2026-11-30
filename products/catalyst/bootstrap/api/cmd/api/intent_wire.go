@@ -135,7 +135,8 @@ func intentGitConfig(getenv func(string) string) (gitwrite.Config, error) {
 // newIntentDeps builds the dependencies of package intent. clusterID is the
 // cache's identifier of the cluster that applies the intent; getenv reads
 // the environment (os.Getenv in production). CATALYST_INTENT_SYNC_WAIT is a
-// Go duration above zero, default 15s. Nothing calls it yet except its test.
+// Go duration above zero, default 15s. The model-key routes call it through
+// intentOnce (modelkeys_wire.go).
 func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) string) (intent.Deps, error) {
 	if f == nil || clusterID == "" {
 		return intent.Deps{}, errors.New("intent: the informer cache and its cluster identifier are required")
