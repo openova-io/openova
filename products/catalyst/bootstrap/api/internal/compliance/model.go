@@ -33,6 +33,7 @@ type Model struct {
 	Axes            []Axis
 	Checks          []Check
 	Exemptions      []Exemption
+	Vulnerability   *VulnerabilityRules // spec.vulnerability (CMP-091); nil when the object has none
 }
 
 // Level is one band of scores. A score at or above Min and below the Min
@@ -100,6 +101,7 @@ type rawModel struct {
 	Axes            []rawAxis           `json:"axes"`
 	Checks          *[]rawCheck         `json:"checks"`
 	Exemptions      *[]rawExemption     `json:"exemptions"`
+	Vulnerability   *rawVulnerability   `json:"vulnerability"`
 }
 
 type rawLevel struct {
@@ -161,7 +163,7 @@ var (
 	idRE     = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 
 	validSources = map[Source]bool{
-		SourceKyverno: true, SourceEvaluator: true, "trivy-vulnerability": true,
+		SourceKyverno: true, SourceEvaluator: true, SourceTrivyVulnerability: true,
 		"trivy-configaudit": true, "trivy-exposedsecret": true, "trivy-rbac": true,
 	}
 	validSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true}
@@ -194,7 +196,7 @@ func LoadModel(obj *unstructured.Unstructured) (*Model, error) {
 	m := &Model{}
 	for _, step := range []func(*rawModel, *Model) error{
 		loadVersion, loadLevels, loadMandatoryCap, loadSeverityWeights,
-		loadGroups, loadAxes, loadChecks, loadExemptions,
+		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability,
 	} {
 		if err := step(&raw, m); err != nil {
 			return nil, fmt.Errorf("compliance model: %w", err)
@@ -525,6 +527,73 @@ func loadExemptions(raw *rawModel, m *Model) error {
 		}
 		m.Exemptions = append(m.Exemptions, e)
 	}
+	return nil
+}
+
+// SourceTrivyVulnerability is the source of the checks of rule V: the
+// vulnerability reports of the scanner (CMP-091).
+const SourceTrivyVulnerability Source = "trivy-vulnerability"
+
+// The two checks of rule V, on axis vulnerabilities.
+const (
+	CheckVulnerabilityCritical = "vuln-critical-within-deadline"
+	CheckVulnerabilityHigh     = "vuln-high-within-deadline"
+)
+
+// The exposures of a subject (rule E), the keys of each deadline row.
+const (
+	ExposureInternet   = "internet"
+	ExposureProduction = "production"
+	ExposureOther      = "other"
+)
+
+// VulnerabilityRules is spec.vulnerability of the model (rule V): which
+// vulnerabilities have a clock, and their deadlines in days from the
+// publication date, by severity and exposure.
+type VulnerabilityRules struct {
+	OnlyFixable bool                      // true: a vulnerability with no fixed version is never overdue
+	Deadlines   map[string]map[string]int // severity: exposure: days
+}
+
+type rawVulnerability struct {
+	OnlyFixable *bool                      `json:"onlyFixable"`
+	Deadlines   map[string]map[string]*int `json:"deadlines"`
+}
+
+var exposures = []string{ExposureInternet, ExposureProduction, ExposureOther}
+
+// loadVulnerability reads spec.vulnerability. The object may leave it out
+// only while no check has the source trivy-vulnerability: a model of an
+// older policy chart has neither.
+func loadVulnerability(raw *rawModel, m *Model) error {
+	rv := raw.Vulnerability
+	if rv == nil {
+		for _, c := range m.Checks {
+			if c.Source == SourceTrivyVulnerability {
+				return fmt.Errorf("vulnerability: required by the check %s of source %s", c.ID, c.Source)
+			}
+		}
+		return nil
+	}
+	if rv.OnlyFixable == nil {
+		return fmt.Errorf("vulnerability.onlyFixable: required")
+	}
+	v := &VulnerabilityRules{OnlyFixable: *rv.OnlyFixable, Deadlines: map[string]map[string]int{}}
+	for _, sev := range []string{"critical", "high", "medium", "low"} {
+		row, ok := rv.Deadlines[sev]
+		if !ok {
+			return fmt.Errorf("vulnerability.deadlines.%s: required", sev)
+		}
+		v.Deadlines[sev] = map[string]int{}
+		for _, x := range exposures {
+			days, err := requiredInt("vulnerability.deadlines."+sev+"."+x, row[x], 1, 3650)
+			if err != nil {
+				return err
+			}
+			v.Deadlines[sev][x] = days
+		}
+	}
+	m.Vulnerability = v
 	return nil
 }
 

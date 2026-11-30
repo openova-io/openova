@@ -7,7 +7,7 @@
 #
 #   1  the template renders exactly one document: apiVersion
 #      compliance.openova.io/v1alpha1, kind ComplianceModel, name default;
-#   2  spec.checks holds 22 checks, the list of model/checks.yaml verbatim and
+#   2  spec.checks holds 24 checks, the list of model/checks.yaml verbatim and
 #      in its order; every other field of spec but exemptions is
 #      model/model.yaml verbatim;
 #   3  spec.exemptions names the 20 exempt namespaces of values.yaml, each with
@@ -21,15 +21,17 @@
 #      list (excludeNamespaces or extraExcludeNamespaces, of a check or of a
 #      policy that has none) fails the render with
 #      "exemption <namespace> has no reason";
-#   6  the model names exactly the checks whose policy the same render installs
-#      (CMP-042, check CMP-G03): in one full render, the ids of spec.checks are
-#      the names of the validating policies (every ValidatingPolicy, and every
-#      ClusterPolicy with a validate rule); no exemption names a check
+#   6  the model names exactly the kyverno checks whose policy the same render installs
+#      (CMP-042, check CMP-G03): in one full render, the ids of the checks of
+#      source kyverno in spec.checks (the two of source trivy-vulnerability,
+#      CMP-091, have no policy) are the names of the validating policies (every
+#      ValidatingPolicy, and every ClusterPolicy with a validate rule); no
+#      exemption names a check
 #      the model leaves out. It holds for the chart's values (with
 #      forbid-local-path-storage in the model), for the values of the local
 #      provider pack's kit (clusters/_template/providers/local/kit/
 #      policy-values.yaml, which turns forbidLocalPath off: the check is not in
-#      the model, the other 21 are those of model/checks.yaml verbatim and in
+#      the model, the other 23 are those of model/checks.yaml verbatim and in
 #      order), and with each check's values block turned off alone (--set
 #      compliancePolicies.<valuesKey>.enabled=false: the check leaves both).
 #
@@ -108,7 +110,7 @@ assert_model() {
   expect "1 one document" "$(grep -c '^kind:' "$out" || true)" "1"
   expect "1 apiVersion, kind and name" "$(yq '.apiVersion + " " + .kind + " " + .metadata.name' "$out")" \
     "compliance.openova.io/v1alpha1 ComplianceModel default"
-  expect "2 22 checks" "$(yq '.spec.checks | length' "$out")" "22"
+  expect "2 24 checks" "$(yq '.spec.checks | length' "$out")" "24"
   got="$(yq -o=json -I=0 '.spec.checks | sort_keys(..)' "$out")"
   want="$(yq -o=json -I=0 '.checks | sort_keys(..)' "$chart/model/checks.yaml")"
   [ "$got" = "$want" ] && echo "$TAG PASS 2 the checks are model/checks.yaml verbatim" ||
@@ -153,9 +155,10 @@ assert_no_reason_fails() {
   [ -z "$FAILED" ]
 }
 
-# model_ids <render>: the ids of the checks of the model of a full render, sorted, comma-separated.
+# model_ids <render>: the ids of the kyverno checks of the model of a full render, sorted,
+# comma-separated.
 model_ids() {
-  yq ea '[select(.kind == "ComplianceModel") | .spec.checks[].id] | .[]' "$1" | sort | paste -sd, -
+  yq ea '[select(.kind == "ComplianceModel") | .spec.checks[] | select(.source == "kyverno") | .id] | .[]' "$1" | sort | paste -sd, -
 }
 
 # installed <render>: the names of the validating policies of a full render, sorted,
@@ -222,7 +225,7 @@ assert_follows() {
     elif [ "$(model_ids "$out")" != "$(installed "$out")" ] || [ "$(has_check "$out" "$id")" != "no" ] || [ -n "$(stray "$out")" ]; then
       bad="$bad $id"
     fi
-  done < <(yq '.checks[] | .id + " " + .valuesKey' "$chart/model/checks.yaml")
+  done < <(yq '.checks[] | select(.source == "kyverno") | .id + " " + .valuesKey' "$chart/model/checks.yaml")
   expect "6 each of the $off checks with a values block turned off alone leaves the model and the render" "${bad:-none}" "none"
   expect "6 the checks with a values block" "$off" "22"
   [ -z "$FAILED" ]

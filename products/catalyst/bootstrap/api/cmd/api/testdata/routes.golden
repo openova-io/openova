@@ -104,13 +104,12 @@ GET /api/v1/sovereigns/{id}/compliance/policies handler.(*Handler).HandleComplia
 GET /api/v1/sovereigns/{id}/compliance/policies/{name} handler.(*Handler).HandleCompliancePolicyByName-fm 2
 GET /api/v1/sovereigns/{id}/compliance/posture compliance.Deps.posture-fm 2
 GET /api/v1/sovereigns/{id}/compliance/resource handler.(*Handler).HandleComplianceResource-fm 2
-GET /api/v1/sovereigns/{id}/compliance/sbom handler.(*Handler).HandleComplianceSBOMPod-fm 2
-GET /api/v1/sovereigns/{id}/compliance/sbom/summary handler.(*Handler).HandleComplianceSBOMSummary-fm 2
 GET /api/v1/sovereigns/{id}/compliance/scorecard handler.(*Handler).HandleComplianceScorecard-fm 2
 GET /api/v1/sovereigns/{id}/compliance/stream compliance.Deps.stream-fm 2
 GET /api/v1/sovereigns/{id}/compliance/subjects compliance.Deps.subjects-fm 2
 GET /api/v1/sovereigns/{id}/compliance/subjects/{cluster}/{namespace}/{kind}/{name} compliance.Deps.subject-fm 2
 GET /api/v1/sovereigns/{id}/compliance/violations handler.(*Handler).HandleComplianceViolations-fm 2
+GET /api/v1/sovereigns/{id}/compliance/vulnerabilities compliance.Deps.vulnerabilities-fm 2
 GET /api/v1/sovereigns/{id}/console-ui/sidebar-entries handler.(*Handler).HandleConsoleUISidebarEntries-fm 2
 GET /api/v1/sovereigns/{id}/console-ui/sidebar-overrides handler.(*Handler).HandleConsoleUISidebarOverridesGet-fm 2
 GET /api/v1/sovereigns/{id}/continuum/{name} handler.(*Handler).HandleContinuumGetEnriched-fm 2

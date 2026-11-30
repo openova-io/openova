@@ -42,7 +42,7 @@ type Deps struct {
 	Target func(r *http.Request) (Target, bool)
 }
 
-// Register registers the read routes R1 to R5 and the stream R19 under
+// Register registers the read routes R1 to R5, R12 and the stream R19 under
 // BaseSovereign. None of them writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
@@ -50,6 +50,7 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/findings", d.findings)
 	r.Get(BaseSovereign+"/subjects", d.subjects)
 	r.Get(BaseSovereign+"/subjects/{cluster}/{namespace}/{kind}/{name}", d.subject)
+	r.Get(BaseSovereign+"/vulnerabilities", d.vulnerabilities)
 	r.Get(BaseSovereign+"/stream", d.stream)
 }
 
@@ -330,4 +331,27 @@ func (d Deps) subject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"subject": row, "findings": findings, "decisions": decided})
+}
+
+// R12 GET /vulnerabilities?view=workloads|images|vulnerabilities&severity=&overdue=true
+// (CMP-091): the vulnerabilities of the scope's workloads, read from the
+// cached reports of the scanner and judged by rule V at the time of the
+// request, a page of the rows of the view and the summary of the scope.
+func (d Deps) vulnerabilities(w http.ResponseWriter, r *http.Request) {
+	t, q, sc, ok := d.read(w, r)
+	if !ok {
+		return
+	}
+	vq, err := parseVulnQuery(r)
+	if err != nil {
+		answer(w, err)
+		return
+	}
+	rows, keys, summary := sc.vulnerabilityRows(t.Model.reports(sc), vq, t.Model.now())
+	from, to, next, err := page(keys, vulnTags[vq.view], q.cursor, q.limit)
+	if err != nil {
+		answer(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next, "summary": summary})
 }

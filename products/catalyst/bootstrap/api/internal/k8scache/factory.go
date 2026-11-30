@@ -915,6 +915,14 @@ func optionalKey(group, resource string) string {
 // definition arrives later is built by the same code.
 func (f *Factory) addKindInformer(cs *clusterState, k Kind) (cache.SharedIndexInformer, error) {
 	inf := cs.factory.ForResource(k.GVR).Informer()
+	if k.Trim != nil {
+		// CMP-091 — the transform runs before an object enters the store,
+		// so the store, every event and the snapshot hold the trimmed
+		// object. It must be set before the informer starts.
+		if err := inf.SetTransform(trimTransform(k.Trim)); err != nil {
+			return nil, err
+		}
+	}
 	_, err := inf.AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
 			f.dispatch(cs, k, EventAdded, obj)
@@ -937,6 +945,17 @@ func (f *Factory) addKindInformer(cs *clusterState, k Kind) (cache.SharedIndexIn
 	cs.indexers[k.Name] = inf.GetIndexer()
 	cs.kindsMu.Unlock()
 	return inf, nil
+}
+
+// trimTransform is the informer transform of a kind with a Trim: it trims
+// every object the informer decodes and passes anything else through.
+func trimTransform(trim func(*unstructured.Unstructured)) cache.TransformFunc {
+	return func(obj any) (any, error) {
+		if u, ok := obj.(*unstructured.Unstructured); ok {
+			trim(u)
+		}
+		return obj, nil
+	}
 }
 
 // startOptionalOnDefinition is called by dispatch for every ADDED or

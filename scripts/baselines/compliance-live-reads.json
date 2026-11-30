@@ -2,7 +2,7 @@
   "allow": [],
   "counts": {
     "compliance_live_reads": {
-      "products/catalyst/bootstrap/api/internal/handler/compliance_runtime.go": 6
+      "products/catalyst/bootstrap/api/internal/handler/compliance_runtime.go": 3
     }
   },
   "schema": "openova.io/guard-baseline/v1"

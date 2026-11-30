@@ -270,6 +270,11 @@ func TestComplianceMode(t *testing.T) {
 		"the API lists no namespaced policy":         {policies: shown(join(old, newKinds)...), want: "the API leaves out 4 of the engine's policy objects: org-a/ns-denies, org-a/org-platform-scope, org-b/ns-mutates, org-b/org-platform-scope"},
 		"the API does not list a ClusterPolicy":      {policies: shown(with("enforces", "")...), want: "the API leaves out 1 of the engine's policy objects: enforces"},
 		"a Policy differs and another is not listed": {policies: shown(with("org-a/org-platform-scope", "permissive", "org-b/org-platform-scope", "")...), want: `1 of 12 policies differ: org-a/org-platform-scope: the API shows "permissive" and the engine object carries enforce; the API leaves out 1 of the engine's policy objects: org-b/org-platform-scope`},
+		// CMP-091: only a policy of the engine's source must have an engine
+		// object; a check judged from the scanner's reports has none.
+		"a scanner check without an engine object": {policies: append(shown(every...), map[string]string{"name": "vuln-high-within-deadline", "mode": "permissive", "source": "trivy-vulnerability"})},
+		"a kyverno check without an engine object": {policies: append(shown(every...), map[string]string{"name": "vuln-high-within-deadline", "mode": "permissive", "source": "kyverno"}), want: "1 of 14 policies differ: vuln-high-within-deadline:" + noObject},
+		"a check of no source without an object":   {policies: append(shown(every...), map[string]string{"name": "vuln-high-within-deadline", "mode": "permissive"}), want: "1 of 14 policies differ: vuln-high-within-deadline:" + noObject},
 	} {
 		t.Run(name, func(t *testing.T) {
 			kubectl := func(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
