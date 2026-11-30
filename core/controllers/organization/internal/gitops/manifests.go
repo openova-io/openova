@@ -872,7 +872,7 @@ metadata:
 `
 
 // vclusterTemplate is the HelmRelease of an Organization's vCluster. Its list
-// networking.replicateServices.fromHost mirrors three host Services into the
+// networking.replicateServices.fromHost mirrors four host Services into the
 // vCluster: keycloak/keycloak and the model gateway model-gateway/model-gateway
 // under their host names, and the tool server, whose host Service is
 // catalyst-system/openova-mcp-bp-openova-mcp (the fullname of chart
@@ -887,7 +887,11 @@ metadata:
 // catalyst-system. The names answer because agentPlaneServices opens the pods
 // behind the two Services on port 8080 in the host-side policy and exempts
 // exactly those pods from the egress deny of orgFenceTemplate (AIP-202). Axon
-// and the meter are not mirrored.
+// and the meter are not mirrored. The fourth entry mirrors catalyst-api, whose
+// host Service catalyst-system/catalyst-api serves the signer key set at
+// GET /api/v1/auth/signers.jwks, as catalyst-api/catalyst-api, so
+// catalyst-api.catalyst-api.svc.cluster.local resolves too, behind the same
+// rules (AIP-171).
 const vclusterTemplate = `apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -1110,6 +1114,8 @@ spec:
             to: model-gateway/model-gateway
           - from: catalyst-system/openova-mcp-bp-openova-mcp
             to: openova-mcp/openova-mcp
+          - from: catalyst-system/catalyst-api
+            to: catalyst-api/catalyst-api
     # #4785: REGISTER the Gateway-API HTTPRoute CRD inside the per-Org vcluster so
     # a customer app's chart (bp-wordpress etc.) can CREATE its ingress HTTPRoute.
     # A vanilla vcluster has NO gateway.networking.k8s.io CRD, and vcluster 0.33.4
@@ -1683,11 +1689,12 @@ spec:
     # THE MODEL GATEWAY AND THE TOOL SERVER (AIP-202): one rule per entry of
     # agentPlaneServices. Every pod of the Organization reaches them, the pods
     # of every namespace of its vCluster as well as its agent runtime on the
-    # host. Only the pods behind each Service, only its port. Both run in the
+    # host. Only the pods behind each Service, only its port. All run in the
     # primary region behind a global Service, so the cluster label term keeps
     # Cilium from narrowing the selector to the local cluster. The
     # organization fence (org-fence.yaml) exempts exactly these pods from its
-    # egress deny.
+    # egress deny. AIP-171 adds the catalyst-api pod, which serves the signer
+    # key set (GET /api/v1/auth/signers.jwks), on its whole API port 8080.
 {{- range .AgentPlane }}
     - toEndpoints:
         - matchLabels:
@@ -1737,8 +1744,9 @@ const ciliumNetworkPolicyDoc = "ciliumnetworkpolicy.yaml"
 //     and flux-system, egress to every namespace but the Organization's own and
 //     OrgFenceAllowNamespaces, and egress to the entities host and remote-node.
 //     Its egress deny exempts the pods of agentPlaneServices (AIP-202): it
-//     denies every other pod of their namespaces, one selector per entry, the
-//     namespace In that entry's namespace and its pod label NotIn its value.
+//     denies every other pod of their namespaces, one selector per namespace,
+//     the namespace In it and the pod label of each of its entries NotIn that
+//     entry's value, so a pod is denied when it is none of them (AIP-171).
 //     An entry whose namespace OrgFenceAllowNamespaces names already opens
 //     that namespace whole and renders no selector of its own.
 //   - org-fence-api denies egress to the entity kube-apiserver.
@@ -1767,12 +1775,15 @@ type agentPlaneService struct {
 // by the label app.kubernetes.io/instance, in namespace catalyst-system;
 // products/openova-mcp/chart/templates/_helpers.tpl, selectorLabels). The
 // host-side policy opens each on its port; the
-// organization fence exempts each from its egress deny. Their namespaces are
-// distinct: the fence denies the other pods of an entry's namespace by one
-// label, so a second entry in the same namespace would be denied by the first.
+// organization fence exempts each from its egress deny. AIP-171 adds the
+// catalyst-api pod, which serves the signer key set, by the label its Service
+// selects (products/catalyst/chart/templates/api-service.yaml). It shares
+// catalyst-system with the tool server, so fenceExemptions groups the entries
+// by namespace and the fence holds the label term of each in one selector.
 var agentPlaneServices = []agentPlaneService{
 	{Namespace: "model-gateway", LabelKey: "catalyst.openova.io/model-plane", LabelValue: "gateway", Port: 8080},
 	{Namespace: "catalyst-system", LabelKey: "app.kubernetes.io/instance", LabelValue: "openova-mcp", Port: 8080},
+	{Namespace: "catalyst-system", LabelKey: "app.kubernetes.io/name", LabelValue: "catalyst-api", Port: 8080},
 }
 
 // agentRuntimeCaller is a workload outside the Organization that may call the
@@ -1793,13 +1804,21 @@ var agentRuntimeCallers = []agentRuntimeCaller{
 
 const agentRuntimeAPIPort = 8083
 
+// fenceExemption is one namespace of fenceExemptions and its entries.
+type fenceExemption struct {
+	Namespace string
+	Pods      []agentPlaneService
+}
+
 // fenceExemptions is the part of agentPlaneServices whose namespace the
-// allow list of the fence does not name.
-func fenceExemptions(allow []string) []agentPlaneService {
-	var out []agentPlaneService
+// allow list of the fence does not name, grouped by namespace in order.
+func fenceExemptions(allow []string) []fenceExemption {
+	var out []fenceExemption
 	for _, s := range agentPlaneServices {
-		if !slices.Contains(allow, s.Namespace) {
-			out = append(out, s)
+		if i := slices.IndexFunc(out, func(e fenceExemption) bool { return e.Namespace == s.Namespace }); i >= 0 {
+			out[i].Pods = append(out[i].Pods, s)
+		} else if !slices.Contains(allow, s.Namespace) {
+			out = append(out, fenceExemption{Namespace: s.Namespace, Pods: []agentPlaneService{s}})
 		}
 	}
 	return out
@@ -1895,10 +1914,12 @@ spec:
                 - {{ .Namespace | quote }}
             - key: io.cilium.k8s.policy.cluster
               operator: Exists
+{{- range .Pods }}
             - key: k8s:{{ .LabelKey }}
               operator: NotIn
               values:
                 - {{ .LabelValue | quote }}
+{{- end }}
 {{- end }}
     - toEntities:
         - host
@@ -2221,7 +2242,7 @@ type renderView struct {
 	// AgentRuntimeCallers and AgentRuntimeAPIPort the callers rule of the
 	// host-side policy.
 	AgentPlane          []agentPlaneService
-	FenceExemptions     []agentPlaneService
+	FenceExemptions     []fenceExemption
 	AgentRuntimeCallers []agentRuntimeCaller
 	AgentRuntimeAPIPort int
 }
