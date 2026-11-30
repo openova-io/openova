@@ -60,6 +60,14 @@
 #       a bad or repeated namespace, an entry without readers, a reader that
 #       is not <namespace>/<Secret name>, one in the producing namespace and
 #       one path of two writers, each with its own message.
+#   C11 INF-160 (shell, yq and jq): policies machine-runner and
+#       machine-evidence-read read the evidence binding of machine-ops; roles
+#       machine-runner (mr-*) and machine-controller of machine-ops.
+#   C12 INF-410 (shell, yq and jq): role machine-ops of ssh/ (the caller's
+#       service account name the one principal, no default, 30m / 1h,
+#       permit-pty), written after the ssh/ mount; policy machine-runner, and
+#       no other, may update ssh/sign/machine-ops; engines.ssh off renders
+#       neither the role nor the line.
 #
 # Vacuity: C3's checker must reject a policy granting secret/* and sys/seal,
 # and the self-locked policy that has no grant on sys/mounts/secret.
@@ -385,16 +393,36 @@ check "C10 the render refuses a reader path of two writers" \
 
 # ── C11 the readers of the evidence binding of bp-machine-operations (INF-160) ──
 printf 'path "mounted/data/machine-ops/shared/binding-evidence/*" {\n  capabilities = ["read"]\n}\n' > "$TMP/want-evidence.hcl"
-for p in machine-runner machine-evidence-read; do
-  check "C11 policy $p: read of the evidence binding of machine-ops, nothing else" same_policy "$TMP/default.yaml" "$p" "$TMP/want-evidence.hcl"
-done
+{ cat "$TMP/want-evidence.hcl"; printf 'path "ssh/sign/machine-ops" {\n  capabilities = ["update"]\n}\n'; } > "$TMP/want-runner.hcl"
+check "C11 policy machine-evidence-read: read of the evidence binding of machine-ops, nothing else" \
+  same_policy "$TMP/default.yaml" machine-evidence-read "$TMP/want-evidence.hcl"
+check "C11 policy machine-runner: read of the evidence binding and, with ssh/ (INF-410), update at ssh/sign/machine-ops, nothing else" \
+  same_policy "$TMP/default.yaml" machine-runner "$TMP/want-runner.hcl"
 check "C11 role machine-runner binds mr-* of machine-ops, audience openbao, policy machine-runner, 15m / 1h" \
   same_role "$TMP/default.yaml" machine-runner '{"audience":"openbao","bound_service_account_names":["mr-*"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-runner"],"ttl":"15m"}'
 check "C11 role machine-controller binds machine-controller-operations of machine-ops, audience openbao, policy machine-evidence-read, 15m / 1h" \
   same_role "$TMP/default.yaml" machine-controller '{"audience":"openbao","bound_service_account_names":["machine-controller-operations"],"bound_service_account_namespaces":["machine-ops"],"max_ttl":"1h","policies":["machine-evidence-read"],"ttl":"15m"}'
-check "C11 the two policies and the two roles, once each, and no line of ssh/" \
-  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller')" \
-  -a -z "$(desired "$TMP/default.yaml" sys.policies.acl.machine-runner.json | jq -j .policy | grep -F 'ssh/')"
+check "C11 the two policies, the SSH role machine-ops and the two auth roles, once each, in that order" \
+  test "$(ops_named "$TMP/default.yaml" /machine-)" = "$(printf 'write sys/policies/acl/machine-runner\nwrite sys/policies/acl/machine-evidence-read\nwrite ssh/roles/machine-ops\nwrite auth/kubernetes/role/machine-runner\nwrite auth/kubernetes/role/machine-controller')"
+
+# ── C12 the SSH role machine-ops and the sign line of machine-runner (INF-410) ──
+signers() {  # $1 render -> every policy whose text names ssh/sign/machine-ops, one per line
+  local p
+  for p in $(desired "$1" manifest | sed -n 's|^write sys/policies/acl/\([^ ]*\).*$|\1|p'); do
+    if desired "$1" "sys.policies.acl.$p.json" | jq -j .policy | grep -qF 'ssh/sign/machine-ops'; then echo "$p"; fi
+  done
+}
+line_of() { desired "$1" manifest | grep -nxF -- "$2" | cut -d: -f1 || true; }   # $1 render, $2 op -> its line
+check "C12 role machine-ops of ssh/: user certificates whose one allowed principal is the caller's service account name (identity template), no default principal, 30m / 1h, permit-pty, no key id of the caller" \
+  test "$(desired "$TMP/default.yaml" ssh.roles.machine-ops.json | jq -c -S .)" = '{"allow_user_certificates":true,"allow_user_key_ids":false,"allowed_users":"{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}","allowed_users_template":true,"default_extensions":{"permit-pty":""},"default_user":"","key_type":"ca","max_ttl":"1h","ttl":"30m"}'
+check "C12 policy machine-runner, and no other policy, names ssh/sign/machine-ops" test "$(signers "$TMP/default.yaml")" = machine-runner
+m="$(line_of "$TMP/default.yaml" 'secrets-mount sys/mounts/ssh')"; r="$(line_of "$TMP/default.yaml" 'write ssh/roles/machine-ops')"
+check "C12 ssh/ is mounted (op ${m:-none}) before role machine-ops is written (op ${r:-none})" test -n "$m" -a -n "$r" -a "${m:-0}" -lt "${r:-0}"
+"${R[@]}" --set engines.ssh=null > "$TMP/nossh.yaml"
+check "C12 engines.ssh off: policy machine-runner is the evidence line alone, no role machine-ops" \
+  same_policy "$TMP/nossh.yaml" machine-runner "$TMP/want-evidence.hcl"
+check "C12 engines.ssh off: no op names ssh/roles/machine-ops and no policy names ssh/sign/machine-ops" \
+  test -s "$TMP/nossh.yaml" -a -z "$(ops_named "$TMP/nossh.yaml" ssh/roles/machine-ops)" -a -z "$(signers "$TMP/nossh.yaml")"
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao declarative config render"; exit 1; fi
-echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers"
+echo "PASS: bp-openbao declarative config — every legacy policy/role in the desired state, the self-initialisation writes only config-admin, the producer identities, the hand-over identity sovereign-ops, the seed Jobs that write through to their readers, the SSH role of the runner Jobs"

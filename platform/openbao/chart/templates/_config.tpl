@@ -155,11 +155,18 @@ path "mounted/data/{{ .ns }}/shared/*" {
 {{- /* INF-160 — the readers of the evidence binding of bp-machine-operations
 (kit slot 64): the runner Jobs, role machine-runner, and the operations
 controller, role machine-controller. Each reads that one binding path and
-nothing else; the SSH sign line joins machine-runner only (INF-410). */ -}}
+nothing else of mounted/. INF-410: with the SSH authority (engines.ssh),
+machine-runner alone may also sign at role machine-ops of ssh/, which puts
+the caller's own service account name as the certificate's only principal. */ -}}
 {{- define "openbao.policy.machine-runner" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
   capabilities = ["read"]
 }
+{{- if .boot.ssh }}
+path "ssh/sign/machine-ops" {
+  capabilities = ["update"]
+}
+{{- end }}
 {{ end -}}
 {{- define "openbao.policy.machine-evidence-read" -}}
 path "mounted/data/machine-ops/shared/binding-evidence/*" {
@@ -779,6 +786,16 @@ extension a request names (OpenBao 2.7.2 builtin/logical/ssh/
 path_issue_sign.go calculateExtensions), so no forwarding. No host keys. */ -}}
 {{- if $boot.ssh -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "ssh/roles/node-admin" "payload" (dict "key_type" "ca" "allow_user_certificates" true "allowed_users" "catalyst" "default_user" "catalyst" "ttl" "30m" "max_ttl" "1h" "default_extensions" (dict "permit-pty" ""))) -}}
+{{- /* INF-410: role machine-ops signs user certificates for the runner Jobs
+(policy machine-runner): the one principal allowed is the name of the
+caller's service account (the identity template; the reconciler puts the
+accessor of its login mount in place of AUTH_ACCESSOR_KUBERNETES, which is
+the mount role machine-runner is on). No default principal, so a request
+must name it; 30 minutes unless the request names a ttl, at most 1h;
+extension permit-pty and no other; the key id is OpenBao's, never the
+caller's. A token without an entity (no login) gets the template text,
+which no service account name equals. */ -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "ssh/roles/machine-ops" "payload" (dict "key_type" "ca" "allow_user_certificates" true "allowed_users" $idSa "allowed_users_template" true "default_user" "" "ttl" "30m" "max_ttl" "1h" "default_extensions" (dict "permit-pty" "") "allow_user_key_ids" false)) -}}
 {{- end -}}
 {{- range $roles -}}
 {{- $sas := .sa }}{{ if kindIs "string" .sa }}{{ $sas = list .sa }}{{ end -}}
