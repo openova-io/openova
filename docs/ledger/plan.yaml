@@ -6067,7 +6067,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, CLD-090, SOV-120, SOV-121, SOV-131, SVC-150, SVC-270, CTL-331, CTL-332, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, INF-110, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-501, PRD-513]
+  after: [FND-022, FND-052, FND-056, FND-204, CLD-090, SOV-120, SOV-121, SOV-131, SVC-150, SVC-270, CTL-331, CTL-332, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, INF-110, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-501, PRD-513]
   touches:
   - '**/go.mod'
   - '**/go.sum'
@@ -26415,7 +26415,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: Every region applies the Flux Receiver flux-system/sovereign-gitea over the three Git source families; the organization-controller keeps one Gitea system webhook at the Receiver's webhook path with the token of the Receiver's own Secret, which the platform chart births in flux-system and the cross-region copy carries to a follower; Gitea delivers webhooks only to the Receiver's host; the owner-only route POST /api/v1/sovereigns/{id}/intent/probe commits a probe label; check CTL-G01 (journey J6) times ten probe commits to the writer cluster's source and is entered as expected-fail.
 - id: CTL-132
@@ -31107,6 +31107,8 @@ packages:
   - platform/kyverno-policies/chart/tests/model-render.sh
   - tests/acceptance/sovereign/internal/suite/check_vulnerabilities.go
   - tests/acceptance/sovereign/internal/suite/check_vulnerabilities_test.go
+  - tests/acceptance/sovereign/internal/suite/check_compliance_mode.go
+  - tests/acceptance/sovereign/internal/suite/check_compliance_test.go
   - scripts/baselines/compliance-live-reads.json
   - scripts/baselines/api-structure.json
   - docs/ledger/gates.yaml
@@ -31119,17 +31121,17 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/compliance/... ./internal/k8scache/ ./internal/handler/ ./cmd/api/ && go test -count=1 ./internal/compliance/... ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestTrimScannerReports|TestScannerReportKinds|TestTrimAppliedByInformer|TestLoadModelVulnerabilityRules|TestRuleVClock|TestRuleEExposureAndContainers|TestSubjectRowVulnerabilities|TestVulnerabilitiesRoute|TestAModelEventAppliesTheReportsOfAModelReaderAgain|TestVulnerabilityFindings)$' -v ./internal/compliance/... ./internal/k8scache/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 10"
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/compliance/... ./internal/k8scache/ ./internal/handler/ ./cmd/api/ && go test -count=1 ./internal/compliance/... ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestTrimScannerReports|TestScannerReportKinds|TestTrimAppliedByInformer|TestLoadModelVulnerabilityRules|TestRuleVClock|TestRuleEExposureAndContainers|TestSubjectRowVulnerabilities|TestVulnerabilitiesRoute|TestAModelEventAppliesTheReportsOfAModelReaderAgain|TestVulnerabilityFindings|TestVulnerabilitySeverityUnknown|TestVulnerabilityExposureReachesTheClock)$' -v ./internal/compliance/... ./internal/k8scache/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 12"
   - id: A2
     run: "set -o pipefail && f=products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden && test \"$(grep -c -F '/compliance/sbom' \"$f\")\" = 0 && test \"$(grep -c -x -F 'GET /api/v1/sovereigns/{id}/compliance/vulnerabilities compliance.Deps.vulnerabilities-fm 2' \"$f\")\" = 1 && out=\"$(cd tools/guards && go run ./cmd/compliance-live-reads)\" && test \"$out\" = 'compliance_live_reads=3' && python3 scripts/check-api-structure.py"
   - id: A3
-    run: "set -o pipefail && (cd tests/acceptance/sovereign && go vet ./... && go test -count=1 ./internal/suite/) && n=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^TestVulnerabilities$' -v ./internal/suite/ | grep -c '^--- PASS: TestVulnerabilities ')\" && test \"$n\" = 1 && test \"$(grep -c -F 'RegisterCheck(vulnerabilitiesCheck{kubectl: kube.Region.Run, wait: complianceWait})' tests/acceptance/sovereign/internal/suite/check_vulnerabilities.go)\" = 1 && e=\"$(awk '/^- id: CMP-G13$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml)\" && test \"$(printf '%s\\n' \"$e\" | grep -c -x -F -e '  state: required' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_vulnerabilities.go')\" = 2"
+    run: "set -o pipefail && (cd tests/acceptance/sovereign && go vet ./... && go test -count=1 ./internal/suite/) && n=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^TestVulnerabilities$' -v ./internal/suite/ | grep -c '^--- PASS: TestVulnerabilities ')\" && test \"$n\" = 1 && m=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^TestComplianceMode$' -v ./internal/suite/ | grep -c -F -e '--- PASS: TestComplianceMode/a_scanner_check_without_an_engine_object ' -e '--- PASS: TestComplianceMode/a_kyverno_check_without_an_engine_object ')\" && test \"$m\" = 2 && test \"$(grep -c -F 'RegisterCheck(vulnerabilitiesCheck{kubectl: kube.Region.Run, wait: complianceWait})' tests/acceptance/sovereign/internal/suite/check_vulnerabilities.go)\" = 1 && e=\"$(awk '/^- id: CMP-G13$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml)\" && test \"$(printf '%s\\n' \"$e\" | grep -c -x -F -e '  state: required' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_vulnerabilities.go')\" = 2"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: catalyst-api caches the six report kinds of the scanner as optional informer kinds, the vulnerability and exposed-secret reports trimmed before they enter the cache; rule V judges the two vulnerability checks per scanned workload against the deadlines of the model at the exposure rule E gives, route R12 lists vulnerabilities by workload, image and vulnerability from the cached reports, the subject row carries its vulnerability counts, the two request-time SBOM routes are deleted, and gate check CMP-G13 is required.
 - id: CMP-092
