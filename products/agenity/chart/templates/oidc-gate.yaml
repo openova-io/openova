@@ -102,17 +102,17 @@ data:
 {{- if .Capabilities.APIVersions.Has "external-secrets.io/v1beta1" }}
 ---
 {{- /*
-#5416 — client secret AND cookie secret from the SAME OpenBao bundle. The
-cookie secret used to be a chart-minted `lookup`-or-`randAlphaNum 32` Secret
-right here; on a 2-region Sovereign each region's own Flux/Helm missed the
-lookup and generated its OWN value, so the two gates behind the one shared
-wildcard VIP rejected each other's AES-encrypted session cookie ("cookie
-signature not valid" / "CSRF token mismatch"). The sibling client secret never
-had that problem because it is not generated per region at all — Keycloak owns
-it and bp-sso-bridge publishes it to `sso/<realm>/<clientId>`. bp-sso-bridge
-0.2.26 puts a deterministically-derived `cookie_secret` in that same bundle
-(the idiom its `session_secret` already used, #2807), so the cookie secret now
-rides the proven carrier. Kept byte-aligned with platform/oidc-gate.
+#5416, SEC-222, SEC-244 — client secret AND cookie secret from the SAME OpenBao
+bundle `sso/<realm>/<clientId>`, which bp-sso-bridge writes; this chart draws
+no secret value of its own. Keycloak owns the client secret. bp-sso-bridge
+draws the `cookie_secret` at random once per client, keeps it as an attribute
+of that client in Keycloak and writes it into the bundle (SEC-222). Both
+regions' bp-sso-bridge read the one Keycloak, so the two gates behind the one
+shared wildcard VIP seal and open the AES-encrypted session cookie with the
+same value. A cookie secret drawn per region in this chart (the shape before
+#5416) made each region reject the other's cookie ("cookie signature not
+valid" / "CSRF token mismatch"); no per-region value may come back. Kept
+byte-aligned with platform/oidc-gate.
 */ -}}
 # ── client + cookie secret — LIVE KC values via bp-sso-bridge + OpenBao ─
 apiVersion: external-secrets.io/v1beta1
