@@ -822,11 +822,15 @@ slots:
   #     `<cluster>-app` Secret.
   #   - bp-catalyst-platform (slot 13) — the console this BSS component is
   #     linked from + the catalyst-api the lane-D adapter dials.
+  #   - bp-secrets-store-csi (slot 15b, SEC-257) — the chart renders a
+  #     SecretProviderClass, whose kind slot 15b installs
+  #     (tools/guards/cmd/kit-spc-depends).
   - slot: "13f"
     name: bp-chargeback
     depends_on:
       - bp-cnpg
       - bp-catalyst-platform
+      - bp-secrets-store-csi
     wave: present
 
   # ---- Slot 62 — bp-continuum (ADR-0015 D8 topology transitions).

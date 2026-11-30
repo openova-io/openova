@@ -134,9 +134,9 @@ jobs:
         run: |
           set -euo pipefail
           helm lint products/chargeback/docrender/chart
-          helm lint products/chargeback/chart
           # The parent resolves the sub-chart from the local file:// path.
           helm dependency build products/chargeback/chart
+          helm lint products/chargeback/chart
           # Renders with the renderer OFF (the default) and ON.
           helm template chargeback products/chargeback/chart --namespace chargeback \
             --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 \
