@@ -23,9 +23,13 @@
 # intent-kustomization.yaml (CTL-120) applies the fleet intent path
 # clusters/${SOVEREIGN_FQDN}/intent/ in the writer region; the follower
 # overlay deletes it.
+#
+# receiver.yaml (CTL-130) is the push trigger of every region: the Flux
+# Receiver that the Gitea system webhook calls.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - gitrepository.yaml
   - region-kustomization.yaml
   - intent-kustomization.yaml
+  - receiver.yaml

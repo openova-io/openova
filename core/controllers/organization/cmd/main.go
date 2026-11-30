@@ -12,6 +12,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/controller"
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
+	"github.com/openova-io/openova/core/controllers/organization/internal/hooks"
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
 	"github.com/openova-io/openova/core/controllers/organization/internal/intentroot"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
@@ -356,6 +358,23 @@ func main() {
 	if err := r.SetupWithManager(mgr); err != nil {
 		log.Error(err, "setup reconciler")
 		os.Exit(1)
+	}
+
+	// CTL-130 — the one Gitea system webhook that pushes every commit to the
+	// Flux Receiver flux-system/sovereign-gitea of this cluster. Without the
+	// Receiver kind no hook is kept and the sources' interval delivers.
+	hookReconciler := &hooks.Reconciler{
+		Client:  mgr.GetClient(),
+		Secrets: mgr.GetAPIReader(),
+		Gitea:   giteaClient,
+		Log:     log.WithName("gitea-system-hook"),
+	}
+	if err := hookReconciler.SetupWithManager(mgr); err != nil {
+		if !errors.Is(err, hooks.ErrNoReceiverKind) {
+			log.Error(err, "setup gitea-system-hook")
+			os.Exit(1)
+		}
+		log.Info("gitea-system-hook: not started; commits reach Flux by the sources' interval only", "reason", err.Error())
 	}
 
 	// #4236 — surface whether the per-Org pool-DNS writer is wired so an

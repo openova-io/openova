@@ -1,0 +1,33 @@
+{{- /*
+CTL-130 — the token of the Flux Receiver flux-system/sovereign-gitea
+(clusters/_template/sovereign-region/base/receiver.yaml).
+
+The Receiver can read its token only from a Secret, so the token is a Secret
+object: register entry gitea-webhook-token, class K
+(scripts/secret-guard-baselines/secret-object-register.yaml). It is born once
+by platform/secrets-lib with delivery synced, from
+.Values.controllers.organization.generatedSecrets: a Password generator and a
+PushSecret write it into this region's OpenBao at
+openova/apps/flux-system/gitea-webhook-token/e<epoch>, and the ExternalSecret
+gitea-webhook-token materialises it in flux-system under the key "token" the
+Receiver reads. No Job dials OpenBao: the External Secrets controller writes
+the store.
+
+The organization-controller reads the same Secret, the one the Receiver
+names, when it keeps the Gitea system webhook
+(core/controllers/organization/internal/hooks). The webhook's URL carries a
+digest of the token, so the hook and the Receiver change together.
+
+sharedAcrossRegions is false: this chart has no region inputs. A follower
+region receives the primary's Secret from the cross-region input copy
+(products/catalyst/bootstrap/api/internal/crossregion/inputs.go), because both
+regions' Gitea serve one hook row from the shared database.
+
+Raising the epoch rotates the token: a new path is born, the Secret changes,
+Flux recomputes the webhook path and the controller adds the hook of the new
+URL.
+*/ -}}
+{{- if .Values.controllers.organization.enabled }}
+{{- include "openova.secretStores" (dict "ctx" . "namespace" "flux-system") }}
+{{ include "openova.generatedSecrets" (dict "ctx" . "secrets" .Values.controllers.organization.generatedSecrets "peers" (list) "namespace" "flux-system") }}
+{{- end }}

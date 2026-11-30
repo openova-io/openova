@@ -1117,12 +1117,13 @@ checks:
 - id: CTL-G01
   title: Push apply
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Push apply
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_push_apply.go
   implemented_by: CTL-130
   delivered_by: CTL-132
 - id: CTL-G02
