@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T02:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-11-30T02:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,10 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8922](https://github.com/openova-io/openova/issues/8922) | ACC-113 The sign-in probe no longer expects the removed remote-access web page | Other |
-| [#8925](https://github.com/openova-io/openova/issues/8925) | CMP-089 The trivy operator stays within its memory in every region | Other |
-| [#8928](https://github.com/openova-io/openova/issues/8928) | CLD-125 Check CLD-G07 reads the provider packs in the region the API runs in | Other |
-| [#8931](https://github.com/openova-io/openova/issues/8931) | NET-222 Blueprint data without tiers | Other |
 | [#8936](https://github.com/openova-io/openova/issues/8936) | CMP-023 The policies route shows the mode the engine carries after the audit win | Other |
 | [#8940](https://github.com/openova-io/openova/issues/8940) | CMP-079 Validate policies to ValidatingPolicy: forbid-nodeport-service and the l | Other |
 | [#8944](https://github.com/openova-io/openova/issues/8944) | NET-191 Organization listeners admit only their Organization | Other |
@@ -300,6 +296,10 @@ flowchart LR
 | [#9289](https://github.com/openova-io/openova/issues/9289) | AIP-145 Task routes: embeddings, rerank and transcription, with their metering | Other |
 | [#9290](https://github.com/openova-io/openova/issues/9290) | BSS-124 The debit port: found by order, no overdraft, engine only | Other |
 | [#9299](https://github.com/openova-io/openova/issues/9299) | AIP-135 Nightly record for the checks that need a real model | Other |
+| [#9302](https://github.com/openova-io/openova/issues/9302) | ACC-109 Delete the fabricated session surface in the API | Other |
+| [#9303](https://github.com/openova-io/openova/issues/9303) | AIP-170 Model gateway and tool server resolve inside Organization vclusters | Other |
+| [#9304](https://github.com/openova-io/openova/issues/9304) | SEC-341 Upstream pods to injection: Keycloak | Other |
+| [#9305](https://github.com/openova-io/openova/issues/9305) | SEC-345 Upstream pods to injection: PowerDNS and its administration interface | Other |
 
 ---
 
