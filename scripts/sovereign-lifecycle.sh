@@ -3,7 +3,7 @@
 # rules (2026-06-08). NEVER call POST /deployments or POST /wipe directly; go
 # through this so the wrong order is impossible:
 #   * fire  -> runs the MANDATORY scripts/prov-preflight.sh gate (fail-closed,
-#             docs/PROTOCOL.md §5), then scripts/reset-uat.py, then POST /deployments
+#             docs/PROTOCOL.md §5), then POST /deployments
 #   * wipe  -> CAPTURES the cloud-init log FIRST (GET /cloudinit-log, #3132),
 #             then POST /wipe   <-- debug-before-wipe
 #   * sweep -> lists what a wiped deployment left (scripts/flight-sweep.sh) until
@@ -25,8 +25,6 @@ FLIGHT_DIR="${FLIGHT_DIR:-/tmp/flight}"
 _tok() {
   python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"email":"emrah.baysal@openova.io","sub":"emrah.baysal@openova.io","realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
 }
-
-reset_uat() { python3 "${REPO_ROOT}/scripts/reset-uat.py" "${1:-pending fresh prov}"; }
 
 # capture <id> — fetch the self-uploaded cloud-init log to docs/sessions/.../prov-diagnostics/
 capture() {
@@ -94,7 +92,7 @@ wipe() {
   echo "wipe submitted: $id"
 }
 
-# fire <subdomain> [pool] — RESET-UAT-ON-FIRE: reset first, ALWAYS, then fire.
+# fire <subdomain> [pool] — pre-flight first, ALWAYS, then fire.
 # QATEST / FIRECUT env vars parameterize qaTestEnabled / fireCutoverOnHandover
 # (defaults false/true = the North-Star combo). #5119: these MUST reach the
 # POST body — the script used to echo them in the preflight banner while the
@@ -113,8 +111,7 @@ fire() {
     echo "!! NO CLEAN SWEEP — fire ABORTED: set PREV_ID to the last wiped deployment and run '$0 sweep <that id>' until it prints SWEEP PASS"; return 1
   fi
   # MANDATORY pre-flight gate (docs/PROTOCOL.md §5; founder mandate 2026-06-30:
-  # never fire blind). Fail-closed, no bypass. Runs BEFORE reset_uat so a
-  # refused fire never flushes ledger evidence. HW_TFVARS auto-fetched from the
+  # never fire blind). Fail-closed, no bypass. HW_TFVARS auto-fetched from the
   # mothership catalyst-api PVC when unset (the only durable cred cache — L1).
   if [ -z "${HW_TFVARS:-}" ]; then
     local apod tfsrc
@@ -133,7 +130,6 @@ fire() {
   if ! BEARER="$(_tok)" bash "${REPO_ROOT}/scripts/prov-preflight.sh" "${sub}.${pool}" "auto-${sub}" "$qatest" "$firecut"; then
     echo "!! PRE-FLIGHT FAIL — fire ABORTED (fix the ❌ items; never fire blind. ONE environment at a time: completely wipe the existing env FIRST — #5111)"; return 1
   fi
-  echo "== reset-UAT-on-fire (founder rule 2026-06-08) =="; reset_uat "$sub"
   pub=$(cat /home/openova/.ssh/*.pub 2>/dev/null | grep -E "^ssh-" | head -1)
   # SHARED_PG drives the ADR-0010 reusable shared-Postgres model (#3188 ->
   # SOVEREIGN_ENABLE_SHARED_PG, fire-body wired in #3275). Default TRUE (#5099):
@@ -173,7 +169,6 @@ case "${1:-}" in
   wipe)      shift; wipe "$@" ;;
   capture)   shift; capture "$@" ;;
   sweep)     shift; sweep "$@" ;;
-  reset-uat) shift; reset_uat "$@" ;;
-  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn] | capture <id> | sweep <id> | reset-uat <env>}"
-     echo "  fire ALWAYS resets UAT first and needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;
+  *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn] | capture <id> | sweep <id>}"
+     echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;
 esac
