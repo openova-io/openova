@@ -11,6 +11,18 @@ reconciler to bind that role, and then:
      with the root (1 year) and sets the signed certificate alone
      as pki/'s issuer, without the root, so that the ca.crt cert-manager writes
      is this intermediate.
+  3. (SEC-310, with engines.ssh, in every region) when ssh/ holds no
+     authority: `bao write ssh/config/ca generate_signing_key=true`, the
+     region's SSH certificate authority, whose key stays in OpenBao. ssh/ is
+     empty only when `bao read ssh/config/ca` exits 2 with the lines
+     "Code: 400. Errors:" and "* no default issuer currently configured", the
+     answer of OpenBao 2.7.2 to a mount with no default issuer
+     (internal/builtin/logical/ssh/storage.go fetchDefaultIssuer, util.go
+     handleStorageContextErr; api/response.go; internal/command/read.go).
+     Any other answer ends the Job before the write: a second write would not
+     fail, it would make a new authority the default (path_issuers.go
+     pathWriteIssuerHandler) and every machine's trust would break.
+A secondary region's script holds step 3 only (with engines.ssh).
 A mount is empty only when `bao list <mount>/issuers` exits 2 with the line
 "No value found at <mount>/issuers", the answer of the OpenBao 2.7.2 command
 to an empty list: the PKI engine lists no key, the server answers 404 with
@@ -34,21 +46,31 @@ any of them makes a new Job, never a patch of a live Job's template, which the
 API server refuses. tests/pki-render.sh runs this script against a stand-in
 for the bao command.
 
-Rendered when pki.enabled and kubernetesAuth.enabled, in the primary region
-only. A secondary region renders no part of it: signing a secondary region's
-intermediate needs the primary region's OpenBao, over a path between the
-regions that a later package adds.
+Rendered as openbao.bootstrap (templates/_config.tpl) says: steps 1 and 2 when
+pki.enabled and kubernetesAuth.enabled, in the primary region only; step 3
+when engines.ssh and kubernetesAuth.enabled, in every region. A secondary
+region renders no PKI step: signing a secondary region's intermediate needs
+the primary region's OpenBao, over a path between the regions that a later
+package adds.
 */ -}}
 {{- define "openbao.pkiBootstrapScript" -}}
 #!/bin/sh
+{{- if .pki }}
 # openbao-pki-bootstrap (SEC-250): the root in pki-root/ and this region's
 # intermediate in pki/, each only while its mount holds no issuer.
+{{- end }}
+{{- if .ssh }}
+# openbao-pki-bootstrap (SEC-310): this region's SSH authority in ssh/, only
+# while the mount holds none.
+{{- end }}
 set -eu
 die() { echo "openbao-pki-bootstrap: FATAL: $*" >&2; exit 1; }
 say() { echo "openbao-pki-bootstrap: $*"; }
+{{- if .pki }}
 [ -n "${DOMAIN}" ] || die "pki.domain is empty"
 [ -n "${REGION}" ] || die "peerTrust.selfRegion is empty"
 CN="${DOMAIN} ${REGION} intermediate"
+{{- end }}
 
 # 1. Log in; the configuration reconciler binds role ${BAO_ROLE} on its first ticks.
 waited=0
@@ -58,6 +80,7 @@ until BAO_TOKEN="$(bao write -field=token "auth/${BAO_K8S_AUTH_PATH}/login" role
   waited=$((waited + 10))
 done
 export BAO_TOKEN
+{{- if .pki }}
 
 # has_issuers <mount>: 0 when the mount lists an issuer; 1 when the command
 # exits 2 with the exact line bao prints for an empty list; any other answer
@@ -87,26 +110,51 @@ else
   bao write pki/intermediate/set-signed certificate=@"${WORK_DIR}/cert.pem" > /dev/null
   say "set the intermediate \"${CN}\" in pki/, signed by the root"
 fi
+{{- end }}
+{{- if .ssh }}
+
+# has_ssh_ca: 0 when ssh/config/ca answers; 1 when the command exits 2 with
+# the exact two lines bao prints for a mount with no default issuer; any other
+# answer ends the Job, because a second write would replace the authority.
+has_ssh_ca() {
+  rc=0
+  bao read -field=public_key ssh/config/ca > "${WORK_DIR}/ca.out" 2>&1 || rc=$?
+  [ "${rc}" -ne 0 ] || return 0
+  if [ "${rc}" -eq 2 ] && grep -qxF "Code: 400. Errors:" "${WORK_DIR}/ca.out" && grep -qxF "* no default issuer currently configured" "${WORK_DIR}/ca.out"; then return 1; fi
+  die "reading ssh/config/ca failed (exit ${rc}): $(cat "${WORK_DIR}/ca.out")"
+}
+
+# This region's SSH authority, once: its key stays in ssh/.
+if has_ssh_ca; then
+  say "ssh/ holds its authority"
+else
+  bao write ssh/config/ca generate_signing_key=true > /dev/null
+  say "generated this region's SSH authority in ssh/"
+fi
+{{- end }}
 bao token revoke -self > /dev/null 2>&1 || true
 {{- end -}}
+{{- $boot := include "openbao.bootstrap" . | fromJson -}}
+{{- if $boot.render }}
 {{- $pki := include "openbao.pki" . | fromJson -}}
-{{- if and $pki.enabled $pki.primary }}
 {{- $img := .Values.openbao.server.image -}}
 {{- $ns := .Release.Namespace -}}
-{{- $script := include "openbao.pkiBootstrapScript" . -}}
+{{- $script := include "openbao.pkiBootstrapScript" $boot -}}
 {{- $env := dict
   "BAO_ADDR" (.Values.baoAddress | default (printf "http://%s-openbao:8200" .Release.Name))
   "BAO_K8S_AUTH_PATH" (include "openbao.configLoginMount" .)
   "BAO_ROLE" "pki-bootstrap"
   "SA_DIR" "/var/run/secrets/openbao-pki-bootstrap"
-  "DOMAIN" ((.Values.pki | default dict).domain | default "" | toString)
-  "REGION" ((.Values.peerTrust | default dict).selfRegion | default "" | toString)
-  "ROOT_TTL" $pki.rootTTL
-  "INTERMEDIATE_TTL" $pki.intermediateTTL
   "WAIT_SECONDS" "600"
   "BAO_CLI_NO_COLOR" "1"
   "WORK_DIR" "/work"
   "HOME" "/work" -}}
+{{- if $boot.pki }}
+{{- $_ := set $env "DOMAIN" ((.Values.pki | default dict).domain | default "" | toString) -}}
+{{- $_ := set $env "REGION" ((.Values.peerTrust | default dict).selfRegion | default "" | toString) -}}
+{{- $_ := set $env "ROOT_TTL" $pki.rootTTL -}}
+{{- $_ := set $env "INTERMEDIATE_TTL" $pki.intermediateTTL -}}
+{{- end }}
 {{- $image := printf "%s/%s:%s" $img.registry $img.repository $img.tag -}}
 {{- $hash := dict "script" $script "env" $env "image" $image | toJson | sha256sum | trunc 10 }}
 ---

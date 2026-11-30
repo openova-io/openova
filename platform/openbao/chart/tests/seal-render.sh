@@ -17,7 +17,8 @@
 #   S3  with an empty stanza (the chart default) no ConfigMap
 #       openbao-seal-config renders, while the server still needs it: the
 #       pod cannot start, so it fails closed instead of making a Shamir store;
-#   S4  no Job, CronJob or Secret renders, no object is named after the
+#   S4  no Job (but the bootstrap Job of the SSH authority, SEC-310),
+#       CronJob or Secret renders, no object is named after the
 #       unseal key, root token, init trace or recovery seed, and the agent
 #       injector does not render.
 #
@@ -62,7 +63,7 @@ check_server() {
 
 # check_clean <render>: prints one line per fault of S4.
 check_clean() {
-  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" > "$TMP/kinds.txt"
+  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^Job/openbao-pki-bootstrap-[0-9a-f]{10}$' || true; } > "$TMP/kinds.txt"
   [ ! -s "$TMP/kinds.txt" ] || echo "renders $(tr '\n' ' ' < "$TMP/kinds.txt")"
   yq '.metadata.name' "$1" > "$TMP/names.txt"
   # The unseal-Secret name in parts: guard G7 counts every line that holds it.
@@ -94,7 +95,7 @@ else fail "S3 no stanza: $(cat "$TMP/s3.txt") $(tr '\n' ';' < "$TMP/s3-server.tx
 # S4
 check_clean "$TMP/kit.yaml" > "$TMP/s4.txt"
 check_clean "$TMP/default.yaml" >> "$TMP/s4.txt"
-if [ ! -s "$TMP/s4.txt" ]; then pass "S4 no Job, CronJob, Secret, unseal or root object, no injector"
+if [ ! -s "$TMP/s4.txt" ]; then pass "S4 no Job but the SSH authority's bootstrap Job, no CronJob, Secret, unseal or root object, no injector"
 else fail "S4 $(tr '\n' ';' < "$TMP/s4.txt")"; fi
 
 # Vacuity
