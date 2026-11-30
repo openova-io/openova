@@ -38,3 +38,71 @@ func TestApplyCopy_OrphansAndWritesOwnedDestination_7922(t *testing.T) {
 		}
 	}
 }
+
+// esOwner is the ownerReference the External Secrets operator v0.10.7 puts on a
+// target of creationPolicy Owner (controllerutil.SetControllerReference).
+func esOwner(apiVersion, kind string) []metav1.OwnerReference {
+	controller := true
+	return []metav1.OwnerReference{{APIVersion: apiVersion, Kind: kind, Name: "es", UID: "u-es", Controller: &controller}}
+}
+
+// CLD-168: an ExternalSecret ownerReference, of any version of the group, is
+// ownership; a copied label, another owner or another kind of the group is not.
+func TestOwnedByExternalSecret_CLD168(t *testing.T) {
+	cases := []struct {
+		name string
+		s    *corev1.Secret
+		want bool
+	}{
+		{"external-secrets v0.10.7 owner (v1beta1)", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: esOwner("external-secrets.io/v1beta1", "ExternalSecret")}}, true},
+		{"a later external-secrets.io/v1 owner", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: esOwner("external-secrets.io/v1", "ExternalSecret")}}, true},
+		{"CNPG Cluster owner (the #7922 replica-auth shape)", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: esOwner("postgresql.cnpg.io/v1", "Cluster")}}, false},
+		{"another group's ExternalSecret kind", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: esOwner("example.com/v1", "ExternalSecret")}}, false},
+		{"a PushSecret of external-secrets", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{OwnerReferences: esOwner("external-secrets.io/v1alpha1", "PushSecret")}}, false},
+		{"the created-by label alone (a copied label, no owner)", &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"reconcile.external-secrets.io/created-by": "h"}}}, false},
+		{"plain Secret", &corev1.Secret{}, false},
+		{"nil", nil, false},
+	}
+	for _, c := range cases {
+		if got := OwnedByExternalSecret(c.s); got != c.want {
+			t.Errorf("%s: OwnedByExternalSecret = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// CLD-168: ApplyGuardedCopy leaves an existing destination its guard reports
+// owned — matching or not, nothing prepared — and is ApplyCopy otherwise:
+// a plain destination is rewritten, and without a guard an owned one is
+// overwritten and orphaned (#7922). CopyOf carries no owner metadata.
+func TestApplyGuardedCopy_LeavesExternalSecretOwned_CLD168(t *testing.T) {
+	src := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hub", UID: "u-a", ResourceVersion: "7", OwnerReferences: esOwner("external-secrets.io/v1beta1", "ExternalSecret")},
+		Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"password": []byte("region-a")}}
+	desired := CopyOf(src, "shared-data")
+	if desired.Namespace != "shared-data" || desired.UID != "" || desired.ResourceVersion != "" || len(desired.OwnerReferences) != 0 || string(desired.Data["password"]) != "region-a" {
+		t.Fatalf("CopyOf = %+v, want src's name and data in shared-data with no server-side or owner metadata", desired.ObjectMeta)
+	}
+	owned := esOwner("external-secrets.io/v1beta1", "ExternalSecret")
+	cases := []struct {
+		name                 string
+		owners               []metav1.OwnerReference
+		pw                   string
+		leave                []func(*corev1.Secret) bool
+		write, changed, left bool
+	}{
+		{"owned and drifted, guarded: left alone", owned, "region-b", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, true},
+		{"owned and matching, guarded: left alone, not orphaned", owned, "region-a", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, true},
+		{"plain and drifted, guarded: rewritten", nil, "region-b", []func(*corev1.Secret) bool{OwnedByExternalSecret}, true, true, false},
+		{"plain and matching, guarded: nothing to write", nil, "region-a", []func(*corev1.Secret) bool{OwnedByExternalSecret}, false, false, false},
+		{"owned and drifted, no guard: overwritten and orphaned (#7922)", owned, "region-b", nil, true, true, false},
+	}
+	for _, c := range cases {
+		existing := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "hub", OwnerReferences: c.owners}, Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"password": []byte(c.pw)}}
+		write, changed, left := ApplyGuardedCopy(existing, desired, c.leave...)
+		if write != c.write || changed != c.changed || left != c.left {
+			t.Errorf("%s: write=%v changed=%v left=%v, want write=%v changed=%v left=%v", c.name, write, changed, left, c.write, c.changed, c.left)
+		}
+		if left && (string(existing.Data["password"]) != c.pw || !OwnedByExternalSecret(existing)) {
+			t.Errorf("%s: a destination left to its operator was changed: %+v", c.name, existing)
+		}
+	}
+}
