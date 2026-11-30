@@ -1610,7 +1610,7 @@ checks:
   title: Host vulnerability reports
   owner: INF
   state: expected-fail
-  runs_in: [local, cloud]
+  runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
