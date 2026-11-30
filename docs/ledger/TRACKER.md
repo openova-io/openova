@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T16:45:04Z` |
+| Last refreshed | `2026-11-30T17:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T16:57 | [#9366](https://github.com/openova-io/openova/pull/9366) | #7087 | docs(ledger): plan update |
 | 2026-11-30T16:38 | [#9364](https://github.com/openova-io/openova/pull/9364) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:41 | [#9361](https://github.com/openova-io/openova/pull/9361) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
@@ -319,6 +320,7 @@ flowchart LR
 | 2026-11-30T14:42 | [#9342](https://github.com/openova-io/openova/pull/9342) | #9235 | test(gate): INF-G11 is required now that kit slot 64 fetches |
 | 2026-11-30T14:38 | [#9341](https://github.com/openova-io/openova/pull/9341) | #9340 | refactor(agenity): the chart draws no secret value and leave |
 | 2026-11-30T11:51 | [#9339](https://github.com/openova-io/openova/pull/9339) | #7087 | docs(ledger): plan update |
+| 2026-11-30T16:54 | [#9338](https://github.com/openova-io/openova/pull/9338) | #9332 | feat(model-gateway): virtual keys for Organization Applicati |
 | 2026-11-30T15:27 | [#9337](https://github.com/openova-io/openova/pull/9337) | #9334 | feat(observability): alerts leave the cluster as events on t |
 | 2026-11-30T14:30 | [#9336](https://github.com/openova-io/openova/pull/9336) | #9333 | feat(compliance): the engine exception of a waiver on an enf |
 | 2026-11-30T16:22 | [#9335](https://github.com/openova-io/openova/pull/9335) | #9235 | fix(organization): every pod of an Organization reaches the  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
 | 2026-11-30T08:32 | [#9313](https://github.com/openova-io/openova/pull/9313) | #9302 | chore(api): the fabricated session surface is deleted; a req |
-| 2026-11-30T04:49 | [#9311](https://github.com/openova-io/openova/pull/9311) | #7087 | docs(ledger): plan update |
-| 2026-11-30T03:26 | [#9310](https://github.com/openova-io/openova/pull/9310) | #7087 | docs(ledger): plan update |
 
 ---
 
