@@ -101,8 +101,8 @@ func TestEnsureEnvironment_CreatesWhenMissing(t *testing.T) {
 	if p, ok := reg["provider"]; ok {
 		t.Errorf("spec.regions[0].provider = %v, want absent (no provider configured)", p)
 	}
-	if bb, _ := reg["buildingBlock"].(string); !envBuildingBlockAllowed[bb] {
-		t.Errorf("spec.regions[0].buildingBlock = %q not in CRD enum", bb)
+	if bb, ok := reg["buildingBlock"]; ok {
+		t.Errorf("spec.regions[0].buildingBlock = %v, want absent", bb)
 	}
 	// The real host cluster must be bound via the explicit override on Huawei.
 	if hc, _ := reg["hostCluster"].(string); hc != "omantel.biz" {
@@ -154,9 +154,8 @@ func TestEnsureEnvironment_HostClusterParsedWhenCanonical(t *testing.T) {
 		Log:         logr.Discard(),
 		HostCluster: "hetzner-fsn-rtz-prod",
 		// configured defaults should be OVERRIDDEN by the parsed host cluster
-		EnvRegionProvider:      "huawei",
-		EnvRegionCode:          "mee",
-		EnvRegionBuildingBlock: "dmz",
+		EnvRegionProvider: "huawei",
+		EnvRegionCode:     "mee",
 	}
 	org := envEnsureOrg()
 	if err := r.ensureEnvironment(context.Background(), org); err != nil {
@@ -169,23 +168,39 @@ func TestEnsureEnvironment_HostClusterParsedWhenCanonical(t *testing.T) {
 	if rc, _ := reg["region"].(string); rc != "fsn" {
 		t.Errorf("region = %q, want fsn (parsed from host cluster)", rc)
 	}
-	if bb, _ := reg["buildingBlock"].(string); bb != "rtz" {
-		t.Errorf("buildingBlock = %q, want rtz (parsed from host cluster, not configured dmz)", bb)
+}
+
+// TestEnsureEnvironment_WritesNoBuildingBlock: the ensured region carries no
+// buildingBlock, for the Sovereign FQDN and for canonical host-cluster names.
+func TestEnsureEnvironment_WritesNoBuildingBlock(t *testing.T) {
+	t.Parallel()
+	for _, hc := range []string{"omantel.biz", "hetzner-fsn-rtz-prod", "hetzner-nbg-dmz-prod"} {
+		cl := fake.NewClientBuilder().WithScheme(envEnsureScheme(t)).Build()
+		r := &Reconciler{Client: cl, Log: logr.Discard(), HostCluster: hc, EnvRegionProvider: "huawei"}
+		if err := r.ensureEnvironment(context.Background(), envEnsureOrg()); err != nil {
+			t.Fatalf("ensureEnvironment(%q): %v", hc, err)
+		}
+		reg := getEnvRegion(t, cl, "acme-prod")
+		if bb, ok := reg["buildingBlock"]; ok {
+			t.Errorf("host cluster %q: buildingBlock = %v, want absent", hc, bb)
+		}
+		if p, _ := reg["provider"].(string); p == "" {
+			t.Errorf("host cluster %q: provider absent, want one", hc)
+		}
 	}
 }
 
 // TestEnsureEnvironment_ConfiguredDefaultsOnFQDNHostCluster: when
-// HostCluster is the Sovereign FQDN (Huawei), the configured triple is used.
+// HostCluster is the Sovereign FQDN (Huawei), the configured pair is used.
 func TestEnsureEnvironment_ConfiguredDefaultsOnFQDNHostCluster(t *testing.T) {
 	t.Parallel()
 	cl := fake.NewClientBuilder().WithScheme(envEnsureScheme(t)).Build()
 	r := &Reconciler{
-		Client:                 cl,
-		Log:                    logr.Discard(),
-		HostCluster:            "omantel.biz",
-		EnvRegionProvider:      "huawei",
-		EnvRegionCode:          "meb",
-		EnvRegionBuildingBlock: "rtz",
+		Client:            cl,
+		Log:               logr.Discard(),
+		HostCluster:       "omantel.biz",
+		EnvRegionProvider: "huawei",
+		EnvRegionCode:     "meb",
 	}
 	org := envEnsureOrg()
 	if err := r.ensureEnvironment(context.Background(), org); err != nil {

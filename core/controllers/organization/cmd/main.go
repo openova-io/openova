@@ -96,14 +96,13 @@ func main() {
 	// the controller auto-ensures per Org. The provider is CLOUD_PROVIDER,
 	// the provider pack of the Sovereign this controller runs on (the chart
 	// sets it from global.cloud.provider); it has no default. Region code
-	// and building block keep CRD-valid defaults (mee/rtz); the real host
+	// keeps a CRD-valid default (mee), no building block; the real host
 	// cluster is bound via the explicit hostCluster override (=
 	// CATALYST_HOST_CLUSTER), and a canonical
 	// `{provider}-{region}-{bb}-{envType}` host-cluster name overrides these
 	// at runtime. Per Inviolable Principle #4, env-driven.
 	envRegionProvider := strings.TrimSpace(os.Getenv("CLOUD_PROVIDER"))
 	envRegionCode := envOr("CATALYST_ENV_REGION_CODE", "mee")
-	envRegionBuildingBlock := envOr("CATALYST_ENV_REGION_BUILDING_BLOCK", "rtz")
 	chartVer := envOr("CATALYST_VCLUSTER_CHART_VERSION", "0.33.4")
 	helmRepoName := envOr("CATALYST_VCLUSTER_HELMREPO_NAME", "loft")
 	helmRepoNs := envOr("CATALYST_VCLUSTER_HELMREPO_NAMESPACE", "vcluster-system")
@@ -312,7 +311,6 @@ func main() {
 		HostCluster:                       hostCluster,
 		EnvRegionProvider:                 envRegionProvider,
 		EnvRegionCode:                     envRegionCode,
-		EnvRegionBuildingBlock:            envRegionBuildingBlock,
 		VClusterChartVersion:              chartVer,
 		VClusterHelmRepoName:              helmRepoName,
 		VClusterHelmRepoNamespace:         helmRepoNs,
