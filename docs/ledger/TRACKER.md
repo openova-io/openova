@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T14:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-30T14:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#8997](https://github.com/openova-io/openova/issues/8997) | ACC-106 Session agent and session images | Other |
 | [#9003](https://github.com/openova-io/openova/issues/9003) | SOV-760 Kit keys are set by commit and at provisioning | Other |
 | [#9008](https://github.com/openova-io/openova/issues/9008) | CMP-042 ComplianceModel: the per-cluster loader of catalyst-api, and check CMP-G | Other |
 | [#9009](https://github.com/openova-io/openova/issues/9009) | FND-208 The size check of a pull request measures a chart that has dependencies | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9347](https://github.com/openova-io/openova/issues/9347) | SEC-223 Roll-out: platform/oidc-gate | Other |
 | [#9350](https://github.com/openova-io/openova/issues/9350) | AIP-171 The signer key set resolves inside Organization virtual clusters | Other |
 | [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
+| [#9355](https://github.com/openova-io/openova/issues/9355) | ACC-105 OpenBao roles for the access plane | Other |
 
 ---
 
