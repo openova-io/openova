@@ -21,6 +21,12 @@ import type { HierarchicalInfrastructure } from '@/lib/infrastructure.types'
 import { useWizardStore } from '@/entities/deployment/store'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 
+// The fixture with no provider on its first region, and the provider shown in a detail drawer (CLD-123).
+const regions = infrastructureTopologyFixture.topology.regions.map((r, i) => (i === 0 ? { ...r, provider: '' } : r))
+const noProvider = { ...infrastructureTopologyFixture, topology: { ...infrastructureTopologyFixture.topology, regions } }
+const named = infrastructureTopologyFixture.topology.regions[1].provider
+const providerOf = (id: string) => screen.getByTestId(id).querySelector('.cloud-list-detail-row-value')?.textContent
+
 function renderPage(data: HierarchicalInfrastructure) {
   useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
   globalThis.fetch = (() =>
@@ -96,5 +102,14 @@ describe('VClustersPage', () => {
     const body = screen.getByTestId('cloud-vclusters-detail-body')
     expect(body.textContent).toContain('Organization')
     expect(body.textContent).not.toContain('Isolation')
+  })
+
+  it('shows unknown as the provider of a region that has none, else the provider of the region (CLD-123)', async () => {
+    expect(named).not.toBe('')
+    renderPage(noProvider)
+    fireEvent.click(await screen.findByTestId('cloud-vclusters-row-vc-eu-central-dmz'))
+    expect(providerOf('cloud-vclusters-detail-provider')).toBe('unknown')
+    fireEvent.click(screen.getByTestId('cloud-vclusters-row-vc-hel-rtz'))
+    expect(providerOf('cloud-vclusters-detail-provider')).toBe(named)
   })
 })

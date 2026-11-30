@@ -212,7 +212,7 @@ export const KIND_TO_REGISTRY: Partial<Record<CloudListKind, string>> = {
  *
  * Built as the de-duplicated union of:
  *   1. GRAPH_K8S_KINDS — the graph's structural kinds (incl. replicaset
- *      ownerRef hops, persistentvolumeclaim, server.hcloud, volume.hcloud)
+ *      ownerRef hops, persistentvolumeclaim, the server and volume kinds of the cloud)
  *      that have no KIND_TO_REGISTRY chip but the graph still draws.
  *   2. every registry Name in KIND_TO_REGISTRY — exactly the set each
  *      per-kind K8sListPage filters by (`${name}:` snapshot-key prefix)
@@ -343,7 +343,7 @@ export const KINDS: readonly CloudKindEntry[] = [
   /* ── Overflow — accessible via the `+ More` popover ───────────── */
 
   // Compute & infrastructure
-  { id: 'worker-nodes', label: 'Worker Nodes', tagline: 'Hetzner Server CRs (Crossplane projection)', hasData: true, Component: WorkerNodesPage, icon: ICON_WORKER_NODE, category: 'compute', primary: false },
+  { id: 'worker-nodes', label: 'Worker Nodes', tagline: 'Server objects of the cloud (Crossplane projection)', hasData: true, Component: WorkerNodesPage, icon: ICON_WORKER_NODE, category: 'compute', primary: false },
   { id: 'nodes', label: 'Nodes', tagline: 'Raw Kubelets reporting to the cluster', hasData: true, Component: NodesListPage, icon: ICON_NODE, category: 'compute', primary: false },
   { id: 'namespaces', label: 'Namespaces', tagline: 'Logical partitions', hasData: true, Component: NamespacesListPage, icon: ICON_NS, category: 'config', primary: false },
 

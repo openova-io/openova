@@ -21,6 +21,12 @@ import type { HierarchicalInfrastructure } from '@/lib/infrastructure.types'
 import { useWizardStore } from '@/entities/deployment/store'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'
 
+// The fixture with no provider on its first region, and the provider shown in a detail drawer (CLD-123).
+const regions = infrastructureTopologyFixture.topology.regions.map((r, i) => (i === 0 ? { ...r, provider: '' } : r))
+const noProvider = { ...infrastructureTopologyFixture, topology: { ...infrastructureTopologyFixture.topology, regions } }
+const named = infrastructureTopologyFixture.topology.regions[1].provider
+const providerOf = (id: string) => screen.getByTestId(id).querySelector('.cloud-list-detail-row-value')?.textContent
+
 function renderClusters(data: HierarchicalInfrastructure) {
   useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
   globalThis.fetch = (() =>
@@ -115,5 +121,21 @@ describe('ClustersPage', () => {
     }
     renderClusters(empty)
     expect(await screen.findByTestId('cloud-clusters-empty')).toBeTruthy()
+  })
+
+  it('shows unknown as the provider of a region that has none, else the provider of the region (CLD-123)', async () => {
+    expect(named).not.toBe('')
+    renderClusters(noProvider)
+    fireEvent.click(await screen.findByTestId('cloud-clusters-row-cluster-eu-central-primary'))
+    expect(providerOf('cloud-clusters-detail-provider')).toBe('unknown')
+    fireEvent.click(screen.getByTestId('cloud-clusters-row-cluster-eu-helsinki-secondary'))
+    expect(providerOf('cloud-clusters-detail-provider')).toBe(named)
+  })
+
+  it('shows unknown in the provider column for a region that has none (CLD-123)', async () => {
+    expect(named).not.toBe('')
+    renderClusters(noProvider)
+    expect((await screen.findByTestId('cloud-clusters-provider-cluster-eu-central-primary')).textContent).toBe('unknown')
+    expect(screen.getByTestId('cloud-clusters-provider-cluster-eu-helsinki-secondary').textContent).toBe(named)
   })
 })
