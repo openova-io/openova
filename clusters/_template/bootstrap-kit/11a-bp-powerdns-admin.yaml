@@ -156,7 +156,7 @@ spec:
       # pda-sso-oidc-credentials is populated, so `envFrom` is never empty at
       # first serve and /oidc/login deterministically 302s to KC from t=0.
       # 0.1.17: #3852 — SQLALCHEMY_ENGINE_OPTIONS pool_pre_ping survives CNPG SSL recycling.
-      version: 0.1.20
+      version: 0.1.21
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns-admin
@@ -183,6 +183,16 @@ spec:
       host: "pdns-admin.${SOVEREIGN_FQDN}"
     sso:
       sovereignFqdn: "${SOVEREIGN_FQDN}"
+      # SEC-345: PDA mounts its client secret as a file from
+      # mounted/data/powerdns-admin/shared/sso-oidc/e1 (SecretProviderClass
+      # powerdns-admin). mountedCopy tells bp-sso-bridge to write the client
+      # bundle there as well as to OpenBao `sso/powerdns-admin`, with its
+      # write-only producer identity of bp-openbao. skipExternalSecret keeps
+      # bp-sso-bridge from applying its raw-key ExternalSecret, whose Secret
+      # powerdns-admin-sso-oidc-credentials would hold the client secret in
+      # this namespace again.
+      mountedCopy: true
+      skipExternalSecret: true
     # ── Shared-instance flip (#3370 — the gitea/harbor/keycloak shape) ──
     # Default OWN_CLUSTER=true → the bundled pda-pg CNPG Cluster renders and
     # PDA reads its generated `pda-pg-app` Secret DIRECTLY (same namespace,

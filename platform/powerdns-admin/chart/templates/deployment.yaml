@@ -7,34 +7,6 @@ metadata:
     app.kubernetes.io/name: bp-powerdns-admin
     app.kubernetes.io/instance: {{ .Release.Name }}
     catalyst.openova.io/blueprint: bp-powerdns-admin
-  {{- if .Values.sso.enabled }}
-  annotations:
-    # #3374 (2026-06-14) — roll this Deployment when the bp-sso-bridge
-    # ExternalSecret `pda-sso-oidc-credentials` materialises/rotates.
-    #
-    # ROOT CAUSE measured live on hw136 (dep 3a2ee904b1d0366a): on a fresh
-    # prov the PDA Pod starts BEFORE the sso-bridge mints the Keycloak client
-    # + projects the OIDC ExternalSecret (the Pod was 2m45s older than the
-    # Secret on hw136). The OIDC env is injected via
-    # `envFrom.secretRef: pda-sso-oidc-credentials` (optional: true), and
-    # kubelet evaluates `envFrom` ONLY at container creation — it never
-    # re-injects env when the Secret later appears. So the running Pod boots
-    # with EMPTY OIDC_OAUTH_AUTHORIZE_URL / _TOKEN_URL / _KEY (every
-    # ExternalSecret-sourced key), PDA's Setting().get() returns '' for them,
-    # and authlib raises `RuntimeError: Missing "authorize_url" value` at
-    # routes/index.py:155 oidc_login → the bare-URL zero-click 302 lands on
-    # PDA's own HTTP 500, never on Keycloak. A rolling restart once the
-    # Secret exists makes /oidc/login 302 to KC and the owner lands on
-    # /dashboard/ signed-in (verified live on hw136).
-    #
-    # Stakater Reloader (bp-reloader, --reload-strategy=annotations) watches
-    # the named Secret and triggers a rolling restart on every change — so
-    # the moment the ExternalSecret syncs the OIDC bundle the Pod is rolled
-    # and picks up the env via envFrom. Same idiom catalyst-api uses
-    # (secret.reloader.stakater.com/reload=handover-jwt-public,...). Gated
-    # on sso.enabled so a non-SSO Sovereign emits no annotation.
-    secret.reloader.stakater.com/reload: "pda-sso-oidc-credentials"
-  {{- end }}
 spec:
   replicas: {{ .Values.replicas | default 1 }}
   strategy:
@@ -69,91 +41,6 @@ spec:
       {{- with .Values.image.pullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- if .Values.sso.enabled }}
-      {{- $oidcGate := .Values.sso.oidcReadinessGate | default dict }}
-      {{- /* default-true gate that RESPECTS an explicit `false`: the Helm
-         `default true <bool>` idiom wrongly coerces an explicit false back to
-         true because false is the bool zero-value. Test key presence + value
-         directly (same idiom as the newapi httproute ssoInit gate). */}}
-      {{- $oidcGateOn := or (not (hasKey $oidcGate "enabled")) $oidcGate.enabled }}
-      {{- if $oidcGateOn }}
-      initContainers:
-        # #3374 (2026-06-14) — OIDC-readiness gate. THE ROBUST FIX for the
-        # fresh-prov HTTP 500. The OIDC env (OIDC_OAUTH_AUTHORIZE_URL/_TOKEN_URL/
-        # _KEY/_SECRET …) is injected into the main container via
-        # `envFrom.secretRef: pda-sso-oidc-credentials` (optional: true), and
-        # kubelet evaluates `envFrom` EXACTLY ONCE at container creation. On a
-        # fresh prov the PDA Pod starts ~3min BEFORE bp-sso-bridge mints the
-        # Keycloak client + projects that ExternalSecret (measured live: Pod
-        # created 15:38:44Z, Secret created 15:41:41Z on hw138), so the main
-        # container boots with EMPTY OIDC_OAUTH_AUTHORIZE_URL → PDA's
-        # Setting().get() returns '' → authlib raises `Missing "authorize_url"
-        # value` (routes/index.py oidc_login) → the bare-URL zero-click 302
-        # lands on PDA's own HTTP 500, never on Keycloak.
-        #
-        # The Stakater Reloader annotation (below, kept for ROTATIONS) was the
-        # prior-only mechanism and is NOT reliable for the FIRST secret
-        # CREATION on a fresh prov — measured live on hw138 the annotation was
-        # present yet Reloader never rolled the Pod (108min old, never
-        # restarted; zero reload activity in its log) → the env stayed empty
-        # and /oidc/login 500'd the whole 108min the env was up. An
-        # init-container is event-deterministic: the main container CANNOT
-        # start until the OIDC Secret exists AND OIDC_OAUTH_AUTHORIZE_URL is
-        # populated, so `envFrom` ALWAYS sees the real values at container
-        # creation and the env is NEVER empty at first serve. Kubernetes
-        # refreshes a mounted Secret in place within ~60s of the ExternalSecret
-        # sync, so this gate clears with NO Pod restart once bp-sso-bridge
-        # publishes. Fresh-prov-safe, zero-touch. Gated on sso.enabled (a
-        # non-SSO Sovereign emits no init-container) and individually opt-out
-        # via sso.oidcReadinessGate.enabled=false.
-        #
-        # Image = the PDA image itself: it has /bin/sh + /bin/cat, and matches
-        # the SAME kyverno harbor-proxy glob (*/proxy-*/*) as the main
-        # container, so kyverno harbor-proxy-pull's anyPattern (which requires
-        # ONE allowed glob to match BOTH initContainers AND containers) passes
-        # — a curl/dockerhub image would be DENIED (the bp-guacamole jdbc-seed
-        # + bp-newapi dsn-gate lesson). Operators override via
-        # sso.oidcReadinessGate.image with any image matching the glob.
-        - name: wait-for-oidc
-          image: {{ $oidcGate.image | default (printf "%s:%s" .Values.image.repository .Values.image.tag) | quote }}
-          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
-          command:
-            - /bin/sh
-            - -c
-            - |
-              set -eu
-              # The OIDC Secret is projected at /oidc/OIDC_OAUTH_AUTHORIZE_URL.
-              # Wait until bp-sso-bridge's ExternalSecret has materialised a
-              # NON-EMPTY authorize URL (the key that makes authlib's
-              # register() succeed). `-s` = exists AND non-zero size.
-              TIMEOUT={{ $oidcGate.timeoutSeconds | default 600 }}
-              INTERVAL={{ $oidcGate.intervalSeconds | default 5 }}
-              echo "[oidc-gate] waiting for a non-empty OIDC_OAUTH_AUTHORIZE_URL at /oidc (budget ${TIMEOUT}s)"
-              deadline=$(( $(date +%s) + TIMEOUT ))
-              while [ "$(date +%s)" -lt "${deadline}" ]; do
-                if [ -s /oidc/OIDC_OAUTH_AUTHORIZE_URL ]; then
-                  echo "[oidc-gate] OIDC_OAUTH_AUTHORIZE_URL populated — PDA will register the OIDC provider"
-                  exit 0
-                fi
-                sleep "${INTERVAL}"
-              done
-              echo "[oidc-gate] FATAL: OIDC_OAUTH_AUTHORIZE_URL still empty after ${TIMEOUT}s — bp-sso-bridge did not project pda-sso-oidc-credentials; refusing to boot into a guaranteed /oidc/login HTTP 500" >&2
-              exit 1
-          securityContext:
-            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
-          volumeMounts:
-            - name: oidc-credentials
-              mountPath: /oidc
-              readOnly: true
-          resources:
-            requests:
-              cpu: 10m
-              memory: 32Mi
-            limits:
-              cpu: 100m
-              memory: 64Mi
-      {{- end }}
       {{- end }}
       containers:
         - name: powerdns-admin
@@ -264,6 +151,35 @@ spec:
               value: "True"
             - name: OIDC_OAUTH_SCOPE
               value: "openid profile email groups"
+            # SEC-345: no Secret holds the sign-on settings. The client
+            # secret is the file that SecretProviderClass powerdns-admin
+            # mounts from mounted/data/<namespace>/shared/sso-oidc/e1, which
+            # bp-sso-bridge writes (HelmRelease value sso.mountedCopy); PDA's
+            # settings loader reads <SETTING>_FILE for every setting. The
+            # rest is not secret: the client id, and, when sso.sovereignFqdn
+            # is set, the realm's endpoints (the authorize URL carries
+            # ?kc_idp_hint=<sso.idpHint> unless the hint is empty, G117.5
+            # W3.D1 #2744: PDA uses a set authorize URL verbatim).
+            - name: OIDC_OAUTH_KEY
+              value: {{ required "sso.clientId is required" .Values.sso.clientId | quote }}
+            - name: OIDC_OAUTH_SECRET_FILE
+              value: /var/run/secrets/openova/client-secret
+            {{- with .Values.sso.sovereignFqdn }}
+            {{- $issuer := printf "https://auth.%s/realms/%s" . (required "sso.realm is required" $.Values.sso.realm) }}
+            {{- $oidc := printf "%s/protocol/openid-connect" $issuer }}
+            {{- $auth := printf "%s/auth" $oidc }}
+            {{- with $.Values.sso.idpHint }}{{ $auth = printf "%s?kc_idp_hint=%s" $auth . }}{{ end }}
+            - name: OIDC_OAUTH_METADATA_URL
+              value: {{ printf "%s/.well-known/openid-configuration" $issuer | quote }}
+            - name: OIDC_OAUTH_AUTHORIZE_URL
+              value: {{ $auth | quote }}
+            - name: OIDC_OAUTH_TOKEN_URL
+              value: {{ printf "%s/token" $oidc | quote }}
+            - name: OIDC_OAUTH_API_URL
+              value: {{ printf "%s/userinfo" $oidc | quote }}
+            - name: OIDC_OAUTH_LOGOUT_URL
+              value: {{ printf "%s/logout" $oidc | quote }}
+            {{- end }}
             # #3150 — the env-var NAMES MUST be PDA's exact setting keys
             # upper-cased (powerdnsadmin/lib/settings.py load_environment maps
             # `oidc_oauth_<x>` ⇄ env `OIDC_OAUTH_<X>`; Setting().get reads
@@ -301,12 +217,6 @@ spec:
             - name: {{ .name | quote }}
               value: {{ .value | quote }}
             {{- end }}
-          envFrom:
-            {{- if .Values.sso.enabled }}
-            - secretRef:
-                name: pda-sso-oidc-credentials
-                optional: true
-            {{- end }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
@@ -339,25 +249,12 @@ spec:
           emptyDir:
             sizeLimit: 64Mi
         # SEC-236: the Flask key from OpenBao, mounted by the Secrets Store
-        # CSI driver through SecretProviderClass powerdns-admin.
+        # CSI driver through SecretProviderClass powerdns-admin; with sign-on
+        # on, the client secret too (SEC-345). The mount, and so the Pod,
+        # waits until bp-sso-bridge has written the client bundle.
         - name: openova-secrets
           csi:
             driver: secrets-store.csi.k8s.io
             readOnly: true
             volumeAttributes:
               secretProviderClass: powerdns-admin
-        {{- if .Values.sso.enabled }}
-        {{- $oidcGate := .Values.sso.oidcReadinessGate | default dict }}
-        {{- $oidcGateOn := or (not (hasKey $oidcGate "enabled")) $oidcGate.enabled }}
-        {{- if $oidcGateOn }}
-        # #3374: the bp-sso-bridge OIDC ExternalSecret, projected so the
-        # wait-for-oidc initContainer can block until OIDC_OAUTH_AUTHORIZE_URL
-        # is populated. optional: true so a non-SSO / pre-sync render still
-        # mounts (the gate then polls until the key appears). Same Secret the
-        # main container reads via envFrom.
-        - name: oidc-credentials
-          secret:
-            secretName: pda-sso-oidc-credentials
-            optional: true
-        {{- end }}
-        {{- end }}
