@@ -2109,8 +2109,8 @@ conditions, not just the READY column:
 The platform's own health surfaces already special-case suspended HRs (they do **not**
 false-flag): `helmwatch.processEvent` coerces a suspended HR to `StateInstalled` so the
 Phase-1 watch never blocks on it; `region_health.go` drops the two hcloud components from
-the Huawei census (defense-in-depth, #4086/#5600); and `scripts/sovereign-dod-verify.sh`
-excludes suspended HRs from its Ready=False tally. Only raw `kubectl get hr` renders them
+the Huawei census (defense-in-depth, #4086/#5600); and the gate check FND-G04 counts a
+suspended HR without judging it. Only raw `kubectl get hr` renders them
 blank, which is unavoidable native Flux behavior.
 
 ---

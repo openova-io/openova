@@ -272,8 +272,6 @@ scripts/operator-recover-sovereign.sh	20
 scripts/prov-preflight.sh	29
 scripts/reclaim-obs-orphans.sh	18
 scripts/region-kill-drill.sh	11
-scripts/sovereign-3x-zero-touch-cycle.sh	3
-scripts/sovereign-dod-verify.sh	1
 scripts/sovereign-lifecycle.sh	1
 scripts/sovereign-wipe-preflight.sh	6
 scripts/uat-3375-topology-probe.mjs	3

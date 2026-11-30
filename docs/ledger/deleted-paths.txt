@@ -272,3 +272,5 @@ core/controllers/pkg/backingservice
 platform/syft-grype
 clusters/_template/bootstrap-kit/33-syft-grype.yaml
 products/catalyst/bootstrap/ui/public/component-logos/syft-grype.png
+scripts/sovereign-dod-verify.sh
+scripts/sovereign-3x-zero-touch-cycle.sh

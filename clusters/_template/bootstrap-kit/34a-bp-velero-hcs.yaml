@@ -30,8 +30,8 @@
 #
 # Pair invariant: at most ONE of slot 34 (bp-velero, Hetzner) and slot
 # 34a (bp-velero-hcs, HCS) is reconciling per Sovereign — the other is
-# spec.suspend=true. The scripts/sovereign-dod-verify.sh REQUIRED_HRs
-# tally treats them as alternatives.
+# spec.suspend=true. The gate check FND-G04 counts the suspended one
+# and does not judge it.
 #
 # ── Object Storage credential pattern ────────────────────────────────
 #
