@@ -103,14 +103,28 @@ volume attached to that node; an EVS-backed Pod that restarts there then fails
 `globalmount does not exist` (exit 32) and stays `ContainerCreating` until the
 volume detaches (measured on hw251 and hw271; it is why the cutover never rolls
 this DaemonSet). A chart upgrade therefore updates the template and replaces no
-Pod. A node takes the new template one node at a time, per region:
+Pod.
 
-1. `kubectl cordon <node>` and `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
-2. Wait until no `VolumeAttachment` of `evs.csi.huaweicloud.com` names the node.
-3. `kubectl -n huawei-evs-csi delete pod <the csi-evs-node Pod on the node>` and wait until its replacement is Ready.
-4. `kubectl uncordon <node>`, then the next node.
+The node roll (`templates/node-roll.yaml`, Deployment `csi-evs-node-roll`,
+script `files/node-roll.sh`) replaces them at drains. It watches the Nodes and
+the DaemonSet and deletes a node Pod whose `controller-revision-hash` is not the
+DaemonSet's current revision only when its node is cordoned, Ready, named by no
+`VolumeAttachment` of `evs.csi.huaweicloud.com` and holds no volume of the
+driver in `status.volumesInUse` or `status.volumesAttached`; at most one at a
+time, and only while every other node Pod is Ready. Any drain counts while the
+node stays cordoned. kured reboots a node right after its drain and uncordons it
+when kured runs there again, so a node it reboots is replaced only if the roll
+sees it free in between; otherwise the report keeps listing the Pod until the
+next drain. It reports in the ConfigMap `csi-evs-node-roll` (keys
+`revision`, `outdated`, `outdatedCount`, `held` with the reason each Pod waits,
+`lastReplaced`), a Warning Event `OutdatedTemplate` on each Pod that runs an
+older template and a Normal Event `NodePodReplaced` on the DaemonSet:
 
-A node added later gets the new template at once.
+    kubectl -n huawei-evs-csi get configmap csi-evs-node-roll -o yaml
+
+To move a node now, drain it: `kubectl drain <node> --ignore-daemonsets
+--delete-emptydir-data`, wait until the report no longer lists the node, then
+`kubectl uncordon <node>`. A node added later gets the new template at once.
 
 ## Provider gating
 
