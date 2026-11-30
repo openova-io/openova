@@ -108,18 +108,27 @@ func exemptPeers(namespace, key, value string) fenceSelector {
 	}}
 }
 
+// alsoExempt is the deny selector s with the term of one more exempted entry
+// of its namespace: that entry's pod label NotIn its value (AIP-171).
+func alsoExempt(s fenceSelector, key, value string) fenceSelector {
+	exprs := append([]fenceExpr{}, s.MatchExpressions...)
+	return fenceSelector{MatchExpressions: append(exprs, fenceExpr{Key: "k8s:" + key, Operator: "NotIn", Values: []string{value}})}
+}
+
 // The egress deny of org-fence with the default exemptions (AIP-202): the
-// model gateway's proxy pods and the tool server's pods, written out here and
+// model gateway's proxy pods and, in one selector of catalyst-system, the tool
+// server's pods and the catalyst-api pod (AIP-171), written out here and
 // not read from agentPlaneServices.
 var (
 	exemptGateway    = exemptPeers("model-gateway", "catalyst.openova.io/model-plane", "gateway")
 	exemptToolServer = exemptPeers("catalyst-system", "app.kubernetes.io/instance", "openova-mcp")
+	exemptCatalystNS = alsoExempt(exemptToolServer, "app.kubernetes.io/name", "catalyst-api")
 )
 
 func wantOrgFence(allowed ...string) fencePolicy {
 	return wantOrgFenceEgress([]fenceSelector{
 		denyPeers(append(append([]string{"acme"}, allowed...), "model-gateway", "catalyst-system")...),
-		exemptGateway, exemptToolServer,
+		exemptGateway, exemptCatalystNS,
 	})
 }
 
@@ -285,10 +294,21 @@ func TestOrgFence_AllowNamespaceOpensAnAgentPlaneNamespaceWhole(t *testing.T) {
 	out := fenceRender(t, "m", []string{"kube-system", "keycloak", "model-gateway"})
 	want := wantOrgFenceEgress([]fenceSelector{
 		denyPeers("acme", "kube-system", "keycloak", "model-gateway", "catalyst-system"),
-		exemptToolServer,
+		exemptCatalystNS,
 	})
 	if got := fenceDecode(t, out, SharedHostAppsDir+"/"+orgFenceDoc); !reflect.DeepEqual(got, want) {
 		t.Errorf("org-fence with model-gateway in the flag:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+// AIP-171 — catalyst-system, the namespace of two entries, named by the flag
+// is open whole: no selector of its own, listed once.
+func TestOrgFence_AllowNamespaceOpensBothEntriesOfANamespace(t *testing.T) {
+	t.Parallel()
+	out := fenceRender(t, "m", []string{"kube-system", "keycloak", "catalyst-system"})
+	want := wantOrgFenceEgress([]fenceSelector{denyPeers("acme", "kube-system", "keycloak", "catalyst-system", "model-gateway"), exemptGateway})
+	if got := fenceDecode(t, out, SharedHostAppsDir+"/"+orgFenceDoc); !reflect.DeepEqual(got, want) {
+		t.Errorf("org-fence with catalyst-system in the flag:\n got %+v\nwant %+v", got, want)
 	}
 }
 
@@ -365,7 +385,7 @@ func mustJSON(t *testing.T, v any) []byte {
 	return b
 }
 
-// AIP-202 — every host Service the vCluster mirrors (AIP-170) answers through
+// AIP-202 — every host Service the vCluster mirrors (AIP-170, AIP-171) answers through
 // the fence. keycloak is opened whole by the default of the flag; each other
 // mirrored Service is a namespace and a pod label written out below, and for
 // each the host-side policy opens those pods on 8080 in every region and the
@@ -396,7 +416,7 @@ func TestAgentPlane_EveryMirroredServiceAnswersThroughTheFence(t *testing.T) {
 	for _, e := range hr.Spec.Values.Networking.ReplicateServices.FromHost {
 		mirrored = append(mirrored, e.From)
 	}
-	if want := []string{"keycloak/keycloak", "model-gateway/model-gateway", "catalyst-system/openova-mcp-bp-openova-mcp"}; !reflect.DeepEqual(mirrored, want) {
+	if want := []string{"keycloak/keycloak", "model-gateway/model-gateway", "catalyst-system/openova-mcp-bp-openova-mcp", "catalyst-system/catalyst-api"}; !reflect.DeepEqual(mirrored, want) {
 		t.Fatalf("the vCluster mirrors %v, want %v: name the pods behind a new Service here and in agentPlaneServices", mirrored, want)
 	}
 	_, egress := hostSidePolicy(t, out)
@@ -412,6 +432,7 @@ func TestAgentPlane_EveryMirroredServiceAnswersThroughTheFence(t *testing.T) {
 	for _, want := range []any{
 		open("model-gateway", "catalyst.openova.io/model-plane", "gateway"),
 		open("catalyst-system", "app.kubernetes.io/instance", "openova-mcp"),
+		open("catalyst-system", "app.kubernetes.io/name", "catalyst-api"),
 	} {
 		n := 0
 		for _, rule := range egress {

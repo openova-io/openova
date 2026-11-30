@@ -87,11 +87,12 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 			t.Errorf("vcluster.yaml has an un-proxied image registry %q — harbor-proxy-pull will DENY the StatefulSet\nfull contents:\n%s", trimmed, vcl)
 		}
 	}
-	// AIP-170: the vCluster mirrors exactly three host Services, in this order:
+	// AIP-170, AIP-171: the vCluster mirrors exactly four host Services, in order:
 	// keycloak and the model gateway under their host names, the tool server's
 	// host Service openova-mcp-bp-openova-mcp (release openova-mcp, chart
-	// bp-openova-mcp) as openova-mcp/openova-mcp. The whole networking block
-	// is compared, so a missing, fourth or retargeted entry or another
+	// bp-openova-mcp) as openova-mcp/openova-mcp, and catalyst-api (the signer
+	// key set) as catalyst-api/catalyst-api. The whole networking block
+	// is compared, so a missing, fifth or retargeted entry or another
 	// networking key fails.
 	var hr struct {
 		Spec struct {
@@ -107,21 +108,24 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 		map[string]any{"from": "keycloak/keycloak", "to": "keycloak/keycloak"},
 		map[string]any{"from": "model-gateway/model-gateway", "to": "model-gateway/model-gateway"},
 		map[string]any{"from": "catalyst-system/openova-mcp-bp-openova-mcp", "to": "openova-mcp/openova-mcp"},
+		map[string]any{"from": "catalyst-system/catalyst-api", "to": "catalyst-api/catalyst-api"},
 	}}}
 	if !reflect.DeepEqual(hr.Spec.Values.Networking, wantNetworking) {
 		t.Errorf("spec.values.networking = %v, want %v", hr.Spec.Values.Networking, wantNetworking)
 	}
-	// Apart from those two added entries, vcluster.yaml is byte for byte the
+	// Apart from those three added entries (two of AIP-170, one of AIP-171),
+	// vcluster.yaml is byte for byte the
 	// render of these inputs before AIP-170: SHA-256 52f7a671...f1ae over 13350
 	// bytes. A later change of the template states its new digest here.
 	added := "          - from: model-gateway/model-gateway\n            to: model-gateway/model-gateway\n" +
-		"          - from: catalyst-system/openova-mcp-bp-openova-mcp\n            to: openova-mcp/openova-mcp\n"
+		"          - from: catalyst-system/openova-mcp-bp-openova-mcp\n            to: openova-mcp/openova-mcp\n" +
+		"          - from: catalyst-system/catalyst-api\n            to: catalyst-api/catalyst-api\n"
 	if n := strings.Count(vcl, added); n != 1 {
-		t.Fatalf("vcluster.yaml holds the two mirrored entries of AIP-170 %d times, want 1:\n%s", n, vcl)
+		t.Fatalf("vcluster.yaml holds the three mirrored entries of AIP-170 and AIP-171 %d times, want 1:\n%s", n, vcl)
 	}
 	rest := strings.Replace(vcl, added, "", 1)
 	if got, want := fmt.Sprintf("%x", sha256.Sum256([]byte(rest))), "52f7a671d35ef018e8c786eafe80d1bd8c81277465903fc4c65623ae8504f1ae"; got != want || len(rest) != 13350 {
-		t.Errorf("vcluster.yaml without the two entries of AIP-170 is %d bytes with SHA-256 %s, want the render of main before AIP-170: 13350 bytes, %s", len(rest), got, want)
+		t.Errorf("vcluster.yaml without the three entries of AIP-170 and AIP-171 is %d bytes with SHA-256 %s, want the render of main before AIP-170: 13350 bytes, %s", len(rest), got, want)
 	}
 	// AIP-170: the vCluster creates the namespace of the 'to' of every
 	// replicated Service. ISO-1 fails an Organization whose kubeconfig lists one
@@ -940,7 +944,8 @@ func TestRender_CiliumNetworkPolicyCarriesClusterDNSEgress(t *testing.T) {
 // port, any pod of openbao, another namespace) or any further egress rule
 // fails. The list is decoded untyped, so a field the comparison does not name
 // (toCIDR, toFQDNs, toServices) cannot slip through either. AIP-202 adds the
-// model gateway's proxy pods and the tool server's pods on TCP 8080.
+// model gateway's proxy pods and the tool server's pods on TCP 8080, AIP-171
+// the catalyst-api pod (the signer key set) on TCP 8080.
 func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *testing.T) {
 	t.Parallel()
 	type obj = map[string]any
@@ -968,6 +973,10 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 		}}, "toPorts": ports("8080", "TCP")},
 		obj{"toEndpoints": list{obj{
 			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "catalyst-system", "k8s:app.kubernetes.io/instance": "openova-mcp"},
+			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
+		}}, "toPorts": ports("8080", "TCP")},
+		obj{"toEndpoints": list{obj{ // AIP-171: the catalyst-api pod.
+			"matchLabels":      obj{"k8s:io.kubernetes.pod.namespace": "catalyst-system", "k8s:app.kubernetes.io/name": "catalyst-api"},
 			"matchExpressions": list{obj{"key": "io.cilium.k8s.policy.cluster", "operator": "Exists"}},
 		}}, "toPorts": ports("8080", "TCP")},
 	}
@@ -998,7 +1007,7 @@ func TestRender_CiliumNetworkPolicyEgressIsExactlyTheBaselineAndTheStore(t *test
 				if !reflect.DeepEqual(doc.Spec.Egress, want) {
 					t.Errorf("tier %s plan %s %s/%s egress:\n got %v\nwant %v (DNS, the API server, the namespace itself, "+
 						"the store's server Pods on TCP 8200, and the model gateway's and the tool server's Pods on TCP 8080 "+
-						"(AIP-202), the last three in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
+						"(AIP-202), and the catalyst-api Pod on TCP 8080 (AIP-171), the last four in every region, nothing else)", tier, plan, tree, ciliumNetworkPolicyDoc, doc.Spec.Egress, want)
 				}
 			}
 		}
