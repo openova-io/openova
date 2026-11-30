@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T09:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-11-30T09:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
 | 2026-11-30T09:18 | [#9317](https://github.com/openova-io/openova/pull/9317) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 | 2026-11-30T05:50 | [#9314](https://github.com/openova-io/openova/pull/9314) | #8665 | feat(infra): every control-plane server snapshots etcd to th |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T00:00 | [#9278](https://github.com/openova-io/openova/pull/9278) | #9260 | feat(api): kit keys are set at provisioning (SOV-761) |
 | 2026-11-29T22:35 | [#9276](https://github.com/openova-io/openova/pull/9276) | #7087 | docs(ledger): plan update |
 | 2026-11-29T22:46 | [#9275](https://github.com/openova-io/openova/pull/9275) | #9147 | refactor(keycloak): the seven sign-on client secrets are gen |
-| 2026-11-29T21:57 | [#9273](https://github.com/openova-io/openova/pull/9273) | #7087 | docs(ledger): plan update |
 
 ---
 
