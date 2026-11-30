@@ -860,6 +860,97 @@ data:
       return 0
     }
 
+    # ─── SEC-222 — the session, cookie and crypto secrets of a client ────
+    #
+    # Next to its client secret, the OpenBao bundle of an app-registration
+    # client (upsert_per_org_client) carries three values: session_secret,
+    # cookie_secret and crypto_secret. Each is drawn from /dev/urandom once
+    # per client and kept as an attribute of that client in Keycloak
+    # (bp-sso-bridge.session-secret, .cookie-secret, .crypto-secret). No
+    # input computes them: not the client secret, the realm or the clientId.
+    #
+    # Why Keycloak keeps them: both regions of a Sovereign run this
+    # reconciler against one Keycloak (one database through the mesh write
+    # alias, one Infinispan cluster), and each writes its own region's
+    # OpenBao. A value drawn in each region would differ between the two,
+    # and behind the one shared address a gate would reject the session
+    # cookie that the other region's gate set (#5416, #5466). The client's
+    # attributes are the one place both reconcilers read, as they read its
+    # client secret. The template PUT of upsert_per_org_client merges over
+    # the stored client, and a realm re-import (keycloak-config-cli) merges
+    # attributes, so neither drops them.
+    #
+    # Every tick reads them; a value is drawn only when the client holds no
+    # well-formed one: a new client, or a client from before SEC-222, whose
+    # bundle held values computed from its client secret (they are replaced
+    # once; each consumer's ExternalSecret reads the new bundle within its
+    # refresh interval). Two regions that draw for one client at the same
+    # time converge on the value Keycloak kept by the next tick. Only what a
+    # read of the client returns is published: a failed read, a failed
+    # write, or a write that Keycloak did not keep returns 1, and the caller
+    # writes nothing to OpenBao.
+    #
+    # Formats, as the consumers read them: 64 hex characters (32 random
+    # bytes) for session and crypto; 32 hex characters (16 random bytes) for
+    # cookie, because oauth2-proxy base64url-decodes its cookie secret and
+    # needs 16, 24 or 32 bytes (32 hex characters decode to 24).
+    SSO_SECRETS_JQ='select(type == "object" and .id == $id) | (.attributes // {})
+      | {session: (.["bp-sso-bridge.session-secret"] // ""),
+         cookie: (.["bp-sso-bridge.cookie-secret"] // ""),
+         crypto: (.["bp-sso-bridge.crypto-secret"] // "")}'
+    SSO_SECRETS_OK_JQ='(.session | test("^[0-9a-f]{64}$")) and (.cookie | test("^[0-9a-f]{32}$"))
+      and (.crypto | test("^[0-9a-f]{64}$"))'
+
+    random_hex() {
+      # $1 = number of random bytes; prints twice as many hex characters, or fails.
+      local hex
+      hex="$(head -c "$1" /dev/urandom | od -An -v -tx1 | tr -d ' \n')"
+      [ "${#hex}" -eq $(( $1 * 2 )) ] || return 1
+      printf '%s' "${hex}"
+    }
+
+    client_sso_secrets() {
+      # $1 = realm, $2 = Keycloak id of the client, $3 = clientId (for the log).
+      # Prints {"session":...,"cookie":...,"crypto":...} as Keycloak holds them.
+      local realm="$1" kc_id="$2" cid="$3" url rep vals body s c x
+      url="${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}"
+      rep="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" "${url}")" \
+        && vals="$(printf '%s' "${rep}" | jq -ce --arg id "${kc_id}" "${SSO_SECRETS_JQ}")" || {
+        warn "app-registration[${cid}]: read of client ${kc_id} in realm ${realm} failed; OpenBao keeps sso/${realm}/${cid}"
+        return 1; }
+      if printf '%s' "${vals}" | jq -e "${SSO_SECRETS_OK_JQ}" >/dev/null 2>&1; then
+        printf '%s' "${vals}"
+        return 0
+      fi
+      s="$(random_hex 32)" && c="$(random_hex 16)" && x="$(random_hex 32)" || {
+        warn "app-registration[${cid}]: no random bytes from /dev/urandom; OpenBao keeps sso/${realm}/${cid}"
+        return 1; }
+      body="$(printf '%s' "${rep}" | jq -c --arg s "${s}" --arg c "${c}" --arg x "${x}" '
+        def keep(k; re; v): if ((.attributes[k] // "") | test(re)) then . else .attributes[k] = v end;
+        .attributes = (.attributes // {})
+        | keep("bp-sso-bridge.session-secret"; "^[0-9a-f]{64}$"; $s)
+        | keep("bp-sso-bridge.cookie-secret"; "^[0-9a-f]{32}$"; $c)
+        | keep("bp-sso-bridge.crypto-secret"; "^[0-9a-f]{64}$"; $x)')" || {
+        warn "app-registration[${cid}]: client ${kc_id} in realm ${realm} has attributes that are not strings; OpenBao keeps sso/${realm}/${cid}"
+        return 1; }
+      printf '%s' "${body}" | curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
+        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        -H "Content-Type: application/json" \
+        --data-binary @- "${url}" >/dev/null || {
+        warn "app-registration[${cid}]: PUT of the drawn secrets to client ${kc_id} in realm ${realm} failed; OpenBao keeps sso/${realm}/${cid}"
+        return 1; }
+      rep="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" "${url}")" \
+        && vals="$(printf '%s' "${rep}" | jq -ce --arg id "${kc_id}" "${SSO_SECRETS_JQ}")" \
+        && printf '%s' "${vals}" | jq -e "${SSO_SECRETS_OK_JQ}" >/dev/null 2>&1 || {
+        warn "app-registration[${cid}]: client ${kc_id} in realm ${realm} holds no secrets after the PUT; OpenBao keeps sso/${realm}/${cid}"
+        return 1; }
+      # To stderr: the caller captures stdout, which is the three values only.
+      log "app-registration[${cid}]: drew the session, cookie and crypto secrets of the client in realm ${realm}" >&2
+      printf '%s' "${vals}"
+    }
+
     # ─── G117.5c #2801 — Tier-3 AppRegistration ConfigMap watcher ────────
     #
     # The 6 Tier-3 charts (bp-matrix, bp-langfuse, bp-temporal, bp-librechat,
@@ -997,89 +1088,41 @@ data:
       # Persist to OpenBao at `sso/<realm>/<cid>` so the chart-side
       # ExternalSecret can resolve. The bundle shape matches the
       # Tier-3 sso-externalsecret.yaml templates (client_id +
-      # client_secret + issuer_url, plus the standard discovery URLs).
-      #
-      # G117.5c-followup #2807: librechat's ExternalSecret references
-      # `property: session_secret` (for OPENID_SESSION_SECRET env var)
-      # which the original W3.D5 bundle did not emit. Derive it
-      # deterministically from cid+realm+client_secret so it is stable
-      # across reconcile ticks AND distinct from client_secret. Other
-      # Tier-3 apps that don't reference this key just ignore it.
-      #
-      # #5416 (2026-07-27) — `cookie_secret`, the SAME derivation idiom, for
-      # oauth2-proxy's OAUTH2_PROXY_COOKIE_SECRET (bp-oidc-gate's three gates,
-      # bp-agenity's per-Org gate, bp-cilium's hubble-ui gate).
-      #
-      # WHY IT BELONGS IN THIS BUNDLE: every gate chart used to mint its own
-      # cookie secret with a `lookup`-or-`randAlphaNum 32` Helm template. On a
-      # 2-region Sovereign each region runs its OWN Flux/Helm against its OWN
-      # apiserver, so the lookup misses in the second region and a DIFFERENT
-      # 32-char value is generated there. Both regions serve the one hostname
-      # behind one shared wildcard VIP, so requests round-robin and each gate
-      # rejects the peer region's AES-encrypted session cookie — measured live
-      # on hw290 for all three bp-oidc-gate instances (`cookie signature not
-      # valid, removing session` + `CSRF token mismatch, potential attack`, on
-      # BOTH regions in the same window; guacamole's SPA never rendered because
-      # its ~10 parallel XHRs cannot survive the resulting 302/401 storm).
-      #
-      # The sibling `client_secret` was ALREADY region-consistent, and this is
-      # exactly why: it is not generated per region at all — it is read from
-      # Keycloak (whose DB is shared across both regions, #4915) and published
-      # HERE, then delivered to each region by an ExternalSecret resolving the
-      # same `sso/<realm>/<cid>` bundle through the ClusterSecretStore. Riding
-      # the same carrier is what makes the cookie secret consistent; deriving
-      # it from `${secret}` is what keeps it secret-grade rather than guessable
-      # from public inputs (fqdn/realm/clientId are all public).
-      #
-      # LENGTH: oauth2-proxy's secretBytes() base64url-decodes the value first
-      # and requires 16/24/32 bytes. 32 hex chars decode cleanly to 24 bytes
-      # (AES-192) on every tick, in every region — so truncate the digest to 32
-      # rather than passing the full 64-char hex, which decodes to 48 bytes and
-      # is REJECTED at startup ("cookie_secret must be 16, 24, or 32 bytes").
-      # Distinct from session_secret (different domain-separation tag) so a
-      # consumer of one never gains the other.
-      #
-      # #5466 (2026-08-05) — `crypto_secret`, the SAME derivation idiom, for
-      # bp-newapi's CRYPTO_SECRET (token-at-rest encryption key, read next to
-      # SESSION_SECRET by upstream's controller/auth.go).
-      #
-      # WHY IT BELONGS IN THIS BUNDLE: bp-newapi minted SESSION_SECRET +
-      # CRYPTO_SECRET with a `lookup`-or-`randAlphaNum 64` chart template
-      # (credentials-secret.yaml) — the exact A16 shape (#5480). On a 2-region
-      # Sovereign each region's own Flux/Helm misses the lookup and mints a
-      # DIFFERENT pair, and newapi.<fqdn> is fanned at BOTH regions' pods by
-      # one shared VIP, so the region that did not set the session cookie
-      # rejects it — measured live on hw291: region-B `GET
-      # /api/oauth/sovereign` 200 creates + promotes the SSO user, then the
-      # SAME page load hits region-A which logs `[sessions] ERROR!
-      # securecookie: the value is not valid` and 401s (UAT rows 37/38).
-      # SESSION_SECRET maps onto the bundle's existing `session_secret`
-      # (64-hex digest, tag `session`); CRYPTO_SECRET gets its own
-      # domain-separation tag `crypto`, full 64-hex digest (newapi consumes
-      # the value as an opaque string, no base64url length constraint), so a
-      # consumer of one never gains the other. Consumers that don't
-      # reference the key just ignore it, as with session/cookie.
-      local issuer session_secret cookie_secret crypto_secret
+      # client_secret + issuer_url, plus the standard discovery URLs),
+      # and it carries the client's three generated values
+      # (client_sso_secrets, SEC-222):
+      #   session_secret  librechat's OPENID_SESSION_SECRET (#2807) and
+      #                   newapi's SESSION_SECRET (#5466);
+      #   cookie_secret   oauth2-proxy's OAUTH2_PROXY_COOKIE_SECRET (#5416):
+      #                   bp-oidc-gate's gates, bp-agenity's per-Org gate,
+      #                   bp-cilium's hubble-ui gate;
+      #   crypto_secret   newapi's CRYPTO_SECRET, its token-at-rest key (#5466).
+      # They ride this bundle instead of a lookup-or-random template in each
+      # consumer chart: on a 2-region Sovereign that lookup misses in the
+      # second region, which draws a different value, and behind the one
+      # shared address each region then rejects the other's session cookie
+      # (measured on hw290 for the three bp-oidc-gate instances and on hw291
+      # for bp-newapi, UAT rows 37/38). Consumers that do not reference a key
+      # ignore it.
+      local issuer born
       issuer="https://auth.$(sovereign_fqdn)/realms/${realm}"
-      session_secret="$(printf '%s|session|%s|%s' "${cid}" "${realm}" "${secret}" | sha256sum | awk '{print $1}')"
-      cookie_secret="$(printf '%s|cookie|%s|%s' "${cid}" "${realm}" "${secret}" | sha256sum | awk '{print substr($1,1,32)}')"
-      crypto_secret="$(printf '%s|crypto|%s|%s' "${cid}" "${realm}" "${secret}" | sha256sum | awk '{print $1}')"
+      born="$(client_sso_secrets "${realm}" "${kc_id}" "${cid}")" || return 1
       local bundle
       bundle="$(jq -nc \
         --arg cid "${cid}" \
         --arg secret "${secret}" \
-        --arg session "${session_secret}" \
-        --arg cookie "${cookie_secret}" \
-        --arg crypto "${crypto_secret}" \
+        --argjson born "${born}" \
         --arg issuer "${issuer}" \
         --arg realm "${realm}" \
-        '{client_id:$cid, client_secret:$secret, session_secret:$session,
-          cookie_secret:$cookie, crypto_secret:$crypto,
+        '{client_id:$cid, client_secret:$secret, session_secret:$born.session,
+          cookie_secret:$born.cookie, crypto_secret:$born.crypto,
           issuer_url:$issuer, realm:$realm,
           authorize_url:($issuer+"/protocol/openid-connect/auth"),
           token_url:($issuer+"/protocol/openid-connect/token"),
           userinfo_url:($issuer+"/protocol/openid-connect/userinfo"),
-          end_session_url:($issuer+"/protocol/openid-connect/logout")}')"
+          end_session_url:($issuer+"/protocol/openid-connect/logout")}')" || {
+        warn "app-registration[${cid}]: the OpenBao bundle could not be built; OpenBao keeps sso/${realm}/${cid}"
+        return 1; }
       openbao_put "sso/${realm}/${cid}" "${bundle}" \
         && log "app-registration[${cid}]: secret persisted to OpenBao ${OPENBAO_KV_MOUNT}/data/sso/${realm}/${cid}" \
         || { warn "app-registration[${cid}]: OpenBao PUT failed"; return 1; }
