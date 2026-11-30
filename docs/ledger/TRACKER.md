@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T18:30:03Z` |
+| Last refreshed | `2026-11-30T18:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9010](https://github.com/openova-io/openova/issues/9010) | SEC-212 First-party proof: the auth service reads its refresh-token signing secr | Other |
 | [#9013](https://github.com/openova-io/openova/issues/9013) | CMP-095 An owner of a customer Organization cannot grant into another Organizati | Other |
 | [#9015](https://github.com/openova-io/openova/issues/9015) | NET-195 Organization listener: client-certificate validation or TLS passthrough, | Other |
 | [#9032](https://github.com/openova-io/openova/issues/9032) | CMP-086 The access policy moves into the policy chart | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9360](https://github.com/openova-io/openova/issues/9360) | FND-193 Remove the chart bp-syft-grype, its slot and its pins | Other |
 | [#9368](https://github.com/openova-io/openova/issues/9368) | CMP-088 Scanner to the current line | Other |
 | [#9370](https://github.com/openova-io/openova/issues/9370) | NET-227 Narrow the kinds | Other |
+| [#9372](https://github.com/openova-io/openova/issues/9372) | AIP-275 The meter refuses a stopped Organization | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
 | 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
 | 2026-11-30T16:57 | [#9366](https://github.com/openova-io/openova/pull/9366) | #7087 | docs(ledger): plan update |
 | 2026-11-30T17:16 | [#9365](https://github.com/openova-io/openova/pull/9365) | #9335 | fix(organization): the signer key set resolves inside Organi |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T09:31 | [#9318](https://github.com/openova-io/openova/pull/9318) | #7087 | docs(ledger): plan update |
 | 2026-11-30T09:18 | [#9317](https://github.com/openova-io/openova/pull/9317) | #7087 | docs(ledger): plan update |
 | 2026-11-30T14:19 | [#9316](https://github.com/openova-io/openova/pull/9316) | #9312 | refactor(controllers): delete the unused backing-service gen |
-| 2026-11-30T05:40 | [#9315](https://github.com/openova-io/openova/pull/9315) | #7087 | docs(ledger): plan update |
 
 ---
 
