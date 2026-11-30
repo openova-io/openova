@@ -32,7 +32,6 @@
   "seaweedfs": ["flux", "cert-manager"],
   "sigstore": ["cert-manager"],
   "spire": ["cert-manager"],
-  "syft-grype": ["cert-manager"],
   "tempo": ["seaweedfs"],
   "trivy": ["cert-manager"],
   "valkey": ["flux"],

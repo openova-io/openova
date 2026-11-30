@@ -257,7 +257,6 @@ resources:
   - 30-trivy.yaml
   - 31-falco.yaml
   - 32-sigstore.yaml
-  - 33-syft-grype.yaml
   - 34-velero.yaml
   # bp-velero-hcs (slot 34a) — #2847 Wave 6 follow-up to #2846 which
   # suspended bp-velero on HCS Sovereigns. HCS-native Velero variant

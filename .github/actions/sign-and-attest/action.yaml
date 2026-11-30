@@ -53,7 +53,7 @@
 #           ${{ secrets.RELEASE_COSIGN_PASSWORD }}, its password.
 #
 # Versions: cosign v2.4.1, the version the chart release installed before it
-# called this action; Syft v1.43.0, the version platform/syft-grype/chart/values.yaml runs.
+# called this action; Syft v1.43.0.
 # The registry login of the calling job is used for the push of the signatures
 # and the attestation and for the read of the image by Syft.
 # The test .github/actions/sign-and-attest/test-sign.sh runs the step

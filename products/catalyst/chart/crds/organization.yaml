@@ -103,7 +103,7 @@ spec:
                       keycloak, kube-system, kyverno, loki, machine-ops, mimir, nats-system, newapi,
                       oidc-gate, openbao, opentelemetry, powerdns, powerdns-admin, reflector,
                       reloader, seaweedfs, shared-data, sigstore-system, sso-bridge,
-                      syft-grype, tempo, trivy-system, valkey, velero, vllm, vpa
+                      tempo, trivy-system, valkey, velero, vllm, vpa
                     ]
                 displayName:
                   type: string

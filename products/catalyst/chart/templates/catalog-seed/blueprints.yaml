@@ -3759,50 +3759,6 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
-  name: bp-syft-grype
-  labels:
-    catalyst.openova.io/managed-by: catalog-seed
-    catalyst.openova.io/origin: openova-public
-    catalyst.openova.io/curation: openova-public
-    app.kubernetes.io/managed-by: {{ $managedBy }}
-    app.kubernetes.io/instance: {{ $instance }}
-spec:
-  version: 1.0.1
-  visibility: unlisted
-  class: platform-component
-  lifecycle: experimental
-  card:
-    title: Syft + Grype
-    summary: SBOM generation (Syft) + vulnerability scanning (Grype) for the Sovereign supply chain — produces and scans image bills-of-materials in the CI/admission path.
-    icon: grype.svg
-  topology:
-    supported: [singleton]
-    defaults:
-      multi-region: singleton
-      single-region: singleton
-    perTopology:
-      singleton:
-        placement:
-          tier: ""
-          clusters: [mgmt-A]
-          roles:
-            mgmt-A: singleton
-  placementSchema:
-    modes: [single-region]
-    default: single-region
-  manifests:
-    chart: bp-syft-grype
-  source:
-    kind: HelmRepository
-    type: oci
-    url: oci://ghcr.io/openova-io
-    chart: bp-syft-grype
-    version: 1.0.1
-  endpoints: []
----
-apiVersion: catalyst.openova.io/v1
-kind: Blueprint
-metadata:
   name: bp-tempo
   labels:
     catalyst.openova.io/managed-by: catalog-seed

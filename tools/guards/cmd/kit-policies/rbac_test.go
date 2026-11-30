@@ -248,8 +248,8 @@ func TestReadGaps(t *testing.T) {
 	if _, err := readGaps(filepath.Join(dir, "missing.json")); err == nil {
 		t.Error("no error for a missing register")
 	}
-	// The register of the tree reads.
-	if rows, err := readGaps("known-gaps.json"); err != nil || len(rows) == 0 {
-		t.Errorf("known-gaps.json: %v, %d rows", err, len(rows))
+	// The register of the tree reads and holds no row: FND-193 removed the chart of its one row.
+	if rows, err := readGaps("known-gaps.json"); err != nil || len(rows) != 0 {
+		t.Errorf("known-gaps.json: %v, %d rows, want 0", err, len(rows))
 	}
 }

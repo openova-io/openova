@@ -446,6 +446,17 @@ if [ -n "${BASE_TREE}" ]; then
         mv "${TMP}/${t}.noal" "${TMP}/${t}.yaml"
       done
     fi
+    # And one more: FND-193 (Trivy is the one matcher) deletes kit slot 33 and its HelmRepository
+    # bp-syft-grype, so helmRepositories.names no longer lists it, in EVERY topology; not the
+    # follower gitea leg. While origin/main still lists it, the exact line "    bp-syft-grype"
+    # is left out of BOTH trees, nothing else. The axis switches itself off once origin/main
+    # holds the change.
+    if grep -qx '    bp-syft-grype' "${TMP}/main.yaml"; then
+      for t in main off; do
+        grep -vx '    bp-syft-grype' "${TMP}/${t}.yaml" >"${TMP}/${t}.nosg" || true
+        mv "${TMP}/${t}.nosg" "${TMP}/${t}.yaml"
+      done
+    fi
     norm "${TMP}/main.yaml" >"${TMP}/main.norm"
     norm "${TMP}/off.yaml"  >"${TMP}/off.norm"
     if diff -q "${TMP}/main.norm" "${TMP}/off.norm" >/dev/null; then

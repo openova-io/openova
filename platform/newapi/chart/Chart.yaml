@@ -145,7 +145,7 @@ name: bp-newapi
 #   This is the canonical "a long-lived CronJob must not depend on Helm-hook
 #   lifecycle resources" defect — every other long-lived CronJob in this repo
 #   (openbao snapshot-replication, self-sovereign-cutover mirror-resync,
-#   syft-grype, flux stuck-HR-recovery) uses its OWN release-managed RBAC.
+#   flux stuck-HR-recovery) uses its OWN release-managed RBAC.
 #
 # FIX (#4278):
 #   - The admin-promote CronJob now has a DEDICATED, release-managed

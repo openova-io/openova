@@ -170,7 +170,7 @@ REQUIRED_HRS=(
     bp-keycloak bp-kyverno bp-kyverno-policies bp-loki
     bp-cnpg bp-openbao bp-external-secrets bp-external-secrets-stores
     bp-powerdns bp-external-dns
-    bp-falco bp-trivy bp-sigstore bp-syft-grype
+    bp-falco bp-trivy bp-sigstore
     bp-nats-jetstream bp-valkey bp-seaweedfs
     bp-crossplane bp-crossplane-claims
     bp-mimir bp-tempo

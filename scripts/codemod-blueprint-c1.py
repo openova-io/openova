@@ -59,7 +59,7 @@ for part in (
          "kyverno kyverno-policies litmus loki mimir nats-jetstream network-policies oidc-gate openbao "
          "openova-flow-emitter openova-flow-server openova-mcp opentelemetry opentelemetry-operator plane-isolation "
          "powerdns powerdns-admin reflector reloader sealed-secrets seaweedfs self-sovereign-cutover sigstore "
-         "sovereign-tls-vars sso-bridge syft-grype tempo trivy vcluster-helmrepo velero vpa "
+         "sovereign-tls-vars sso-bridge tempo trivy vcluster-helmrepo velero vpa "
          "guacamole chargeback ops-records kured machine-operations storage-ready"),
     rows("data-service", "postgres valkey"),
     rows("network-security-service", "coraza netbird stunner"),
