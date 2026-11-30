@@ -31,9 +31,14 @@ auth:
   # reference to this Service; the form is http://<service>.<namespace>.svc.cluster.local:<port>/<path>.
   jwksURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
 
-# The back ends, a closed list of keys. url is the base URL without /v1, of
-# the form http://<service>.<namespace>.svc.cluster.local:<port>. A disabled
-# back end has no meter Service and no entry in the meter's BACKENDS.
+# The back ends, a closed list of keys: the chat back ends simulation,
+# selfhosted and stub, and the task back ends embedding, rerank and
+# transcription of the routes /v1/embeddings, /v1/rerank and
+# /v1/audio/transcriptions. url is the base URL without /v1, of the form
+# http://<service>.<namespace>.svc.cluster.local:<port>. A disabled back end
+# has no meter Service and no entry in the meter's BACKENDS. The task back ends
+# are disabled here; slot 81 sets each enabled by a substitution of the kit key
+# of its serving slot (MODEL_PLANE_EMBEDDINGS, MODEL_PLANE_TRANSCRIPTION).
 backends:
   simulation:
     url: http://axon.axon.svc.cluster.local:3000
@@ -45,15 +50,28 @@ backends:
     # The stub this chart renders: Service model-stub, port 8081.
     url: http://model-stub.model-gateway.svc.cluster.local:8081
     enabled: true
+  embedding:
+    # bp-bge (platform/bge), its serving port.
+    url: http://bge.model-serving.svc.cluster.local:7997
+    enabled: false
+  rerank:
+    url: http://bge.model-serving.svc.cluster.local:7997
+    enabled: false
+  transcription:
+    # bp-speech (platform/speech), its serving port.
+    url: http://speech.model-serving.svc.cluster.local:8000
+    enabled: false
 
 # 1 to 16 aliases, each a model of the gateway. name: ^[a-z][a-z0-9-]{0,30}[a-z0-9]$,
-# unique. backend: a key of backends that is enabled. upstreamModel: the model
-# name sent to the back end, ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$.
+# unique. backend: a key of backends; a chat back end must be enabled, and an
+# alias of a disabled task back end is not rendered (skipped, never refused).
+# upstreamModel: the model name sent to the back end,
+# ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$.
 # firstByteTimeoutSeconds 10..1800 and requestTimeoutSeconds 30..3600: the
 # gateway has no time-out per alias. The time until the response headers is
-# one value for the whole gateway, the largest firstByteTimeoutSeconds of all
-# aliases; the gap between two frames of the body is the largest
-# requestTimeoutSeconds of all aliases; and each back end's request deadline
+# one value for the whole gateway, the largest firstByteTimeoutSeconds of the
+# aliases it renders; the gap between two frames of the body is the largest
+# requestTimeoutSeconds of those aliases; and each back end's request deadline
 # is the largest requestTimeoutSeconds of its aliases (README.md, Limits).
 aliases:
   - name: agent-default

@@ -19,11 +19,14 @@ model-auth, on the listener llm:
 model-timeouts, on the Gateway, one value each for the whole gateway (the API
 sets traffic.timeouts only on a Gateway, a listener or a route, never on a
 back end): until the response headers, the largest firstByteTimeoutSeconds of
-all aliases; between two frames of the body, the largest
-requestTimeoutSeconds of all aliases.
+the served aliases; between two frames of the body, the largest
+requestTimeoutSeconds of the served aliases (an alias of a disabled task back
+end counts for neither).
 backend-timeout-<backend>, on each meter Service: the deadline of the
 request, the largest requestTimeoutSeconds of the aliases of that back end.
-The gateway has no time-out per model.
+The gateway has no time-out per model. The models of transcription name their
+meter Service by base URL, not by a reference (models.yaml); spike AIP-010 did
+not measure whether this deadline holds for them.
 */ -}}
 {{- if and (not .Values.crdsAndController) (not .Values.secondary) }}
 {{- $jwks := include "model-gateway.address" .Values.auth.jwksURL | fromJson }}

@@ -7,7 +7,7 @@ The model gateway: the one front door of the model plane of a Sovereign, built o
 ## What it does
 
 1. Verifies the agent token of every request (RS256 against the signer key set of catalyst-api, `iss` equal to `https://console.<sovereign-fqdn>`, `aud` containing `model-gateway`, expiry). A request without a valid token gets 401 and reaches no meter.
-2. Maps the alias the caller names as `model` to its back end and its upstream model name. `GET /v1/models` lists each alias with `owned_by` equal to its back-end key (`simulation`, `selfhosted` or `stub`).
+2. Maps the alias the caller names as `model` to its back end and its upstream model name, on `POST /v1/chat/completions` and on the task routes `POST /v1/embeddings`, `/v1/rerank` and `/v1/audio/transcriptions` (back ends `embedding`, `rerank`, `transcription`). `GET /v1/models` lists each alias with `owned_by` equal to its back-end key (`simulation`, `selfhosted`, `stub`, `embedding` or `rerank`); a `transcription` alias has the gateway's own value.
 3. Sets the identity headers `x-openova-organization`, `x-openova-principal`, `x-openova-principal-kind` and `x-openova-alias` from the verified token, replacing what the caller sent, and keeps or makes `x-request-id`, which the answer carries too. A request that names no model gets an empty `x-openova-alias`, never a made-up name, and the meter refuses it (400 `missing_identity`) without a usage event.
 4. Sends the request through the meter `model-meter` (`core/services/model-meter`), which publishes one usage event `catalyst.usage.recorded.v1` per answered request and spools it on its own claim when the bus is away.
 
@@ -32,13 +32,13 @@ Slot 81 carries the alias document; it changes only by a commit to that slot (th
 | `auth.issuer` | `https://console.<sovereign-fqdn>`; required in the primary region |
 | `auth.audience` | the constant `model-gateway` |
 | `auth.jwksURL` | the key set of catalyst-api, `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks` |
-| `backends.<simulation\|selfhosted\|stub>` | `url` (base URL without `/v1`) and `enabled` |
+| `backends.<simulation\|selfhosted\|stub\|embedding\|rerank\|transcription>` | `url` (base URL without `/v1`) and `enabled`; the three task back ends are disabled by default, and slot 81 sets each `enabled` from the kit key of its serving slot (`MODEL_PLANE_EMBEDDINGS`, `MODEL_PLANE_TRANSCRIPTION`) |
 | `aliases[]` | `name`, `backend`, `upstreamModel`, `firstByteTimeoutSeconds` (10..1800), `requestTimeoutSeconds` (30..3600); 1 to 16 |
 | `meter.replicas`, `meter.spoolSize`, `meter.natsURL` | meter Pods (1..5), spool claim per Pod, the bus |
 | `meter.eventSource` | `model-gateway/<sovereign-fqdn>/<region-id>`; required in the primary region |
 | `meter.image`, `proxy.image`, `agentgateway.controller.image` | every image by digest |
 
-The render fails, naming the value, when an alias names a disabled back end, when two aliases share a name, when `auth.issuer` is empty in the primary region, and for every other value out of its range (`chart/tests/render.sh`).
+An alias of a disabled task back end is not rendered (skipped, not refused). The render fails, naming the value, when an alias names a disabled chat back end, when two aliases share a name, when `auth.issuer` is empty in the primary region, and for every other value out of its range (`chart/tests/render.sh`).
 
 ## Operational notes
 
@@ -50,6 +50,7 @@ The render fails, naming the value, when an alias names a disabled back end, whe
 
 ## Limits
 
-- Time-outs are not per alias: the gateway has no time-out per model (spike AIP-010, point 6). The time until the response headers is one value for the whole gateway, the largest `firstByteTimeoutSeconds` of all aliases: the gateway sets that time-out only on a Gateway, a listener or a route, never on a back end. The gap between two frames of the body is one value for the whole gateway too, the largest `requestTimeoutSeconds` of all aliases. Each back end has its own request deadline, the largest `requestTimeoutSeconds` of the aliases of that back end.
+- Time-outs are not per alias: the gateway has no time-out per model (spike AIP-010, point 6). The time until the response headers is one value for the whole gateway, the largest `firstByteTimeoutSeconds` of the aliases it serves: the gateway sets that time-out only on a Gateway, a listener or a route, never on a back end. The gap between two frames of the body is one value for the whole gateway too, the largest `requestTimeoutSeconds` of the aliases it serves. Each back end has its own request deadline, the largest `requestTimeoutSeconds` of the aliases of that back end.
+- A `transcription` alias is a model of the gateway's OpenAI provider with its meter Service as base URL, because the Custom provider has no transcription format (spike AIP-010, T13). That provider cannot set `owned_by`, and spike AIP-010 did not measure whether the back end's request deadline, set on the meter Service, holds for a model that names it by base URL.
 - The Anthropic Messages route is not offered (AIP-260 adds it with its first caller); virtual keys are not built (AIP-270).
 - A secondary region keeps the controller of slot 81a running idle: the chart's dependency cannot follow `secondary`.

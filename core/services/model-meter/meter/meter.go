@@ -17,11 +17,17 @@
 //     stream is forwarded with stream_options.include_usage set to true.
 //  4. The response is written through as it arrives; a stream is flushed after every write.
 //     Usage is read from an unstreamed JSON body of at most MaxBodyBytes, or from the last
-//     stream chunk with a usage object. That chunk reaches the caller only if it asked.
+//     stream chunk with a usage object. That chunk reaches the caller only if it asked. The
+//     answer of a task route (POST /v1/embeddings, /v1/rerank, /v1/audio/transcriptions) is
+//     read by ParseTask; its request body is forwarded as it came.
 //  5. At most one usage event is published per forwarded request: exactly one when the back
-//     end answered with a 2xx status and a usage block was read, none otherwise. It is
-//     published after the response has been written. A stream that ends, on either side,
-//     before "data: [DONE]" has the status aborted and publishes no event.
+//     end answered with a 2xx status and a usage block was read, none otherwise. A task route
+//     publishes exactly one for every 2xx answer, with llm.requests and the quantities the
+//     answer reports. It is published after the response has been written. A stream that ends,
+//     on either side, before "data: [DONE]" has the status aborted and publishes no event. A
+//     streamed answer of a task route needs no "data: [DONE]": it is passed through as it came,
+//     is answered when the back end has ended its body, and is counted by llm.requests alone;
+//     one that breaks off on either side before that end has the status aborted.
 //  6. Every request, whatever its outcome, produces one JSON log line, one entry in the ring
 //     of the last RingSize requests and one count in the metrics of the admin listener
 //     (admin.go). None of them holds the text of the request or of the answer.
@@ -185,6 +191,8 @@ type exchange struct {
 	usage      Usage
 	dropUsage  bool       // the caller did not ask for the usage chunk of a stream
 	sse        *sseParser // the parser of a streamed answer
+	task       string     // the task route of the request (taskRoute), or ""
+	ended      bool       // a streamed task answer: the back end ended its body
 }
 
 type exchangeKey struct{}
@@ -263,7 +271,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case idErr != nil:
 		rec.HTTPStatus = writeError(w, http.StatusBadRequest, "missing_identity", "an identity header is absent or empty")
 	default:
-		ex := &exchange{}
+		ex := &exchange{task: taskRoute(r)}
 		if status, code, message := prepare(r, ex); status != 0 {
 			rec.HTTPStatus = writeError(w, status, code, message)
 			break
@@ -300,6 +308,9 @@ func settle(rec *Record, ex *exchange, aborted bool) {
 		ex.usage = ex.sse.usage
 		aborted = aborted || !ex.sse.done
 	}
+	if ex.task != "" && ex.stream {
+		aborted = aborted || !ex.ended
+	}
 	switch {
 	case ex.failed || ex.httpStatus < 200 || ex.httpStatus > 299:
 		rec.Status = StatusError
@@ -325,7 +336,7 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, rt route, id I
 	}()
 	rt.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), exchangeKey{}, ex)))
 	settle(rec, ex, false)
-	if rec.Status == StatusOK && ex.usage.Complete {
+	if rec.Status == StatusOK && (ex.usage.Complete || ex.task != "") {
 		// The response is written; send it on before the publish.
 		_ = http.NewResponseController(w).Flush()
 		h.publish(r.Context(), id, ex.usage, rec)
@@ -370,6 +381,7 @@ func (h *Handler) finish(rec Record, u Usage, start, firstByte time.Time) {
 		"cacheWriteTokens", u.CacheWriteTokens,
 		"completionTokens", u.CompletionTokens,
 		"reasoningTokens", u.ReasoningTokens,
+		"audioSeconds", u.AudioSeconds,
 		"toolCalls", u.ToolCalls,
 		"firstByteMs", firstByteMs,
 		"durationMs", end.Sub(start).Milliseconds(),
@@ -379,8 +391,9 @@ func (h *Handler) finish(rec Record, u Usage, start, firstByte time.Time) {
 }
 
 // observe is the ModifyResponse hook: it records the status and reads the usage block of an
-// unstreamed 2xx body, then gives the proxy the same bytes to write to the caller. A streamed
-// 2xx body goes through the stream parser as the proxy copies it.
+// unstreamed 2xx body (ParseTask on a task route, else ParseJSON), then gives the proxy the
+// same bytes to write to the caller. A streamed 2xx body goes through the stream parser as the
+// proxy copies it, or through taskStream on a task route.
 func (h *Handler) observe(resp *http.Response) error {
 	ex, _ := resp.Request.Context().Value(exchangeKey{}).(*exchange)
 	if ex == nil {
@@ -393,6 +406,10 @@ func (h *Handler) observe(resp *http.Response) error {
 	}
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		ex.stream = true
+		if ex.task != "" {
+			resp.Body = &taskStream{ReadCloser: resp.Body, ended: &ex.ended}
+			return nil
+		}
 		ex.sse = &sseParser{drop: ex.dropUsage}
 		resp.Body = &meteredBody{rc: resp.Body, p: ex.sse, buf: make([]byte, 32<<10)}
 		resp.ContentLength = -1 // a held-back usage chunk changes the length
@@ -415,8 +432,28 @@ func (h *Handler) observe(resp *http.Response) error {
 		h.log.Warn("meter: close the back end's body", "error", err)
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(body))
-	ex.usage = ParseJSON(body)
+	if ex.task != "" {
+		ex.usage = ParseTask(ex.task, body)
+	} else {
+		ex.usage = ParseJSON(body)
+	}
 	return nil
+}
+
+// taskStream is a streamed answer of a task route as the proxy copies it to the caller: the
+// back end's bytes unchanged, and ended set once the back end's body has reached its end.
+type taskStream struct {
+	io.ReadCloser
+	ended *bool
+}
+
+// Read implements io.Reader.
+func (t *taskStream) Read(b []byte) (int, error) {
+	n, err := t.ReadCloser.Read(b)
+	if errors.Is(err, io.EOF) {
+		*t.ended = true
+	}
+	return n, err
 }
 
 // backendFailed is the ErrorHandler of the proxy: the back end could not be reached, or its

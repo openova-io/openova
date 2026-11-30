@@ -61,11 +61,27 @@ The meter's BACKENDS: the Host the gateway sends (traffic.hostRewrite Auto:
 {{- end }}
 
 {{/*
-The largest value of field over the aliases whose backend is key ("" for every alias).
+The aliases the gateway serves, in their order: those whose back end is enabled. An
+alias of a disabled chat back end fails the render (model-gateway.validate), so the
+aliases left out are those of a disabled task back end (embedding, rerank,
+transcription): skipped, never refused.
+*/}}
+{{- define "model-gateway.servedAliases" -}}
+{{- $out := list -}}
+{{- range .Values.aliases -}}
+{{- if (index $.Values.backends (toString .backend)).enabled -}}
+{{- $out = append $out . -}}
+{{- end -}}
+{{- end -}}
+{{- toJson $out -}}
+{{- end }}
+
+{{/*
+The largest value of field over the served aliases whose backend is key ("" for every one).
 */}}
 {{- define "model-gateway.maxTimeout" -}}
 {{- $max := 0 -}}
-{{- range .ctx.Values.aliases -}}
+{{- range (include "model-gateway.servedAliases" .ctx | fromJsonArray) -}}
 {{- if or (eq $.backend "") (eq .backend $.backend) -}}
 {{- $max = max $max (int (index . $.field)) -}}
 {{- end -}}
@@ -76,8 +92,9 @@ The largest value of field over the aliases whose backend is key ("" for every a
 {{/*
 Every value the gateway part reads is checked here; a wrong one fails the
 render with the name of the value. The rule of the model contract (section 2):
-an alias that names a disabled back end, two aliases of one name, and an empty
-auth.issuer while secondary is false each fail the render. Every template
+an alias that names a disabled chat back end, two aliases of one name, and an
+empty auth.issuer while secondary is false each fail the render; an alias of a
+disabled task back end is skipped (model-gateway.servedAliases). Every template
 includes it first: Helm renders the templates one by one and stops at the
 first error, so a wrong value is named before a template trips over it.
 */}}
@@ -102,12 +119,22 @@ first error, so a wrong value is named before a template trips over it.
 {{- if not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+/[^ ]+$" (toString .Values.auth.jwksURL)) }}
 {{- fail (printf "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not %q" (toString .Values.auth.jwksURL)) }}
 {{- end }}
-{{- if or (not (kindIs "map" .Values.backends)) (not (hasKey (.Values.backends | default dict) "simulation")) (not (hasKey (.Values.backends | default dict) "selfhosted")) (not (hasKey (.Values.backends | default dict) "stub")) }}
-{{- fail "backends must map simulation, selfhosted and stub to a back end" }}
+{{- $keys := list "simulation" "selfhosted" "stub" "embedding" "rerank" "transcription" }}
+{{- $tasks := list "embedding" "rerank" "transcription" }}
+{{- $missing := not (kindIs "map" .Values.backends) }}
+{{- if not $missing }}
+{{- range $keys }}
+{{- if not (hasKey $.Values.backends .) }}
+{{- $missing = true }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $missing }}
+{{- fail "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" }}
 {{- end }}
 {{- range $key, $b := .Values.backends }}
-{{- if not (has $key (list "simulation" "selfhosted" "stub")) }}
-{{- fail (printf "backends.%s: the keys of backends are simulation, selfhosted and stub" $key) }}
+{{- if not (has $key $keys) }}
+{{- fail (printf "backends.%s: the keys of backends are simulation, selfhosted, stub, embedding, rerank and transcription" $key) }}
 {{- end }}
 {{- if not (kindIs "map" $b) }}
 {{- fail (printf "backends.%s must be {url, enabled}" $key) }}
@@ -150,9 +177,9 @@ first error, so a wrong value is named before a template trips over it.
 {{- $_ := set $seen $name true }}
 {{- $b := index $.Values.backends (toString .backend) }}
 {{- if not $b }}
-{{- fail (printf "aliases[%s].backend %q is not a back end (simulation, selfhosted, stub)" $name (toString .backend)) }}
+{{- fail (printf "aliases[%s].backend %q is not a back end (simulation, selfhosted, stub, embedding, rerank, transcription)" $name (toString .backend)) }}
 {{- end }}
-{{- if not $b.enabled }}
+{{- if and (not $b.enabled) (not (has (toString .backend) $tasks)) }}
 {{- fail (printf "aliases[%s] names the disabled back end %s" $name (toString .backend)) }}
 {{- end }}
 {{- if or (not (kindIs "string" .upstreamModel)) (not (regexMatch "^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}$" (toString .upstreamModel))) }}
