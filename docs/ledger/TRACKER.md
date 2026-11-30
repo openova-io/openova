@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T00:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-11-30T00:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T00:26 | [#9282](https://github.com/openova-io/openova/pull/9282) | #9263 | chore: Organization controller stops writing buildingBlock ( |
 | 2026-11-29T23:19 | [#9281](https://github.com/openova-io/openova/pull/9281) | #7087 | docs(ledger): plan update |
 | 2026-11-29T23:29 | [#9280](https://github.com/openova-io/openova/pull/9280) | #9277 | fix(stalwart-tenant): the mail chart takes its certificate o |
 | 2026-11-30T00:00 | [#9278](https://github.com/openova-io/openova/pull/9278) | #9260 | feat(api): kit keys are set at provisioning (SOV-761) |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-29T11:53 | [#9232](https://github.com/openova-io/openova/pull/9232) | #8977 | chore: Application controller without the tier pivot (NET-22 |
 | 2026-11-29T09:45 | [#9231](https://github.com/openova-io/openova/pull/9231) | #7087 | docs(ledger): plan update |
 | 2026-11-29T12:44 | [#9230](https://github.com/openova-io/openova/pull/9230) | #9228 | refactor(stalwart-tenant): the administrator password is a s |
-| 2026-11-29T10:02 | [#9229](https://github.com/openova-io/openova/pull/9229) | #9227 | feat(compliance): the posture routes, the change stream and  |
 
 ---
 
