@@ -31020,7 +31020,7 @@ packages:
   size: XS
   lane: CHARTS
   depends_on: [CMP-091]
-  after: [FND-011, SOV-337, SVC-040, SVC-041, CMP-089, CMP-094]
+  after: [FND-011]
   touches:
   - platform/trivy/chart/Chart.yaml
   - platform/trivy/chart/values.yaml
@@ -31028,16 +31028,20 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c 'appVersion: \"0.30.1\"' platform/trivy/chart/Chart.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && mkdir \"$d/c\" && cp platform/trivy/chart/Chart.yaml platform/trivy/chart/values.yaml platform/trivy/chart/.helmignore \"$d/c/\" && (cd \"$d/c\" && HELM_CONFIG_HOME=\"$d/config\" HELM_CACHE_HOME=\"$d/cache\" HELM_DATA_HOME=\"$d/data\" helm dependency build > /dev/null) && test \"$(ls \"$d/c/charts\")\" = \"trivy-operator-0.38.1.tgz\" && helm lint \"$d/c\" > /dev/null && awk '/^  values:$/{f=1;next} f && /^    /{print substr($0,5); next} f{exit}' clusters/_template/bootstrap-kit/30-trivy.yaml > \"$d/slot30.yaml\" && test \"$(grep -c -x 'trivy-operator:' \"$d/slot30.yaml\")\" = 1 && helm template \"trivy\" \"$d/c\" --namespace=trivy-system > \"$d/alone.yaml\" && helm template \"trivy\" \"$d/c\" --namespace=trivy-system -f \"$d/slot30.yaml\" > \"$d/slot.yaml\" && test \"$(grep -c -x -E ' {2}trivy\\.dbRepository: \"mirror\\.gcr\\.io/aquasec/trivy-db\"' \"$d/alone.yaml\")\" = 1 && for f in \"$d/alone.yaml\" \"$d/slot.yaml\"; do test \"$(grep -c -E '^ +image: ' \"$f\")\" = 1 && test \"$(grep -c -x -F '          image: \"harbor.openova.io/proxy-dockerhub/aquasec/trivy-operator:0.36.1\"' \"$f\")\" = 1 && test \"$(grep -c -x -E ' {2}trivy\\.repository: \"harbor\\.openova\\.io/proxy-dockerhub/aquasec/trivy\"' \"$f\")\" = 1 && test \"$(grep -c -x -E ' {2}trivy\\.tag: \"0\\.76\\.1\"' \"$f\")\" = 1 && test \"$(grep -c -x -E '  OPERATOR_(VULNERABILITY_SCANNER|CONFIG_AUDIT_SCANNER|RBAC_ASSESSMENT_SCANNER|EXPOSED_SECRET_SCANNER|INFRA_ASSESSMENT_SCANNER|CLUSTER_COMPLIANCE)_ENABLED: \"true\"' \"$f\")\" = 6 || exit 1; done"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Scanner operator on the release named in the ticket (before CMP-091 instead if spike CMP-S3 finds no publication date)
+  delivers: The scanner chart installs trivy-operator 0.36.1 from the upstream chart 0.38.1, with the operator image and the scanner 0.76.1 pulled through the registry proxy and the six scanners still on.
 - id: CMP-089
   title: The trivy operator stays within its memory in every region
   area: CMP
@@ -31365,7 +31369,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 3300
   repeatable: false
   ticket_rev: 0
   dropped: false
@@ -31443,7 +31449,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [CMP-092, CMP-111]
-  after: [FND-011, SOV-337, SVC-040, SVC-041, CMP-081, CMP-086, CMP-089, CMP-094]
+  after: [FND-011, SOV-337, SVC-040, SVC-041, CMP-081, CMP-086, CMP-088, CMP-089, CMP-094]
   touches:
   - platform/kyverno-policies/chart/crds/compliancemodel.yaml
   - platform/kyverno-policies/chart/model/frameworks/*.yaml
