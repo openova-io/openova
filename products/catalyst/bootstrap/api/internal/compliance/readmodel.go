@@ -56,7 +56,8 @@ type ReadModel struct {
 	resolver Resolver
 	adapters map[string]Adapter
 	warn     WarnFunc
-	store    Lister // the informer store the model of a cluster is read from (ReadModelsFrom); nil: the events alone
+	store    Lister  // the informer store the model of a cluster is read from (ReadModelsFrom); nil: the events alone
+	waivers  Waivers // the active waivers of each cluster (WaiversFrom); nil: none
 
 	mu       sync.RWMutex
 	models   map[string]*Model // the valid model of each cluster
@@ -95,6 +96,57 @@ func NewReadModel(warn WarnFunc, r Resolver, adapters ...Adapter) *ReadModel {
 func (rm *ReadModel) ReadModelsFrom(store Lister) *ReadModel {
 	rm.store = store
 	return rm
+}
+
+// Waivers says which subjects an active waiver covers (CMP-081). The Source
+// of package decisions implements it from the informer store: the decisions
+// of a cluster are those cached from that cluster, so a region that has not
+// applied a commit yet keeps the result its engine still gives.
+type Waivers interface {
+	// Covers returns the Covers of the cluster at now; nil covers nothing.
+	Covers(cluster string, now time.Time) Covers
+	// About returns the decisions of the cluster whose target holds k, for
+	// any check, in name order (route R5); all are the cluster's subjects.
+	About(cluster string, k SubjectKey, all []Subject, now time.Time) []DecisionRef
+}
+
+// DecisionRef is a decision whose target holds a subject: its check, name and
+// state, and its row of route R8.
+type DecisionRef struct {
+	Check, Name, State string
+	Row                any
+}
+
+// WaiversFrom makes w the source of the waivers of every cluster, and
+// returns rm. A subject inside the target of an active waiver then has the
+// result waived for its check in every posture, row and score of the read
+// model; waived never enters a numerator or a denominator (rule 5).
+func (rm *ReadModel) WaiversFrom(w Waivers) *ReadModel {
+	rm.waivers = w
+	return rm
+}
+
+func (rm *ReadModel) now() time.Time {
+	if rm.resolver != nil {
+		return rm.resolver.Now()
+	}
+	return time.Now()
+}
+
+// coversOf is the Covers of the cluster now, nil when no waiver source is set.
+func (rm *ReadModel) coversOf(cluster string) Covers {
+	if rm.waivers == nil {
+		return nil
+	}
+	return rm.waivers.Covers(cluster, rm.now())
+}
+
+// about is the decisions of the cluster whose target holds k, now.
+func (rm *ReadModel) about(cluster string, k SubjectKey, subjects []Subject) []DecisionRef {
+	if rm.waivers == nil {
+		return nil
+	}
+	return rm.waivers.About(cluster, k, subjects, rm.now())
 }
 
 // stored returns the ComplianceModel objects the store holds for the
@@ -187,10 +239,28 @@ func (rm *ReadModel) subjectsOf(cluster string) []Subject {
 	return current
 }
 
+// ChangeKind is the kind of change frame (KindFinding, KindModel or
+// KindDecision) that an event of the informer kind is sent with.
+func ChangeKind(kind string) string {
+	switch kind {
+	case k8scache.KindComplianceModel:
+		return KindModel
+	case k8scache.KindComplianceDecision:
+		return KindDecision
+	}
+	return KindFinding
+}
+
+// Current returns every subject of the cluster that has a finding, in key order.
+func (rm *ReadModel) Current(cluster string) []Subject {
+	return rm.subjectsOf(cluster)
+}
+
 // Handles reports whether the read model consumes events of kind: the kinds
-// of its adapters and the kind of the model objects.
+// of its adapters, the kind of the model objects and, once WaiversFrom set a
+// source, the kind of the decisions.
 func (rm *ReadModel) Handles(kind string) bool {
-	return kind == k8scache.KindComplianceModel || rm.adapters[kind] != nil
+	return kind == k8scache.KindComplianceModel || (kind == k8scache.KindComplianceDecision && rm.waivers != nil) || rm.adapters[kind] != nil
 }
 
 // ApplyModel loads the ComplianceModel object of an event of kind
@@ -263,12 +333,18 @@ func sourceKey(a Adapter, ev k8scache.Event) ObjectRef {
 // finding, and those that lost their last one, both in key order. A finding
 // whose source no producer owns is dropped and counted. An event of kind
 // k8scache.KindComplianceModel goes to ApplyModel; an object that does not
-// load is logged with warn and changes nothing.
+// load is logged with warn and changes nothing. An event of kind
+// k8scache.KindComplianceDecision changes no finding: the waivers are read
+// from their source, and every subject of the cluster is returned, since
+// its results may have changed.
 func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	if ev.Kind == k8scache.KindComplianceModel {
 		current, err := rm.ApplyModel(ev)
 		rm.warnModel(ev.Cluster, err)
 		return current, nil
+	}
+	if ev.Kind == k8scache.KindComplianceDecision {
+		return rm.subjectsOf(ev.Cluster), nil
 	}
 	a := rm.adapters[ev.Kind]
 	if a == nil || ev.Object == nil {
@@ -368,19 +444,20 @@ func (rm *ReadModel) Dropped(cluster string) int {
 }
 
 // view is a copy of one cluster: its subjects in key order, the findings of
-// each subject in a fixed order, and the model that scores them (nil when
-// the cluster has none).
+// each subject in a fixed order, the model that scores them (nil when
+// the cluster has none) and the waivers active when the copy was made.
 type view struct {
 	model     *Model
 	subjects  []Subject
 	bySubject map[SubjectKey][]Finding
+	covers    Covers
 }
 
 func (rm *ReadModel) view(cluster string) view {
-	m := rm.modelOf(cluster)
+	m, covers := rm.modelOf(cluster), rm.coversOf(cluster)
 	rm.mu.RLock()
 	cs := rm.clusters[cluster]
-	v := view{model: m, bySubject: map[SubjectKey][]Finding{}}
+	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers}
 	var all []Finding
 	if cs != nil {
 		for _, s := range cs.subjects {
@@ -413,7 +490,7 @@ func (v view) posture(scope, id, cluster string, subjects []Subject) (Posture, s
 	if v.model == nil {
 		return Posture{Scope: scope, ID: id, Cluster: cluster}, ReasonModelNotLoaded
 	}
-	return ScopePosture(v.model, scope, id, cluster, subjects, v.findingsOf(subjects), nil), ""
+	return ScopePosture(v.model, scope, id, cluster, subjects, v.findingsOf(subjects), v.covers), ""
 }
 
 // Checks returns the checks the cluster is scored with, in model order; nil
@@ -517,7 +594,7 @@ func subjectView(v view, s Subject) SubjectView {
 		if len(own) == 0 {
 			continue
 		}
-		cr := CheckResult{Check: c.ID, Source: c.Source, Result: effectiveResult(v.model, s.Key, c, own, nil)}
+		cr := CheckResult{Check: c.ID, Source: c.Source, Result: effectiveResult(v.model, s.Key, c, own, v.covers)}
 		for _, f := range own {
 			if f.Result == cr.Result {
 				cr.Finding = f

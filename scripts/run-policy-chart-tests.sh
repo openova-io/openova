@@ -35,6 +35,7 @@ SHELL_TESTS=(
   replication-ca-seed-orphan-current.sh
   replication-ca-seed-orphan-watchdog.sh
   model-render.sh
+  decision-admission.sh
 )
 
 # step <label> <command...>
