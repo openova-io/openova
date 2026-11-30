@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-11-30T21:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-11-30T21:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9036](https://github.com/openova-io/openova/issues/9036) | SEC-196 Hand-over identity sovereign-ops | Other |
 | [#9040](https://github.com/openova-io/openova/issues/9040) | AIP-115 No Organization can take the slug axon | Other |
 | [#9043](https://github.com/openova-io/openova/issues/9043) | SEC-218 Every kit slot whose chart renders a SecretProviderClass depends on bp-s | Other |
 | [#9047](https://github.com/openova-io/openova/issues/9047) | CMP-087 Gate check CMP-G06 after the move of the access policy | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9374](https://github.com/openova-io/openova/issues/9374) | CTL-801 Git copy: each region's Git server has its own database, and the writer  | Other |
 | [#9375](https://github.com/openova-io/openova/issues/9375) | INF-410 OpenBao SSH role and sign policy for runners | Other |
 | [#9382](https://github.com/openova-io/openova/issues/9382) | CMP-111 Derived checks on events and deadlines; backup recency | Other |
+| [#9385](https://github.com/openova-io/openova/issues/9385) | FND-205 Declared objectives, and the observability gate check | Other |
 
 ---
 
@@ -307,8 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-11-30T21:11 | [#9384](https://github.com/openova-io/openova/pull/9384) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:01 | [#9380](https://github.com/openova-io/openova/pull/9380) | #7087 | docs(ledger): plan update |
+| 2026-11-30T21:11 | [#9379](https://github.com/openova-io/openova/pull/9379) | #9356 | fix(trivy): scanner operator 0.36.1 from the upstream chart  |
+| 2026-11-30T21:04 | [#9378](https://github.com/openova-io/openova/pull/9378) | #9375 | feat(openbao): SSH role machine-ops and the sign line of pol |
 | 2026-11-30T20:57 | [#9377](https://github.com/openova-io/openova/pull/9377) | #9372 | fix(model-meter): the meter refuses a stopped Organization ( |
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-11-30T16:54 | [#9338](https://github.com/openova-io/openova/pull/9338) | #9332 | feat(model-gateway): virtual keys for Organization Applicati |
 | 2026-11-30T15:27 | [#9337](https://github.com/openova-io/openova/pull/9337) | #9334 | feat(observability): alerts leave the cluster as events on t |
 | 2026-11-30T14:30 | [#9336](https://github.com/openova-io/openova/pull/9336) | #9333 | feat(compliance): the engine exception of a waiver on an enf |
-| 2026-11-30T16:22 | [#9335](https://github.com/openova-io/openova/pull/9335) | #9235 | fix(organization): every pod of an Organization reaches the  |
-| 2026-11-30T11:03 | [#9330](https://github.com/openova-io/openova/pull/9330) | #7087 | docs(ledger): plan update |
-| 2026-11-30T10:47 | [#9328](https://github.com/openova-io/openova/pull/9328) | #7087 | docs(ledger): plan update |
 
 ---
 
