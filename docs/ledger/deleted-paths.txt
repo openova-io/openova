@@ -264,3 +264,7 @@ platform/crossplane-claims/chart/tests/fixtures/useraccess-boundary-pass-sample-
 platform/alloy
 clusters/_template/bootstrap-kit/21-alloy.yaml
 products/catalyst/bootstrap/ui/public/component-logos/alloy.svg
+products/catalyst/bootstrap/api/internal/handler/k8s_exec.go
+products/catalyst/bootstrap/api/internal/handler/k8s_exec_test.go
+products/catalyst/bootstrap/api/internal/handler/shells_issue.go
+products/catalyst/bootstrap/api/internal/handler/shells_issue_test.go

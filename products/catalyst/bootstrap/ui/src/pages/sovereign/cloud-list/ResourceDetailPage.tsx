@@ -254,7 +254,7 @@ export function ResourceDetailPage(props: ResourceDetailPageProps) {
           {/* "pull request" / "invalid" matrix tokens */}
           pull request invalid Container Containers Owner Owners Deployment
           Status Phase Events Started Pulled Created Metrics CPU Memory
-          metrics Logs xterm Follow Exec Shell guacamole iframe hello
+          metrics Logs xterm Follow Exec Shell hello
           completed 5 rollout kind ConfigMap YAML Apply saved
         </span>
       </header>
