@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
@@ -103,6 +105,9 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/compliance/resource", h.HandleComplianceResource)
 	// The posture routes R1 to R5 and the stream R19 (CMP-045).
 	compliance.Register(rg, h.CompliancePosture())
+	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
+	// approved and revoked by a commit to every region. See internal/compliance/decisions.
+	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)
 	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
 	// compliance aggregators. Falco runtime alerts (C11-008),
 	// Trivy SBOM + CVE reports (C11-010), per-Pod + cluster-wide.

@@ -1,0 +1,68 @@
+# decision-admission.yaml - what a valid write of a ComplianceDecision is
+# (CMP-081). A native admission policy with one binding in Deny, so it holds
+# while the policy engine is down. The intent lock decides who may write the
+# kind; this policy decides what a write may contain, one rule per validation,
+# each stated by its message. Rule 1 keeps what was requested, so an approved
+# waiver cannot be stretched past maxDays. Rule 2 compares the approvals index
+# by index (a two-variable comprehension: Kubernetes 1.33 or later). Rule 3
+# compares the e-mail addresses after lowerAscii() on both sides.
+#
+# catalyst-api checks the same rules before it commits (package
+# internal/compliance/decisions); this policy refuses an object that reaches
+# the cluster another way. The file holds no template directive, so the
+# suite tests/decision-admission reads it as it is.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: catalyst-compliance-decision
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: compliance-decision
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["compliance.openova.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["compliancedecisions"]
+  variables:
+    - name: requester
+      expression: "object.spec.requestedBy.email.lowerAscii()"
+  validations:
+    - expression: >-
+        oldObject == null || (object.spec.decision == oldObject.spec.decision &&
+        object.spec.organization == oldObject.spec.organization &&
+        object.spec.target == oldObject.spec.target &&
+        object.spec.reason == oldObject.spec.reason &&
+        object.spec.requestedBy == oldObject.spec.requestedBy &&
+        object.spec.requestedAt == oldObject.spec.requestedAt &&
+        has(object.spec.expiresAt) == has(oldObject.spec.expiresAt) &&
+        (!has(object.spec.expiresAt) || object.spec.expiresAt == oldObject.spec.expiresAt) &&
+        (!has(oldObject.spec.revoked) || (has(object.spec.revoked) && object.spec.revoked == oldObject.spec.revoked)))
+      message: "immutable: decision, organization, target, reason, requestedBy, requestedAt and expiresAt never change, nor does a revocation once present"
+      reason: Invalid
+    - expression: >-
+        oldObject == null || (size(object.spec.approvals) >= size(oldObject.spec.approvals) &&
+        oldObject.spec.approvals.all(i, a, object.spec.approvals[i] == a))
+      message: "append-only: the old approvals must be a prefix of the new ones"
+      reason: Invalid
+    - expression: "!object.spec.approvals.exists(a, a.by.email.lowerAscii() == variables.requester)"
+      message: "self-approval: an approval by the requester of the decision is refused"
+      reason: Forbidden
+    - expression: >-
+        object.spec.decision != 'waive' ||
+        (has(object.spec.expiresAt) && timestamp(object.spec.expiresAt) > timestamp(object.spec.requestedAt))
+      message: "expiry: a waiver needs expiresAt later than requestedAt"
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: catalyst-compliance-decision
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: compliance-decision
+spec:
+  policyName: catalyst-compliance-decision
+  validationActions: ["Deny"]

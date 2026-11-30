@@ -1,0 +1,85 @@
+# ComplianceDecision - a waiver of one check for one target (CMP-081).
+#
+# A module kind of the Blueprint bp-kyverno-policies, like ComplianceModel: its
+# definition ships only in this chart, never in the platform chart (guard M7 of
+# tools/guards/cmd/check-compliance-model). catalyst-api registers its
+# informer as optional, derives the state (package internal/compliance/
+# decisions; no status) and is the only writer; templates/decision-admission.yaml
+# says what a write may contain.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: compliancedecisions.compliance.openova.io
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: compliance-decision
+spec:
+  group: compliance.openova.io
+  names:
+    kind: ComplianceDecision
+    listKind: ComplianceDecisionList
+    plural: compliancedecisions
+    singular: compliancedecision
+  scope: Cluster
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      additionalPrinterColumns:
+        - {name: Decision, type: string, jsonPath: .spec.decision}
+        - {name: Check, type: string, jsonPath: .spec.target.check}
+        - {name: Namespace, type: string, jsonPath: .spec.target.namespace}
+        - {name: Expires, type: string, jsonPath: .spec.expiresAt}
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            apiVersion: {type: string}
+            kind: {type: string}
+            metadata: {type: object}
+            spec:
+              type: object
+              required: [decision, organization, target, reason, requestedBy, requestedAt, approvals]
+              properties:
+                decision: {type: string, enum: [waive]}
+                organization:
+                  description: Organization slug; "" for a decision at Sovereign scope.
+                  type: string
+                target:
+                  description: What is waived. namespace "" with organization "" is every namespace; kind and name, when set, name one workload.
+                  type: object
+                  required: [check, namespace]
+                  properties:
+                    check: {type: string, minLength: 1}
+                    namespace: {type: string}
+                    kind: {type: string}
+                    name: {type: string}
+                reason:
+                  type: object
+                  required: [code, text]
+                  properties:
+                    code: {type: string, minLength: 1}
+                    text: {type: string, minLength: 20, maxLength: 2000}
+                requestedBy: {type: object, required: [email, name], properties: {email: {type: string, minLength: 3}, name: {type: string}}}
+                requestedAt: {type: string, format: date-time}
+                expiresAt: {description: Required when decision is waive; after it the waiver has no effect., type: string, format: date-time}
+                approvals:
+                  description: Append-only.
+                  type: array
+                  items:
+                    type: object
+                    required: [by, at, verdict]
+                    properties:
+                      by: {type: object, required: [email, name], properties: {email: {type: string, minLength: 3}, name: {type: string}}}
+                      at: {type: string, format: date-time}
+                      verdict: {type: string, enum: [approve, reject]}
+                      note: {type: string, maxLength: 500}
+                revoked:
+                  description: Present when the requester withdrew the decision or an approver revoked it.
+                  type: object
+                  required: [by, at]
+                  properties:
+                    by: {type: object, required: [email, name], properties: {email: {type: string, minLength: 3}, name: {type: string}}}
+                    at: {type: string, format: date-time}
+                    note: {type: string, maxLength: 500}
