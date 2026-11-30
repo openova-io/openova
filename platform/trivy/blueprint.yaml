@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-trivy
 spec:
-  version: 1.0.9
+  version: 1.0.10
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
