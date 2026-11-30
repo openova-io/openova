@@ -187,7 +187,7 @@ epics:
 - id: CLD-170
   title: 'Epic: unit Workspaces and NodePool'
   wave: W1b
-  packages: [CLD-171, CLD-172, CLD-173, CLD-174, CLD-176, CLD-175, CLD-177]
+  packages: [CLD-171, CLD-172, CLD-173, CLD-176, CLD-174, CLD-175, CLD-177]
 - id: CLD-180
   title: 'Epic: second-provider proof, Hetzner single region'
   wave: W1d
@@ -215,7 +215,7 @@ epics:
 - id: SOV-400
   title: 'EPIC: Ownership pivot and parent release'
   wave: W1b
-  packages: [SOV-430, SOV-405, SOV-410, SOV-420, SOV-440, SOV-435, SOV-436, SOV-437, SOV-450]
+  packages: [SOV-430, SOV-405, SOV-410, SOV-420, SOV-435, SOV-440, SOV-436, SOV-437, SOV-450]
 - id: SOV-500
   title: 'EPIC: Release channel and in-place upgrade'
   wave: W1b
@@ -307,7 +307,7 @@ epics:
 - id: CTL-200
   title: 'Epic: one Organization pipeline'
   wave: W1c
-  packages: [CTL-201, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-208, CTL-209]
+  packages: [CTL-201, CTL-202, CTL-203, CTL-204, CTL-205, CTL-207, CTL-209, CTL-208]
 - id: CMP-040
   title: 'Epic: model and posture hub'
   wave: W2
@@ -319,7 +319,7 @@ epics:
 - id: CMP-070
   title: 'Epic: enforcement mode owned in Git'
   wave: W2
-  packages: [CMP-073, CMP-071, CMP-075, CMP-076, CMP-072, CMP-074]
+  packages: [CMP-073, CMP-071, CMP-075, CMP-072, CMP-076, CMP-074]
 - id: CMP-080
   title: 'Epic: decisions (waivers and remediation requests)'
   wave: W2
@@ -1740,7 +1740,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [FND-091]
-  after: [NET-033, FND-064, FND-080, FND-027, FND-029, FND-104, FND-141, FND-203, CLD-076, CLD-141, SOV-151, SOV-344, SEC-104, SEC-126, SEC-180, SEC-181, SEC-190, NET-040, NET-055, SVC-137, SVC-220, CTL-041, CTL-347, CTL-815, BSS-040]
+  after: [NET-033, FND-193, FND-064, FND-080, FND-027, FND-029, FND-104, FND-203, CLD-076, CLD-141, SOV-151, SOV-344, SEC-104, SEC-126, SEC-180, SEC-181, SEC-190, NET-040, NET-055, SVC-137, SVC-220, CTL-041, CTL-347, CTL-815, BSS-040]
   touches:
   - scripts/sovereign-dod-verify.sh
   - scripts/sovereign-3x-zero-touch-cycle.sh
@@ -1770,7 +1770,7 @@ packages:
   area: FND
   epic: null
   type: test
-  wave: W2
+  wave: W0
   size: S
   lane: GATE
   depends_on: [FND-032]
@@ -2766,7 +2766,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: [FND-064, SOV-225]
-  after: [FND-059, FND-027, FND-028, FND-029, FND-042, FND-072, CLD-068, CLD-076, CLD-211, SEC-073, SEC-095, SEC-126, SEC-180, SEC-181, SEC-190, SEC-216, SEC-218, SEC-237, SVC-060, SVC-070, SVC-137, SVC-230, CTL-815, CMP-020, CMP-041, CMP-067, CMP-084, BSS-101]
+  after: [FND-059, FND-028, FND-042, CLD-068, CLD-076, CLD-211, SEC-126, SEC-180, SEC-181, SEC-216, SEC-218, SEC-237, SVC-137, SVC-230, CTL-815, CMP-041, CMP-084, BSS-101]
   touches:
   - .github/workflows/release-key-resign.yaml
   - .github/workflows/tree-guards.yaml
@@ -4208,7 +4208,7 @@ packages:
   area: FND
   epic: null
   type: test
-  wave: W1a
+  wave: W0
   size: S
   lane: GATE
   depends_on: [CLD-086, CLD-087, FND-034, FND-017, FND-041, CLD-089, FND-131]
@@ -4246,7 +4246,7 @@ packages:
   area: FND
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: S
   lane: GATE
   depends_on: [FND-041]
@@ -4513,7 +4513,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [FND-078]
-  after: [FND-064]
+  after: [FND-064, FND-037, FND-166, CTL-610, ACC-131, PRD-307]
   touches:
   - .github/workflows/release-train.yaml
   - docs/RUNBOOKS.md
@@ -4557,7 +4557,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [FND-141, FND-144, SOV-510, SOV-520]
-  after: [SVC-125, FND-151, FND-207, NET-212, INF-053]
+  after: [SVC-125, FND-207, NET-212, INF-053]
   touches:
   - .github/workflows/release-train.yaml
   - tests/acceptance/sovereign/internal/suite/check_upgrade*.go
@@ -4588,7 +4588,7 @@ packages:
   size: M
   lane: RAILS
   depends_on: [FND-141, FND-017]
-  after: [FND-062, FND-027, FND-029, FND-018, FND-019, FND-024, FND-025, FND-046, FND-130, SVC-150, SVC-160, SVC-161]
+  after: [FND-062, FND-027, FND-029, FND-018, FND-019, FND-024, FND-025, FND-046, SVC-161]
   touches:
   - .github/actions/deploy-bump/action.yaml
   - .github/workflows/chart-auto-bump.yaml
@@ -4620,7 +4620,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [FND-141, SOV-225, FND-062, FND-064, FND-065]
-  after: [FND-027, FND-029, FND-072, CLD-076, SEC-073, SEC-126, SEC-180, SEC-181, SEC-190, SVC-060, SVC-070, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - .github/workflows/release-train.yaml
   - docs/RUNBOOKS.md
@@ -4643,7 +4643,7 @@ packages:
   area: FND
   epic: FND-150
   type: test
-  wave: W1a
+  wave: W0
   size: S
   lane: GATE
   depends_on: [FND-034, FND-062]
@@ -4689,7 +4689,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [FND-151, SOV-510, CMP-150, CTL-038, FND-153, FND-156]
-  after: [FND-011, FND-077, FND-096, FND-154, FND-155, FND-157, FND-185, FND-193, FND-203, FND-207, SOV-175, SOV-310, SOV-322, SEC-010, SEC-060, SEC-061, SEC-103, SEC-104, SEC-105, SEC-218, SEC-221, SEC-235, SEC-236, SEC-257, SEC-341, NET-040, NET-097, NET-103, NET-150, NET-221, NET-222, NET-255, NET-322, SVC-040, SVC-041, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, SVC-360, CTL-151, CTL-320, CTL-346, CTL-347, CMP-024, CMP-087, BSS-060, AIP-070, AIP-116, INF-040, INF-050, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-133, INF-160, ACC-050, PRD-201, PRD-304]
+  after: [FND-011, FND-077, FND-096, FND-154, FND-155, FND-157, FND-203, FND-207, SOV-175, SOV-310, SOV-322, SEC-010, SEC-060, SEC-061, SEC-103, SEC-104, SEC-105, SEC-218, SEC-221, SEC-235, SEC-236, SEC-257, SEC-341, NET-040, NET-097, NET-103, NET-221, NET-222, NET-255, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-275, SVC-360, CTL-151, CTL-346, CTL-347, CMP-024, CMP-087, BSS-060, AIP-070, INF-050, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-133, INF-160, ACC-050]
   touches:
   - platform/conformance/**
   - clusters/_template/bootstrap-kit/99-bp-conformance.yaml
@@ -4902,7 +4902,7 @@ packages:
   area: FND
   epic: FND-160
   type: test
-  wave: W1b
+  wave: W0
   size: M
   lane: CONSOLE
   depends_on: [FND-036]
@@ -4954,7 +4954,7 @@ packages:
   area: FND
   epic: FND-160
   type: test
-  wave: W2
+  wave: W0
   size: M
   lane: CONSOLE
   depends_on: [FND-161]
@@ -4998,7 +4998,7 @@ packages:
   area: FND
   epic: FND-160
   type: test
-  wave: W2
+  wave: W0
   size: M
   lane: CONSOLE
   depends_on: [FND-161]
@@ -5045,7 +5045,7 @@ packages:
   area: FND
   epic: FND-160
   type: test
-  wave: W2
+  wave: W0
   size: M
   lane: CONSOLE
   depends_on: [FND-161]
@@ -5089,7 +5089,7 @@ packages:
   area: FND
   epic: FND-160
   type: test
-  wave: W2
+  wave: W0
   size: M
   lane: CONSOLE
   depends_on: [FND-161]
@@ -5129,11 +5129,11 @@ packages:
   area: FND
   epic: FND-160
   type: delete
-  wave: W2
+  wave: W0
   size: M
   lane: RAILS
   depends_on: [FND-162, FND-163, FND-164, FND-165]
-  after: [FND-026, FND-017, FND-059, FND-072, FND-075, FND-078, FND-096, FND-097, FND-101, FND-107, FND-138, FND-141, FND-173, FND-206, CLD-094, SOV-010, SOV-030, SOV-344, NET-013, NET-221, CTL-347, AIP-135]
+  after: [FND-026, FND-017, FND-059, FND-072, FND-075, FND-078, FND-096, FND-097, FND-101, FND-107, FND-138, FND-173, FND-206, CLD-094, SOV-010, SOV-030, SOV-344, NET-013, NET-221, CTL-347, AIP-135]
   touches:
   - scripts/check-function-rows-cite-acceptance.py
   - scripts/check-uat-fix-sha-citations.py
@@ -5341,7 +5341,7 @@ packages:
   area: FND
   epic: FND-180
   type: decision
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTRACTS
   depends_on: [FND-106]
@@ -5382,7 +5382,7 @@ packages:
   area: FND
   epic: FND-180
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [FND-181]
@@ -5421,7 +5421,7 @@ packages:
   area: FND
   epic: FND-180
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [FND-181]
@@ -5459,7 +5459,7 @@ packages:
   area: FND
   epic: FND-180
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [FND-181]
@@ -5494,7 +5494,7 @@ packages:
   area: FND
   epic: FND-180
   type: test
-  wave: W1a
+  wave: W0
   size: M
   lane: GATE
   depends_on: [FND-182, FND-183, FND-184, FND-034]
@@ -5531,7 +5531,7 @@ packages:
   area: FND
   epic: FND-190
   type: delete
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: []
@@ -5576,7 +5576,7 @@ packages:
   area: FND
   epic: FND-190
   type: delete
-  wave: W1a
+  wave: W0
   size: S
   lane: CONSOLE
   depends_on: []
@@ -5620,11 +5620,11 @@ packages:
   area: FND
   epic: FND-190
   type: delete
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [FND-191, FND-192, CMP-067]
-  after: [FND-037, FND-011]
+  after: [FND-011]
   touches:
   - .github/actions/sign-and-attest/action.yaml
   - clusters/_template/bootstrap-kit/33-syft-grype.yaml
@@ -6632,7 +6632,7 @@ packages:
   area: CLD
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: XS
   lane: CHARTS
   depends_on: [CLD-064]
@@ -6666,7 +6666,7 @@ packages:
   area: CLD
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: XS
   lane: SUBSTRATE
   depends_on: [CLD-050, CLD-065]
@@ -7125,7 +7125,7 @@ packages:
   area: CLD
   epic: CLD-085
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-087]
@@ -7240,7 +7240,7 @@ packages:
   area: CLD
   epic: CLD-085
   type: fix
-  wave: W1a
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-089]
@@ -9105,7 +9105,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-088, CLD-172, CLD-173, FND-032, SOV-230]
-  after: [FND-075, FND-154, FND-157, FND-185, CLD-030, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-218, SEC-221, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-154, FND-157, CLD-030, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-040, CTL-151, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - tests/acceptance/sovereign/internal/suite/check_*.go
   resources: []
@@ -9131,7 +9131,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-174, CTL-045, CTL-150]
-  after: [FND-011, FND-075, FND-154, FND-157, FND-185, CLD-030, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-218, SEC-221, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-086, CMP-087, CMP-091, CMP-095, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-011, FND-154, FND-157, CLD-030, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-040, CTL-151, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-086, CMP-087, CMP-091, CMP-095, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/nodepool.yaml
   - platform/crossplane-claims/chart/values.yaml
@@ -9424,7 +9424,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-201]
-  after: [SVC-040]
+  after: []
   touches:
   - products/catalyst/bootstrap/api/internal/providers/aws/**
   - clusters/_template/providers/aws/**
@@ -9548,7 +9548,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: [CLD-114, CLD-123, CLD-146, CLD-152, CLD-164]
-  after: [CLD-010, CLD-030, CLD-112, CLD-211, SOV-035, NET-221, SVC-160, SVC-161, CTL-347]
+  after: [CLD-010, CLD-030, CLD-112, CLD-211, SOV-035, NET-221, SVC-161, CTL-347]
   touches:
   - scripts/check-provider-leaks.py
   - scripts/provider-leak-baseline.tsv
@@ -9577,7 +9577,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-175, FND-032, SVC-270]
-  after: [FND-075, FND-154, FND-157, FND-185, CLD-030, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-218, SEC-221, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-125, SVC-135, SVC-136, SVC-138, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-154, FND-157, CLD-030, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-040, CTL-151, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - tests/acceptance/sovereign/internal/suite/check_*.go
   resources: []
@@ -9603,7 +9603,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-221, SVC-320]
-  after: [CLD-075, FND-075, FND-154, FND-157, FND-185, CLD-030, CLD-092, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-080, SEC-181, SEC-218, SEC-221, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-125, SVC-135, SVC-136, SVC-138, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [CLD-075, FND-154, FND-157, CLD-030, CLD-092, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-040, CTL-151, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - infra/providers/huawei/day2/postgresinstance/**
   - clusters/_template/providers/huawei/compositions/postgresinstance-native.yaml
@@ -10072,7 +10072,7 @@ packages:
   area: SOV
   epic: SOV-100
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-045, CTL-110, CTL-112, SOV-110]
@@ -10113,7 +10113,7 @@ packages:
   area: SOV
   epic: SOV-100
   type: refactor
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [SOV-120, CTL-110, CTL-112, CTL-045, SOV-110]
@@ -10842,7 +10842,7 @@ packages:
   area: SOV
   epic: null
   type: refactor
-  wave: W1a
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: []
@@ -11067,7 +11067,7 @@ packages:
   size: XS
   lane: SUBSTRATE
   depends_on: [SOV-142, SOV-510]
-  after: [FND-182, CLD-023, CLD-131, CLD-132, CLD-133, CLD-134, SOV-132, SOV-136, SOV-144, SOV-149, SOV-335, SOV-342, SOV-721, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-181, NET-020, NET-110, NET-185, AIP-201, INF-054, INF-060]
+  after: [CLD-131, CLD-132, CLD-133, CLD-134, SOV-132, SOV-136, SOV-149, SOV-335, SOV-342, SOV-721, SEC-060, SEC-153, SEC-154, SEC-181, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -11097,7 +11097,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-145, SOV-147, SOV-149, SOV-152, SEC-153, SEC-154, SEC-152, SEC-040, SOV-142, INF-060, CLD-144, SOV-154]
-  after: [FND-182, CLD-023, CLD-133, SOV-132, SOV-136, SOV-310, SOV-335, SOV-342, SOV-721, SOV-761, SEC-060, SEC-181, NET-012, NET-020, NET-100, NET-110, NET-185, NET-210, AIP-201, INF-054]
+  after: [CLD-133, SOV-132, SOV-136, SOV-310, SOV-335, SOV-342, SOV-721, SOV-761, SEC-060, SEC-181, NET-012, NET-210, AIP-201, INF-054]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -11128,7 +11128,7 @@ packages:
   area: SOV
   epic: null
   type: refactor
-  wave: W1a
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-146]
@@ -11377,7 +11377,7 @@ packages:
   area: SOV
   epic: SOV-100
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [FND-032, SOV-120, SOV-130, SOV-160, SOV-131, SOV-134, SOV-121]
@@ -11511,7 +11511,7 @@ packages:
   area: SOV
   epic: SOV-100
   type: refactor
-  wave: W1a
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-035, SOV-110, SOV-130]
@@ -11832,7 +11832,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [FND-144, SOV-120, SOV-160, SOV-212, SOV-225]
-  after: [SOV-343, FND-011, FND-095, FND-193, FND-203, SOV-020, SOV-231, SOV-241, NET-040, NET-080, SVC-040, SVC-041, CTL-040, CTL-346]
+  after: [SOV-343, FND-011, FND-095, FND-203, SOV-020, SOV-231, SOV-241, NET-040, CTL-040, CTL-346]
   touches:
   - core/cmd/sovereign-ops/internal/closure/**
   - platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
@@ -11904,7 +11904,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-110, CTL-112, FND-144, SOV-150, SOV-170, SOV-180, SOV-225, SOV-230, SOV-510, SOV-131, SOV-151, SOV-134]
-  after: [SOV-241, SOV-343, FND-011, FND-095, FND-193, FND-203, FND-204, CLD-023, CLD-030, CLD-064, CLD-066, CLD-068, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-115, CLD-141, SOV-020, SOV-040, SOV-155, SOV-161, SOV-163, SOV-175, SOV-190, SOV-231, SOV-310, SOV-322, SOV-323, SOV-336, SOV-337, SOV-338, SOV-344, SOV-721, SOV-761, SEC-060, SEC-100, SEC-104, SEC-105, SEC-150, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-344, SEC-345, NET-040, NET-080, NET-096, NET-110, NET-153, NET-187, NET-190, NET-221, SVC-040, SVC-041, SVC-130, SVC-137, SVC-138, SVC-139, SVC-160, SVC-220, SVC-275, CTL-346, CTL-347, CTL-348, CMP-036, AIP-116, INF-050, INF-054, INF-160, ACC-010, ACC-102, ACC-103]
+  after: [SOV-241, SOV-343, FND-011, FND-095, FND-203, FND-204, CLD-030, CLD-068, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-115, CLD-141, SOV-020, SOV-040, SOV-155, SOV-161, SOV-163, SOV-175, SOV-190, SOV-231, SOV-310, SOV-322, SOV-323, SOV-336, SOV-337, SOV-338, SOV-344, SOV-721, SOV-761, SEC-060, SEC-104, SEC-105, SEC-154, SEC-181, SEC-218, SEC-221, SEC-235, SEC-236, SEC-237, SEC-255, SEC-257, SEC-341, SEC-344, SEC-345, NET-040, NET-096, NET-153, NET-190, NET-221, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-346, CTL-347, CTL-348, CMP-036, INF-050, INF-054, INF-160, ACC-010]
   touches:
   - core/cmd/sovereign-ops/internal/flip/**
   - platform/self-sovereign-cutover/chart/templates/05-upstream-flip-job.yaml
@@ -12023,7 +12023,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [FND-032, SOV-060, SOV-240, SOV-131, SOV-132, SOV-134]
-  after: [SOV-161, SOV-137, FND-011, FND-038, FND-095, FND-151, FND-154, FND-155, FND-157, FND-185, FND-193, FND-203, FND-204, CLD-030, CLD-067, CLD-121, CLD-125, SOV-020, SOV-171, SOV-175, SOV-231, SOV-242, SOV-310, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-020, NET-040, NET-060, NET-080, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-130, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, SVC-220, CTL-039, CTL-130, CTL-151, CTL-320, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [SOV-161, SOV-137, FND-011, FND-095, FND-154, FND-155, FND-157, FND-203, FND-204, CLD-030, CLD-121, CLD-125, SOV-020, SOV-171, SOV-175, SOV-231, SOV-242, SOV-310, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-040, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-130, SVC-135, SVC-136, SVC-137, SVC-138, SVC-220, CTL-039, CTL-151, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - platform/self-sovereign-cutover/chart/templates/04-registry-pivot-daemonset.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
@@ -12054,7 +12054,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [SOV-160, SOV-240]
-  after: [FND-011, FND-095, FND-193, FND-203, SOV-020, SOV-231, SOV-242, NET-040, NET-080, SVC-040, SVC-041, CTL-346]
+  after: [FND-011, FND-095, FND-203, SOV-020, SOV-231, SOV-242, NET-040, CTL-346]
   touches:
   - platform/self-sovereign-cutover/chart/values.yaml
   - products/catalyst/bootstrap/api/internal/handler/cutover*.go
@@ -12084,7 +12084,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-150, SOV-260, SOV-540]
-  after: [FND-011, CLD-030, CLD-106, CLD-113, SOV-035, SOV-322, SEC-060, SEC-212, NET-080, SVC-040, SVC-190, SVC-205, CTL-130, CTL-333, BSS-040, AIP-120, AIP-153, INF-135]
+  after: [FND-011, CLD-030, CLD-106, CLD-113, SOV-035, SOV-322, SEC-060, SEC-212, SVC-190, SVC-205, CTL-333, BSS-040, INF-135]
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
@@ -12111,7 +12111,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [FND-032, NET-153, SOV-250, SOV-310, SOV-320, SOV-330, SOV-322]
-  after: [SOV-344, FND-011, FND-038, FND-095, FND-151, FND-154, FND-155, FND-157, FND-185, FND-193, FND-203, FND-204, CLD-030, CLD-067, CLD-121, CLD-125, SOV-020, SOV-171, SOV-175, SOV-231, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-040, NET-060, NET-080, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, CTL-039, CTL-130, CTL-151, CTL-320, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [SOV-344, FND-011, FND-095, FND-154, FND-155, FND-157, FND-203, FND-204, CLD-030, CLD-121, CLD-125, SOV-020, SOV-171, SOV-175, SOV-231, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-040, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-039, CTL-151, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
@@ -12214,7 +12214,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-310, SOV-330, NET-200]
-  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-205, SEC-211, SEC-212, SEC-216, SEC-221, SEC-223, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-130, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
+  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-205, SEC-211, SEC-212, SEC-216, SEC-221, SEC-223, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-130, CTL-150, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
   touches:
   - clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
@@ -12930,7 +12930,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CLD-171, CTL-110, CTL-112, FND-032, SEC-196, SEC-197, SOV-240, SOV-410]
-  after: [FND-011, FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-204, CLD-030, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, CTL-039, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-011, FND-154, FND-155, FND-157, FND-204, CLD-030, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-039, CTL-151, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - platform/self-sovereign-cutover/chart/templates/03x-ownership-pivot-job.yaml
   - platform/self-sovereign-cutover/chart/templates/rbac.yaml
@@ -12988,7 +12988,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-107, FND-032, SOV-320, SOV-330, SOV-405, SOV-420, SOV-430, SOV-322, SOV-141, SOV-143, SOV-311]
-  after: [FND-011, FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-204, CLD-030, CLD-121, CLD-125, SOV-171, SOV-175, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-135, SVC-136, SVC-138, SVC-160, CTL-039, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-011, FND-154, FND-155, FND-157, FND-204, CLD-030, CLD-121, CLD-125, SOV-171, SOV-175, SOV-344, SEC-010, SEC-060, SEC-061, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, CTL-039, CTL-151, CTL-345, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - core/cmd/sovereign-ops/internal/release/**
   - core/cmd/sovereign-ops/internal/rotation/**
@@ -13020,7 +13020,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-140, SOV-435]
-  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, AIP-116, AIP-120, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
+  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -13084,7 +13084,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-032, SEC-190, SOV-080, SOV-420]
-  after: [FND-027, FND-029, FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-204, CLD-030, CLD-076, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-126, SEC-180, SEC-181, SEC-218, SEC-221, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-130, CTL-151, CTL-320, CTL-345, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-154, FND-155, FND-157, FND-204, CLD-030, CLD-076, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SEC-010, SEC-060, SEC-061, SEC-126, SEC-180, SEC-181, SEC-218, SEC-221, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-137, SVC-138, CTL-039, CTL-151, CTL-345, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - core/cmd/sovereign-ops/internal/restore/**
   - tests/hermetic/handover/assert/
@@ -13114,7 +13114,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-435]
-  after: [FND-011, CLD-114, SOV-175, SVC-040, SVC-041, CTL-345]
+  after: [FND-011, CLD-114, SOV-175, CTL-345]
   touches:
   - platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml
   - platform/crossplane-claims/chart/templates/xrds/cloudadoption.yaml
@@ -13148,7 +13148,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-620, FND-144, SOV-170, SOV-225, SOV-142, SOV-151]
-  after: [SOV-154, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-144, SOV-149, SOV-175, SOV-310, SOV-323, SOV-338, SOV-342, SOV-721, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, NET-020, NET-110, NET-185, NET-212, SVC-040, CTL-120, CTL-130, AIP-201, INF-054, INF-060]
+  after: [SOV-154, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-131, CLD-132, CLD-133, SOV-132, SOV-135, SOV-136, SOV-149, SOV-175, SOV-310, SOV-323, SOV-338, SOV-342, SOV-721, SOV-761, SEC-060, SEC-153, SEC-154, NET-212, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -13179,7 +13179,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, FND-032, SOV-230, SOV-240, SOV-510]
-  after: [FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-193, FND-203, FND-204, CLD-030, CLD-067, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SOV-322, SOV-521, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-104, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-020, NET-040, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-135, SVC-136, SVC-138, SVC-160, SVC-275, CTL-039, CTL-130, CTL-151, CTL-320, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-116, AIP-120, AIP-131, AIP-135, AIP-270, INF-050, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-154, FND-155, FND-157, FND-203, FND-204, CLD-030, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SOV-322, SOV-521, SEC-010, SEC-060, SEC-061, SEC-104, SEC-181, SEC-218, SEC-221, NET-040, NET-060, NET-097, NET-102, NET-103, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-138, SVC-275, CTL-039, CTL-151, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-042, AIP-135, AIP-270, INF-050, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-114]
   touches:
   - core/cmd/sovereign-ops/internal/releasesync/**
   - clusters/_template/bootstrap-kit/06c-release-sync.yaml
@@ -13335,7 +13335,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-032, SOV-520]
-  after: [FND-027, FND-029, CLD-076, SEC-126, SEC-180, SEC-181, SEC-190, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - core/cmd/sovereign-ops/internal/bundle/**
   - docs/RUNBOOKS.md
@@ -13364,7 +13364,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-142, SOV-520]
-  after: [FND-011, FND-095, FND-193, FND-203, SOV-020, SOV-231, NET-040, NET-080, SVC-040, SVC-041, CTL-346]
+  after: [FND-011, FND-095, FND-203, SOV-020, SOV-231, NET-040, CTL-346]
   touches:
   - platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml
   - platform/self-sovereign-cutover/chart/templates/12-daytwo-harbor-pin-reconciler.yaml
@@ -13422,7 +13422,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [SOV-610]
-  after: [FND-040, SOV-010]
+  after: [SOV-010]
   touches:
   - docs/adr/0017-sovereign-lifecycle.md
   - docs/ledger/stability.yaml
@@ -13451,7 +13451,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-035, CTL-110, CTL-112, FND-032, SOV-435, CLD-175]
-  after: [FND-203, CLD-123, NET-071, NET-213, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, CTL-223, CTL-233, CTL-355, ACC-101, ACC-109]
+  after: [FND-203, CLD-123, NET-071, NET-213, SVC-030, SVC-162, SVC-164, SVC-180, SVC-230, SVC-280, CTL-223, CTL-355, ACC-109]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/internal/lifecycle/pools.go
@@ -13479,7 +13479,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, FND-032, SOV-150, SOV-230, SOV-250]
-  after: [INF-054, FND-011, FND-193, FND-203, SOV-175, SOV-322, SEC-104, SEC-211, NET-040, SVC-040, SVC-041, SVC-275, CTL-346, AIP-116, INF-160]
+  after: [INF-054, FND-011, FND-203, SOV-175, SOV-322, SEC-104, NET-040, SVC-275, CTL-346, INF-160]
   touches:
   - platform/system-upgrade-controller/**
   - clusters/_template/bootstrap-kit/04a-bp-system-upgrade-controller.yaml
@@ -13652,7 +13652,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CTL-035, FND-032, SOV-435]
-  after: [SVC-040]
+  after: []
   touches:
   - clusters/_template/infrastructure/base/credential-rotation.yaml
   - tests/acceptance/sovereign/internal/suite/lifecycle.go
@@ -13681,7 +13681,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [CTL-035, SOV-420]
-  after: [SVC-040]
+  after: []
   touches:
   - scripts/check-base-workspace-observe.sh
   - products/catalyst/bootstrap/api/internal/lifecycle/window.go
@@ -13737,7 +13737,7 @@ packages:
   area: SOV
   epic: SOV-700
   type: new
-  wave: W1b
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-035, CTL-110, SOV-170, SOV-180]
@@ -13870,7 +13870,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-104, CLD-106, CLD-172, SEC-080, SEC-196, SEC-197, SOV-180, SOV-190, SOV-330, SOV-405, SOV-430, SOV-510, SOV-311]
-  after: [FND-011, FND-203, CLD-105, CLD-113, CLD-115, CLD-122, SOV-323, SOV-338, SOV-721, SOV-761, NET-041, NET-070, NET-213, SVC-040, SVC-162, SVC-164, SVC-190, SVC-230, SVC-275, CTL-347, AIP-116, AIP-120, INF-054, INF-160]
+  after: [FND-011, FND-203, CLD-105, CLD-113, CLD-115, CLD-122, SOV-323, SOV-338, SOV-721, SOV-761, NET-041, NET-070, NET-213, SVC-162, SVC-164, SVC-190, SVC-230, SVC-275, CTL-347, INF-054, INF-160]
   touches:
   - products/catalyst/chart/templates/api-deployment.yaml
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -13924,7 +13924,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [SOV-435, SOV-440]
-  after: [FND-027, FND-029, CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - core/cmd/sovereign-ops/internal/restore/decommission.go
   - docs/RUNBOOKS.md
@@ -13953,7 +13953,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [SOV-820]
-  after: [FND-027, FND-029, CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -13979,7 +13979,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [SOV-920]
-  after: [FND-027, FND-029, CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -14005,7 +14005,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [SOV-930]
-  after: [FND-011, FND-156, FND-203, CLD-030, CLD-105, CLD-114, CLD-115, SOV-050, SOV-183, SOV-323, SOV-335, SOV-338, SOV-721, SOV-761, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-133, NET-170, NET-213, NET-221, NET-222, SVC-040, SVC-041, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-360, CTL-130, CTL-333, CTL-347, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, BSS-040, BSS-124, AIP-070, AIP-116, AIP-120, INF-054, PRD-201, PRD-304]
+  after: [FND-011, FND-156, FND-203, CLD-030, CLD-105, CLD-114, CLD-115, SOV-050, SOV-183, SOV-323, SOV-335, SOV-338, SOV-721, SOV-761, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-081, NET-133, NET-213, NET-221, NET-222, SVC-138, SVC-162, SVC-164, SVC-190, SVC-205, SVC-360, CTL-333, CTL-347, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, BSS-040, BSS-124, AIP-070, INF-054]
   touches:
   - products/catalyst/chart/templates/*-kustomize.yaml
   - products/catalyst/chart/templates/kustomization.yaml
@@ -14039,7 +14039,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-620]
-  after: [FND-011, CLD-114, SOV-242, NET-080, NET-170, NET-213, SVC-040, SVC-190, SVC-205, CTL-130, CMP-042, CMP-081, CMP-091]
+  after: [FND-011, CLD-114, SOV-242, NET-213, SVC-190, SVC-205, CMP-042, CMP-081, CMP-091]
   touches:
   - core/controllers/sovereign/**
   - products/catalyst/chart/templates/controllers/
@@ -14068,7 +14068,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-940, SOV-950]
-  after: [CLD-094, CLD-105, CLD-114, CLD-115, SOV-136, SOV-323, SOV-338, SOV-721, SOV-761, SEC-154, SVC-040, INF-054, INF-112]
+  after: [CLD-094, CLD-105, CLD-114, CLD-115, SOV-136, SOV-323, SOV-338, SOV-721, SOV-761, SEC-154, INF-054, INF-112]
   touches:
   - core/controllers/sovereign/internal/controller/provision.go
   - products/catalyst/bootstrap/api/internal/provisioner/**
@@ -14096,7 +14096,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-093, CTL-035, FND-032, NET-100, NET-131, SOV-175, SOV-620, SOV-740]
-  after: [SVC-040]
+  after: []
   touches:
   - products/catalyst/bootstrap/api/internal/lifecycle/regions.go
   - tests/acceptance/sovereign/internal/suite/check_region_add.go
@@ -15855,7 +15855,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [SEC-130, SEC-162, SOV-720, SOV-721]
-  after: [FND-027, FND-029, CLD-076, SEC-126, SEC-180, SEC-181, SEC-190, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   - scripts/sec-migrate-existing-sovereign.sh
@@ -16010,7 +16010,7 @@ packages:
   area: SEC
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [SEC-190, SEC-211]
@@ -16134,7 +16134,7 @@ packages:
   area: SEC
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [SEC-080, SEC-140, SEC-190]
@@ -16173,7 +16173,7 @@ packages:
   area: SEC
   epic: null
   type: new
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [SEC-200]
@@ -17646,7 +17646,7 @@ packages:
   area: SEC
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [NET-120, SEC-190]
@@ -18086,7 +18086,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-261, SOV-720, SOV-721]
-  after: [FND-011, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-254, SEC-256, SEC-264, SEC-341, SVC-040, SVC-041]
+  after: [FND-011, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-254, SEC-256, SEC-264, SEC-341]
   touches:
   - platform/external-secrets/chart/Chart.yaml
   - platform/external-secrets/chart/values.yaml
@@ -18114,7 +18114,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-262]
-  after: [FND-011, SVC-040, SVC-041]
+  after: [FND-011]
   touches:
   - platform/external-secrets/chart/Chart.yaml
   - platform/external-secrets/chart/values.yaml
@@ -18247,7 +18247,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-271, FND-063, SOV-230]
-  after: [FND-026, FND-011, FND-018, FND-019, FND-020, FND-024, FND-025, FND-027, FND-028, FND-029, FND-036, FND-042, FND-045, FND-046, FND-054, FND-055, FND-057, FND-071, FND-072, FND-074, FND-075, FND-076, FND-077, FND-095, FND-096, FND-097, FND-101, FND-103, FND-105, FND-107, FND-110, FND-132, FND-133, FND-134, FND-138, FND-151, FND-153, FND-155, FND-161, FND-183, FND-184, FND-191, FND-192, FND-193, FND-203, FND-204, FND-206, FND-207, FND-208, CLD-010, CLD-023, CLD-030, CLD-063, CLD-064, CLD-066, CLD-068, CLD-090, CLD-092, CLD-093, CLD-094, CLD-103, CLD-104, CLD-108, CLD-111, CLD-112, CLD-113, CLD-131, CLD-132, CLD-134, CLD-211, SOV-030, SOV-035, SOV-040, SOV-050, SOV-139, SOV-142, SOV-143, SOV-144, SOV-151, SOV-175, SOV-180, SOV-190, SOV-242, SOV-310, SOV-322, SOV-323, SOV-335, SOV-344, SOV-721, SEC-040, SEC-060, SEC-073, SEC-095, SEC-096, SEC-104, SEC-105, SEC-127, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-222, SEC-223, SEC-232, SEC-235, SEC-236, SEC-237, SEC-242, SEC-244, SEC-249, SEC-253, SEC-255, SEC-257, SEC-261, SEC-310, SEC-341, SEC-344, SEC-345, NET-012, NET-030, NET-032, NET-033, NET-040, NET-041, NET-050, NET-071, NET-090, NET-098, NET-100, NET-110, NET-120, NET-121, NET-133, NET-185, NET-190, NET-191, NET-196, NET-212, NET-221, NET-222, NET-223, NET-224, SVC-020, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-090, SVC-100, SVC-110, SVC-125, SVC-130, SVC-135, SVC-138, SVC-150, SVC-159, SVC-160, SVC-161, SVC-162, SVC-163, SVC-164, SVC-166, SVC-170, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-360, CTL-020, CTL-038, CTL-041, CTL-130, CTL-151, CTL-160, CTL-201, CTL-223, CTL-231, CTL-232, CTL-242, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-420, CTL-815, CMP-012, CMP-014, CMP-020, CMP-032, CMP-036, CMP-041, CMP-042, CMP-045, CMP-058, CMP-061, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-067, CMP-073, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-095, BSS-040, BSS-050, BSS-101, BSS-141, AIP-070, AIP-101, AIP-102, AIP-105, AIP-106, AIP-108, AIP-109, AIP-111, AIP-113, AIP-116, AIP-120, AIP-135, AIP-140, AIP-155, AIP-156, AIP-157, AIP-158, AIP-221, AIP-229, INF-010, INF-040, INF-050, INF-053, INF-054, INF-110, INF-120, INF-130, INF-135, INF-140, INF-160, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-106, ACC-109, ACC-113, PRD-030, PRD-101, PRD-102, PRD-106, PRD-201, PRD-202, PRD-203, PRD-304, PRD-501, PRD-503, PRD-508, PRD-513]
+  after: [FND-026, FND-011, FND-018, FND-019, FND-020, FND-024, FND-025, FND-028, FND-042, FND-045, FND-046, FND-054, FND-055, FND-057, FND-074, FND-076, FND-077, FND-095, FND-096, FND-097, FND-101, FND-103, FND-105, FND-107, FND-132, FND-133, FND-134, FND-138, FND-153, FND-155, FND-203, FND-204, FND-207, FND-208, CLD-010, CLD-030, CLD-068, CLD-090, CLD-092, CLD-093, CLD-094, CLD-103, CLD-104, CLD-108, CLD-111, CLD-112, CLD-113, CLD-131, CLD-132, CLD-134, CLD-211, SOV-035, SOV-040, SOV-050, SOV-139, SOV-143, SOV-151, SOV-175, SOV-190, SOV-242, SOV-310, SOV-322, SOV-323, SOV-335, SOV-344, SOV-721, SEC-060, SEC-096, SEC-104, SEC-105, SEC-127, SEC-153, SEC-154, SEC-181, SEC-212, SEC-216, SEC-218, SEC-221, SEC-222, SEC-223, SEC-232, SEC-235, SEC-236, SEC-237, SEC-242, SEC-244, SEC-249, SEC-253, SEC-255, SEC-257, SEC-261, SEC-341, SEC-344, SEC-345, NET-012, NET-030, NET-032, NET-040, NET-041, NET-071, NET-090, NET-098, NET-121, NET-133, NET-190, NET-191, NET-196, NET-212, NET-221, NET-222, NET-223, NET-224, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-161, SVC-162, SVC-164, SVC-166, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-261, SVC-275, SVC-360, CTL-020, CTL-038, CTL-041, CTL-151, CTL-201, CTL-223, CTL-242, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-420, CTL-815, CMP-036, CMP-041, CMP-042, CMP-045, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-073, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-095, BSS-040, BSS-050, BSS-101, BSS-141, AIP-070, AIP-135, AIP-155, AIP-156, AIP-157, AIP-158, AIP-221, AIP-229, INF-010, INF-050, INF-053, INF-054, INF-110, INF-120, INF-130, INF-135, INF-140, INF-160, ACC-010, ACC-040, ACC-050, ACC-109, ACC-113, PRD-101, PRD-102, PRD-106, PRD-202, PRD-203, PRD-501, PRD-503, PRD-508, PRD-513]
   touches:
   - platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml
   - platform/kyverno-policies/chart/values.yaml
@@ -18279,7 +18279,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [FND-032, FND-062, FND-141, SEC-272]
-  after: [FND-011, CLD-068, NET-030, SVC-040, SVC-041, SVC-100, CMP-041, CMP-042, CMP-058, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-073, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-095, INF-160]
+  after: [FND-011, CLD-068, NET-030, SVC-100, CMP-041, CMP-042, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-073, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-095, INF-160]
   touches:
   - platform/kyverno-policies/chart/values.yaml
   - platform/kyverno-policies/chart/tests/
@@ -18307,7 +18307,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [FND-091, SEC-272]
-  after: [FND-193, FND-203, SOV-151, SOV-175, SOV-322, SEC-104, SEC-211, NET-040, NET-222, SVC-040, SVC-041, SVC-159, SVC-170, SVC-220, SVC-275, CTL-041, CTL-346, CMP-067, AIP-116, INF-050, INF-160]
+  after: [FND-203, SOV-151, SOV-175, SOV-322, SEC-104, NET-040, NET-222, SVC-220, SVC-275, CTL-041, CTL-346, INF-050, INF-160]
   touches:
   - clusters/_template/bootstrap-kit/32-sigstore.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -18337,7 +18337,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-273, CMP-066]
-  after: [FND-011, CLD-068, NET-030, SVC-040, SVC-041, SVC-100, CMP-041, CMP-042, CMP-081, CMP-086, CMP-091, CMP-095, INF-160]
+  after: [FND-011, CLD-068, NET-030, SVC-100, CMP-041, CMP-042, CMP-081, CMP-086, CMP-091, CMP-095, INF-160]
   touches:
   - platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml
   - platform/kyverno-policies/chart/templates/baseline/26-image-signature.yaml
@@ -18462,7 +18462,7 @@ packages:
   area: SEC
   epic: null
   type: new
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [SEC-161, SEC-190, SEC-250]
@@ -19940,7 +19940,7 @@ packages:
   area: NET
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-080]
@@ -20076,7 +20076,7 @@ packages:
   area: NET
   epic: null
   type: refactor
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [NET-020, NET-100]
@@ -20147,7 +20147,7 @@ packages:
   area: NET
   epic: null
   type: test
-  wave: W1a
+  wave: W0
   size: M
   lane: RAILS
   depends_on: [CLD-087, NET-110]
@@ -20215,7 +20215,7 @@ packages:
   area: NET
   epic: null
   type: refactor
-  wave: W1a
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: []
@@ -20280,7 +20280,7 @@ packages:
   area: NET
   epic: NET-130
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [NET-010, NET-110, NET-120, NET-125, NET-134]
@@ -20388,7 +20388,7 @@ packages:
   area: NET
   epic: NET-130
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [FND-032, NET-120, SEC-250]
@@ -20499,7 +20499,7 @@ packages:
   area: NET
   epic: NET-160
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [NET-050, NET-095]
@@ -20589,7 +20589,7 @@ packages:
   area: NET
   epic: NET-160
   type: test
-  wave: W1a
+  wave: W0
   size: S
   lane: GATE
   depends_on: [NET-131, NET-150]
@@ -20617,7 +20617,7 @@ packages:
   area: NET
   epic: NET-160
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [FND-193, NET-161]
@@ -20645,7 +20645,7 @@ packages:
   area: NET
   epic: NET-160
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [NET-162]
@@ -20762,7 +20762,7 @@ packages:
   area: NET
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [NET-080]
@@ -20981,7 +20981,7 @@ packages:
   area: NET
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: []
@@ -21069,7 +21069,7 @@ packages:
   area: NET
   epic: NET-180
   type: fix
-  wave: W1a
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: []
@@ -21907,7 +21907,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-227, SOV-240]
-  after: [FND-011, FND-193, FND-203, FND-204, CLD-030, CLD-090, CLD-113, CLD-131, CLD-132, CLD-133, CLD-141, SOV-020, SOV-155, SOV-161, SOV-163, SOV-175, SOV-231, SOV-310, SOV-322, SOV-336, SOV-337, SOV-721, SEC-040, SEC-060, SEC-100, SEC-104, SEC-150, SEC-152, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-344, SEC-345, NET-012, NET-020, NET-040, NET-080, NET-096, NET-100, NET-110, NET-153, NET-185, NET-187, NET-190, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-346, CTL-348, CMP-036, AIP-116, INF-050, INF-054, INF-160, ACC-010, ACC-102, ACC-103]
+  after: [FND-011, FND-203, FND-204, CLD-030, CLD-090, CLD-113, CLD-131, CLD-132, CLD-133, CLD-141, SOV-020, SOV-155, SOV-161, SOV-163, SOV-175, SOV-231, SOV-310, SOV-322, SOV-336, SOV-337, SOV-721, SEC-060, SEC-104, SEC-154, SEC-181, SEC-218, SEC-221, SEC-235, SEC-236, SEC-237, SEC-255, SEC-257, SEC-341, SEC-344, SEC-345, NET-012, NET-040, NET-096, NET-153, NET-190, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-346, CTL-348, CMP-036, INF-050, INF-054, INF-160, ACC-010]
   touches:
   - platform/self-sovereign-cutover/chart/templates/00-mgmt-isolation-carveout.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
@@ -22143,7 +22143,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [NET-254, NET-255, NET-256]
-  after: [FND-011, SEC-218, SEC-221, SVC-040, SVC-041, SVC-100, CMP-075, CMP-079, CMP-086, CMP-095]
+  after: [FND-011, SEC-218, SEC-221, SVC-100, CMP-075, CMP-079, CMP-086, CMP-095]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/templates/policies/waf-admission.yaml
@@ -22175,7 +22175,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [NET-257]
-  after: [FND-011, SVC-040, SVC-041, SVC-100, CMP-086, CMP-095]
+  after: [FND-011, SVC-100, CMP-086, CMP-095]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/tests/**
@@ -22202,7 +22202,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [NET-257]
-  after: [CLD-123, SVC-040]
+  after: [CLD-123]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/FirewallsPage.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/FirewallsPage.test.tsx
@@ -24268,7 +24268,7 @@ packages:
   area: SVC
   epic: null
   type: new
-  wave: W1c
+  wave: W0
   size: M
   lane: CONTRACTS
   depends_on: [FND-031, SVC-010, SVC-160]
@@ -24888,7 +24888,7 @@ packages:
   area: SVC
   epic: SVC-240
   type: spike
-  wave: W1d
+  wave: W0
   size: S
   lane: SPIKE
   depends_on: [CLD-065, CLD-066]
@@ -24920,7 +24920,7 @@ packages:
   area: SVC
   epic: SVC-240
   type: new
-  wave: W1d
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CLD-065, SEC-190, SEC-211, SVC-170, SVC-250]
@@ -25004,7 +25004,7 @@ packages:
   area: SVC
   epic: SVC-240
   type: new
-  wave: W1d
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [SEC-192, SVC-260]
@@ -25177,7 +25177,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-044, CTL-110, CTL-120, SVC-290]
-  after: [FND-011, CLD-114, NET-102, NET-212, CTL-223, CMP-024, CMP-042, CMP-061, CMP-081, CMP-091]
+  after: [FND-011, CLD-114, NET-102, NET-212, CTL-223, CMP-024, CMP-042, CMP-081, CMP-091]
   touches:
   - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
   - products/catalyst/bootstrap/api/internal/handler/catalog_policy.go
@@ -25241,7 +25241,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-038, SVC-300, SVC-315]
-  after: [FND-011, FND-183, NET-222, SVC-060, CTL-172]
+  after: [FND-011, NET-222, CTL-172]
   touches:
   - platform/_capabilities/postgres.yaml
   - platform/postgres/blueprint.yaml
@@ -26231,7 +26231,7 @@ packages:
   area: CTL
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-044, CTL-110]
@@ -26266,7 +26266,7 @@ packages:
   area: CTL
   epic: null
   type: new
-  wave: W1b
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [CTL-060, CTL-110]
@@ -26303,7 +26303,7 @@ packages:
   area: CTL
   epic: null
   type: new
-  wave: W1b
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-120]
@@ -26360,7 +26360,7 @@ packages:
   area: CTL
   epic: null
   type: new
-  wave: W1b
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-035, CTL-050, CTL-120, FND-032, SEC-095, SEC-200, SEC-211]
@@ -26543,7 +26543,7 @@ packages:
   area: CTL
   epic: null
   type: new
-  wave: W1b
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-110]
@@ -26591,7 +26591,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1b
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-122, CTL-130, CTL-160, FND-032, FND-130]
@@ -26810,7 +26810,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1c
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-120, CTL-162, FND-032]
@@ -27134,7 +27134,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-207, SOV-240]
-  after: [FND-011, CLD-030, CLD-106, CLD-113, SOV-035, SOV-322, SEC-060, SEC-212, NET-080, SVC-040, SVC-190, SVC-205, CTL-333, BSS-040, AIP-120, AIP-153, INF-135]
+  after: [FND-011, CLD-030, CLD-106, CLD-113, SOV-035, SOV-322, SEC-060, SEC-212, SVC-190, SVC-205, CTL-333, BSS-040, INF-135]
   touches:
   - products/catalyst/chart/templates/org-services/org-repo-gitrepository.yaml
   - org-repo-kustomization.yaml
@@ -27187,7 +27187,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1c
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-120, CTL-130, CTL-162, FND-032]
@@ -27414,7 +27414,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1c
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-320]
@@ -27447,7 +27447,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1c
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-230]
@@ -27489,7 +27489,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1c
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-231, FND-191]
@@ -27537,7 +27537,7 @@ packages:
   area: CTL
   epic: null
   type: refactor
-  wave: W1c
+  wave: W0
   size: S
   lane: CONSOLE
   depends_on: [CTL-231]
@@ -27772,7 +27772,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-178, CTL-260, SOV-240]
-  after: [FND-011, FND-095, FND-156, FND-193, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, SOV-035, SOV-183, SOV-322, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-133, NET-170, NET-213, NET-221, NET-222, SVC-040, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-360, CTL-333, CTL-347, CMP-020, CMP-042, CMP-061, CMP-066, CMP-079, CMP-081, CMP-091, BSS-040, BSS-124, AIP-070, AIP-116, AIP-120, AIP-153, INF-135, PRD-201, PRD-304]
+  after: [FND-011, FND-095, FND-156, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, SOV-035, SOV-183, SOV-322, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-081, NET-133, NET-213, NET-221, NET-222, SVC-138, SVC-162, SVC-164, SVC-190, SVC-205, SVC-360, CTL-333, CTL-347, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, BSS-040, BSS-124, AIP-070, INF-135]
   touches:
   - products/catalyst/chart/values.yaml
   - products/catalyst/chart/templates/**
@@ -27900,7 +27900,7 @@ packages:
   area: CTL
   epic: null
   type: delete
-  wave: W1c
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [BSS-010, CTL-300]
@@ -27946,7 +27946,7 @@ packages:
   area: CTL
   epic: null
   type: delete
-  wave: W1c
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [CTL-330]
@@ -27994,7 +27994,7 @@ packages:
   area: CTL
   epic: null
   type: delete
-  wave: W1c
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-331]
@@ -28732,11 +28732,11 @@ packages:
   area: CTL
   epic: null
   type: test
-  wave: W1c
+  wave: W0
   size: M
   lane: GATE
   depends_on: [CTL-162, CTL-180, CTL-210, FND-035, FND-130, FND-184, FND-185]
-  after: [FND-027, FND-029, FND-038, FND-039, FND-064, FND-072, FND-075, FND-077, FND-141, FND-151, FND-153, FND-154, FND-155, FND-157, FND-204, FND-207, CLD-030, CLD-067, CLD-076, CLD-121, CLD-125, SOV-170, SOV-171, SOV-175, SOV-310, SOV-343, SOV-721, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-218, SEC-221, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-040, CTL-151, CTL-320, CTL-345, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-027, FND-029, FND-038, FND-039, FND-064, FND-072, FND-075, FND-077, FND-151, FND-153, FND-154, FND-155, FND-157, FND-204, FND-207, CLD-030, CLD-067, CLD-076, CLD-121, CLD-125, SOV-170, SOV-171, SOV-175, SOV-310, SOV-343, SOV-721, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-218, SEC-221, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-040, CTL-151, CTL-320, CTL-345, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
   touches:
   - scripts/rebuild-from-git-drill.sh
   - tests/acceptance/sovereign/**
@@ -28767,7 +28767,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-040, FND-141, CTL-041]
-  after: [FND-011, FND-020, FND-027, FND-029, FND-045, FND-072, FND-182, CLD-023, CLD-076, CLD-131, CLD-132, CLD-133, CLD-185, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-342, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-126, SEC-152, SEC-153, SEC-154, SEC-180, SEC-181, SEC-190, NET-020, NET-110, NET-185, SVC-040, SVC-041, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-130, CTL-815, AIP-201, INF-060]
+  after: [FND-011, FND-020, FND-045, CLD-076, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-149, SOV-342, SEC-060, SEC-126, SEC-153, SEC-154, SEC-180, SEC-181, SVC-137, SVC-161, SVC-220, CTL-815, AIP-201, INF-060]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - platform/flux/chart/Chart.yaml
@@ -29379,7 +29379,7 @@ packages:
   area: CMP
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CMP-010]
@@ -29585,7 +29585,7 @@ packages:
   area: CMP
   epic: null
   type: refactor
-  wave: W1a
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: []
@@ -29624,7 +29624,7 @@ packages:
   area: CMP
   epic: null
   type: refactor
-  wave: W1a
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CMP-020, CMP-030]
@@ -29965,7 +29965,7 @@ packages:
   area: CMP
   epic: CMP-060
   type: fix
-  wave: W1a
+  wave: W0
   size: XS
   lane: CHARTS
   depends_on: [CMP-012, CMP-014, CMP-020]
@@ -30003,7 +30003,7 @@ packages:
   area: CMP
   epic: CMP-060
   type: refactor
-  wave: W1a
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [CMP-014, CMP-016, CMP-032, CMP-058, CMP-S1]
@@ -30267,7 +30267,7 @@ packages:
   area: CMP
   epic: CMP-060
   type: fix
-  wave: W1a
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [CMP-061]
@@ -30351,7 +30351,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [CMP-066, FND-151, SEC-275]
-  after: [FND-011, SVC-040, SVC-041, CMP-024, CMP-042, CMP-081, CMP-091]
+  after: [FND-011, CMP-024, CMP-042, CMP-081, CMP-091]
   touches:
   - platform/kyverno/chart/Chart.yaml
   - platform/kyverno/chart/values.yaml
@@ -30568,7 +30568,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CMP-036, CMP-073, SOV-150, SOV-240, SOV-151]
-  after: [SVC-040, CTL-345]
+  after: [CTL-345]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go
   - products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce_test.go
@@ -33501,7 +33501,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-302]
-  after: [FND-011, BSS-020, BSS-141]
+  after: [FND-011, FND-063, BSS-020, BSS-141]
   touches:
   - products/chargeback/chart/tests/standalone-profile.sh
   - products/chargeback/internal/federation/standalone_integration_test.go
@@ -33771,7 +33771,7 @@ packages:
   area: AIP
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [AIP-040]
@@ -33998,7 +33998,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: fix
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [AIP-020]
@@ -34049,7 +34049,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: fix
-  wave: W2
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [AIP-108]
@@ -34095,7 +34095,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: fix
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [AIP-102]
@@ -34128,7 +34128,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: fix
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [AIP-103]
@@ -34163,7 +34163,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: fix
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [AIP-104]
@@ -34205,7 +34205,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-105, FND-032, SEC-190, SEC-211, SVC-160, AIP-115, SEC-192, SEC-201, AIP-109]
@@ -34290,7 +34290,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: delete
-  wave: W2
+  wave: W0
   size: S
   lane: CHARTS
   depends_on: [AIP-101]
@@ -34351,7 +34351,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: delete
-  wave: W2
+  wave: W0
   size: XS
   lane: SUBSTRATE
   depends_on: []
@@ -34384,7 +34384,7 @@ packages:
   area: AIP
   epic: AIP-110
   type: refactor
-  wave: W1c
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [AIP-040, CTL-045, CTL-332]
@@ -34433,7 +34433,7 @@ packages:
   area: AIP
   epic: AIP-110
   type: fix
-  wave: W2
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [AIP-111]
@@ -34465,7 +34465,7 @@ packages:
   area: AIP
   epic: AIP-110
   type: refactor
-  wave: W2
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [AIP-112]
@@ -34503,7 +34503,7 @@ packages:
   area: AIP
   epic: AIP-110
   type: refactor
-  wave: W2
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: [AIP-113]
@@ -34533,7 +34533,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: fix
-  wave: W2
+  wave: W0
   size: XS
   lane: SUBSTRATE
   depends_on: []
@@ -34567,7 +34567,7 @@ packages:
   area: AIP
   epic: AIP-100
   type: new
-  wave: W2
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [AIP-106]
@@ -34619,7 +34619,7 @@ packages:
   area: AIP
   epic: null
   type: new
-  wave: W1a
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-025, CTL-035, CTL-045, FND-032, FND-151]
@@ -34686,7 +34686,7 @@ packages:
   area: AIP
   epic: null
   type: test
-  wave: W2
+  wave: W0
   size: S
   lane: GATE
   depends_on: [AIP-120, FND-032, AIP-114]
@@ -34719,7 +34719,7 @@ packages:
   area: AIP
   epic: null
   type: test
-  wave: W2
+  wave: W0
   size: S
   lane: GATE
   depends_on: [AIP-130]
@@ -34797,7 +34797,7 @@ packages:
   area: AIP
   epic: null
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-010, AIP-106, AIP-116, AIP-120, CTL-300, SVC-160, AIP-114, AIP-131]
@@ -34885,7 +34885,7 @@ packages:
   area: AIP
   epic: null
   type: refactor
-  wave: W4
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [AIP-010, AIP-113, AIP-140]
@@ -35054,7 +35054,7 @@ packages:
   area: AIP
   epic: null
   type: fix
-  wave: W1a
+  wave: W0
   size: S
   lane: CONTROL
   depends_on: []
@@ -37750,7 +37750,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [CLD-175, INF-220]
-  after: [CLD-075, FND-011, CLD-092, SVC-040, SVC-041, CMP-086, CMP-095]
+  after: [CLD-075, FND-011, CLD-092, CMP-086, CMP-095]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/virtualmachine.yaml
   - platform/crossplane-claims/chart/values.yaml
@@ -37818,7 +37818,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-035, CTL-160, INF-230]
-  after: [SOV-760, SVC-040, CTL-130, CTL-231, CTL-232, CTL-345, CMP-081, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [CTL-345, CMP-081, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/register.go
   - products/catalyst/bootstrap/api/internal/machines/routes/images.go
@@ -37847,7 +37847,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [CLD-080, INF-170, INF-175, INF-240, INF-250, SVC-180]
-  after: [CLD-092, CLD-123, CMP-024, CMP-042, CMP-061, CMP-081, CMP-091]
+  after: [CLD-092, CLD-123, CMP-024, CMP-042, CMP-081, CMP-091]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/kinds.ts
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/VirtualMachinesPage.tsx
@@ -38215,7 +38215,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-320, INF-440, INF-450]
-  after: [SOV-760, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-061, CMP-081, CMP-091, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/runs.go
   - products/catalyst/bootstrap/api/internal/machines/routes/runs_test.go
@@ -38247,7 +38247,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [INF-330, INF-455, SEC-190]
-  after: [FND-011, SOV-760, SEC-180, SEC-181, SEC-196, SEC-225, SEC-254, SEC-259, CTL-231, CTL-232, CTL-345, CMP-081, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-140, ACC-105, ACC-109]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-225, SEC-254, SEC-259, CTL-345, CMP-081, BSS-040, AIP-160, AIP-227, AIP-270, INF-140, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/operations/enrol.go
   - products/machine-runner/content/playbooks/enrol.yml
@@ -38280,7 +38280,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-174, INF-240, INF-250, INF-330]
-  after: [FND-011, SOV-760, CTL-231, CTL-232, CTL-345, CMP-081, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [FND-011, CTL-345, CMP-081, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - infra/providers/huawei/day2/virtualmachine/**
   - infra/providers/local/day2/virtualmachine/**
@@ -38380,7 +38380,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [INF-135, INF-175, INF-455]
-  after: [SOV-760, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-061, CMP-081, CMP-091, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/intent.go
   - products/catalyst/bootstrap/api/internal/machines/routes/intent_test.go
@@ -38561,7 +38561,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [INF-510, INF-512, INF-513]
-  after: [SOV-760, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-061, CMP-081, CMP-091, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/kill.go
   - products/catalyst/bootstrap/api/internal/machines/routes/kill_test.go
@@ -38620,7 +38620,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [INF-515]
-  after: [FND-072, CLD-076, SEC-073, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
+  after: [CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -38646,7 +38646,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [INF-135, INF-490]
-  after: [FND-011, CLD-030, CLD-106, SOV-035, SOV-322, SEC-060, SEC-212, NET-080, SVC-190, SVC-205, CTL-333, BSS-040, AIP-120, AIP-153]
+  after: [FND-011, CLD-030, CLD-106, SOV-035, SOV-322, SEC-060, SEC-212, SVC-190, SVC-205, CTL-333, BSS-040]
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
@@ -39312,7 +39312,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-010, INF-230]
-  after: [MIG-020, FND-102, FND-193, FND-203, SOV-322, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-322, SVC-040, SVC-041, SVC-159, SVC-162, SVC-164, SVC-166, SVC-170, SVC-270, SVC-275, CTL-346, CTL-347, AIP-070, AIP-106, AIP-116, AIP-140, AIP-221, INF-040, INF-050, INF-110, INF-120, INF-160, PRD-304]
+  after: [MIG-020, FND-102, FND-203, SOV-322, SEC-104, SEC-105, NET-040, NET-221, NET-322, SVC-162, SVC-164, SVC-166, SVC-275, CTL-346, CTL-347, AIP-070, AIP-221, INF-050, INF-110, INF-120, INF-160]
   touches:
   - products/vm-migration/go.mod
   - products/vm-migration/go.sum
@@ -39344,7 +39344,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-101, SVC-170]
-  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-193, FND-203, SOV-322, SEC-103, SEC-104, SEC-105, SEC-200, NET-040, NET-221, NET-222, NET-322, SVC-060, SVC-162, SVC-164, SVC-166, SVC-220, SVC-270, SVC-275, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-106, AIP-116, AIP-140, AIP-221, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-050, ACC-103, PRD-201, PRD-304]
+  after: [SVC-040, FND-102, SVC-041, FND-011, FND-099, FND-203, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-221, NET-222, NET-322, SVC-162, SVC-164, SVC-166, SVC-220, SVC-275, SVC-360, CTL-346, CTL-347, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, AIP-070, AIP-221, INF-050, INF-110, INF-120, INF-130, INF-133, INF-135, INF-140, INF-160, ACC-050]
   touches:
   - products/vm-migration/chart/Chart.yaml
   - products/vm-migration/chart/values.yaml
@@ -39384,7 +39384,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-101]
-  after: [SVC-040]
+  after: []
   touches:
   - products/vm-migration/cmd/vmcopy/**
   - products/vm-migration/internal/reader/**
@@ -39416,7 +39416,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-111, MIG-060, MIG-050]
-  after: [FND-061, FND-025, SVC-040]
+  after: [FND-061, FND-025]
   touches:
   - products/vm-migration/Containerfile.worker
   - products/vm-migration/internal/convert/**
@@ -39447,7 +39447,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-101, MIG-111]
-  after: [MIG-020, SVC-040]
+  after: [MIG-020]
   touches:
   - products/vm-migration/internal/source/**
   - products/vm-migration/internal/vsphere/**
@@ -39477,7 +39477,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-112, MIG-113, MIG-020]
-  after: [SVC-040]
+  after: []
   touches:
   - products/vm-migration/internal/reader/vddk/**
   - products/vm-migration/cmd/vmcopy/sync.go
@@ -39776,7 +39776,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-123, CTL-300, CTL-320]
-  after: [CTL-045, FND-088, FND-204, AIP-111, ACC-103]
+  after: [CTL-045, FND-088, FND-204]
   touches:
   - products/vm-migration/internal/hooks/**
   - products/vm-migration/internal/events/**
@@ -39866,7 +39866,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [MIG-131, MIG-132, MIG-114, MIG-127, FND-141]
-  after: [INF-310, FND-035, FND-036, FND-075, FND-161, CLD-094, AIP-135]
+  after: [INF-310, FND-035, CLD-094, AIP-135]
   touches:
   - tests/acceptance/sovereign/internal/suite/check_migration_warm_linux.go
   - tests/acceptance/sovereign/internal/suite/check_migration_warm_linux_test.go
@@ -39925,7 +39925,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-101, MIG-040]
-  after: [SVC-040]
+  after: []
   touches:
   - products/vm-migration/cmd/l2relay/**
   - products/vm-migration/internal/relay/**
@@ -39981,7 +39981,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-145, MIG-146, MIG-126, SEC-250]
-  after: [SEC-095, FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-221, SEC-223, SEC-235, SEC-236, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345]
+  after: [SEC-095, FND-011, SOV-143, SOV-310, SOV-322, SOV-323, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-221, SEC-223, SEC-235, SEC-236, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345]
   touches:
   - products/vm-migration/internal/controller/extension/**
   - products/vm-migration/internal/controller/maps/**
@@ -40078,7 +40078,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-141, MIG-060]
-  after: [FND-061, SVC-040]
+  after: [FND-061]
   touches:
   - products/vm-migration/internal/relay/control/**
   - products/vm-migration/cmd/l2relay/run.go
@@ -40138,7 +40138,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-126, CTL-110, CTL-120, CTL-160, CTL-035, SEC-190]
-  after: [CTL-045, SOV-180, SOV-181, SOV-760, NET-071, CTL-038, CTL-039, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [CTL-045, SOV-181, NET-071, CTL-038, CTL-039, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/migration/**
   - products/catalyst/bootstrap/api/cmd/api/routes*.go
@@ -40168,7 +40168,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [MIG-151, CTL-360, MIG-102]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/sources/**
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/plans/**
@@ -40197,7 +40197,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [MIG-152]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/migrations/**
   - products/catalyst/bootstrap/ui/src/app/router.tsx
@@ -40224,7 +40224,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [MIG-147, MIG-153]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/extensions/**
   - products/catalyst/bootstrap/ui/src/app/router.tsx
@@ -40341,7 +40341,7 @@ packages:
   size: M
   lane: CONTRACTS
   depends_on: [MIG-126, MIG-151, MIG-156]
-  after: [FND-011, FND-099, SOV-760, CTL-231, CTL-232, CTL-345, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-103, ACC-109]
+  after: [FND-011, FND-099, CTL-345, CTL-815, CMP-041, CMP-042, CMP-081, CMP-087, BSS-040, AIP-160, AIP-227, AIP-270, INF-110, INF-130, INF-133, INF-135, INF-140, ACC-109]
   touches:
   - products/vm-migration/api/v1alpha1/migrationwave_types.go
   - products/vm-migration/api/v1alpha1/migration_types.go
@@ -40383,7 +40383,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-133, MIG-144]
-  after: [FND-072, CLD-076, SOV-010, SEC-073, SEC-110, SEC-126, SEC-180, SEC-181, SVC-137, SVC-162, CTL-815, BSS-020]
+  after: [CLD-076, SOV-010, SEC-110, SEC-126, SEC-180, SEC-181, SVC-137, SVC-162, CTL-815, BSS-020]
   touches:
   - docs/RUNBOOKS.md
   - docs/STATUS.md
@@ -40716,7 +40716,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: delete
-  wave: W2
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [CTL-035, CTL-232, CTL-233]
@@ -40755,7 +40755,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: delete
-  wave: W2
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-020, ACC-060, ACC-101]
@@ -40810,7 +40810,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-102, CTL-045, CTL-300, CTL-320, SVC-170]
@@ -40881,7 +40881,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-030, ACC-103, ACC-105, ACC-106, NET-163, SEC-211, SEC-250]
@@ -40934,7 +40934,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [ACC-030, ACC-103, SEC-190, SEC-211, SEC-250]
@@ -40976,7 +40976,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-103]
@@ -41021,7 +41021,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-020, ACC-104, ACC-108, CTL-320, FND-161, NET-163]
@@ -41067,7 +41067,7 @@ packages:
   area: ACC
   epic: ACC-100
   type: new
-  wave: W2
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [ACC-104, NET-150, NET-170]
@@ -41148,7 +41148,7 @@ packages:
   area: ACC
   epic: ACC-110
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [ACC-030, ACC-107, SVC-270]
@@ -41191,7 +41191,7 @@ packages:
   area: ACC
   epic: ACC-110
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [ACC-111]
@@ -41383,11 +41383,11 @@ packages:
   area: ACC
   epic: ACC-130
   type: new
-  wave: W2
+  wave: W0
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-141, CLD-076, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SVC-137, CTL-815, INF-160]
+  after: [FND-011, FND-064, CLD-076, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-200, SEC-225, SEC-254, SEC-259, SVC-137, CTL-815, INF-160]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -41487,7 +41487,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [ACC-133, CMP-121]
-  after: [FND-141, CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
+  after: [FND-064, FND-141, CLD-076, SEC-126, SEC-180, SEC-181, SVC-137, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -42281,7 +42281,7 @@ packages:
   area: PRD
   epic: null
   type: spike
-  wave: W3
+  wave: W0
   size: M
   lane: SPIKE
   depends_on: []
@@ -42588,7 +42588,7 @@ packages:
   area: PRD
   epic: PRD-200
   type: refactor
-  wave: W4
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [PRD-030, PRD-080, SVC-170]
@@ -42853,7 +42853,7 @@ packages:
   area: PRD
   epic: PRD-200
   type: test
-  wave: W4
+  wave: W0
   size: M
   lane: GATE
   depends_on: [FND-032, FND-038]
@@ -42891,7 +42891,7 @@ packages:
   area: PRD
   epic: PRD-200
   type: new
-  wave: W4
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [AIP-140, AIP-145, FND-011, FND-035, PRD-201, PRD-207, PRD-212, SEC-211, SOV-110, SOV-760]
@@ -42928,7 +42928,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [AIP-170, AIP-202, AIP-270, CTL-160, CTL-162, CTL-415, NET-170, NET-190, NET-191, PRD-205, PRD-206, PRD-208, PRD-211, SEC-205, SEC-213, SVC-260, SVC-270, SVC-320]
-  after: [FND-011, PRD-304, PRD-501, PRD-508]
+  after: [FND-011, PRD-501, PRD-508]
   touches:
   - products/cortex/blueprint.yaml
   - products/cortex/chart/**
@@ -43018,7 +43018,7 @@ packages:
   area: PRD
   epic: PRD-200
   type: fix
-  wave: W4
+  wave: W0
   size: XS
   lane: CHARTS
   depends_on: [NET-150, NET-163]
@@ -43080,7 +43080,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [PRD-210, PRD-308, SEC-140, SEC-192]
-  after: [PRD-304, PRD-501]
+  after: [PRD-501]
   touches:
   - products/cortex/cmd/cortex-fetch/**
   - products/cortex/internal/httpapi/**
@@ -43137,7 +43137,7 @@ packages:
   area: PRD
   epic: PRD-300
   type: test
-  wave: W4
+  wave: W0
   size: M
   lane: CHARTS
   depends_on: [PRD-030, PRD-080, SVC-170]
@@ -43218,7 +43218,7 @@ packages:
   area: PRD
   epic: PRD-300
   type: new
-  wave: W4
+  wave: W0
   size: S
   lane: SUBSTRATE
   depends_on: [AIP-145, FND-011, FND-038, PRD-208, PRD-212, PRD-304, SOV-110, SOV-760]
@@ -43252,11 +43252,11 @@ packages:
   area: PRD
   epic: PRD-300
   type: test
-  wave: W4
+  wave: W0
   size: XS
   lane: GATE
   depends_on: [PRD-306]
-  after: [FND-141]
+  after: []
   touches:
   - .github/workflows/release-train.yaml
   resources: []
@@ -43282,7 +43282,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-035, CTL-045, PRD-210, SEC-192]
-  after: [SOV-181, NET-071, CTL-038, CTL-039, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, BSS-040, AIP-160, AIP-227, ACC-109]
+  after: [SOV-181, NET-071, CTL-038, CTL-039, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, BSS-040, AIP-160, AIP-227, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/usercredential/**
   - products/catalyst/bootstrap/api/cmd/api/routes_usercredential.go
@@ -43311,7 +43311,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-202, PRD-030, PRD-090, SVC-170]
-  after: [FND-011, PRD-203, PRD-304, PRD-501]
+  after: [FND-011, PRD-203, PRD-501]
   touches:
   - platform/gpu-runtime/**
   - scripts/check-products.py
@@ -43371,7 +43371,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-175, FND-011, FND-032, PRD-401, PRD-404, SOV-110, SOV-760]
-  after: [FND-193, FND-203, SOV-151, SOV-175, SOV-310, SOV-322, SOV-761, SEC-104, SEC-218, SEC-221, SEC-235, SEC-236, SEC-257, SEC-341, NET-040, NET-110, SVC-275, CTL-041, CTL-346, AIP-116, INF-050, INF-160]
+  after: [FND-203, SOV-151, SOV-175, SOV-310, SOV-322, SOV-761, SEC-104, SEC-218, SEC-221, SEC-235, SEC-236, SEC-257, SEC-341, NET-040, SVC-275, CTL-041, CTL-346, INF-050, INF-160]
   touches:
   - clusters/_template/bootstrap-kit/84-bp-gpu-runtime.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -43672,7 +43672,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [CTL-160, CTL-162, CTL-415, FND-035, NET-170, NET-171, NET-190, NET-191, NET-195, NET-196, PRD-050, PRD-502, PRD-504, PRD-505, PRD-506, SEC-205, SEC-211, SEC-290, SVC-320]
-  after: [PRD-800, PRD-513, FND-011, PRD-203, PRD-304]
+  after: [PRD-800, PRD-513, FND-011, PRD-203]
   touches:
   - products/fingate/blueprint.yaml
   - products/fingate/chart/**
@@ -44049,7 +44049,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-604, PRD-605]
-  after: [FND-011, PRD-201, PRD-203]
+  after: [FND-011, PRD-203]
   touches:
   - products/fingate/blueprint.yaml
   - products/fingate/chart/**
@@ -44079,7 +44079,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-510, SEC-190]
-  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-310, INF-160, ACC-105]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, INF-160]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
