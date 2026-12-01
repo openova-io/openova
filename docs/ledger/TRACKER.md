@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T04:15:02Z` |
+| Last refreshed | `2026-12-01T04:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T04:23 | [#9424](https://github.com/openova-io/openova/pull/9424) | #7087 | docs(ledger): plan update |
 | 2026-12-01T03:41 | [#9419](https://github.com/openova-io/openova/pull/9419) | #9400 | fix(release): the first-party image list takes a digest pin  |
 | 2026-12-01T03:32 | [#9418](https://github.com/openova-io/openova/pull/9418) | #7087 | docs(ledger): plan update |
 | 2026-12-01T03:32 | [#9417](https://github.com/openova-io/openova/pull/9417) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
+| 2026-12-01T04:19 | [#9414](https://github.com/openova-io/openova/pull/9414) | ci: a failed chart dependency download is retried and no lon |  |
 | 2026-12-01T02:15 | [#9413](https://github.com/openova-io/openova/pull/9413) | #9411 | chore: remove kubectl and helm from the API image (CTL-032) |
 | 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:10 | [#9410](https://github.com/openova-io/openova/pull/9410) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-30T21:22 | [#9386](https://github.com/openova-io/openova/pull/9386) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:11 | [#9384](https://github.com/openova-io/openova/pull/9384) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
-| 2026-11-30T20:01 | [#9380](https://github.com/openova-io/openova/pull/9380) | #7087 | docs(ledger): plan update |
-| 2026-11-30T21:11 | [#9379](https://github.com/openova-io/openova/pull/9379) | #9356 | fix(trivy): scanner operator 0.36.1 from the upstream chart  |
 
 ---
 
