@@ -328,7 +328,7 @@ checks:
   asserts: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
   implementation: tests/acceptance/sovereign/internal/suite/check_aip_g05.go
   implemented_by: AIP-131
-  delivered_by: AIP-320
+  delivered_by: AIP-321
 - id: AIP-G06
   title: Simulation back end installed, truthful and fenced
   owner: AIP
