@@ -16,7 +16,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. Stateless auth bridge (G91/G112/G113
+  #   A=Active, B=Passive. Stateless auth bridge (G91/G112/G113
   #   chain). Secrets via External-Secrets / openbao — no per-Pod state.
   #   Switchover: bp-continuum DNS flip.
   topology:
@@ -33,16 +33,16 @@ spec:
           mechanism: none
         placement:
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # internal-only — reconciler runs cluster-wide; no exposed HTTP surface.

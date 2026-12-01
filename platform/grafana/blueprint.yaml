@@ -36,16 +36,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   endpoints:

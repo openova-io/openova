@@ -114,9 +114,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── Endpoints ──────────────────────────────────────────────────────────
   # Dragonfly has no operator-facing public endpoint by default. The Manager

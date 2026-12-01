@@ -144,10 +144,10 @@ spec:
         replication:
           backend: cnpg-pair
         placement:
-          tier: rtz
+          tier: ""
       singleton:
         placement:
-          tier: rtz
+          tier: ""
 ---
 # hostnameTemplate names {{.InstanceID}}, which resolveHostnameTemplate has
 # NEVER implemented — it substitutes only SovereignFQDN / OrgSlug / AppName /
@@ -174,3 +174,88 @@ spec:
       port: 443
       protocol: https
       tls: true
+---
+# NET-227 — the narrowed fields. Each document below is valid but for ONE
+# value a retired tier gave it, so its rejection is attributable to the
+# narrowed enum or pattern alone.
+# A cluster identifier keeps its region only: the prefixed form rtz-A is
+# refused by the pattern ^[A-Z0-9]+$.
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-bad-prefixed-cluster-id
+spec:
+  version: 1.0.0
+  card:
+    title: cluster identifier with a tier prefix
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [rtz-A]
+          roles:
+            rtz-A: singleton
+---
+# NET-227 — a topology placement tier other than the empty string.
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-bad-placement-tier
+spec:
+  version: 1.0.0
+  card:
+    title: topology placement with a retired tier
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: rtz
+          clusters: [A]
+          roles:
+            A: singleton
+---
+# NET-227 — placementSchema.vcluster naming a retired tier vCluster.
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-bad-placementschema-vcluster
+spec:
+  version: 1.0.0
+  card:
+    title: placementSchema with a retired tier
+  placementSchema:
+    modes: [singleton]
+    default: singleton
+    vcluster: mgmt
+---
+# NET-227 — defaultPlacement.vcluster naming a retired tier vCluster.
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-bad-defaultplacement-vcluster
+spec:
+  version: 1.0.0
+  card:
+    title: defaultPlacement with a retired tier
+  defaultPlacement:
+    vcluster: dmz
+---
+# NET-227 — allowedPlacements naming a retired tier vCluster.
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-bad-allowedplacements-tier
+spec:
+  version: 1.0.0
+  card:
+    title: allowedPlacements with a retired tier
+  allowedPlacements: [host, rtz]

@@ -27,9 +27,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
     - name: ns1
       hostnameTemplate: "ns1.{{.SovereignFQDN}}"

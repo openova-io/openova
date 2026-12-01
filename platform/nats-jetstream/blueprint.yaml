@@ -17,7 +17,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. Within mgmt: 3-node JetStream cluster
+  #   A=Active, B=Passive. Within mgmt: 3-node JetStream cluster
   #   (Raft). Cross-cluster: NATS leaf-node tunnel only — streams NOT
   #   replicated by default. Switchover: bp-continuum leaf-node retarget +
   #   DNS flip; in-flight messages on lost region drop unless stream.mirror
@@ -39,16 +39,16 @@ spec:
           rpoSeconds: 30
         placement:
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # internal-only — `nats://nats:4222` from in-cluster clients.

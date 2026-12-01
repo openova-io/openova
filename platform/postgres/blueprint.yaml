@@ -248,9 +248,9 @@ spec:
         placement:
           tier: ''
           clusters:
-            - rtz-A
+            - A
           roles:
-            rtz-A: singleton
+            A: singleton
       active-hot-standby:
         replication:
           backend: cnpg-pair
@@ -263,11 +263,11 @@ spec:
         placement:
           tier: ''
           clusters:
-            - rtz-A
-            - rtz-B
+            - A
+            - B
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
   # ── multiInstance — N data-instances per Org ────────────────────────
   # Each install of bp-postgres is a distinct data instance (gitea-pg,
   # harbor-pg, a shared shared-pg, …). Catalog cards show the instance

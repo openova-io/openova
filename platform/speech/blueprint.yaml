@@ -87,6 +87,6 @@ spec:
         placement:
           tier: ''
           clusters:
-          - rtz-A
+          - A
           roles:
-            rtz-A: singleton
+            A: singleton

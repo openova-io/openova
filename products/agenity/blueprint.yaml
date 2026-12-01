@@ -90,14 +90,14 @@ spec:
           # '' (host-native, no vCluster pivot); a non-empty tier resolves
           # through the controller's VClusterPlacements and the rendered HR
           # is upserted into the removed `rtz` namespace → `namespaces "rtz"
-          # not found` (Degraded). The `rtz-A` cluster ID is the
+          # not found` (Degraded). The `A` cluster ID is the
           # region-cluster designator (kept for the region pin), NOT a
           # vCluster name.
           tier: ''
           clusters:
-            - rtz-A
+            - A
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
     - name: console
       hostnameTemplate: agenity.{{.OrgDomain}}

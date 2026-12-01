@@ -110,6 +110,14 @@ spec:
                       buildingBlock:
                         type: string
                         enum: [rtz, dmz, mgt]
+                        description: |
+                          DEPRECATED, optional. A name of the retired zone
+                          model; the organization-controller no longer writes
+                          it (NET-226) and it places nothing. Kept, with its
+                          values, so that a stored Environment that carries it
+                          stays admitted. The only reader left is the
+                          host-cluster name the environment-controller derives
+                          when hostCluster is empty.
                       hostCluster:
                         type: string
                         description: |

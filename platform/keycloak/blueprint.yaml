@@ -46,7 +46,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. KC realm config + sessions in PG
+  #   A=Active, B=Passive. KC realm config + sessions in PG
   #   replicated via bp-cnpg-pair sync (remote_apply); user sessions are
   #   JWT (stateless on KC). Switchover: PG promote → KC pod on standby is
   #   already running → DNS flip auth.<sov> (~30s TTL).
@@ -74,18 +74,18 @@ spec:
           # application-controller fan-out, which resolved `tier: mgmt` → host
           # ns `mgmt` (now absent) → `namespaces "mgmt" not found` and never
           # reached the Continuum producer. Host placement = empty tier; keep
-          # the mgmt-A/-B region designators. Mirrors #4375/#4379.
+          # the A/B region designators. Mirrors #4375/#4379.
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   endpoints:

@@ -61,18 +61,18 @@ spec:
         placement:
           tier: ''
           clusters:
-            - mgmt-A
-            - mgmt-B
+            - A
+            - B
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
           clusters:
-            - mgmt-A
+            - A
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
     - name: ui
       hostnameTemplate: netbird.{{.SovereignFQDN}}

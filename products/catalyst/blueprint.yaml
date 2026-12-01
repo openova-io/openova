@@ -25,7 +25,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. CRDs in etcd + PG state replicated via
+  #   A=Active, B=Passive. CRDs in etcd + PG state replicated via
   #   bp-cnpg-pair (etcd-backed via catalyst-api PG); deployments are
   #   reconcilable from Git. Switchover: bp-continuum flips PowerDNS for
   #   console.<sov> + api.<sov>; standby promotes once CNPG primary flips.
@@ -52,16 +52,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # The umbrella exposes two operator-facing endpoints — the console SPA

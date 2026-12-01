@@ -36,19 +36,11 @@ spec:
         placement:
           tier: ''
           clusters:
-            - mgmt-A
-            - mgmt-B
-            - dmz-A
-            - dmz-B
-            - rtz-A
-            - rtz-B
+            - A
+            - B
           roles:
-            mgmt-A: singleton
-            mgmt-B: singleton
-            dmz-A: singleton
-            dmz-B: singleton
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints: []
   multiInstance:
     enabled: false

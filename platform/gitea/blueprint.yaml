@@ -27,7 +27,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. Postgres via bp-cnpg-pair sync; Git
+  #   A=Active, B=Passive. Postgres via bp-cnpg-pair sync; Git
   #   blobs land on SeaweedFS S3 mirrored cross-region (async, ~seconds).
   #   Switchover: bp-continuum PG demote/promote + PowerDNS flip for
   #   gitea.<sov> (30s TTL); Git push paused ~5s.
@@ -55,18 +55,18 @@ spec:
           # application-controller fan-out, which resolved `tier: mgmt` → host
           # ns `mgmt` (now absent) → `namespaces "mgmt" not found` and never
           # reached the Continuum producer. Host placement = empty tier; keep
-          # the mgmt-A/-B region designators. Mirrors #4375/#4379.
+          # the A/B region designators. Mirrors #4375/#4379.
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   endpoints:

@@ -13,6 +13,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/core/controllers/internal/clusterregistry"
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 )
 
@@ -1040,5 +1041,141 @@ func TestFanoutHRs_SVC140_EveryHRCarriesTheTestStanza(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// NET-227 — the name of a FIRST install. The names below are written as
+// literals, not derived from the code under test: a region given in the bare
+// form (the form of the Blueprint data since NET-227) and in the old form
+// `rtz-<x>` names `<app>-rtz-<x>`, on the short path and on the
+// truncate-and-hash path alike; an identifier stored with another retired
+// prefix keeps its own name. HRNameFor knows no Blueprint.
+func TestHRNameFor_FirstInstallNames(t *testing.T) {
+	for _, c := range []struct{ app, old, bare, want string }{
+		{"demo-pg", "rtz-A", "A", "demo-pg-rtz-a"},
+		{"demo-pg", "rtz-B", "B", "demo-pg-rtz-b"},
+		{"agenity", "rtz-A", "A", "agenity-rtz-a"},
+		{"newapi", "rtz-A", "A", "newapi-rtz-a"},
+		// over 63 characters: the hashed name pinned by the policy suite
+		{seedCleanupLongApp, "rtz-A", "A", "marketing-site-of-the-acme-trading-company-in-muscat-oman-7a7c1"},
+	} {
+		if got := HRNameFor(c.app, c.old); got != c.want {
+			t.Errorf("HRNameFor(%q, %q) = %q, want %q", c.app, c.old, got, c.want)
+		}
+		if got := HRNameFor(c.app, c.bare); got != c.want {
+			t.Errorf("HRNameFor(%q, %q) = %q, want %q", c.app, c.bare, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		r    clusterregistry.Region
+		want string
+	}{{clusterregistry.RegionA, "demo-pg-rtz-a"}, {clusterregistry.RegionB, "demo-pg-rtz-b"}} {
+		id := clusterregistry.ClusterID{Region: c.r}.String()
+		if got := HRNameFor("demo-pg", id); got != c.want {
+			t.Errorf("HRNameFor(demo-pg, %q) = %q, want %q", id, got, c.want)
+		}
+	}
+	for _, c := range []struct{ cluster, want string }{{"mgmt-B", "obs-prod-mgmt-b"}, {"dmz-A", "obs-prod-dmz-a"}, {"x", "obs-prod-x"}} {
+		if got := HRNameFor("obs-prod", c.cluster); got != c.want {
+			t.Errorf("HRNameFor(obs-prod, %q) = %q, want %q", c.cluster, got, c.want)
+		}
+	}
+}
+
+// NET-227 — a release keeps the name it HAS. FanoutInputs.Existing holds the
+// names the Application recorded per region; the fan-out keeps a recorded
+// name of THIS Application in THIS cluster's letter (`<app>-(rtz|mgmt|dmz)-
+// <letter>`, short or hashed), and only a first install gets `<app>-rtz-<x>`.
+// The dependsOn edge keeps the consumer's token (HRNameFor of the backing).
+func TestFanoutHRs_ExistingReleaseKeepsItsName(t *testing.T) {
+	regionFor := func(cluster string) string {
+		k, ok := clusterregistry.Position(cluster)
+		if !ok || k > 1 {
+			return ""
+		}
+		return []string{testRegionA, testRegionB}[k]
+	}
+	long := seedCleanupLongApp
+	longMgmtA := HRNameFor(long, "mgmt-A")
+	if len(longMgmtA) != HRName63 || longMgmtA == HRNameFor(long, "A") {
+		t.Fatalf("fixture: %q must be a hashed name other than the first-install name", longMgmtA)
+	}
+	for _, c := range []struct {
+		why      string
+		app      string
+		clusters []string
+		existing map[string][]string
+		want     []string
+	}{
+		{"first install: nothing recorded", "newapi", []string{"A", "B"}, nil,
+			[]string{"newapi-rtz-a", "newapi-rtz-b"}},
+		{"a recorded mgmt- name is kept in each region", "newapi", []string{"A", "B"},
+			map[string][]string{testRegionA: {"newapi-mgmt-a"}, testRegionB: {"newapi-mgmt-b"}},
+			[]string{"newapi-mgmt-a", "newapi-mgmt-b"}},
+		{"a region with no recorded release is a first install", "newapi", []string{"A", "B"},
+			map[string][]string{testRegionA: {"newapi-mgmt-a"}},
+			[]string{"newapi-mgmt-a", "newapi-rtz-b"}},
+		{"rule (i): several recorded tiers of one region keep the rtz- one", "cilium", []string{"A", "B"},
+			map[string][]string{testRegionA: {"cilium-mgmt-a", "cilium-dmz-a", "cilium-rtz-a"}, testRegionB: {"cilium-dmz-b", "cilium-mgmt-b", "cilium-rtz-b"}},
+			[]string{"cilium-rtz-a", "cilium-rtz-b"}},
+		{"rule (i) without an rtz- name: mgmt- before dmz-", "cilium", []string{"A"},
+			map[string][]string{testRegionA: {"cilium-dmz-a", "cilium-mgmt-a"}},
+			[]string{"cilium-mgmt-a"}},
+		{"rule (ii): another Application's name is not kept", "newapi", []string{"A"},
+			map[string][]string{testRegionA: {"newapi2-mgmt-a", "other-mgmt-a"}},
+			[]string{"newapi-rtz-a"}},
+		{"rule (ii): another letter is not kept", "newapi", []string{"A", "B"},
+			map[string][]string{testRegionA: {"newapi-mgmt-b"}, testRegionB: {"newapi-mgmt-a"}},
+			[]string{"newapi-rtz-a", "newapi-rtz-b"}},
+		{"rule (ii): an arbitrary name is not kept", "newapi", []string{"A"},
+			map[string][]string{testRegionA: {"newapi", "newapi-a", "newapi-x-a", "newapi-mgmt-a-1"}},
+			[]string{"newapi-rtz-a"}},
+		{"rule (ii): a name recorded for the other region is not kept", "newapi", []string{"A"},
+			map[string][]string{testRegionB: {"newapi-mgmt-a"}},
+			[]string{"newapi-rtz-a"}},
+		{"a hashed recorded name is kept", long, []string{"A"},
+			map[string][]string{testRegionA: {longMgmtA}},
+			[]string{longMgmtA}},
+		{"an old-form list keeps each own name, never one name twice", "cilium", []string{"mgmt-A", "dmz-A", "rtz-A"},
+			map[string][]string{testRegionA: {"cilium-mgmt-a", "cilium-dmz-a", "cilium-rtz-a"}},
+			[]string{"cilium-mgmt-a", "cilium-dmz-a", "cilium-rtz-a"}},
+		{"an old-form list with one recorded name gives it to its own cluster only", "cilium", []string{"rtz-A", "mgmt-A"},
+			map[string][]string{testRegionA: {"cilium-mgmt-a"}},
+			[]string{"cilium-rtz-a", "cilium-mgmt-a"}},
+	} {
+		roles := map[string]string{}
+		for i, cl := range c.clusters {
+			roles[cl] = RolePassive
+			if i == 0 {
+				roles[cl] = RoleActive
+			}
+		}
+		hrs, err := FanoutHRs(FanoutInputs{
+			RegionFor:    regionFor,
+			AppName:      c.app,
+			AppNamespace: "acme",
+			Topology:     bpv1alpha1.BcpActiveHotStandby,
+			Variant:      &bpv1alpha1.TopologyVariant{Placement: &bpv1alpha1.PlacementSpec{Clusters: c.clusters, Roles: roles}},
+			Chart:        "chart",
+			Existing:     c.existing,
+			DependsOnFor: func(cluster string) []HRDependsOn {
+				return []HRDependsOn{{Name: HRNameFor("shared-pg", cluster), Namespace: "acme"}}
+			},
+		})
+		if err != nil {
+			t.Fatalf("%s: FanoutHRs: %v", c.why, err)
+		}
+		if len(hrs) != len(c.want) {
+			t.Fatalf("%s: %d releases, want %d", c.why, len(hrs), len(c.want))
+		}
+		for i, w := range c.want {
+			if got := hrs[i].GetName(); got != w {
+				t.Errorf("%s: release of %s = %q, want %q", c.why, c.clusters[i], got, w)
+			}
+			deps, _, _ := unstructured.NestedSlice(hrs[i].Object, "spec", "dependsOn")
+			if len(deps) != 1 || deps[0].(map[string]interface{})["name"] != HRNameFor("shared-pg", c.clusters[i]) {
+				t.Errorf("%s: dependsOn of %s = %v, want the consumer's token %q", c.why, c.clusters[i], deps, HRNameFor("shared-pg", c.clusters[i]))
+			}
+		}
 	}
 }

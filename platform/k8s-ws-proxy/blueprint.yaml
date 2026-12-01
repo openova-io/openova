@@ -21,7 +21,7 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md:
-  #   mgmt-A=Active, mgmt-B=Passive. Stateless WebSocket proxy — routing
+  #   A=Active, B=Passive. Stateless WebSocket proxy — routing
   #   comes from Kubernetes API which Catalyst-api supplies. Switchover:
   #   bp-continuum DNS flip; new connections route to standby Pod
   #   immediately, in-flight WS sessions drop.
@@ -39,16 +39,16 @@ spec:
           mechanism: none
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # internal-only — proxied by catalyst-api; not exposed via Gateway.

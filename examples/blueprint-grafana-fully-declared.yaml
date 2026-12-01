@@ -10,7 +10,7 @@
 #   docs/sessions/2026-06-02-per-blueprint-topology-audit.md
 #
 # Per the audit, bp-grafana is a Catalyst-CP tier Blueprint with
-# active-hot-standby across mgmt-A / mgmt-B (PG via bp-cnpg-pair sync;
+# active-hot-standby across regions A / B (PG via bp-cnpg-pair sync;
 # dashboards back-ended by S3 + Loki/Mimir/Tempo replicated cross-region).
 # Singleton override allowed for single-region Sovereigns.
 #
@@ -50,17 +50,17 @@ spec:
           rtoSeconds: 30
           rpoSeconds: 0
         placement:
-          tier: mgmt
-          clusters: [mgmt-A, mgmt-B]
+          tier: ""
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
-          tier: mgmt
-          clusters: [mgmt-A]
+          tier: ""
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   endpoints:

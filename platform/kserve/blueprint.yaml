@@ -37,18 +37,18 @@ spec:
         placement:
           tier: ''
           clusters:
-          - rtz-A
-          - rtz-B
+          - A
+          - B
           roles:
-            rtz-A: active
-            rtz-B: active
+            A: active
+            B: active
       singleton:
         placement:
           tier: ''
           clusters:
-          - rtz-A
+          - A
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: kserve.{{.OrgDomain}}

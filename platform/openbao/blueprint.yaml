@@ -31,11 +31,11 @@ spec:
 
   # ── G117.1: Topology declaration ────────────────────────────────────────
   # Per docs/sessions/2026-06-02-per-blueprint-topology-audit.md +
-  # CORRECTION #3492 (2026-06-15): mgmt-A=Active, mgmt-B=Passive. Within
+  # CORRECTION #3492 (2026-06-15): A=Active, B=Passive. Within
   # cluster: Raft consensus. Cross-cluster: OpenBao OSS has NO perf-replication
   # (Enterprise-only); the real mechanism is a single STRETCHED RAFT cluster —
-  # mgmt-B joins mgmt-A as a NON-VOTER via retry_join_as_non_voter (openbao
-  # discussion #1842), so mgmt-B holds mgmt-A's LIVE KV (RPO≈0) over the same
+  # B joins A as a NON-VOTER via retry_join_as_non_voter (openbao
+  # discussion #1842), so B holds A's LIVE KV (RPO≈0) over the same
   # Cilium ClusterMesh bp-cnpg-pair uses. Switchover (raft-transition): on a
   # region-kill bp-continuum runs the OSS peers.json recovery (write a single-
   # voter peers.json on the survivor + restart its Pod) — `transition-to-primary`
@@ -62,16 +62,16 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ""
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
 
   # ── G117.3: Endpoints ──────────────────────────────────────────────────
   # Per audit: `vault.<sov>` or internal-only. Default to private (mTLS,

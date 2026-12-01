@@ -6,7 +6,7 @@
 # (a) PASSES every real platform/*/blueprint.yaml (minus the documented
 #     scope-removed exemptions), and
 # (b) REJECTS each invalid shape: missing spec.topology (G116), a
-#     non-canonical cluster ID, a missing per-cluster role, and a
+#     cluster ID with the retired tier prefix, a missing per-cluster role, and a
 #     non-canonical BCP key.
 #
 # A gate that only ever goes green is theater — this test fails loudly if
@@ -21,7 +21,7 @@ python3 - << 'PY'
 import json, re, sys, tempfile, os, yaml, jsonschema, pathlib
 
 schema = json.load(open('platform/_schemas/blueprint-topology.json'))
-CLUSTER_RE = re.compile(r'^(mgmt|dmz|rtz)-[AB]$')
+CLUSTER_RE = re.compile(r'^[AB]$')
 VALID_BCP = {"active-active", "active-hot-standby", "active-passive", "singleton"}
 EXEMPT = {"sandbox"}  # mirror GATE_EXEMPT_BLUEPRINTS in the workflow
 
@@ -78,7 +78,7 @@ GOOD_TOPO = {
     "supported": ["singleton"],
     "defaults": {"multi-region": "singleton", "single-region": "singleton"},
     "perTopology": {"singleton": {"placement": {
-        "tier": "rtz", "clusters": ["rtz-A"], "roles": {"rtz-A": "singleton"}}}},
+        "tier": "", "clusters": ["A"], "roles": {"A": "singleton"}}}},
 }
 
 
@@ -100,8 +100,8 @@ def drop_topology(d):
 
 
 def bad_cluster(d):
-    d["spec"]["topology"]["perTopology"]["singleton"]["placement"]["clusters"] = ["hz-fsn-rtz-prod"]
-    d["spec"]["topology"]["perTopology"]["singleton"]["placement"]["roles"] = {"hz-fsn-rtz-prod": "singleton"}
+    d["spec"]["topology"]["perTopology"]["singleton"]["placement"]["clusters"] = ["rtz-A"]
+    d["spec"]["topology"]["perTopology"]["singleton"]["placement"]["roles"] = {"rtz-A": "singleton"}
 
 
 def missing_role(d):
@@ -116,7 +116,7 @@ def bad_bcp_key(d):
 
 
 fail |= red_case("G116-missing-topology", drop_topology)
-fail |= red_case("non-canonical-cluster-id", bad_cluster)
+fail |= red_case("tier-prefixed-cluster-id", bad_cluster)
 fail |= red_case("missing-per-cluster-role", missing_role)
 fail |= red_case("non-canonical-bcp-key", bad_bcp_key)
 
