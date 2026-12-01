@@ -8,9 +8,10 @@ import (
 )
 
 // Evaluator reads one synthetic report of an in-process evaluator: the flat
-// fields policy, rule, result, message, resource.kind, resource.name and
-// namespace of the event's object. No evaluator is registered today; the
-// adapter stays so that one added later is judged like a report.
+// fields policy, rule, result, message, resource.kind, resource.name,
+// namespace, properties and evidence of the event's object. The evidence is
+// the object that proves the verdict (rule B, CMP-111: the backup run); a
+// report without one names the judged object.
 type Evaluator struct{}
 
 // Kinds returns the informer kind of the synthetic reports.
@@ -46,8 +47,22 @@ func (Evaluator) Apply(ev k8scache.Event, r compliance.Resolver) []compliance.Fi
 		Evidence:   compliance.ObjectRef{Kind: kind, Namespace: ns, Name: name},
 		ObservedAt: ev.At,
 	}
+	if ek, _, _ := unstructured.NestedString(obj, "evidence", "kind"); ek != "" {
+		ev := compliance.ObjectRef{Kind: ek}
+		ev.APIVersion, _, _ = unstructured.NestedString(obj, "evidence", "apiVersion")
+		ev.Namespace, _, _ = unstructured.NestedString(obj, "evidence", "namespace")
+		ev.Name, _, _ = unstructured.NestedString(obj, "evidence", "name")
+		f.Evidence = ev
+	}
+	props, _, _ := unstructured.NestedStringMap(obj, "properties")
 	if rule != "" {
-		f.Properties = map[string]string{"rule": rule}
+		if props == nil {
+			props = map[string]string{}
+		}
+		props["rule"] = rule
+	}
+	if len(props) > 0 {
+		f.Properties = props
 	}
 	return []compliance.Finding{f}
 }

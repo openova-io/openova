@@ -599,6 +599,17 @@ rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "databases"]
     verbs: ["get", "list", "watch"]
+  # CMP-111 — rule B of the compliance model reads the backup objects from
+  # the informer cache: the scheduled backups and backups of the database
+  # operator and the schedules, backups and storage locations of the backup
+  # tool. Without this rule their informers are refused and every subject
+  # reads as covered by no schedule. Read-only: the operators write them.
+  - apiGroups: ["postgresql.cnpg.io"]
+    resources: ["scheduledbackups", "backups"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["velero.io"]
+    resources: ["schedules", "backups", "backupstoragelocations"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["dr.openova.io"]
     resources: ["cnpgpairs", "continuums"]
     verbs: ["get", "list", "watch"]

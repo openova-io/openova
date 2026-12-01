@@ -7,12 +7,12 @@
 #
 #   1  the template renders exactly one document: apiVersion
 #      compliance.openova.io/v1alpha1, kind ComplianceModel, name default;
-#   2  spec.checks holds 24 checks, the list of model/checks.yaml verbatim and
+#   2  spec.checks holds 25 checks, the list of model/checks.yaml verbatim and
 #      in its order; every other field of spec but exemptions is
 #      model/model.yaml verbatim;
 #   3  spec.exemptions names the 20 exempt namespaces of values.yaml, each with
 #      the reason and owner of model/exemptions.yaml; kube-system is exempt
-#      from the 18 checks whose values block carries the shared exclude list,
+#      from the 17 checks whose values block carries the shared exclude list,
 #      cnpg from flux-managed alone and trivy-system from flux-managed and
 #      harbor-proxy-pull;
 #   4  a namespace with a reason added to an exclude list joins the exemption
@@ -24,14 +24,15 @@
 #   6  the model names exactly the kyverno checks whose policy the same render installs
 #      (CMP-042, check CMP-G03): in one full render, the ids of the checks of
 #      source kyverno in spec.checks (the two of source trivy-vulnerability,
-#      CMP-091, have no policy) are the names of the validating policies (every
+#      CMP-091, and the two of source evaluator, CMP-111, have no policy)
+#      are the names of the validating policies (every
 #      ValidatingPolicy, and every ClusterPolicy with a validate rule); no
 #      exemption names a check
 #      the model leaves out. It holds for the chart's values (with
 #      forbid-local-path-storage in the model), for the values of the local
 #      provider pack's kit (clusters/_template/providers/local/kit/
 #      policy-values.yaml, which turns forbidLocalPath off: the check is not in
-#      the model, the other 23 are those of model/checks.yaml verbatim and in
+#      the model, the other 24 are those of model/checks.yaml verbatim and in
 #      order), and with each check's values block turned off alone (--set
 #      compliancePolicies.<valuesKey>.enabled=false: the check leaves both).
 #
@@ -66,8 +67,8 @@ trap 'rm -rf "$WORK"' EXIT
 
 # The 20 exempt namespaces of values.yaml today, sorted.
 WANT_NAMESPACES="catalyst,cert-manager,cilium,cilium-gateway,cnpg,crossplane-system,dragonfly,falco,flux-system,ingress,kube-system,kyverno,monitoring,openova-system,org-services,powerdns,powerdns-admin,shared-data,sso-bridge,trivy-system"
-# The 18 checks whose values block carries the shared list complianceDefaultExcludes.
-WANT_SHARED="multi-replica-drainability,pdb-permits-eviction,topology-spread,probes-present,resource-requests,resource-limits,pvc-volume-expansion,hpa-effective,backup-configured,flux-managed,harbor-proxy-pull,image-tag-pinned,prometheus-scrape,otel-injected,runasnonroot-readonlyrootfs,cilium-l7-mtls,networkpolicy-present,secret-not-in-env"
+# The 17 checks whose values block carries the shared list complianceDefaultExcludes.
+WANT_SHARED="multi-replica-drainability,pdb-permits-eviction,topology-spread,probes-present,resource-requests,resource-limits,pvc-volume-expansion,hpa-effective,flux-managed,harbor-proxy-pull,image-tag-pinned,prometheus-scrape,otel-injected,runasnonroot-readonlyrootfs,cilium-l7-mtls,networkpolicy-present,secret-not-in-env"
 
 FAILED=""
 
@@ -110,7 +111,7 @@ assert_model() {
   expect "1 one document" "$(grep -c '^kind:' "$out" || true)" "1"
   expect "1 apiVersion, kind and name" "$(yq '.apiVersion + " " + .kind + " " + .metadata.name' "$out")" \
     "compliance.openova.io/v1alpha1 ComplianceModel default"
-  expect "2 24 checks" "$(yq '.spec.checks | length' "$out")" "24"
+  expect "2 25 checks" "$(yq '.spec.checks | length' "$out")" "25"
   got="$(yq -o=json -I=0 '.spec.checks | sort_keys(..)' "$out")"
   want="$(yq -o=json -I=0 '.checks | sort_keys(..)' "$chart/model/checks.yaml")"
   [ "$got" = "$want" ] && echo "$TAG PASS 2 the checks are model/checks.yaml verbatim" ||
@@ -227,7 +228,7 @@ assert_follows() {
     fi
   done < <(yq '.checks[] | select(.source == "kyverno") | .id + " " + .valuesKey' "$chart/model/checks.yaml")
   expect "6 each of the $off checks with a values block turned off alone leaves the model and the render" "${bad:-none}" "none"
-  expect "6 the checks with a values block" "$off" "22"
+  expect "6 the checks with a values block" "$off" "21"
   [ -z "$FAILED" ]
 }
 

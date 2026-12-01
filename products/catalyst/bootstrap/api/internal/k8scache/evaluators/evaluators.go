@@ -1,7 +1,7 @@
 // Package evaluators — synthetic PolicyReport producers for compliance
 // signals Kyverno cannot evaluate at admission.
 //
-// EPIC-1 (#1096) Slice W2 — five evaluators ship in this package:
+// EPIC-1 (#1096) Slice W2 shipped five evaluators of a Pod:
 //
 //   - hpa     : HPA min replicas vs Deployment.replicas
 //   - otel    : Pod has otel-collector sidecar OR namespace has Instrumentation CR
@@ -9,27 +9,34 @@
 //   - harbor  : Container image refs harbor.<sovereign>/...
 //   - flux    : Resource has app.kubernetes.io/managed-by=flux OR Flux ownerRef
 //
-// Architecture (per docs/EPICS-1-6-unified-design.md §4.1, brief
-// `02-W-watcher-extension.md`):
+// CMP-111 adds rule B of the compliance model (backup.go): the checks
+// backup-schedule-declared and backup-recent of a StatefulSet, a database
+// cluster or a Deployment that mounts a claim.
+//
+// The engine is driven by events and deadlines only (CMP-111). It
+// subscribes to the union of the kinds its evaluators declare (Kinds),
+// asks each evaluator which subjects an event affects (Affected), and
+// evaluates those. A row may carry NextChange, the instant its verdict
+// changes with no event (a backup that becomes too old); the engine keeps
+// one timer for the nearest of them and evaluates that subject again when
+// it fires. There is no periodic sweep. Once, when Run starts, every
+// subject already in the cache is evaluated, because the events of the
+// objects the informers listed before the subscription are gone.
 //
 //	k8scache.Factory                    evaluators.Engine
 //	─────────────────                   ──────────────────
-//	[informer events] ─Pod ADDED ──→  Subscribe(kinds={pod})
-//	                                     │
-//	                            ┌────────┴────────┐
-//	                            │ EvaluateAll(...) │
-//	                            └────────┬────────┘
-//	                                     │
-//	                          synthetic SyntheticReport rows
+//	[informer events] ──────────────→  Subscribe(kinds = ∪ Kinds())
+//	                                     │ Affected(snap, ev) → subjects
+//	                                     │ Evaluate(snap, subject) → rows
+//	                                     │ nearest NextChange → one timer
 //	                                     │
 //	                            Factory.Publish(Event{Kind:"compliance-evaluator"})
 //	                                     │
 //	[SSE fanout] ←───────────── re-enters the same fanout the
-//	                            architecture-graph subscribers consume
+//	                            compliance read model consumes
 //
-// Per ADR-0001 §5: the 30s ticker re-evaluates over the in-process
-// Indexer, NOT against the apiserver. Evaluators are pure functions
-// over a Snapshot read-interface — they never make REST calls.
+// Evaluators are pure functions over a Snapshot read-interface of the
+// in-process Indexer — they never make REST calls.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4: every threshold (lookback
 // window, regex pattern, registry domain template) is a Config field
@@ -66,26 +73,31 @@ const (
 	ResultSkip Result = "skip"
 	// ResultWarn — informational, does not affect the score.
 	ResultWarn Result = "warn"
+	// ResultError — the evaluator could not read what the verdict needs
+	// (rule B: the runs of a schedule); the read model counts it as
+	// not-measured, never as fail.
+	ResultError Result = "error"
 )
 
 // SyntheticReport mirrors the wgpolicyk8s.io PolicyReport row schema so
 // the score aggregator's join is uniform across Kyverno-emitted rows
 // and evaluator-emitted ones.
 //
-// Wire-shape: encoded directly into the SSE event's Object. The score
-// aggregator deserialises this struct from each event's
-// .object.results[0] field — keep field names stable across releases.
+// Wire-shape: the publisher sends it, encoded as JSON, as the object of
+// an event of kind compliance-evaluator; the read model's evaluator
+// adapter reads its flat fields — keep field names stable across releases.
 type SyntheticReport struct {
 	// Policy — short canonical policy name, matching the EPIC-1 §4.3
 	// table ("hpa-effective", "otel-injected", "harbor-proxy-pull",
-	// "flux-managed", "hubble-flows-seen").
+	// "flux-managed", "hubble-flows-seen") or a check of the model
+	// ("backup-schedule-declared", "backup-recent").
 	Policy string `json:"policy"`
 
 	// Rule — for parity with Kyverno's per-rule reporting; equal to
 	// Policy for the simple one-rule evaluators in this package.
 	Rule string `json:"rule"`
 
-	// Result — pass / fail / skip / warn.
+	// Result — pass / fail / skip / warn / error.
 	Result Result `json:"result"`
 
 	// Resource — back-pointer to the offending K8s object. Populated
@@ -106,9 +118,43 @@ type SyntheticReport struct {
 	// rejected image ref).
 	Properties map[string]string `json:"properties,omitempty"`
 
+	// Evidence — the object that proves the verdict when it is not the
+	// judged object (rule B: the backup run). Nil: the judged object.
+	Evidence *ObjectRef `json:"evidence,omitempty"`
+
+	// NextChange — the instant at which the verdict changes with no
+	// event (rule B: the last successful backup becomes too old). Zero:
+	// only an event changes it. The engine evaluates the subject again
+	// at the nearest NextChange of its rows.
+	NextChange metav1.Time `json:"nextChange,omitzero"`
+
 	// Time — server-side timestamp the row was produced. Driven by
 	// the Engine's clock for deterministic test fixtures.
 	Time metav1.Time `json:"time"`
+
+	// Deleted — the judged object is gone: the publisher withdraws the
+	// row (an event of type DELETED) instead of sending it. Not on the
+	// wire.
+	Deleted bool `json:"-"`
+}
+
+// ObjectRef names a Kubernetes object.
+type ObjectRef struct {
+	APIVersion string `json:"apiVersion"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitempty"`
+	Name       string `json:"name"`
+}
+
+// SubjectKey names an object an evaluator judges: its kind in the
+// k8scache registry ("pod", "statefulset", ...), namespace and name.
+type SubjectKey struct {
+	Kind, Namespace, Name string
+}
+
+// keyOf returns the SubjectKey of an object of the registry kind.
+func keyOf(kind string, o *unstructured.Unstructured) SubjectKey {
+	return SubjectKey{Kind: kind, Namespace: o.GetNamespace(), Name: o.GetName()}
 }
 
 // Snapshot is the read-side interface evaluators consume. Backed in
@@ -127,25 +173,55 @@ type Snapshot interface {
 }
 
 // Evaluator is a pure function: given a snapshot of the cluster and a
-// target workload (Pod / Deployment / etc.), produce zero or more
-// SyntheticReport rows.
+// target object, produce zero or more SyntheticReport rows; with the
+// kinds whose events can change them and the subjects an event affects.
 //
 // Evaluators MUST NOT block on I/O — they read from `snap` (the local
-// Indexer) and return. Long-running reachability checks (e.g. Hubble
-// flow query) belong on the engine's tick goroutine, not in
-// Evaluate.
+// Indexer) and return.
 type Evaluator interface {
 	// Name returns the canonical policy name. Used for logging,
 	// metrics, and the SyntheticReport.Policy field.
 	Name() string
+
+	// Kinds returns the registry kinds whose events can change a row of
+	// the evaluator. The engine subscribes to their union.
+	Kinds() []string
+
+	// Affected returns the subjects whose rows the event may change: the
+	// event's object itself for a subject kind, or the subjects an event
+	// of another kind reaches (rule B: a schedule, the subjects it
+	// covers). The engine evaluates each.
+	Affected(snap Snapshot, ev Event) []SubjectKey
 
 	// Evaluate applies the policy to the target. May return:
 	//   - one row (typical)
 	//   - zero rows (target not in scope — skipped silently rather
 	//     than emitting a skip row; e.g. otel evaluator skips
 	//     non-application workloads)
-	//   - multiple rows (one per container, etc.)
+	//   - multiple rows (one per container, one per check, etc.)
 	Evaluate(ctx context.Context, snap Snapshot, target *unstructured.Unstructured) []SyntheticReport
+}
+
+// PodEvaluator is an evaluator of a Pod: the five evaluators of slice W2
+// implement it. OnPods makes one an Evaluator.
+type PodEvaluator interface {
+	Name() string
+	Evaluate(ctx context.Context, snap Snapshot, target *unstructured.Unstructured) []SyntheticReport
+}
+
+// OnPods returns the Evaluator of a PodEvaluator: it subscribes to Pod
+// events, and an event affects its own Pod only.
+func OnPods(e PodEvaluator) Evaluator { return onPods{e} }
+
+type onPods struct{ PodEvaluator }
+
+func (onPods) Kinds() []string { return []string{"pod"} }
+
+func (onPods) Affected(_ Snapshot, ev Event) []SubjectKey {
+	if ev.Kind != "pod" || ev.Object == nil {
+		return nil
+	}
+	return []SubjectKey{keyOf("pod", ev.Object)}
 }
 
 // Config — runtime knobs for the engine and individual evaluators.
@@ -153,11 +229,6 @@ type Evaluator interface {
 type Config struct {
 	// Logger — required.
 	Logger *slog.Logger
-
-	// TickInterval — how often the engine re-evaluates over the
-	// snapshot. Defaults to 30s. Setting to 0 disables the ticker (the
-	// engine still reacts to Pod ADD/MODIFY events).
-	TickInterval time.Duration
 
 	// HPAMinReplicas — only inspected by hpa.go; the floor under
 	// which the evaluator emits FAIL even when HPA is happy. Default
@@ -214,15 +285,14 @@ type Config struct {
 	// `instrumentation.opentelemetry.io`.
 	OTelInstrumentationKind string
 
-	// Now — time source for SyntheticReport.Time. Defaults to
-	// time.Now. Overridden by tests for deterministic timestamps.
+	// Now — time source for SyntheticReport.Time, for the verdicts that
+	// depend on time (rule B) and for the wait to the nearest
+	// NextChange. Defaults to time.Now. Overridden by tests for
+	// deterministic timestamps.
 	Now func() time.Time
 }
 
 func (c *Config) defaults() {
-	if c.TickInterval == 0 {
-		c.TickInterval = 30 * time.Second
-	}
 	if c.HPAMinReplicas == 0 {
 		c.HPAMinReplicas = 1
 	}
@@ -254,13 +324,14 @@ func (c *Config) defaults() {
 // tests inject a recorder.
 type Publisher interface {
 	// Publish emits one synthetic event. The Engine wraps every
-	// SyntheticReport into the wire envelope before calling.
+	// SyntheticReport into the wire envelope before calling. A report
+	// with Deleted set withdraws the row.
 	Publish(clusterID string, report SyntheticReport)
 }
 
 // EvaluateAll runs every evaluator against the target and returns the
-// concatenated results. Convenience wrapper used by the engine and
-// tests; never returns nil — empty slice on no findings.
+// concatenated results. Convenience wrapper used by tests; never
+// returns nil for a target — empty slice on no findings.
 //
 // Order is deterministic — evaluators are applied in the order
 // supplied. Tests rely on this; do not parallelise here.
@@ -276,14 +347,15 @@ func EvaluateAll(ctx context.Context, snap Snapshot, target *unstructured.Unstru
 	return out
 }
 
-// Engine subscribes to the watcher's Pod events, runs every registered
-// evaluator on each event, and publishes the synthetic reports back
-// through the SSE fanout.
+// Engine subscribes to the watcher's events of the kinds its evaluators
+// declare, evaluates the subjects each event affects, and publishes the
+// synthetic reports back through the SSE fanout. It evaluates a subject
+// again at the nearest NextChange of its rows, with one timer.
 //
 // Lifecycle:
 //   - NewEngine validates Config + evaluator set
-//   - Run blocks until ctx is cancelled; spawns one goroutine per
-//     subscribed cluster + one ticker goroutine
+//   - Run blocks until ctx is cancelled; one goroutine handles the
+//     events and the timer, so the deadlines need no lock
 //   - Multiple invocations are NOT supported on the same Engine; create
 //     a new Engine for re-runs
 type Engine struct {
@@ -292,26 +364,39 @@ type Engine struct {
 	pub        Publisher
 
 	// resolveSnapshot maps clusterID → Snapshot. The factory has one
-	// Indexer per cluster; the engine looks up by id on every event /
-	// tick.
+	// Indexer per cluster; the engine looks up by id on every event and
+	// deadline. clusterID "" asks for the list of known cluster ids in
+	// the second return (the one pass at start reads it).
 	resolveSnapshot func(clusterID string) (Snapshot, []string, error)
 
-	// subscribe maps a (user, kinds) pair to a channel. Production
-	// wires to Factory.Subscribe.
+	// subscribe maps a kind set to a channel. Production wires to
+	// Factory.Subscribe.
 	subscribe func(kinds map[string]struct{}) (<-chan Event, func())
+
+	// deadlines holds, per evaluator and subject, the nearest NextChange
+	// of the rows it last produced. Only the Run goroutine touches it.
+	deadlines map[deadlineKey]time.Time
 
 	mu      sync.Mutex
 	started bool
 }
 
-// Event is the engine's internal copy of k8scache.Event minus the
-// EventType — the engine only cares about ADD / MODIFY for the trigger
-// path. DELETE is handled implicitly: when a target disappears from
-// the Indexer, the next tick stops emitting reports for it.
+// deadlineKey is one evaluator (by its index) on one subject of a cluster.
+type deadlineKey struct {
+	cluster string
+	eval    int
+	subject SubjectKey
+}
+
+// Event is the engine's internal copy of k8scache.Event. Deleted is true
+// for an event of type DELETED: the subject's rows are withdrawn, and an
+// object of another kind still names the subjects it affects (a deleted
+// schedule no longer covers them).
 type Event struct {
 	Cluster string
 	Kind    string
 	Object  *unstructured.Unstructured
+	Deleted bool
 }
 
 // NewEngine wires an Engine without starting it.
@@ -341,6 +426,7 @@ func NewEngine(cfg Config, evals []Evaluator, pub Publisher,
 		pub:             pub,
 		resolveSnapshot: resolveSnapshot,
 		subscribe:       subscribe,
+		deadlines:       map[deadlineKey]time.Time{},
 	}, nil
 }
 
@@ -355,21 +441,24 @@ func (e *Engine) Run(ctx context.Context) error {
 	e.started = true
 	e.mu.Unlock()
 
-	// Subscribe to Pod events from the underlying watcher.
-	ch, unsub := e.subscribe(map[string]struct{}{"pod": {}})
+	kinds := map[string]struct{}{}
+	for _, x := range e.evaluators {
+		for _, k := range x.Kinds() {
+			kinds[k] = struct{}{}
+		}
+	}
+	ch, unsub := e.subscribe(kinds)
 	defer unsub()
 
-	// Periodic ticker — pure cache reads, no apiserver polling. Per
-	// ADR-0001 §5 this is acceptable because evaluators compute over
-	// data already in the in-process Indexer.
-	var tick <-chan time.Time
-	if e.cfg.TickInterval > 0 {
-		t := time.NewTicker(e.cfg.TickInterval)
-		defer t.Stop()
-		tick = t.C
-	}
+	// The subscription is open, so an object that changes from now on
+	// arrives as an event; those listed before it are evaluated once.
+	e.evaluateCached(ctx)
 
+	timer := time.NewTimer(time.Hour)
+	timer.Stop()
+	defer timer.Stop()
 	for {
+		e.arm(timer)
 		select {
 		case <-ctx.Done():
 			return nil
@@ -379,67 +468,184 @@ func (e *Engine) Run(ctx context.Context) error {
 				// cleanly.
 				return nil
 			}
-			e.evaluateOne(ctx, ev.Cluster, ev.Object)
-		case <-tick:
-			e.evaluateAllClusters(ctx)
+			e.handle(ctx, ev)
+		case <-timer.C:
+			e.evaluateDue(ctx)
 		}
 	}
 }
 
-// evaluateOne runs every evaluator against a single target and
-// publishes the resulting rows.
-func (e *Engine) evaluateOne(ctx context.Context, clusterID string, target *unstructured.Unstructured) {
-	if target == nil {
+// arm sets the timer to the nearest deadline, or stops it when there is none.
+func (e *Engine) arm(timer *time.Timer) {
+	var next time.Time
+	for _, at := range e.deadlines {
+		if next.IsZero() || at.Before(next) {
+			next = at
+		}
+	}
+	if next.IsZero() {
+		timer.Stop()
 		return
 	}
-	snap, _, err := e.resolveSnapshot(clusterID)
+	timer.Reset(max(next.Sub(e.cfg.Now()), 0))
+}
+
+// handle evaluates the subjects an event affects, for every evaluator
+// that declares the event's kind.
+func (e *Engine) handle(ctx context.Context, ev Event) {
+	if ev.Object == nil {
+		return
+	}
+	snap, _, err := e.resolveSnapshot(ev.Cluster)
 	if err != nil {
 		e.cfg.Logger.Warn("evaluators: snapshot unavailable for event",
-			"cluster", clusterID, "err", err)
+			"cluster", ev.Cluster, "err", err)
 		return
 	}
-	rows := EvaluateAll(ctx, snap, target, e.evaluators)
-	for i := range rows {
-		if rows[i].Time.IsZero() {
-			rows[i].Time = metav1.NewTime(e.cfg.Now())
+	for i, x := range e.evaluators {
+		if !declares(x, ev.Kind) {
+			continue
 		}
-		e.pub.Publish(clusterID, rows[i])
+		for _, k := range x.Affected(snap, ev) {
+			if k == keyOf(ev.Kind, ev.Object) {
+				if ev.Deleted {
+					e.withdraw(ctx, ev.Cluster, i, k, snap, ev.Object)
+				} else {
+					e.evaluate(ctx, ev.Cluster, i, k, snap, ev.Object)
+				}
+				continue
+			}
+			e.evaluateKey(ctx, ev.Cluster, i, k, snap)
+		}
 	}
 }
 
-// evaluateAllClusters fans the tick across every cluster the
-// resolveSnapshot function knows about. Each cluster's Pod list is
-// pulled from its Indexer and every evaluator runs against every
-// target. Cost is O(clusters × pods × evaluators) but all reads are
-// from the local cache.
-func (e *Engine) evaluateAllClusters(ctx context.Context) {
-	// resolveSnapshot returns the cluster's Snapshot AND the list of
-	// known cluster ids when the second return is non-empty. Callers
-	// can pass clusterID="" to mean "give me the list of known
-	// clusters".
+// evaluateCached evaluates once every subject of every evaluator that the
+// cache of each known cluster holds: the objects of each declared kind,
+// and the subjects they affect, each subject once.
+func (e *Engine) evaluateCached(ctx context.Context) {
 	_, clusters, err := e.resolveSnapshot("")
-	if err != nil || len(clusters) == 0 {
+	if err != nil {
+		e.cfg.Logger.Warn("evaluators: cluster list unavailable", "err", err)
 		return
 	}
-	for _, id := range clusters {
-		snap, _, err := e.resolveSnapshot(id)
+	for _, c := range clusters {
+		snap, _, err := e.resolveSnapshot(c)
 		if err != nil {
+			e.cfg.Logger.Warn("evaluators: snapshot unavailable", "cluster", c, "err", err)
 			continue
 		}
-		pods, err := snap.List("pod", labels.Everything())
-		if err != nil {
-			continue
-		}
-		for _, p := range pods {
-			rows := EvaluateAll(ctx, snap, p, e.evaluators)
-			for i := range rows {
-				if rows[i].Time.IsZero() {
-					rows[i].Time = metav1.NewTime(e.cfg.Now())
+		for i, x := range e.evaluators {
+			seen := map[SubjectKey]bool{}
+			for _, kind := range x.Kinds() {
+				objs, err := snap.List(kind, labels.Everything())
+				if err != nil {
+					continue // an optional kind whose definition has not arrived: its events start with its informer
 				}
-				e.pub.Publish(id, rows[i])
+				for _, o := range objs {
+					for _, k := range x.Affected(snap, Event{Cluster: c, Kind: kind, Object: o}) {
+						if seen[k] {
+							continue
+						}
+						seen[k] = true
+						if k == keyOf(kind, o) {
+							e.evaluate(ctx, c, i, k, snap, o)
+						} else {
+							e.evaluateKey(ctx, c, i, k, snap)
+						}
+					}
+				}
 			}
 		}
 	}
+}
+
+// evaluateDue evaluates again every subject whose deadline has come.
+func (e *Engine) evaluateDue(ctx context.Context) {
+	now := e.cfg.Now()
+	var due []deadlineKey
+	for k, at := range e.deadlines {
+		if !at.After(now) {
+			due = append(due, k)
+		}
+	}
+	for _, k := range due {
+		delete(e.deadlines, k)
+		snap, _, err := e.resolveSnapshot(k.cluster)
+		if err != nil {
+			e.cfg.Logger.Warn("evaluators: snapshot unavailable at a deadline", "cluster", k.cluster, "err", err)
+			continue
+		}
+		e.evaluateKey(ctx, k.cluster, k.eval, k.subject, snap)
+	}
+}
+
+// evaluateKey reads the subject from the snapshot and evaluates it; a
+// subject the cache no longer holds has no deadline.
+func (e *Engine) evaluateKey(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot) {
+	target := find(snap, k)
+	if target == nil {
+		delete(e.deadlines, deadlineKey{cluster, i, k})
+		return
+	}
+	e.evaluate(ctx, cluster, i, k, snap, target)
+}
+
+// evaluate runs one evaluator on the subject, publishes its rows and
+// keeps the nearest NextChange that is still to come as its deadline.
+func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot, target *unstructured.Unstructured) {
+	now := e.cfg.Now()
+	var next time.Time
+	for _, row := range e.evaluators[i].Evaluate(ctx, snap, target) {
+		if row.Time.IsZero() {
+			row.Time = metav1.NewTime(now)
+		}
+		if at := row.NextChange.Time; at.After(now) && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+		e.pub.Publish(cluster, row)
+	}
+	key := deadlineKey{cluster, i, k}
+	if next.IsZero() {
+		delete(e.deadlines, key)
+		return
+	}
+	e.deadlines[key] = next
+}
+
+// withdraw publishes the rows of a deleted subject as deleted, so its
+// findings leave the read model, and drops its deadline.
+func (e *Engine) withdraw(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot, gone *unstructured.Unstructured) {
+	delete(e.deadlines, deadlineKey{cluster, i, k})
+	for _, row := range e.evaluators[i].Evaluate(ctx, snap, gone) {
+		row.Deleted = true
+		row.Time = metav1.NewTime(e.cfg.Now())
+		e.pub.Publish(cluster, row)
+	}
+}
+
+// declares reports whether the evaluator declares the kind.
+func declares(x Evaluator, kind string) bool {
+	for _, k := range x.Kinds() {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// find returns the object of the snapshot that k names, nil when none.
+func find(snap Snapshot, k SubjectKey) *unstructured.Unstructured {
+	objs, err := snap.List(k.Kind, labels.Everything())
+	if err != nil {
+		return nil
+	}
+	for _, o := range objs {
+		if o.GetNamespace() == k.Namespace && o.GetName() == k.Name {
+			return o
+		}
+	}
+	return nil
 }
 
 // helpers --------------------------------------------------------

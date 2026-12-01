@@ -83,7 +83,7 @@ echo "[function-test] Case 4: no ClusterPolicy and no ValidatingPolicy renders n
 for key in multiReplica pdb topologySpread probesPresent resourceRequests resourceLimits pvcExpansion \
            hpaEffective ciliumL7Mtls fluxManaged harborProxyPull imageTagPinned prometheusScrape \
            networkpolicyPresent otelInjected runAsNonRootReadonlyRootFs cosignVerified \
-           secretNotInEnv backupConfigured appLabelMutate substrateOnHost forbidLocalPath \
+           secretNotInEnv appLabelMutate substrateOnHost forbidLocalPath \
            forbidNodePortService useraccessBoundary ciliumEnforcedLabelMutate injectGiteaSourceSecretRef; do
   printf -- '--set\ncompliancePolicies.%s.enabled=false\n' "$key" >> "$TMP/off.yaml"
 done

@@ -1,26 +1,26 @@
 // evaluators_wire.go — Wave 5.65b (#2337 / #1096): wires the custom-
 // evaluator Engine to the running k8scache.Factory.
 //
-// Per the design in `internal/k8scache/evaluators/evaluators.go`:
+// Per the design in `internal/k8scache/evaluators/evaluators.go`
+// (CMP-111: events and deadlines, no ticker):
 //
-//   - Engine subscribes to Factory SSE for trigger-based re-evaluations
-//     (Pod ADD/MODIFY → re-run all evaluators on the new state).
-//   - Engine ticks on a fixed cadence (Config.TickInterval) to re-sweep
-//     every cluster, catching drift that doesn't surface as an event.
+//   - Engine subscribes to Factory SSE for the union of the kinds its
+//     evaluators declare, and evaluates the subjects each event affects.
+//   - Engine keeps one timer for the nearest NextChange of its rows
+//     (rule B: a backup that becomes too old) and evaluates that subject
+//     again when it fires. When it starts it evaluates once what the
+//     cache of every cluster already holds.
 //   - Each evaluator emits zero or more SyntheticReport rows; the
-//     Publisher fanout pushes them onto the same SSE stream the UI's
-//     useComplianceStream hook reads. The handler/compliance.go
-//     aggregator joins these synthetic rows with Kyverno-emitted
-//     PolicyReports + EnvironmentPolicy weights to produce per-resource
-//     + per-Application + per-Organization scores.
+//     Publisher sends each on the fanout as an event of kind
+//     compliance-evaluator whose object is the report's JSON, the shape
+//     the compliance read model's evaluator adapter reads. A row of a
+//     deleted subject is sent as a DELETED event, which withdraws it.
 //
 // Adapter layout:
 //
-//   - resolveSnapshot — per-clusterID closure over Factory.List
-//   - subscribe       — converts Factory.Subscribe's <-chan k8scache.Event
-//                       into <-chan evaluators.Event (Engine's wire type)
+//   - resolveSnapshot — per-clusterID closure over Factory.List; for "" the ids of Factory.Clusters
+//   - subscribe       — converts each k8scache.Event of Factory.Subscribe into an evaluators.Event
 //   - publisher       — bridges evaluators.SyntheticReport → Factory.Publish
-//                       (wraps each as a Catalyst-canonical Event)
 //
 // Failure modes: any wire-up error is non-fatal — the caller logs +
 // continues with custom evaluators disabled, but Kyverno-emitted
@@ -29,6 +29,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 
@@ -50,22 +51,23 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 	cfg := evaluators.Config{Logger: log}
 
 	evals := []evaluators.Evaluator{
-		evaluators.NewHPAEvaluator(cfg),
-		evaluators.NewOTelEvaluator(cfg),
-		evaluators.NewHubbleEvaluator(cfg),
-		evaluators.NewHarborEvaluator(cfg),
-		evaluators.NewFluxEvaluator(cfg),
+		evaluators.OnPods(evaluators.NewHPAEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewOTelEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewHubbleEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewHarborEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewFluxEvaluator(cfg)),
+		evaluators.NewBackupEvaluator(cfg), // rule B, CMP-111
 	}
 
-	// resolveSnapshot: Engine asks for cluster X's Snapshot. Adapter
-	// wraps Factory.List with a fixed clusterID. Returns the list of
-	// kinds the snapshot supports (used by Engine to skip evaluators
-	// whose required kinds aren't watched).
+	// resolveSnapshot: Engine asks for cluster X's Snapshot; adapter
+	// wraps Factory.List with a fixed clusterID. For "" it returns the
+	// ids of the clusters the factory watches: the engine evaluates
+	// their cached subjects once when it starts.
 	resolveSnapshot := func(clusterID string) (evaluators.Snapshot, []string, error) {
-		snap := &factorySnapshot{factory: factory, clusterID: clusterID}
-		// Engine doesn't filter on this list today; pass empty to opt in
-		// to all evaluators. Future: query Factory.Registry().Kinds().
-		return snap, nil, nil
+		if clusterID == "" {
+			return nil, factory.Clusters(), nil
+		}
+		return &factorySnapshot{factory: factory, clusterID: clusterID}, nil, nil
 	}
 
 	// subscribe: Engine asks for an event channel; adapter wires
@@ -86,6 +88,7 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 					Cluster: ev.Cluster,
 					Kind:    ev.Kind,
 					Object:  ev.Object,
+					Deleted: ev.Type == k8scache.EventDeleted,
 				}
 			}
 		}()
@@ -121,43 +124,37 @@ func (s *factorySnapshot) List(kindName string, sel labels.Selector) ([]*unstruc
 }
 
 // factoryPublisher bridges evaluators.SyntheticReport to the Factory's
-// SSE fanout (Factory.Publish takes a k8scache.Event). The synthetic
-// report's PolicyReport-like shape is wrapped as an Event with
-// Kind="policyreport" so the existing handler/compliance.go aggregator
-// treats it identically to a Kyverno-emitted PolicyReport CR.
+// SSE fanout (Factory.Publish takes a k8scache.Event).
 type factoryPublisher struct {
 	factory *k8scache.Factory
 	log     *slog.Logger
 }
 
 func (p factoryPublisher) Publish(clusterID string, report evaluators.SyntheticReport) {
-	// SyntheticReport carries the policy verdict + target ref; wrap as
-	// a synthetic PolicyReport-shaped unstructured so the existing
-	// handler/compliance.go aggregator treats it identically to a
-	// Kyverno-emitted PolicyReport CR (Kind="policyreport" + the
-	// per-policy result in spec.results[]).
-	obj := &unstructured.Unstructured{}
-	obj.SetAPIVersion("wgpolicyk8s.io/v1alpha2")
-	obj.SetKind("PolicyReport")
-	obj.SetNamespace(report.Namespace)
-	// Synthetic PolicyReport name = "<policy>-<targetUID>" so per-
-	// workload reports don't collide; matches the Kyverno convention.
-	name := fmt.Sprintf("%s-%s", report.Policy, report.Resource.UID)
-	obj.SetName(name)
-	obj.Object["spec"] = map[string]interface{}{
-		"results": []interface{}{
-			map[string]interface{}{
-				"policy":  report.Policy,
-				"rule":    report.Rule,
-				"result":  string(report.Result),
-				"message": report.Message,
-			},
-		},
+	ev, err := syntheticEvent(clusterID, report)
+	if err != nil {
+		p.log.Warn("evaluators: a report does not encode", "policy", report.Policy, "err", err)
+		return
 	}
-	p.factory.Publish(k8scache.Event{
-		Cluster: clusterID,
-		Kind:    "policyreport",
-		Type:    k8scache.EventModified,
-		Object:  obj,
-	})
+	p.factory.Publish(ev)
+}
+
+// syntheticEvent is the event of one report: kind compliance-evaluator,
+// the report's JSON as the object (policy, rule, result, resource,
+// namespace, message, properties, evidence, nextChange, time), type
+// DELETED for a withdrawn row and MODIFIED otherwise, at the report's time.
+func syntheticEvent(clusterID string, report evaluators.SyntheticReport) (k8scache.Event, error) {
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return k8scache.Event{}, err
+	}
+	obj := &unstructured.Unstructured{}
+	if err := json.Unmarshal(raw, &obj.Object); err != nil {
+		return k8scache.Event{}, err
+	}
+	typ := k8scache.EventModified
+	if report.Deleted {
+		typ = k8scache.EventDeleted
+	}
+	return k8scache.Event{Cluster: clusterID, Kind: k8scache.KindComplianceEvaluator, Type: typ, Object: obj, At: report.Time.Time}, nil
 }
