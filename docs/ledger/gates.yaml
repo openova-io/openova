@@ -1456,12 +1456,13 @@ checks:
 - id: FND-G19
   title: Observability
   owner: FND
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: In every region one collector is Ready; a metric, a log line and a trace written by the check are found in their stores within five minutes; a synthetic alert arrives on the bus as one event with the twelve agreed fields and is resolved again.
+  implementation: tests/acceptance/sovereign/internal/suite/check_observability.go
   delivered_by: FND-205
 - id: FND-G20
   title: 'Console regression: applications and catalogue'

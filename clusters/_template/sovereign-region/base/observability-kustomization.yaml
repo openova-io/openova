@@ -1,0 +1,38 @@
+# The platform's own service-level objectives (ADR-0035 O9; FND-205): every
+# file under clusters/_template/sovereign-region/observability/ of the
+# platform repository is one objective, a PrometheusRule. Every region applies
+# the folder through this Kustomization, and each region's ruler evaluates the
+# objectives on its own data; their alerts reach the bus through the
+# Alertmanager and the alert relay (O6 to O8).
+#
+# The folder's crds/ holds the CRD prometheusrules.monitoring.coreos.com, the
+# prometheus-operator project's file at a pinned release, written by
+# scripts/fetch-prometheusrule-crd.sh. kustomize-controller applies a CRD of a
+# Kustomization first and waits until it is established before it applies the
+# objects of its kind (ApplyAllStaged of fluxcd/pkg/ssa), so this one
+# Kustomization installs the kind and the objectives. The loader that writes
+# each PrometheusRule into the ruler is not installed yet (record 0035, "What
+# is open"); until it is, the objectives are objects that nothing evaluates.
+# A Kustomization of its own, applied with wait: false by
+# sovereign-region-bootstrap, so the delivery of the region's path is never
+# held by it.
+#
+# Directory sweep (no kustomization.yaml in the folder): Flux generates one
+# over every manifest under the path, its folders included. prune: deleting an
+# objective's file removes its object. wait: false: a PrometheusRule has no
+# readiness.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: sovereign-observability
+  namespace: flux-system
+spec:
+  interval: 10m
+  retryInterval: 5m
+  timeout: 3m
+  path: ./clusters/_template/sovereign-region/observability
+  prune: true
+  wait: false
+  sourceRef:
+    kind: GitRepository
+    name: openova
