@@ -4550,21 +4550,21 @@ packages:
   - id: A3
     run: "w=.github/workflows/release-train.yaml && test \"$(awk '/^jobs:$/{f=1;next} /^[^ ]/{f=0} f && /^  [a-z][a-z0-9_-]*:$/{printf \"%s \", $1}' \"$w\")\" = \"cut: flight: ready: gate: verdict: \" && test \"$(awk '/^env:$/{f=1;next} /^[^ ]/{f=0} f && /^  [A-Za-z_]+:/{n++} END{print n+0}' \"$w\")\" = 2 && test \"$(grep -c -x -F '  TRAIN_CAPABILITIES: multi-region' \"$w\")\" = 1 && awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' \"$w\" | jq -e 'type == \"object\"' > /dev/null && test \"$(grep -c -x -F '  group: release-train' \"$w\")\" = 1 && test \"$(grep -c -x -F '  cancel-in-progress: false' \"$w\")\" = 1 && test \"$(grep -c -E \"^    - cron: '[0-9]+ [0-9]+ [*] [*] [0-6]'\" \"$w\")\" = 1 && test \"$(awk '/^      resume:$/{f=1;next} f && /^      [a-z_]+:$|^  [a-z]/{exit} f && /^        type: boolean$/{n++} END{print n+0}' \"$w\")\" = 1"
   - id: A4
-    run: "w=.github/workflows/release-train.yaml && test \"$(grep -o -E 'sovereign-lifecycle[.]sh (rules [a-z]+|[a-z-]+)' \"$w\" | cut -d' ' -f2- | tr ' ' ':' | paste -sd' ' -)\" = \"--self-test record rules:due standing target rules:window rules:week stored resume-check rules:week request-body resume-check nodes certs preflight rules:kept cloudinit-log store rules:window wipe wipe-result sweep fire wipe wait-ready cloudinit-log kubeconfig-match\" && test \"$(awk '/sovereign-lifecycle[.]sh wipe \"/{f=1} f && /uses: /{n++} /sovereign-lifecycle[.]sh fire /{print n+0; exit}' \"$w\")\" = 0 && test \"$(grep -c -F -- '-f resume=true -f wipe_existing=$PREV_ID -f candidate_id=$CANDIDATE_ID' \"$w\")\" = 1 && test \"$(grep -c -x -F \"    if: github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true'\" \"$w\")\" = 1 && test \"$(grep -c -x -F '    uses: ./.github/workflows/foundation-gate.yaml' \"$w\")\" = 1 && test \"$(grep -c -x -F '      execution: parent' \"$w\")\" = 1 && test \"$(grep -c -x -F '      nodes_requested: ${{ needs.flight.outputs.nodes_requested }}' \"$w\")\" = 1 && test \"$(grep -c -F 'inputs.nodes_requested' \"$w\")\" = 0 && test \"$(grep -c -F 'reset-uat' \"$w\")\" = 0 && test \"$(grep -c -E '^### 0[.]8 The flight workflow ' docs/RUNBOOKS.md)\" = 1"
+    run: "w=.github/workflows/release-train.yaml && test \"$(grep -o -E 'sovereign-lifecycle[.]sh (rules [a-z]+|[a-z-]+)' \"$w\" | cut -d' ' -f2- | tr ' ' ':' | paste -sd' ' -)\" = \"--self-test record rules:due standing target rules:window rules:week stored resume-check rules:week request-body resume-check nodes certs preflight rules:kept cloudinit-log store rules:window wipe wipe-result sweep fire wipe wait-ready cloudinit-log kubeconfig-match\" && test \"$(awk '/sovereign-lifecycle[.]sh wipe \"/{f=1} f && /uses: /{n++} /sovereign-lifecycle[.]sh fire /{print n+0; exit}' \"$w\")\" = 0 && test \"$(grep -c -F -- '-f resume=true -f wipe_existing=$PREV_ID -f candidate_id=$CANDIDATE_ID' \"$w\")\" = 1 && test \"$(grep -c -x -F \"    if: github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true'\" \"$w\")\" = 1 && test \"$(grep -c -x -F '    uses: ./.github/workflows/foundation-gate.yaml' \"$w\")\" = 1 && test \"$(grep -c -x -F '      execution: parent' \"$w\")\" = 1 && test \"$(grep -c -x -F '      nodes_requested: ${{ needs.flight.outputs.nodes_requested }}' \"$w\")\" = 1 && test \"$(grep -c -F 'inputs.nodes_requested' \"$w\")\" = 0 && test \"$(grep -c -F 'reset-uat' \"$w\")\" = 0 && test \"$(grep -c -E '^### 0[.]8 The flight workflow ' docs/RUNBOOKS.md)\" = 1 && test \"$(grep -c -x -F '          retention-days: 7' \"$w\")\" = 2 && test \"$(grep -c -F 'cloudinit.log.sealed' \"$w\")\" = 4 && test \"$(grep -c -F -e 'prov-diagnostics' -e 'WORKER_COUNT' -e 'if-no-files-found: ignore' \"$w\")\" = 0 && test \"$(grep -c -x -F '          WIPE_RC: ${{ steps.wipe.outputs.rc }}' \"$w\")\" = 1 && test \"$(grep -c -x -F '          cp scripts/cloudinit-size-check.sh scripts/cloudinit-size-check.py \"$RUNNER_TEMP/candidate/scripts/\"' \"$w\")\" = 1"
   - id: A5
     run: "s=\"$(NO_COLOR=1 bash scripts/sovereign-lifecycle.sh --self-test)\" && test \"$(grep -c -E '^ok   rules week: .+ passes$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules week: .+ fails$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules kept: .+ passes$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules kept: .+ fails$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules due: .+ passes$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules due: .+ fails$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules window: .+ passes$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -E '^ok   rules window: .+ fails$' <<< \"$s\")\" -ge 1 && test \"$(grep -c -x -F -e 'ok   rules week: stage_exit, the second flight of the standing candidate, 3 days old, passes' -e 'ok   rules week: stage_exit with another candidate inside the week fails' -e 'ok   rules week: stage_exit, a third flight of the standing candidate, fails' -e 'ok   rules week: stage_exit when no record names the standing installation fails' -e 'ok   rules kept: the standing deployment follows another candidate passes' -e 'ok   rules kept: the standing deployment follows the commit of the candidate, without stage_exit, fails' -e 'ok   rules kept: the standing deployment follows the candidate that no record names, without stage_exit, fails' -e 'ok   rules kept: stage_exit, the second flight in a row of the candidate the standing deployment follows, passes' -e 'ok   rules kept: stage_exit, a third flight in a row of the candidate the standing deployment follows, fails' -e 'ok   rules kept: stage_exit when no record names the standing installation fails' -e 'ok   record: a flight of the candidate after another candidate counts 1, not every install of it' <<< \"$s\")\" = 11 && test \"$(grep -c -x -F 'ok   request-body: an empty sshPublicKey fails' <<< \"$s\")\" = 1"
   - id: A6
-    run: "s=\"$(NO_COLOR=1 bash scripts/sovereign-lifecycle.sh --self-test)\" && test \"$(grep -c -x -F -e 'ok   before the wipe: a variables document that cannot be kept refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud listing that is not measured refuses and the wipe is never reached' -e 'ok   before the wipe: a kept document the cloud listing cannot read refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud listing that lists nothing of the live deployment refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud listing whose report cannot be read refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud whose headroom after the wipe is short refuses and the wipe is never reached' -e 'ok   before the wipe: a pre-flight check that fails refuses and the wipe is never reached' -e 'ok   before the wipe: a certificate budget that is spent refuses and the wipe is never reached' -e 'ok   before the wipe: the standing deployment follows this candidate, without stage_exit, refuses and the wipe is never reached' -e 'ok   before the wipe: an artifact that cannot be stored refuses and the wipe is never reached' -e 'ok   before the wipe: outside the maintenance window refuses and the wipe is never reached' -e 'ok   before the wipe: a kept document and a cloud listing that lists the standing resources reach the wipe' -e 'ok   before the wipe: the pre-flight runs on the kept document of PREV_ID, not on HW_TFVARS' -e 'ok   before the wipe: the artifact holds the fire body and the variables document sealed' -e 'ok   tools: a command the later steps call that is not on the PATH fails' -e 'ok   keep_vars: a document that cannot be read and was never kept fails' -e 'ok   preflight_run: no kept document of PREV_ID runs no check, on no other document' <<< \"$s\")\" = 17 && test \"$(grep -c '^FAIL' <<< \"$s\")\" = 0"
+    run: "s=\"$(NO_COLOR=1 bash scripts/sovereign-lifecycle.sh --self-test)\" && test \"$(grep -c -x -F -e 'ok   before the wipe: a variables document that cannot be kept refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud listing that is not measured refuses and the wipe is never reached' -e 'ok   before the wipe: a kept document the cloud listing cannot read refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud listing that lists nothing of the live deployment refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud listing whose report cannot be read refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud whose headroom after the wipe is short refuses and the wipe is never reached' -e 'ok   before the wipe: a pre-flight check that fails refuses and the wipe is never reached' -e 'ok   before the wipe: a certificate budget that is spent refuses and the wipe is never reached' -e 'ok   before the wipe: the standing deployment follows this candidate, without stage_exit, refuses and the wipe is never reached' -e 'ok   before the wipe: an artifact that cannot be stored refuses and the wipe is never reached' -e 'ok   before the wipe: outside the maintenance window refuses and the wipe is never reached' -e 'ok   before the wipe: a kept document and a cloud listing that lists the standing resources reach the wipe' -e 'ok   before the wipe: the pre-flight runs on the kept document of PREV_ID, not on HW_TFVARS' -e 'ok   before the wipe: the artifact holds the fire body and the variables document sealed' -e 'ok   tools: a command the later steps call that is not on the PATH fails' -e 'ok   keep_vars: a document that cannot be read and was never kept fails' -e 'ok   preflight_run: no kept document of PREV_ID runs no check, on no other document' -e 'ok   before the wipe: a cloud-init log not measured (no answer) refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud-init log not measured (no login) refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud-init log not measured (no access) refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud-init log not measured (a gateway error) refuses and the wipe is never reached' -e 'ok   before the wipe: a cloud-init log not measured (a 404 that is not the answer of no log) refuses and the wipe is never reached' -e 'ok   before the wipe: the cloud-init log the API serves is stored sealed and the wipe is reached' -e 'ok   before the wipe: the stored cloud-init log is sealed, not the clear text' -e 'ok   before the wipe: the answer that the deployment holds no cloud-init log reaches the wipe' <<< \"$s\")\" = 25 && test \"$(grep -c '^FAIL' <<< \"$s\")\" = 0"
   - id: A7
-    run: "s=\"$(NO_COLOR=1 bash scripts/sovereign-lifecycle.sh --self-test)\" && test \"$(grep -c -x -F -e 'ok   wipe-result: the status before the wipe, then wiping, then wiped passes' -e 'ok   wipe-result: a status other than wiping, past the grace and before wiping was read, fails' -e 'ok   target resume: none live and the newest deployment of its FQDN wiped passes' -e 'ok   target resume: a live deployment fails' -e 'ok   target resume: a deployment fired after the wiped one fails' -e 'ok   resume-check: the stored flight of the candidate that wiped PREV_ID passes' -e 'ok   resume-check: the stored flight of another candidate fails' -e 'ok   resume-check: a document sealed with another key fails' -e 'ok   resume-check: the stored document of another deployment fails' -e 'ok   resume-check: no stored files are not measured' -e 'ok   stored: only expired artifacts are not found' -e 'ok   fire: the POST carries the stored body as it is' -e 'ok   fire: leftovers in the sweep refuse the fire' -e 'ok   fire: a stored body that names another FQDN refuses the fire' -e 'ok   cloudinit-log: the log the API serves is kept' -e 'ok   canon: the only write calls are the canonical wipe and create, and the workflow makes none of its own' <<< \"$s\")\" = 16 && test \"$(grep -c '^FAIL' <<< \"$s\")\" = 0"
+    run: "s=\"$(NO_COLOR=1 bash scripts/sovereign-lifecycle.sh --self-test)\" && test \"$(grep -c -x -F -e 'ok   wipe-result: the status before the wipe, then wiping, then wiped passes' -e 'ok   wipe-result: a status other than wiping, past the grace and before wiping was read, fails' -e 'ok   target resume: none live and the newest deployment of its FQDN wiped passes' -e 'ok   target resume: a live deployment fails' -e 'ok   target resume: a deployment fired after the wiped one fails' -e 'ok   resume-check: the stored flight of the candidate that wiped PREV_ID passes' -e 'ok   resume-check: the stored flight of another candidate fails' -e 'ok   resume-check: a document sealed with another key fails' -e 'ok   resume-check: the stored document of another deployment fails' -e 'ok   resume-check: no stored files are not measured' -e 'ok   stored: only expired artifacts are not found' -e 'ok   fire: the POST carries the stored body as it is' -e 'ok   fire: leftovers in the sweep refuse the fire' -e 'ok   fire: a stored body that names another FQDN refuses the fire' -e 'ok   cloudinit-log: the log the API serves is kept' -e 'ok   canon: the only write calls are the canonical wipe and create, and the workflow makes none of its own' -e 'ok   target resume: none but the deployment still wiping is live, and it is the newest of its FQDN, passes' -e 'ok   resume-check: a stored body.json that is not the one the flight signed fails' -e 'ok   resume-check: a stored flight without its signature is not measured' -e 'ok   stored: a newer artifact that the pull request of a fork uploaded is not taken' -e 'ok   stored: a newer artifact that a run on another branch uploaded is not taken' -e 'ok   stored: an artifact that another workflow stored is refused' -e 'ok   stored: an artifact of a run that is no dispatch is refused' -e 'ok   wipe: an answer other than HTTP 202, the deployment standing as it was, is refused' -e 'ok   wipe: no answer (HTTP 000) and a state that cannot be read is not measured' -e 'ok   wipe: a 502 of the gateway while the deployment is wiping: the wipe was taken' -e 'ok   wipe: a 502 of the gateway while the deployment stands as it was: nothing was wiped' -e 'ok   wipe: a cloud-init log that is not measured sends no wipe' -e 'ok   wipe: no POST is sent without the cloud-init log' -e 'ok   cloudinit-log: the stored file is sealed, not the clear text, no clear copy is left, and the key opens it' -e 'ok   cloudinit-log: the answer that the deployment holds none passes' -e 'ok   cloudinit-log: the answer that it holds none keeps nothing and says so' -e 'ok   cloudinit-log: no answer is not measured' -e 'ok   cloudinit-log: no login is not measured' -e 'ok   cloudinit-log: a server error is not measured' -e 'ok   cloudinit-log: a gateway error is not measured' -e 'ok   cloudinit-log: a 404 that is not the answer of no log is not measured' -e 'ok   canon: one added write call, a POST given with -X, in the middle of the script, fails' -e 'ok   canon: one added write call, a PUT given with -X, in the middle of the script, fails' -e 'ok   canon: one added write call, a PATCH given with -X, in the middle of the script, fails' -e 'ok   canon: one added write call, a DELETE given with -X, in the middle of the script, fails' -e 'ok   canon: one added write call, a request with a body, in the middle of the script, fails' -e 'ok   canon: one added write call, a delete of a cluster object, in the middle of the script, fails' -e 'ok   canon: one added write call, an apply to a cluster, in the middle of the script, fails' -e 'ok   canon: one added write call, a patch of a cluster object, in the middle of the script, fails' -e 'ok   canon: a second canonical create fails' -e 'ok   canon: the canonical create with a second method fails' -e 'ok   record: without an id, the record of the standing deployment, not of the newest record' -e 'ok   record: without an id, a list that cannot be read is not measured' <<< \"$s\")\" = 49 && test \"$(grep -c '^FAIL' <<< \"$s\")\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
-  delivers: The workflow release-train.yaml makes one fresh installation of a candidate under one rule, everything that can refuse the fire is checked before the wipe (the deployment to wipe, the maintenance window, the week and stage_exit rules, the candidate and its cloud-init size gate, the complete fire body, the certificate budget, the tools, the kept variables document and one cloud listing with its report and headroom, the pre-flight checks that need no wiped state, the rule of the same candidate) and the cloud-init log and the fire body are stored before the wipe; after the wipe only the end of the wipe, the leftover sweep and the fire of the stored body run, a failure there ends with one line that names the resume call, a resume fires the stored body, and the weekly run fires nothing and fails when a flight is due.
+  delivers: The workflow release-train.yaml makes one fresh installation of a candidate under one rule, everything that can refuse the fire is checked before the wipe (the deployment to wipe, the maintenance window, the week and stage_exit rules, the candidate and its cloud-init size gate, the complete fire body, the certificate budget, the tools, the kept variables document and one cloud listing with its report and headroom, the pre-flight checks that need no wiped state, the rule of the same candidate) and the cloud-init log (sealed, or the answer of the mothership that it holds none) and the fire body are stored before the wipe; after the wipe only the end of the wipe, the leftover sweep and the fire of the stored body run, a failure there ends with one line that names the resume call, a resume fires the stored body, and the weekly run fires nothing and fails when a flight is due.
 - id: FND-142
   title: The upgrade leg
   area: FND
@@ -21441,7 +21441,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: 'ifportup records for the wildcard and apex in region order, written by the existing hook; suite step ENTRY. The Sovereign''s zone is served identically by every region''s name server: one region is the writer, the others are secondaries that transfer the zone (NOTIFY and zone transfer over port 53), writes from another region reach the writer as signed dynamic updates; with that a Sovereign of two or more regions is delegated and gate check SOV-G19 is made required.'
+  delivers: 'ifportup records for the wildcard and apex in region order, written by the existing hook; suite step ENTRY. Every zone the Sovereign serves, its own zone and each Organization pool zone given to it, is served identically by every region''s name server: one region is the writer, the others are secondaries that transfer each zone (NOTIFY and zone transfer over port 53), writes from another region reach the writer as signed dynamic updates; with that a Sovereign of two or more regions is delegated for every zone it serves and gate check SOV-G19 is made required.'
 - id: NET-210
   title: Availability zone per region and a separation output
   area: NET
@@ -27133,7 +27133,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-180, CTL-201]
-  after: [CLD-114, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-420, AIP-041]
+  after: [SOV-330, CLD-114, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-420, AIP-041]
   touches:
   - core/controllers/organization/internal/controller/**
   - products/catalyst/bootstrap/api/internal/handler/organization_dns.go
@@ -27189,7 +27189,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-203, SEC-095]
-  after: [CLD-114, SEC-205, SEC-265, NET-081, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-420, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
+  after: [SOV-330, CLD-114, SEC-205, SEC-265, NET-081, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-420, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
   touches:
   - core/controllers/organization/internal/controller/**
   - core/controllers/organization/internal/gitops/manifests.go
@@ -29098,6 +29098,7 @@ packages:
   - platform/gitea/chart/templates/platform-repos-job.yaml
   - platform/gitea/chart/tests/mirror.sh
   - platform/gitea/chart/values.yaml
+  - platform/self-sovereign-cutover/chart/files/release/release-region.sh
   - platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml
   - platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml
   - platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml
@@ -29113,6 +29114,10 @@ packages:
   - products/catalyst/bootstrap/api/internal/crossregion/inputs_test.go
   - products/catalyst/bootstrap/api/internal/handler/blueprints.go
   - products/catalyst/bootstrap/api/internal/handler/clustermesh_follower_inputs_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release/release-region.sh
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_run_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_scripts_test.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/release_test.go
   - products/catalyst/chart/templates/api-deployment-kustomize.yaml
   - products/catalyst/chart/templates/api-deployment.yaml
   - products/catalyst/chart/templates/controllers/application-controller-deployment.yaml
@@ -29143,7 +29148,7 @@ packages:
   - id: A5
     run: "set -o pipefail; s=clusters/_template/bootstrap-kit/10-gitea.yaml && seams=\"$(grep -c -F '${SOVEREIGN_GITEA_PG_' \"$s\" || true)\" && m=\"$(grep -A1 -x -F '    mirror:' \"$s\" | tr -d ' \\n')\" && test \"$seams $m\" = '0 mirror:followers:\"${SOVEREIGN_REPLICA_REGION:=}\"' && gone=\"$(git ls-files -- clusters/_template/sovereign-region/multi-region-follower/git-sync-cronjob.yaml clusters/_template/sovereign-region/multi-region-follower/git-sync-script.yaml clusters/_template/sovereign-region/multi-region-follower/git-sync-egress.yaml | wc -l)\" && test \"$gone\" = 0 && w=\"$(grep -c -x -E '  - gitea-follower-(stub|egress)\\.yaml' clusters/_template/sovereign-region/multi-region/kustomization.yaml)\" && del=\"$(grep -c -x -F \"  - patch: '{\\$patch: delete, apiVersion: v1, kind: Service, metadata: {name: \\\"gitea-\\${SOVEREIGN_REPLICA_REGION}\\\", namespace: gitea}}'\" clusters/_template/sovereign-region/multi-region-follower/kustomization.yaml)\" && test \"$w $del\" = \"2 1\" && stub=\"$(grep -v -E '^[[:space:]]*(#|$)' clusters/_template/sovereign-region/multi-region/gitea-follower-stub.yaml | tr '\\n' '|')\" && test \"$stub\" = 'apiVersion: v1|kind: Service|metadata:|  name: gitea-${SOVEREIGN_REPLICA_REGION}|  namespace: gitea|  labels:|    catalyst.openova.io/component: gitea-region-service-stub|    openova.io/region: ${SOVEREIGN_REPLICA_REGION}|  annotations:|    service.cilium.io/global: \"true\"|    service.cilium.io/shared: \"false\"|spec:|  type: ClusterIP|  ports:|    - name: http|      port: 3000|      targetPort: 3000|      protocol: TCP|' && eg=\"$(grep -v -E '^[[:space:]]*(#|$)' clusters/_template/sovereign-region/multi-region/gitea-follower-egress.yaml | tr '\\n' '|')\" && test \"$eg\" = 'apiVersion: cilium.io/v2|kind: CiliumNetworkPolicy|metadata:|  name: gitea-follower-egress|  namespace: gitea|  labels:|    catalyst.openova.io/component: gitea-mirror|spec:|  endpointSelector:|    matchExpressions:|      - key: app.kubernetes.io/name|        operator: In|        values:|          - gitea|          - gitea-mirror-backfill|  egress:|    - toEndpoints:|        - matchLabels:|            k8s:io.kubernetes.pod.namespace: gitea|            k8s:app.kubernetes.io/name: gitea|          matchExpressions:|            - key: io.cilium.k8s.policy.cluster|              operator: Exists|      toPorts:|        - ports:|            - port: \"3000\"|              protocol: TCP|' && lp=\"$(grep -A12 -x -F '  name: local-pack-allow-ingress' clusters/_template/providers/local/kit/no-plane-isolation.yaml | tr -d ' \\n')\" && test \"$lp\" = 'name:local-pack-allow-ingressnamespace:giteaspec:podSelector:{}policyTypes:-Ingress-Egressingress:-{}egress:-{}' && p1=\"$(grep -c -F 'multi-region-follower/git-sync' scripts/baselines/polling.json || true)\" && p2=\"$(grep -c -F 'multi-region-follower/git-sync' scripts/network-guards-baseline.tsv || true)\" && test \"$p1 $p2\" = \"0 0\" && dp=\"$(grep -c -x -E 'clusters/_template/sovereign-region/multi-region-follower/git-sync-(cronjob|script|egress)\\.yaml' docs/ledger/deleted-paths.txt)\" && test \"$dp\" = 3 && python3 scripts/check-network-guards.py check > /dev/null && python3 scripts/check-no-new-polling.py > /dev/null && python3 scripts/check-repo-hygiene.py paths > /dev/null && ing=\"$(grep -c -x -F '                - gitea-mirror-backfill' clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml)\" && test \"$ing\" = 1"
   - id: A6
-    run: "set -o pipefail; t=platform/self-sovereign-cutover/chart/tests && o1=\"$(NO_COLOR=1 bash \"$t/step6490-secondary-gitea-mirror.sh\")\" && o2=\"$(NO_COLOR=1 bash \"$t/step5596-secondary-durable-rewrite.sh\")\" && o3=\"$(NO_COLOR=1 bash \"$t/follower-region-pivots.sh\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok   .*\\(CTL-801\\)$')\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^  ok   .*gitea-admin-secret, no token of the writer.s database is copied in \\(CTL-801\\)$')\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok   .*CTL-801')\" && test \"$n1 $n2 $n3\" = \"5 1 2\" && left=\"$(grep -r -l -F -e cutover-secondary-gitea-pat -e secondaryGiteaPatSecretName platform/self-sovereign-cutover/chart/templates || true)\" && test -z \"$left\""
+    run: "set -o pipefail; t=platform/self-sovereign-cutover/chart/tests && o1=\"$(NO_COLOR=1 bash \"$t/step6490-secondary-gitea-mirror.sh\")\" && o2=\"$(NO_COLOR=1 bash \"$t/step5596-secondary-durable-rewrite.sh\")\" && o3=\"$(NO_COLOR=1 bash \"$t/follower-region-pivots.sh\")\" && lo=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^(TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801|TestReleaseFollowerJobIsTheCutoverFollowerPivotJob|TestReleaseScriptsAreTheCutoverChartsOwn)$' ./internal/lifecycle/)\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok   .*\\(CTL-801\\)$')\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^  ok   .*gitea-admin-secret, no token of the writer.s database is copied in \\(CTL-801\\)$')\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok   .*CTL-801')\" && n4=\"$(printf '%s\\n' \"$lo\" | grep -c -E '^--- PASS: TestRelease(FollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801|FollowerJobIsTheCutoverFollowerPivotJob|ScriptsAreTheCutoverChartsOwn) ')\" && test \"$n1 $n2 $n3 $n4\" = \"5 1 2 3\" && left=\"$(grep -r -l -F -e cutover-secondary-gitea-pat -e secondaryGiteaPatSecretName platform/self-sovereign-cutover/chart/templates products/catalyst/bootstrap/api/internal/lifecycle || true)\" && test -z \"$left\""
   rollback: revert
   adr: null
   due: null
@@ -35686,7 +35691,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [AIP-181]
-  after: [FND-011, FND-191, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-168, SOV-180, SOV-242, SOV-322, SEC-242, NET-011, NET-071, NET-196, NET-224, SVC-185, SVC-190, SVC-200, SVC-260, SVC-261, CTL-223, CTL-231, CTL-232, CTL-242, CTL-320, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-045, CMP-091, AIP-153, AIP-156, AIP-157, ACC-109]
+  after: [FND-011, FND-191, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-168, SOV-180, SOV-242, SOV-322, SEC-242, NET-071, NET-196, NET-224, SVC-185, SVC-190, SVC-200, SVC-260, SVC-261, CTL-223, CTL-231, CTL-232, CTL-242, CTL-320, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-045, CMP-091, AIP-153, AIP-156, AIP-157, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/newapi/**
   - products/catalyst/bootstrap/api/internal/handler/sovereign_newapi_admin_token_seed.go
@@ -35719,7 +35724,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [AIP-182]
-  after: [FND-193, FND-203, SOV-151, SOV-175, SOV-310, SOV-322, SEC-104, SEC-218, SEC-221, SEC-235, SEC-236, SEC-257, SEC-341, NET-040, SVC-060, SVC-130, SVC-139, SVC-220, SVC-275, CTL-041, CTL-346, INF-050, INF-160]
+  after: [FND-193, FND-203, SOV-151, SOV-175, SOV-322, SEC-104, SEC-218, SEC-221, SEC-235, SEC-236, SEC-257, SEC-341, NET-040, SVC-060, SVC-130, SVC-139, SVC-220, SVC-275, CTL-041, CTL-346, INF-050, INF-160]
   touches:
   - clusters/_template/bootstrap-kit/80-newapi.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -35813,7 +35818,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [AIP-106, AIP-116, AIP-155, AIP-156, AIP-160, AIP-182]
-  after: [FND-011, FND-095, FND-191, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-168, SOV-035, SOV-180, SOV-242, SOV-310, SOV-322, SOV-341, SEC-060, SEC-212, SEC-242, NET-011, NET-071, NET-080, NET-196, NET-213, NET-224, SVC-185, SVC-190, SVC-200, SVC-205, SVC-260, SVC-261, CTL-223, CTL-231, CTL-232, CTL-242, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-042, CMP-045, CMP-061, CMP-075, CMP-081, CMP-091, CMP-111, BSS-040, BSS-071, AIP-070, AIP-157, AIP-158, INF-135, ACC-109]
+  after: [FND-011, FND-095, FND-191, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-168, SOV-035, SOV-180, SOV-242, SOV-322, SOV-341, SEC-060, SEC-212, SEC-242, NET-071, NET-080, NET-196, NET-213, NET-224, SVC-185, SVC-190, SVC-200, SVC-205, SVC-260, SVC-261, CTL-223, CTL-231, CTL-232, CTL-242, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-042, CMP-045, CMP-061, CMP-075, CMP-081, CMP-091, CMP-111, BSS-040, BSS-071, AIP-070, AIP-157, AIP-158, INF-135, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/sovereign_anthropic_*.go
   - products/catalyst/bootstrap/api/internal/handler/anthropic_credential_class.go
@@ -36743,7 +36748,7 @@ packages:
   - platform/model-gateway/chart/tests/render.sh
   - platform/model-gateway/chart/values.yaml
   resources: []
-  flips: [AIP-G05, AIP-G11]
+  flips: [AIP-G11]
   implements: []
   proven_by: null
   precondition:
@@ -36764,6 +36769,68 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: The model gateway has a back end upstream, off by default and switched on per child by an explicit value, through which a Sovereign that holds no model sign-in sends its aliases to the model gateway of its parent with a virtual key mounted from its own OpenBao and without the identity headers of its callers.
+- id: AIP-321
+  title: A Sovereign without a model sign-in reaches its parent's gateway
+  area: AIP
+  epic: null
+  type: new
+  wave: W3
+  size: M
+  lane: SUBSTRATE
+  depends_on: [AIP-141, AIP-320]
+  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-310, SEC-341, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-185, NET-323, SVC-270, SVC-275, CTL-041, CTL-172, CTL-346, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
+  touches:
+  - products/catalyst/bootstrap/api/internal/modelkeys/**
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-hetzner.golden.json
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
+  - infra/providers/hetzner/main.tf
+  - infra/providers/hetzner/variables.tf
+  - infra/providers/huawei/main.tf
+  - infra/providers/huawei/variables.tf
+  - infra/providers/local/main.tf
+  - infra/providers/local/variables.tf
+  - infra/providers/_contract/contract.json
+  - infra/providers/_contract/fixtures/single-region.tfvars.json
+  - infra/providers/_contract/fixtures/two-region.tfvars.json
+  - infra/providers/_shared/cloudinit-control-plane.tftpl
+  - infra/providers/_shared/tests/render.tf
+  - infra/providers/_shared/tests/golden.auto.tfvars.json
+  - clusters/_template/bootstrap-secrets/model-upstream-key.yaml
+  - clusters/_template/bootstrap-secrets/kustomization.yaml
+  - clusters/_template/bootstrap-secrets/seed/job.yaml
+  - platform/openbao/chart/values.yaml
+  - platform/openbao/chart/tests/config-desired-render.sh
+  - platform/model-gateway/chart/templates/upstream-key-job.yaml
+  - platform/model-gateway/chart/templates/httproute.yaml
+  - platform/model-gateway/chart/templates/gateway.yaml
+  - platform/model-gateway/chart/templates/ciliumnetworkpolicy.yaml
+  - platform/model-gateway/chart/values.yaml
+  - platform/model-gateway/chart/tests/render.sh
+  - platform/model-gateway/README.md
+  - docs/contracts/c5-upstream-variables.schema.json
+  - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
+  - core/controllers/pkg/upstream/upstream.go
+  - core/controllers/pkg/upstream/upstream_test.go
+  - tests/fixtures/variables/valid.yaml
+  - clusters/_template/bootstrap-kit/81-bp-model-gateway.yaml
+  - scripts/expected-bootstrap-deps.yaml
+  - docs/ledger/gates.yaml
+  resources: []
+  flips: [AIP-G05]
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: A Sovereign that holds no model sign-in reaches the model gateway of its parent end to end. (1) At provisioning the parent issues a virtual key for the child and hands it down through the same copy path as the registry credential, and the child stores it in its own OpenBao at mounted/data/model-gateway/sa/model-meter/upstream-key/e1, the path the meter mounts. (2) The parent publishes its model gateway to its children by a route on its gateway, off by default, with the gateway's check of a registered virtual key in front. (3) The variables document carries the parent's model endpoint beside ORIGIN_PARENT_FQDN, and kit slot 81 switches the back end upstream on with that endpoint for a child that holds no sign-in and depends on the secrets-store driver (slot 15b). (4) Gate check AIP-G05 is made required.
 - id: INF-010
   title: Guard for the machine plane
   area: INF
