@@ -1020,6 +1020,16 @@ func (d *Deployment) State() map[string]any {
 	if v := d.Request.ControlPlaneSize; v != "" {
 		out["controlPlaneSize"] = v
 	}
+	// CLD-124 — the cloud of the deployment (ResolveProvider: the top-level
+	// field, else the one its regions name) and its installation: the console
+	// renders the credential inputs of a wipe from that profile and labels the
+	// purge report with it. Absent when the deployment names none, never inferred.
+	if v := provisioner.ResolveProvider(&d.Request); v != "" {
+		out["provider"] = v
+	}
+	if v := d.Request.Installation; v != "" {
+		out["installation"] = v
+	}
 	// #4057 — surface the EFFECTIVE default StorageClass so the chroot
 	// Settings page renders the operator's choice (or the per-provider CSI
 	// default when they accepted it) instead of an em-dash. deriveStorageClass

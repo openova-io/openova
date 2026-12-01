@@ -573,7 +573,7 @@ func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deploym
 // the failed dep's workdir still exists precisely BECAUSE gateFailedReap
 // preserved it), then the operator's configuration (#5193).
 func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName string, dep *Deployment, tofuWorkDir string) map[string]string {
-	creds, _ := deploymentCredentials(cp, providerName, nil, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
+	creds := deploymentCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
 	return creds
 }
 
@@ -752,12 +752,12 @@ func (h *Handler) sweepCredentials(cp providers.CloudProvider, name, tofuWorkDir
 	})
 	slices.SortFunc(deps, func(a, b *Deployment) int { return strings.Compare(a.ID, b.ID) })
 	for _, dep := range deps {
-		if creds := h.janitorWipeCredsRaw(cp, name, dep, tofuWorkDir); missingCredential(name, dep.Request.Installation, creds, false) == nil {
+		if creds := h.janitorWipeCredsRaw(cp, name, dep, tofuWorkDir); missingCredential(name, dep.Request.Installation, creds) == nil {
 			return creds, true
 		}
 	}
-	creds, _ := deploymentCredentials(cp, name, nil, nil, provisioner.Request{}, "")
-	return creds, missingCredential(name, "", creds, false) == nil
+	creds := deploymentCredentials(cp, name, nil, provisioner.Request{}, "")
+	return creds, missingCredential(name, "", creds) == nil
 }
 
 // cleanOrphanTofuWorkdirs walks tofuWorkDir and deletes any sub-dir

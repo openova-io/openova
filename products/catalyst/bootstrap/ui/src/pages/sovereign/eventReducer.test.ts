@@ -4,7 +4,7 @@
  *
  * Coverage:
  *   • initial state seeds every supplied Application id at `pending`.
- *   • `tofu-*` phases drive the Hetzner-infra banner state machine.
+ *   • `tofu-*` phases drive the infrastructure banner state machine.
  *   • `flux-bootstrap` drives the Cluster-bootstrap banner.
  *   • Per-component `install` / `component` events with explicit
  *     `state:` flip the matching Application's status; siblings stay
@@ -28,6 +28,7 @@ import {
   applyEvent,
   buildInitialState,
   computeOverallStatus,
+  INFRA_BUCKET,
   markAllReady,
   markFailedTerminal,
   normaliseComponentId,
@@ -44,7 +45,7 @@ describe('eventReducer — buildInitialState', () => {
     for (const id of APPS) {
       expect(s.apps[id]?.status).toBe('pending')
     }
-    expect(s.hetznerInfra.status).toBe('pending')
+    expect(s.infra.status).toBe('pending')
     expect(s.clusterBootstrap.status).toBe('pending')
   })
 
@@ -54,30 +55,33 @@ describe('eventReducer — buildInitialState', () => {
   })
 })
 
-describe('eventReducer — tofu phases drive Hetzner-infra banner', () => {
+describe('eventReducer — tofu phases drive infrastructure banner', () => {
   it('tofu-init flips banner to running', () => {
     const s = buildInitialState(APPS)
     applyEvent(s, { phase: 'tofu-init', message: 'init' })
-    expect(s.hetznerInfra.status).toBe('running')
+    expect(s.infra.status).toBe('running')
   })
   it('tofu-output flips banner to done', () => {
     const s = buildInitialState(APPS)
     applyEvent(s, { phase: 'tofu-init' })
     applyEvent(s, { phase: 'tofu-output' })
-    expect(s.hetznerInfra.status).toBe('done')
+    expect(s.infra.status).toBe('done')
   })
   it('error level flips banner to failed', () => {
     const s = buildInitialState(APPS)
     applyEvent(s, { phase: 'tofu-apply', level: 'error', message: 'apply failed' })
-    expect(s.hetznerInfra.status).toBe('failed')
+    expect(s.infra.status).toBe('failed')
   })
-  it('records hcloud_* resource families seen during tofu-apply', () => {
+  it('records the resource type of every tofu resource address, whatever the cloud', () => {
     const s = buildInitialState(APPS)
-    applyEvent(s, { phase: 'tofu', message: 'hcloud_network.foo: complete' })
-    applyEvent(s, { phase: 'tofu', message: 'hcloud_load_balancer.api: complete' })
-    expect(s.hetznerInfra.seenResources.has('hcloud_network')).toBe(true)
-    expect(s.hetznerInfra.seenResources.has('hcloud_load_balancer')).toBe(true)
-    expect(s.hetznerInfra.seenResources.has('hcloud_firewall')).toBe(false)
+    applyEvent(s, { phase: 'tofu', message: 'examplecloud_network.foo: Creation complete after 2s [id=1]' })
+    applyEvent(s, { phase: 'tofu', message: 'module.region_a.othercloud_load_balancer.api[0]: Creating...' })
+    applyEvent(s, { phase: 'tofu', message: 'data.examplecloud_image.base: Reading...' })
+    applyEvent(s, { phase: 'tofu', message: 'Apply complete! Resources: 2 added, 0 changed, 0 destroyed.' })
+    expect([...s.infra.seenResources].sort()).toEqual(['examplecloud_network', 'othercloud_load_balancer'])
+    // Every tofu event lands in the infrastructure bucket, whose key names no cloud.
+    expect(Object.keys(s.eventsByTarget)).toEqual(['__infra__'])
+    expect(s.eventsByTarget[INFRA_BUCKET()]).toHaveLength(4)
   })
 })
 
@@ -86,8 +90,8 @@ describe('eventReducer — flux-bootstrap drives Cluster-bootstrap banner', () =
     const s = buildInitialState(APPS)
     applyEvent(s, { phase: 'flux-bootstrap', message: 'cloud-init bootstrap' })
     expect(s.clusterBootstrap.status).toBe('running')
-    // Hetzner-infra converged to done because bootstrap can only fire after.
-    expect(s.hetznerInfra.status).toBe('done')
+    // infrastructure converged to done because bootstrap can only fire after.
+    expect(s.infra.status).toBe('done')
   })
 })
 
@@ -139,10 +143,10 @@ describe('eventReducer — reduceEvents + markAllReady', () => {
     ]
     const next = reduceEvents(s, events)
     expect(next).not.toBe(s)
-    expect(next.hetznerInfra.status).toBe('done')
+    expect(next.infra.status).toBe('done')
     expect(next.apps['bp-cilium']?.status).toBe('installed')
     // Original is untouched.
-    expect(s.hetznerInfra.status).toBe('pending')
+    expect(s.infra.status).toBe('pending')
   })
 
   // GROUNDING RULE — `deployment.status === "ready"` is a Phase-0
@@ -159,7 +163,7 @@ describe('eventReducer — reduceEvents + markAllReady', () => {
     }
     // Phase banners ARE allowed to converge — they reflect Phase-0,
     // not per-component install state.
-    expect(next.hetznerInfra.status).toBe('done')
+    expect(next.infra.status).toBe('done')
     expect(next.clusterBootstrap.status).toBe('done')
     // The skipped banner flag is set so the AdminPage renders the
     // "per-component install monitoring is unavailable" prose.
@@ -434,10 +438,10 @@ describe('eventReducer — markFailedTerminal (issue #519)', () => {
       { phase: 'tofu-apply' },
       // NOTE: NO tofu-output event — that's the regression scenario.
     ])
-    expect(s.hetznerInfra.status).toBe('running')
+    expect(s.infra.status).toBe('running')
 
     const next = markFailedTerminal(s, 'flux-not-reconciling', null)
-    expect(next.hetznerInfra.status).toBe('done')
+    expect(next.infra.status).toBe('done')
     expect(next.clusterBootstrap.status).toBe('failed')
   })
 
@@ -448,7 +452,7 @@ describe('eventReducer — markFailedTerminal (issue #519)', () => {
       { phase: 'tofu-apply' },
     ])
     const next = markFailedTerminal(s, 'ready', null)
-    expect(next.hetznerInfra.status).toBe('done')
+    expect(next.infra.status).toBe('done')
     expect(next.clusterBootstrap.status).toBe('done')
   })
 
@@ -458,28 +462,28 @@ describe('eventReducer — markFailedTerminal (issue #519)', () => {
       { phase: 'tofu-plan' },
     ])
     const next = markFailedTerminal(s, 'kubeconfig-missing', null)
-    expect(next.hetznerInfra.status).toBe('done')
+    expect(next.infra.status).toBe('done')
     expect(next.clusterBootstrap.status).toBe('failed')
   })
 
   it('outcome="watcher-start-failed" — Phase 0 done, cluster-bootstrap failed', () => {
     const s = buildInitialState(APPS)
     const next = markFailedTerminal(s, 'watcher-start-failed', null)
-    expect(next.hetznerInfra.status).toBe('done')
+    expect(next.infra.status).toBe('done')
     expect(next.clusterBootstrap.status).toBe('failed')
   })
 
   it('empty phase1Outcome — banners untouched (Phase 0 itself failed; streaming events have set the truthful state)', () => {
-    // Streaming events drove the Hetzner banner to failed via a level=error
+    // Streaming events drove the infrastructure banner to failed via a level=error
     // tofu line. markFailedTerminal MUST NOT flip it back to done.
     const s = reduceEvents(buildInitialState(APPS), [
       { phase: 'tofu-init' },
-      { phase: 'tofu-apply', level: 'error', message: 'hcloud_server.cp[0]: HTTP 503 from Hetzner' },
+      { phase: 'tofu-apply', level: 'error', message: 'examplecloud_server.cp[0]: HTTP 503 from the cloud' },
     ])
-    expect(s.hetznerInfra.status).toBe('failed')
+    expect(s.infra.status).toBe('failed')
 
     const next = markFailedTerminal(s, '', null)
-    expect(next.hetznerInfra.status).toBe('failed')
+    expect(next.infra.status).toBe('failed')
     // cluster-bootstrap stays pending — Phase 1 never ran, no signal to
     // mark it failed; streaming events alone are the source of truth.
     expect(next.clusterBootstrap.status).toBe('pending')
@@ -490,13 +494,13 @@ describe('eventReducer — markFailedTerminal (issue #519)', () => {
       { phase: 'tofu-init' },
       { phase: 'tofu-apply', level: 'error', message: 'fatal' },
     ])
-    expect(s.hetznerInfra.status).toBe('failed')
+    expect(s.infra.status).toBe('failed')
 
     // Even if helmwatch somehow ran AFTER a Phase-0 failure (it
     // shouldn't, but the contract is: never demote a failed banner
     // to done), markFailedTerminal honours the streaming-events verdict.
     const next = markFailedTerminal(s, 'ready', null)
-    expect(next.hetznerInfra.status).toBe('failed')
+    expect(next.infra.status).toBe('failed')
   })
 
   it('does not auto-promote pending Application cards to installed on the failed path', () => {

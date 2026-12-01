@@ -11,8 +11,8 @@
  *
  * Each Job's expanded panel renders an ordered step list. For Phase 0
  * jobs, "steps" are the discrete `tofu` events captured against the
- * Hetzner-infra phase bucket — ordered chronologically — plus inferred
- * sub-steps (one per hcloud_* family seen). For per-component jobs,
+ * infrastructure phase bucket — ordered chronologically — plus inferred
+ * sub-steps (one per resource type seen). For per-component jobs,
  * "steps" are the chronological events captured against that
  * component's bucket in `eventsByTarget`.
  *
@@ -23,7 +23,7 @@
  * Per #2 (never compromise), the reducer adapter doesn't lossy-collapse
  * data: the full event log is preserved on each Job's `steps` array so
  * the JobsPage expand-in-place panel can render the same order the
- * Hetzner / cluster-bootstrap / per-component bucket received.
+ * infrastructure / cluster-bootstrap / per-component bucket received.
  */
 
 import type {
@@ -34,7 +34,7 @@ import type {
 } from './eventReducer'
 import {
   CLUSTER_BOOTSTRAP_BUCKET,
-  HETZNER_INFRA_BUCKET,
+  INFRA_BUCKET,
 } from './eventReducer'
 import type { ApplicationDescriptor } from './applicationCatalog'
 import { STATUS_KIND_BADGE_CLASSES } from '@/shared/lib/statusColors'
@@ -162,11 +162,11 @@ export function deriveJobs(
 ): Job[] {
   const out: Job[] = []
 
-  // 1. Hetzner-infra Phase 0 jobs — split per declared tofu phase.
+  // 1. Infrastructure Phase 0 jobs — split per declared tofu phase.
   // Filter the bucket once, partition by event.phase to surface a
   // per-phase row even if the API only emits the catch-all "tofu"
   // events for sub-steps.
-  const tofuBucket = state.eventsByTarget[HETZNER_INFRA_BUCKET()] ?? []
+  const tofuBucket = state.eventsByTarget[INFRA_BUCKET()] ?? []
   const tofuByPhase: Record<string, DeploymentEvent[]> = {}
   for (const ev of tofuBucket) {
     const key = ev.phase
@@ -176,31 +176,31 @@ export function deriveJobs(
   const TOFU_ORDER = ['tofu-init', 'tofu-plan', 'tofu-apply', 'tofu-output'] as const
   for (const phase of TOFU_ORDER) {
     const evs = tofuByPhase[phase] ?? []
-    // Sub-steps for tofu-apply: synthesise one row per hcloud_* family
+    // Sub-steps for tofu-apply: synthesise one row per resource type
     // captured during the run so the operator can track which resource
     // family is currently being created. Synthesised steps come AFTER
     // the raw event log so chronology is preserved.
     const baseSteps = evs.map((ev, i) => eventToStep(ev, i))
     const synthSteps: JobStep[] = []
     if (phase === 'tofu-apply') {
-      for (const family of state.hetznerInfra.seenResources) {
+      for (const family of state.infra.seenResources) {
         synthSteps.push({
           index: baseSteps.length + synthSteps.length,
           name: `Create ${family}`,
-          status: state.hetznerInfra.status === 'failed' ? 'failed' :
-                  state.hetznerInfra.status === 'done' ? 'succeeded' : 'running',
-          startedAt: state.hetznerInfra.lastEventTime,
+          status: state.infra.status === 'failed' ? 'failed' :
+                  state.infra.status === 'done' ? 'succeeded' : 'running',
+          startedAt: state.infra.lastEventTime,
           message: null,
         })
       }
     }
     const status: JobUiStatus =
-      // Once the overall hetzner phase is done, every sub-phase is
+      // Once the overall infrastructure phase is done, every sub-phase is
       // implicitly done; if it's failed we cannot tell which sub-phase
       // failed without level=error in the bucket — keep `pending` for
       // sub-phases without their own events.
-      state.hetznerInfra.status === 'failed' && evs.some((e) => e.level === 'error') ? 'failed' :
-      state.hetznerInfra.status === 'done' ? 'succeeded' :
+      state.infra.status === 'failed' && evs.some((e) => e.level === 'error') ? 'failed' :
+      state.infra.status === 'done' ? 'succeeded' :
       evs.length > 0 ? 'running' :
       'pending'
     out.push({
@@ -208,7 +208,7 @@ export function deriveJobs(
       app: 'infrastructure',
       title: TOFU_PHASE_LABELS[phase] ?? phase,
       status,
-      updatedAt: state.hetznerInfra.lastEventTime,
+      updatedAt: state.infra.lastEventTime,
       steps: [...baseSteps, ...synthSteps],
       noAppLink: true,
     })

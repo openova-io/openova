@@ -16,9 +16,6 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 func newCredentialsHandler() *Handler {
@@ -157,17 +154,12 @@ func postValidate(t *testing.T, body string) (int, validateResponse) {
 }
 
 // A 10-character token fails the pattern of the Hetzner profile's credential
-// field hcloud_token, in the legacy body of the wizard and in the credentials
-// map, before the cloud is called.
+// field hcloud_token before the cloud is called.
 func TestValidateCredentials_TokenFailsTheProfilePattern(t *testing.T) {
-	for _, body := range []string{
-		`{"provider":"hetzner","token":"0123456789"}`,
-		`{"provider":"hetzner","credentials":{"hcloud_token":"0123456789"}}`,
-	} {
-		code, got := postValidate(t, body)
-		if code != http.StatusBadRequest || got.Valid || got.Field != "hcloud_token" {
-			t.Errorf("body %s: got %d %+v, want 400 with field hcloud_token", body, code, got)
-		}
+	body := `{"provider":"hetzner","credentials":{"hcloud_token":"0123456789"}}`
+	code, got := postValidate(t, body)
+	if code != http.StatusBadRequest || got.Valid || got.Field != "hcloud_token" {
+		t.Errorf("body %s: got %d %+v, want 400 with field hcloud_token", body, code, got)
 	}
 }
 
@@ -188,39 +180,28 @@ func TestValidateCredentials_RequiredFieldOfTheProfile(t *testing.T) {
 
 // The provider is never assumed, and an unknown one is 404.
 func TestValidateCredentials_ProviderNamedAndKnown(t *testing.T) {
-	token := strings.Repeat("t", 64)
-	if code, got := postValidate(t, `{"token":"`+token+`"}`); code != http.StatusBadRequest || got.Field != "provider" {
+	creds := `"credentials":{"hcloud_token":"` + strings.Repeat("t", 64) + `"}`
+	if code, got := postValidate(t, `{`+creds+`}`); code != http.StatusBadRequest || got.Field != "provider" {
 		t.Errorf("no provider: got %d %+v, want 400 with field provider", code, got)
 	}
-	if code, got := postValidate(t, `{"provider":"made-up-cloud","token":"`+token+`"}`); code != http.StatusNotFound || got.Valid {
+	if code, got := postValidate(t, `{"provider":"made-up-cloud",`+creds+`}`); code != http.StatusNotFound || got.Valid {
 		t.Errorf("unknown provider: got %d %+v, want 404", code, got)
 	}
-	if code, got := postValidate(t, `{"provider":"hetzner","installation":"site-x","token":"`+token+`"}`); code != http.StatusBadRequest || got.Field != "installation" {
+	if code, got := postValidate(t, `{"provider":"hetzner","installation":"site-x",`+creds+`}`); code != http.StatusBadRequest || got.Field != "installation" {
 		t.Errorf("unreadable installation: got %d %+v, want 400 with field installation", code, got)
 	}
 }
 
-// The wizard's legacy body carries only the token: it reaches the adapter's
-// cloud check, because the required fields are not checked for it.
-func TestValidateCredentials_LegacyTokenBodyReachesTheCloudCheck(t *testing.T) {
+// The JSON fields that carried a credential before the credentials map carry
+// none since CLD-124: a body with only such a field misses the required field
+// of the profile and is answered 400 before the cloud is called.
+func TestValidateCredentials_LegacyFieldsCarryNoCredential(t *testing.T) {
 	token := strings.Repeat("t", 64)
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(`{"provider":"hetzner","token":"`+token+`"}`), &fields); err != nil {
-		t.Fatal(err)
-	}
-	cp, err := providers.Get("hetzner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	profile, err := provisioner.EffectiveProfile("hetzner", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	creds, legacy := credentialsOf(cp, nil, fields)
-	if !legacy || creds.Get("hcloud_token") != token {
-		t.Fatalf("credentialsOf = %v, legacy %v; want hcloud_token from the token field", creds.Raw, legacy)
-	}
-	if err := providers.CheckCredentialValues(creds, profile, !legacy); err != nil {
-		t.Errorf("the legacy token body is refused before the cloud check: %v", err)
+	for _, field := range []string{"token", "hetznerToken"} {
+		body := `{"provider":"hetzner","` + field + `":"` + token + `"}`
+		code, got := postValidate(t, body)
+		if code != http.StatusBadRequest || got.Valid || got.Field != "hcloud_token" {
+			t.Errorf("body with %s: got %d %+v, want 400 with field hcloud_token", field, code, got)
+		}
 	}
 }

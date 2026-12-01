@@ -18,15 +18,6 @@ import (
 // tested in its package.
 func init() {
 	ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "infra", "providers")
-	providers.RegisterProvider("aliasing", aliasDouble{portDouble{name: "aliasing"}})
-}
-
-// aliasDouble names two legacy JSON fields (providers.LegacyAliaser); it has
-// no cloud profile and serves the decoding tests only.
-type aliasDouble struct{ portDouble }
-
-func (aliasDouble) LegacyCredentialAliases() map[string]string {
-	return map[string]string{"legacyToken": "token", "legacyProject": "project"}
 }
 
 type portDouble struct{ name string }

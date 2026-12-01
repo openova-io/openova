@@ -402,10 +402,12 @@ func TestRedact_KeepsTheNonSecretCredentials(t *testing.T) {
 	}
 }
 
-// TestLoad_LegacyRecordKeepsItsProject: a record written before the
-// credentials map held the project in plain text in a legacy field; a reload
-// gives it back through the map and the next Save keeps it.
-func TestLoad_LegacyRecordKeepsItsProject(t *testing.T) {
+// TestLoad_LegacyRecordFieldsCarryNoCredential: a record written before the
+// credentials map held the project in a legacy field. Since CLD-124 no legacy
+// field fills the map: the record loads (TestLegacyRecordLoads) and its
+// request names neither the project nor the token, before and after the next
+// Save.
+func TestLoad_LegacyRecordFieldsCarryNoCredential(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("..", "provisioner", "testdata", "legacy-record.json"))
 	if err != nil {
 		t.Fatalf("read the legacy record: %v", err)
@@ -415,13 +417,12 @@ func TestLoad_LegacyRecordKeepsItsProject(t *testing.T) {
 		t.Fatalf("decode the legacy record: %v", err)
 	}
 	req := rec.Request.ToProvisionerRequest()
-	if v := req.Credential("hcloud_project_id"); v != "legacy-project" {
-		t.Errorf("project of the legacy record = %q, want %q", v, "legacy-project")
-	}
-	if v := req.Credential("hcloud_token"); v != "" {
-		t.Errorf("token of the legacy record = %q, want empty", v)
-	}
-	if v := Redact(req).Credentials["hcloud_project_id"]; v != "legacy-project" {
-		t.Errorf("project after the next Save = %q, want %q", v, "legacy-project")
+	for _, key := range []string{"hcloud_project_id", "hcloud_token"} {
+		if v := req.Credential(key); v != "" {
+			t.Errorf("%s of the legacy record = %q, want empty", key, v)
+		}
+		if v, ok := Redact(req).Credentials[key]; ok {
+			t.Errorf("%s after the next Save = %q, want no key", key, v)
+		}
 	}
 }

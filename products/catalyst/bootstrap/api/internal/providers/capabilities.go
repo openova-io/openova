@@ -126,13 +126,6 @@ type FrontDoorInput struct {
 	Progress      func(msg string)
 }
 
-// LegacyAliaser lets an adapter declare old JSON field names that still
-// arrive on the wire while the console is being moved to the credentials
-// map. Key = legacy JSON field, value = credential key. Transitional.
-type LegacyAliaser interface {
-	LegacyCredentialAliases() map[string]string
-}
-
 // AdoptionMapper maps this provider's OpenTofu resource types to the neutral
 // adoption kinds (loadbalancer, server, network, subnet, firewall, eip,
 // peering). Transitional.
