@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T03:30:10Z` |
+| Last refreshed | `2026-12-01T03:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T03:41 | [#9419](https://github.com/openova-io/openova/pull/9419) | #9400 | fix(release): the first-party image list takes a digest pin  |
+| 2026-12-01T03:32 | [#9418](https://github.com/openova-io/openova/pull/9418) | #7087 | docs(ledger): plan update |
+| 2026-12-01T03:32 | [#9417](https://github.com/openova-io/openova/pull/9417) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
 | 2026-12-01T02:15 | [#9413](https://github.com/openova-io/openova/pull/9413) | #9411 | chore: remove kubectl and helm from the API image (CTL-032) |
 | 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
@@ -325,6 +328,7 @@ flowchart LR
 | 2026-11-30T23:02 | [#9395](https://github.com/openova-io/openova/pull/9395) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:51 | [#9393](https://github.com/openova-io/openova/pull/9393) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:35 | [#9391](https://github.com/openova-io/openova/pull/9391) | #7087 | docs(ledger): plan update |
+| 2026-12-01T03:44 | [#9390](https://github.com/openova-io/openova/pull/9390) | #9382 | feat(compliance): derived checks on events and deadlines; ba |
 | 2026-11-30T22:07 | [#9389](https://github.com/openova-io/openova/pull/9389) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:51 | [#9388](https://github.com/openova-io/openova/pull/9388) | #7087 | docs(ledger): plan update |
 | 2026-12-01T02:53 | [#9387](https://github.com/openova-io/openova/pull/9387) | #9385 | feat(observability): the platform objectives as PrometheusRu |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:01 | [#9380](https://github.com/openova-io/openova/pull/9380) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:11 | [#9379](https://github.com/openova-io/openova/pull/9379) | #9356 | fix(trivy): scanner operator 0.36.1 from the upstream chart  |
-| 2026-11-30T21:04 | [#9378](https://github.com/openova-io/openova/pull/9378) | #9375 | feat(openbao): SSH role machine-ops and the sign line of pol |
-| 2026-11-30T20:57 | [#9377](https://github.com/openova-io/openova/pull/9377) | #9372 | fix(model-meter): the meter refuses a stopped Organization ( |
-| 2026-12-01T00:25 | [#9376](https://github.com/openova-io/openova/pull/9376) | #9370 | chore: narrow the kinds and strip the tier prefix from clust |
-| 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 
 ---
 
