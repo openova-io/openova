@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache/evaluators"
 )
 
 // factsResolver answers the facts of the subjects it lists; any other subject
@@ -300,5 +302,134 @@ func TestACursorSurvivesARowThatLeaves(t *testing.T) {
 	code, body := serve(t, rm, "/subjects?sort=name&limit=1&cursor="+cursor)
 	if code != http.StatusOK || len(body["items"].([]any)) != 0 || str(body["nextCursor"]) != "" {
 		t.Errorf("a cursor whose row left: HTTP %d %v, want 200, no item and no next cursor", code, body)
+	}
+}
+
+// resilienceModel is rigModel with the two checks of rule B (CMP-111).
+var resilienceModel = strings.Replace(rigModel, "  exemptions: []\n", `    - {id: backup-schedule-declared, title: d, source: evaluator, axis: all, severity: high, ownerSide: organization, description: d, remediation: Fix the thing the check names.}
+    - {id: backup-recent, title: r, source: evaluator, axis: all, severity: critical, mandatory: true, ownerSide: organization, description: r, remediation: Fix the thing the check names.}
+  exemptions: []
+`, 1)
+
+func kobj(apiVersion, kind, ns, name string, labels map[string]any, spec, status map[string]any) *unstructured.Unstructured {
+	meta := map[string]any{"namespace": ns, "name": name}
+	if labels != nil {
+		meta["labels"] = labels
+	}
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": meta, "spec": spec, "status": status}}
+}
+
+func claimDeployment(ns, name string, claim bool) *unstructured.Unstructured {
+	vols := []any{}
+	if claim {
+		vols = append(vols, map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": "data"}})
+	}
+	return kobj("apps/v1", "Deployment", ns, name, nil, map[string]any{"template": map[string]any{"spec": map[string]any{"volumes": vols}}}, nil)
+}
+
+// resilienceFixture: StatefulSets acme/db and shop/cache, Deployments
+// acme/files (with a claim) and acme/web (none); the Velero schedule daily
+// of namespace acme, its run daily-1 completed 10 hours before vulnNow, and
+// two storage locations. The findings of rule B are given as reported.
+func resilienceFixture(t *testing.T, store kindStore) *ReadModel {
+	t.Helper()
+	db, cache := SubjectKey{Cluster: "c", Namespace: "acme", Kind: "StatefulSet", Name: "db"}, SubjectKey{Cluster: "c", Namespace: "shop", Kind: "StatefulSet", Name: "cache"}
+	files, web := wl("acme", "files"), wl("acme", "web")
+	d, r := evaluators.CheckBackupDeclared, evaluators.CheckBackupRecent
+	by := map[string][]Finding{"r": {finding(db, d, SourceEvaluator, Pass), finding(db, r, SourceEvaluator, Pass),
+		finding(files, d, SourceEvaluator, Pass), finding(files, r, SourceEvaluator, Fail),
+		finding(cache, d, SourceEvaluator, Fail), finding(cache, r, SourceEvaluator, NA),
+		finding(web, d, SourceEvaluator, NA), finding(web, r, SourceEvaluator, NA)}}
+	rm := NewReadModel(nil, clockResolver{factsResolver{}}, fakeAdapter{by: by})
+	if store != nil {
+		rm = rm.ReadModelsFrom(store)
+	}
+	if _, err := rm.ApplyModel(modelEvent(t, "c", k8scache.EventAdded, resilienceModel)); err != nil {
+		t.Fatal(err)
+	}
+	rm.Apply(report("r", k8scache.EventAdded))
+	return rm
+}
+
+func backupStore() kindStore {
+	finished := vulnNow.Add(-10 * time.Hour)
+	return kindStore{
+		"statefulset":            {kobj("apps/v1", "StatefulSet", "acme", "db", nil, map[string]any{}, nil), kobj("apps/v1", "StatefulSet", "shop", "cache", nil, map[string]any{}, nil)},
+		"deployment":             {claimDeployment("acme", "files", true), claimDeployment("acme", "web", false)},
+		k8scache.KindCNPGCluster: {},
+		k8scache.KindVeleroSchedule: {kobj("velero.io/v1", "Schedule", "velero", "daily", nil,
+			map[string]any{"schedule": "0 2 * * *", "template": map[string]any{"includedNamespaces": []any{"acme"}}}, nil)},
+		k8scache.KindVeleroBackup: {kobj("velero.io/v1", "Backup", "velero", "daily-1", map[string]any{evaluators.VeleroScheduleLabel: "daily"}, map[string]any{},
+			map[string]any{"phase": "Completed", "startTimestamp": finished.Add(-5 * time.Minute).Format(time.RFC3339), "completionTimestamp": finished.Format(time.RFC3339)})},
+		k8scache.KindCNPGScheduledBackup: {},
+		k8scache.KindCNPGBackup:          {},
+		k8scache.KindVeleroBackupStorageLocation: {
+			kobj("velero.io/v1", "BackupStorageLocation", "velero", "secondary", nil, map[string]any{"provider": "aws", "objectStorage": map[string]any{"bucket": "b2"}}, map[string]any{"phase": "Unavailable"}),
+			kobj("velero.io/v1", "BackupStorageLocation", "velero", "default", nil, map[string]any{"provider": "aws", "default": true, "objectStorage": map[string]any{"bucket": "b1"}},
+				map[string]any{"phase": "Available", "lastValidationTime": "2026-11-29T23:00:00Z"}),
+		},
+	}
+}
+
+func TestResilienceRoute(t *testing.T) {
+	rm := resilienceFixture(t, backupStore())
+	summary := func(body map[string]any) string {
+		return pick([]any{body["summary"]}, "subjects", "declared", "recent", "schedules", "schedulesFailing", "locations", "locationsAvailable", "unread")[0]
+	}
+	code, body := serve(t, rm, "/resilience")
+	if code != http.StatusOK {
+		t.Fatalf("R14: HTTP %d %v", code, body)
+	}
+	// db, files and cache are judged (web's declared result is na); db and
+	// files are declared, db alone is recent; one schedule, which passes.
+	if got := summary(body); got != "3|2|1|1|0|2|1|[]" {
+		t.Errorf("summary %s, want subjects 3, declared 2, recent 1, schedules 1, failing 0, locations 2, available 1, unread []", got)
+	}
+	// The run finished Sunday 14:00, the next fire time is Monday 02:00 and
+	// the gap before it 24 hours: recent until Monday 14:00 (BackupDeadline).
+	deadline := "2026-11-30T14:00:00Z"
+	want := []string{"velero|velero|daily|0 2 * * *|86400|pass|daily-1|daily-1|" + deadline + "|2"}
+	if got := pick(body["items"], "engine", "namespace", "name", "expression", "intervalSeconds", "result", "lastSuccess.name", "newestRun.name", "deadline", "subjects"); !reflect.DeepEqual(got, want) {
+		t.Errorf("schedules %v, want %v", got, want)
+	}
+	code, body = serve(t, rm, "/resilience?view=locations")
+	want = []string{"default|aws|b1|true|Available|2026-11-29T23:00:00Z", "secondary|aws|b2|false|Unavailable|null"}
+	if got := pick(body["items"], "name", "provider", "bucket", "default", "phase", "lastValidated"); code != http.StatusOK || !reflect.DeepEqual(got, want) {
+		t.Errorf("locations: HTTP %d, %v, want %v", code, got, want)
+	}
+	// The namespace shop: cache is judged and not declared, and no schedule covers it.
+	code, body = serve(t, rm, "/resilience?scope=namespace&scopeId=c%2Fshop")
+	if got := summary(body); code != http.StatusOK || len(body["items"].([]any)) != 0 || got != "1|0|0|0|0|2|1|[]" {
+		t.Errorf("scope shop: HTTP %d, %d items, summary %s; want no schedule and subjects 1, declared 0", code, len(body["items"].([]any)), got)
+	}
+	code, body = serve(t, rm, "/resilience?view=continuity")
+	if code != http.StatusBadRequest || body["parameter"] != "view" {
+		t.Errorf("view continuity: HTTP %d %v, want 400 on the parameter view", code, body)
+	}
+}
+
+func TestResilienceRouteNamesWhatTheCacheDoesNotHold(t *testing.T) {
+	store := backupStore()
+	delete(store, k8scache.KindVeleroSchedule)
+	delete(store, k8scache.KindCNPGScheduledBackup)
+	delete(store, k8scache.KindVeleroBackupStorageLocation)
+	code, body := serve(t, resilienceFixture(t, store), "/resilience")
+	unread := pick([]any{body["summary"]}, "unread")[0]
+	if code != http.StatusOK || len(body["items"].([]any)) != 0 || unread != `["veleroschedule","cnpgscheduledbackup","velerobackupstoragelocation"]` {
+		t.Errorf("a cache without the backup kinds: HTTP %d, items %v, unread %s; want 200, no item and the three kinds named", code, body["items"], unread)
+	}
+	// The run kinds not held: they are named, and the schedule is not
+	// judged (not-measured), not failing for want of a run.
+	store = backupStore()
+	delete(store, k8scache.KindVeleroBackup)
+	delete(store, k8scache.KindCNPGBackup)
+	code, body = serve(t, resilienceFixture(t, store), "/resilience")
+	sum := pick([]any{body["summary"]}, "schedules", "schedulesFailing", "unread")[0]
+	got := pick(body["items"], "name", "result", "message")
+	if code != http.StatusOK || sum != `1|0|["velerobackup","cnpgbackup"]` || len(got) != 1 || !strings.HasPrefix(got[0], "daily|not-measured|the runs of velero schedule velero/daily could not be read") {
+		t.Errorf("a cache without the run kinds: HTTP %d, summary %s, items %v; want one schedule not-measured, none failing, the two run kinds named", code, sum, got)
+	}
+	if code, body := serve(t, resilienceFixture(t, nil), "/resilience"); code != http.StatusServiceUnavailable || body["error"] != "not-wired" {
+		t.Errorf("a read model with no cache: HTTP %d %v, want 503 not-wired", code, body)
 	}
 }

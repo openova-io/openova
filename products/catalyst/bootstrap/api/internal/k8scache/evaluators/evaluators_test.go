@@ -16,12 +16,16 @@
 //	flux    : pass (managed-by label) + pass (HelmRelease ownerRef)
 //	          + pass (controller is Flux-owned) + fail (neither)
 //
-// Engine:
-//   - subscribe + tick path emits events to the Publisher
-//   - resolveSnapshot error path is logged + suppressed
-//   - cancellation cleanly shuts the engine down
+// Engine (CMP-111: events and deadlines, no ticker):
+//   - an event emits the evaluator's rows to the Publisher
+//   - the subscription is the union of the evaluators' kinds
+//   - the cached subjects are evaluated once at start, never swept again
+//   - a row's NextChange brings its subject back once, with no event;
+//     one in the past sets no deadline
+//   - an event of another kind evaluates the subjects it affects
+//   - a deleted subject's rows are withdrawn
 //
-// Plus 1 EvaluateAll concatenation test.
+// Plus the EvaluateAll concatenation tests. Rule B: backup_test.go.
 package evaluators
 
 import (
@@ -544,8 +548,8 @@ func TestEvaluateAll_ConcatenatesAndPreservesOrder(t *testing.T) {
 	cfg := Config{Logger: quietLogger(), HarborDomain: "harbor.openova.io"}
 	cfg.defaults()
 	evals := []Evaluator{
-		NewHarborEvaluator(cfg),
-		NewFluxEvaluator(cfg),
+		OnPods(NewHarborEvaluator(cfg)),
+		OnPods(NewFluxEvaluator(cfg)),
 	}
 	rows := EvaluateAll(context.Background(), snap, pod, evals)
 	if len(rows) != 2 {
@@ -561,93 +565,77 @@ func TestEvaluateAll_SkipsNonPodTargets(t *testing.T) {
 	cfg := Config{Logger: quietLogger(), HarborDomain: "harbor.openova.io"}
 	cfg.defaults()
 	rows := EvaluateAll(context.Background(), &fakeSnapshot{}, dep, []Evaluator{
-		NewHarborEvaluator(cfg),
-		NewFluxEvaluator(cfg),
+		OnPods(NewHarborEvaluator(cfg)),
+		OnPods(NewFluxEvaluator(cfg)),
 	})
 	if len(rows) != 0 {
 		t.Fatalf("Pod-only evaluators should ignore Deployments — got %d rows", len(rows))
 	}
 }
 
-// ── Engine ───────────────────────────────────────────────────────
-
-func TestEngine_PublishesOnSubscribedEvent(t *testing.T) {
-	rec := &recorder{}
-	pod := uPod("acme", "app", withContainerImages("harbor.openova.io/proxy/x:1"))
-
-	eventCh := make(chan Event, 4)
-	cfg := Config{
-		Logger:       quietLogger(),
-		HarborDomain: "harbor.openova.io",
-		TickInterval: 0, // event-only path for this test
-		Now:          func() time.Time { return time.Unix(1700000000, 0) },
+func TestOnPods_KindsAndAffected(t *testing.T) {
+	cfg := Config{Logger: quietLogger()}
+	e := OnPods(NewFluxEvaluator(cfg))
+	if got := e.Kinds(); len(got) != 1 || got[0] != "pod" {
+		t.Fatalf("Kinds() = %v, want [pod]", got)
 	}
-	eng, err := NewEngine(cfg,
-		[]Evaluator{NewHarborEvaluator(cfg)},
-		rec,
-		func(_ string) (Snapshot, []string, error) { return &fakeSnapshot{}, nil, nil },
-		func(_ map[string]struct{}) (<-chan Event, func()) {
-			return eventCh, func() {}
-		},
-	)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
+	pod := uPod("acme", "app")
+	if got := e.Affected(&fakeSnapshot{}, Event{Kind: "pod", Object: pod}); len(got) != 1 || got[0] != (SubjectKey{Kind: "pod", Namespace: "acme", Name: "app"}) {
+		t.Fatalf("Affected(pod event) = %v, want the Pod itself", got)
 	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { _ = eng.Run(ctx); close(done) }()
-
-	eventCh <- Event{Cluster: "alpha", Kind: "pod", Object: pod}
-
-	deadline := time.After(2 * time.Second)
-	for {
-		select {
-		case <-deadline:
-			t.Fatalf("recorder never saw the event-driven publish")
-		default:
-			if len(rec.Snapshot()) >= 1 {
-				cancel()
-				<-done
-				if rec.Snapshot()[0].cluster != "alpha" {
-					t.Fatalf("cluster id not propagated")
-				}
-				if rec.Snapshot()[0].report.Policy != "harbor-proxy-pull" {
-					t.Fatalf("unexpected policy %q", rec.Snapshot()[0].report.Policy)
-				}
-				if rec.Snapshot()[0].report.Time.IsZero() {
-					t.Fatalf("report timestamp not stamped by engine")
-				}
-				return
-			}
-			time.Sleep(10 * time.Millisecond)
-		}
+	if got := e.Affected(&fakeSnapshot{}, Event{Kind: "deployment", Object: uDeployment("acme", "x", false)}); len(got) != 0 {
+		t.Fatalf("Affected(deployment event) = %v, want none", got)
 	}
 }
 
-func TestEngine_TickerEvaluatesAllPodsAcrossClusters(t *testing.T) {
-	rec := &recorder{}
-	pod1 := uPod("acme", "p1", withContainerImages("harbor.openova.io/proxy/x:1"))
-	pod2 := uPod("widgets", "p2", withContainerImages("docker.io/library/nginx:1"))
+// ── Engine ───────────────────────────────────────────────────────
 
-	snaps := map[string]*fakeSnapshot{
-		"alpha": {by: map[string][]*unstructured.Unstructured{"pod": {pod1}}},
-		"beta":  {by: map[string][]*unstructured.Unstructured{"pod": {pod2}}},
-	}
-	eventCh := make(chan Event, 1)
+// fakeEvaluator records each evaluation and returns rows from rows(n),
+// n counting its calls from 1. It declares the kinds and returns the
+// subjects of affected.
+type fakeEvaluator struct {
+	kinds    []string
+	affected func(Event) []SubjectKey
+	rows     func(n int, target *unstructured.Unstructured) []SyntheticReport
+	mu       sync.Mutex
+	calls    int
+}
 
-	cfg := Config{
-		Logger:       quietLogger(),
-		HarborDomain: "harbor.openova.io",
-		TickInterval: 50 * time.Millisecond,
-		Now:          func() time.Time { return time.Unix(1700000000, 0) },
+func (f *fakeEvaluator) Name() string    { return "fake" }
+func (f *fakeEvaluator) Kinds() []string { return f.kinds }
+func (f *fakeEvaluator) Affected(_ Snapshot, ev Event) []SubjectKey {
+	if f.affected != nil {
+		return f.affected(ev)
 	}
-	eng, err := NewEngine(cfg,
-		[]Evaluator{NewHarborEvaluator(cfg)},
-		rec,
+	return []SubjectKey{keyOf(ev.Kind, ev.Object)}
+}
+func (f *fakeEvaluator) Evaluate(_ context.Context, _ Snapshot, target *unstructured.Unstructured) []SyntheticReport {
+	f.mu.Lock()
+	f.calls++
+	n := f.calls
+	f.mu.Unlock()
+	return f.rows(n, target)
+}
+func (f *fakeEvaluator) Calls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.calls
+}
+
+// runEngine starts an engine over the evaluators, a snapshot per cluster
+// and an event channel; it returns the kinds the engine subscribed to
+// and a stop function that waits for Run to return.
+func runEngine(t *testing.T, cfg Config, evals []Evaluator, rec *recorder, snaps map[string]*fakeSnapshot, events chan Event) (map[string]struct{}, func()) {
+	t.Helper()
+	subscribed := make(chan map[string]struct{}, 1)
+	eng, err := NewEngine(cfg, evals, rec,
 		func(id string) (Snapshot, []string, error) {
 			if id == "" {
-				return nil, []string{"alpha", "beta"}, nil
+				var ids []string
+				for k := range snaps {
+					ids = append(ids, k)
+				}
+				return nil, ids, nil
 			}
 			s, ok := snaps[id]
 			if !ok {
@@ -655,42 +643,183 @@ func TestEngine_TickerEvaluatesAllPodsAcrossClusters(t *testing.T) {
 			}
 			return s, nil, nil
 		},
-		func(_ map[string]struct{}) (<-chan Event, func()) {
-			return eventCh, func() {}
+		func(kinds map[string]struct{}) (<-chan Event, func()) {
+			subscribed <- kinds
+			return events, func() {}
 		},
 	)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
-	defer cancel()
+	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { _ = eng.Run(ctx); close(done) }()
+	kinds := <-subscribed
+	return kinds, func() { cancel(); <-done }
+}
 
-	deadline := time.After(1 * time.Second)
-	for {
-		select {
-		case <-deadline:
-			t.Fatalf("ticker never produced both pass + fail rows; got %v", rec.Snapshot())
-		default:
-			entries := rec.Snapshot()
-			seenPass, seenFail := false, false
-			for _, e := range entries {
-				if e.cluster == "alpha" && e.report.Result == ResultPass {
-					seenPass = true
-				}
-				if e.cluster == "beta" && e.report.Result == ResultFail {
-					seenFail = true
-				}
-			}
-			if seenPass && seenFail {
-				cancel()
-				<-done
-				return
-			}
-			time.Sleep(20 * time.Millisecond)
+// waitFor polls cond every 10ms for at most d.
+func waitFor(d time.Duration, cond func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if cond() {
+			return true
 		}
+	}
+	return cond()
+}
+
+func TestEngine_PublishesOnSubscribedEvent(t *testing.T) {
+	rec := &recorder{}
+	pod := uPod("acme", "app", withContainerImages("harbor.openova.io/proxy/x:1"))
+	events := make(chan Event, 4)
+	cfg := Config{
+		Logger:       quietLogger(),
+		HarborDomain: "harbor.openova.io",
+		Now:          func() time.Time { return time.Unix(1700000000, 0) },
+	}
+	_, stop := runEngine(t, cfg, []Evaluator{OnPods(NewHarborEvaluator(cfg))}, rec, map[string]*fakeSnapshot{"alpha": {}}, events)
+	events <- Event{Cluster: "alpha", Kind: "pod", Object: pod}
+	if !waitFor(2*time.Second, func() bool { return len(rec.Snapshot()) >= 1 }) {
+		t.Fatalf("recorder never saw the event-driven publish")
+	}
+	stop()
+	got := rec.Snapshot()[0]
+	if got.cluster != "alpha" || got.report.Policy != "harbor-proxy-pull" || got.report.Time.IsZero() || got.report.Deleted {
+		t.Fatalf("published %+v: want cluster alpha, policy harbor-proxy-pull, a timestamp, not deleted", got)
+	}
+}
+
+func TestEngine_SubscribesToTheUnionOfKinds(t *testing.T) {
+	cfg := Config{Logger: quietLogger()}
+	kinds, stop := runEngine(t, cfg, []Evaluator{OnPods(NewFluxEvaluator(cfg)), NewBackupEvaluator(cfg)}, &recorder{}, nil, make(chan Event))
+	stop()
+	want := []string{"pod", "statefulset", "deployment", "cnpgcluster", "veleroschedule", "velerobackup", "cnpgscheduledbackup", "cnpgbackup"}
+	if len(kinds) != len(want) {
+		t.Fatalf("subscribed to %v, want exactly %v", kinds, want)
+	}
+	for _, k := range want {
+		if _, ok := kinds[k]; !ok {
+			t.Fatalf("subscribed to %v, want %q among them", kinds, k)
+		}
+	}
+}
+
+// The cached subjects are evaluated once when Run starts and never again
+// without an event or a deadline: there is no periodic sweep.
+func TestEngine_EvaluatesCachedSubjectsOnceAndNeverSweeps(t *testing.T) {
+	rec := &recorder{}
+	pod1 := uPod("acme", "p1", withContainerImages("harbor.openova.io/proxy/x:1"))
+	pod2 := uPod("widgets", "p2", withContainerImages("docker.io/library/nginx:1"))
+	snaps := map[string]*fakeSnapshot{
+		"alpha": {by: map[string][]*unstructured.Unstructured{"pod": {pod1}}},
+		"beta":  {by: map[string][]*unstructured.Unstructured{"pod": {pod2}}},
+	}
+	cfg := Config{Logger: quietLogger(), HarborDomain: "harbor.openova.io"}
+	_, stop := runEngine(t, cfg, []Evaluator{OnPods(NewHarborEvaluator(cfg))}, rec, snaps, make(chan Event))
+	if !waitFor(time.Second, func() bool { return len(rec.Snapshot()) >= 2 }) {
+		t.Fatalf("the cached Pods were not evaluated at start: %v", rec.Snapshot())
+	}
+	time.Sleep(300 * time.Millisecond)
+	stop()
+	got := rec.Snapshot()
+	if len(got) != 2 {
+		t.Fatalf("%d rows published; want exactly the 2 of the start, no sweep after it: %v", len(got), got)
+	}
+	results := map[string]Result{}
+	for _, e := range got {
+		results[e.cluster] = e.report.Result
+	}
+	if results["alpha"] != ResultPass || results["beta"] != ResultFail {
+		t.Fatalf("results by cluster %v, want alpha pass and beta fail", results)
+	}
+}
+
+// A row's NextChange brings the subject back with no event, once.
+func TestEngine_EvaluatesAgainAtNextChange(t *testing.T) {
+	rec := &recorder{}
+	sts := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"namespace": "acme", "name": "db"}}}
+	snaps := map[string]*fakeSnapshot{"alpha": {by: map[string][]*unstructured.Unstructured{"statefulset": {sts}}}}
+	f := &fakeEvaluator{kinds: []string{"statefulset"}, rows: func(n int, target *unstructured.Unstructured) []SyntheticReport {
+		r := SyntheticReport{Policy: "p", Result: ResultPass, Resource: resourceFor(target)}
+		if n == 1 {
+			r.NextChange = metav1.NewTime(time.Now().Add(150 * time.Millisecond))
+		} else {
+			r.Result = ResultFail
+		}
+		return []SyntheticReport{r}
+	}}
+	_, stop := runEngine(t, Config{Logger: quietLogger()}, []Evaluator{f}, rec, snaps, make(chan Event))
+	if !waitFor(2*time.Second, func() bool { return f.Calls() >= 2 }) {
+		t.Fatalf("the subject was not evaluated again at its NextChange: %d calls", f.Calls())
+	}
+	time.Sleep(300 * time.Millisecond)
+	stop()
+	got := rec.Snapshot()
+	if f.Calls() != 2 || len(got) != 2 || got[0].report.Result != ResultPass || got[1].report.Result != ResultFail {
+		t.Fatalf("%d calls, rows %v; want 2 calls: pass at start, fail at the deadline, nothing after", f.Calls(), got)
+	}
+}
+
+// A NextChange that has passed sets no deadline: the engine does not spin.
+func TestEngine_PastNextChangeSetsNoDeadline(t *testing.T) {
+	sts := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"namespace": "acme", "name": "db"}}}
+	snaps := map[string]*fakeSnapshot{"alpha": {by: map[string][]*unstructured.Unstructured{"statefulset": {sts}}}}
+	f := &fakeEvaluator{kinds: []string{"statefulset"}, rows: func(int, *unstructured.Unstructured) []SyntheticReport {
+		return []SyntheticReport{{Policy: "p", Result: ResultPass, NextChange: metav1.NewTime(time.Now().Add(-time.Minute))}}
+	}}
+	_, stop := runEngine(t, Config{Logger: quietLogger()}, []Evaluator{f}, &recorder{}, snaps, make(chan Event))
+	time.Sleep(200 * time.Millisecond)
+	stop()
+	if f.Calls() != 1 {
+		t.Fatalf("%d calls, want 1: a NextChange in the past must not bring the subject back", f.Calls())
+	}
+}
+
+// An event of another kind evaluates the subjects it affects, read from
+// the snapshot; one the snapshot does not hold is left out.
+func TestEngine_EventOfAnotherKindEvaluatesItsSubjects(t *testing.T) {
+	rec := &recorder{}
+	sts := &unstructured.Unstructured{Object: map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"namespace": "acme", "name": "db"}}}
+	snaps := map[string]*fakeSnapshot{"alpha": {by: map[string][]*unstructured.Unstructured{"statefulset": {sts}, "veleroschedule": {}}}}
+	f := &fakeEvaluator{kinds: []string{"veleroschedule"},
+		affected: func(Event) []SubjectKey {
+			return []SubjectKey{{Kind: "statefulset", Namespace: "acme", Name: "db"}, {Kind: "statefulset", Namespace: "acme", Name: "gone"}}
+		},
+		rows: func(_ int, target *unstructured.Unstructured) []SyntheticReport {
+			return []SyntheticReport{{Policy: "p", Result: ResultPass, Resource: resourceFor(target)}}
+		}}
+	events := make(chan Event, 1)
+	_, stop := runEngine(t, Config{Logger: quietLogger()}, []Evaluator{f}, rec, snaps, events)
+	events <- Event{Cluster: "alpha", Kind: "veleroschedule", Object: &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "velero.io/v1", "kind": "Schedule", "metadata": map[string]any{"namespace": "velero", "name": "daily"}}}}
+	if !waitFor(time.Second, func() bool { return len(rec.Snapshot()) >= 1 }) {
+		t.Fatalf("the schedule event evaluated no subject")
+	}
+	time.Sleep(100 * time.Millisecond)
+	stop()
+	got := rec.Snapshot()
+	if len(got) != 1 || got[0].report.Resource.Name != "db" || got[0].report.Resource.Kind != "StatefulSet" {
+		t.Fatalf("rows %v, want one row of StatefulSet db (gone is not in the cache)", got)
+	}
+}
+
+// A deleted subject's rows are published as deleted.
+func TestEngine_DeletedSubjectIsWithdrawn(t *testing.T) {
+	rec := &recorder{}
+	cfg := Config{Logger: quietLogger(), HarborDomain: "harbor.openova.io"}
+	events := make(chan Event, 1)
+	_, stop := runEngine(t, cfg, []Evaluator{OnPods(NewHarborEvaluator(cfg))}, rec, map[string]*fakeSnapshot{"alpha": {}}, events)
+	events <- Event{Cluster: "alpha", Kind: "pod", Object: uPod("acme", "app", withContainerImages("docker.io/x:1")), Deleted: true}
+	if !waitFor(time.Second, func() bool { return len(rec.Snapshot()) >= 1 }) {
+		t.Fatalf("the deletion published nothing")
+	}
+	stop()
+	got := rec.Snapshot()
+	if len(got) != 1 || !got[0].report.Deleted || got[0].report.Policy != "harbor-proxy-pull" || got[0].report.Resource.Name != "app" {
+		t.Fatalf("rows %v, want the one harbor-proxy-pull row of Pod app, deleted", got)
 	}
 }
 
@@ -731,7 +860,7 @@ func TestEngine_DoubleRunRefused(t *testing.T) {
 	cfg.defaults()
 	rec := &recorder{}
 	eventCh := make(chan Event)
-	eng, err := NewEngine(cfg, []Evaluator{NewFluxEvaluator(cfg)}, rec,
+	eng, err := NewEngine(cfg, []Evaluator{OnPods(NewFluxEvaluator(cfg))}, rec,
 		func(string) (Snapshot, []string, error) { return &fakeSnapshot{}, nil, nil },
 		func(map[string]struct{}) (<-chan Event, func()) {
 			return eventCh, func() {}

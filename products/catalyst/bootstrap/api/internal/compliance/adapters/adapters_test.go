@@ -139,4 +139,28 @@ func TestEvaluatorFinding(t *testing.T) {
 	if fs := (Evaluator{}).Apply(ev, resolver()); fs != nil {
 		t.Fatalf("a deletion: %+v", fs)
 	}
+	if fs[0].Evidence != (compliance.ObjectRef{Kind: "Pod", Namespace: "ns", Name: "web-1-a"}) {
+		t.Fatalf("a report with no evidence names the judged object: %+v", fs[0].Evidence)
+	}
+}
+
+// Rule B (CMP-111): the report's evidence is the backup run and its
+// properties are kept beside the rule.
+func TestEvaluatorFindingEvidenceAndProperties(t *testing.T) {
+	o := &unstructured.Unstructured{Object: map[string]any{
+		"policy": "backup-recent", "rule": "backup-recent", "result": "pass", "namespace": "ns",
+		"resource":   map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db"},
+		"evidence":   map[string]any{"apiVersion": "velero.io/v1", "kind": "Backup", "namespace": "velero", "name": "daily-1"},
+		"properties": map[string]any{"schedule": "velero schedule velero/daily", "interval": "24h0m0s"},
+	}}
+	fs := Evaluator{}.Apply(k8scache.Event{Cluster: "c", Kind: k8scache.KindComplianceEvaluator, Type: k8scache.EventModified, Object: o, At: at}, resolver())
+	if len(fs) != 1 || fs[0].Result != compliance.Pass || fs[0].Subject.Kind != "StatefulSet" || fs[0].Subject.Name != "db" {
+		t.Fatalf("finding: %+v", fs)
+	}
+	if want := (compliance.ObjectRef{APIVersion: "velero.io/v1", Kind: "Backup", Namespace: "velero", Name: "daily-1"}); fs[0].Evidence != want {
+		t.Fatalf("evidence %+v, want %+v", fs[0].Evidence, want)
+	}
+	if p := fs[0].Properties; len(p) != 3 || p["rule"] != "backup-recent" || p["schedule"] != "velero schedule velero/daily" || p["interval"] != "24h0m0s" {
+		t.Fatalf("properties %v, want rule, schedule and interval", p)
+	}
 }

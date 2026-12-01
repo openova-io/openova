@@ -136,21 +136,6 @@ checks:
     remediation: >-
       Set the HorizontalPodAutoscaler's spec.minReplicas to 1 or more.
   # resilience (run)
-  - id: backup-configured
-    title: Stateful workloads must have a Velero backup configured
-    source: kyverno
-    axis: resilience
-    severity: medium
-    ownerSide: organization
-    valuesKey: backupConfigured
-    description: >-
-      PVCs must declare a Velero backup binding via either annotation
-      `velero.io/backup-volumes` on the owning Pod template OR label
-      `velero.io/managed-by-schedule` on the PVC itself.
-    remediation: >-
-      Label the PVC velero.io/managed-by-schedule with the name of a Velero
-      schedule, or annotate the owning Pod template with
-      velero.io/backup-volumes.
   - id: forbid-local-path-storage
     title: Forbid the ephemeral k3s local-path provisioner
     source: kyverno
@@ -386,3 +371,33 @@ checks:
     remediation: >-
       Rebuild or upgrade the image to the fixed version of each overdue high
       vulnerability, then let the scanner report it again.
+  # backups (resilience; CMP-111, rule B: one finding per StatefulSet,
+  # database cluster and Deployment that mounts a claim, from the backup
+  # schedules and their runs, judged by the API's evaluator)
+  - id: backup-schedule-declared
+    title: Stateful workloads are covered by a backup schedule
+    source: evaluator
+    axis: resilience
+    severity: high
+    ownerSide: organization
+    description: >-
+      A backup schedule includes the namespace of the workload, or a scheduled
+      backup of the database operator names the database cluster.
+    remediation: >-
+      Declare a backup schedule that includes the workload's namespace, or a
+      scheduled backup that names the database cluster.
+  - id: backup-recent
+    title: The last successful backup is recent
+    source: evaluator
+    axis: resilience
+    severity: critical
+    mandatory: true
+    ownerSide: organization
+    description: >-
+      A schedule that covers the workload has a successful run whose deadline
+      has not passed: the schedule's first fire time after that run, plus half
+      the gap between that fire time and the one before it. The newest finished
+      run did not fail. A workload no schedule covers is not applicable.
+    remediation: >-
+      Make the schedule's runs succeed again: read the newest run's logs and
+      the state of its storage location, then let the next run complete.

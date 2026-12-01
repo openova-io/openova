@@ -45,7 +45,6 @@ functionTest.image overrides it.
   "baseline/17-runasnonroot-readonlyrootfs.yaml"
   "baseline/18-cosign-verified.yaml"
   "baseline/19-secret-not-in-env.yaml"
-  "baseline/20-backup-configured.yaml"
   "baseline/21-app-label-mutate.yaml"
   "baseline/22-substrate-on-host.yaml"
   "baseline/23-forbid-local-path.yaml"

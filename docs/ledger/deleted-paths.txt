@@ -331,3 +331,6 @@ docs/ledger/uat-testcases.csv
 scripts/test_reset_uat_assertion.py
 scripts/sso-flip-pathmatch.py
 .github/workflows/sso-flip-guard.yaml
+platform/kyverno-policies/chart/templates/baseline/20-backup-configured.yaml
+platform/kyverno-policies/chart/tests/backup-configured
+platform/kyverno-policies/chart/tests/fixtures/backup-configured
