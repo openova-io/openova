@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T05:30:05Z` |
+| Last refreshed | `2026-12-01T05:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9058](https://github.com/openova-io/openova/issues/9058) | SEC-163 The secrets store's Jobs | Other |
-| [#9064](https://github.com/openova-io/openova/issues/9064) | AIP-106 bp-axon: chart, Blueprint file and kit slot 82 | Other |
-| [#9072](https://github.com/openova-io/openova/issues/9072) | SEC-219 A synced value of the secrets library takes a template and copies | Other |
 | [#9075](https://github.com/openova-io/openova/issues/9075) | NET-196 Organization passthrough listeners: the platform API writes them for int | Other |
 | [#9076](https://github.com/openova-io/openova/issues/9076) | SVC-270 In-cluster object storage and the capability probe | Other |
 | [#9079](https://github.com/openova-io/openova/issues/9079) | SEC-227 The library inputs of every open secret roll-out | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9399](https://github.com/openova-io/openova/issues/9399) | FND-166 Retire the ledger tooling | Other |
 | [#9408](https://github.com/openova-io/openova/issues/9408) | CTL-122 Organization intent path, its Kustomization and its account | Other |
 | [#9411](https://github.com/openova-io/openova/issues/9411) | CTL-032 Remove kubectl and helm from the API image | Other |
+| [#9426](https://github.com/openova-io/openova/issues/9426) | AIP-141 bp-model-gateway: kit slots 81a and 81, Blueprint file and catalogue ent | Other |
+| [#9427](https://github.com/openova-io/openova/issues/9427) | CLD-124 Remove the legacy credential aliases | Other |
+| [#9428](https://github.com/openova-io/openova/issues/9428) | SEC-231 Roll-out: platform/postgres | Other |
 
 ---
 
