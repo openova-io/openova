@@ -25,6 +25,7 @@ on:
       - 'clusters/_template/bootstrap-kit/13c-bp-oidc-gate.yaml'
       - 'clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml'
       - 'scripts/check-chargeback-sso-no-bypass.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chargeback-sso-no-bypass.yaml'
   pull_request:
     paths:
@@ -32,6 +33,7 @@ on:
       - 'clusters/_template/bootstrap-kit/13c-bp-oidc-gate.yaml'
       - 'clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml'
       - 'scripts/check-chargeback-sso-no-bypass.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chargeback-sso-no-bypass.yaml'
   workflow_dispatch:
 

@@ -52,6 +52,7 @@ on:
       - 'platform/*/chart/Chart.yaml'
       - 'products/*/chart/Chart.yaml'
       - 'scripts/check-chart-annotations.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chart-annotations.yaml'
   push:
     branches: [main]
@@ -59,6 +60,7 @@ on:
       - 'platform/*/chart/Chart.yaml'
       - 'products/*/chart/Chart.yaml'
       - 'scripts/check-chart-annotations.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chart-annotations.yaml'
   workflow_dispatch:
     inputs:

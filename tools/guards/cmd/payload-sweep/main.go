@@ -17,7 +17,9 @@
 //   - an entry is not on the list at the base commit: the list only shrinks (a base
 //     that has no list yet holds nothing against it; the day does);
 //   - a listed chart renders at its defaults (taken off the list, it is measured), fails
-//     without asking for the value its entry names, or is not in the tree;
+//     without asking for the value its entry names, is not in the tree, or its
+//     dependencies cannot be updated (through scripts/helm-dep.sh, which retries a
+//     failed download);
 //   - the check fails on the copy: a chart over the budget, or one that cannot be measured.
 //
 // Exit 2 when it cannot run: no list, a list or a base it cannot read, no helm or python3,
@@ -216,11 +218,22 @@ func sweep(root, base string, out, errw io.Writer) int {
 			fail("%s is listed but is not a chart of the tree: take it off the list", e.Chart)
 			continue
 		}
+		// The dependencies first, through scripts/helm-dep.sh, which retries a failed download;
+		// the render then reads charts/ as it is.
 		var stderr bytes.Buffer
-		render := exec.Command("helm", "template", "release", dir, "--namespace", "default", "--dependency-update") // #nosec G204 -- a listed chart folder of the copy
-		render.Stdout, render.Stderr = io.Discard, &stderr
-		switch err := render.Run(); {
-		case err == nil:
+		dep := exec.Command(filepath.Join(root, "scripts", "helm-dep.sh"), "update", dir) // #nosec G204 -- the script of the tree on a listed chart folder of the copy
+		dep.Stdout, dep.Stderr = io.Discard, &stderr
+		depErr := dep.Run()
+		var renderErr error
+		if depErr == nil {
+			render := exec.Command("helm", "template", "release", dir, "--namespace", "default") // #nosec G204 -- a listed chart folder of the copy
+			render.Stdout, render.Stderr = io.Discard, &stderr
+			renderErr = render.Run()
+		}
+		switch {
+		case depErr != nil:
+			fail("%s: its dependencies could not be updated, so its render at the defaults is not known (%v): %s", e.Chart, depErr, strings.Join(strings.Fields(stderr.String()), " "))
+		case renderErr == nil:
 			fail("%s renders at its defaults: take it off %s, the check then measures it", e.Chart, listPath)
 		case !strings.Contains(stderr.String(), e.Value+" is required"):
 			fail("%s does not render at its defaults, but it does not ask for %s, the value its entry names: %s", e.Chart, e.Value, strings.Join(strings.Fields(stderr.String()), " "))

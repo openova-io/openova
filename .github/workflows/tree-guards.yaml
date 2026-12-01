@@ -597,6 +597,12 @@ jobs:
       - name: 'check-commerce-offer | The default offer validates against the commerce offer schema and carries its own content hash'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/check-commerce-offer
+      - name: 'helm-dep-direct | Tests of the guard and of scripts/helm-dep.sh (every rule can fail; a stand-in helm that fails twice, one that always fails)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/helm-dep-direct
+      - name: 'helm-dep-direct | No script, tool or workflow runs helm dependency build or update itself: each goes through scripts/helm-dep.sh, which retries a failed download'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/helm-dep-direct
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

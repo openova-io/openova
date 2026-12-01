@@ -136,7 +136,7 @@ for entry in "${CHARTS[@]}"; do
   # in which case we reuse the vendored copy rather than re-fetching.
   if grep -q '^dependencies:' "$chart/Chart.yaml" 2>/dev/null; then
     if ! ls "$chart"/charts/*.tgz >/dev/null 2>&1; then
-      ( cd "$chart" && helm dependency build >/dev/null 2>&1 ) || {
+      ( cd "$chart" && "$REPO_ROOT/scripts/helm-dep.sh" build >/dev/null 2>&1 ) || {
         echo "FATAL: helm dependency build failed for $chart (add the subchart repo via 'helm repo add' or vendor the .tgz under charts/)" >&2
         exit 2
       }

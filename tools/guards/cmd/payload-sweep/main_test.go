@@ -11,14 +11,19 @@ import (
 )
 
 // Templates of the fixture charts: ok and dep render, fqdn and host stop at their defaults;
-// dep depends on ok (file://), so the check measures it only after a dependency update.
-var deps = map[string]string{"dep": "dependencies:\n  - name: ok\n    version: 0.1.0\n    repository: file://../../ok/chart\n"}
+// dep depends on ok (file://), so the check measures it only after a dependency update;
+// bad asks for hostName and depends on a chart that is not there, so no update can pass.
+var deps = map[string]string{
+	"dep": "dependencies:\n  - name: ok\n    version: 0.1.0\n    repository: file://../../ok/chart\n",
+	"bad": "dependencies:\n  - name: gone\n    version: 0.1.0\n    repository: file://../../gone/chart\n",
+}
 
 var templates = map[string]string{
 	"ok":   "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: ok\n",
 	"fqdn": "{{ required \"sovereignFqdn is required\" .Values.sovereignFqdn }}\n",
 	"host": "{{ required \"hostName is required\" .Values.hostName }}\n",
 	"dep":  "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dep\n",
+	"bad":  "{{ required \"hostName is required\" .Values.hostName }}\n",
 }
 
 // list writes a list; each pair is a chart name and the value its entry names, dated day.
@@ -61,6 +66,15 @@ func fixture(t *testing.T, charts []string, base, head string) string {
 		t.Fatal(err)
 	}
 	put(checker, string(src))
+	// The checker updates dependencies through scripts/helm-dep.sh (it retries a failed download).
+	dep, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(top)), "scripts", "helm-dep.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	put("scripts/helm-dep.sh", string(dep))
+	if err := os.Chmod(filepath.Join(root, "scripts", "helm-dep.sh"), 0o700); err != nil { //nolint:gosec // G302: the checker runs it
+		t.Fatal(err)
+	}
 	for _, c := range charts {
 		put("platform/"+c+"/chart/Chart.yaml", "apiVersion: v2\nname: "+c+"\nversion: 0.1.0\n"+deps[c])
 		put("platform/"+c+"/chart/templates/cm.yaml", templates[c])
@@ -104,6 +118,8 @@ func TestSweep(t *testing.T) {
 		{"the same entries pass when the base holds them", three, list(written, "fqdn", "sovereignFqdn", "host", "hostName"),
 			list(written, "fqdn", "sovereignFqdn", "host", "hostName"), 0, "measured 1 chart(s)"},
 		{"a new list cannot hold an entry of another day", two, "", list("2026-12-01", "fqdn", "sovereignFqdn"), 1, `is dated "2026-12-01"`},
+		{"a listed chart whose dependencies cannot be updated fails, and its render is not read", []string{"ok", "bad"},
+			list(written, "bad", "hostName"), list(written, "bad", "hostName"), 1, "FAIL platform/bad/chart: its dependencies could not be updated"},
 		{"a listed chart that asks for another value fails", two,
 			list(written, "fqdn", "hostName"), list(written, "fqdn", "hostName"), 1, "it does not ask for hostName"},
 		{"a listed chart not in the tree fails", two, list(written, "fqdn", "sovereignFqdn", "gone", "x"),

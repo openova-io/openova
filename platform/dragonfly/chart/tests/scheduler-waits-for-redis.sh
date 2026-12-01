@@ -23,6 +23,8 @@
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+# The dependencies are built through scripts/helm-dep.sh, which retries a failed download.
+HELM_DEP="$(cd "$(dirname "$0")/../../../.." && pwd)/scripts/helm-dep.sh"
 SLOT="${SLOT:-$CHART_DIR/../../../clusters/_template/bootstrap-kit/06-bp-dragonfly.yaml}"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -30,7 +32,7 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 cd "$CHART_DIR"
 if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
-  helm dependency build >/dev/null
+  "$HELM_DEP" build >/dev/null
 fi
 [ -f "$SLOT" ] || fail "no slot file at $SLOT"
 yq ea 'select(.kind == "HelmRelease" and .metadata.name == "bp-dragonfly")' "$SLOT" > "$TMP/hr.yaml"

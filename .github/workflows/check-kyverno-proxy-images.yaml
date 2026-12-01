@@ -31,6 +31,7 @@ on:
       - 'platform/powerdns/chart/**'
       - 'platform/kyverno-policies/chart/values.yaml'
       - 'scripts/check-kyverno-proxy-images.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-kyverno-proxy-images.yaml'
   pull_request:
     paths:
@@ -40,6 +41,7 @@ on:
       - 'platform/powerdns/chart/**'
       - 'platform/kyverno-policies/chart/values.yaml'
       - 'scripts/check-kyverno-proxy-images.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-kyverno-proxy-images.yaml'
   workflow_dispatch:
 

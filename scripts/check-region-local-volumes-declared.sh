@@ -144,7 +144,7 @@ check_chart() {
   local label="$1" dir="$2" extra="$3" modes="${4:-single primary standby}"
   local chart="$dir/chart" bpf="$dir/blueprint.yaml"
   if grep -q '^dependencies:' "$chart/Chart.yaml" 2>/dev/null; then
-    (cd "$chart" && helm dependency build >/dev/null 2>&1) || true
+    (cd "$chart" && "$REPO_ROOT/scripts/helm-dep.sh" build >/dev/null 2>&1) || true
   fi
   local mode
   for mode in $modes; do

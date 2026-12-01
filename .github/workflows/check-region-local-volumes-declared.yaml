@@ -23,12 +23,14 @@ on:
       - 'platform/**'
       - 'products/**'
       - 'scripts/check-region-local-volumes-declared.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-region-local-volumes-declared.yaml'
   pull_request:
     paths:
       - 'platform/**'
       - 'products/**'
       - 'scripts/check-region-local-volumes-declared.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-region-local-volumes-declared.yaml'
   workflow_dispatch:
 

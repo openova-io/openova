@@ -155,7 +155,7 @@ def render(chart: Path, sets: list[str]) -> str:
     if "\ndependencies:" in chart_yaml or chart_yaml.startswith("dependencies:"):
         if not list(chart.glob("charts/*.tgz")):
             r = subprocess.run(
-                ["helm", "dependency", "build"],
+                [str(REPO_ROOT / "scripts" / "helm-dep.sh"), "build"],
                 cwd=chart,
                 capture_output=True,
                 text=True,

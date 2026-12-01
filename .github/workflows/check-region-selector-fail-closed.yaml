@@ -30,6 +30,7 @@ on:
       - 'platform/wordpress-tenant/chart/**'
       - 'products/catalyst/chart/**'
       - 'scripts/check-region-selector-fail-closed.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-region-selector-fail-closed.yaml'
   pull_request:
     paths:
@@ -38,6 +39,7 @@ on:
       - 'platform/wordpress-tenant/chart/**'
       - 'products/catalyst/chart/**'
       - 'scripts/check-region-selector-fail-closed.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-region-selector-fail-closed.yaml'
   workflow_dispatch:
 

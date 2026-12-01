@@ -273,7 +273,8 @@ func TestPatterns(t *testing.T) {
 			t.Errorf("read as a render: %s", l)
 		}
 	}
-	for _, l := range []string{`helm dependency build "$c" || exit 1`, `(cd "$chart" && helm dep update)`, `	exec.Command(helmBin, "dependency", "build", dir)`, `x --dependency-update`} {
+	for _, l := range []string{`helm dependency build "$c" || exit 1`, `(cd "$chart" && helm dep update)`, `	exec.Command(helmBin, "dependency", "build", dir)`, `x --dependency-update`,
+		`(cd "$chart" && "$REPO_ROOT/scripts/helm-dep.sh" build >"$log" 2>&1)`, `	exec.Command(filepath.Join(root, "scripts", "helm-dep.sh"), "build", dir)`} {
 		if !code(l) || !buildsLine(l) {
 			t.Errorf("not read as a build: %s", l)
 		}

@@ -26,6 +26,7 @@ on:
       - 'clusters/_template/bootstrap-kit/**'
       - 'core/controllers/organization/**'
       - 'scripts/check-netpol-egress-completeness.py'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-netpol-egress-completeness.yaml'
   pull_request:
     paths:
@@ -34,6 +35,7 @@ on:
       - 'clusters/_template/bootstrap-kit/**'
       - 'core/controllers/organization/**'
       - 'scripts/check-netpol-egress-completeness.py'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-netpol-egress-completeness.yaml'
   workflow_dispatch:
 

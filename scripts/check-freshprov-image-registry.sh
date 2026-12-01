@@ -237,7 +237,7 @@ fail() { echo "FAIL: $1" >&2; EXIT=1; }
 # private copy of the repository list) and builds once more.
 RENDER_STATUS_FILE="${RENDER_STATUS_FILE:-$(mktemp)}"
 render_status() { cat "$RENDER_STATUS_FILE" 2>/dev/null; }
-dep_build() { ( cd "$1" && timeout "${DEP_TIMEOUT:-120s}" helm dependency build >/dev/null 2>&1 ); }
+dep_build() { ( cd "$1" && HELM_DEP_TIMEOUT="${DEP_TIMEOUT:-120s}" "${SELF_ROOT}/scripts/helm-dep.sh" build >/dev/null 2>&1 ); }
 # add_dep_repos <dir>: one definition, shared with the release workflow's dependency build.
 # shellcheck source=scripts/lib/helm-dep-repos.sh
 . "${SELF_ROOT}/scripts/lib/helm-dep-repos.sh"

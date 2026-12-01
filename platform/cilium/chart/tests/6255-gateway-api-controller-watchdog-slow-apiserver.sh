@@ -85,7 +85,8 @@ command -v jq >/dev/null 2>&1 || { echo "FATAL: jq is required by this guard"; e
 # The upstream cilium subchart must be present or every `helm template` below
 # dies with "found in Chart.yaml, but missing in charts/" — on a fresh CI
 # checkout charts/ is gitignored.
-"$helm" dependency build "$chart_dir" >/dev/null 2>&1 || true
+# Through scripts/helm-dep.sh, which retries a failed download; its reason stays on stderr.
+HELM_BIN="$helm" "${chart_dir}/../../../scripts/helm-dep.sh" build "$chart_dir" >/dev/null || true
 
 work="$(mktemp -d)"
 cleanup() { pkill -P $$ >/dev/null 2>&1 || true; rm -rf "$work"; }

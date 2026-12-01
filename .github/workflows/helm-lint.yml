@@ -111,7 +111,7 @@ jobs:
             # declared dependencies — build them first (charts/ is gitignored).
             if grep -qE '^dependencies:' "$c/Chart.yaml"; then
               echo "▸ helm dependency build $c"
-              helm dependency build "$c" || exit 1
+              scripts/helm-dep.sh build "$c" || exit 1
             fi
             echo "▸ helm lint $c"
             helm lint "$c" || exit 1

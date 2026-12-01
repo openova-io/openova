@@ -154,12 +154,10 @@ ensure_deps() {
   DEPS_BUILT[$chart]=1
   grep -q '^dependencies:' "$chart/Chart.yaml" 2>/dev/null || return 0
   local log; log="$(mktemp)"
-  if ! (cd "$chart" && helm dependency build >"$log" 2>&1); then
-    sleep 5
-    (cd "$chart" && helm dependency build >"$log" 2>&1) || {
-      fail "helm dependency build failed for $chart (its renders below are invalid): $(tail -2 "$log")"
-    }
-  fi
+  # scripts/helm-dep.sh retries a failed download itself; no second loop around it.
+  (cd "$chart" && "$REPO_ROOT/scripts/helm-dep.sh" build >"$log" 2>&1) || {
+    fail "helm dependency build failed for $chart (its renders below are invalid): $(tail -2 "$log")"
+  }
 }
 
 run_case() {

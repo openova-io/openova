@@ -22,12 +22,14 @@ on:
       - 'platform/openbao/chart/values.yaml'
       - 'tests/e2e/eso-openbao-conformance.sh'
       - '.github/workflows/test-eso-openbao-conformance.yaml'
+      - 'scripts/helm-dep.sh'
   pull_request:
     paths:
       - 'platform/external-secrets/chart/**'
       - 'platform/openbao/chart/values.yaml'
       - 'tests/e2e/eso-openbao-conformance.sh'
       - '.github/workflows/test-eso-openbao-conformance.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:
@@ -69,11 +71,7 @@ jobs:
         timeout-minutes: 5
         run: |
           set -euo pipefail
-          for i in 1 2 3 4 5; do
-            timeout 90 helm dependency build platform/external-secrets/chart && exit 0
-            echo "helm dependency build attempt $i failed; retrying"; sleep $((i * 5))
-          done
-          exit 1
+          HELM_DEP_TIMEOUT=90 scripts/helm-dep.sh build platform/external-secrets/chart
 
       - name: Conformance (five behaviours)
         timeout-minutes: 15

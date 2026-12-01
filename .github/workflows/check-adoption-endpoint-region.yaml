@@ -25,11 +25,13 @@ on:
     paths:
       - 'platform/crossplane-claims/**'
       - 'scripts/check-adoption-endpoint-region.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-adoption-endpoint-region.yaml'
   pull_request:
     paths:
       - 'platform/crossplane-claims/**'
       - 'scripts/check-adoption-endpoint-region.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-adoption-endpoint-region.yaml'
   workflow_dispatch:
 

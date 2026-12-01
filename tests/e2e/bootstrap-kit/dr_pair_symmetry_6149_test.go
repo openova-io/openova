@@ -134,7 +134,11 @@ func ensureChartDeps(t *testing.T, helmBin, dir string) {
 	if err != nil || !strings.Contains(string(raw), "\ndependencies:") {
 		return
 	}
-	if out, err := exec.Command(helmBin, "dependency", "build", dir).CombinedOutput(); err != nil {
+	// Through scripts/helm-dep.sh, which retries a download that fails (the release
+	// files of github.com answer the runners "618 jwt:expired" in bursts).
+	build := exec.Command(filepath.Join(repoRoot(t), "scripts", "helm-dep.sh"), "build", dir) //nolint:gosec // G204: the script of the tree, the chart folder from the kit
+	build.Env = append(os.Environ(), "HELM_BIN="+helmBin)
+	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("helm dependency build %s: %v\n%s", dir, err, out)
 	}
 }

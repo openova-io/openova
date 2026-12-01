@@ -19,11 +19,13 @@ on:
       - 'platform/openbao/chart/**'
       - 'tests/e2e/bp-openbao-config-live.sh'
       - '.github/workflows/test-bp-openbao-config-live.yaml'
+      - 'scripts/helm-dep.sh'
   pull_request:
     paths:
       - 'platform/openbao/chart/**'
       - 'tests/e2e/bp-openbao-config-live.sh'
       - '.github/workflows/test-bp-openbao-config-live.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:
@@ -79,11 +81,7 @@ jobs:
         timeout-minutes: 4
         run: |
           set -euo pipefail
-          for i in 1 2 3 4 5; do
-            timeout 90 helm dependency build platform/openbao/chart && exit 0
-            echo "helm dependency build attempt $i failed; retrying"; sleep $((i*5))
-          done
-          exit 1
+          HELM_DEP_TIMEOUT=90 scripts/helm-dep.sh build platform/openbao/chart
 
       - name: Run the live test (real OpenBao)
         timeout-minutes: 8

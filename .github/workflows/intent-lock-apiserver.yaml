@@ -19,6 +19,7 @@ on:
       - 'products/catalyst/chart/tests/intent-lock.sh'
       - 'products/catalyst/chart/crds/application.yaml'
       - '.github/workflows/intent-lock-apiserver.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:

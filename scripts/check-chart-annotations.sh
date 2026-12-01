@@ -229,7 +229,7 @@ EOF
   # If chart/charts/ is missing for a chart that has dependencies, we run
   # it now (with whatever registry auth the caller pre-configured).
   if [ "$dep_count" -gt 0 ] && [ ! -d "$chart_dir/charts" ]; then
-    if ! helm dependency build "$chart_dir" >/tmp/check-chart-dep-build.log 2>&1; then
+    if ! "$REPO_ROOT/scripts/helm-dep.sh" build "$chart_dir" >/tmp/check-chart-dep-build.log 2>&1; then
       render_failed=$((render_failed + 1))
       cat >&2 <<EOF
 
