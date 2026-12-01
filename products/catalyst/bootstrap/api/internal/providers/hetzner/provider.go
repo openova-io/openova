@@ -127,21 +127,6 @@ func checkObjectStorageRegion(region string, profile *cloudprofile.Profile) erro
 	return nil
 }
 
-// LegacyCredentialAliases names the request JSON fields that carried a
-// Hetzner credential before the credentials map, by credential key: those of
-// the deployment request, and "token" of the credentials route's body.
-// Transitional: CLD-124 removes it.
-func (p *Provider) LegacyCredentialAliases() map[string]string {
-	return map[string]string{
-		"token":                  "hcloud_token",
-		"hetznerToken":           "hcloud_token",
-		"hetznerProjectID":       "hcloud_project_id",
-		"objectStorageAccessKey": "object_storage_access_key",
-		"objectStorageSecretKey": "object_storage_secret_key",
-		"objectStorageRegion":    objectStorageRegionKey,
-	}
-}
-
 // TfVars returns the variables of this cloud for spec (class 3 of module
 // contract version 1): the API token and the project of the credentials map.
 // The token gets baked into the state file unless the operator configures a
@@ -274,7 +259,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		}
 	} else {
 		out.Errors = append(out.Errors,
-			"object-storage credentials not supplied on request body AND not retained on in-memory deployment record (Pod likely restarted) — bucket purge SKIPPED; re-issue the wipe with objectStorageAccessKey/SecretKey/Region in the body, or run the manual sweep from docs/feedback_idempotent_iac_purge.md")
+			"object-storage credentials not supplied on request body AND not retained on in-memory deployment record (Pod likely restarted) — bucket purge SKIPPED; re-issue the wipe with credentials.object_storage_access_key, object_storage_secret_key and object_storage_region in the body, or run the manual sweep from docs/feedback_idempotent_iac_purge.md")
 	}
 
 	// G103 (Refs #2670) — Hetzner-side post-wipe zero-orphan

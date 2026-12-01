@@ -457,9 +457,8 @@ type Request struct {
 
 	// Credentials — the credential map of the provider, keyed by the
 	// credential fields of its cloud profile (spec.credentials.fields[].key).
-	// UnmarshalJSON also fills it from the legacy JSON fields an adapter
-	// names (providers.LegacyAliaser), and syncLegacyCredentials keeps its
-	// Object Storage keys equal to the Object Storage fields. It is the only
+	// No other JSON field of a body fills it (CLD-124); syncLegacyCredentials
+	// keeps its Object Storage keys equal to the Object Storage fields. It is the only
 	// place a request carries a cloud credential (CLD-104). The operator's
 	// own keys (ServerOnlyCredentialKeys) are stamped server-side, never
 	// taken from a body. The stored record keeps the keys and redacts every
@@ -1411,44 +1410,6 @@ func syncLegacyCredentials(r *Request) {
 			*l.field = v
 		}
 	}
-}
-
-// UnmarshalJSON decodes a request and then, for its provider (ResolveProvider:
-// the top-level field, else the one its regions name), copies every
-// legacy JSON field that the adapter names (providers.LegacyAliaser) into
-// Credentials, unless the map already holds that key. An unknown or empty
-// provider is left to Validate.
-func (r *Request) UnmarshalJSON(data []byte) error {
-	type plain Request
-	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
-		return err
-	}
-	aliaser, ok, err := providers.As[providers.LegacyAliaser](ResolveProvider(r))
-	if err != nil || !ok {
-		return nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	for legacy, key := range aliaser.LegacyCredentialAliases() {
-		raw, present := fields[legacy]
-		if !present {
-			continue
-		}
-		var v string
-		if json.Unmarshal(raw, &v) != nil || v == "" {
-			continue
-		}
-		if _, set := r.Credentials[key]; set {
-			continue
-		}
-		if r.Credentials == nil {
-			r.Credentials = map[string]string{}
-		}
-		r.Credentials[key] = v
-	}
-	return nil
 }
 
 // Event is a single progress event streamed back to the wizard via SSE.

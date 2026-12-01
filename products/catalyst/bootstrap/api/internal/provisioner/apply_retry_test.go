@@ -38,8 +38,8 @@ func TestClassifyApplyError_TheAdapterDecides(t *testing.T) {
 		{"classifying", "transient", providers.ApplyErrorClass{Retryable: true, Reason: "transient apply failure"}},
 		{"classifying", "invalid flavor", providers.ApplyErrorClass{}},
 		{"classifying", inconsistent, providers.ApplyErrorClass{Retryable: true, Reason: "transient apply failure"}},
-		{"aliasing", "transient", providers.ApplyErrorClass{}},
-		{"aliasing", inconsistent, providers.ApplyErrorClass{Retryable: true, Reason: "transient apply failure"}},
+		{"plain", "transient", providers.ApplyErrorClass{}},
+		{"plain", inconsistent, providers.ApplyErrorClass{Retryable: true, Reason: "transient apply failure"}},
 	}
 	for _, c := range cases {
 		if got := classifyApplyError(c.provider, c.stderr); !reflect.DeepEqual(got, c.want) {

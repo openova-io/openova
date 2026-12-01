@@ -15,7 +15,8 @@
  * Anti-duplication: this page is a thin presentational wrapper around
  * the existing `WipeDeploymentModal` component's confirmation flow +
  * the existing `POST /api/v1/deployments/{id}/wipe` server endpoint.
- * The modal's confirmation logic (typed-FQDN, Hetzner-token re-prompt,
+ * The modal's confirmation logic (typed-FQDN, the re-prompt of the credentials
+ * of the deployment's cloud profile (CLD-124),
  * SSE-progress-rendering) is reused. The post-handover-specific delta
  * is the optional backup-destination selector and the copy.
  *
@@ -23,12 +24,12 @@
  *
  * Until #766 the page rendered a static "Decommissioning…" button label
  * with no progress signal — operators thought the page was stuck while
- * tofu destroy + the Hetzner orphan purge were running for 30+ minutes.
+ * tofu destroy + the cloud's orphan purge were running for 30+ minutes.
  *
  * The wipe handler in api/internal/handler/wipe.go ALREADY emits a per-
  * resource SSE event stream on the same `dep.eventsCh` channel that
  * provisioning uses, surfaced at GET /api/v1/deployments/{id}/logs.
- * Every "tofu destroy" tick, every Hetzner DELETE response, every S3
+ * Every "tofu destroy" tick, every cloud DELETE response, every S3
  * bucket purge step, every PDM release call, every local-state cleanup
  * is already a discrete event with phase="wipe".
  *
@@ -49,14 +50,16 @@
  * decommission flow that drains the minimum-retention surface.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useRouter, Link } from '@tanstack/react-router'
 import { API_BASE } from '@/shared/config/urls'
 import { LogPane } from '@/components/LogPane'
 import type { LogLevel, LogLine } from '@/components/ExecutionLogs'
 import { useDeploymentEvents } from './useDeploymentEvents'
 import type { DeploymentEvent } from './eventReducer'
-import type { WipeReport } from '@/components/CrudModals/WipeDeploymentModal'
+import { WipeCredentialFields } from '@/components/CrudModals/WipeDeploymentModal'
+import { credentialMap } from '@/lib/providers.api'
+import { awaitWipeReport, credentialsReady, purgeLines, useWipeProfile, type WipeReport } from '@/lib/wipe.api'
 
 /**
  * Backup destination types (issue body: "Optional: backup destination
@@ -117,7 +120,13 @@ export function DecommissionPage() {
   const router = useRouter()
 
   const [confirmText, setConfirmText] = useState('')
-  const [hetznerToken, setHetznerToken] = useState('')
+  const [credentials, setCredentials] = useState<Record<string, string>>({})
+  const { cloud, profile } = useWipeProfile(deploymentId, true)
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
   const [acceptedDataLoss, setAcceptedDataLoss] = useState(false)
   const [backup, setBackup] = useState<BackupDestination>({ kind: 'none' })
   const [busy, setBusy] = useState(false)
@@ -132,7 +141,7 @@ export function DecommissionPage() {
   //                   avoids holding an SSE connection open while the
   //                   operator types their FQDN confirmation).
   //   • Post-submit — open the stream so every wipe event the API
-  //                   emits (tofu destroy, Hetzner orphan purge per
+  //                   emits (tofu destroy, the cloud's orphan purge per
   //                   resource, S3 bucket purge, PDM release, local
   //                   state cleanup) flows through the reducer and
   //                   into the LogPane below.
@@ -150,7 +159,7 @@ export function DecommissionPage() {
     snapshot?.sovereignFQDN ?? snapshot?.result?.sovereignFQDN ?? 'unknown'
 
   // Flatten every event the reducer routed into ANY bucket
-  // (eventsByTarget keyed by HETZNER_INFRA / CLUSTER_BOOTSTRAP / per-
+  // (eventsByTarget keyed by INFRA / CLUSTER_BOOTSTRAP / per-
   // app), de-duplicate by identity, and order by timestamp. The wipe
   // handler emits all events under phase="wipe" today which the
   // reducer fall-throughs route to CLUSTER_BOOTSTRAP_KEY — the
@@ -182,7 +191,7 @@ export function DecommissionPage() {
   }, [streamState])
 
   const fqdnConfirmed = confirmText.trim() === sovereignFQDN
-  const hetznerOK = hetznerToken.trim().length > 20
+  const credentialsOK = credentialsReady(profile, credentials)
   const backupOK =
     backup.kind === 'none' ||
     backup.kind === 'local' ||
@@ -192,7 +201,7 @@ export function DecommissionPage() {
       !!backup.s3?.accessKey &&
       !!backup.s3?.secretKey)
 
-  const ready = fqdnConfirmed && hetznerOK && acceptedDataLoss && backupOK && !busy
+  const ready = fqdnConfirmed && credentialsOK && acceptedDataLoss && backupOK && !busy
 
   // Auto-redirect countdown — fires when the wipe POST resolves with
   // a final report, ticks once per second, navigates to /wizard at 0.
@@ -226,19 +235,19 @@ export function DecommissionPage() {
           // surfaces the backup selector — defaulting to `none` — so
           // the omission is an explicit choice, not an implicit one.
           body: JSON.stringify({
-            hetznerToken: hetznerToken.trim(),
+            credentials: credentialMap(credentials),
             backup,
           }),
         },
       )
-      const text = await res.text()
       if (!res.ok) {
+        const text = await res.text()
         setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
-        setBusy(false)
         return
       }
-      const parsed = JSON.parse(text) as WipeReport
-      setReport(parsed)
+      // 202: the purge runs on; the report is read once the status is wiped.
+      const finished = await awaitWipeReport(deploymentId, () => live.current)
+      if (finished) setReport(finished)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -252,7 +261,7 @@ export function DecommissionPage() {
   // /provision/<id> JobDetail surface uses; passes the live event log
   // via fallbackLines (no per-execution row exists for the wipe).
   if (streaming) {
-    const summary = renderHetznerSummary(report)
+    const summary = renderPurgeSummary(report)
     return (
       <main
         data-testid="decommission-page-streaming"
@@ -302,8 +311,8 @@ export function DecommissionPage() {
 
         <p className="text-sm text-[var(--color-text-dim)]">
           {report
-            ? 'Every Hetzner resource, the PDM allocation, and the local deployment record have been removed. The full event log below is preserved for audit — scroll back through every deletion.'
-            : 'Live progress streamed from catalyst-api. Every tofu destroy step, every Hetzner resource DELETE, every S3 bucket purge, every PDM release, and every local cleanup step appears below as it happens.'}
+            ? 'Every cloud resource, the PDM allocation, and the local deployment record have been removed. The full event log below is preserved for audit — scroll back through every deletion.'
+            : 'Live progress streamed from catalyst-api. Every tofu destroy step, every cloud resource DELETE, every S3 bucket purge, every PDM release, and every local cleanup step appears below as it happens.'}
         </p>
 
         {summary ? (
@@ -402,7 +411,7 @@ export function DecommissionPage() {
     >
       <h1 className="text-2xl font-semibold">Decommission Sovereign</h1>
       <p className="mt-2 text-sm text-[var(--color-text-dim)]">
-        This destroys every Hetzner resource for{' '}
+        This destroys every cloud resource for{' '}
         <code className="rounded bg-[var(--color-bg-2)] px-1">{sovereignFQDN}</code>,
         releases the PDM allocation (pool subdomains only), removes the parent-zone NS
         delegation, and wipes the deployment record from Catalyst-Zero. There is no
@@ -410,7 +419,7 @@ export function DecommissionPage() {
       </p>
       <ul className="mt-3 list-disc pl-5 text-xs text-[var(--color-text-dim)]">
         <li>tofu destroy against the per-deployment workdir</li>
-        <li>Hetzner orphan force-purge (servers, load balancers, networks, firewalls, ssh-keys, S3 buckets)</li>
+        <li>Orphan force-purge of the cloud's resources, reported by kind</li>
         <li>PDM allocation release (pool-subdomain only)</li>
         <li>Every virtual machine the Sovereign created itself</li>
         <li>Kubeconfig + workdir + on-disk record removed</li>
@@ -470,7 +479,7 @@ export function DecommissionPage() {
           <div className="mt-3 grid grid-cols-2 gap-2 text-xs">
             <input
               type="text"
-              placeholder="https://fsn1.your-objectstorage.com"
+              placeholder="https://s3.example.com"
               value={backup.s3?.endpoint ?? ''}
               onChange={(e) =>
                 setBackup((b) => ({ kind: 's3', s3: { ...(b.s3 ?? { bucket: '', accessKey: '', secretKey: '', endpoint: '' }), endpoint: e.target.value } }))
@@ -541,19 +550,15 @@ export function DecommissionPage() {
         />
       </label>
 
-      {/* Hetzner token */}
-      <label className="mt-4 block text-sm">
-        Hetzner Cloud API token:
-        <input
-          type="password"
-          value={hetznerToken}
-          onChange={(e) => setHetznerToken(e.target.value)}
-          disabled={busy}
-          placeholder="Paste your Hetzner Cloud API token"
-          data-testid="decommission-hetzner-token"
-          className="mt-1 w-full rounded-md border border-[var(--color-border)] bg-[var(--color-bg-2)] px-2 py-1 font-mono text-sm"
-        />
-      </label>
+      {/* The credentials of the deployment's cloud profile (CLD-124) */}
+      <WipeCredentialFields
+        cloud={cloud}
+        profile={profile}
+        values={credentials}
+        onChange={(key, value) => setCredentials((c) => ({ ...c, [key]: value }))}
+        disabled={busy}
+        testIdPrefix="decommission"
+      />
 
       {error ? (
         <pre
@@ -587,39 +592,25 @@ export function DecommissionPage() {
 }
 
 /**
- * Render a one-line-per-resource-kind summary of the final wipe report,
- * mirroring the founder-verbatim shape from issue #766:
+ * Render a one-line-per-resource-kind summary of the final wipe report
+ * (issue #766), by the resource kinds the cloud's adapter names (CLD-124):
  *
- *     Hetzner sweep complete:
- *       servers:        0
- *       load_balancers: 0
- *       networks:       0
- *       firewalls:      0
- *       ssh_keys:       0
- *       s3_buckets:     0
+ *     Orphan purge complete for <fqdn>:
+ *       <kind>: <n> removed — <names>
+ *       …
+ *     tofu destroy: ✓ · PDM released: ✓ · local state cleaned: ✓
  *
  * Returns null until the wipe report has actually arrived, so callers
  * can `if (summary)` without a separate flag.
  */
-function renderHetznerSummary(report: WipeReport | null): string | null {
+function renderPurgeSummary(report: WipeReport | null): string | null {
   if (!report) return null
-  const purge = report.hetznerPurge
-  const lines = [
-    `Hetzner sweep complete for ${report.sovereignFQDN}:`,
-    `  servers:        ${(purge.servers?.length ?? 0)} removed`,
-    `  load_balancers: ${(purge.load_balancers?.length ?? 0)} removed`,
-    `  networks:       ${(purge.networks?.length ?? 0)} removed`,
-    `  firewalls:      ${(purge.firewalls?.length ?? 0)} removed`,
-    `  ssh_keys:       ${(purge.ssh_keys?.length ?? 0)} removed`,
-    `  s3_buckets:     ${(purge.s3_buckets?.length ?? 0)} removed`,
+  const kinds = purgeLines(report)
+  return [
+    `Orphan purge complete for ${report.sovereignFQDN}:`,
+    ...(kinds.length > 0 ? kinds.map((l) => `  ${l}`) : ['  no resource removed']),
     `tofu destroy: ${report.tofuDestroyed ? '✓' : '✗'}` +
       ` · PDM released: ${report.pdmReleased ? '✓' : 'n/a (BYO)'}` +
       ` · local state cleaned: ${report.localCleaned ? '✓' : '✗'}`,
-  ]
-  if (purge.firewalls_retried && purge.firewalls_retried > 0) {
-    lines.push(
-      `  (firewall delete retr${purge.firewalls_retried === 1 ? 'y' : 'ies'}: ${purge.firewalls_retried} while server detach completed)`,
-    )
-  }
-  return lines.join('\n')
+  ].join('\n')
 }

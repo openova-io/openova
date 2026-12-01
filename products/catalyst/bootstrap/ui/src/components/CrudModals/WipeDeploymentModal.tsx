@@ -8,10 +8,16 @@
  *   deployment failed before handover (catalyst-api restarted mid-apply,
  *   bootstrap-kit wedged, etc). No XRCs exist because Crossplane never
  *   adopted the resources. The wipe endpoint runs `tofu destroy` against
- *   the per-deployment workdir AND a Hetzner-direct orphan purge as a
+ *   the per-deployment workdir AND the cloud adapter's orphan purge as a
  *   safety net (also drains PDM allocation + parent-zone NS for pool
  *   subdomains, deletes kubeconfig + on-disk record). This is the
  *   sanctioned Phase-0 fallback per feedback_idempotent_iac_purge.md.
+ *
+ * CLD-124 — the credential inputs are the credential fields of the cloud
+ * profile of the deployment (lib/wipe.api.ts) and the body carries them in
+ * the credentials map. The wipe answers 202 and runs on; the report is the
+ * lastWipeReport of the deployment once its status reads wiped, shown by
+ * the resource kinds the cloud's adapter names.
  *
  * It shares the ModalShell and its testid prefix with
  * DeleteDeploymentModal. The surfaces that open it are the wizard's
@@ -19,9 +25,20 @@
  * Architecture canvas's `cloud` node detail panel.
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ModalShell } from './_shared'
 import { API_BASE } from '@/shared/config/urls'
+import { credentialMap, type CloudProfile, type Loaded } from '@/lib/providers.api'
+import {
+  awaitWipeReport,
+  credentialsReady,
+  purgeLines,
+  useWipeProfile,
+  type DeploymentCloud,
+  type WipeReport,
+} from '@/lib/wipe.api'
+
+export type { WipeReport } from '@/lib/wipe.api'
 
 export interface WipeDeploymentModalProps {
   open: boolean
@@ -33,33 +50,106 @@ export interface WipeDeploymentModalProps {
   onWiped: () => void
 }
 
-export interface WipeReport {
-  deploymentId: string
-  sovereignFQDN: string
-  tofuDestroyed: boolean
-  hetznerPurge: {
-    servers?: string[]
-    load_balancers?: string[]
-    networks?: string[]
-    firewalls?: string[]
-    ssh_keys?: string[]
-    /** Issue #706 — Hetzner Object Storage buckets the wipe handler
-     *  emptied + deleted via the S3 API (tofu destroy can't remove
-     *  them while objects exist). One entry per per-Sovereign bucket
-     *  cleaned. */
-    s3_buckets?: string[]
-    /** Number of firewall-delete retries needed because the server
-     *  detach was still in flight (issue #706). 0 = no retries
-     *  necessary; >0 = the firewall was attached when we first tried
-     *  but eventually went through. Surfaced for operator awareness;
-     *  the actual deletion success is encoded in the firewalls list. */
-    firewalls_retried?: number
-    errors?: string[]
+const inputStyle = {
+  marginTop: 4, width: '100%', padding: '4px 8px', fontFamily: 'monospace', fontSize: 13,
+  background: 'var(--color-bg-2)', color: 'var(--color-text)',
+  border: '1px solid var(--color-border)', borderRadius: 4,
+} as const
+
+const noteStyle = { marginTop: 12, fontSize: 12, color: 'var(--color-text-dim)' } as const
+
+/**
+ * The credential inputs of a wipe: the credential fields of the cloud
+ * profile of the deployment. The parent keeps the values. Shared by the
+ * wipe, delete and decommission screens; testIdPrefix keeps their test ids.
+ */
+export function WipeCredentialFields({
+  cloud,
+  profile,
+  values,
+  onChange,
+  disabled,
+  testIdPrefix,
+}: {
+  cloud: Loaded<DeploymentCloud | null> | null
+  profile: Loaded<CloudProfile> | null
+  values: Record<string, string>
+  onChange: (key: string, value: string) => void
+  disabled: boolean
+  testIdPrefix: string
+}) {
+  if (cloud?.state === 'error') {
+    return <p role="alert" data-testid={`${testIdPrefix}-credentials-error`} style={noteStyle}>The deployment cannot be read: {cloud.error.message}</p>
   }
-  pdmReleased: boolean
-  localCleaned: boolean
-  errors?: string[]
-  wipedAt: string
+  if (cloud?.state === 'ready' && cloud.value === null) {
+    return (
+      <p role="alert" data-testid={`${testIdPrefix}-credentials-error`} style={noteStyle}>
+        Cloud: unknown. The deployment record names no cloud, so this screen cannot wipe it.
+      </p>
+    )
+  }
+  if (profile?.state === 'error') {
+    return <p role="alert" data-testid={`${testIdPrefix}-credentials-error`} style={noteStyle}>The profile of the cloud cannot be read: {profile.error.message}</p>
+  }
+  if (profile?.state !== 'ready') {
+    return <p data-testid={`${testIdPrefix}-credentials-loading`} style={noteStyle}>Loading the cloud of the deployment…</p>
+  }
+  const { displayName, credentials } = profile.value
+  if (credentials.source === 'operator') {
+    return (
+      <p data-testid={`${testIdPrefix}-credentials-operator`} style={noteStyle}>
+        {displayName} is wiped with the operator's credentials. There is nothing to enter.
+      </p>
+    )
+  }
+  return (
+    <>
+      {credentials.fields.map((f) => (
+        <label key={f.key} style={{ display: 'block', marginTop: 12 }}>
+          <span style={{ fontSize: 12, color: 'var(--color-text-dim)' }}>
+            {displayName} · {f.label} ({credentials.source === 'user' && f.required ? 'required' : 'optional'}; re-prompted for security, never logged):
+          </span>
+          <input
+            type={f.secret ? 'password' : 'text'}
+            autoComplete="off"
+            value={values[f.key] ?? ''}
+            onChange={(e) => onChange(f.key, e.target.value)}
+            disabled={disabled}
+            data-testid={`${testIdPrefix}-credential-${f.key}`}
+            style={inputStyle}
+          />
+        </label>
+      ))}
+    </>
+  )
+}
+
+/** The report of a finished wipe: the purge by resource kind, the steps, and the errors. */
+export function WipeReportView({ report, testIdPrefix }: { report: WipeReport; testIdPrefix: string }) {
+  const lines = purgeLines(report)
+  return (
+    <>
+      <p style={{ marginTop: 0, fontSize: 12, color: 'var(--color-text-dim)' }}>
+        {lines.length > 0 ? 'Resources the orphan purge removed, by kind:' : 'The orphan purge removed no resource.'}
+      </p>
+      {lines.length > 0 ? (
+        <ul data-testid={`${testIdPrefix}-purge`} style={{ margin: '4px 0', paddingLeft: 20, fontSize: 12, color: 'var(--color-text-dim)' }}>
+          {lines.map((l) => <li key={l}>{l}</li>)}
+        </ul>
+      ) : null}
+      <p style={{ marginTop: 4, fontSize: 12, color: 'var(--color-text-dim)' }}>
+        Tofu destroy: {report.tofuDestroyed ? '✓' : '✗'} · PDM released: {report.pdmReleased ? '✓' : 'n/a'} · Local state cleaned: {report.localCleaned ? '✓' : '✗'}
+      </p>
+      {report.errors && report.errors.length > 0 ? (
+        <pre
+          data-testid={`${testIdPrefix}-report-errors`}
+          style={{ marginTop: 8, padding: 8, fontSize: 11, background: 'var(--color-bg-2)', color: 'var(--color-warn)', borderRadius: 4, overflowX: 'auto' }}
+        >
+          {report.errors.join('\n')}
+        </pre>
+      ) : null}
+    </>
+  )
 }
 
 export function WipeDeploymentModal({
@@ -70,13 +160,19 @@ export function WipeDeploymentModal({
   onWiped,
 }: WipeDeploymentModalProps) {
   const [confirmText, setConfirmText] = useState('')
-  const [hetznerToken, setHetznerToken] = useState('')
+  const [credentials, setCredentials] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [report, setReport] = useState<WipeReport | null>(null)
+  const { cloud, profile } = useWipeProfile(deploymentId, open)
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
 
   const requiredText = sovereignFQDN ?? deploymentId
-  const ready = confirmText.trim() === requiredText && hetznerToken.trim().length > 20 && !busy
+  const ready = confirmText.trim() === requiredText && credentialsReady(profile, credentials) && !busy
 
   async function performWipe() {
     setBusy(true)
@@ -87,17 +183,16 @@ export function WipeDeploymentModal({
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Confirm-Sovereign-FQDN': confirmText.trim() },
-          body: JSON.stringify({ hetznerToken: hetznerToken.trim() }),
+          body: JSON.stringify({ credentials: credentialMap(credentials) }),
         },
       )
-      const text = await res.text()
       if (!res.ok) {
+        const text = await res.text()
         setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
-        setBusy(false)
         return
       }
-      const parsed = JSON.parse(text) as WipeReport
-      setReport(parsed)
+      const finished = await awaitWipeReport(deploymentId, () => live.current)
+      if (finished) setReport(finished)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -126,7 +221,7 @@ export function WipeDeploymentModal({
         secondary={{ label: 'Keep deployment', onClick: onClose }}
       >
         <p style={{ marginTop: 0 }}>
-          This destroys every Hetzner resource tagged{' '}
+          This destroys every cloud resource tagged{' '}
           <code style={{ background: 'var(--color-bg-2)', padding: '0 4px', borderRadius: 3 }}>
             catalyst-deployment-id={deploymentId.slice(0, 12)}…
           </code>{' '}
@@ -136,7 +231,7 @@ export function WipeDeploymentModal({
         </p>
         <ul style={{ margin: '8px 0', paddingLeft: 20, fontSize: 12, color: 'var(--color-text-dim)' }}>
           <li>tofu destroy against the per-deployment workdir</li>
-          <li>Hetzner orphan force-purge (servers, load balancers, networks, firewalls, ssh-keys, S3 buckets)</li>
+          <li>Orphan force-purge of the cloud's resources, reported by kind</li>
           <li>PDM allocation release (pool-subdomain only)</li>
           <li>Every virtual machine the Sovereign created itself</li>
           <li>Kubeconfig + workdir + on-disk record removed</li>
@@ -151,31 +246,17 @@ export function WipeDeploymentModal({
             onChange={(e) => setConfirmText(e.target.value)}
             disabled={busy}
             data-testid="wipe-deployment-confirm-text"
-            style={{
-              marginTop: 4, width: '100%', padding: '4px 8px', fontFamily: 'monospace', fontSize: 13,
-              background: 'var(--color-bg-2)', color: 'var(--color-text)',
-              border: '1px solid var(--color-border)', borderRadius: 4,
-            }}
+            style={inputStyle}
           />
         </label>
-        <label style={{ display: 'block', marginTop: 12 }}>
-          <span style={{ fontSize: 12, color: 'var(--color-text-dim)' }}>
-            Hetzner Cloud API token (re-prompt for security):
-          </span>
-          <input
-            type="password"
-            value={hetznerToken}
-            onChange={(e) => setHetznerToken(e.target.value)}
-            disabled={busy}
-            placeholder="Paste your Hetzner Cloud API token"
-            data-testid="wipe-deployment-hetzner-token"
-            style={{
-              marginTop: 4, width: '100%', padding: '4px 8px', fontFamily: 'monospace', fontSize: 13,
-              background: 'var(--color-bg-2)', color: 'var(--color-text)',
-              border: '1px solid var(--color-border)', borderRadius: 4,
-            }}
-          />
-        </label>
+        <WipeCredentialFields
+          cloud={cloud}
+          profile={profile}
+          values={credentials}
+          onChange={(key, value) => setCredentials((c) => ({ ...c, [key]: value }))}
+          disabled={busy}
+          testIdPrefix="wipe-deployment"
+        />
         {error ? (
           <pre
             data-testid="wipe-deployment-error"
@@ -201,36 +282,7 @@ export function WipeDeploymentModal({
         onClick: onWiped,
       }}
     >
-      <p style={{ marginTop: 0, fontSize: 12, color: 'var(--color-text-dim)' }}>
-        Hetzner resources removed:{' '}
-        {(report.hetznerPurge.servers?.length ?? 0)} servers,{' '}
-        {(report.hetznerPurge.load_balancers?.length ?? 0)} load balancers,{' '}
-        {(report.hetznerPurge.networks?.length ?? 0)} networks,{' '}
-        {(report.hetznerPurge.firewalls?.length ?? 0)} firewalls,{' '}
-        {(report.hetznerPurge.ssh_keys?.length ?? 0)} ssh-keys,{' '}
-        {(report.hetznerPurge.s3_buckets?.length ?? 0)} S3 buckets.
-        {(report.hetznerPurge.firewalls_retried ?? 0) > 0 ? (
-          <>
-            {' '}
-            <span>
-              ({report.hetznerPurge.firewalls_retried} firewall delete retr
-              {report.hetznerPurge.firewalls_retried === 1 ? 'y' : 'ies'} while
-              server detach completed)
-            </span>
-          </>
-        ) : null}
-      </p>
-      <p style={{ marginTop: 4, fontSize: 12, color: 'var(--color-text-dim)' }}>
-        Tofu destroy: {report.tofuDestroyed ? '✓' : '✗'} · PDM released: {report.pdmReleased ? '✓' : 'n/a'} · Local state cleaned: {report.localCleaned ? '✓' : '✗'}
-      </p>
-      {report.errors && report.errors.length > 0 ? (
-        <pre
-          data-testid="wipe-deployment-report-errors"
-          style={{ marginTop: 8, padding: 8, fontSize: 11, background: 'var(--color-bg-2)', color: 'var(--color-warn)', borderRadius: 4, overflowX: 'auto' }}
-        >
-          {report.errors.join('\n')}
-        </pre>
-      ) : null}
+      <WipeReportView report={report} testIdPrefix="wipe-deployment" />
     </ModalShell>
   )
 }

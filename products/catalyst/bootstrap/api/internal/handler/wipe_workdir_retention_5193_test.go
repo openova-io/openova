@@ -119,7 +119,7 @@ func runStub5193Wipe(t *testing.T, id string, res *providers.WipeResult) string 
 
 	// Hetzner-shaped creds guard (provHint defaults to hetzner because
 	// dep.Request.Provider is empty) — the stub provider ignores them.
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-token"}`)
+	w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody)
 	if w.Code != 202 {
 		t.Fatalf("wipe status=%d, want 202 — body=%s", w.Code, w.Body.String())
 	}

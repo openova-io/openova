@@ -10,7 +10,7 @@
  * Application status pill and a click-through to a per-Application page
  * that owns its own logs / dependencies / status / overview tabs.
  *
- * Two synthetic phase nodes ("Hetzner infra" and "Cluster bootstrap")
+ * Two synthetic phase nodes ("Infrastructure" and "Cluster bootstrap")
  * sit ABOVE the application grid as compact status banners — they're
  * not Applications, they're the Phase 0 + cloud-init phases. This file
  * exposes their state too, but they are NOT rendered as cards.
@@ -47,7 +47,7 @@
  *
  * Event vocabulary (from catalyst-api SSE):
  *   • `tofu-init` / `tofu-plan` / `tofu-apply` / `tofu-output` / `tofu`
- *     → drive the "Hetzner infra" phase banner.
+ *     → drive the "Infrastructure" phase banner.
  *   • `flux-bootstrap`
  *     → drives the "Cluster bootstrap" phase banner.
  *   • `component` (helmwatch.PhaseComponent)
@@ -129,12 +129,12 @@ export interface ApplicationState {
 export interface ReducerState {
   /** Per-Application state map, keyed by full Blueprint id ("bp-<slug>"). */
   apps: Record<string, ApplicationState>
-  /** Hetzner infra phase banner state. */
-  hetznerInfra: {
+  /** Infrastructure phase banner state. */
+  infra: {
     status: PhaseStatus
     message: string | null
     lastEventTime: string | null
-    /** Subset of hcloud_* resource families seen during tofu-apply. */
+    /** The resource types of the tofu resource addresses seen during tofu-apply (RESOURCE_ADDRESS). */
     seenResources: Set<string>
   }
   /** Cluster bootstrap phase banner state. */
@@ -167,12 +167,17 @@ export interface ReducerState {
   eventsByTarget: Record<string, DeploymentEvent[]>
 }
 
-const HCLOUD_FAMILIES = ['hcloud_network', 'hcloud_firewall', 'hcloud_server', 'hcloud_load_balancer'] as const
+/**
+ * A tofu resource address on a progress line, `[module.<name>.]*<type>.<name>[<index>]:`.
+ * The captured <type> (a prefix, an underscore and a kind) is the progress key,
+ * whatever the cloud; a data source (`data.<type>`) is a read and is not counted.
+ */
+const RESOURCE_ADDRESS = /(?<![\w.])(?:module\.[\w-]+(?:\[[^\]]*\])?\.)*([a-z][a-z0-9]*_[a-z0-9_]+)\.[A-Za-z_][\w-]*(?:\[[^\]]*\])?:/g
 const TOFU_PHASES = new Set(['tofu', 'tofu-init', 'tofu-plan', 'tofu-apply', 'tofu-output'])
-const HETZNER_INFRA_KEY = '__hetzner-infra__'
+const INFRA_KEY = '__infra__'
 const CLUSTER_BOOTSTRAP_KEY = '__cluster-bootstrap__'
 
-export function HETZNER_INFRA_BUCKET(): string { return HETZNER_INFRA_KEY }
+export function INFRA_BUCKET(): string { return INFRA_KEY }
 export function CLUSTER_BOOTSTRAP_BUCKET(): string { return CLUSTER_BOOTSTRAP_KEY }
 
 /**
@@ -208,7 +213,7 @@ export function buildInitialState(applicationIds: readonly string[]): ReducerSta
   }
   return {
     apps,
-    hetznerInfra: {
+    infra: {
       status: 'pending',
       message: null,
       lastEventTime: null,
@@ -250,27 +255,27 @@ function mapApiState(state: DeploymentEvent['state']): ApplicationStatus | null 
 export function applyEvent(state: ReducerState, ev: DeploymentEvent): void {
   const time = ev.time ?? null
 
-  // ── Tofu / Hetzner-infra phase ────────────────────────────────────
+  // ── Tofu / infrastructure phase ──────────────────────────────────
   if (TOFU_PHASES.has(ev.phase)) {
-    const banner = state.hetznerInfra
+    const banner = state.infra
     if (banner.status === 'pending') banner.status = 'running'
     if (ev.level === 'error') banner.status = 'failed'
     if (ev.phase === 'tofu-output') banner.status = 'done'
     if (ev.phase === 'tofu' && typeof ev.message === 'string') {
-      for (const f of HCLOUD_FAMILIES) {
-        if (ev.message.indexOf(f) >= 0) banner.seenResources.add(f)
+      for (const m of ev.message.matchAll(RESOURCE_ADDRESS)) {
+        if (m[1]) banner.seenResources.add(m[1])
       }
     }
     if (ev.message) banner.message = ev.message
     if (time) banner.lastEventTime = time
-    pushEventToBucket(state, HETZNER_INFRA_KEY, ev)
+    pushEventToBucket(state, INFRA_KEY, ev)
     return
   }
 
   // ── Cluster bootstrap phase ───────────────────────────────────────
   if (ev.phase === 'flux-bootstrap') {
     // Tofu must be done by the time bootstrap fires; converge state.
-    if (state.hetznerInfra.status !== 'failed') state.hetznerInfra.status = 'done'
+    if (state.infra.status !== 'failed') state.infra.status = 'done'
     const banner = state.clusterBootstrap
     if (banner.status === 'pending') banner.status = 'running'
     if (ev.level === 'error') banner.status = 'failed'
@@ -398,9 +403,9 @@ function pushEventToBucket(state: ReducerState, bucketKey: string, ev: Deploymen
 export function reduceEvents(base: ReducerState, events: readonly DeploymentEvent[]): ReducerState {
   const next: ReducerState = {
     apps: { ...base.apps },
-    hetznerInfra: {
-      ...base.hetznerInfra,
-      seenResources: new Set(base.hetznerInfra.seenResources),
+    infra: {
+      ...base.infra,
+      seenResources: new Set(base.infra.seenResources),
     },
     clusterBootstrap: { ...base.clusterBootstrap },
     phase1WatchSkipped: base.phase1WatchSkipped,
@@ -462,7 +467,7 @@ export function seedComponentStates(
  * a Phase-0/control-flow signal; it says nothing per-component.
  *
  * Behaviour:
- *   • Phase banners (Hetzner-infra, Cluster-bootstrap) flip to `done`
+ *   • Phase banners (infrastructure, Cluster-bootstrap) flip to `done`
  *     unless they already terminated `failed`. These two banners ARE
  *     bound to deployment-level status; they're allowed to converge
  *     here.
@@ -484,7 +489,7 @@ export function markAllReady(
   // Seed component states first (no-op if undefined/null/empty).
   const seeded = seedComponentStates(base, componentStates ?? null)
   const next = reduceEvents(seeded, [])
-  next.hetznerInfra.status = next.hetznerInfra.status === 'failed' ? 'failed' : 'done'
+  next.infra.status = next.infra.status === 'failed' ? 'failed' : 'done'
   next.clusterBootstrap.status = next.clusterBootstrap.status === 'failed' ? 'failed' : 'done'
   // If we never received any per-component ground truth — neither
   // streamed events nor a durable componentStates map — surface the
@@ -509,10 +514,10 @@ export function markAllReady(
  * `phase1Outcome` non-empty means runPhase1Watch was reached — which
  * in turn means runProvisioning's Phase-0 path returned successfully OR
  * cloud-init's PutKubeconfig handler ran (control plane is up). Either
- * way, the Hetzner-infra Phase 0 has succeeded by the time helmwatch
+ * way, the infrastructure Phase 0 has succeeded by the time helmwatch
  * surfaces ANY of these outcomes. The PHASE-1-only failures
  * (`flux-not-reconciling`, `failed`, `timeout`) must NOT leave the
- * Hetzner-infra banner stuck on "running" because the wizard's SSE
+ * infrastructure banner stuck on "running" because the wizard's SSE
  * stream lost the `tofu-output` event in a producer-channel-overflow
  * burst.
  *
@@ -521,7 +526,7 @@ export function markAllReady(
  * the `markAllReady` branch and the banner converged. Post-#495,
  * Phase-1 failures correctly flip `dep.Status = "failed"`, but
  * `markAllReady` was the ONLY caller that converged the Phase-0/Phase-1
- * banners — leaving the Hetzner banner pinned at "running" for a
+ * banners — leaving the infrastructure banner pinned at "running" for a
  * deployment that had finished an hour ago.
  *
  * We honour the actual ground truth: if the catalyst-api recorded a
@@ -547,7 +552,7 @@ const PHASE1_OUTCOMES_IMPLYING_PHASE0_SUCCESS = new Set<string>([
  * Succeeded so the failure scope is unambiguous.
  *
  *   • If `phase1Outcome` is one of the post-Phase-0 outcomes
- *     (PHASE1_OUTCOMES_IMPLYING_PHASE0_SUCCESS), mark Hetzner-infra =
+ *     (PHASE1_OUTCOMES_IMPLYING_PHASE0_SUCCESS), mark infrastructure =
  *     done. cluster-bootstrap = done IFF the outcome is `ready`;
  *     anything else is a Phase-1 failure and the cluster-bootstrap
  *     banner reads `failed` so the operator's eye snaps to the correct
@@ -570,10 +575,10 @@ export function markFailedTerminal(
   const outcome = phase1Outcome ?? ''
   const phase0Succeeded = PHASE1_OUTCOMES_IMPLYING_PHASE0_SUCCESS.has(outcome)
   if (phase0Succeeded) {
-    // Hetzner-infra: done unless the streaming events explicitly
+    // infrastructure: done unless the streaming events explicitly
     // marked it failed (e.g. an `error`-level tofu event arrived).
-    if (next.hetznerInfra.status !== 'failed') {
-      next.hetznerInfra.status = 'done'
+    if (next.infra.status !== 'failed') {
+      next.infra.status = 'done'
     }
     // cluster-bootstrap: this banner spans cloud-init AND helmwatch.
     // If the helmwatch outcome is anything except `ready`, the banner
@@ -617,19 +622,19 @@ export type SovereignStatus = 'pending' | 'installing' | 'installed' | 'failed' 
 
 export function computeOverallStatus(state: ReducerState): SovereignStatus {
   const phaseFailed =
-    state.hetznerInfra.status === 'failed' || state.clusterBootstrap.status === 'failed'
+    state.infra.status === 'failed' || state.clusterBootstrap.status === 'failed'
   const appFailed = Object.values(state.apps).some((a) => a.status === 'failed')
   if (phaseFailed || appFailed) return 'failed'
   const appDegraded = Object.values(state.apps).some((a) => a.status === 'degraded')
   if (appDegraded) return 'degraded'
   const phaseRunning =
-    state.hetznerInfra.status === 'running' || state.clusterBootstrap.status === 'running'
+    state.infra.status === 'running' || state.clusterBootstrap.status === 'running'
   const appInstalling = Object.values(state.apps).some(
     (a) => a.status === 'installing',
   )
   if (phaseRunning || appInstalling) return 'installing'
   const allInstalled =
-    state.hetznerInfra.status === 'done' &&
+    state.infra.status === 'done' &&
     state.clusterBootstrap.status === 'done' &&
     Object.values(state.apps).every((a) => a.status === 'installed')
   if (allInstalled) return 'installed'

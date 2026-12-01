@@ -43,7 +43,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -361,43 +360,6 @@ func Redact(req provisioner.Request) RedactedRequest {
 		out.ObjectStorageSecretKey = redactedMarker
 	}
 	return out
-}
-
-// UnmarshalJSON decodes a stored request. A record written before the
-// credentials map carried every credential holds the value of a non-secret
-// one (provisioner.StoredCredentialKeys) in a legacy field that the adapter
-// of its provider names (providers.LegacyAliaser); that value is copied into
-// Credentials when the map holds the key empty, redacted or not at all, so a
-// reload and the next Save keep it.
-func (r *RedactedRequest) UnmarshalJSON(data []byte) error {
-	type plain RedactedRequest
-	if err := json.Unmarshal(data, (*plain)(r)); err != nil {
-		return err
-	}
-	name := provisioner.ResolveProvider(&provisioner.Request{Provider: r.Provider, Regions: r.Regions})
-	aliaser, ok, err := providers.As[providers.LegacyAliaser](name)
-	if err != nil || !ok {
-		return nil
-	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
-	}
-	keep := provisioner.StoredCredentialKeys(name)
-	for legacy, key := range aliaser.LegacyCredentialAliases() {
-		var v string
-		if !keep[key] || json.Unmarshal(fields[legacy], &v) != nil || strings.TrimSpace(v) == "" || v == redactedMarker {
-			continue
-		}
-		if cur := r.Credentials[key]; strings.TrimSpace(cur) != "" && cur != redactedMarker {
-			continue
-		}
-		if r.Credentials == nil {
-			r.Credentials = map[string]string{}
-		}
-		r.Credentials[key] = v
-	}
-	return nil
 }
 
 // ToProvisionerRequest reconstructs a provisioner.Request from the

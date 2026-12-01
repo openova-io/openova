@@ -163,9 +163,8 @@ func shouldRefuseWipe(status string, startedAt, now time.Time, threshold time.Du
 // wipeRequest is the body of POST /api/v1/deployments/{id}/wipe: the
 // credentials map of the deployment's provider (keys of its cloud profile),
 // re-prompted because catalyst-api GCs secrets from the in-memory Request
-// after writeTfvars. The legacy fields that the provider's adapter names
-// (providers.LegacyAliaser) are read from the same body; CLD-124 removes
-// them. A key the body leaves out comes from the
+// after writeTfvars. The map is the only field of the body that carries a
+// credential (CLD-124). A key the body leaves out comes from the
 // record, the workdir variables file or the operator (deploymentCredentials).
 type wipeRequest struct {
 	Credentials map[string]string `json:"credentials,omitempty"`
@@ -274,12 +273,11 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// per-deployment variables file on the PVC (a partial destroy may have
 	// deleted it) or the operator's configuration, never a 400 loop.
 	var body wipeRequest
-	var fields map[string]json.RawMessage
 	raw, rerr := []byte(nil), errors.New("empty body")
 	if r.Body != nil {
 		raw, rerr = io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	}
-	if rerr != nil || json.Unmarshal(raw, &body) != nil || json.Unmarshal(raw, &fields) != nil {
+	if rerr != nil || json.Unmarshal(raw, &body) != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -292,8 +290,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	if gerr != nil {
 		cp = nil // runWipePurge reports the missing adapter
 	}
-	creds, legacy := deploymentCredentials(cp, providerName, body.Credentials, fields, dep.Request, filepath.Join(h.tofuWorkDir(), id))
-	if fe := missingCredential(providerName, dep.Request.Installation, creds, legacy); fe != nil {
+	creds := deploymentCredentials(cp, providerName, body.Credentials, dep.Request, filepath.Join(h.tofuWorkDir(), id))
+	if fe := missingCredential(providerName, dep.Request.Installation, creds); fe != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "credentials." + fe.Field, "message": fe.Message + ": not in the body, the record, its variables file or the operator's configuration"})
 		return
 	}
@@ -871,7 +869,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 
 // releaseSubdomainResponse is the wire shape of DELETE
 // /api/v1/deployments/{id}/release-subdomain — a subdomain-only release
-// path that does NOT require the HetznerToken (issue #489). The full
+// path that does NOT require the cloud credentials (issue #489). The full
 // Cancel & Wipe flow remains the canonical purge for live Hetzner
 // resources; this endpoint is the narrower fix for the case where a
 // failed-or-abandoned deployment locks a pool subdomain that an
@@ -890,9 +888,9 @@ type releaseSubdomainResponse struct {
 // Issue #489 — each failed provision permanently consumed its subdomain
 // because the only release seams were (a) runProvisioning's post-Phase-0
 // failure path, dead after a Pod restart, and (b) the Cancel & Wipe flow
-// which requires the operator to re-enter the HetznerToken. For franchise
+// which requires the operator to re-enter the cloud credentials. For franchise
 // customers a retry of `acme.omani.works` after a failed `acme.omani.works`
-// must NOT need a new subdomain or a HetznerToken roundtrip — the slot
+// must NOT need a new subdomain or a cloud-credential roundtrip — the slot
 // belongs to the customer, not to the failed attempt.
 //
 // This endpoint:
@@ -1059,8 +1057,7 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 // provider name (a wipe, the janitor), key by key, the first non-blank value
 // winning:
 //
-//  1. body, the credentials map of a wipe body, and its legacy fields that
-//     the adapter names (credentialsOf, providers.LegacyAliaser);
+//  1. body, the credentials map of a wipe body (credentialsOf);
 //  2. the record, dep.Request.Credential: everything until a Pod roll, then
 //     only the keys the profile marks not secret;
 //  3. the variables file the adapter wrote into workdir (#5135,
@@ -1070,19 +1067,9 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 //
 // The keys are those of the cloud profile, the server-only keys, and every
 // key of the body or the record. No value is defaulted: the adapter
-// defaults its own region. legacy reports whether a legacy field supplied a
-// value. cp nil (no adapter) skips the legacy fields and the variables file.
-func deploymentCredentials(cp providers.CloudProvider, name string, body map[string]string, fields map[string]json.RawMessage, depReq provisioner.Request, workdir string) (map[string]string, bool) {
-	creds, legacy := map[string]string{}, false
-	if cp != nil {
-		var pc providers.ProviderCreds
-		pc, legacy = credentialsOf(cp, body, fields)
-		creds = pc.Raw
-	} else {
-		for k, v := range body {
-			creds[k] = strings.TrimSpace(v)
-		}
-	}
+// defaults its own region. cp nil (no adapter) skips the variables file.
+func deploymentCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) map[string]string {
+	creds := credentialsOf(body).Raw
 	keys := map[string]bool{}
 	if profile := profileOf(name, depReq.Installation); profile != nil {
 		for _, f := range profile.Spec.Credentials.Fields {
@@ -1115,7 +1102,7 @@ func deploymentCredentials(cp providers.CloudProvider, name string, body map[str
 	}
 	operator, _ := provisioner.OperatorCredentials(name)
 	fill(func(k string) string { return operator[k] })
-	return creds, legacy
+	return creds
 }
 
 // workdirCredentials returns the credentials that the adapter of cp wrote
@@ -1154,13 +1141,12 @@ func workdirCredentials(cp providers.CloudProvider, keys []string, workdir strin
 }
 
 // missingCredential returns the first credential field that the cloud
-// profile of name marks required and that creds leaves blank, or nil. A body
-// that used a legacy field is not checked for required fields, as on the
-// credentials route (CLD-112); neither is a provider whose profile cannot be
-// read: its adapter's Wipe refuses missing credentials itself.
-func missingCredential(name, installation string, creds map[string]string, legacy bool) *providers.FieldError {
+// profile of name marks required and that creds leaves blank, or nil. A
+// provider whose profile cannot be read is not checked: its adapter's Wipe
+// refuses missing credentials itself.
+func missingCredential(name, installation string, creds map[string]string) *providers.FieldError {
 	profile := profileOf(name, installation)
-	if legacy || profile == nil {
+	if profile == nil {
 		return nil
 	}
 	for _, f := range profile.Spec.Credentials.Fields {

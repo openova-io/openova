@@ -88,8 +88,7 @@ func validRequest(idx int) map[string]any {
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     fmt.Sprintf("loadtest-%d", idx),
 		"provider":               "hetzner",
-		"hetznerToken":           "TEST-TOKEN-NOT-REAL", // fails at tofu apply, that's fine
-		"hetznerProjectID":       "test-project",
+		"credentials":            map[string]string{"hcloud_token": "TEST-TOKEN-NOT-REAL", "hcloud_project_id": "test-project"}, // fails at tofu apply, that's fine
 		"region":                 "fsn1",
 		"controlPlaneSize":       "cx22",
 		"workerSize":             "cx22",
@@ -376,7 +375,7 @@ func TestLoad_DeploymentValidationContractKeepsLoadTestFromHangingForever(t *tes
 		SovereignFQDN:          body["sovereignFQDN"].(string),
 		SovereignDomainMode:    body["sovereignDomainMode"].(string),
 		Provider:               body["provider"].(string),
-		Credentials:            map[string]string{"hcloud_token": body["hetznerToken"].(string), "hcloud_project_id": body["hetznerProjectID"].(string)},
+		Credentials:            body["credentials"].(map[string]string),
 		Region:                 body["region"].(string),
 		SSHPublicKey:           body["sshPublicKey"].(string),
 		ObjectStorageRegion:    body["objectStorageRegion"].(string),

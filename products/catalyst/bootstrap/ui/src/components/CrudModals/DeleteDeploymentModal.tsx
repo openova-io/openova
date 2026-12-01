@@ -6,28 +6,32 @@
  *
  *   1. record-only — calls DELETE /api/v1/deployments/{id}. Removes the
  *      catalyst-api state (in-memory map + on-disk store + kubeconfig)
- *      but LEAVES THE HETZNER SOVEREIGN RUNNING. Useful when the
+ *      but LEAVES THE SOVEREIGN RUNNING IN ITS CLOUD. Useful when the
  *      Sovereign is fine but the breadcrumb row is no longer wanted.
  *
- *   2. deep — calls POST /api/v1/deployments/{id}/wipe FIRST (which
- *      destroys every Hetzner resource tagged for this deployment AND
- *      deletes the on-disk record on success), then no second call is
- *      needed. The Hetzner token is collected up-front so the wipe
- *      handler can authenticate `tofu destroy` + the orphan purge.
+ *   2. deep — calls POST /api/v1/deployments/{id}/wipe (which destroys
+ *      every cloud resource tagged for this deployment AND deletes the
+ *      on-disk record on success), then no second call is needed. The
+ *      credentials of the deployment's cloud profile are collected
+ *      up-front so the wipe handler can authenticate `tofu destroy` + the
+ *      orphan purge (CLD-124: WipeCredentialFields, the credentials map).
  *
  * Both modes require typing the deployment FQDN to confirm — the
- * destructive deep-delete additionally requires the Hetzner token,
- * mirroring WipeDeploymentModal's defensive posture (issue #166 + #914).
+ * destructive deep-delete additionally requires the credentials its
+ * cloud profile asks for, mirroring WipeDeploymentModal's defensive
+ * posture (issue #166 + #914).
  *
  * The "deep" mode is the founder's "kill the kid delivered by the
  * mother" semantic; record-only is "remove the records from the
  * mother only".
  */
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ModalShell } from './_shared'
 import { API_BASE } from '@/shared/config/urls'
-import type { WipeReport } from './WipeDeploymentModal'
+import { credentialMap } from '@/lib/providers.api'
+import { awaitWipeReport, credentialsReady, useWipeProfile, type WipeReport } from '@/lib/wipe.api'
+import { WipeCredentialFields, WipeReportView } from './WipeDeploymentModal'
 
 export type DeleteMode = 'record-only' | 'deep'
 
@@ -59,19 +63,26 @@ export function DeleteDeploymentModal({
 }: DeleteDeploymentModalProps) {
   const [mode, setMode] = useState<DeleteMode>('record-only')
   const [confirmText, setConfirmText] = useState('')
-  const [hetznerToken, setHetznerToken] = useState('')
+  const [credentials, setCredentials] = useState<Record<string, string>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [wipeReport, setWipeReport] = useState<WipeReport | null>(null)
   const [recordReport, setRecordReport] = useState<DeleteResponse | null>(null)
+  // The cloud and its profile are read only once deep mode is chosen.
+  const { cloud, profile } = useWipeProfile(deploymentId, open && mode === 'deep')
+  const live = useRef(true)
+  useEffect(() => {
+    live.current = true
+    return () => { live.current = false }
+  }, [])
 
   const requiredText = sovereignFQDN ?? deploymentId
-  // record-only mode: only the FQDN gate. deep mode: FQDN gate AND a
-  // Hetzner token (>20 chars — same heuristic as WipeDeploymentModal).
+  // record-only mode: only the FQDN gate. deep mode: FQDN gate AND the
+  // credentials the cloud profile asks for (same rule as WipeDeploymentModal).
   const ready =
     !busy &&
     confirmText.trim() === requiredText &&
-    (mode === 'record-only' || hetznerToken.trim().length > 20)
+    (mode === 'record-only' || credentialsReady(profile, credentials))
 
   async function performDelete() {
     setBusy(true)
@@ -79,25 +90,25 @@ export function DeleteDeploymentModal({
     try {
       if (mode === 'deep') {
         // Deep delete: POST /wipe — that handler runs tofu destroy +
-        // Hetzner orphan purge + PDM release + record delete in one
-        // pass. No separate record-only DELETE call afterwards.
+        // the cloud's orphan purge + PDM release + record delete in one
+        // pass. No separate record-only DELETE call afterwards. It
+        // answers 202; the report is read once the status is wiped.
         const res = await fetch(
           `${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}/wipe`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'X-Confirm-Sovereign-FQDN': confirmText.trim() },
             credentials: 'include',
-            body: JSON.stringify({ hetznerToken: hetznerToken.trim() }),
+            body: JSON.stringify({ credentials: credentialMap(credentials) }),
           },
         )
-        const text = await res.text()
         if (!res.ok) {
+          const text = await res.text()
           setError(`HTTP ${res.status}: ${text.slice(0, 400)}`)
-          setBusy(false)
           return
         }
-        const parsed = JSON.parse(text) as WipeReport
-        setWipeReport(parsed)
+        const finished = await awaitWipeReport(deploymentId, () => live.current)
+        if (finished) setWipeReport(finished)
       } else {
         // record-only delete: DELETE /api/v1/deployments/{id}.
         const res = await fetch(
@@ -142,39 +153,12 @@ export function DeleteDeploymentModal({
         }}
       >
         {isDeep && wipeReport ? (
-          <>
-            <p style={{ marginTop: 0, fontSize: 12, color: 'var(--color-text-dim)' }}>
-              Hetzner resources removed:{' '}
-              {(wipeReport.hetznerPurge.servers?.length ?? 0)} servers,{' '}
-              {(wipeReport.hetznerPurge.load_balancers?.length ?? 0)} load balancers,{' '}
-              {(wipeReport.hetznerPurge.networks?.length ?? 0)} networks,{' '}
-              {(wipeReport.hetznerPurge.firewalls?.length ?? 0)} firewalls,{' '}
-              {(wipeReport.hetznerPurge.ssh_keys?.length ?? 0)} ssh-keys,{' '}
-              {(wipeReport.hetznerPurge.s3_buckets?.length ?? 0)} S3 buckets.
-            </p>
-            <p style={{ marginTop: 4, fontSize: 12, color: 'var(--color-text-dim)' }}>
-              Tofu destroy: {wipeReport.tofuDestroyed ? '✓' : '✗'} · PDM released:{' '}
-              {wipeReport.pdmReleased ? '✓' : 'n/a'} · Local cleaned:{' '}
-              {wipeReport.localCleaned ? '✓' : '✗'}
-            </p>
-            {wipeReport.errors && wipeReport.errors.length > 0 ? (
-              <pre
-                data-testid="delete-deployment-report-errors"
-                style={{
-                  marginTop: 8, padding: 8, fontSize: 11,
-                  background: 'var(--color-bg-2)', color: 'var(--color-warn)',
-                  borderRadius: 4, overflowX: 'auto',
-                }}
-              >
-                {wipeReport.errors.join('\n')}
-              </pre>
-            ) : null}
-          </>
+          <WipeReportView report={wipeReport} testIdPrefix="delete-deployment" />
         ) : (
           <p style={{ marginTop: 0, fontSize: 12, color: 'var(--color-text-dim)' }}>
             Deployment record removed from catalyst-api. The Sovereign
             cluster at <code>{requiredText}</code> is still running in
-            Hetzner — destroy it from the Hetzner Console if you want
+            its cloud — destroy it from the cloud's console if you want
             to release the cloud resources too.
           </p>
         )}
@@ -231,7 +215,7 @@ export function DeleteDeploymentModal({
             <span style={{ fontSize: 11, color: 'var(--color-text-dim)' }}>
               Removes the deployment from catalyst-api (in-memory + on-disk
               store + kubeconfig). The Sovereign cluster KEEPS RUNNING in
-              Hetzner — you'll need to destroy it from the Hetzner Console
+              its cloud — you'll need to destroy it from the cloud's console
               separately if you want to release the cloud resources.
             </span>
           </span>
@@ -259,8 +243,8 @@ export function DeleteDeploymentModal({
               Delete record AND wipe Sovereign (kill the kid)
             </strong>
             <span style={{ fontSize: 11, color: 'var(--color-text-dim)' }}>
-              Runs tofu destroy + Hetzner orphan purge + PDM release +
-              record cleanup. Every Hetzner resource tagged{' '}
+              Runs tofu destroy + the cloud's orphan purge + PDM release +
+              record cleanup. Every cloud resource tagged{' '}
               <code style={{ background: 'var(--color-bg-2)', padding: '0 4px', borderRadius: 3 }}>
                 catalyst-deployment-id={deploymentId.slice(0, 12)}…
               </code>{' '}
@@ -295,25 +279,14 @@ export function DeleteDeploymentModal({
       </label>
 
       {mode === 'deep' ? (
-        <label style={{ display: 'block', marginTop: 12 }}>
-          <span style={{ fontSize: 12, color: 'var(--color-text-dim)' }}>
-            Hetzner Cloud API token (required for wipe — never logged):
-          </span>
-          <input
-            type="password"
-            value={hetznerToken}
-            onChange={(e) => setHetznerToken(e.target.value)}
-            disabled={busy}
-            placeholder="Paste your Hetzner Cloud API token"
-            data-testid="delete-deployment-hetzner-token"
-            style={{
-              marginTop: 4, width: '100%', padding: '4px 8px',
-              fontFamily: 'monospace', fontSize: 13,
-              background: 'var(--color-bg-2)', color: 'var(--color-text)',
-              border: '1px solid var(--color-border)', borderRadius: 4,
-            }}
-          />
-        </label>
+        <WipeCredentialFields
+          cloud={cloud}
+          profile={profile}
+          values={credentials}
+          onChange={(key, value) => setCredentials((c) => ({ ...c, [key]: value }))}
+          disabled={busy}
+          testIdPrefix="delete-deployment"
+        />
       ) : null}
 
       {error ? (

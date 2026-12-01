@@ -30,6 +30,7 @@ import {
 
 import { DeploymentsList } from './DeploymentsList'
 import type { DeploymentListEntry } from '@/shared/lib/useInflightDeployment'
+import { answering, profileOf } from '@/test/fixtures/providers-routes.fixture'
 
 // Mock the hooks so the table renders with a deterministic dataset
 // without any real fetch / cookie wiring.
@@ -211,12 +212,21 @@ describe('DeploymentsList — delete button per row', () => {
     expect(screen.getByTestId('delete-deployment-mode-deep')).toBeDefined()
   })
 
-  it('record-only mode does NOT show the Hetzner token field; deep mode does', async () => {
+  it("record-only mode shows no credential input; deep mode shows those of the deployment's cloud profile", async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+      answering({
+        'GET /v1/deployments/dep-a': { status: 200, body: { id: 'dep-a', status: 'failed', provider: 'pack-a', installation: 'site-1' } },
+        'GET /v1/providers/pack-a?installation=site-1': { status: 200, body: profileOf() },
+      }) as typeof fetch,
+    )
     renderList()
     fireEvent.click(await screen.findByTestId('deployments-list-delete-dep-a'))
-    // Default mode is record-only — no Hetzner token field.
-    expect(screen.queryByTestId('delete-deployment-hetzner-token')).toBeNull()
+    // Default mode is record-only — no credential input, and nothing read.
+    expect(screen.queryByTestId('delete-deployment-credential-api_token')).toBeNull()
+    expect(fetchSpy).not.toHaveBeenCalled()
     fireEvent.click(screen.getByTestId('delete-deployment-mode-deep'))
-    expect(screen.getByTestId('delete-deployment-hetzner-token')).toBeDefined()
+    expect(await screen.findByTestId('delete-deployment-credential-api_token')).toBeDefined()
+    expect(screen.getByTestId('delete-deployment-credential-project')).toBeDefined()
+    fetchSpy.mockRestore()
   })
 })

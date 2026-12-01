@@ -160,7 +160,7 @@ func runOrgDNSWipe(t *testing.T, id string, srv *httptest.Server, listErr error,
 		},
 	}
 	h.deployments.Store(dep.ID, dep)
-	if w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-token"}`); w.Code != http.StatusAccepted {
+	if w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody); w.Code != http.StatusAccepted {
 		t.Fatalf("wipe status=%d, want 202 — body=%s", w.Code, w.Body.String())
 	}
 	waitForWipeDone(t, dep, 60*time.Second)

@@ -53,14 +53,14 @@ var huaweiOperator = map[string]string{"access_key": "TESTAK1234567890", "secret
 // the handler: the adapter owns its default region.
 func TestDeploymentCredentials_OperatorFilesFallback_5193(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", map[string]string{"access_key": "AK-OP", "secret_key": "SK-OP", "project_id": "PID-OP"})
-	got, legacy := deploymentCredentials(huaweiAdapter(t), "huawei", nil, nil, provisioner.Request{}, t.TempDir())
+	got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, provisioner.Request{}, t.TempDir())
 	if got["access_key"] != "AK-OP" || got["secret_key"] != "SK-OP" || got["project_id"] != "PID-OP" {
 		t.Fatalf("the operator's files did not fill: %v", got)
 	}
-	if got["region"] != "" || legacy {
-		t.Fatalf("region = %q legacy = %v, want no handler default and no legacy field", got["region"], legacy)
+	if got["region"] != "" {
+		t.Fatalf("region = %q, want no handler default", got["region"])
 	}
-	if fe := missingCredential("huawei", "", got, false); fe != nil {
+	if fe := missingCredential("huawei", "", got); fe != nil {
 		t.Fatalf("complete operator creds reported missing %s", fe.Field)
 	}
 }
@@ -70,7 +70,7 @@ func TestDeploymentCredentials_OperatorFilesFallback_5193(t *testing.T) {
 func TestDeploymentCredentials_NotFromTheEnvironment_CLD106(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", nil)
 	t.Setenv("CATALYST_HUAWEI_ACCESS_KEY", "AK-ENV")
-	if got, _ := deploymentCredentials(huaweiAdapter(t), "huawei", nil, nil, provisioner.Request{}, t.TempDir()); got["access_key"] != "" {
+	if got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, provisioner.Request{}, t.TempDir()); got["access_key"] != "" {
 		t.Fatalf("access_key = %q from the environment; want none without a credential file", got["access_key"])
 	}
 }
@@ -80,7 +80,7 @@ func TestDeploymentCredentials_NotFromTheEnvironment_CLD106(t *testing.T) {
 // it leaves out are filled.
 func TestDeploymentCredentials_BodyWinsOverTheOperatorFiles_5193(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", map[string]string{"access_key": "AK-OP", "secret_key": "SK-OP"})
-	got, _ := deploymentCredentials(huaweiAdapter(t), "huawei", map[string]string{"access_key": " AK-BODY "}, nil, provisioner.Request{}, "")
+	got := deploymentCredentials(huaweiAdapter(t), "huawei", map[string]string{"access_key": " AK-BODY "}, provisioner.Request{}, "")
 	if got["access_key"] != "AK-BODY" || got["secret_key"] != "SK-OP" {
 		t.Fatalf("got %v, want the body's access_key and the operator file's secret_key", got)
 	}
@@ -100,7 +100,7 @@ func TestDeploymentCredentials_VariablesFileAfterPodRoll_5135(t *testing.T) {
 		"access_key": provisioner.RedactedMarker, "secret_key": provisioner.RedactedMarker,
 		"project_id": provisioner.RedactedMarker, "region": provisioner.RedactedMarker,
 	}}
-	got, _ := deploymentCredentials(huaweiAdapter(t), "huawei", nil, nil, rec, work)
+	got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, rec, work)
 	want := map[string]string{"access_key": "AK-FILE", "secret_key": "SK-FILE", "project_id": "PID-FILE", "region": "region-file"}
 	for k, v := range want {
 		if got[k] != v {
@@ -121,7 +121,7 @@ func TestDeploymentCredentials_RecordFirst_NoFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(work, "tofu.auto.tfvars.json"), []byte(`{"huawei_access_key":"AK-FILE"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := deploymentCredentials(huaweiAdapter(t), "huawei", nil, nil, rec, work); got["access_key"] != "AK-REC" {
+	if got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, rec, work); got["access_key"] != "AK-REC" {
 		t.Fatalf("access_key = %q, want the record's", got["access_key"])
 	}
 	if got := workdirCredentials(huaweiAdapter(t), []string{"access_key"}, t.TempDir()); len(got) != 0 {
@@ -135,40 +135,36 @@ func TestDeploymentCredentials_RecordFirst_NoFile(t *testing.T) {
 	}
 }
 
-// TestDeploymentCredentials_NoHuaweiCredentialFromALegacyField — #2144:
-// the Huawei adapter names no legacy alias, so neither the old typed fields
-// nor the hetznerToken overload reach its credentials; a Hetzner body's
-// legacy token does, and is reported as legacy.
-func TestDeploymentCredentials_NoHuaweiCredentialFromALegacyField(t *testing.T) {
-	operatorCredentialFiles(t, "huawei", nil)
-	fields := map[string]json.RawMessage{
-		"huaweiAccessKey": json.RawMessage(`"AK-TYPED"`),
-		"hetznerToken":    json.RawMessage(`"TOKEN"`),
+// TestWipeDeployment_LegacyFieldCarriesNoCredential — CLD-124: the JSON
+// fields that carried a credential before the credentials map carry none. A
+// wipe body with only hetznerToken, for a record, a workdir and an operator
+// configuration that hold no token, is refused on the required field of the
+// profile, and the record keeps its status.
+func TestWipeDeployment_LegacyFieldCarriesNoCredential(t *testing.T) {
+	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	operatorCredentialFiles(t, "hetzner", nil)
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	dep := &Deployment{ID: "legacy01cafe0000", Status: "failed", StartedAt: time.Now().Add(-time.Hour),
+		Request: provisioner.Request{Provider: "hetzner", SovereignFQDN: "legacy.omani.works", SovereignDomainMode: "pool"}}
+	h.deployments.Store(dep.ID, dep)
+	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	var body map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != http.StatusBadRequest || body["field"] != "credentials.hcloud_token" {
+		t.Fatalf("status=%d body=%s, want 400 on field credentials.hcloud_token", w.Code, w.Body.String())
 	}
-	got, legacy := deploymentCredentials(huaweiAdapter(t), "huawei", nil, fields, provisioner.Request{}, "")
-	if got["access_key"] != "" || legacy {
-		t.Fatalf("a legacy field reached the Huawei credentials: %v legacy=%v", got, legacy)
-	}
-	hz, err := providers.Get("hetzner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, legacy = deploymentCredentials(hz, "hetzner", nil, fields, provisioner.Request{}, "")
-	if got["hcloud_token"] != "TOKEN" || !legacy {
-		t.Fatalf("hetzner: %v legacy=%v, want hcloud_token from hetznerToken and legacy", got, legacy)
+	if dep.Status != "failed" {
+		t.Errorf("status = %q, want failed", dep.Status)
 	}
 }
 
 // TestMissingCredential — the fields the profile marks required; nothing
-// when a legacy field was used or no profile can be read.
+// when no profile can be read.
 func TestMissingCredential(t *testing.T) {
-	if fe := missingCredential("huawei", "", map[string]string{"access_key": "a", "project_id": "p"}, false); fe == nil || fe.Field != "secret_key" {
+	if fe := missingCredential("huawei", "", map[string]string{"access_key": "a", "project_id": "p"}); fe == nil || fe.Field != "secret_key" {
 		t.Fatalf("got %v, want secret_key", fe)
 	}
-	if fe := missingCredential("huawei", "", map[string]string{}, true); fe != nil {
-		t.Fatalf("a legacy body was checked for required fields: %v", fe)
-	}
-	if fe := missingCredential("no-such-provider", "", map[string]string{}, false); fe != nil {
+	if fe := missingCredential("no-such-provider", "", map[string]string{}); fe != nil {
 		t.Fatalf("a provider without a profile reported %v", fe)
 	}
 }
@@ -243,7 +239,7 @@ func TestWipeDeployment_ProviderUnknown(t *testing.T) {
 	dep := &Deployment{ID: "noprov01cafe0000", Status: "failed", StartedAt: time.Now().Add(-time.Hour),
 		Request: provisioner.Request{SovereignFQDN: "noprov.omani.works"}}
 	h.deployments.Store(dep.ID, dep)
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "", `{"credentials":{"token":"fake-token"}}`)
 	var body map[string]string
 	_ = json.Unmarshal(w.Body.Bytes(), &body)
 	if w.Code != http.StatusBadRequest || body["field"] != "provider" {
