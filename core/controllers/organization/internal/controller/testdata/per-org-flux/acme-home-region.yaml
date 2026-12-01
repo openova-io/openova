@@ -1,0 +1,152 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-vcluster-source
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: catalyst-tenant-acme
+  namespace: flux-system
+spec:
+  interval: 60s
+  ref:
+    branch: main
+  secretRef:
+    name: ${SOVEREIGN_REGION_GIT_SECRET:=openova-org-tenants-git-auth}
+  url: http://gitea-http.gitea.svc.cluster.local:3000/acme/catalyst-tenant.git
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-vcluster-reconciler
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: catalyst-tenant-acme-vcluster
+  namespace: flux-system
+spec:
+  interval: 60s
+  path: ./vcluster
+  prune: true
+  retryInterval: 60s
+  sourceRef:
+    kind: GitRepository
+    name: catalyst-tenant-acme
+    namespace: flux-system
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-apps-reconciler
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: catalyst-tenant-acme-apps
+  namespace: flux-system
+spec:
+  interval: 60s
+  kubeConfig:
+    secretRef:
+      key: config
+      name: tenant-acme-kubeconfig
+  path: ./vcluster/apps
+  prune: true
+  retryInterval: 60s
+  sourceRef:
+    kind: GitRepository
+    name: catalyst-tenant-acme
+    namespace: flux-system
+  targetNamespace: acme
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-host-apps-reconciler
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: catalyst-tenant-acme-host-apps
+  namespace: flux-system
+spec:
+  interval: 60s
+  path: ./vcluster/host-apps
+  prune: true
+  retryInterval: 60s
+  sourceRef:
+    kind: GitRepository
+    name: catalyst-tenant-acme
+    namespace: flux-system
+  targetNamespace: acme
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-region-apps-reconciler
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: catalyst-tenant-acme-region-apps
+  namespace: flux-system
+spec:
+  interval: 60s
+  path: ./regions/hw-me-east-215-a-rtz-prod/apps
+  prune: true
+  retryInterval: 60s
+  sourceRef:
+    kind: GitRepository
+    name: catalyst-tenant-acme
+    namespace: flux-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-intent-account
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: org-intent-acme
+  namespace: flux-system
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: organization-controller
+    catalyst.openova.io/component: per-org-intent-reconciler
+    openova.io/host-cluster: hz-fsn-rtz-prod
+    openova.io/organization: acme
+    openova.io/region: hw-me-east-215-a-rtz-prod
+    openova.io/sovereign: t99.omani.works
+  name: catalyst-tenant-acme-intent
+  namespace: flux-system
+spec:
+  dependsOn:
+  - name: catalyst-tenant-acme-vcluster
+  interval: 10m
+  path: ./intent
+  prune: true
+  retryInterval: 1m
+  serviceAccountName: org-intent-acme
+  sourceRef:
+    kind: GitRepository
+    name: catalyst-tenant-acme
+    namespace: flux-system
+  targetNamespace: acme

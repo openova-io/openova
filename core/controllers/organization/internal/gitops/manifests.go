@@ -2140,6 +2140,89 @@ metadata:
     catalyst.openova.io/component: per-org-apps-target-ns
 `
 
+// The Organization intent path (CTL-122, contract C4). The Flux Kustomization
+// catalyst-tenant-<slug>-intent (per_org_flux.go, home region only) applies
+// the Org repo's IntentDir onto the `<slug>` namespace, impersonating the
+// ServiceAccount IntentAccountPrefix+<slug> of the Flux namespace.
+const (
+	// IntentDir is the Org repo folder of authored intent; catalyst-api
+	// writes its files with the gitwrite scope org-intent.
+	IntentDir = "intent"
+	// IntentAccountPrefix prefixes the slug in the name of the impersonated
+	// account. The intent lock
+	// (products/catalyst/chart/templates/intent-lock/policy.yaml) admits
+	// every flux-system account with this prefix as a writer.
+	IntentAccountPrefix = "org-intent-"
+	// IntentRoleName names the Role and RoleBinding of intentRBACTemplate.
+	IntentRoleName = "org-intent"
+	// IntentRootName names the placeholder ConfigMap of intentKeepTemplate.
+	IntentRootName = "org-intent-root"
+
+	// intentRBACDoc is the vcluster-tree file of the Role and RoleBinding:
+	// the boundary Kustomization applies it host-side, and the intent
+	// Kustomization depends on that Kustomization.
+	intentRBACDoc = "intent-rbac.yaml"
+	// intentKeepDoc is the placeholder file of IntentDir: Flux fails on a
+	// missing path, and Git keeps no empty folder.
+	intentKeepDoc = ".keep.yaml"
+)
+
+// intentRBACTemplate is all the impersonated account may do: Applications
+// in its own namespace, and the one ConfigMap IntentRootName. Kubernetes
+// cannot limit create by resourceNames, so create on configmaps is a rule of
+// its own and the other ConfigMap verbs carry the name. Every other kind in
+// IntentDir is refused at apply.
+const intentRBACTemplate = `apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: org-intent
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+rules:
+  - apiGroups: ["apps.openova.io"]
+    resources: ["applications"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["org-intent-root"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: org-intent
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: org-intent
+subjects:
+  - kind: ServiceAccount
+    name: org-intent-{{ .Slug }}
+    namespace: flux-system
+`
+
+// intentKeepTemplate is the placeholder ConfigMap of IntentDir, with no data.
+// The intent Kustomization's targetNamespace is `<slug>`, the namespace it
+// names.
+const intentKeepTemplate = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: org-intent-root
+  namespace: {{ .Slug }}
+  labels:
+    app.kubernetes.io/managed-by: flux
+    openova.io/organization: {{ .Slug }}
+`
+
 // renderView is the data the templates execute against: the flat Inputs plus
 // the plan-derived fields (#4292). Embedding Inputs keeps every existing field
 // reachable as `.Slug`, `.Tier`, … while the added fields surface the resolved
@@ -2317,6 +2400,9 @@ func ceilDiv(n, d int64, unit string) string {
 //   - host-apps/eso-stores.yaml is the namespace's External Secrets reader:
 //     ServiceAccount eso-reader and SecretStore openbao (SEC-205, see
 //     esoStoresTemplate), in the same tree.
+//   - vcluster/intent-rbac.yaml is the Role and RoleBinding of the intent
+//     account, and intent/.keep.yaml the placeholder of the intent path
+//     (CTL-122, see intentRBACTemplate and intentKeepTemplate).
 func Render(in Inputs) (map[string][]byte, error) {
 	if in.VClusterHelmRepoName == "" {
 		in.VClusterHelmRepoName = "loft"
@@ -2445,10 +2531,12 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// quota/LimitRange and the vCluster HelmRelease always render; the
 	// ResourceQuota only for hard-capped plans (Flexi is soft/on-demand).
 	files := map[string]string{
-		"vcluster/namespace.yaml":  namespaceTemplate,
-		"vcluster/limitrange.yaml": limitRangeTemplate,
+		"vcluster/namespace.yaml":       namespaceTemplate,
+		"vcluster/" + intentRBACDoc:     intentRBACTemplate,
+		"vcluster/limitrange.yaml":      limitRangeTemplate,
+		IntentDir + "/" + intentKeepDoc: intentKeepTemplate,
 	}
-	res := []string{"namespace.yaml", "limitrange.yaml"}
+	res := []string{"namespace.yaml", intentRBACDoc, "limitrange.yaml"}
 	// PlanRendersResourceQuota is the exported form of this same gate — the
 	// controller's postcondition verifier (#5395) calls it to decide whether a
 	// quota-less boundary namespace is Flexi-by-design or a delivery gap, so the
