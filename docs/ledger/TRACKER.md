@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T01:15:03Z` |
+| Last refreshed | `2026-12-01T01:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:10 | [#9410](https://github.com/openova-io/openova/pull/9410) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:54 | [#9407](https://github.com/openova-io/openova/pull/9407) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:41 | [#9405](https://github.com/openova-io/openova/pull/9405) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
 | 2026-11-30T16:57 | [#9366](https://github.com/openova-io/openova/pull/9366) | #7087 | docs(ledger): plan update |
 | 2026-11-30T17:16 | [#9365](https://github.com/openova-io/openova/pull/9365) | #9335 | fix(organization): the signer key set resolves inside Organi |
-| 2026-11-30T16:38 | [#9364](https://github.com/openova-io/openova/pull/9364) | #7087 | docs(ledger): plan update |
 
 ---
 
