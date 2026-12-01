@@ -55,6 +55,12 @@ catalystBlueprint:
 # before (sharedAcrossRegions false). The reflector annotations stay on the
 # Secret: external-dns, catalyst and powerdns-admin still read its copies
 # until each reads its own value from the store (SEC-225).
+#
+# The copy powerdns-webhook-api-key (SOV-310) holds the same API key alone,
+# for the DNS-01 webhook (kit slot 49), which reads its key from a Secret of
+# the cert-manager namespace only: the reflector mirrors this copy there
+# under the same name (reflection-auto), so the webhook writes the
+# challenges of the Sovereign's own zone with the key generated here.
 generatedSecrets:
   powerdns-api-credentials:
     delivery: synced
@@ -75,6 +81,19 @@ generatedSecrets:
       data:
         api-key: "{{ .password }}"
         webserver-password: '{{ index . "webserver-password" }}'
+    copies:
+      - name: powerdns-webhook-api-key
+        template:
+          labels:
+            catalyst.openova.io/blueprint: bp-powerdns
+            catalyst.openova.io/component: cert-manager-powerdns-webhook
+          annotations:
+            reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+            reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "cert-manager"
+            reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+            reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "cert-manager"
+          data:
+            api-key: "{{ .password }}"
   webserver-password:
     delivery: synced
     epoch: 1
@@ -654,6 +673,37 @@ anycast:
 #     - name: omani.trade
 #       role: org-pool
 zones: []
+
+# ─── The Sovereign's own zone, delegated to it (SOV-310) ─────────────────
+# `issuer` is the kit key WILDCARD_CERT_ISSUER, through which the provider
+# module passes the parent's kept decision (its input zone_delegated): only the
+# issuer pair of the own zone (a name ending in -own-zone, a Sovereign whose
+# zone the parent delegates, of one region) makes the zone-bootstrap Job create
+# the zone `name` (the Sovereign's FQDN) with its name server ns1.<name>., the
+# name the parent writes (products/catalyst/bootstrap/api/internal/provisioner/
+# delegation.go). Every other issuer (the central pair, a Sovereign of two or
+# more regions, one created before the decision existed) renders nothing of
+# this: the zone stays on the central path. At creation the zone gets its SOA,
+# whose negative TTL is `ttl`, and its front doors: the apex and *.<name> at
+# `lbIP`, and console, api and marketplace at `consoleLBIP` when that is set,
+# as the parent wrote them into its own zone before the delegation. A zone
+# that exists keeps its records; only its NS set is written again.
+#
+# Then the Job reads the referral for the zone from the name servers of the
+# closest zone above it, without recursion, and writes the glue the referral
+# holds for each name server as that name server's address in the zone. On an
+# install it waits for that referral until 30 s before its deadline and fails
+# without it: kit slot 49 (the certificate webhook) depends on this release,
+# so the Sovereign asks for its certificate only after the parent wrote the
+# delegation (a name looked up before it stays NXDOMAIN in the resolvers for
+# the parent zone's negative TTL, docs/ledger/plan/spikes/SOV-090.md). On an
+# upgrade it reads the referral once and goes on without it.
+delegatedZone:
+  issuer: ""
+  name: ""
+  lbIP: ""
+  consoleLBIP: ""
+  ttl: 300
 
 # ─── Geo-failover lua-records (G93.4, Refs #2669) ────────────────────────
 # Per-Application geo-failover via PowerDNS lua-records (the `ifurlup`

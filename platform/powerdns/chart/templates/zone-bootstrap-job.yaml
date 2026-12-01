@@ -33,11 +33,17 @@ operationally-meaningful value flows from values.yaml — image,
 resources, backoff, deadline, and the zones list itself are all
 operator-overridable.
 
-Skip-render: when .Values.zoneBootstrap.enabled is false OR
-.Values.zones is empty, the entire Job + RBAC bundle is skipped.
+Skip-render: when .Values.zoneBootstrap.enabled is false OR both
+.Values.zones is empty and no delegated zone is set (values.yaml
+delegatedZone, SOV-310), the entire Job + RBAC bundle is skipped.
 A fresh Sovereign install with no zones configured renders a no-op.
+The zone is created only for the issuer pair of the own zone (issuer
+ending in -own-zone): the parent's kept decision, which the provider module
+passes as the kit key WILDCARD_CERT_ISSUER; the child does not decide again.
 */}}
-{{- if and .Values.zoneBootstrap.enabled (gt (len .Values.zones) 0) }}
+{{- $dz := .Values.delegatedZone | default dict }}
+{{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
+{{- if and .Values.zoneBootstrap.enabled (or (gt (len .Values.zones) 0) $delegated) }}
 ---
 {{- /*
 ServiceAccount + Role for the Job.
@@ -78,6 +84,13 @@ rules:
     resources: ["secrets"]
     resourceNames: ["powerdns-api-credentials"]
     verbs: ["get"]
+  {{- if $delegated }}
+  # SOV-310: the Job reads its own start, from which its deadline counts.
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    resourceNames: ["powerdns-zone-bootstrap"]
+    verbs: ["get"]
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -242,11 +255,30 @@ spec:
             # comes Ready.
             - name: POWERDNS_API_READY_TIMEOUT_S
               value: {{ .Values.zoneBootstrap.apiReadyTimeoutSeconds | default 600 | quote }}
+            {{- if $delegated }}
+            # SOV-310: the Sovereign's own zone (values.yaml delegatedZone).
+            - name: SOVEREIGN_ZONE
+              value: {{ $dz.name | quote }}
+            - name: NAME_SERVER_COUNT
+              value: "1"
+            - name: LB_IP
+              value: {{ default "" $dz.lbIP | quote }}
+            - name: CONSOLE_LB_IP
+              value: {{ default "" $dz.consoleLBIP | quote }}
+            - name: DELEGATED_ZONE_TTL
+              value: {{ default 300 $dz.ttl | quote }}
+            # An install waits for the parent's delegation; an upgrade reads it once.
+            - name: DELEGATION_WAIT
+              value: {{ ternary "true" "false" .Release.IsInstall | quote }}
+            - name: JOB_DEADLINE_SECONDS
+              value: {{ .Values.zoneBootstrap.activeDeadlineSeconds | default 300 | quote }}
+            {{- end }}
           command:
             - /bin/sh
             - -c
             - |
               set -eu
+              start=$(date +%s)
 
               api="${POWERDNS_API}"
               key="${POWERDNS_API_KEY}"
@@ -398,6 +430,199 @@ spec:
                     ;;
                 esac
               }
+
+              {{- if $delegated }}
+
+              # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────
+              #
+              # values.yaml delegatedZone, the parent delegates the zone. It has one name
+              # server, ns1.<zone>, the name the parent writes
+              # (provisioner/delegation.go). At creation it gets its SOA
+              # and its front doors; a zone that exists keeps its records and
+              # gets its NS set again. Then the glue of the parent's referral
+              # becomes the address of each name server in the zone. On an
+              # install (DELEGATION_WAIT true) the Job waits for that referral
+              # until 30 s before its deadline and fails without it, so kit
+              # slot 49, which depends on this release, issues no certificate
+              # before the parent has delegated the zone.
+              zone="${SOVEREIGN_ZONE%.}"
+              ttl="${DELEGATED_ZONE_TTL}"
+              expected=""
+              i=1
+              while [ "${i}" -le "${NAME_SERVER_COUNT}" ]; do
+                expected="${expected} ns${i}.${zone}."
+                i=$((i + 1))
+              done
+              rec() { printf '{"content":"%s","disabled":false}' "$1"; }
+              rr() { printf '{"name":"%s","type":"%s","ttl":%s,"changetype":"REPLACE","records":[%s]}' "$1" "$2" "${ttl}" "$3"; }
+              patch_zone() {
+                code=$(curl --silent --show-error --output /tmp/zone-resp \
+                  --write-out '%{http_code}' --max-time 10 \
+                  -X PATCH -H "X-API-Key: ${key}" -H "Content-Type: application/json" \
+                  --data "{\"rrsets\":[$1]}" \
+                  "${api}/api/v1/servers/localhost/zones/${zone}.")
+                case "${code}" in
+                  200|204) return 0 ;;
+                  *) echo "  [FAIL] PATCH of zone ${zone} HTTP ${code}:"; cat /tmp/zone-resp; return 1 ;;
+                esac
+              }
+              ns_records=""
+              ns_names=""
+              for n in ${expected}; do
+                ns_records="${ns_records:+${ns_records},}$(rec "${n}")"
+                ns_names="${ns_names:+${ns_names},}\"${n}\""
+              done
+              front="$(rr "${zone}." SOA "$(rec "ns1.${zone}. hostmaster.${zone}. 1 10800 3600 604800 ${ttl}")")"
+              if [ -n "${LB_IP}" ]; then
+                front="${front},$(rr "${zone}." A "$(rec "${LB_IP}")"),$(rr "*.${zone}." A "$(rec "${LB_IP}")")"
+              fi
+              if [ -n "${CONSOLE_LB_IP}" ]; then
+                for h in console api marketplace; do
+                  front="${front},$(rr "${h}.${zone}." A "$(rec "${CONSOLE_LB_IP}")")"
+                done
+              fi
+              code=$(curl --silent --show-error --output /tmp/zone-resp \
+                --write-out '%{http_code}' --max-time 10 \
+                -X POST -H "X-API-Key: ${key}" -H "Content-Type: application/json" \
+                --data "{\"name\":\"${zone}.\",\"kind\":\"Native\",\"masters\":[],\"nameservers\":[${ns_names}],\"dnssec\":true,\"api_rectify\":true,\"soa_edit_api\":\"DEFAULT\",\"rrsets\":[${front}]}" \
+                "${api}/api/v1/servers/localhost/zones")
+              case "${code}" in
+                201)
+                  echo "  [OK]  zone ${zone} created, name servers${expected}"
+                  ;;
+                409|412)
+                  echo "  [OK]  zone ${zone} exists (HTTP ${code}); its NS set is written again:${expected}"
+                  patch_zone "$(rr "${zone}." NS "${ns_records}")"
+                  ;;
+                *)
+                  echo "  [FAIL] zone ${zone} HTTP ${code}:"
+                  cat /tmp/zone-resp
+                  exit 1
+                  ;;
+              esac
+
+              # referral <address>: the reply of <address> to the query NS
+              # <zone>, asked over TCP without recursion, as lines "NS <name>"
+              # (the referral's NS set) and "A <name> <address>" (its glue);
+              # the line "answer" when the reply is no referral (an
+              # authoritative answer, an error); nothing without a reply.
+              referral() {
+                labels=$(printf '%s' "${zone}" | tr . ' ')
+                size=17
+                for l in ${labels}; do size=$((size + 1 + ${#l})); done
+                {
+                  printf "\\$(printf %03o $((size / 256)))\\$(printf %03o $((size % 256)))\\123\\020\\000\\000\\000\\001\\000\\000\\000\\000\\000\\000"
+                  for l in ${labels}; do printf "\\$(printf %03o ${#l})%s" "${l}"; done
+                  printf '\000\000\002\000\001'
+                } | nc -w 5 "$1" 53 2>/dev/null | od -An -tu1 -v | awk -v zone="${zone}." '
+                  { for (i = 1; i <= NF; i++) m[n++] = $i + 0 }
+                  function name(o,   s, l, j, hops, jumped) {
+                    s = ""; jumped = 0
+                    for (hops = 0; hops < 64; hops++) {
+                      l = m[o]
+                      if (l >= 192) { if (!jumped) nxt = o + 2; jumped = 1; o = (l - 192) * 256 + m[o + 1] + 2; continue }
+                      if (l == 0) { if (!jumped) nxt = o + 1; return (s == "" ? "." : tolower(s)) }
+                      for (j = 1; j <= l; j++) s = s sprintf("%c", m[o + j])
+                      s = s "."; o += l + 1
+                    }
+                    nxt = n; return "?"
+                  }
+                  END {
+                    if (n < 14 || m[2] != 83 || m[3] != 16 || m[4] < 128) exit
+                    if (int(m[4] / 4) % 2 || m[5] % 16 || m[8] * 256 + m[9] || !(m[10] * 256 + m[11])) { print "answer"; exit }
+                    ns = m[10] * 256 + m[11]; ar = m[12] * 256 + m[13]
+                    name(14); o = nxt + 4
+                    for (r = 0; r < ns + ar && o < n; r++) {
+                      owner = name(o); o = nxt
+                      t = m[o] * 256 + m[o + 1]; rdlen = m[o + 8] * 256 + m[o + 9]; d = o + 10
+                      if (r < ns && t == 2 && owner == zone) print "NS " name(d)
+                      if (r >= ns && t == 1 && rdlen == 4) print "A " owner " " m[d] "." m[d + 1] "." m[d + 2] "." m[d + 3]
+                      o = d + rdlen
+                    }
+                  }'
+              }
+
+              # The wait ends 30 s before activeDeadlineSeconds, both counted
+              # from the start of the Job (its status.startTime, read from the
+              # API), so the reason is printed before the Job is ended, on a
+              # retried Pod too. Without that time, this container's start.
+              sa=/var/run/secrets/kubernetes.io/serviceaccount
+              started=$(curl --silent --max-time 5 --cacert "${sa}/ca.crt" \
+                -H "Authorization: Bearer $(cat "${sa}/token" 2>/dev/null || true)" \
+                "https://kubernetes.default.svc/apis/batch/v1/namespaces/{{ .Release.Namespace }}/jobs/powerdns-zone-bootstrap" 2>/dev/null \
+                | sed -n 's/.*"startTime": *"\([0-9-]*\)T\([0-9:]*\)Z".*/\1 \2/p' | head -n 1)
+              job_start="${start}"
+              if [ -n "${started}" ]; then
+                job_start=$(date -u -d "${started}" +%s 2>/dev/null) || job_start="${start}"
+              fi
+              echo "  the Job started at ${started:-an unknown time (this container's start counts)}"
+              wait_until=$((job_start + JOB_DEADLINE_SECONDS - 30))
+              want=$(printf '%s\n' ${expected} | sort | tr '\n' ' ')
+              said=""
+              while :; do
+                # The closest zone above the Sovereign's and the addresses of
+                # its name servers, through the cluster's resolver: names
+                # outside the Sovereign's zone, so no lookup of it is cached.
+                parent=""
+                servers=""
+                z="${zone#*.}"
+                while [ -z "${parent}" ] && [ "${z#*.}" != "${z}" ]; do
+                  hosts=$(nslookup -type=NS "${z}" 2>/dev/null | sed -n 's/.*nameserver = \([^ ]*\)$/\1/p')
+                  if [ -n "${hosts}" ]; then
+                    parent="${z}"
+                    for h in ${hosts}; do
+                      servers="${servers} $(nslookup -type=A "${h%.}" 2>/dev/null | sed -n 's/^Address: *\([0-9][0-9.]*\)$/\1/p' | tr '\n' ' ')"
+                    done
+                  fi
+                  z="${z#*.}"
+                done
+                why="no name server of a zone above ${zone} was found"
+                [ -z "${parent}" ] || why="no name server of ${parent} (${servers}) answered"
+                glue=""
+                for s in ${servers}; do
+                  out=$(referral "${s}")
+                  [ -n "${out}" ] || continue
+                  got=$(printf '%s\n' "${out}" | sed -n 's/^NS //p' | sort | tr '\n' ' ')
+                  if [ "${got}" != "${want}" ]; then
+                    why="${s}, a name server of ${parent}, does not refer ${zone} to${expected}: $(printf '%s' "${out}" | tr '\n' ' ')"
+                    glue=""
+                    break
+                  fi
+                  this=""
+                  for n in ${expected}; do
+                    a=$(printf '%s\n' "${out}" | sed -n "s/^A ${n} //p" | head -n 1)
+                    if [ -z "${a}" ]; then
+                      why="${s}, a name server of ${parent}, holds no glue for ${n}"
+                      this=""
+                      break
+                    fi
+                    this="${this} ${n}=${a}"
+                  done
+                  glue="${this}"
+                  [ -n "${glue}" ] || break
+                done
+                [ -z "${glue}" ] || break
+                if [ "${DELEGATION_WAIT}" != "true" ]; then
+                  echo "  [SKIP] the glue of ${zone} is not read on this upgrade: ${why}"
+                  break
+                fi
+                if [ "$(date +%s)" -ge "${wait_until}" ]; then
+                  echo "  [FAIL] the parent has not delegated ${zone} before the deadline of this Job: ${why}"
+                  exit 1
+                fi
+                [ "${why}" = "${said}" ] || echo "  waiting for the parent to delegate ${zone}: ${why}"
+                said="${why}"
+                sleep 10
+              done
+              if [ -n "${glue}" ]; then
+                rrsets=""
+                for g in ${glue}; do
+                  rrsets="${rrsets:+${rrsets},}$(rr "${g%%=*}" A "$(rec "${g#*=}")")"
+                done
+                patch_zone "${rrsets}"
+                echo "  [OK]  ${parent} delegates ${zone}; the addresses of its name servers are the glue:${glue}"
+              fi
+              {{- end }}
 
               echo "Bootstrapping {{ len .Values.zones }} zone(s) at ${api}"
               {{- range $i, $z := .Values.zones }}

@@ -33,7 +33,8 @@
     {"name": "enable_shared_pg", "type": "string", "required": false, "sensitive": false, "default": "true"},
     {"name": "marketplace_enabled", "type": "string", "required": false, "sensitive": false, "default": "true"},
     {"name": "qa_fixtures_enabled", "type": "string", "required": false, "sensitive": false, "default": "false"},
-    {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"}
+    {"name": "wildcard_cert_use_staging", "type": "string", "required": false, "sensitive": false, "default": "false"},
+    {"name": "zone_delegated", "type": "bool", "required": false, "sensitive": false, "default": false}
   ],
   "outputs": [
     {"name": "contract_version", "type": "string"},

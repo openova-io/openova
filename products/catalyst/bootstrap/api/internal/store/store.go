@@ -261,20 +261,21 @@ type RedactedRequest struct {
 	// to provisioner.Request that is not a credential belongs here, in Redact
 	// and in ToProvisionerRequest; cmd/tfvars-regenerate's
 	// TestTheRecordKeepsEveryFieldButTheCredentials fails until it is.
-	SovereignTimeZone       string                 `json:"sovereignTimeZone,omitempty"`
-	BcpTopology             string                 `json:"bcpTopology,omitempty"`
-	AdminCIDRs              []string               `json:"adminCIDRs,omitempty"`
-	ConsoleIsolationEnabled *bool                  `json:"consoleIsolationEnabled,omitempty"`
-	EnableSharedPostgres    bool                   `json:"enableSharedPostgres,omitempty"`
-	QATestEnabled           bool                   `json:"qaTestEnabled,omitempty"`
-	FireCutoverOnHandover   *bool                  `json:"fireCutoverOnHandover,omitempty"`
-	MailRelay               *provisioner.MailRelay `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
-	QAFixturesNamespace     string                 `json:"qaFixturesNamespace,omitempty"`
-	QAOrganization          string                 `json:"qaOrganization,omitempty"`
-	ClusterMeshName         string                 `json:"clusterMeshName,omitempty"`
-	ClusterMeshID           int                    `json:"clusterMeshId,omitempty"`
-	GitopsBranch            string                 `json:"gitopsBranch,omitempty"`
-	KitKeys                 map[string]string      `json:"kitKeys,omitempty"` // kit keys of the variables document; none holds a secret (contract C5, rule 5)
+	SovereignTimeZone       string                     `json:"sovereignTimeZone,omitempty"`
+	BcpTopology             string                     `json:"bcpTopology,omitempty"`
+	AdminCIDRs              []string                   `json:"adminCIDRs,omitempty"`
+	ConsoleIsolationEnabled *bool                      `json:"consoleIsolationEnabled,omitempty"`
+	EnableSharedPostgres    bool                       `json:"enableSharedPostgres,omitempty"`
+	QATestEnabled           bool                       `json:"qaTestEnabled,omitempty"`
+	FireCutoverOnHandover   *bool                      `json:"fireCutoverOnHandover,omitempty"`
+	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
+	QAFixturesNamespace     string                     `json:"qaFixturesNamespace,omitempty"`
+	QAOrganization          string                     `json:"qaOrganization,omitempty"`
+	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
+	ClusterMeshID           int                        `json:"clusterMeshId,omitempty"`
+	GitopsBranch            string                     `json:"gitopsBranch,omitempty"`
+	KitKeys                 map[string]string          `json:"kitKeys,omitempty"`       // kit keys of the variables document; none holds a secret (contract C5, rule 5)
+	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
 }
 
 // Redact returns a RedactedRequest derived from req with every
@@ -327,6 +328,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		ClusterMeshID:           req.ClusterMeshID,
 		GitopsBranch:            req.GitopsBranch,
 		KitKeys:                 maps.Clone(req.KitKeys),
+		ZoneDelegation:          req.ZoneDelegation,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -457,6 +459,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		ClusterMeshID:           r.ClusterMeshID,
 		GitopsBranch:            r.GitopsBranch,
 		KitKeys:                 maps.Clone(r.KitKeys),
+		ZoneDelegation:          r.ZoneDelegation,
 	}
 }
 

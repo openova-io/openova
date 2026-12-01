@@ -371,13 +371,15 @@ func (a *Allocator) Commit(ctx context.Context, poolDomain, subdomain string, in
 }
 
 // Release deletes the row regardless of state and tears down the per-
-// Sovereign DNS shape:
+// Sovereign DNS shape (releaseDNS):
 //
 //  1. Drop the child zone in PowerDNS (records + DNSSEC keys gone).
 //  2. Remove the NS delegation RRset from the parent pool zone.
+//  3. Remove the glue ns1.<child> from the parent pool zone, which the catalyst
+//     API writes when it delegates the child's zone to its own name server (SOV-310).
 //
 // Reserved-but-not-yet-active rows still own a child zone (we create it in
-// Reserve) so we always run both steps — they're idempotent at the
+// Reserve) so we always run every step — they're idempotent at the
 // PowerDNS layer (404 → no-op).
 //
 // Returns the freed Allocation (so the caller can log what was removed) or
@@ -390,7 +392,27 @@ func (a *Allocator) Release(ctx context.Context, poolDomain, subdomain string) (
 	if err != nil {
 		return nil, err
 	}
+	if err := a.releaseDNS(ctx, poolDomain, subdomain); err != nil {
+		return alloc, err
+	}
+	a.log.Info("pool-domain released",
+		"poolDomain", poolDomain,
+		"subdomain", subdomain,
+		"childZone", childZoneName(poolDomain, subdomain),
+		"previousState", string(alloc.State),
+	)
+	return alloc, nil
+}
 
+// delegatedGlueLabel is the label of the name server the catalyst API names
+// when it delegates a child's zone to the Sovereign's own PowerDNS
+// (products/catalyst/bootstrap/api/internal/provisioner/delegation.go,
+// DelegationNameServers: ns1.<child> for a Sovereign of one region).
+const delegatedGlueLabel = "ns1."
+
+// releaseDNS is the DNS teardown of Release: the child zone, the NS
+// delegation and the glue of the delegated child in the parent pool zone.
+func (a *Allocator) releaseDNS(ctx context.Context, poolDomain, subdomain string) error {
 	childZone := childZoneName(poolDomain, subdomain)
 
 	// Step 1: drop the child zone (records + DNSSEC keys retire together).
@@ -401,7 +423,7 @@ func (a *Allocator) Release(ctx context.Context, poolDomain, subdomain string) (
 			"childZone", childZone,
 			"err", dnsErr,
 		)
-		return alloc, fmt.Errorf("powerdns delete zone: %w", dnsErr)
+		return fmt.Errorf("powerdns delete zone: %w", dnsErr)
 	}
 
 	// Step 2: remove parent NS delegation.
@@ -412,16 +434,16 @@ func (a *Allocator) Release(ctx context.Context, poolDomain, subdomain string) (
 			"childZone", childZone,
 			"err", dnsErr,
 		)
-		return alloc, fmt.Errorf("powerdns remove delegation: %w", dnsErr)
+		return fmt.Errorf("powerdns remove delegation: %w", dnsErr)
 	}
 
-	a.log.Info("pool-domain released",
-		"poolDomain", poolDomain,
-		"subdomain", subdomain,
-		"childZone", childZone,
-		"previousState", string(alloc.State),
-	)
-	return alloc, nil
+	// Step 3: remove the glue of the delegated child (SOV-310).
+	glue := []pdns.RRSet{{Name: delegatedGlueLabel + childZone, Type: "A", ChangeType: "DELETE"}}
+	if dnsErr := a.dns.PatchRRSets(ctx, poolDomain, glue); dnsErr != nil {
+		a.log.Error("PowerDNS remove glue failed", "poolDomain", poolDomain, "subdomain", subdomain, "glue", delegatedGlueLabel+childZone, "err", dnsErr)
+		return fmt.Errorf("powerdns remove glue: %w", dnsErr)
+	}
+	return nil
 }
 
 // List returns every allocation under the given pool domain.

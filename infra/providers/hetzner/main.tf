@@ -313,7 +313,10 @@ locals {
   # (bootstrap-kit slot 49). Without this, cilium-gateway-cert.yaml
   # always hits PROD even on qaTestEnabled Sovereigns, and the 5/168h
   # rate limit pins the Gateway to a `Ready=False` Certificate.
-  wildcard_cert_issuer = var.wildcard_cert_use_staging == "true" ? "letsencrypt-dns01-staging-powerdns" : "letsencrypt-dns01-prod-powerdns"
+  # SOV-310: the pair -own-zone (the Sovereign's own PowerDNS) when the parent
+  # delegates the zone to it: its kept decision, the input zone_delegated, which
+  # kit slot 11 reads from this key. Fixed at the first boot (user_data is ignored).
+  wildcard_cert_issuer = format("letsencrypt-dns01-%s-%s", var.wildcard_cert_use_staging == "true" ? "staging" : "prod", var.zone_delegated ? "own-zone" : "powerdns")
 
   # ── Cilium Gateway listeners per parent zone (issue #831, parent #827) ───
   # The Sovereign supports N parent zones (primary + 0..N org-pool). For

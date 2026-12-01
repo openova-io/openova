@@ -273,6 +273,12 @@ variable "wildcard_cert_use_staging" {
   default     = "false"
 }
 
+variable "zone_delegated" {
+  type        = bool
+  description = "The parent's decision, kept since the deployment was created, to delegate the Sovereign's zone to its own PowerDNS (SOV-310): true sets the kit key WILDCARD_CERT_ISSUER to the issuer pair of the own zone (letsencrypt-dns01-<prod|staging>-own-zone), which kit slot 11 reads to create the zone. False, and every deployment created before the decision existed: the issuer pair of the central path."
+  default     = false
+}
+
 variable "variables" {
   type        = map(string)
   description = "The variables document of this region (contract C5): every key of docs/contracts/c5-upstream-variables.schema.json, and the kit keys that the create request sets (kitKeys, SOV-761). HANDOVER_AUTO ('true' or 'false') decides whether the Sovereign starts the hand-over flip by itself."

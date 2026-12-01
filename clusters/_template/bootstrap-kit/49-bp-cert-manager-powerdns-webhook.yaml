@@ -43,13 +43,23 @@
 #   - bp-cert-manager — provides the cert-manager.io CRDs + controllers.
 #                       Without this the ClusterIssuer + Certificate
 #                       resources templated by this blueprint can't apply.
+#   - bp-powerdns     — SOV-310: on a Sovereign whose zone the parent
+#                       delegates to it, that release is Ready only after
+#                       its zone-bootstrap Job has created the zone and seen
+#                       the parent's referral, so no certificate is asked
+#                       for before the delegation.
 #
-# Note: this slot does NOT depend on bp-powerdns. The webhook calls
-# contabo's central PowerDNS (https://pdns.openova.io) — an out-of-cluster
-# endpoint — not the Sovereign's local PowerDNS. The Sovereign's
-# bp-powerdns slot (11) is still installed (it backs the Sovereign's own
-# subzone for app-level records via bp-external-dns), but it is NOT in
-# the cert-issuance path.
+# The Sovereign's own zone (SOV-310, values ownZone below): a pair of
+# ClusterIssuers of its own, letsencrypt-dns01-{prod,staging}-own-zone,
+# writes the challenges of ${SOVEREIGN_FQDN} into the Sovereign's OWN
+# PowerDNS (kit slot 11, in the cluster) with the key bp-powerdns generates
+# there, copied into cert-manager as `powerdns-webhook-api-key`
+# (platform/powerdns/chart/values.yaml generatedSecrets). Only a Sovereign
+# whose zone the parent delegates to it (its kept decision, one region only)
+# names that pair in its kit key WILDCARD_CERT_ISSUER, fixed at its first
+# boot by the provider module from that decision. Every other Sovereign, and every
+# Organization's name, keeps the two issuers below and the central path,
+# which this change leaves as they were.
 #
 # Credentials: the chart's apiKeySecretRef points at a Secret named
 # `powerdns-api-credentials` in the cert-manager namespace. That Secret's
@@ -103,6 +113,7 @@ spec:
   targetNamespace: cert-manager
   dependsOn:
     - name: bp-cert-manager
+    - name: bp-powerdns
   chart:
     spec:
       chart: bp-cert-manager-powerdns-webhook
@@ -147,6 +158,15 @@ spec:
     # (https://pdns.openova.io) wins.
     powerdns:
       host: "${PDNS_API_HOST:=https://pdns.openova.io}"
+    # ─── The Sovereign's own zone (SOV-310) ─────────────────────────────
+    # The pair of ClusterIssuers letsencrypt-dns01-{prod,staging}-own-zone:
+    # challenges of ${SOVEREIGN_FQDN} go to the Sovereign's OWN PowerDNS
+    # (the Service powerdns of kit slot 11, API port 8081) with the key
+    # Secret powerdns-webhook-api-key (the chart's default). A Sovereign
+    # names them only when its zone is delegated to it (see the header).
+    ownZone:
+      zone: "${SOVEREIGN_FQDN}"
+      host: "http://powerdns.powerdns.svc.cluster.local:8081"
 
     # ─── Paired ClusterIssuer ───────────────────────────────────────────
     # Operator opts in here; the chart's default render skips this

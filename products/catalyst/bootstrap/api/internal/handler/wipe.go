@@ -640,14 +640,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 		emit("wipe", "error", providerName+" G103 verification: "+itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(report.ResidualOrphans))
 	}
 
-	// Step 2b — sovereign DNS teardown (#4732 item 7). The prov wrote the
-	// canonical per-Sovereign A records (console/api/marketplace/… + apex)
-	// into EVERY parent zone via upsertSovereignParentZoneRecords; nothing
-	// deleted them on wipe, so a wiped env's `console.<fqdn>` kept
-	// resolving a released EIP (verified live: console.hw217.omani.works
-	// a full day post-wipe — the exact stale-record class #1505 was built
-	// to prevent on the WRITE side). Best-effort + idempotent: a DNS
-	// failure logs and never blocks the purge or record cleanup.
+	// Step 2b — sovereign DNS teardown (#4732 item 7): the canonical A records the prov wrote into
+	// EVERY parent zone (upsertSovereignParentZoneRecords), else a wiped env's console.<fqdn> keeps
+	// resolving a released EIP. Best-effort + idempotent: never blocks the purge or record cleanup.
 	{
 		fqdn := dep.Request.SovereignFQDN
 		parents := make([]string, 0, len(dep.Request.ParentDomains))
@@ -676,33 +671,25 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 				emit("wipe", "info", "sovereign DNS records deleted from parent zone "+parent)
 			}
 		}
+		// SOV-310: the NS set and the glue of the zone's delegation, its run stopped first (provisioner.RemoveDelegation).
+		if err := provisioner.RemoveDelegation(dnsCtx, provisioner.DelegationZonesOf(h.powerdnsZoneClient), fqdn, dep.Request.ZoneDelegation, dep.Result, func(level, msg string) { emit("wipe", level, msg) }); err != nil {
+			report.Errors = append(report.Errors, "sovereign dns teardown: "+err.Error())
+		}
 		dnsCancel()
 	}
 	// Step 2c — release them again, now that no organization-controller re-asserts them; this pass is reported.
 	report.OrgRecordSets = orgSets.Release(h.powerdnsZoneClient, emit)
 	report.Errors = append(report.Errors, report.OrgRecordSets.Errors()...)
 
-	// Step 3 — PDM release (pool-subdomain only). Resolve pool + subdomain
-	// from either the Deployment record (set during the reservation step)
-	// or from the FQDN as a fallback.
-	//
-	// Refs #3728 — three hardening changes vs. the prior best-effort call:
-	//   1. Guard h.pdm == nil (symmetric with ReleaseSubdomain at line ~840
-	//      and the reserve path) — a wipe on a catalyst-api without
-	//      POOL_DOMAIN_MANAGER_URL must not nil-deref, and must NOT silently
-	//      forget the deployment with the pool row still active.
-	//   2. ReleaseWithRetry on a BACKGROUND context — an `active`
-	//      pool_allocations row never self-heals (the sweeper only reclaims
-	//      expired *reserved* rows), so a single transient PDM failure
-	//      orphans the subdomain permanently and 409s every re-fire. The
-	//      release context is deliberately independent of r.Context() so a
-	//      client disconnect after the long (≤30m) cloud purge can't starve
-	//      it with `context canceled`.
-	//   3. When the release still fails after retries, set pdmReleaseFailed
-	//      so the finalize step SKIPS deleting the on-disk record + reaping
-	//      the in-memory row — keeping ReleaseSubdomain (DELETE
-	//      …/release-subdomain) a viable manual recovery instead of leaving
-	//      an orphan no actor knows to clean up.
+	// Step 3 — PDM release (pool-subdomain only); pool + subdomain from the
+	// record (set at the reservation step), else from the FQDN. Refs #3728:
+	//   1. h.pdm == nil (no POOL_DOMAIN_MANAGER_URL) never nil-derefs nor forgets
+	//      the deployment with the pool row still active.
+	//   2. ReleaseWithRetry on a BACKGROUND context: an `active` row never
+	//      self-heals (the sweeper reclaims only expired *reserved* rows), and a
+	//      client disconnect after the ≤30m cloud purge must not cancel it.
+	//   3. A release that still fails sets pdmReleaseFailed: the finalize step
+	//      keeps the record, so DELETE …/release-subdomain stays a manual recovery.
 	poolDomain, subdomain := dep.pdmPoolDomain, dep.pdmSubdomain
 	if poolDomain == "" || subdomain == "" {
 		// Fallback: split sovereignFQDN at the first dot.

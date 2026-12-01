@@ -137,5 +137,6 @@
   },
   "wildcard_cert_use_staging": "true",
   "worker_count": 4,
-  "worker_size": "m7n.xlarge.8"
+  "worker_size": "m7n.xlarge.8",
+  "zone_delegated": false
 }

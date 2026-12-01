@@ -989,7 +989,10 @@ func (h *Handler) SetOpenovaKC(kc keycloakClient) { h.openovaKC = kc }
 // runtime add-parent-zone endpoint (issue #827). Called by main.go at
 // startup when CATALYST_POWERDNS_API_URL + CATALYST_POWERDNS_API_KEY are
 // set. Tests inject a stub directly via this setter.
-func (h *Handler) SetPowerDNSZoneClient(c powerdnsZoneClient) { h.powerdnsZoneClient = c }
+func (h *Handler) SetPowerDNSZoneClient(c powerdnsZoneClient) {
+	h.powerdnsZoneClient = c
+	provisioner.WireDelegationZones(provisioner.DelegationZonesOf(c)) // SOV-310: the delegations taken up before the client was wired start now
+}
 
 // SetAuditBus wires the RBAC audit Bus (EPIC-3 #1098 slice U8). Called
 // by main.go at startup; tests inject a deterministic Bus directly.

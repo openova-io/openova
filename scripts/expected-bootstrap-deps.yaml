@@ -626,19 +626,15 @@ slots:
     depends_on: [bp-llm-gateway, bp-vllm, bp-bge, bp-keycloak]
     wave: W2.K4
 
-  # ---- Slot 49 — DNS-01 wildcard TLS solver against contabo's central PowerDNS
-  # Authored under #373; lands at slot 49 because slots 36-48 were already
-  # forward-declared by the W2.K4 batch. Re-targeted from per-Sovereign
-  # PowerDNS to contabo central PowerDNS (https://pdns.openova.io) because
-  # omani.works is delegated from Dynadot to ns1/2/3.openova.io which run
-  # on contabo PowerDNS — the Sovereign's own PowerDNS is not on the
-  # public DNS chain until pool-domain-manager seals the per-Sovereign
-  # NS delegation. Caught live on otech43–46. Slot 49b
-  # (bp-cert-manager-dynadot-webhook) was dropped in the same PR
-  # (Dynadot is NOT the API-level authority for omani.works subdomains).
+  # ---- Slot 49 — DNS-01 wildcard TLS solvers: the central PowerDNS, and the
+  # Sovereign's own (SOV-310). Authored under #373; lands at slot 49 because slots
+  # 36-48 were already forward-declared by the W2.K4 batch. It waits for
+  # bp-powerdns: on a Sovereign whose zone is delegated to it (one region),
+  # that release is Ready only after its zone-bootstrap Job has seen the
+  # parent's delegation, so the first certificate request comes after it.
   - slot: 49
     name: bp-cert-manager-powerdns-webhook
-    depends_on: [bp-cert-manager]
+    depends_on: [bp-cert-manager, bp-powerdns]
     wave: present
 
   # ---- Slot 50 — Cluster Autoscaler (Hetzner). Issue #767.
