@@ -1,0 +1,10 @@
+#!/bin/sh
+# release-tool: the release train's call of the release builder (SOV-225).
+#
+#   scripts/release-tool release-build --commit <sha> --version <V> [flags]
+#   scripts/release-tool build --commit <sha> --version <V> [flags]
+#
+# both run `sovereign-ops release-build --commit <sha> --version <V> [flags]`
+# (core/cmd/sovereign-ops/internal/releasebuild). Nothing else.
+case "${1:-}" in build | release-build) shift ;; esac
+exec sovereign-ops release-build "$@"

@@ -1,0 +1,14 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: sovereign-object
+  namespace: flux-system
+spec:
+  template:
+    spec:
+      initContainers:
+        - name: wait
+          image: harbor.openova.io/proxy-dockerhub/library/busybox:1.36
+      containers:
+        - name: ops
+          image: ghcr.io/openova-io/openova/sovereign-ops

@@ -1,0 +1,15 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  template:
+    spec:
+      containers:
+        - name: alpha
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+        {{- if eq .Values.role "secondary" }}
+        - name: standby
+          image: quay.io/fixture/standby:4.5
+        {{- end }}

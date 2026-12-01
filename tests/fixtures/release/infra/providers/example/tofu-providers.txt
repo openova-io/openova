@@ -1,0 +1,2 @@
+# source, version, digest of the package's OCI index
+registry.opentofu.org/hashicorp/random 3.9.1 sha256:20534f2f67c1cf6749f10eabeab642eae08deccf85bf532674fbf4c7e4a22c0e
