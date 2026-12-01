@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T02:45:03Z` |
+| Last refreshed | `2026-12-01T03:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -326,6 +326,7 @@ flowchart LR
 | 2026-11-30T22:35 | [#9391](https://github.com/openova-io/openova/pull/9391) | #7087 | docs(ledger): plan update |
 | 2026-11-30T22:07 | [#9389](https://github.com/openova-io/openova/pull/9389) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:51 | [#9388](https://github.com/openova-io/openova/pull/9388) | #7087 | docs(ledger): plan update |
+| 2026-12-01T02:53 | [#9387](https://github.com/openova-io/openova/pull/9387) | #9385 | feat(observability): the platform objectives as PrometheusRu |
 | 2026-11-30T21:22 | [#9386](https://github.com/openova-io/openova/pull/9386) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:11 | [#9384](https://github.com/openova-io/openova/pull/9384) | #7087 | docs(ledger): plan update |
 | 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T00:25 | [#9376](https://github.com/openova-io/openova/pull/9376) | #9370 | chore: narrow the kinds and strip the tier prefix from clust |
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
-| 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
 
 ---
 
