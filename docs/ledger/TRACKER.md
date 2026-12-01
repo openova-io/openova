@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T00:15:03Z` |
+| Last refreshed | `2026-12-01T00:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T00:26 | [#9403](https://github.com/openova-io/openova/pull/9403) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:00 | [#9400](https://github.com/openova-io/openova/pull/9400) | #9396 | feat(model-gateway): the back end upstream, model access thr |
 | 2026-11-30T23:20 | [#9398](https://github.com/openova-io/openova/pull/9398) | #7087 | docs(ledger): plan update |
@@ -323,6 +324,7 @@ flowchart LR
 | 2026-11-30T21:11 | [#9379](https://github.com/openova-io/openova/pull/9379) | #9356 | fix(trivy): scanner operator 0.36.1 from the upstream chart  |
 | 2026-11-30T21:04 | [#9378](https://github.com/openova-io/openova/pull/9378) | #9375 | feat(openbao): SSH role machine-ops and the sign line of pol |
 | 2026-11-30T20:57 | [#9377](https://github.com/openova-io/openova/pull/9377) | #9372 | fix(model-meter): the meter refuses a stopped Organization ( |
+| 2026-12-01T00:25 | [#9376](https://github.com/openova-io/openova/pull/9376) | #9370 | chore: narrow the kinds and strip the tier prefix from clust |
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-11-30T15:41 | [#9361](https://github.com/openova-io/openova/pull/9361) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
 | 2026-11-30T15:39 | [#9358](https://github.com/openova-io/openova/pull/9358) | #9355 | feat(openbao): the policies, auth roles, PKI roles and trans |
-| 2026-11-30T14:59 | [#9357](https://github.com/openova-io/openova/pull/9357) | fix(ci): the machine image of the local pack builds when the |  |
-| 2026-11-30T19:28 | [#9356](https://github.com/openova-io/openova/pull/9356) | #9351 | feat(compliance): scanner kinds in the cache; vulnerabilitie |
 
 ---
 
