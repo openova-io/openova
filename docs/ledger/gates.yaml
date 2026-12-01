@@ -2246,12 +2246,13 @@ checks:
 - id: SEC-G12
   title: The proof Application runs with no secretKeyRef and no Secret holding its credentials
   owner: SEC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The proof Application runs with no secretKeyRef and no Secret holding its credentials
+  implementation: tests/acceptance/sovereign/internal/suite/check_sec_app.go
   delivered_by: SEC-213
 - id: SEC-G13
   title: A static-role database password and a dynamic database user work, are scoped and expire
