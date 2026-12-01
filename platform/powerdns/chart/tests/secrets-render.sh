@@ -6,7 +6,7 @@
 #       PushSecret: the one writer of the two values is the seed Job.
 #   S2  the seed Job's plan is exactly the two values, each seeded from its
 #       key of Secret powerdns-api-credentials, for this region only, and
-#       Role secrets-birth-seed lets it get that one Secret and no other.
+#       Role powerdns-secrets-birth-seed lets it get that one Secret and no other.
 #   S3  ExternalSecret powerdns-api-credentials (register id
 #       powerdns-api-credentials) writes Secret powerdns-api-credentials with
 #       key api-key from the first path and webserver-password from the
@@ -51,8 +51,8 @@ plan="$(q "select(.kind == \"ConfigMap\" and .metadata.name == \"$seed\") | .dat
 want="openova/apps/powerdns/powerdns-api-credentials/e1 32 0 seed:powerdns-api-credentials/api-key self
 openova/apps/powerdns/webserver-password/e1 32 0 seed:powerdns-api-credentials/webserver-password self"
 [ -n "$seed" ] && [ "$plan" = "$want" ] && pass "S2 Job $seed seeds the two values from their keys, here only" || fail "S2 Job '$seed', plan: $(printf '%s' "$plan" | tr '\n' ';')"
-role="$(q 'select(.kind == "Role" and .metadata.name == "secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resources | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
-[ "$role" = "get secrets powerdns-api-credentials" ] && pass "S2 Role secrets-birth-seed: get on Secret powerdns-api-credentials only" || fail "S2 Role rules: '$role'"
+role="$(q 'select(.kind == "Role" and .metadata.name == "powerdns-secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resources | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
+[ "$role" = "get secrets powerdns-api-credentials" ] && pass "S2 Role powerdns-secrets-birth-seed: get on Secret powerdns-api-credentials only" || fail "S2 Role rules: '$role'"
 
 echo "[bp-powerdns] S3: the ExternalSecret"
 es='select(.kind == "ExternalSecret" and .metadata.name == "powerdns-api-credentials")'

@@ -66,6 +66,9 @@
 #       subresource, and may set another label); after one
 #       tick of each reconciler logged in through Kubernetes auth, the seed
 #       Job of a labelled namespace logs in as org-birth-<tier> by the label
+#       (as secrets-lib's per-release account <release>-secrets-birth, two
+#       releases of one namespace each, or as secrets-birth, the name before;
+#       roles org-birth-org and secrets-birth refuse another account by name)
 #       and creates only below its own namespace (orga is refused orgb's
 #       paths), its reader eso-ns reads the value, a namespace of the other
 #       tier or without the label is refused at login until the platform
@@ -576,7 +579,7 @@ for n in openbao flux-system orga orgb orgc plain; do "${K[@]}" --as "$KC" creat
 lbl() { "${K[@]}" --as "$1" label namespace "$2" "$3" --overwrite >/dev/null 2>"$TMP/label.err"; }   # $1 user $2 ns $3 k=v
 lbl "$KC" orga openova.io/tier=org && lbl "$KC" orgb openova.io/tier=org && lbl "$KC" orgc openova.io/tier=corporate \
   && pass "L11 kustomize-controller sets openova.io/tier on orga, orgb (org) and orgc (corporate)" || fail "L11 kustomize-controller was refused the label: $(cat "$TMP/label.err")"
-for n in openbao/openbao openbao/openbao-config orga/secrets-birth orga/eso-reader orgb/secrets-birth orgc/secrets-birth plain/secrets-birth; do
+for n in openbao/openbao openbao/openbao-config orga/bp-stalwart-tenant-secrets-birth orga/blog-a-secrets-birth orga/secrets-birthday orga/eso-reader orgb/secrets-birth orgc/bp-stalwart-tenant-secrets-birth plain/bp-stalwart-tenant-secrets-birth; do
   "${K[@]}" -n "${n%/*}" create serviceaccount "${n#*/}" >/dev/null
 done
 
@@ -627,9 +630,22 @@ kube_login() {  # $1 port $2 role $3 namespace $4 service account [$5 audience] 
 }
 APPS=secret/data/openova/apps
 export BAO_ADDR="http://127.0.0.1:$PB"
-SA_="$(kube_login "$PB" org-birth-org orga secrets-birth openbao)"; SAH=(-H "X-Vault-Token: $SA_")
+SA_="$(kube_login "$PB" org-birth-org orga bp-stalwart-tenant-secrets-birth openbao)"; SAH=(-H "X-Vault-Token: $SA_")
 SB_="$(kube_login "$PB" org-birth-org orgb secrets-birth openbao)"; SBH=(-H "X-Vault-Token: $SB_")
-[ -n "$SA_" ] && [ -n "$SB_" ] && pass "L11 the seed Jobs of orga and orgb (label org) log in as org-birth-org" || fail "L11 a labelled namespace was refused at org-birth-org: $(cat "$TMP/login.json")"
+[ -n "$SA_" ] && [ -n "$SB_" ] && pass "L11 the seed Jobs of orga (account bp-stalwart-tenant-secrets-birth, secrets-lib's per-release name) and orgb (account secrets-birth, the name of a release before it) log in as org-birth-org" || fail "L11 a labelled namespace was refused at org-birth-org: $(cat "$TMP/login.json")"
+# Two releases in one namespace: a second release's account blog-a-secrets-birth
+# logs in too, at org-birth-org and at secrets-birth (any namespace); a name
+# outside the bound globs (secrets-birthday, eso-reader) is refused by name.
+n11=""
+[ -n "$(kube_login "$PB" org-birth-org orga blog-a-secrets-birth openbao)" ] || n11="$n11 org-birth-org/blog-a($(cat "$TMP/login.json"))"
+[ -n "$(kube_login "$PB" secrets-birth orga blog-a-secrets-birth openbao)" ] || n11="$n11 secrets-birth/blog-a($(cat "$TMP/login.json"))"
+for r in org-birth-org secrets-birth; do
+  for a in secrets-birthday eso-reader; do
+    [ -z "$(kube_login "$PB" "$r" orga "$a" openbao)" ] && has "$(cat "$TMP/login.json")" 'service account name not authorized' || n11="$n11 $r/$a($(cat "$TMP/login.json"))"
+  done
+done
+[ -z "$n11" ] && pass "L11 a second release of orga (account blog-a-secrets-birth) logs in as org-birth-org and secrets-birth; accounts secrets-birthday and eso-reader are refused both by name (service account name not authorized)" \
+  || fail "L11 the birth roles' service account names:$n11"
 [ "$(code "${SAH[@]}" -X POST -d '{"data":{"password":"a1"}}' "$BAO_ADDR/v1/$APPS/orga/db-password")" = 200 ] \
   && [ "$(code "${SAH[@]}" -X POST -d '{"data":{"v":"a1"}}' "$BAO_ADDR/v1/mounted/data/orga/shared/db/e1")" = 200 ] \
   && [ "$(code "${SBH[@]}" -X POST -d '{"data":{"password":"b1"}}' "$BAO_ADDR/v1/$APPS/orgb/db-password")" = 200 ] \
@@ -643,14 +659,14 @@ RA="$(kube_login "$PB" eso-ns orga eso-reader)"; RAH=(-H "X-Vault-Token: $RA")
 [ -n "$RA" ] && has "$("${CURL[@]}" "${RAH[@]}" "$BAO_ADDR/v1/$APPS/orga/db-password")" '"data":{"password":"a1"}' \
   && [ "$(code "${RAH[@]}" "$BAO_ADDR/v1/$APPS/orgb/db-password")" = 403 ] \
   && pass "L11 orga's reader (eso-ns) reads the value its seed Job wrote, and not orgb's" || fail "L11 orga's reader could not read its own value, or read orgb's"
-SC_="$(kube_login "$PB" org-birth-org orgc secrets-birth openbao)"
-has "$(cat "$TMP/login.json")" 'namespace not authorized' && [ -z "$SC_" ] && [ -n "$(kube_login "$PB" org-birth-corporate orgc secrets-birth openbao)" ] \
+SC_="$(kube_login "$PB" org-birth-org orgc bp-stalwart-tenant-secrets-birth openbao)"
+has "$(cat "$TMP/login.json")" 'namespace not authorized' && [ -z "$SC_" ] && [ -n "$(kube_login "$PB" org-birth-corporate orgc bp-stalwart-tenant-secrets-birth openbao)" ] \
   && pass "L11 orgc (label corporate) is refused org-birth-org and logs in as org-birth-corporate" || fail "L11 the tier roles do not follow the label's value"
-SP_="$(kube_login "$PB" org-birth-org plain secrets-birth openbao)"
+SP_="$(kube_login "$PB" org-birth-org plain bp-stalwart-tenant-secrets-birth openbao)"
 has "$(cat "$TMP/login.json")" 'namespace not authorized' && [ -z "$SP_" ] \
   && pass "L11 a namespace without the label is refused at login" || fail "L11 the unlabelled namespace logged in: $(cat "$TMP/login.json")"
 lbl "$KC" plain openova.io/tier=org || fail "L11 kustomize-controller could not label plain"
-[ -n "$(kube_login "$PB" org-birth-org plain secrets-birth openbao)" ] \
+[ -n "$(kube_login "$PB" org-birth-org plain bp-stalwart-tenant-secrets-birth openbao)" ] \
   && pass "L11 once the platform labels it, the same namespace logs in (the store reads the label at login)" || fail "L11 plain was refused after the platform labelled it: $(cat "$TMP/login.json")"
 can_read_ns() {  # $1 yes|no: wait (at most 10s) until the authorizer answers that for the store's account
   for _ in $(seq 20); do
@@ -659,7 +675,7 @@ can_read_ns() {  # $1 yes|no: wait (at most 10s) until the authorizer answers th
 }
 "${K[@]}" delete clusterrolebinding openbao-openbao-namespace-reader >/dev/null
 can_read_ns no || fail "L11 the store's account can still read namespaces without the chart's binding"
-[ -z "$(kube_login "$PB" org-birth-org orga secrets-birth openbao)" ] && has "$(cat "$TMP/login.json")" 'namespace not authorized' \
+[ -z "$(kube_login "$PB" org-birth-org orga bp-stalwart-tenant-secrets-birth openbao)" ] && has "$(cat "$TMP/login.json")" 'namespace not authorized' \
   && pass "L11 without the chart's namespace read the labelled namespace is refused (the binding is needed)" || fail "L11 login without the namespace read: $(cat "$TMP/login.json")"
 "${K[@]}" apply -f "$TMP/rbac.yaml" >/dev/null
 can_read_ns yes || fail "L11 the chart's binding, applied again, does not let the store read namespaces"
@@ -684,7 +700,7 @@ PT="$(sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p' "$TMP/login.json")"; PTH=(-
 RAA="$(kube_login "$PA" eso-ns orga eso-reader)"
 [ -n "$RAA" ] && has "$("${CURL[@]}" -H "X-Vault-Token: $RAA" "$BAO_ADDR/v1/$APPS/orga/db-password")" '"data":{"password":"a1"}' \
   && pass "L11 at A orga's reader reads the value the seed Job of B wrote" || fail "L11 orga's reader at A could not read the value written from B"
-SAA="$(kube_login "$PA" org-birth-org orga secrets-birth openbao)"
+SAA="$(kube_login "$PA" org-birth-org orga bp-stalwart-tenant-secrets-birth openbao)"
 SELF_PJ="$(BAO_TOKEN="$SAA" timeout 20 bao read -field=token identity/oidc/token/openbao-peer-org-birth 2>/dev/null || true)"
 [ -n "$SELF_PJ" ] && [ "$(code -X POST -d "{\"role\":\"org-birth\",\"jwt\":\"$SELF_PJ\"}" "$BAO_ADDR/v1/auth/jwt-peer-$B/login")" = 400 ] \
   && pass "L11 a token that A minted itself is refused at jwt-peer-$B" || fail "L11 A's own org-birth token was accepted as B's"

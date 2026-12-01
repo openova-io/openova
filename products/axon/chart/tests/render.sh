@@ -193,7 +193,7 @@ echo "[bp-axon] R10: the values ask the birth Job for the placeholder"
 plan="$(doc "$P" ConfigMap | yq '.data.plan' | grep -v '^#' | grep -v '^$')"
 is "one placeholder of the credential's path, key document, this region only" "$plan" "${spc_path#mounted/data/} 0 0 empty self document"
 for role in false true; do
-  is "the birth Job runs in the namespace axon as secrets-birth (secondary $role)" "$(doc "$TMP/kit-$role.yaml" Job | yq '.metadata.namespace + " " + .spec.template.spec.serviceAccountName')" "axon secrets-birth"
+  is "the birth Job runs in the namespace axon as axon-secrets-birth (secondary $role)" "$(doc "$TMP/kit-$role.yaml" Job | yq '.metadata.namespace + " " + .spec.template.spec.serviceAccountName')" "axon axon-secrets-birth"
 done
 
 echo "[bp-axon] R11: egress.hosts holds the token host of the code"

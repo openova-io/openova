@@ -18,7 +18,8 @@
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/postgres/chart/templates/dr-promoter.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/postgres/chart/templates/dr-failback.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},
     {"count": 1, "metric": "go_sleep", "owner": "SOV", "path": "tools/guards/cmd/image-path/main.go", "reason": "pre-flight tool, not the platform: a bounded re-read (10 minutes) of a blob the origin fills by itself after its manifest is asked for; a registry offers no watch"},
-    {"count": 1, "metric": "shell_loop", "owner": "FND", "path": "platform/seaweedfs/chart/templates/filer-sync.yaml", "reason": "after a failed filer.sync start (exit 0) the supervisor polls the gRPC port of the peer region's filer and of the local filer every 5 s, with no time limit, until both accept; no event exists for a port in another cluster; it replaces the kubelet's restart back-off"}
+    {"count": 1, "metric": "shell_loop", "owner": "FND", "path": "platform/seaweedfs/chart/templates/filer-sync.yaml", "reason": "after a failed filer.sync start (exit 0) the supervisor polls the gRPC port of the peer region's filer and of the local filer every 5 s, with no time limit, until both accept; no event exists for a port in another cluster; it replaces the kubelet's restart back-off"},
+    {"count": 1, "metric": "shell_loop", "owner": "SEC", "path": "platform/secrets-lib/chart/templates/_birth.tpl", "reason": "the birth Job logs in again every 30 s, writing nothing, only while its region's OpenBao answers 403 service account name not authorized (a bp-openbao from before the per-release account); OpenBao announces no role change to a Job, and a Job that fails instead is never run again"}
   ],
   "counts": {
     "go_sleep": {

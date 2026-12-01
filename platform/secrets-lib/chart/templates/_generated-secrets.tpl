@@ -90,9 +90,10 @@ delivery mounted, scope shared: mounted/<ns>/shared/<name>/e<epoch>
   before the real value exists; a later writer with update rights replaces
   it and the Job never writes it again.
   A seedFrom value: the Job reads Secret <name> through the Kubernetes API as
-  its ServiceAccount secrets-birth, bound by RoleBinding secrets-birth-seed to
-  Role secrets-birth-seed (get on the named Secrets of the plan, nothing
-  else), with a projected token of the API's audience. A Secret without the
+  its ServiceAccount <release>-secrets-birth, bound by RoleBinding
+  <release>-secrets-birth-seed to Role <release>-secrets-birth-seed (get on
+  the named Secrets of the plan, nothing else), with a projected token of the
+  API's audience. A Secret without the
   key, an empty value, a value that is not printable ASCII and any answer but
   200 or 404 are refused before anything is written.
 delivery synced:   Password generator <name>-e<epoch>, PushSecret
@@ -115,7 +116,7 @@ delivery synced:   Password generator <name>-e<epoch>, PushSecret
   Password and PushSecret.
 delivery synced, seedFrom (SEC-254): no Password and no PushSecret. The seed
   Job secrets-seed-<hash> (the birth script and its rules above, mount
-  secret/, Role secrets-birth-seed) writes the Secret's key, or a new random
+  secret/, Role <release>-secrets-birth-seed) writes the Secret's key, or a new random
   value only when the Secret does not exist, at openova/apps/<ns>/<name>/e<epoch>
   (key password) where that path is absent, create-only: here, and for a
   shared value of the primary also in every peer region through the peer
@@ -148,13 +149,23 @@ delivery synced, source external (SEC-228): no Password and no PushSecret in
   a value given from outside is never generated.
 
 Each Job and its plan ConfigMap (openova.secretsBirthJob), and their
-ServiceAccount secrets-birth, render only when this region has a value for
-it to write, in the namespace of the values. Their name carries a hash of the
-plan, so raising an epoch runs a new Job. A Job whose plan only copies
-Secrets into mounted/ (mountedCopies; the plan of a region that is not the
-primary) has no activeDeadlineSeconds (SEC-341): its Pod waits for each
-Secret, a volume that is not optional, however late it lands. Every other
-Job ends after 1800 s.
+ServiceAccount <release>-secrets-birth (with a seed also Role and RoleBinding
+<release>-secrets-birth-seed), render only when this region has a value for
+it to write, in the namespace of the values. Those three are named per
+release (openova.secretsReleaseName: at most 63 characters of [a-z0-9-]), so
+several releases that use the library install into one namespace (an
+Organization's: bp-stalwart-tenant and each Application release); bp-openbao's
+birth roles bind the service accounts secrets-birth (the name before) and
+*-secrets-birth. The Job's name carries a hash of the plan and of the
+ServiceAccount, so raising an epoch runs a new Job, and so does a new
+ServiceAccount (the Job's template cannot change in place). No Job has an
+activeDeadlineSeconds. Each waits, however late, for this region's store to
+bind its ServiceAccount (a bp-openbao from before binds only secrets-birth,
+and nothing orders its upgrade before this library's): until then it logs in
+again every 30 s and writes nothing (openova.birthScript). A Job whose plan
+only copies Secrets into mounted/ (mountedCopies; the plan of a region that
+is not the primary) also waits for each Secret, a volume that is not
+optional, however late it lands (SEC-341).
 
 Settings, under .Values.openova.secrets (all optional):
   openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
@@ -452,23 +463,26 @@ spec:
 {{- end -}}
 {{- if or $plan $splan -}}
 {{- $seeds = $seeds | uniq | sortAlpha -}}
-{{- $roleSeeds := concat $seeds $sseeds | uniq | sortAlpha }}
+{{- $roleSeeds := concat $seeds $sseeds | uniq | sortAlpha -}}
+{{- /* The birth identity, per release: two releases in one namespace each own theirs. */ -}}
+{{- $sa := include "openova.secretsReleaseName" (dict "spec" (dict "perRelease" true) "name" "secrets-birth" "ctx" $ctx "where" "openova.generatedSecrets: ServiceAccount <release>-secrets-birth") }}
 ---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: secrets-birth
+  name: {{ $sa }}
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
 {{- if $roleSeeds }}
+{{- $seedRole := include "openova.secretsReleaseName" (dict "spec" (dict "perRelease" true) "name" "secrets-birth-seed" "ctx" $ctx "where" "openova.generatedSecrets: Role <release>-secrets-birth-seed") }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: secrets-birth-seed
+  name: {{ $seedRole }}
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
@@ -482,7 +496,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: secrets-birth-seed
+  name: {{ $seedRole }}
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
@@ -490,13 +504,13 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: secrets-birth-seed
+  name: {{ $seedRole }}
 subjects:
   - kind: ServiceAccount
-    name: secrets-birth
+    name: {{ $sa }}
     namespace: {{ $ns | quote }}
 {{- end }}
-{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs }}
+{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa }}
 {{- if $plan }}
 {{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
 {{- end }}
@@ -514,13 +528,14 @@ secrets-seed (mount secret/, the seeded synced values). Input: dict "prefix",
 "mount", "plan" (its lines), "readsApi" (the plan has a seed), "readers"
 (SEC-225: the plan has a reader line; the Job then logs in as role
 secrets-birth-readers-<ns>), "copies" (the Secret volumes, each volume and
-secret), "ns", "image", "addr", "self", "peers" and "baoNs". Its secrets-birth
-ConfigMap and Job are, byte for byte, those the library rendered before
-SEC-254, and a plan without a reader line renders as before SEC-225; a plan
-of copies alone has no activeDeadlineSeconds (SEC-341).
+secret), "ns", "image", "addr", "self", "peers", "baoNs" and "sa" (the
+release's ServiceAccount <release>-secrets-birth, which the Job runs as and
+its hash covers). A plan without a reader line renders as before SEC-225. No
+Job has an activeDeadlineSeconds: each waits for its store to bind its
+ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 */ -}}
 {{- define "openova.secretsBirthJob" -}}
-{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}
+{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}
 {{- $plan := .plan -}}{{- $copies := .copies -}}{{- $seeds := .readsApi -}}
 {{- $peerList := list -}}
 {{- $anyAll := false -}}
@@ -534,7 +549,7 @@ of copies alone has no activeDeadlineSeconds (SEC-341).
 {{- range $plan }}{{ if not (hasPrefix "/" (index (splitList " " .) 3)) }}{{ $copyOnly = false }}{{ end }}{{ end -}}
 {{- $planText := printf "%s\n" (join "\n" $plan) -}}
 {{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers) -}}
-{{- $hash := sha256sum (printf "%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr) | trunc 10 -}}
+{{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr $sa) | trunc 10 -}}
 {{- $jobName := printf "%s-%s" .prefix $hash }}
 ---
 apiVersion: v1
@@ -572,7 +587,8 @@ spec:
   # No deadline: this Job only copies Secrets into mounted/, and its Pod
   # waits for each (a volume that is not optional) however late it lands.
 {{- else }}
-  activeDeadlineSeconds: 1800
+  # No deadline: its Pod waits for this region's store to bind its
+  # ServiceAccount (birth.sh step 1) however late, and writes nothing before.
 {{- end }}
   # Exit 3: something was written and the run failed after it. A retry could
   # write a second value; the Job ends and the epoch is raised instead.
@@ -590,7 +606,7 @@ spec:
         secrets.openova.io/library: secrets-lib
     spec:
       restartPolicy: Never
-      serviceAccountName: secrets-birth
+      serviceAccountName: {{ $sa }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -702,8 +718,9 @@ label: [a-z0-9-], at most 63 characters, a letter or digit at each end).
 {{- /*
 openova.secretsReleaseName (SEC-264) — the name of a value, or of a copy of
 it, in its objects and store paths: <release name>-<name> when the value sets
-perRelease true, else <name>. Input: dict "spec" (the value) "name" "ctx"
-"where". A perRelease that is not a boolean fails the render, and so does a
+perRelease true, else <name>. The birth identity (ServiceAccount
+secrets-birth, Role and RoleBinding secrets-birth-seed) is always per
+release. Input: dict "spec" (the value) "name" "ctx" "where". A perRelease that is not a boolean fails the render, and so does a
 per-release name that is not at most 63 characters of [a-z0-9-] (a DNS label,
 as a namespace; a Helm release name may hold 53 characters and dots). The
 name becomes the value's ExternalSecret and Secret, whose writer External

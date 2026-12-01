@@ -23,7 +23,7 @@
 #       tests/sso-mounted-render.sh).
 #   K4  the birth plan writes exactly that path, length 32, seeded from key
 #       SECRET_KEY of Secret pda-flask-key (the Secret releases up to 0.1.19
-#       wrote, kept), in this region only; Role secrets-birth-seed may get that
+#       wrote, kept), in this region only; Role powerdns-admin-secrets-birth-seed may get that
 #       one Secret and nothing else.
 #   K5  epoch 2 moves the mount, the birth plan and the Pod's annotation to
 #       e2 together, so the Pod rolls onto the new value.
@@ -88,7 +88,7 @@ check "K3 the objects" "flask-secret-key $path password client-secret mounted/da
 echo "[bp-powerdns-admin] K4: the birth plan and its seed"
 got="$(yq e -N 'select(.kind == "ConfigMap" and .metadata.labels["app.kubernetes.io/name"] == "secrets-birth") | .metadata.namespace + "|" + .data.plan' "$tmp/r.yaml")"
 check "K4 the plan" "$ns|${path#mounted/data/} 32 0 seed:pda-flask-key/SECRET_KEY self" "$got"
-got="$(yq e -N 'select(.kind == "Role" and .metadata.name == "secrets-birth-seed") | .rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.resourceNames | join(",")) + " " + (.verbs | join(","))' "$tmp/r.yaml" | tr '\n' ' ')"
+got="$(yq e -N 'select(.kind == "Role" and .metadata.name == "powerdns-admin-secrets-birth-seed") | .rules[] | (.apiGroups | join(",")) + " " + (.resources | join(",")) + " " + (.resourceNames | join(",")) + " " + (.verbs | join(","))' "$tmp/r.yaml" | tr '\n' ' ')"
 check "K4 the seed Role" " secrets pda-flask-key get " "$got"
 
 echo "[bp-powerdns-admin] K5: epoch 2 moves the mount, the plan and the Pod together"
