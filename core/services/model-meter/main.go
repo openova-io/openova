@@ -15,7 +15,9 @@
 //	ADMIN_ADDR       admin listener (/healthz, /readyz, /metrics, /internal/events/{requestId}),
 //	                 default ":9090"
 //	BACKENDS         required: JSON object from a Host header name to
-//	                 {"backend": "<name>", "url": "<base URL>"}
+//	                 {"backend": "<name>", "url": "<base URL>"}; an entry may add
+//	                 "credentialFile": "<absolute path>" with an https URL: the meter then
+//	                 sends that file's credential to the back end (rule 8 of meter/meter.go)
 //	NATS_URL         bus, default "nats://nats-jetstream.nats-system.svc.cluster.local:4222"
 //	SPOOL_DIR        spool directory, default "/var/lib/model-meter/spool"
 //	EVENT_SOURCE     required: model-gateway/<sovereign-fqdn>/<region-id>

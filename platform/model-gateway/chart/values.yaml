@@ -32,13 +32,14 @@ auth:
   jwksURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/auth/signers.jwks
 
 # The back ends, a closed list of keys: the chat back ends simulation,
-# selfhosted and stub, and the task back ends embedding, rerank and
+# selfhosted, stub and upstream, and the task back ends embedding, rerank and
 # transcription of the routes /v1/embeddings, /v1/rerank and
 # /v1/audio/transcriptions. url is the base URL without /v1, of the form
-# http://<service>.<namespace>.svc.cluster.local:<port>. A disabled back end
-# has no meter Service and no entry in the meter's BACKENDS. The task back ends
-# are disabled here; slot 81 sets each enabled by a substitution of the kit key
-# of its serving slot (MODEL_PLANE_EMBEDDINGS, MODEL_PLANE_TRANSCRIPTION).
+# http://<service>.<namespace>.svc.cluster.local:<port>, except for upstream. A
+# disabled back end has no meter Service and no entry in the meter's BACKENDS.
+# The task back ends are disabled here; slot 81 sets each enabled by a
+# substitution of the kit key of its serving slot (MODEL_PLANE_EMBEDDINGS,
+# MODEL_PLANE_TRANSCRIPTION).
 backends:
   simulation:
     url: http://axon.axon.svc.cluster.local:3000
@@ -50,6 +51,19 @@ backends:
     # The stub this chart renders: Service model-stub, port 8081.
     url: http://model-stub.model-gateway.svc.cluster.local:8081
     enabled: true
+  upstream:
+    # The model gateway of the parent Sovereign (AIP-320), for a Sovereign that
+    # holds no model sign-in of its own: url is https://<host> of the parent's
+    # gateway, port 443, required when enabled. The meter sends each request
+    # there with a virtual key the parent issued for this Sovereign, which the
+    # Secrets Store CSI driver mounts from OpenBao path
+    # mounted/data/<namespace>/sa/model-meter/upstream-key/e1, key "key", and
+    # with no x-openova- header. Off by default, so no shipped default lets a
+    # sign-in of one party serve another: a child switches it on by an explicit
+    # value in its own slot 81, and names the parent's alias as upstreamModel
+    # of each alias it sends there.
+    url: ""
+    enabled: false
   embedding:
     # bp-bge (platform/bge), its serving port.
     url: http://bge.model-serving.svc.cluster.local:7997
@@ -104,6 +118,13 @@ meter:
   image:
     repository: ghcr.io/openova-io/openova/services-model-meter
     digest: sha256:23698cf723447ff5b147b7e0d2c5ec7036327e8ac212b1895df2c42f55142662
+
+# The OpenBao the Secrets Store CSI driver (kit slot 15b) reads the virtual key
+# of the back end upstream from, as bp-axon reads its credential. Read only
+# when backends.upstream.enabled is true; the form is
+# http://<service>.<namespace>.svc.cluster.local:<port>.
+openbao:
+  address: http://openbao.openbao.svc.cluster.local:8200
 
 # The login the meter and stub Pods pull their image with (the image is on a
 # registry the node has no login for), as bp-axon does.

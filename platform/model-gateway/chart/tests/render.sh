@@ -39,6 +39,12 @@
 #       their slot line carries; an alias of a disabled one is skipped, not
 #       refused; each served one a model of its route behind the same token
 #       policy, its meter Service, its BACKENDS entry, fence rule and deadline
+#   R15 the back end upstream (AIP-320), the model gateway of a parent
+#       Sovereign: off by default and in slot 81, so nothing of it renders;
+#       switched on by an explicit value, it renders its models, meter Service,
+#       BACKENDS entry with the credential file, the CSI mount of the parent's
+#       virtual key from OpenBao (no Secret object), the fence rule by DNS name
+#       on 443 and its deadline, behind the same token policy
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -154,7 +160,7 @@ else
   fail "an empty auth.issuer is refused while secondary is true: $(cat "$TMP/sec-noissuer.err")"
 fi
 refuses "meter.eventSource must be model-gateway/<sovereign-fqdn>/<region-id>" "$(edited ".meter.eventSource = \"model-gateway/$FQDN/\"")"
-refuses "backends.other: the keys of backends are simulation, selfhosted, stub, embedding, rerank and transcription" "$(edited '.backends.other = {"url": "http://x.y.svc.cluster.local:1", "enabled": false}')"
+refuses "backends.other: the keys of backends are simulation, selfhosted, stub, upstream, embedding, rerank and transcription" "$(edited '.backends.other = {"url": "http://x.y.svc.cluster.local:1", "enabled": false}')"
 refuses "aliases[agent-default].firstByteTimeoutSeconds must be a whole number from 10 to 1800" "$(edited '.aliases[0].firstByteTimeoutSeconds = 5')"
 refuses "aliases[agent-fast].requestTimeoutSeconds must be a whole number from 30 to 3600" "$(edited '.aliases[1].requestTimeoutSeconds = 3601')"
 refuses "aliases: the name \"Agent\" does not match" "$(edited '.aliases[0].name = "Agent"')"
@@ -165,9 +171,9 @@ refuses "secondary must be true or false" "$(edited '.secondary = "maybe"')"
 refuses "crdsAndController must be true or false" "$(edited '.crdsAndController = "maybe"')"
 refuses "auth.issuer must be https://<host>, not \"http://console.$FQDN\"" "$(edited ".auth.issuer = \"http://console.$FQDN\"")"
 refuses "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not \"https://catalyst-api/jwks\"" "$(edited '.auth.jwksURL = "https://catalyst-api/jwks"')"
-refuses "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" "$(edited '.backends = null')"
-refuses "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" "$(edited '.backends.stub = null')"
-refuses "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" "$(edited '.backends.rerank = null')"
+refuses "backends must map simulation, selfhosted, stub, upstream, embedding, rerank and transcription to a back end" "$(edited '.backends = null')"
+refuses "backends must map simulation, selfhosted, stub, upstream, embedding, rerank and transcription to a back end" "$(edited '.backends.stub = null')"
+refuses "backends must map simulation, selfhosted, stub, upstream, embedding, rerank and transcription to a back end" "$(edited '.backends.rerank = null')"
 refuses "backends.stub must be {url, enabled}" "$(edited '.backends.stub = "model-stub"')"
 refuses "backends.stub.port is not a field of a back end (url, enabled)" "$(edited '.backends.stub.port = 8081')"
 refuses "backends.simulation.enabled must be true or false" "$(edited '.backends.simulation.enabled = "maybe"')"
@@ -177,7 +183,7 @@ refuses "aliases must list 1 to 16 aliases" "$(edited '.aliases = []')"
 refuses "aliases must list 1 to 16 aliases" "$(edited '.aliases = .aliases + .aliases + .aliases + .aliases + .aliases + .aliases')"
 refuses "aliases: every entry must be {name, backend, upstreamModel, firstByteTimeoutSeconds, requestTimeoutSeconds}" "$(edited '.aliases[0] = "agent-default"')"
 refuses "aliases: the name \"agent-\" does not match" "$(edited '.aliases[0].name = "agent-"')"
-refuses "aliases[agent-default].backend \"other\" is not a back end (simulation, selfhosted, stub, embedding, rerank, transcription)" "$(edited '.aliases[0].backend = "other"')"
+refuses "aliases[agent-default].backend \"other\" is not a back end (simulation, selfhosted, stub, upstream, embedding, rerank, transcription)" "$(edited '.aliases[0].backend = "other"')"
 # A quote character in upstreamModel would end the quoted CEL string of models.yaml: refused by name.
 refuses "aliases[agent-default].upstreamModel must be a model name of ^[A-Za-z0-9][-A-Za-z0-9._:/@+]{0,127}\$ (no quote, backslash or space), not \"sim'default\"" "$(edited ".aliases[0].upstreamModel = \"sim'default\"")"
 refuses "aliases[agent-fast].upstreamModel must be a model name" "$(edited '.aliases[1].upstreamModel = "sim\"fast"')"
@@ -187,6 +193,14 @@ refuses "meter.spoolSize must be a quantity in Mi or Gi, not \"1G\"" "$(edited '
 refuses "meter.natsURL must be nats://<service>.<namespace>.svc.cluster.local:<port>, not \"nats://nats:4222\"" "$(edited '.meter.natsURL = "nats://nats:4222"')"
 refuses "imagePullSecrets must name at least one pull secret" "$(edited '.imagePullSecrets = []')"
 refuses "fluxRelease.name and fluxRelease.namespace name the HelmRelease of slot 81" "$(edited '.fluxRelease.name = ""')"
+# The back end upstream (AIP-320): a chat back end, off by default, so an alias of it is refused
+# until a value switches it on; its url is the https host of the parent's gateway, nothing else.
+refuses "aliases[agent-default] names the disabled back end upstream" "$(edited '.aliases[0].backend = "upstream"')"
+refuses "backends.upstream.url is required when backends.upstream.enabled is true: https://<host> of the parent's model gateway" "$(edited '.backends.upstream.enabled = true')"
+refuses "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not \"http://models.parent.example.org\"" "$(edited '.backends.upstream.url = "http://models.parent.example.org"')"
+refuses "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not \"https://models.parent.example.org:8443\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org:8443", "enabled": true}')"
+refuses "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not \"https://models.parent.example.org/v1\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org/v1", "enabled": true}')"
+refuses "openbao.address must be http://<service>.<namespace>.svc.cluster.local:<port> when backends.upstream.enabled is true, not \"https://openbao:8200\"" "$(edited '.backends.upstream = {"url": "https://models.parent.example.org", "enabled": true} | .openbao.address = "https://openbao:8200"')"
 # Every refusal of _helpers.tpl has a case above: the longest literal part of its message is in a refusal seen.
 sed -n -e 's/^.*{{- fail (printf "\([^"]*\)".*$/\1/p' -e 's/^.*{{- fail "\([^"]*\)".*$/\1/p' "$CHART_DIR/templates/_helpers.tpl" > "$TMP/formats.txt"
 is "every refusal of _helpers.tpl is read as one message" "$(wc -l < "$TMP/formats.txt" | tr -d ' ')" "$(grep -c -F '{{- fail ' "$CHART_DIR/templates/_helpers.tpl")"
@@ -547,6 +561,75 @@ is "embeddings on, transcription off: no meter Service, deadline or BACKENDS ent
   "$(count "$M" Service) $(doc "$M" AgentgatewayPolicy backend-timeout-transcription | grep -c . || true) $(grep -c 'meter-transcription' "$M" || true)" \
   "$(( $(count "$G" Service) + 2 )) 0 0"
 is "embeddings on, transcription off: the gateway's time-outs leave the skipped alias out" "$(gw_timeouts "$M")" "900s 2000s"
+
+echo "[bp-model-gateway] R15: the back end upstream, the model gateway of a parent Sovereign"
+PARENT=models.parent.example.org
+KEYFILE=/var/run/secrets/openova/upstream/key
+is "upstream is off by default, with no url" \
+  "$(yq '(.backends.upstream.enabled | tostring) + " [" + .backends.upstream.url + "]"' "$CHART_DIR/values.yaml")" "false []"
+is "slot 81 does not switch it on: it sets no value of upstream" "$(yq '.backends | has("upstream")' "$V")" "false"
+is "off: no meter Service, BACKENDS entry, deadline, CSI mount or rule by DNS name of upstream" \
+  "$(grep -c -E 'meter-upstream|backend-timeout-upstream|toFQDNs|SecretProviderClass|secrets-store' "$G" || true) $(yq '.spec.template.spec | has("volumes")' "$TMP/sts.yaml") $(yq '.spec.egress[0].toPorts[0] | has("rules")' "$TMP/cnp-meter.yaml")" \
+  "0 false false"
+# A child that holds no sign-in: its two agent aliases sent to the parent's gateway under the
+# parent's alias names, by the explicit value that switches upstream on.
+yq ".backends.upstream = {\"url\": \"https://$PARENT\", \"enabled\": true} | .aliases[0].backend = \"upstream\" | .aliases[0].upstreamModel = \"agent-default\" | .aliases[1].backend = \"upstream\" | .aliases[1].upstreamModel = \"agent-fast\"" "$V" > "$TMP/v-upstream.yaml"
+U="$TMP/up.yaml"
+if render model-gateway -f "$TMP/v-upstream.yaml" > "$U" 2> "$TMP/up.err"; then
+  pass "upstream on: the render passes"
+else
+  fail "upstream on: the render is refused: $(cat "$TMP/up.err")"
+fi
+up_model() { doc "$U" AgentgatewayModel "$1" | yq '.spec.provider + " " + .spec.custom.providerOverride + " " + .spec.custom.backendRef.name + " " + (.spec.custom.backendRef.port | tostring) + " " + (.spec.custom.formats | length | tostring) + " " + .spec.custom.formats[0].type + " " + .spec.policies.finalTransformations[0].field + "=" + .spec.policies.finalTransformations[0].expression'; }
+is "agent-default: owned_by upstream, through meter-upstream, format Completions, renamed to the parent's alias" \
+  "$(up_model agent-default)" 'Custom upstream meter-upstream 8080 1 Completions model="agent-default"'
+is "agent-fast: the same, renamed to the parent's alias agent-fast" \
+  "$(up_model agent-fast)" 'Custom upstream meter-upstream 8080 1 Completions model="agent-fast"'
+doc "$U" AgentgatewayPolicy model-auth > "$TMP/up-auth.yaml"
+if cmp -s "$TMP/auth.yaml" "$TMP/up-auth.yaml"; then
+  pass "the upstream models are behind the same token check and identity headers: model-auth is unchanged"
+else
+  fail "model-auth differs with upstream on: $(diff "$TMP/auth.yaml" "$TMP/up-auth.yaml" | head -n 5)"
+fi
+is "meter-upstream selects the meter Pods on port 8080" \
+  "$(doc "$U" Service meter-upstream | yq '.spec.selector["app.kubernetes.io/name"] + " " + (.spec.ports[0].port | tostring) + " " + .spec.ports[0].targetPort + " " + .spec.type')" \
+  "model-meter 8080 proxy ClusterIP"
+doc "$U" StatefulSet model-meter > "$TMP/up-sts.yaml"
+# R14's loop took the name c; the meter's container path is ctr here.
+ctr=".spec.template.spec.containers[0]"
+yq "$ctr.env[] | select(.name == \"BACKENDS\") | .value" "$TMP/up-sts.yaml" | yq -p json -o json '.' > "$TMP/up-backends.json"
+is "BACKENDS sends the Host of meter-upstream to the parent's https url with the credential file" \
+  "$(yq -p json -o yaml '.["meter-upstream.model-gateway.svc.cluster.local"] | .backend + " " + .url + " " + .credentialFile' "$TMP/up-backends.json")" \
+  "upstream https://$PARENT $KEYFILE"
+is "no other BACKENDS entry has a credential file" \
+  "$(yq -p json -o yaml '[.[] | select(has("credentialFile"))] | length' "$TMP/up-backends.json")" "1"
+doc "$U" SecretProviderClass model-meter-upstream > "$TMP/up-spc.yaml"
+is "the SecretProviderClass reads OpenBao with the role of a Pod's own subtree, and makes no Secret" \
+  "$(yq '.spec.provider + " " + .spec.parameters.roleName + " " + .spec.parameters.audience + " " + .spec.parameters.openbaoAddress + " " + (.spec | has("secretObjects") | tostring)' "$TMP/up-spc.yaml")" \
+  "openbao workload openbao $(yq '.openbao.address' "$CHART_DIR/values.yaml") false"
+yq '.spec.parameters.objects' "$TMP/up-spc.yaml" > "$TMP/up-objects.yaml"
+is "its one object is key \"key\" of the meter's own path for the parent's virtual key" \
+  "$(yq '(length | tostring) + " " + .[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey' "$TMP/up-objects.yaml")" \
+  "1 key mounted/data/model-gateway/sa/model-meter/upstream-key/e1 key"
+is "the meter Pods have one volume, that class through the CSI driver, read-only" \
+  "$(yq '(.spec.template.spec.volumes | length | tostring) + " " + .spec.template.spec.volumes[0].name + " " + .spec.template.spec.volumes[0].csi.driver + " " + (.spec.template.spec.volumes[0].csi.readOnly | tostring) + " " + .spec.template.spec.volumes[0].csi.volumeAttributes.secretProviderClass' "$TMP/up-sts.yaml")" \
+  "1 upstream-credential secrets-store.csi.k8s.io true model-meter-upstream"
+is "the meter mounts it read-only where the object's file is the file BACKENDS names" \
+  "$(yq "$ctr.volumeMounts[] | select(.name == \"upstream-credential\") | (.readOnly | tostring) + \" \" + .mountPath" "$TMP/up-sts.yaml")/$(yq '.[0].objectName' "$TMP/up-objects.yaml")" \
+  "true $KEYFILE"
+is "upstream on renders no Secret object" "$(count "$U" Secret)" "0"
+doc "$U" CiliumNetworkPolicy model-meter > "$TMP/up-cnp.yaml"
+is "the meter dials the parent's host by DNS name on 443 and no other name" \
+  "$(yq '[.spec.egress[] | select(has("toFQDNs"))] | (length | tostring) + " " + (.[0].toFQDNs | length | tostring) + " " + .[0].toFQDNs[0].matchName + " " + .[0].toPorts[0].ports[0].port + "/" + .[0].toPorts[0].ports[0].protocol + " " + (.[0].toPorts[0].ports | length | tostring)' "$TMP/up-cnp.yaml")" \
+  "1 1 $PARENT 443/TCP 1"
+is "its DNS rule goes through Cilium's DNS proxy, which a rule by name needs" \
+  "$(yq '.spec.egress[0].toEndpoints[0].matchLabels["k8s:k8s-app"] + " " + .spec.egress[0].toPorts[0].rules.dns[0].matchPattern' "$TMP/up-cnp.yaml")" "kube-dns *"
+is "the meter's other egress rules are those of the slot, unchanged" \
+  "$(yq '.spec.egress[] | select(has("toEndpoints")) | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + ":" + .toPorts[0].ports[0].port' "$TMP/up-cnp.yaml" | sort | tr '\n' ' ')" "$got_egress"
+is "upstream's deadline is the largest request time-out of its aliases, on meter-upstream" \
+  "$(deadline "$U" upstream)" "meter-upstream $(yq '.aliases[0].requestTimeoutSeconds, .aliases[1].requestTimeoutSeconds' "$V" | maxof)s"
+up_sec="$(render model-gateway -f "$TMP/v-secondary.yaml" -f "$TMP/v-upstream.yaml" --set secondary=true | yq -N '.kind + "/" + .metadata.name' | grep -v -x null | tr '\n' ' ')"
+is "upstream on, every other region: the Service model-gateway alone" "$up_sec" "Service/model-gateway "
 
 if [ "$FAIL" != 0 ]; then
   echo "FAIL: bp-model-gateway render test"
