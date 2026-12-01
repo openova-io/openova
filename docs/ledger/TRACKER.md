@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T00:15:03Z` |
+| Last refreshed | `2026-12-01T02:15:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9053](https://github.com/openova-io/openova/issues/9053) | NET-331 Port 80 answers the console host | Other |
-| [#9057](https://github.com/openova-io/openova/issues/9057) | CLD-068 A cloud adoption Workspace recovers after a plan that timed out | Other |
 | [#9058](https://github.com/openova-io/openova/issues/9058) | SEC-163 The secrets store's Jobs | Other |
 | [#9064](https://github.com/openova-io/openova/issues/9064) | AIP-106 bp-axon: chart, Blueprint file and kit slot 82 | Other |
 | [#9072](https://github.com/openova-io/openova/issues/9072) | SEC-219 A synced value of the secrets library takes a template and copies | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9394](https://github.com/openova-io/openova/issues/9394) | FND-037 Retire the shell verifier | Other |
 | [#9396](https://github.com/openova-io/openova/issues/9396) | AIP-320 Model access for a Sovereign that holds no login: backend kind upstream  | Other |
 | [#9399](https://github.com/openova-io/openova/issues/9399) | FND-166 Retire the ledger tooling | Other |
+| [#9408](https://github.com/openova-io/openova/issues/9408) | CTL-122 Organization intent path, its Kustomization and its account | Other |
+| [#9411](https://github.com/openova-io/openova/issues/9411) | CTL-032 Remove kubectl and helm from the API image | Other |
 
 ---
 
@@ -307,7 +307,16 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
+| 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
+| 2026-12-01T01:10 | [#9410](https://github.com/openova-io/openova/pull/9410) | #7087 | docs(ledger): plan update |
+| 2026-12-01T01:34 | [#9409](https://github.com/openova-io/openova/pull/9409) | #9408 | feat(controllers): add the Organization intent path, its Kus |
+| 2026-12-01T00:54 | [#9407](https://github.com/openova-io/openova/pull/9407) | #7087 | docs(ledger): plan update |
+| 2026-12-01T00:41 | [#9405](https://github.com/openova-io/openova/pull/9405) | #7087 | docs(ledger): plan update |
+| 2026-12-01T00:56 | [#9404](https://github.com/openova-io/openova/pull/9404) | #9392 | fix(api): the cross-region hub copy leaves a Secret that Ext |
+| 2026-12-01T00:26 | [#9403](https://github.com/openova-io/openova/pull/9403) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
+| 2026-12-01T00:33 | [#9401](https://github.com/openova-io/openova/pull/9401) | #9399 | chore: retire the hand-walk tooling of the ledger and print  |
 | 2026-12-01T00:00 | [#9400](https://github.com/openova-io/openova/pull/9400) | #9396 | feat(model-gateway): the back end upstream, model access thr |
 | 2026-11-30T23:20 | [#9398](https://github.com/openova-io/openova/pull/9398) | #7087 | docs(ledger): plan update |
 | 2026-11-30T23:40 | [#9397](https://github.com/openova-io/openova/pull/9397) | #9394 | chore: retire the shell verifier and point the documents at  |
@@ -323,20 +332,11 @@ flowchart LR
 | 2026-11-30T21:11 | [#9379](https://github.com/openova-io/openova/pull/9379) | #9356 | fix(trivy): scanner operator 0.36.1 from the upstream chart  |
 | 2026-11-30T21:04 | [#9378](https://github.com/openova-io/openova/pull/9378) | #9375 | feat(openbao): SSH role machine-ops and the sign line of pol |
 | 2026-11-30T20:57 | [#9377](https://github.com/openova-io/openova/pull/9377) | #9372 | fix(model-meter): the meter refuses a stopped Organization ( |
+| 2026-12-01T00:25 | [#9376](https://github.com/openova-io/openova/pull/9376) | #9370 | chore: narrow the kinds and strip the tier prefix from clust |
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
 | 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
-| 2026-11-30T16:57 | [#9366](https://github.com/openova-io/openova/pull/9366) | #7087 | docs(ledger): plan update |
-| 2026-11-30T17:16 | [#9365](https://github.com/openova-io/openova/pull/9365) | #9335 | fix(organization): the signer key set resolves inside Organi |
-| 2026-11-30T16:38 | [#9364](https://github.com/openova-io/openova/pull/9364) | #7087 | docs(ledger): plan update |
-| 2026-11-30T18:57 | [#9363](https://github.com/openova-io/openova/pull/9363) | #9360 | chore: remove the chart bp-syft-grype, its kit slot and its  |
-| 2026-11-30T19:06 | [#9362](https://github.com/openova-io/openova/pull/9362) | #9346 | feat(controllers): a Flux Receiver in every region and one G |
-| 2026-11-30T15:41 | [#9361](https://github.com/openova-io/openova/pull/9361) | #7087 | docs(ledger): plan update |
-| 2026-11-30T15:07 | [#9359](https://github.com/openova-io/openova/pull/9359) | #7087 | docs(ledger): plan update |
-| 2026-11-30T15:39 | [#9358](https://github.com/openova-io/openova/pull/9358) | #9355 | feat(openbao): the policies, auth roles, PKI roles and trans |
-| 2026-11-30T14:59 | [#9357](https://github.com/openova-io/openova/pull/9357) | fix(ci): the machine image of the local pack builds when the |  |
-| 2026-11-30T19:28 | [#9356](https://github.com/openova-io/openova/pull/9356) | #9351 | feat(compliance): scanner kinds in the cache; vulnerabilitie |
 
 ---
 

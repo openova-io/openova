@@ -30,7 +30,6 @@ on:
       - 'products/catalyst/bootstrap/api/internal/handler/**'
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
-      - 'scripts/uat-pivot.py'
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'infra/providers/**'
       - '.github/workflows/**'
@@ -39,7 +38,6 @@ on:
       - 'products/catalyst/bootstrap/api/internal/handler/**'
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
-      - 'scripts/uat-pivot.py'
       - 'scripts/chart-tests-pr-matrix.sh'
       - 'infra/providers/**'
       - '.github/workflows/**'
@@ -123,9 +121,6 @@ jobs:
       - name: orphaned admission webhooks
         run: bash scripts/check-orphaned-admission-webhooks.sh --self-test
 
-      - name: UAT walkability
-        run: bash scripts/check-uat-walkability.sh --self-test
-
       # The check-live-* family needs a cluster for its REAL run, but each
       # carries a cluster-free classifier self-test — the same reason
       # check-live-route-backends-selftest.yaml and
@@ -178,14 +173,6 @@ jobs:
         run: bash scripts/check-no-fabricated-identity.sh --self-test
       - name: no fabricated Org / Environment / Region identity — scan (ADR-0015 D4)
         run: bash scripts/check-no-fabricated-identity.sh
-
-      # The 6-hourly convergence report is only as honest as this renderer.
-      # It grouped cycles by DATE, so four cycles a day collapsed to one and a
-      # lost green could go unnamed while the output looked confident. Not a
-      # check-*.sh, so the meta-gate cannot see it either — wired by hand for
-      # the same reason (#6272).
-      - name: convergence pivot — per-cycle keying + reconciliation (#6114)
-        run: python3 scripts/uat-pivot.py --self-test
 
       # #6235 — `go test` caches on a package's OWN inputs, so a test that reads
       # a chart template / blueprint.yaml / .tf module from outside its module

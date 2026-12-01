@@ -319,7 +319,7 @@ epics:
 - id: CMP-070
   title: 'Epic: enforcement mode owned in Git'
   wave: W2
-  packages: [CMP-073, CMP-071, CMP-075, CMP-076, CMP-072, CMP-074]
+  packages: [CMP-073, CMP-071, CMP-075, CMP-072, CMP-076, CMP-074]
 - id: CMP-080
   title: 'Epic: decisions (waivers and remediation requests)'
   wave: W2
@@ -7778,7 +7778,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-088, FND-032, SOV-070, CLD-109]
-  after: [FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, CLD-030, CLD-067, CLD-105, CLD-121, CLD-125, SOV-170, SOV-171, SOV-175, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-111, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, CLD-030, CLD-067, CLD-105, CLD-121, CLD-125, SOV-170, SOV-171, SOV-175, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-111, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
   touches:
   - products/catalyst/bootstrap/api/internal/providers/capabilities.go
   - products/catalyst/bootstrap/api/cmd/provider-identity/**
@@ -8828,7 +8828,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-111, CLD-151, FND-032]
-  after: [FND-011, FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, CLD-030, CLD-067, CLD-125, SOV-170, SOV-171, SOV-175, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-111, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-011, FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, CLD-030, CLD-067, CLD-125, SOV-170, SOV-171, SOV-175, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-111, BSS-030, BSS-060, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
   touches:
   - products/catalyst/bootstrap/api/cmd/cloud-controller/**
   - products/catalyst/bootstrap/api/Containerfile
@@ -9144,7 +9144,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: [CLD-050, CLD-171, SOV-130, SOV-131, SOV-134, SOV-342]
-  after: [SVC-040, INF-112]
+  after: [SVC-040, CTL-032, INF-112]
   touches:
   - products/catalyst/bootstrap/api/Containerfile
   - clusters/_template/infrastructure/base/**
@@ -12327,7 +12327,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-310, SOV-330, NET-200]
-  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-205, SEC-211, SEC-212, SEC-216, SEC-221, SEC-223, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-130, CTL-150, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-801, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
+  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-205, SEC-211, SEC-212, SEC-216, SEC-221, SEC-223, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-130, CTL-150, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-801, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
   touches:
   - clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
@@ -14181,7 +14181,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-940, SOV-950]
-  after: [CLD-094, CLD-105, CLD-114, CLD-115, SOV-136, SOV-323, SOV-338, SOV-721, SOV-761, SEC-154, SVC-040, INF-054, INF-112]
+  after: [CLD-094, CLD-105, CLD-114, CLD-115, SOV-136, SOV-323, SOV-338, SOV-721, SOV-761, SEC-154, SVC-040, CTL-032, INF-054, INF-112]
   touches:
   - core/controllers/sovereign/internal/controller/provision.go
   - products/catalyst/bootstrap/api/internal/provisioner/**
@@ -22750,7 +22750,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-130, CTL-160, CTL-223, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, BSS-071, BSS-101, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-130, CTL-160, CTL-223, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, BSS-071, BSS-101, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -25788,24 +25788,29 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [FND-037]
-  after: [SVC-040, INF-112]
+  after: []
   touches:
   - products/catalyst/bootstrap/api/Containerfile
-  - docs/ledger/deleted-paths.txt
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "git grep -n -E '(exec\\.Command(Context)?\\(([^,()]*, *)?|LookPath\\()\"[^\"]*(kube[c]tl|helm)' -- 'products/catalyst/bootstrap/api/*.go' ':!*_test.go' | wc -l"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "f=products/catalyst/bootstrap/api/Containerfile; test -f \"$f\" && ! grep -n -E '^[^#]*(kube[c]tl|helm)' \"$f\""
+  - id: A2
+    run: "f=products/catalyst/bootstrap/api/Containerfile; grep -q -x -F 'COPY --from=tofu /out/tofu /usr/local/bin/tofu' \"$f\" && grep -q -E '^RUN apk add --no-cache ca-certificates [a-z]+ bash git$' \"$f\" && ! grep -n -E 'internal/bootstrap|tofu/kube[c]tl/helm' \"$f\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'The API image no longer carries the two binaries (deletion list item 31). Precondition: no non-test Go file under products/catalyst/bootstrap/api runs either binary; if one does, stop and report.'
+  delivers: The catalyst-api image no longer downloads, compresses or carries kubectl and helm, and its comments no longer say that the API runs them.
 - id: CTL-035
   title: Route registration leaves main()
   area: CTL
@@ -26442,24 +26447,35 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-120]
-  after: [SEC-205, SEC-265, NET-081, NET-170, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
+  after: []
   touches:
+  - core/controllers/organization/internal/controller/organization_controller_test.go
   - core/controllers/organization/internal/controller/per_org_flux.go
+  - core/controllers/organization/internal/controller/per_org_flux_intent_test.go
+  - core/controllers/organization/internal/controller/per_org_flux_regions_adr0015_test.go
+  - core/controllers/organization/internal/controller/testdata/per-org-flux/acme-home-region.yaml
   - core/controllers/organization/internal/gitops/manifests.go
+  - core/controllers/organization/internal/gitops/manifests_intent_test.go
   resources: []
   flips: []
   implements: []
   proven_by: CTL-162
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -cF 'catalyst-tenant-%s-intent' core/controllers/organization/internal/controller/per_org_flux.go"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "out=\"$(mktemp)\" && cd core/controllers && go vet ./organization/internal/controller/ && NO_COLOR=1 go test -count=1 -v ./organization/internal/controller/ > \"$out\" 2>&1 && test \"$(grep -c -E '^--- PASS: TestPerOrgFlux_Intent_' \"$out\")\" = 3 && test \"$(grep -c -E '^--- FAIL' \"$out\")\" = 0 && test \"$(grep -c -F 'gs.createFiles != 32' organization/internal/controller/organization_controller_test.go)\" = 2"
+  - id: A2
+    run: "out=\"$(mktemp)\" && cd core/controllers && go vet ./organization/internal/gitops/ && NO_COLOR=1 go test -count=1 -v ./organization/internal/gitops/ > \"$out\" 2>&1 && test \"$(grep -c -E '^--- PASS: TestIntentPath_' \"$out\")\" = 2 && test \"$(grep -c -E '^--- FAIL' \"$out\")\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Per-Organization Kustomization catalyst-tenant-<slug>-intent with impersonated account and Role, appended to the home-region file; existing five objects byte-identical
+  delivers: In the home region of every Organization the organization-controller appends the ServiceAccount org-intent-<slug> and the Flux Kustomization catalyst-tenant-<slug>-intent, which applies intent/ of the Organization repository as that account; the Organization repository gains the Role and RoleBinding org-intent and the placeholder intent/.keep.yaml, and the five Flux objects rendered before stay byte-identical.
 - id: CTL-126
   title: One robot per Organization as committer
   area: CTL
@@ -26562,7 +26578,7 @@ packages:
   size: XS
   lane: SUBSTRATE
   depends_on: [CTL-130]
-  after: [FND-011, SVC-040]
+  after: [FND-011, SVC-040, CTL-122]
   touches:
   - core/controllers/pkg/fluxsource/fluxsource.go
   - core/controllers/organization/internal/controller/per_org_flux.go
@@ -30505,7 +30521,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CMP-041, CMP-S5, FND-038]
-  after: [FND-011, SEC-205, SEC-265, NET-081, NET-170, SVC-040, SVC-041, CMP-086, CMP-091, CMP-111, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
+  after: [FND-011, SEC-205, SEC-265, NET-081, NET-170, SVC-040, SVC-041, CTL-122, CMP-086, CMP-091, CMP-111, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
   touches:
   - core/controllers/organization/internal/gitops/manifests.go
   - core/controllers/organization/internal/gitops/testdata/**
@@ -31575,21 +31591,21 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/k8scache/... ./internal/compliance/... ./cmd/api/ && go test -count=1 ./internal/k8scache/evaluators/... ./internal/compliance/... ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestCronInterval|TestBackupSubjectKind|TestRuleB|TestRuleBDatabaseClusterAndOtherObjects|TestRuleBAffected|TestOnPods_KindsAndAffected|TestEngine_SubscribesToTheUnionOfKinds|TestEngine_EvaluatesCachedSubjectsOnceAndNeverSweeps|TestEngine_EvaluatesAgainAtNextChange|TestEngine_PastNextChangeSetsNoDeadline|TestEngine_EventOfAnotherKindEvaluatesItsSubjects|TestEngine_DeletedSubjectIsWithdrawn|TestResilienceRoute|TestResilienceRouteNamesWhatTheCacheDoesNotHold|TestEvaluatorFindingEvidenceAndProperties|TestSyntheticEventReachesTheEvaluatorAdapter)$' -v ./internal/k8scache/evaluators/ ./internal/compliance/... ./cmd/api/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 16"
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/k8scache/... ./internal/compliance/... ./cmd/api/ && go test -count=1 ./internal/k8scache/evaluators/... ./internal/compliance/... ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestBackupDeadline|TestBackupSubjectKind|TestRuleB|TestRuleBUnevenSchedules|TestRuleBRunsNotRead|TestRuleBDatabaseClusterAndOtherObjects|TestRuleBAffected|TestOnPods_KindsAndAffected|TestEngine_SubscribesToTheUnionOfKinds|TestEngine_EvaluatesCachedSubjectsOnceAndNeverSweeps|TestEngine_EvaluatesAgainAtNextChange|TestEngine_PastNextChangeSetsNoDeadline|TestEngine_EventOfAnotherKindEvaluatesItsSubjects|TestEngine_DeletedSubjectIsWithdrawn|TestResilienceRoute|TestResilienceRouteNamesWhatTheCacheDoesNotHold|TestEvaluatorFindingEvidenceAndProperties|TestSyntheticEventReachesTheEvaluatorAdapter|TestEvaluatorEngineWiring)$' -v ./internal/k8scache/evaluators/ ./internal/compliance/... ./cmd/api/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 19"
   - id: A2
     run: "set -o pipefail && f=products/catalyst/bootstrap/api/internal/k8scache/evaluators/evaluators.go && test \"$(grep -c -F 'NewTicker' \"$f\")\" = 0 && test \"$(grep -c -F 'TickInterval' \"$f\")\" = 0 && test \"$(grep -c -F 'k8scache/evaluators/evaluators.go' scripts/baselines/polling.json)\" = 0 && python3 scripts/check-no-new-polling.py && test \"$(grep -c -x -F 'GET /api/v1/sovereigns/{id}/compliance/resilience compliance.Deps.resilience-fm 2' products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden)\" = 1"
   - id: A3
-    run: "set -o pipefail && m=platform/kyverno-policies/chart/model/checks.yaml && test \"$(grep -c -x -F '  - id: backup-schedule-declared' \"$m\")\" = 1 && test \"$(grep -c -x -F '  - id: backup-recent' \"$m\")\" = 1 && test \"$(grep -c -F 'backup-configured' \"$m\")\" = 0 && test ! -e platform/kyverno-policies/chart/templates/baseline/20-backup-configured.yaml && test ! -e platform/kyverno-policies/chart/tests/fixtures/backup-configured && (cd tools/guards && go run ./cmd/check-compliance-model) && python3 scripts/check-repo-hygiene.py paths"
+    run: "set -o pipefail && m=platform/kyverno-policies/chart/model/checks.yaml && test \"$(grep -c -x -F '  - id: backup-schedule-declared' \"$m\")\" = 1 && test \"$(grep -c -x -F '  - id: backup-recent' \"$m\")\" = 1 && d=\"$(awk '/^  - id: backup-schedule-declared$/{f=1;next} /^  - id: |^[^ ]/{f=0} f' \"$m\")\" && test \"$(printf '%s\\n' \"$d\" | grep -c -x -F -e '    source: evaluator' -e '    axis: resilience' -e '    severity: high')\" = 3 && test \"$(printf '%s\\n' \"$d\" | grep -c -x -F '    mandatory: true')\" = 0 && r=\"$(awk '/^  - id: backup-recent$/{f=1;next} /^  - id: |^[^ ]/{f=0} f' \"$m\")\" && test \"$(printf '%s\\n' \"$r\" | grep -c -x -F -e '    source: evaluator' -e '    axis: resilience' -e '    severity: critical' -e '    mandatory: true')\" = 4 && test \"$(grep -c -F 'backup-configured' \"$m\")\" = 0 && test ! -e platform/kyverno-policies/chart/templates/baseline/20-backup-configured.yaml && test ! -e platform/kyverno-policies/chart/tests/fixtures/backup-configured && (cd tools/guards && go run ./cmd/check-compliance-model) && python3 scripts/check-repo-hygiene.py paths"
   - id: A4
-    run: "set -o pipefail && (cd tests/acceptance/sovereign && go vet ./... && go test -count=1 ./internal/suite/) && n=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^(TestCronGap|TestBackupRecency)$' -v ./internal/suite/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 2 && test \"$(grep -c -F 'RegisterCheck(backupRecencyCheck{kubectl: kube.Region.Run, now: time.Now})' tests/acceptance/sovereign/internal/suite/check_backup_recency.go)\" = 1 && e=\"$(awk '/^- id: CMP-G17$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml)\" && test \"$(printf '%s\\n' \"$e\" | grep -c -x -F -e '  state: required' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_backup_recency.go')\" = 2"
+    run: "set -o pipefail && (cd tests/acceptance/sovereign && go vet ./... && go test -count=1 ./internal/suite/) && n=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^(TestBackupRecency|TestRecentRun)$' -v ./internal/suite/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 2 && f=tests/acceptance/sovereign/internal/suite/check_backup_recency.go && test \"$(grep -c -F 'RegisterCheck(backupRecencyCheck{kubectl: kube.Region.Run, now: time.Now})' \"$f\")\" = 1 && test \"$(grep -c -F 'cronGap' \"$f\")\" = 0 && test \"$(grep -c -F 'recentRun(rows[s.id()], at[key])' \"$f\")\" = 1 && e=\"$(awk '/^- id: CMP-G17$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml)\" && test \"$(printf '%s\\n' \"$e\" | grep -c -x -F -e '  state: required' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_backup_recency.go')\" = 2"
   rollback: revert
   adr: null
   due: null
   budget:
     files: 60
-    lines: 3300
+    lines: 3700
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The evaluator engine of catalyst-api runs on the events of the kinds its evaluators declare and on one timer for the nearest next-change deadline, with no ticker; rule B judges backup-schedule-declared and backup-recent for every StatefulSet, database cluster and Deployment that mounts a claim from the cached backup schedules and their runs; route R14 lists the schedules and the storage locations; the annotation policy backup-configured is deleted, and gate check CMP-G17 is required.
 - id: CMP-113
@@ -32718,7 +32734,7 @@ packages:
   size: M
   lane: CONTRACTS
   depends_on: [BSS-107]
-  after: [FND-011, CLD-114, SEC-205, NET-032, NET-081, NET-170, NET-195, NET-227, SVC-040, CTL-130, CTL-420, BSS-141, AIP-041, AIP-115, AIP-170, AIP-171, AIP-202, INF-160]
+  after: [FND-011, CLD-114, SEC-205, NET-032, NET-081, NET-170, NET-195, NET-227, SVC-040, CTL-122, CTL-130, CTL-420, BSS-141, AIP-041, AIP-115, AIP-170, AIP-171, AIP-202, INF-160]
   touches:
   - core/controllers/organization/internal/gitops/manifests.go
   - core/controllers/organization/internal/controller/organization_controller.go
