@@ -346,7 +346,7 @@ func TestScriptCountsItsRetriesInTheBudgetOfTheJob(t *testing.T) {
 	if code != 0 || n != "3" {
 		t.Fatalf("exit %d after %s call(s), want 0 after 3\n%s", code, n, errs)
 	}
-	if b, err := os.ReadFile(account); err != nil || strings.Count(string(b), "\n") != 2 { // #nosec G304 -- the test's own account
+	if b, err := os.ReadFile(account); err != nil || strings.Count(string(b), "\n") != 2 { //nolint:gosec // G304: the path is the test's own account under its temp folder
 		t.Errorf("the account under RUNNER_TEMP holds %q (%v), want one line for each of the 2 retries", b, err)
 	}
 
