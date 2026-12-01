@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T00:00:03Z` |
+| Last refreshed | `2026-12-01T00:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:00 | [#9400](https://github.com/openova-io/openova/pull/9400) | #9396 | feat(model-gateway): the back end upstream, model access thr |
 | 2026-11-30T23:20 | [#9398](https://github.com/openova-io/openova/pull/9398) | #7087 | docs(ledger): plan update |
 | 2026-11-30T23:40 | [#9397](https://github.com/openova-io/openova/pull/9397) | #9394 | chore: retire the shell verifier and point the documents at  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T15:39 | [#9358](https://github.com/openova-io/openova/pull/9358) | #9355 | feat(openbao): the policies, auth roles, PKI roles and trans |
 | 2026-11-30T14:59 | [#9357](https://github.com/openova-io/openova/pull/9357) | fix(ci): the machine image of the local pack builds when the |  |
 | 2026-11-30T19:28 | [#9356](https://github.com/openova-io/openova/pull/9356) | #9351 | feat(compliance): scanner kinds in the cache; vulnerabilitie |
-| 2026-11-30T14:36 | [#9354](https://github.com/openova-io/openova/pull/9354) | #7087 | docs(ledger): plan update |
 
 ---
 
