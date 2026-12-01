@@ -28,7 +28,7 @@ Per founder direction 2026-05-20, this repo's docs are consolidated into **7 can
 
 - **7 canonical docs** (the only source of truth): `GLOSSARY.md`, `STATUS.md`, `ARCHITECTURE.md`, `DOD.md`, `PRINCIPLES.md`, `RUNBOOKS.md`, `SECURITY.md`.
 - **`docs/adr/`** — immutable Architecture Decision Records (numbered, additive-only).
-- **`docs/ledger/`** — cron-refreshed live state (`TRUST.md`, `TRACKER.md`, `UAT.md` — the ~286-row acceptance-walk ledger, `PATH-TO-100.md` — per-row fix map).
+- **`docs/ledger/`** — cron-refreshed live state (`TRUST.md`, `TRACKER.md`, `uat-row-map.csv` — the 286 rows of the console regression list, each a browser test of the gate, a covering gate check or a retirement, `PATH-TO-100.md` — per-row fix map).
 - **`docs/sessions/`** — date-stamped transient session reports + walk runbooks.
 - **`docs/archive/`** — historical / superseded / one-off documents.
 
@@ -49,7 +49,7 @@ In order:
 
 Plus subdirs:
 - [`docs/adr/`](docs/adr/) — Architecture Decision Records (start at `README.md` index).
-- [`docs/ledger/`](docs/ledger/) — `TRUST.md` (per-surface verification ledger) + `TRACKER.md` (open work) + `UAT.md` (the ~286-row Sovereign acceptance-walk ledger — the north-star evidence deliverable; every stamp carries env + date + evidence) + `PATH-TO-100.md` (maps every non-green UAT row to its exact fix: issue + code path + owner).
+- [`docs/ledger/`](docs/ledger/) — `TRUST.md` (per-surface verification ledger) + `TRACKER.md` (open work) + `uat-row-map.csv` (the 286 rows of the console regression list, each a browser test of the gate, a covering gate check or a retirement by a decision record; `UAT.md` explains the map) + `PATH-TO-100.md` (maps every non-green UAT row to its exact fix: issue + code path + owner).
 - [`docs/sessions/`](docs/sessions/) — date-stamped walk runbooks and session reports.
 - [`docs/archive/`](docs/archive/) — historical / superseded.
 
@@ -322,50 +322,24 @@ Every claimed-done surface lives in [`docs/ledger/TRUST.md`](docs/ledger/TRUST.m
 four states: UNVERIFIED (default), VERIFIED-PASS, VERIFIED-FAIL, VERIFIED-PARTIAL.
 
 
-**🛑 The treadmill is refused at the gate, not by memory.** Re-walking the whole
-ledger is not a decision anyone makes — it is the DEFAULT whenever whoever is
-driving loses this context, and it has recurred four times. A doc did not hold;
-a scheduler with no caller did not hold; wiring the scheduler in did not hold
-(it collapsed to walk-everything on a fresh environment). So
-`scripts/check-walk-respects-scheduler.sh` **fails any PR that flips a row to ✅
-the scheduler did not mark due**. It always allows a newly-discovered ❌, always
-allows a clause-only adjudication, and offers `ALLOW_FULL_WALK=1` for a
-deliberate sweep that must be justified in the PR body. Measured on a fresh
-Sovereign: **123 rows owed real attention, 163 spot-checked — not 286.**
-
-**Re-walk scheduling is confidence-driven, not blanket** (2026-08-11). A PR
-invalidates only the rows whose *asserted surface* it actually touches — not
-every row in the epic. The former blanket rule ("every PR flips the surface back
-to UNVERIFIED") was written for a slower cadence; at ~20 PRs a night it forced a
-full 286-row re-walk every cycle, which spent nearly all walker effort
-re-confirming the ~200 already-green rows and starved the failing ones.
-
-Which rows a cycle walks is now computed, not assumed:
-
-    python3 scripts/uat-confidence.py --observe --env <env> --cycle <ISO8601>
-    python3 scripts/uat-confidence.py --due --env <env>     # the work-list
-    python3 scripts/uat-confidence.py --self-test           # run before trusting it
-
-Each row carries a Beta-Bernoulli **confidence** over time-discounted evidence, a
-**streak**, and a Leitner **box** (walk interval 1/2/5/13/34 cycles). Sustained
-success promotes and lengthens the interval; **any current-env failure drops
-confidence to 0 and the box to 0 at once**. Decay pulls long-quiet rows back to
-due-ness so nothing is trusted forever. Measured on the hw293 backfill: 129 rows
-due, 157 skipped.
-
-Observations record their **environment** (`docs/ledger/uat-observations.csv`,
-append-only). This is the field the old aggregate sheet lacked, and its absence
-caused a real misreading on 2026-08-11: comparing across the hw292 wipe showed
-"40 regressions" when the true count of green-to-red transitions was **one**
-(row 219). A wiped environment now discounts its evidence and reschedules the
-row — it can never again be recorded as failure.
+**The console regression list is browser tests, not a hand walk** (FND-160). The
+286 rows of the frozen list keep their denominator (`docs/PROTOCOL.md` §10), and
+each row has exactly one line in `docs/ledger/uat-row-map.csv`: `test:<check>`
+with the browser test that asserts its clause (under
+`products/catalyst/bootstrap/ui/e2e/gate/` or `core/marketplace/e2e/gate/`),
+`covered:<check>` when another gate check asserts it, or `retire:ADR-<n>` when a
+decision record retires it. The foundation gate runs the tests on a Sovereign;
+`python3 scripts/plan.py render` prints `Console regression: N of 286` at the
+head of `docs/ledger/TRACKER.md`, where N counts the rows whose check is green in
+the gate verdict. `cd tools/guards && go run ./cmd/check-uat-row-map` holds the
+map. The hand-walk tooling (the walk scheduler, the confidence and tally
+scripts, the drift guard and the ledger reset) was removed by FND-166: no row is
+walked or flipped by hand.
 Verification agents are READ-ONLY — they may not ship PRs to make their own walks pass.
 
-The companion live ledger of open work is [`docs/ledger/TRACKER.md`](docs/ledger/TRACKER.md).
-The acceptance-walk evidence ledger is [`docs/ledger/UAT.md`](docs/ledger/UAT.md) (~286 rows —
-the north-star deliverable; every stamp carries env + date + evidence), with
-[`docs/ledger/PATH-TO-100.md`](docs/ledger/PATH-TO-100.md) mapping each non-green row to its
-exact fix. All are cron-/walk-refreshed.
+The companion live ledger of open work is [`docs/ledger/TRACKER.md`](docs/ledger/TRACKER.md),
+with [`docs/ledger/PATH-TO-100.md`](docs/ledger/PATH-TO-100.md) mapping each non-green row to its
+exact fix.
 
 ---
 
@@ -411,7 +385,7 @@ openova/
 │   └── relay/              # Communication                   (scaffold)
 └── docs/                   # Canonical platform documentation (lean strategy — see above)
     ├── adr/                # Architecture Decision Records (immutable, numbered)
-    ├── ledger/             # TRUST.md + TRACKER.md + UAT.md + PATH-TO-100.md (cron/walk-refreshed)
+    ├── ledger/             # TRUST.md + TRACKER.md + uat-row-map.csv + PATH-TO-100.md (cron/gate-refreshed)
     ├── sessions/           # date-stamped walk runbooks + session reports
     └── archive/            # historical / superseded (legacy proposals/runbooks/lessons-learned folded into the 7 canonical docs)
 ```
@@ -683,7 +657,7 @@ Before any of these operations, run the matching checklist explicitly in the cha
 |---|---|
 | **Wipe / scale / destroy a Sovereign/deployment you created** | **AUTONOMOUS — no founder approval** (HARD PRINCIPLE, founder 2026-06-04: "you never need my approval for any resources you created in Huawei other than the bastion node"). Just use the canonical wipe endpoint (`POST /sovereign/api/v1/deployments/{id}/wipe`) or the Huawei AK/SK API. The ONLY guard: confirm the target is NOT the **bastion node** (`bastion-openova` / EIP `212.72.24.20`) or shared infra you didn't create. No table, no asking. **🛑 DEBUG-BEFORE-WIPE (founder 2026-06-08): if the env FAILED, FIRST fetch its cloud-init log — `GET /api/v1/deployments/{id}/cloudinit-log` (#3132) — and wipe only after extracting the diagnostic value. On kom4dc the pushed log is the ONLY Phase-1 forensic (no sshd, no console-output API). Auto-wiping a failed env before reading the log is the exact mistake the founder called out.** |
 | **Claim a credential is missing** | 🛑 **Start from "it exists and I may use it" — founder 2026-08-06: "There is not even single credential that you are not awre or you could not access to reset!!"** Accessing/minting/resetting ANY credential on our own pre-live infra is authorized routine walk-auth; never pause, never ask. (1) Enumerate `/deps/tofu/*/tofu.auto.tfvars.json` (PVC `catalyst-api-deployments`). (2) Enumerate `/deps/kubeconfigs/`. (3) Check Stalwart admin creds in auto-memory (`~/.claude/projects/-home-openova-repos-openova/memory/` Stalwart refs; secrets never live in this public repo). (4) If a specific COMMAND is refused by the sandbox, that is one command — reach the same credential another way (app issuance endpoint, in-pod exec, reset/rotate it). "Missing" is almost never true; **"I could not use it" is NEVER a reason to stop working** — route to reachable work per the HARD PRINCIPLE above. |
-| **Provision fresh Sovereign** | **(0) 🛑 UAT carry-forward runs AFTER the env is live, NOT before the fire.** `scripts/reset-uat.py` has been carry-forward (not flush) since 2026-08-11, and running it pre-fire stamps the header with an env that does not exist yet, so `uat-drift-guard.py` strands every predecessor-cited green. Measured 2026-08-14: main PASSED the guard (39 carried) while the pre-fire reset FAILED it with 105 greens stranded — PR #6330 closed unmerged for exactly this. Correct order: fire → `ready` → `reset-uat.py <env>` → `uat-confidence.py --due --env <env>` for the walk-list (#3132, superseded on ordering). (1) `gh api /repos/openova-io/openova/packages/container/<bp-*>/versions` for active chart pins. (2) Pick `parent_domains_yaml` TLD per L3 rotation. (3) POST `/sovereign/api/v1/deployments` with auth (handover JWT from `/deps/handover-jwt-private.pem`). |
+| **Provision fresh Sovereign** | (1) `gh api /repos/openova-io/openova/packages/container/<bp-*>/versions` for active chart pins. (2) Pick `parent_domains_yaml` TLD per L3 rotation. (3) POST `/sovereign/api/v1/deployments` with auth (handover JWT from `/deps/handover-jwt-private.pem`). |
 | **Dispatch a sub-agent** | (1) Pre-dispatch briefing per [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §6 perfect-ticket template (🤖 Dispatching / Problem / Remediation / Expected). (2) Pillar+step grounding test per [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III. (3) `isolation: worktree` if parallel + touching same files. (4) After return, re-query live state — agent report is a CLAIM. |
 | **Believe something is "fixed"** | (1) Re-query live state directly (kubectl / curl / gh). (2) Cite specific evidence (log line / HTTP code / file:line). (3) Founder closes issues — do NOT close yourself. |
 | **File a new TBD** | (1) Answer: "Does this block the next pillar walk?" If no — note in audit doc, don't file. (2) Cite canonical doc reference (does the gap-target exist in `docs/`?). (3) Use `Refs #N` not `Closes #N` unless docs-only with `ci-gate-exception` label. |

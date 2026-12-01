@@ -11,7 +11,7 @@ markers and the wrong reports on origin/main, and the remote branches wp/<ID>) a
     python3 scripts/plan.py parallel A B               "yes", or "no: <reason>"
     python3 scripts/plan.py batch --max N [--lane L]   at most N ready packages that may all run together
     python3 scripts/plan.py claim-check ID             "keep" or "yield", after the branch wp/<ID> was pushed
-    python3 scripts/plan.py render                     writes docs/ledger/TRACKER.md
+    python3 scripts/plan.py render                     writes docs/ledger/TRACKER.md, headed by "Console regression: N of 286"
     python3 scripts/plan.py --self-test                the built-in cases; every rule is shown to be able to fail
 
 Each of these commands runs "git fetch origin --prune" first unless --no-fetch is given.
@@ -741,9 +741,10 @@ class Model:
         """yield when another package in progress may not run beside this one and has the smaller id; else keep."""
         return "yield" if any(j < i and self.why_not(i, j) for j in self.in_progress() if j != i) else "keep"
 
-    def tracker(self, verdict_text):
+    def tracker(self, verdict_text, regression_line):
         fence = "`" * 3
-        out = ["# Plan tracker", "", "Written by `python3 scripts/plan.py render` from `%s` and the repository. Do not edit it by hand." % PLAN, ""]
+        out = ["# Plan tracker", "", "Written by `python3 scripts/plan.py render` from `%s` and the repository. Do not edit it by hand." % PLAN, "",
+               regression_line, ""]
         for wave in WAVES:
             rows = [i for i in self.order if self.pk[i]["wave"] == wave and not self.pk[i]["dropped"]]
             if not rows:
@@ -752,6 +753,25 @@ class Model:
             out += ["| %s | %s | %s | %s |" % (i, self.pk[i]["title"].replace("|", "\\|"), " ".join(filter(None, (self.state(i), self.proof(i)))), self.pk[i]["lane"]) for i in rows]
             out.append("")
         return "\n".join(out + ["## Gate verdict", "", fence + "text", verdict_text.strip("\n"), fence, ""])
+
+
+ROW_MAP = "docs/ledger/uat-row-map.csv"
+VERDICT_ROW = re.compile(r"^([A-Z]{3}-G[0-9]{2})\s+\S+\s+\S+\s+(green|not-green)(\s|$)")
+
+
+def regression(map_text, verdict_text, code):
+    """The console regression line of render. The denominator is every row of the row map (a line that is not a comment); a row
+    counts when it is test:<check> or covered:<check> and the gate verdict says the check is green. A retire:ADR-<n> row stays in
+    the denominator and does not count. A row map that cannot be read, or a verdict that failed or names no check, counts nothing."""
+    if map_text is None:
+        return "Console regression: not counted, %s cannot be read" % ROW_MAP
+    green = {m.group(1): m.group(2) == "green" for m in map(VERDICT_ROW.match, verdict_text.split("\n")) if m}
+    if code != 0 or not green:
+        return "Console regression: not counted, the gate verdict exited with code %d and named %d checks" % (code, len(green))
+    rows = [ln.split(",")[1].strip().split(":", 1) if ln.count(",") else [""] for ln in map_text.splitlines() if not ln.startswith("#")]
+    n = sum(1 for r in rows if len(r) == 2 and r[0] in ("test", "covered") and green.get(r[1], False))
+    return "Console regression: %d of %d (rows of %s whose check is green in the gate verdict; %d retired by a decision record)" % (
+        n, len(rows), ROW_MAP, sum(1 for r in rows if r[0] == "retire"))
 
 
 # ---------------------------------------------------------------------------------------------- the pull request
@@ -1183,9 +1203,15 @@ def cmd_claim_check(root, a):
 def cmd_render(root, a):
     m = open_model(root)
     r = subprocess.run([sys.executable, GATE_TOOL, "verdict"], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    text = "%s\n(python3 %s verdict: exit code %d)" % (r.stdout.decode("utf-8", "replace").strip("\n"), GATE_TOOL, r.returncode)
+    out = r.stdout.decode("utf-8", "replace").strip("\n")
+    try:
+        with open(os.path.join(root, ROW_MAP), encoding="utf-8") as fh:
+            map_text = fh.read()
+    except OSError:
+        map_text = None
+    text = "%s\n(python3 %s verdict: exit code %d)" % (out, GATE_TOOL, r.returncode)
     with open(os.path.join(root, TRACKER), "w", encoding="utf-8") as fh:
-        fh.write(m.tracker(text))
+        fh.write(m.tracker(text, regression(map_text, out, r.returncode)))
     print("wrote %s" % TRACKER)
     return 0
 
@@ -1672,9 +1698,28 @@ def test_repository(t):
         put("%s/XXX-001.md" % TICKETS, text)
         good = t_plan(t_pkg("XXX-001", **{k: entry[k] for k in ("title", "ticket_rev", "lane", "type", "size", "touches", "precondition", "acceptance")}))
         t.ok(validate(good, t_gates(), lambda i: True, ticket_linter(work, good, tool)) == [], "repository: a ticket file that keeps the rules of scripts/ticket-lint.py passes validate")
-        text = m.tracker("no verdict")
-        t.ok({"| AAA-001 | A title | merged | RAILS |", "| AAA-003 | A title | merged (check not yet green: AAA-G01) | RAILS |"} <= set(text.split("\n")) and text.endswith("## Gate verdict\n\n%stext\nno verdict\n%s\n" % ("`" * 3, "`" * 3)),
-             "render: one table row per package with its state, then the gate verdict")
+        text = m.tracker("no verdict", "Console regression: 3 of 4 (a line)")
+        t.ok({"| AAA-001 | A title | merged | RAILS |", "| AAA-003 | A title | merged (check not yet green: AAA-G01) | RAILS |"} <= set(text.split("\n")) and text.endswith("## Gate verdict\n\n%stext\nno verdict\n%s\n" % ("`" * 3, "`" * 3))
+             and text.split("\n")[4] == "Console regression: 3 of 4 (a line)",
+             "render: the console regression line under the title, one table row per package with its state, then the gate verdict")
+
+
+def test_regression(t):
+    rows = "# row,disposition[,test file]\n1,test:AAA-G01,a.spec.ts\n2,covered:AAA-G01\n3,test:AAA-G02,b.spec.ts\n4,covered:AAA-G03\n5,retire:ADR-0001\n"
+    verdict = ("AAA-G01  required       running  green      PASS in 2 of 2 records of the pair, candidate c1\n"
+               "AAA-G02  expected-fail  running  not-green  pass rule 3: FAIL in r1.json\n"
+               "AAA-G03  required       fresh    not-green  pass rule 2: no valid pair\n")
+    tail = " (rows of %s whose check is green in the gate verdict; 1 retired by a decision record)" % ROW_MAP
+    t.ok(regression(rows, verdict, 0) == "Console regression: 2 of 5" + tail,
+         "render: the console regression counts the test and covered rows whose check is green, of every row of the row map")
+    t.ok(regression(rows, verdict.replace("not-green  pass rule 3", "green      unexpected pass"), 0) == "Console regression: 3 of 5" + tail,
+         "render: a row whose check turns green counts; the count can fail")
+    t.ok(regression(rows, verdict.replace("AAA-G03", "AAA-G09").replace("not-green  pass rule 2", "green      PASS"), 0) == "Console regression: 2 of 5" + tail,
+         "render: a row whose check the verdict does not name does not count")
+    t.ok(regression(rows, verdict, 1) == "Console regression: not counted, the gate verdict exited with code 1 and named 3 checks"
+         and regression(rows, "note: no record\n", 0) == "Console regression: not counted, the gate verdict exited with code 0 and named 0 checks",
+         "render: a verdict that failed or names no check counts nothing; the rule can fail")
+    t.ok(regression(None, verdict, 0) == "Console regression: not counted, %s cannot be read" % ROW_MAP, "render: a row map that cannot be read counts nothing")
 
 
 def test_check_pr(t):
@@ -1936,7 +1981,7 @@ def test_pull_request(t):
 
 def self_test():
     t = Cases()
-    for test in (test_validate, test_state, test_parallel, test_record_files, test_ready, test_repository, test_check_pr, test_run, test_pull_request):
+    for test in (test_validate, test_state, test_parallel, test_record_files, test_ready, test_repository, test_regression, test_check_pr, test_run, test_pull_request):
         test(t)
     print("self-test: %d cases, %d failed" % (t.count, t.bad))
     return 1 if t.bad else 0
