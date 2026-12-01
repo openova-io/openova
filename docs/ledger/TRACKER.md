@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T02:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-01T02:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
+| 2026-12-01T02:15 | [#9413](https://github.com/openova-io/openova/pull/9413) | #9411 | chore: remove kubectl and helm from the API image (CTL-032) |
 | 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:10 | [#9410](https://github.com/openova-io/openova/pull/9410) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:34 | [#9409](https://github.com/openova-io/openova/pull/9409) | #9408 | feat(controllers): add the Organization intent path, its Kus |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T19:25 | [#9373](https://github.com/openova-io/openova/pull/9373) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:54 | [#9371](https://github.com/openova-io/openova/pull/9371) | #7087 | docs(ledger): plan update |
 | 2026-11-30T18:39 | [#9369](https://github.com/openova-io/openova/pull/9369) | #7087 | docs(ledger): plan update |
-| 2026-11-30T17:14 | [#9367](https://github.com/openova-io/openova/pull/9367) | #7087 | docs(ledger): plan update |
 
 ---
 
