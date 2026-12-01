@@ -7,8 +7,9 @@
 #
 # Two jobs:
 #   cluster     - k3d with the k3s version the Sovereigns pin, Flux installed
-#                 from the same v2.4.0 install.yaml cloud-init applies, a base
-#                 of six trivial HelmReleases (three labelled) under one Flux
+#                 from the same v2.8.8 install.yaml cloud-init applies (its
+#                 checksum checked), a base of six trivial HelmReleases (three
+#                 labelled) under one Flux
 #                 Kustomization with prune: true. Patch on, patch off, three
 #                 rings off, patch off again, and the patch applied from Git by
 #                 a parent Kustomization that runs variable substitution.
@@ -29,9 +30,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  FLUX_VERSION: "2.4.0"
+  FLUX_VERSION: "2.8.8"
+  # sha256 of the v2.8.8 install.yaml, the line "install.yaml" of the release's
+  # flux_2.8.8_checksums.txt (CTL-620 re-run: the Flux and k3s the tree pins).
+  FLUX_INSTALL_SHA256: cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61
   K3D_VERSION: v5.7.4
-  K3S_IMAGE: rancher/k3s:v1.31.4-k3s1
+  K3S_IMAGE: rancher/k3s:v1.33.13-k3s2
 
 jobs:
   cluster:
@@ -75,11 +79,11 @@ jobs:
           kubectl get svc -A -o jsonpath='{range .items[*]}{.metadata.namespace}/{.metadata.name} {.spec.type}{"\n"}{end}'
           kubectl get nodes -o wide
 
-      - name: Install Flux (the v2.4.0 install.yaml cloud-init applies)
+      - name: Install Flux (the v2.8.8 install.yaml cloud-init applies)
         run: |
           set -euo pipefail
           curl -fsSL "https://github.com/fluxcd/flux2/releases/download/v${FLUX_VERSION}/install.yaml" -o "$RUNNER_TEMP/flux-install.yaml"
-          sha256sum "$RUNNER_TEMP/flux-install.yaml"
+          echo "${FLUX_INSTALL_SHA256}  $RUNNER_TEMP/flux-install.yaml" | sha256sum -c -
           kubectl apply -f "$RUNNER_TEMP/flux-install.yaml"
           kubectl -n flux-system wait deploy --all --for=condition=Available --timeout=300s
           kubectl -n flux-system get deploy -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.spec.template.spec.containers[0].image}{"\n"}{end}'
