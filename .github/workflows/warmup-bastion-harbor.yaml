@@ -35,8 +35,10 @@
 # tag exists only as a Kustomization `images: newTag` (slot 12b's
 # sovereign-ops), so the release candidate pinned two images the origin
 # lacked. Added to that list: the first-party images an Organization installs
-# later (the `repository:`/`tag:` pins of platform/** and products/**
-# values.yaml, quoted or not) and the just-pushed catalyst SHA tags passed by
+# later (the image blocks of platform/** and products/** values.yaml, quoted
+# or not, each read by scripts/values-image-pins.sh from its own keys: a digest
+# as <repository>@<digest>, a tag as <repository>:<tag>, never the tag of
+# another block) and the just-pushed catalyst SHA tags passed by
 # catalyst-build. A run started by hand warms the list of one ref.
 #
 # The copy IS the copy of the sovereignty-cutover 03-harbor-prewarm Job: its
@@ -173,6 +175,8 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
           helm version --short
           sh openova-workflow/scripts/cutover-copy-functions.sh openova-workflow/platform/self-sovereign-cutover/chart >"${RUNNER_TEMP}/copy-functions.sh"
+          # The reader of the values pins, like the copy, from this workflow's own commit.
+          cp openova-workflow/scripts/values-image-pins.sh "${RUNNER_TEMP}/values-image-pins.sh"
           mkdir -p "${RUNNER_TEMP}/skopeo"
           sh -c '. "$1"; skopeo_fetch "$2" "[warmup]"' sh "${RUNNER_TEMP}/copy-functions.sh" "${RUNNER_TEMP}/skopeo"
           echo "${RUNNER_TEMP}/skopeo" >>"${GITHUB_PATH}"
@@ -248,13 +252,21 @@ jobs:
           # ImagePullBackOff / cold-pull on fresh kom4dc provs (anon proxy-ghcr
           # 404s private packages → node cold-pulls DIRECT from ghcr → 15-min
           # FirstSeenTimeout, and the live omantel.biz pg-driver 20-min stall).
-          # Warm them too, DATA-DRIVEN from each component chart's pinned
-          # `repository:`/`tag:` (NOT a hardcoded list that rots — the deploy-bot /
-          # blueprint-release bump these tags, this tracks them). For every
-          # `repository: ghcr.io/openova-io/openova/X` (quoted or not) we take the
-          # FIRST `tag:` that follows it in the same image block; empty / "latest" /
-          # *placeholder* tags are skipped (unwarmable / non-pinned). These are the
-          # images an Organization installs later; the fresh install's are above.
+          # Warm them too, DATA-DRIVEN from each component chart's pinned image
+          # blocks (NOT a hardcoded list that rots — the deploy-bot /
+          # blueprint-release bump these pins, this tracks them). Every block of a
+          # `repository: ghcr.io/openova-io/openova/X` (quoted or not) is read by
+          # scripts/values-image-pins.sh from the keys of that block only: a
+          # `digest:` gives X@<digest> (with a `tag:` too: step 03's #4955 rule,
+          # the digest is the reference), a `tag:` alone X:<tag>; empty / "latest" /
+          # *placeholder* tags are skipped (unwarmable / non-pinned), and a block
+          # with neither key is an error by name: its file's other pins are pushed,
+          # then this step fails. Until 1 Dec 2026 this was a pattern that took the
+          # FIRST `tag:` after the repository line wherever it stood: the meter of
+          # bp-model-gateway, pinned by digest only, took the tag of the proxy image
+          # below it (v1.7.0), a tag ghcr never had, and every warm-up failed. These
+          # are the images an Organization installs later; the fresh install's are
+          # above.
           #
           # A chart whose Blueprint (the nearest blueprint.yaml above its
           # values.yaml) the catalogue seed marks unlisted (spec.visibility of
@@ -267,7 +279,7 @@ jobs:
           # a copy of it that fails still fails this step.
           unlisted="$(awk '/^---/ { m = 0; n = "" } /^metadata:/ { m = 1; next } m && /^  name:/ { n = $2; m = 0 } /^  visibility:[[:space:]]*unlisted[[:space:]]*$/ && n != "" { print n }' openova-src/products/catalyst/chart/templates/catalog-seed/blueprints.yaml 2>/dev/null || true)"
           kit="$(sed -n 's/^[[:space:]]*chart:[[:space:]]*\(bp-[A-Za-z0-9._-]*\)[[:space:]]*$/\1/p' openova-src/clusters/_template/bootstrap-kit/*.yaml 2>/dev/null || true)"
-          compfile="$(mktemp)"
+          compfile="$(mktemp)"; pins_failed=0
           # The files by find, not grep --include (GNU only): the same set on the
           # runner, and the step also runs as written under busybox (the copier
           # of tests/hermetic/provider-package-copy).
@@ -284,7 +296,10 @@ jobs:
               echo "[warmup] skip the pins of ${f#openova-src/}: ${bp} is unlisted in the catalogue and no HelmRelease of the bootstrap kit installs it"
               continue
             fi
-            awk 'match($0, /repository:[[:space:]]*["'"'"']?ghcr\.io\/openova-io\/openova\/[A-Za-z0-9._\/-]+/) { line=substr($0, RSTART, RLENGTH); sub(/^.*repository:[[:space:]]*["'"'"']?/, "", line); repo=line; have=1; next } have && match($0, /^[[:space:]]*tag:[[:space:]]*/) { t=$0; sub(/^[[:space:]]*tag:[[:space:]]*/, "", t); gsub(/["'"'"']/, "", t); sub(/[[:space:]]*#.*$/, "", t); gsub(/[[:space:]]/, "", t); if (t != "" && t != "latest" && t !~ /placeholder/) { print repo ":" t } have=0 }' "$f" >>"${compfile}"
+            if ! sh "${RUNNER_TEMP}/values-image-pins.sh" "$f" >>"${compfile}"; then
+              echo "::error title=warmup list::${f#openova-src/}: an image block of a first-party repository could not be read (named above); the other pins are pushed, then this step fails"
+              pins_failed=1
+            fi
           done
           components="$(cat "${compfile}"; rm -f "${compfile}")"
 
@@ -297,7 +312,7 @@ jobs:
           count=$(printf '%s\n' "${images}" | sed '/^$/d' | wc -l | tr -d ' ')
           if [ "${count}" -eq 0 ]; then
             echo "::warning::No openova-io images resolved from chart render — nothing to warm."
-            exit "${list_failed}"
+            exit $((list_failed | pins_failed))
           fi
           echo "[warmup] ${count} image(s) to push into ${HARBOR_HOST}/${HARBOR_PROJECT}:"
           printf '%s\n' "${images}"
@@ -369,6 +384,12 @@ jobs:
           # are pushed, the install's own are not, and that is a failure.
           if [ "${list_failed}" -ne 0 ]; then
             echo "::error title=warmup list::the first-party images of the fresh install were not pushed: their list could not be built (see the start of this step); ${ok} image(s) that do not depend on it were pushed"
+            exit 1
+          fi
+          # An image block of a values.yaml that could not be read: its image is
+          # not pushed (never a guessed ref), the others are, and that is a failure.
+          if [ "${pins_failed}" -ne 0 ]; then
+            echo "::error title=warmup list::an image block of a values.yaml could not be read (see the start of this step): its image was not pushed; ${ok} image(s) were"
             exit 1
           fi
           [ "${fail}" -eq 0 ] || exit 1
