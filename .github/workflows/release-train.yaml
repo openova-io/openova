@@ -1,0 +1,525 @@
+name: release-train
+
+# The flight workflow (FND-141): one flight is one fresh installation of a candidate, made in the order of
+# docs/RUNBOOKS.md sections 0.7 and 0.8, each job fail-closed and never retried. Its one rule: everything that can
+# refuse the fire is checked before the wipe, and after the wipe only the leftover sweep and the fire of the body
+# stored before it run.
+#   cut      the rules of a flight (the deployment to wipe, the maintenance window, at most one a week, stage_exit),
+#            the candidate rc/<id> (cut from the head of main, or the one given; verified) and the cloud-init size gate
+#            on it, whose worst-case surfaces and limits go into the summary. On a resume: the flight it continues.
+#   flight   before the wipe: the complete fire body and the nodes it requests, the certificate budget, the tools,
+#            the variables document of the standing deployment kept, one cloud listing with it (its shape and the
+#            headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate,
+#            the cloud-init log of the deployment stored sealed, or the mothership's answer that it holds none (debug
+#            before wipe; any other answer refuses), and the stored flight (the body and the sealed document, signed);
+#            then the wipe in the maintenance window, its end, the sweep and the fire of the stored body. A failure after
+#            the wipe, or a wipe call not answered 202 after which the deployment reads wiping or wiped, ends with one
+#            line that names the resume call.
+#   ready    the deployment is ready (else its cloud-init log is stored sealed and the next step named), and the gate's
+#            region kubeconfigs (set by hand) name it.
+#   gate     foundation-gate.yaml in parent execution.   verdict: the verdict table of main.
+# The tools are this workflow's commit (the one cut self-tests); the product is the candidate rc/<id>, whose tree the
+# size gate, pre-flight check 7 (its images) and the nodes requested (its provider module) read.
+# The weekly run fires nothing: it fails when a flight is due (a first-boot file changed since the candidate of the
+# standing deployment, which is 7 days old or older).
+# Secrets of the environment gate: CATALYST_MOTHERSHIP_KEY (PEM) and ACCEPTANCE_PARENT_KUBECONFIG (FND-079), whose use
+# scripts/check-gate-parent-access.py keeps to the workflows of its list.
+
+on:
+  workflow_dispatch:
+    inputs:
+      wipe_existing:
+        description: The deployment the flight wipes (the one live deployment, or a failed install none replaced). On a resume, the deployment its flight wiped.
+        required: true
+      candidate_id:
+        description: The candidate rc/<id> to install. Empty means a new candidate cut from the head of main (with stage_exit, the standing candidate). A resume names the candidate of its flight.
+        default: ''
+      stage_exit:
+        description: The second flight of the standing candidate in a row, at the exit of a stage.
+        type: boolean
+        default: false
+      resume:
+        description: Continue the flight that wiped wipe_existing and installed nothing (repeats the sweep, fires the body it stored).
+        type: boolean
+        default: false
+  schedule:
+    - cron: '0 20 * * 4' # once a week, at the start of the weekend's maintenance window (Friday 00:00 Muscat time)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+
+# TRAIN_PROVISION_REQUEST is merged into the fire body, each of its regions into the region at its place: 5 workers per
+# region, the size of every fresh installation the records on main hold (3 workers block pods on Insufficient cpu).
+env:
+  TRAIN_CAPABILITIES: multi-region
+  TRAIN_PROVISION_REQUEST: |
+    {
+      "enableSharedPostgres": true,
+      "qaTestEnabled": false,
+      "fireCutoverOnHandover": true,
+      "regions": [{"workerCount": 5}, {"workerCount": 5}]
+    }
+
+jobs:
+  cut:
+    name: the rules of a flight, the candidate and its cloud-init size
+    runs-on: ubuntu-latest
+    environment: gate
+    timeout-minutes: 90
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+      pull-requests: read
+    outputs:
+      fly: ${{ steps.size.outputs.fly }}
+      candidate_id: ${{ steps.candidate.outputs.id }}
+      commit: ${{ steps.candidate.outputs.commit }}
+      wipe_id: ${{ steps.target.outputs.id }}
+      wipe_fqdn: ${{ steps.target.outputs.fqdn }}
+      label: ${{ steps.target.outputs.label }}
+      standing_commit: ${{ steps.records.outputs.commit }}
+      installs: ${{ steps.records.outputs.installs }}
+      stored_body: ${{ steps.stored.outputs.body }}
+      stored_vars: ${{ steps.stored.outputs.vars }}
+      stored_sig: ${{ steps.stored.outputs.sig }}
+      capabilities: ${{ steps.size.outputs.capabilities }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: Install PyYAML, PyJWT and yq
+        run: |
+          pip install --quiet pyyaml pyjwt cryptography
+          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+      - name: Self-test of the lifecycle script (no network)
+        run: bash scripts/sovereign-lifecycle.sh --self-test
+      - name: The fresh installation of the standing deployment and the flights of its candidate in a row, from the records on main
+        id: records
+        env:
+          K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
+          WIPE: ${{ inputs.wipe_existing }}
+        run: |
+          set -euo pipefail
+          # The weekly run names no deployment: the record is the one of the standing deployment, read on the owner's list.
+          if [ -z "$WIPE" ]; then
+            if [ -z "$K" ]; then echo "::error::the secret CATALYST_MOTHERSHIP_KEY of the environment gate is not set"; exit 2; fi
+            umask 077; export CATALYST_MOTHERSHIP_KEY="$RUNNER_TEMP/records.pem"; trap 'rm -f "$CATALYST_MOTHERSHIP_KEY"' EXIT
+            printf '%s\n' "$K" > "$CATALYST_MOTHERSHIP_KEY"
+          fi
+          rec="$(bash scripts/sovereign-lifecycle.sh record "$WIPE")"; read -r bid bcommit bcreated installs <<< "$rec"
+          { echo "candidate_id=$bid"; echo "commit=$bcommit"; echo "created=$bcreated"; echo "installs=$installs"; } >> "$GITHUB_OUTPUT"
+          echo "Deployment ${WIPE:-standing}: installed fresh from candidate ${bid} (commit ${bcommit}) at ${bcreated}; ${installs} flights of it in a row" >> "$GITHUB_STEP_SUMMARY"
+      - name: "Weekly run: is a flight due"
+        if: github.event_name == 'schedule'
+        env:
+          BIRTH_COMMIT: ${{ steps.records.outputs.commit }}
+          BIRTH_CREATED: ${{ steps.records.outputs.created }}
+        run: |
+          set -euo pipefail
+          rc=0; bash scripts/sovereign-lifecycle.sh rules due "$BIRTH_COMMIT" "$BIRTH_CREATED" > "$RUNNER_TEMP/due" || rc=$?
+          cat "$RUNNER_TEMP/due"; { echo '```'; cat "$RUNNER_TEMP/due"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" = 0 ] || { echo "::error::$(head -n 1 "$RUNNER_TEMP/due")"; exit 1; }
+      - name: "Flight: the deployment it wipes (on a resume: the one its flight wiped), the maintenance window, at most one a week, stage_exit"
+        id: target
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
+          WIPE: ${{ inputs.wipe_existing }}
+          RESUME: ${{ inputs.resume }}
+          STAGE_EXIT: ${{ inputs.stage_exit }}
+          GIVEN: ${{ inputs.candidate_id }}
+          BIRTH_ID: ${{ steps.records.outputs.candidate_id }}
+          BIRTH_COMMIT: ${{ steps.records.outputs.commit }}
+          INSTALLS: ${{ steps.records.outputs.installs }}
+        run: |
+          set -euo pipefail
+          if [ -z "$K" ]; then echo "::error::the secret CATALYST_MOTHERSHIP_KEY of the environment gate is not set"; exit 2; fi
+          umask 077; export CATALYST_MOTHERSHIP_KEY="$RUNNER_TEMP/mothership.pem"; trap 'rm -f "$CATALYST_MOTHERSHIP_KEY"' EXIT
+          printf '%s\n' "$K" > "$CATALYST_MOTHERSHIP_KEY"
+          bash scripts/sovereign-lifecycle.sh standing > "$RUNNER_TEMP/standing"
+          { echo '### Live deployments'; echo '```'; cat "$RUNNER_TEMP/standing"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          mode=flight; [ "$RESUME" != true ] || mode=resume
+          # A refused resume wipes and fires nothing, but its environment may be wiped already: it names the way on.
+          after="Nothing was wiped."; [ "$mode" = flight ] || after="This resume fired nothing; run it again when the reason is gone, or install by hand with docs/RUNBOOKS.md section 0.7."
+          bash scripts/sovereign-lifecycle.sh target "$mode" "$WIPE" > "$RUNNER_TEMP/target" || { cat "$RUNNER_TEMP/target"; echo "::error::$(cat "$RUNNER_TEMP/target") $after"; exit 1; }
+          read -r id fqdn started < "$RUNNER_TEMP/target"
+          { echo "id=$id"; echo "fqdn=$fqdn"; echo "label=${fqdn%%.*}"; } >> "$GITHUB_OUTPUT"
+          if [ "$mode" = resume ]; then
+            [ -n "$GIVEN" ] || { echo "::error::A resume names the candidate of the flight it continues (candidate_id)."; exit 1; }
+            echo "given=$GIVEN" >> "$GITHUB_OUTPUT"; echo "Resume of the flight of rc/$GIVEN that wiped $id ($fqdn)" >> "$GITHUB_STEP_SUMMARY"; exit 0
+          fi
+          bash scripts/sovereign-lifecycle.sh rules window
+          # The commit the flight installs: the candidate given, with stage_exit the standing one, else the head of main.
+          id="$GIVEN"; next="$(git rev-parse origin/main)"
+          if [ "$STAGE_EXIT" = true ]; then id="${GIVEN:-$BIRTH_ID}"; next=-; fi
+          case "$id" in ''|-) ;; *) git fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"; next="$(git rev-parse "origin/rc/$id")" ;; esac
+          bash scripts/sovereign-lifecycle.sh rules week "$started" "$STAGE_EXIT" "$next" "$BIRTH_COMMIT" "$INSTALLS"
+          { echo "given=$id"; echo "started=$started"; } >> "$GITHUB_OUTPUT"
+      - name: "Resume: the flight it continues, stored before its wipe (the body and the sealed variables document)"
+        id: stored
+        if: github.event_name == 'workflow_dispatch' && inputs.resume
+        env:
+          K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          PREV_ID: ${{ steps.target.outputs.id }}
+          GIVEN: ${{ steps.target.outputs.given }}
+        run: |
+          set -euo pipefail
+          umask 077; d="$RUNNER_TEMP/resume"; mkdir -p "$d/flight"; trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$K" > "$d/mothership.pem"; export CATALYST_MOTHERSHIP_KEY="$d/mothership.pem" FLIGHT_DIR="$d/flight"
+          if ! bash scripts/sovereign-lifecycle.sh stored "$PREV_ID" "$d/stored" || ! bash scripts/sovereign-lifecycle.sh resume-check "$d/stored" "$GIVEN"; then
+            echo "::error::The flight that wiped $PREV_ID cannot be continued from its stored artifact (it expires after 14 days): install by hand with docs/RUNBOOKS.md section 0.7."; exit 1
+          fi
+          # The files byte for byte: the job flight checks their signature again.
+          { echo "body=$(base64 -w0 "$d/stored/body.json")"; echo "vars=$(base64 -w0 "$d/stored/vars.sealed")"; echo "sig=$(base64 -w0 "$d/stored/flight.sig")"; } >> "$GITHUB_OUTPUT"
+      - name: "Flight: push access for a new rc/<id>"
+        if: github.event_name == 'workflow_dispatch' && steps.target.outputs.given == ''
+        uses: ./.github/actions/use-release-writer
+        with:
+          key: ${{ secrets.RELEASE_WRITER_KEY }}
+      - name: Set up the Go of tools/guards (the image list and the registry walk of the cut)
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: "Flight: the candidate (cut, or the one given), verified"
+        id: candidate
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORIGIN_USER: 'robot$openova-warmup'
+          ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+          GIVEN: ${{ steps.target.outputs.given }}
+          STARTED: ${{ steps.target.outputs.started }}
+          BIRTH_COMMIT: ${{ steps.records.outputs.commit }}
+          INSTALLS: ${{ steps.records.outputs.installs }}
+          STAGE_EXIT: ${{ inputs.stage_exit }}
+          RESUME: ${{ inputs.resume }}
+        run: |
+          set -euo pipefail
+          id="$GIVEN"
+          if [ -z "$id" ]; then id="$(bash scripts/release-candidate.sh cut)"; fi
+          git fetch --quiet origin "+refs/heads/rc/$id:refs/remotes/origin/rc/$id"
+          commit="$(bash scripts/release-candidate.sh verify "$id")"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::verify printed no commit"; exit 1; }
+          # The week rule again on the verified commit (a new cut is taken from the head of main as it is now).
+          [ "$RESUME" = true ] || bash scripts/sovereign-lifecycle.sh rules week "$STARTED" "$STAGE_EXIT" "$commit" "$BIRTH_COMMIT" "$INSTALLS"
+          { echo "id=$id"; echo "commit=$commit"; } >> "$GITHUB_OUTPUT"
+          echo "Candidate: rc/$id at $commit" >> "$GITHUB_STEP_SUMMARY"
+      - name: Install OpenTofu (the cloud-init render)
+        if: github.event_name == 'workflow_dispatch'
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_version: 1.11.6
+      - name: "Flight: the cloud-init size gate on the candidate (32 KiB of node start-up data)"
+        id: size
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          COMMIT: ${{ steps.candidate.outputs.commit }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach -q "$RUNNER_TEMP/candidate" "$COMMIT"
+          # The check is this workflow's commit (the script and the program it runs, which find the tree they measure
+          # beside themselves); the tree it measures is the candidate's.
+          cp scripts/cloudinit-size-check.sh scripts/cloudinit-size-check.py "$RUNNER_TEMP/candidate/scripts/"
+          rc=0
+          ( cd "$RUNNER_TEMP/candidate" && NO_COLOR=1 bash scripts/cloudinit-size-check.sh both ) > "$RUNNER_TEMP/size.log" 2>&1 || rc=$?
+          worst="$(grep -E '^ +(PASS|WARN|FAIL) .+ \(worst case\): [0-9]+ bytes, limit [0-9]+' "$RUNNER_TEMP/size.log")" || rc="$rc, no worst-case line"
+          { echo '### Cloud-init worst case of the candidate (bytes, limit)'; echo '```'; echo "$worst"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$rc" != 0 ]; then cat "$RUNNER_TEMP/size.log"; echo "::error::The cloud-init size gate refused the candidate (exit $rc): no flight."; exit 1; fi
+          # The gate declares multi-region itself, and previous-wipe from previous_deployment_id: only further flags go to it.
+          caps="$(tr ',' '\n' <<< "$TRAIN_CAPABILITIES" | grep -vx 'multi-region\|previous-wipe' | paste -sd, -)" || caps=""
+          { echo "capabilities=$caps"; echo "fly=true"; } >> "$GITHUB_OUTPUT"
+
+  flight:
+    name: before the wipe every check, then wipe, sweep and fire
+    needs: cut
+    if: github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true'
+    runs-on: ubuntu-latest
+    environment: gate
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      PREV_ID: ${{ needs.cut.outputs.wipe_id }}
+      FQDN: ${{ needs.cut.outputs.wipe_fqdn }}
+      CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+      GITOPS_BRANCH: rc/${{ needs.cut.outputs.candidate_id }}
+      COMMIT: ${{ needs.cut.outputs.commit }}
+      STAGE_EXIT: ${{ inputs.stage_exit }}
+      TRAIN_SSH_PUBLIC_KEY: ${{ vars.TRAIN_SSH_PUBLIC_KEY }}
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      deployment_id: ${{ steps.fire.outputs.deployment_id }}
+      preflight: ${{ steps.fire.outputs.preflight }}
+      leftovers: ${{ steps.fire.outputs.leftovers }}
+      body: ${{ steps.nodes.outputs.body }}
+      nodes_requested: ${{ steps.nodes.outputs.nodes }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The tree of the candidate (the product; the tools stay this workflow's commit)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ needs.cut.outputs.commit }}
+          path: .candidate
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/catalyst/bootstrap/api/go.mod
+          cache: false
+      - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
+      - name: Install PyYAML, PyJWT and yq
+        run: |
+          pip install --quiet pyyaml pyjwt cryptography
+          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
+          sudo chmod +x /usr/local/bin/yq
+      - name: The mothership key and the parent kubeconfig (never echoed)
+        env:
+          K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
+          KP: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+        run: |
+          set -euo pipefail
+          if [ -z "$K" ] || [ -z "$KP" ]; then echo "::error::the secrets CATALYST_MOTHERSHIP_KEY and ACCEPTANCE_PARENT_KUBECONFIG of the environment gate must be set"; exit 2; fi
+          umask 077; mkdir -p "$RUNNER_TEMP/key" "$RUNNER_TEMP/flight" "$RUNNER_TEMP/stored"
+          printf '%s\n' "$K" > "$RUNNER_TEMP/key/mothership.pem"
+          printf '%s' "$KP" | base64 -d > "$RUNNER_TEMP/key/parent.yaml"
+          { echo "CATALYST_MOTHERSHIP_KEY=$RUNNER_TEMP/key/mothership.pem"; echo "KUBECONFIG=$RUNNER_TEMP/key/parent.yaml"; echo "FLIGHT_DIR=$RUNNER_TEMP/flight"
+            echo "STORED=$RUNNER_TEMP/stored"; echo "PREFLIGHT_PRODUCT_ROOT=$GITHUB_WORKSPACE/.candidate"; echo "FIRE_REQUEST=$(jq -c . <<< "$TRAIN_PROVISION_REQUEST")"; } >> "$GITHUB_ENV"
+      - name: "Before the wipe: the complete fire body (a field the API requires is empty, an SSH key first: no flight)"
+        if: ${{ !inputs.resume }}
+        run: |
+          set -euo pipefail
+          bash scripts/sovereign-lifecycle.sh request-body "${FQDN%%.*}" "${FQDN#*.}" > "$RUNNER_TEMP/body.json"
+          echo "FIRE_BODY=$RUNNER_TEMP/body.json" >> "$GITHUB_ENV"
+      - name: "Resume: the body and the variables document the flight stored before its wipe"
+        if: ${{ inputs.resume }}
+        env:
+          STORED_BODY: ${{ needs.cut.outputs.stored_body }}
+          STORED_VARS: ${{ needs.cut.outputs.stored_vars }}
+          STORED_SIG: ${{ needs.cut.outputs.stored_sig }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$STORED_BODY" | base64 -d > "$STORED/body.json"; printf '%s' "$STORED_VARS" | base64 -d > "$STORED/vars.sealed"
+          printf '%s' "$STORED_SIG" | base64 -d > "$STORED/flight.sig"
+          bash scripts/sovereign-lifecycle.sh resume-check "$STORED" "$CANDIDATE_ID"
+          echo "FIRE_BODY=$STORED/body.json" >> "$GITHUB_ENV"
+      - name: The nodes the body requests, and the certificate budget of its FQDN
+        id: nodes
+        run: |
+          set -euo pipefail
+          nodes="$(bash scripts/sovereign-lifecycle.sh nodes "$FIRE_BODY")"
+          { echo "body=$(jq -c . "$FIRE_BODY")"; echo "nodes=$nodes"; } >> "$GITHUB_OUTPUT"
+          { echo "### The fire body of ${FQDN}, nodes requested ${nodes}"; echo '```'; jq . "$FIRE_BODY"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          bash scripts/sovereign-lifecycle.sh certs "$FIRE_BODY" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: "Before the wipe: the tools, the kept variables document, one cloud listing (its shape, the headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate"
+        if: ${{ !inputs.resume }}
+        env:
+          STANDING_COMMIT: ${{ needs.cut.outputs.standing_commit }}
+          INSTALLS: ${{ needs.cut.outputs.installs }}
+        run: |
+          set -euo pipefail
+          bash scripts/sovereign-lifecycle.sh preflight "${FQDN%%.*}" "${FQDN#*.}"
+          bash scripts/sovereign-lifecycle.sh rules kept "$STAGE_EXIT" "$COMMIT" "$FLIGHT_DIR/$PREV_ID-vars.json" "$STANDING_COMMIT" "$INSTALLS"
+      - name: "Before the wipe: the cloud-init log of the deployment, sealed (debug before wipe: kept, or the mothership answers it holds none; else no wipe)"
+        id: cilog
+        if: ${{ !inputs.resume }}
+        run: |
+          set -euo pipefail
+          bash scripts/sovereign-lifecycle.sh cloudinit-log "$PREV_ID" "$RUNNER_TEMP/cilog"
+          if [ -s "$RUNNER_TEMP/cilog/$PREV_ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: "Before the wipe: keep the sealed cloud-init log"
+        if: ${{ !inputs.resume && steps.cilog.outputs.sealed == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cloudinit-log-${{ needs.cut.outputs.wipe_id }}
+          path: ${{ runner.temp }}/cilog/${{ needs.cut.outputs.wipe_id }}-cloudinit.log.sealed
+          if-no-files-found: error
+          retention-days: 7
+      - name: "Before the wipe: store the flight (the fire body, the variables document sealed)"
+        if: ${{ !inputs.resume }}
+        run: bash scripts/sovereign-lifecycle.sh store "$STORED"
+      - name: "Before the wipe: keep the stored flight, which a resume fires"
+        if: ${{ !inputs.resume }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: flight-${{ needs.cut.outputs.wipe_id }}
+          path: ${{ runner.temp }}/stored
+          if-no-files-found: error
+          retention-days: 14
+      - name: Wipe the standing environment, inside the maintenance window
+        id: wipe
+        if: ${{ !inputs.resume }}
+        run: |
+          set -uo pipefail
+          bash scripts/sovereign-lifecycle.sh rules window || exit 1
+          # Its exit names what happened when the API did not answer 202 (it reads the deployment then); the next step reads it.
+          rc=0; bash scripts/sovereign-lifecycle.sh wipe "$PREV_ID" "$FQDN" || rc=$?
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"; exit "$rc"
+      - name: The end of the wipe
+        run: bash scripts/sovereign-lifecycle.sh wipe-result "$PREV_ID"
+      - name: Sweep what the wipe left
+        run: bash scripts/sovereign-lifecycle.sh sweep "$PREV_ID"
+      - name: Fire the stored body (its whole pre-flight gate first)
+        id: fire
+        run: |
+          set -uo pipefail
+          bash scripts/sovereign-lifecycle.sh fire "${FQDN%%.*}" "${FQDN#*.}" | tee "$RUNNER_TEMP/fire.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != 0 ]; then echo "The fire was refused (exit $rc); its log is above."; exit 1; fi
+          id="$(sed -n 's/^DEPLOYMENT_ID=//p' "$RUNNER_TEMP/fire.log")"
+          { echo "deployment_id=$id"; sed -n 's/^PREFLIGHT=/preflight=/p; s/^LEFTOVERS=/leftovers=/p' "$RUNNER_TEMP/fire.log"; } >> "$GITHUB_OUTPUT"
+          { echo "### Flight: $FQDN fired as deployment $id from rc/$CANDIDATE_ID after the wipe of $PREV_ID"; echo '```'; grep -E '^(SWEEP PASS|PREFLIGHT=|LEFTOVERS=|DEPLOYMENT_ID=)' "$RUNNER_TEMP/fire.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: The next step
+        if: failure()
+        env:
+          RESUME: ${{ inputs.resume }}
+          WIPE_RC: ${{ steps.wipe.outputs.rc }}
+        run: |
+          resume="gh workflow run release-train.yaml -R openova-io/openova -f resume=true -f wipe_existing=$PREV_ID -f candidate_id=$CANDIDATE_ID"
+          # The exit of the wipe: 0 the API took it; 4 no 202, but the deployment is wiping or wiped; 3 no 202, and its
+          # state cannot be read; 1, or no wipe call (a refusal before it), nothing was wiped.
+          rc=1
+          case "$RESUME:$WIPE_RC" in
+            true:*|*:0|*:4) m="$PREV_ID is wiped, or wiping, and nothing is installed. Next: $resume (it waits for the wipe's end, repeats the sweep and fires the stored body; when the sweep found leftovers, wipe again first: scripts/sovereign-lifecycle.sh wipe $PREV_ID $FQDN)." ;;
+            *:3) rc=3; m="The wipe of $PREV_ID was sent, was not answered 202, and the state of $PREV_ID could not be read. Read its status on the mothership: when it is wiping or wiped, next: $resume; when it stands as it was, nothing was wiped: start a new flight." ;;
+            *) m="Nothing was wiped: $PREV_ID stands as it was. The step that refused is above; start a new flight when it is repaired." ;;
+          esac
+          echo "::error::$m"; echo "**$m**" >> "$GITHUB_STEP_SUMMARY"; exit "$rc"
+      - name: Delete the key, the parent kubeconfig and the kept variables documents
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/key" "$RUNNER_TEMP/flight" "$RUNNER_TEMP/stored"
+
+  ready:
+    name: the new deployment is ready, and the gate's kubeconfigs name it
+    needs: [cut, flight]
+    runs-on: ubuntu-latest
+    environment: gate
+    timeout-minutes: 300
+    permissions:
+      contents: read
+    env:
+      ID: ${{ needs.flight.outputs.deployment_id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - name: The mothership key and the gate's region kubeconfigs (never echoed)
+        env:
+          K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
+          KA: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+          KB: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+          BODY: ${{ needs.flight.outputs.body }}
+        run: |
+          set -euo pipefail
+          if [ -z "$K" ]; then echo "::error::the secret CATALYST_MOTHERSHIP_KEY of the environment gate is not set"; exit 2; fi
+          pip install --quiet pyjwt cryptography
+          umask 077; d="$RUNNER_TEMP/key"; mkdir -p "$d"
+          printf '%s\n' "$K" > "$d/mothership.pem"; printf '%s' "$KA" | base64 -d > "$d/a.yaml"; printf '%s' "$KB" | base64 -d > "$d/b.yaml"
+          # kubeconfig b names the second region of the body the flight fired.
+          printf '%s\n' "$BODY" > "$RUNNER_TEMP/body.json"
+          { echo "CATALYST_MOTHERSHIP_KEY=$d/mothership.pem"; echo "FIRE_BODY=$RUNNER_TEMP/body.json"; } >> "$GITHUB_ENV"
+      - name: Wait until the deployment is ready
+        id: wait
+        run: bash scripts/sovereign-lifecycle.sh wait-ready "$ID"
+      - name: "Not ready: its cloud-init log, sealed, before anything wipes it"
+        id: cilog
+        if: failure() && steps.wait.outcome == 'failure'
+        run: |
+          set -euo pipefail
+          bash scripts/sovereign-lifecycle.sh cloudinit-log "$ID" "$RUNNER_TEMP/cilog"
+          if [ -s "$RUNNER_TEMP/cilog/$ID-cloudinit.log.sealed" ]; then echo "sealed=true" >> "$GITHUB_OUTPUT"; fi
+      - name: "Not ready: keep the sealed cloud-init log"
+        if: failure() && steps.cilog.outputs.sealed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cloudinit-log-${{ needs.flight.outputs.deployment_id }}
+          path: ${{ runner.temp }}/cilog/${{ needs.flight.outputs.deployment_id }}-cloudinit.log.sealed
+          if-no-files-found: error
+          retention-days: 7
+      - name: "Not ready: the next step"
+        if: failure() && steps.wait.outcome == 'failure'
+        env:
+          CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+        run: |
+          m="The install of $ID is not ready. Read its cloud-init log first: the artifact cloudinit-log-$ID of this run, sealed, kept 7 days (docs/RUNBOOKS.md section 0.8 says how to open it; none when the mothership held no log, and the step above says when it could not read it). The next flight stores it again before its wipe and replaces the install: gh workflow run release-train.yaml -R openova-io/openova -f wipe_existing=$ID -f candidate_id=$CANDIDATE_ID, once the rules of a flight allow it (docs/RUNBOOKS.md section 0.8)."
+          echo "::error::$m"; echo "**$m**" >> "$GITHUB_STEP_SUMMARY"
+      - name: The gate's region kubeconfigs name the deployment
+        run: |
+          set -uo pipefail
+          d="$RUNNER_TEMP/key"
+          bash scripts/sovereign-lifecycle.sh kubeconfig-match "$ID" "$d/a.yaml" "$d/b.yaml" | tee "$RUNNER_TEMP/match.log"
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != 0 ]; then
+            { echo "### Set the gate's region kubeconfigs, then re-run the failed jobs (docs/RUNBOOKS.md section 0.8)"; echo '```'; cat "$RUNNER_TEMP/match.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::The gate's region kubeconfigs do not name deployment $ID (exit $rc); the summary says what to set."; exit 1
+          fi
+      - name: Delete the key and the kubeconfigs
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/key"
+
+  gate:
+    name: gate run
+    needs: [cut, flight, ready]
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/foundation-gate.yaml
+    with:
+      env: ${{ needs.cut.outputs.label }}
+      deployment_id: ${{ needs.flight.outputs.deployment_id }}
+      candidate_id: ${{ needs.cut.outputs.candidate_id }}
+      previous_deployment_id: ${{ needs.cut.outputs.wipe_id }}
+      previous_wipe_orphans: ${{ needs.flight.outputs.leftovers }}
+      preflight: ${{ needs.flight.outputs.preflight }}
+      nodes_requested: ${{ needs.flight.outputs.nodes_requested }}
+      capabilities: ${{ needs.cut.outputs.capabilities }}
+      execution: parent
+    secrets: inherit
+
+  verdict:
+    name: verdict
+    needs: [cut, gate]
+    if: ${{ !cancelled() && needs.gate.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The verdict of the records on main
+        env:
+          RESULT: ${{ needs.gate.outputs.result }}
+          CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+        run: |
+          set -uo pipefail
+          pip install --quiet pyyaml || exit 1
+          python3 scripts/acceptance-gate.py verdict > "$RUNNER_TEMP/verdict.txt"
+          rc=$?
+          cat "$RUNNER_TEMP/verdict.txt"
+          { echo "### Verdict after the flight of rc/$CANDIDATE_ID (gate run: ${RESULT:-none})"; echo '```'; cat "$RUNNER_TEMP/verdict.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
