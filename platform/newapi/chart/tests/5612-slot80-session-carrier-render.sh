@@ -84,7 +84,8 @@ helm="${HELM_BIN:-helm}"
 
 [ -f "$slot" ] || { echo "FAIL: bootstrap-kit slot not found at $slot — this guard is slot-bound by design; if the slot moved, repoint it rather than deleting the coverage" >&2; exit 1; }
 
-"$helm" dependency build "$chart_dir" >/dev/null 2>&1 || true
+# Through scripts/helm-dep.sh, which retries a failed download; its reason stays on stderr.
+HELM_BIN="$helm" "$repo_root/scripts/helm-dep.sh" build "$chart_dir" >/dev/null || true
 
 # Release name `newapi` == slot 80's releaseName, so rendered object names
 # match what a Sovereign actually gets.

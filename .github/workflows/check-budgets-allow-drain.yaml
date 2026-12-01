@@ -22,6 +22,7 @@ on:
       - "clusters/_template/bootstrap-kit/**"
       - "tests/fixtures/variables/today.env"
       - "scripts/check-budgets-allow-drain.py"
+      - "scripts/helm-dep.sh"
       - ".github/workflows/check-budgets-allow-drain.yaml"
   push:
     branches: [main]
@@ -32,6 +33,7 @@ on:
       - "clusters/_template/bootstrap-kit/**"
       - "tests/fixtures/variables/today.env"
       - "scripts/check-budgets-allow-drain.py"
+      - "scripts/helm-dep.sh"
       - ".github/workflows/check-budgets-allow-drain.yaml"
   workflow_dispatch:
 

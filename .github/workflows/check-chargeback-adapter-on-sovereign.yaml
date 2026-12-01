@@ -23,12 +23,14 @@ on:
       - 'products/chargeback/**'
       - 'clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml'
       - 'scripts/check-chargeback-adapter-on-sovereign.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chargeback-adapter-on-sovereign.yaml'
   pull_request:
     paths:
       - 'products/chargeback/**'
       - 'clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml'
       - 'scripts/check-chargeback-adapter-on-sovereign.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chargeback-adapter-on-sovereign.yaml'
   workflow_dispatch:
 

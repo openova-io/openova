@@ -96,16 +96,14 @@ ensure_deps() {
   local dir="$1"
   if [ -f "$dir/Chart.yaml" ] && grep -q '^dependencies:' "$dir/Chart.yaml" 2>/dev/null; then
     if [ ! -d "$dir/charts" ] || [ -z "$(ls -A "$dir/charts" 2>/dev/null)" ]; then
-      # Retry once and SHOW the error: a silent failure here turns every
-      # render below into "missing in charts/ directory", which hides whether
-      # the cause is the chart or the dependency's download host.
+      # SHOW the error: a silent failure here turns every render below into
+      # "missing in charts/ directory", which hides whether the cause is the
+      # chart or the dependency's download host. scripts/helm-dep.sh retries a
+      # failed download itself; no second loop around it.
       local log; log="$(mktemp)"
       if ! (cd "$dir" && "$REPO_ROOT/scripts/helm-dep.sh" build >"$log" 2>&1); then
-        sleep 5
-        if ! (cd "$dir" && "$REPO_ROOT/scripts/helm-dep.sh" build >"$log" 2>&1); then
-          fail "helm dependency build failed for $dir (every render of it below is invalid):
+        fail "helm dependency build failed for $dir (every render of it below is invalid):
         $(tail -3 "$log")"
-        fi
       fi
       rm -f "$log"
     fi

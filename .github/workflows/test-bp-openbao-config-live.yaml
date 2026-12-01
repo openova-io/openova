@@ -19,11 +19,13 @@ on:
       - 'platform/openbao/chart/**'
       - 'tests/e2e/bp-openbao-config-live.sh'
       - '.github/workflows/test-bp-openbao-config-live.yaml'
+      - 'scripts/helm-dep.sh'
   pull_request:
     paths:
       - 'platform/openbao/chart/**'
       - 'tests/e2e/bp-openbao-config-live.sh'
       - '.github/workflows/test-bp-openbao-config-live.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:

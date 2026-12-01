@@ -22,12 +22,14 @@ on:
       - 'platform/openbao/chart/values.yaml'
       - 'tests/e2e/eso-openbao-conformance.sh'
       - '.github/workflows/test-eso-openbao-conformance.yaml'
+      - 'scripts/helm-dep.sh'
   pull_request:
     paths:
       - 'platform/external-secrets/chart/**'
       - 'platform/openbao/chart/values.yaml'
       - 'tests/e2e/eso-openbao-conformance.sh'
       - '.github/workflows/test-eso-openbao-conformance.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:

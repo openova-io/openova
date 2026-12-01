@@ -34,6 +34,7 @@ on:
       - 'products/catalyst/chart/crds/tests/application-sample-*.yaml'
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - '.github/workflows/preflight-blueprint-crd-cel.yaml'
+      - 'scripts/helm-dep.sh'
   pull_request:
     paths:
       - 'products/catalyst/chart/crds/blueprint.yaml'
@@ -42,6 +43,7 @@ on:
       - 'products/catalyst/chart/crds/tests/application-sample-*.yaml'
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - '.github/workflows/preflight-blueprint-crd-cel.yaml'
+      - 'scripts/helm-dep.sh'
 
 permissions:
   contents: read

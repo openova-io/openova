@@ -25,6 +25,7 @@ on:
       - 'infra/**'
       - 'core/**'
       - 'scripts/check-no-nodeports.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-no-nodeports.yaml'
   pull_request:
     paths:
@@ -34,6 +35,7 @@ on:
       - 'infra/**'
       - 'core/**'
       - 'scripts/check-no-nodeports.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-no-nodeports.yaml'
   workflow_dispatch:
 

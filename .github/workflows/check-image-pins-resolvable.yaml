@@ -31,6 +31,7 @@ on:
       - 'products/catalyst/chart/values.yaml'
       - 'products/catalyst/chart/templates/**'
       - 'scripts/check-image-pins-resolvable.sh'
+      - 'scripts/helm-dep.sh'
       - 'scripts/tests/test-image-pins-resolvable.sh'
       - '.github/workflows/check-image-pins-resolvable.yaml'
   pull_request:
@@ -38,6 +39,7 @@ on:
       - 'products/catalyst/chart/values.yaml'
       - 'products/catalyst/chart/templates/**'
       - 'scripts/check-image-pins-resolvable.sh'
+      - 'scripts/helm-dep.sh'
       - 'scripts/tests/test-image-pins-resolvable.sh'
       - '.github/workflows/check-image-pins-resolvable.yaml'
   workflow_dispatch:

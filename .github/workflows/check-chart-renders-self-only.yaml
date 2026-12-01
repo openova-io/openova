@@ -21,12 +21,14 @@ on:
       - 'platform/**'
       - 'products/**'
       - 'scripts/check-chart-renders-self-only.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chart-renders-self-only.yaml'
   pull_request:
     paths:
       - 'platform/**'
       - 'products/**'
       - 'scripts/check-chart-renders-self-only.sh'
+      - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chart-renders-self-only.yaml'
   workflow_dispatch:
 

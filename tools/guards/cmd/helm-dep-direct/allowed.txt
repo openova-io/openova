@@ -1,7 +1,9 @@
-# The files under scripts/, tools/ and .github/workflows/ that may still run
-# `helm dependency build|update` without scripts/helm-dep.sh, one a line:
+# The files under scripts/, tools/ and .github/workflows/ (and the chart tests a workflow
+# runs by its path) that may still run `helm dependency build|update`, or pass helm
+# `--dependency-update`, without scripts/helm-dep.sh, one a line:
 #   <path> <number of direct runs> <reason>
 # The guard fails when a file has more direct runs than its line allows, and when it has
 # fewer (lower the number; remove the line at zero): this list only shrinks.
 .github/workflows/blueprint-release.yaml 3 the release on a push to main, not a check of a pull request; release-own-tree reads these lines and runs the build step as written, measuring Helm's own two paths
+scripts/check-lock-stages.py 1 renders products/catalyst/chart with --dependency-update; the chart's one dependency is file://../../../platform/secrets-lib/chart, so nothing is downloaded
 tools/guards/cmd/release-own-tree/main.go 1 builds a fixture whose only dependency is file:// (nothing downloaded) to measure the dependency build of Helm itself

@@ -50,6 +50,7 @@ on:
       - 'platform/openbao/blueprint.yaml'
       - 'clusters/_template/bootstrap-kit/08-openbao.yaml'
       - '.github/workflows/test-bp-openbao-fresh-prov.yaml'
+      - 'scripts/helm-dep.sh'
     branches: [main]
   pull_request:
     paths:
@@ -57,6 +58,7 @@ on:
       - 'platform/openbao/blueprint.yaml'
       - 'clusters/_template/bootstrap-kit/08-openbao.yaml'
       - '.github/workflows/test-bp-openbao-fresh-prov.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:

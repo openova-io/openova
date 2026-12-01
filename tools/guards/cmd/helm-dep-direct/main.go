@@ -1,6 +1,8 @@
 // Command helm-dep-direct holds that no script, tool or workflow of the checks builds the
-// dependencies of a chart with helm itself: every `helm dependency build` and
-// `helm dependency update` under scripts/, tools/ and .github/workflows/ goes through
+// dependencies of a chart with helm itself: every `helm dependency build`,
+// `helm dependency update` and `--dependency-update` under scripts/, tools/ and
+// .github/workflows/, and in each chart test (platform/<x>/chart/tests/<y>.sh,
+// products/<x>/chart/tests/<y>.sh) that a workflow runs by its path, goes through
 // scripts/helm-dep.sh, which retries a download that failed.
 //
 // Why: the checks of one pull request download hundreds of chart archives and indexes,
@@ -13,8 +15,12 @@
 // shell (`helm dependency build x`, `"$helm" dep up`, `(cd x && helm dependency build)`,
 // `timeout 90 helm dependency build x`, `run: helm dependency build x`) or holds it as an
 // argument list after a helm word (exec.Command(helmBin, "dependency", "build", dir),
-// ["helm", "dependency", "update", chart]). Markdown is not read, nor the folders of this
-// command and of umbrella-deps: their tests are fixtures of these patterns.
+// ["helm", "dependency", "update", chart]), or passes helm `--dependency-update` (helm
+// template, install, upgrade or package then updates the dependencies itself, without a
+// retry). Markdown is not read, nor the folders of this command and of umbrella-deps:
+// their tests are fixtures of these patterns. A chart test is read when a code line of a
+// workflow names its path; the chart tests that chart-tests-pr.yaml and the release run
+// through a glob run after the step that builds the chart's dependencies.
 //
 // allowed.txt names each file that may still run helm directly, the number of its direct
 // runs and the reason (a site that cannot go through the script). Rules, each shown to
@@ -26,9 +32,10 @@
 //	    the line at zero), or names a file that does not exist: the list only shrinks;
 //	D3  scripts/helm-dep.sh, which every moved site runs, is a file and executable.
 //
-// What it cannot see: a dependency build through `helm template --dependency-update`, a
-// helm that a program reaches through a name without "helm" in it, a command assembled
-// from parts.
+// What it cannot see: the short flag `helm package -u`, a helm that a program reaches
+// through a name without "helm" in it, a command assembled from parts, a chart test that
+// a workflow runs through a glob or that a script (not a workflow) runs, and the folders
+// tests/ and platform/ or products/ outside those chart tests.
 //
 // Usage (from tools/guards): go run ./cmd/helm-dep-direct [--root <repository root>]
 // [--allowed <file>]. Exit 0 when every rule holds, 1 when one does not, 2 when the tree
@@ -65,12 +72,17 @@ const (
 // Roots are the folders judged: the scripts, the tools and the workflows of the checks.
 var Roots = []string{"scripts", "tools", ".github/workflows"}
 
+// workflows is the root whose code lines name the chart tests that are judged too.
+const workflows = ".github/workflows"
+
 const helmWord = `(?:"?\$\{?[A-Za-z_]*(?:helm|HELM)[A-Za-z_]*\}?"?|helm)`
 
 var (
 	shellRun      = regexp.MustCompile(`(?:^|[\s;&|({=!])` + helmWord + `\s+(?:[^\s|;&]+\s+)*?(?:dependency|dep)\s+(?:build|update|up)(?:[\s");&|]|$)`)
 	inlineMessage = regexp.MustCompile(`[\s;&|({](?:echo|printf|log|say|die|fail|warn)\s`)
 	argRun        = regexp.MustCompile(`(?:\bhelm\w*|\bHELM\w*|["']helm["']\)?)\s*,\s*["'](?:dependency|dep)["']\s*,\s*["'](?:build|update|up)["']`)
+	depUpdate     = regexp.MustCompile(`(?:^|[\s"'` + "`" + `])--dependency-update(?:[\s"'` + "`" + `=,)\]]|$)`)
+	chartTest     = regexp.MustCompile(`\b(?:platform|products)/[A-Za-z0-9_.-]+/chart/tests/[A-Za-z0-9_.-]+\.sh\b`)
 	messages      = []string{"#", "//", "/*", "*", "echo ", "printf ", "log ", "say ", "die ", "fail ", "warn ", "bad ", "ok ",
 		"::", "- name:", "name:", "description:", "t.Fatal", "t.Error", "t.Log", "t.Skip", "fmt.", "return fmt.", "print(", "raise "}
 )
@@ -112,14 +124,40 @@ func Direct(line string) bool {
 	if loc := inlineMessage.FindStringIndex(line); loc != nil {
 		line = line[:loc[0]]
 	}
-	return code(line) && (shellRun.MatchString(line) || argRun.MatchString(line))
+	return code(line) && (shellRun.MatchString(line) || argRun.MatchString(line) || depUpdate.MatchString(line))
 }
 
-// Scan returns, for each file under Roots that runs helm dependency build or update
-// directly, the 1-based numbers of those lines.
+// scanFile adds the direct runs of one file to runs, and the chart tests that its code
+// lines name to tests when it is a workflow.
+func scanFile(fsys fs.FS, p string, runs map[string][]int, tests map[string]bool) error {
+	b, err := fs.ReadFile(fsys, p)
+	if err != nil {
+		return err
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return nil
+	}
+	workflow := strings.HasPrefix(p, workflows+"/")
+	for i, l := range strings.Split(string(b), "\n") {
+		if Direct(l) {
+			runs[p] = append(runs[p], i+1)
+		}
+		if workflow && code(l) {
+			for _, t := range chartTest.FindAllString(l, -1) {
+				tests[t] = true
+			}
+		}
+	}
+	return nil
+}
+
+// Scan returns, for each file under Roots and each chart test a workflow runs by its
+// path that runs helm dependency build or update directly, the 1-based numbers of those
+// lines.
 func Scan(root string) (map[string][]int, error) {
 	fsys := os.DirFS(root)
 	runs := map[string][]int{}
+	tests := map[string]bool{}
 	for _, r := range Roots {
 		if _, err := fs.Stat(fsys, r); errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -138,21 +176,22 @@ func Scan(root string) (map[string][]int, error) {
 			if !d.Type().IsRegular() || path.Ext(p) == ".md" {
 				return nil
 			}
-			b, err := fs.ReadFile(fsys, p)
-			if err != nil {
-				return err
-			}
-			if bytes.IndexByte(b, 0) >= 0 {
-				return nil
-			}
-			for i, l := range strings.Split(string(b), "\n") {
-				if Direct(l) {
-					runs[p] = append(runs[p], i+1)
-				}
-			}
-			return nil
+			return scanFile(fsys, p, runs, tests)
 		})
 		if err != nil {
+			return nil, err
+		}
+	}
+	names := make([]string, 0, len(tests))
+	for t := range tests {
+		names = append(names, t)
+	}
+	sort.Strings(names)
+	for _, t := range names {
+		if st, err := fs.Stat(fsys, t); err != nil || !st.Mode().IsRegular() {
+			continue // a path a workflow names that is no file of the tree runs nothing
+		}
+		if err := scanFile(fsys, t, runs, tests); err != nil {
 			return nil, err
 		}
 	}
@@ -285,7 +324,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, ns := range runs {
 		total += len(ns)
 	}
-	say(stdout, "helm-dep-direct: PASS - no file under %s runs helm dependency build or update outside %s, except the %d run(s) in %d allowed file(s)\n", strings.Join(Roots, ", "), Script, total, len(allowed))
+	say(stdout, "helm-dep-direct: PASS - no file under %s and no chart test a workflow runs by its path runs helm dependency build or update, or --dependency-update, outside %s, except the %d run(s) in %d allowed file(s)\n", strings.Join(Roots, ", "), Script, total, len(allowed))
 	return 0
 }
 

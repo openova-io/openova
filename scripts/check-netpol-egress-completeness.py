@@ -421,7 +421,9 @@ def render(chart_dir: str, namespace: str) -> tuple[list[dict], str]:
         # than be masked by a network round-trip. NO_NETWORK=1 suppresses it.
         if r.returncode != 0 and os.environ.get("NO_NETWORK") != "1" \
                 and "missing in charts/ directory" in (r.stderr or ""):
-            dep = run([os.path.join(REPO, "scripts", "helm-dep.sh"), "update", chart_dir], DEP_TIMEOUT)
+            # helm-dep.sh bounds each attempt (HELM_DEP_TIMEOUT); `timeout` around it would kill only the script.
+            dep = subprocess.run([os.path.join(REPO, "scripts", "helm-dep.sh"), "update", chart_dir], cwd=REPO,
+                                 capture_output=True, text=True, env=dict(os.environ, HELM_DEP_TIMEOUT=DEP_TIMEOUT))
             if dep.returncode == 0:
                 r = run(cmd, HELM_TIMEOUT)
             else:

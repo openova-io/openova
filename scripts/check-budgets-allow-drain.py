@@ -70,7 +70,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import time
 
 ME = "check-budgets-allow-drain"
 CHART_GLOBS = ("platform/*/chart", "products/*/chart", "products/*/*/chart")
@@ -334,15 +333,11 @@ def ensure_dependencies(chart, deps, repo_config):
     here = os.path.dirname(repo_config)
     env = dict(os.environ, HELM_REPOSITORY_CONFIG=repo_config,
                HELM_REGISTRY_CONFIG=os.path.join(here, "registry.json"), DOCKER_CONFIG=os.path.join(here, "docker"))
-    err = None
-    for attempt in range(3):
-        rc, _, e = run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "helm-dep.sh"), "update", chart], DEP_TIMEOUT, env)
-        if rc == 0:
-            return None
-        err = (e.strip().splitlines() or ["rc=%d" % rc])[-1]
-        if attempt < 2:
-            time.sleep(5)
-    return err
+    # helm-dep.sh retries a failed download and bounds each attempt itself (HELM_DEP_TIMEOUT): a
+    # timeout here would kill only the script and leave its helm running. No loop around it.
+    env["HELM_DEP_TIMEOUT"] = "%ds" % DEP_TIMEOUT
+    rc, _, e = run([os.path.join(os.path.dirname(os.path.abspath(__file__)), "helm-dep.sh"), "update", chart], None, env)
+    return None if rc == 0 else (e.strip().splitlines() or ["rc=%d" % rc])[-1]
 
 
 def render(chart, release, namespace, values, tmp):
