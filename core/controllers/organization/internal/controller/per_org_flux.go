@@ -138,6 +138,22 @@ func perOrgRegionAppsKustomizationName(slug string) string {
 	return fmt.Sprintf("catalyst-tenant-%s-region-apps", slug)
 }
 
+// perOrgIntentKustomizationName — CTL-122 (contract C4): applies the Org
+// repo's authored intent folder `./intent` host-side onto the `<slug>`
+// namespace, impersonating perOrgIntentAccountName. Rendered in the home
+// region only.
+func perOrgIntentKustomizationName(slug string) string {
+	return fmt.Sprintf("catalyst-tenant-%s-intent", slug)
+}
+
+// perOrgIntentAccountName is the Flux-namespace ServiceAccount the intent
+// Kustomization impersonates. Its only grants are the Role and RoleBinding
+// gitops renders into the Org's `<slug>` namespace (gitops.IntentRoleName);
+// the intent lock admits the account by its gitops.IntentAccountPrefix.
+func perOrgIntentAccountName(slug string) string {
+	return gitops.IntentAccountPrefix + slug
+}
+
 // perOrgKubeconfigSecretName is the flux-system Secret holding the per-Org
 // vcluster's exported kubeconfig. Produced in EVERY region from that region's
 // own vCluster by the boundary tree's kubeconfig-mirror.yaml: the vCluster
@@ -226,7 +242,9 @@ func (r *Reconciler) regionFQDN(org *orgapi.Organization) string {
 }
 
 // renderPerOrgRegionFlux renders one Organization's Flux objects for ONE
-// region: the GitRepository and the four Kustomizations. Pure: no I/O.
+// region: the GitRepository and the four Kustomizations; in the home region
+// (perOrgHomeRegion) it appends the intent ServiceAccount and the intent
+// Kustomization after them (CTL-122). Pure: no I/O.
 func (r *Reconciler) renderPerOrgRegionFlux(org *orgapi.Organization, region string) ([]*unstructured.Unstructured, error) {
 	slug := org.Spec.Slug
 	ns := r.FluxNamespace
@@ -301,7 +319,7 @@ func (r *Reconciler) renderPerOrgRegionFlux(org *orgapi.Organization, region str
 
 	appsPath, hostAppsPath := r.perOrgSharedTreePaths(region)
 
-	return []*unstructured.Unstructured{
+	objs := []*unstructured.Unstructured{
 		obj(fluxGitRepositoryGVK, gitRepoName, "per-org-vcluster-source", grSpec),
 		// ./vcluster → host (ns/quota/limitrange/vCluster HR + the region-local
 		// kubeconfig producer carry their own namespace; no targetNamespace).
@@ -323,7 +341,31 @@ func (r *Reconciler) renderPerOrgRegionFlux(org *orgapi.Organization, region str
 		})),
 		// ADR-0015 D1 — this region's own Application folder.
 		obj(fluxKustomizationGVK, perOrgRegionAppsKustomizationName(slug), "per-org-region-apps-reconciler", ks("./"+regionfile.AppsDir(region), nil)),
-	}, nil
+	}
+	if region != r.perOrgHomeRegion() {
+		return objs, nil
+	}
+
+	// CTL-122 — the Organization intent path, home region only: one region
+	// applies an authored Application, never two. The Kustomization waits for
+	// the vcluster tree, which carries the Role its account is bound to.
+	account := &unstructured.Unstructured{}
+	account.SetAPIVersion("v1")
+	account.SetKind("ServiceAccount")
+	account.SetNamespace(ns)
+	account.SetName(perOrgIntentAccountName(slug))
+	accountLabels := copyLabels(labels)
+	accountLabels["catalyst.openova.io/component"] = "per-org-intent-account"
+	_ = unstructured.SetNestedMap(account.Object, accountLabels, "metadata", "labels")
+	return append(objs, account,
+		obj(fluxKustomizationGVK, perOrgIntentKustomizationName(slug), "per-org-intent-reconciler", ks("./"+gitops.IntentDir, map[string]any{
+			"interval":           "10m",
+			"retryInterval":      "1m",
+			"serviceAccountName": perOrgIntentAccountName(slug),
+			"targetNamespace":    slug,
+			"dependsOn":          []any{map[string]any{"name": kustomizationName}},
+		})),
+	), nil
 }
 
 // marshalDocs serialises objects as one multi-document YAML file.

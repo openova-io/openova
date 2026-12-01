@@ -34,14 +34,27 @@ a dict with service, namespace, port and path (path without its leading /).
 {{- end }}
 
 {{/*
+The file in the meter Pods that holds the virtual key of the back end upstream:
+the object key of the SecretProviderClass model-meter-upstream, mounted at
+/var/run/secrets/openova/upstream.
+*/}}
+{{- define "model-gateway.upstreamCredentialFile" -}}
+/var/run/secrets/openova/upstream/key
+{{- end }}
+
+{{/*
 The enabled back ends, in the order of their keys: a list of dicts with key,
-service (the meter Service, meter-<key>), url and the parts of url.
+service (the meter Service, meter-<key>), url and the parts of url (address).
+The back end upstream is outside the cluster: in place of address it has host,
+the host of its https url, and credentialFile.
 */}}
 {{- define "model-gateway.enabledBackends" -}}
 {{- $out := list -}}
 {{- range $key := keys .Values.backends | sortAlpha -}}
 {{- $b := index $.Values.backends $key -}}
-{{- if $b.enabled -}}
+{{- if and $b.enabled (eq $key "upstream") -}}
+{{- $out = append $out (dict "key" $key "service" (printf "meter-%s" $key) "url" $b.url "host" (trimPrefix "https://" (toString $b.url)) "credentialFile" (include "model-gateway.upstreamCredentialFile" $)) -}}
+{{- else if $b.enabled -}}
 {{- $out = append $out (dict "key" $key "service" (printf "meter-%s" $key) "url" $b.url "address" (include "model-gateway.address" $b.url | fromJson)) -}}
 {{- end -}}
 {{- end -}}
@@ -50,12 +63,17 @@ service (the meter Service, meter-<key>), url and the parts of url.
 
 {{/*
 The meter's BACKENDS: the Host the gateway sends (traffic.hostRewrite Auto:
-<meter Service>.<namespace>.svc.cluster.local, no port) to the back end.
+<meter Service>.<namespace>.svc.cluster.local, no port) to the back end, with
+the credential file of the back end upstream.
 */}}
 {{- define "model-gateway.meterBackends" -}}
 {{- $m := dict -}}
 {{- range (include "model-gateway.enabledBackends" . | fromJsonArray) -}}
-{{- $_ := set $m (printf "%s.%s.svc.cluster.local" .service $.Release.Namespace) (dict "backend" .key "url" .url) -}}
+{{- $e := dict "backend" .key "url" .url -}}
+{{- if .credentialFile -}}
+{{- $_ := set $e "credentialFile" .credentialFile -}}
+{{- end -}}
+{{- $_ := set $m (printf "%s.%s.svc.cluster.local" .service $.Release.Namespace) $e -}}
 {{- end -}}
 {{- toJson $m -}}
 {{- end }}
@@ -119,7 +137,7 @@ first error, so a wrong value is named before a template trips over it.
 {{- if not (regexMatch "^http://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+/[^ ]+$" (toString .Values.auth.jwksURL)) }}
 {{- fail (printf "auth.jwksURL must be http://<service>.<namespace>.svc.cluster.local:<port>/<path>, not %q" (toString .Values.auth.jwksURL)) }}
 {{- end }}
-{{- $keys := list "simulation" "selfhosted" "stub" "embedding" "rerank" "transcription" }}
+{{- $keys := list "simulation" "selfhosted" "stub" "upstream" "embedding" "rerank" "transcription" }}
 {{- $tasks := list "embedding" "rerank" "transcription" }}
 {{- $missing := not (kindIs "map" .Values.backends) }}
 {{- if not $missing }}
@@ -130,11 +148,11 @@ first error, so a wrong value is named before a template trips over it.
 {{- end }}
 {{- end }}
 {{- if $missing }}
-{{- fail "backends must map simulation, selfhosted, stub, embedding, rerank and transcription to a back end" }}
+{{- fail "backends must map simulation, selfhosted, stub, upstream, embedding, rerank and transcription to a back end" }}
 {{- end }}
 {{- range $key, $b := .Values.backends }}
 {{- if not (has $key $keys) }}
-{{- fail (printf "backends.%s: the keys of backends are simulation, selfhosted, stub, embedding, rerank and transcription" $key) }}
+{{- fail (printf "backends.%s: the keys of backends are simulation, selfhosted, stub, upstream, embedding, rerank and transcription" $key) }}
 {{- end }}
 {{- if not (kindIs "map" $b) }}
 {{- fail (printf "backends.%s must be {url, enabled}" $key) }}
@@ -147,9 +165,19 @@ first error, so a wrong value is named before a template trips over it.
 {{- if not (kindIs "bool" $b.enabled) }}
 {{- fail (printf "backends.%s.enabled must be true or false" $key) }}
 {{- end }}
-{{- if not (regexMatch $addr (toString $b.url)) }}
+{{- if eq $key "upstream" }}
+{{- if and $b.url (not (regexMatch "^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$" (toString $b.url))) }}
+{{- fail (printf "backends.upstream.url must be https://<host> of the parent's model gateway, with no port or path, not %q" (toString $b.url)) }}
+{{- end }}
+{{- if and $b.enabled (not $b.url) }}
+{{- fail "backends.upstream.url is required when backends.upstream.enabled is true: https://<host> of the parent's model gateway" }}
+{{- end }}
+{{- else if not (regexMatch $addr (toString $b.url)) }}
 {{- fail (printf "backends.%s.url must be http://<service>.<namespace>.svc.cluster.local:<port>, not %q" $key (toString $b.url)) }}
 {{- end }}
+{{- end }}
+{{- if and .Values.backends.upstream.enabled (not (regexMatch $addr (toString .Values.openbao.address))) }}
+{{- fail (printf "openbao.address must be http://<service>.<namespace>.svc.cluster.local:<port> when backends.upstream.enabled is true, not %q" (toString .Values.openbao.address)) }}
 {{- end }}
 {{- if and .Values.backends.stub (not (regexMatch "^http://model-stub[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:8081$" (toString .Values.backends.stub.url))) }}
 {{- fail (printf "backends.stub.url must be http://model-stub.<namespace>.svc.cluster.local:8081, the Service and port of the stub this chart renders, not %q" (toString .Values.backends.stub.url)) }}
@@ -177,7 +205,7 @@ first error, so a wrong value is named before a template trips over it.
 {{- $_ := set $seen $name true }}
 {{- $b := index $.Values.backends (toString .backend) }}
 {{- if not $b }}
-{{- fail (printf "aliases[%s].backend %q is not a back end (simulation, selfhosted, stub, embedding, rerank, transcription)" $name (toString .backend)) }}
+{{- fail (printf "aliases[%s].backend %q is not a back end (simulation, selfhosted, stub, upstream, embedding, rerank, transcription)" $name (toString .backend)) }}
 {{- end }}
 {{- if and (not $b.enabled) (not (has (toString .backend) $tasks)) }}
 {{- fail (printf "aliases[%s] names the disabled back end %s" $name (toString .backend)) }}

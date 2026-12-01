@@ -1,0 +1,104 @@
+# Objective telemetry-node-scrape (ADR-0035 O9; FND-205): the collector reads
+# the kubelet of every node. 99 % of its scrapes of the kubelet's container
+# metrics succeed, over 30 days. The indicator is the series
+# up{job='kubelet-cadvisor'} that the receiver prometheus/kubelet of the
+# collector writes for the node of each of its pods
+# (platform/opentelemetry/chart/values.yaml, ADR-0035 O2 and O3); the
+# container metrics, among them container_memory_working_set_bytes, come from
+# these scrapes.
+#
+# The rules, evaluated by the ruler of each region on its own data:
+#   slo:objective:ratio            the objective, 0.99
+#   slo:sli_error:ratio_rate<w>    the share of failed scrapes over the window
+#                                  w, for w = 5m, 30m, 1h and 6h
+#   SLOErrorBudgetBurnFast         the budget burns 14.4 times too fast over
+#                                  1h and 5m (2 % of 30 days' budget in one
+#                                  hour); severity critical
+#   SLOErrorBudgetBurnSlow         6 times too fast over 6h and 30m (5 % in
+#                                  six hours); severity warning
+# An alert names the entity it is about with entity_kind and entity_name
+# (ADR-0035 O7) and reaches the bus through the Alertmanager and the alert
+# relay (O6 to O8).
+#
+# The file is YAML in flow style that is JSON once its comment lines are left
+# out, so that the standard-library test of the acceptance suite reads it
+# (tests/acceptance/sovereign/internal/suite/check_observability_objectives_test.go),
+# as it reads the dial table policy-dials.yaml. A comment is a whole line that
+# starts with #. One objective per file; the file name is the objective's name.
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "slo-telemetry-node-scrape",
+    "namespace": "mimir",
+    "labels": {
+      "catalyst.openova.io/component": "objective",
+      "catalyst.openova.io/slo": "telemetry-node-scrape"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "slo-telemetry-node-scrape",
+        "interval": "1m",
+        "rules": [
+          {
+            "record": "slo:objective:ratio",
+            "expr": "vector(0.99)",
+            "labels": {"slo": "telemetry-node-scrape"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate5m",
+            "expr": "1 - avg(avg_over_time(up{job='kubelet-cadvisor'}[5m]))",
+            "labels": {"slo": "telemetry-node-scrape"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate30m",
+            "expr": "1 - avg(avg_over_time(up{job='kubelet-cadvisor'}[30m]))",
+            "labels": {"slo": "telemetry-node-scrape"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate1h",
+            "expr": "1 - avg(avg_over_time(up{job='kubelet-cadvisor'}[1h]))",
+            "labels": {"slo": "telemetry-node-scrape"}
+          },
+          {
+            "record": "slo:sli_error:ratio_rate6h",
+            "expr": "1 - avg(avg_over_time(up{job='kubelet-cadvisor'}[6h]))",
+            "labels": {"slo": "telemetry-node-scrape"}
+          },
+          {
+            "alert": "SLOErrorBudgetBurnFast",
+            "expr": "slo:sli_error:ratio_rate1h{slo='telemetry-node-scrape'} > (14.4 * (1 - 0.99)) and slo:sli_error:ratio_rate5m{slo='telemetry-node-scrape'} > (14.4 * (1 - 0.99))",
+            "for": "2m",
+            "labels": {
+              "slo": "telemetry-node-scrape",
+              "severity": "critical",
+              "namespace": "opentelemetry",
+              "entity_kind": "DaemonSet",
+              "entity_name": "opentelemetry-opentelemetry-collector"
+            },
+            "annotations": {
+              "summary": "The collector burns its error budget for reading the nodes 14.4 times too fast: more than 14.4 % of its kubelet scrapes failed over the last hour and the last 5 minutes."
+            }
+          },
+          {
+            "alert": "SLOErrorBudgetBurnSlow",
+            "expr": "slo:sli_error:ratio_rate6h{slo='telemetry-node-scrape'} > (6 * (1 - 0.99)) and slo:sli_error:ratio_rate30m{slo='telemetry-node-scrape'} > (6 * (1 - 0.99))",
+            "for": "15m",
+            "labels": {
+              "slo": "telemetry-node-scrape",
+              "severity": "warning",
+              "namespace": "opentelemetry",
+              "entity_kind": "DaemonSet",
+              "entity_name": "opentelemetry-opentelemetry-collector"
+            },
+            "annotations": {
+              "summary": "The collector burns its error budget for reading the nodes 6 times too fast: more than 6 % of its kubelet scrapes failed over the last 6 hours and the last 30 minutes."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

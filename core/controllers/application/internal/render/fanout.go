@@ -35,9 +35,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
-	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/core/controllers/internal/clusterregistry"
+	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -59,6 +61,13 @@ type FanoutInputs struct {
 	// name is composed as `<AppName>-<clusterShort>`; truncation
 	// rules apply per HRName63.
 	AppName string
+
+	// Existing — NET-227. The names of the releases this Application
+	// already has, per region id (the reconciler reads them from
+	// status.perCluster[], where the reconcile that rendered them recorded
+	// them). A release keeps the name it has (releaseNames); nil = every
+	// leg is a first install and is named HRNameFor(AppName, cluster).
+	Existing map[string][]string
 
 	// AppNamespace — Application CR metadata.namespace. The
 	// rendered HR's metadata.namespace defaults to this when
@@ -276,6 +285,7 @@ func FanoutHRs(in FanoutInputs) ([]*unstructured.Unstructured, error) {
 		primary = placementRegions[0]
 	}
 
+	names := releaseNames(in.AppName, clusters, legRegion, in.Existing)
 	out := make([]*unstructured.Unstructured, 0, len(clusters))
 	for _, cluster := range clusters {
 		self := legRegion[cluster]
@@ -289,10 +299,63 @@ func FanoutHRs(in FanoutInputs) ([]*unstructured.Unstructured, error) {
 			Endpoints:    in.Endpoints,
 			Identity:     in.Identity,
 		}
-		hr := renderOneHR(in, cluster, contract)
+		hr := renderOneHR(in, cluster, names[cluster], contract)
 		out = append(out, hr)
 	}
 	return out, nil
+}
+
+// releaseNames names the release of every cluster of a fan-out (NET-227): a
+// release keeps the name it HAS. When the Application already has a release
+// in the region of a cluster (existing, the names it recorded per region),
+// that name is kept; only a first install in a region is named
+// HRNameFor(app, cluster), which is `<app>-rtz-<letter>` for a region letter.
+//
+// A recorded name is kept only when it is a name the fan-out gave a release
+// of THIS Application in the letter of THIS cluster: HRNameFor(app, t) for t
+// one of `rtz-<L>`, `mgmt-<L>` and `dmz-<L>` (clusterregistry.ReleaseTokens),
+// the short form or the truncate-and-hash form alike. No other recorded name
+// is adopted. When the region holds several such names (the old data named
+// one region under three tiers), the cluster's own name wins if it is among
+// them, then the `rtz-`, `mgmt-` and `dmz-` names in that order; the others
+// are not rendered, so they leave the region file. A name is never given to
+// two clusters, nor to a cluster whose own name is another cluster's.
+func releaseNames(app string, clusters []string, legRegion map[string]string, existing map[string][]string) map[string]string {
+	own := make(map[string]string, len(clusters))
+	ownNames := make(map[string]int, len(clusters))
+	for _, c := range clusters {
+		own[c] = HRNameFor(app, c)
+		ownNames[own[c]]++
+	}
+	recorded := func(c, name string) bool {
+		return containsString(existing[legRegion[c]], name)
+	}
+	names := make(map[string]string, len(clusters))
+	taken := map[string]bool{}
+	for _, c := range clusters {
+		if recorded(c, own[c]) {
+			names[c] = own[c]
+			taken[own[c]] = true
+		}
+	}
+	for _, c := range clusters {
+		if _, done := names[c]; done {
+			continue
+		}
+		names[c] = own[c]
+		tokens, ok := clusterregistry.ReleaseTokens(c)
+		if !ok {
+			continue
+		}
+		for _, t := range tokens {
+			if n := HRNameFor(app, t); recorded(c, n) && !taken[n] && ownNames[n] == 0 {
+				names[c] = n
+				taken[n] = true
+				break
+			}
+		}
+	}
+	return names
 }
 
 func containsString(ss []string, s string) bool {
@@ -315,12 +378,13 @@ func peersOf(self string, placement []string) []string {
 }
 
 // renderOneHR produces a single HelmRelease (helm.toolkit.fluxcd.io/v2)
-// for one (Application × cluster) pair. Pure function.
-func renderOneHR(in FanoutInputs, cluster string, contract TopologyContract) *unstructured.Unstructured {
+// for one (Application × cluster) pair, named name (releaseNames). Pure
+// function.
+func renderOneHR(in FanoutInputs, cluster, name string, contract TopologyContract) *unstructured.Unstructured {
 	hr := &unstructured.Unstructured{}
 	hr.SetAPIVersion("helm.toolkit.fluxcd.io/v2")
 	hr.SetKind("HelmRelease")
-	hr.SetName(HRNameFor(in.AppName, cluster))
+	hr.SetName(name)
 	if in.WriteNamespace != "" {
 		hr.SetNamespace(in.WriteNamespace)
 	} else {
@@ -520,27 +584,37 @@ func remediationBlock(disableWait bool, retries *int) map[string]interface{} {
 }
 
 // HRNameFor composes the per-cluster HR name. K8s DNS-1123 caps names
-// at 63 chars; we truncate the combined `<app>-<cluster>` to 57 chars
+// at 63 chars; we truncate the combined `<app>-<token>` to 57 chars
 // and append a 5-char hash suffix when the combined would overflow,
 // matching the brief's "`<app-name>-<cluster-short>` (≤ 63 chars;
 // truncate + 5-char suffix hash on overflow)" spec.
 //
-// The hash is sha256(app+"\x00"+cluster) hex-encoded first 5 chars —
+// The token is clusterregistry.ReleaseToken(cluster): a bare region (`A`,
+// the identifier form since NET-227) gets the prefix `rtz-` back, the name
+// every release derived from a controller-written identifier has carried
+// (`<app>-rtz-a`), and the old prefixed form of a stored object (`rtz-A`,
+// `mgmt-A`) or any other cluster name is used as given. This is the name of
+// a FIRST install: a release that already exists keeps the name it has
+// (releaseNames), so stripping the prefix from the Blueprint data renames no
+// release (a renamed release would uninstall the Application and install it
+// afresh).
+//
+// The hash is sha256(app+"\x00"+token) hex-encoded first 5 chars —
 // cheap, stable across reconciles, and collision-resistant within a
 // single Sovereign.
 func HRNameFor(app, cluster string) string {
+	token := clusterregistry.ReleaseToken(cluster)
 	// HelmRelease names are k8s object names → must be RFC-1123 DNS
-	// labels: lowercase only. The cluster token can carry an
-	// uppercase region marker (e.g. clusterregistry.RegionA="A" →
-	// "rtz-A"), which would render an invalid name like
+	// labels: lowercase only. The token can carry an uppercase region
+	// marker ("rtz-A"), which would render an invalid name like
 	// `agenity-rtz-A`. Lowercase the composed name (#4079). Labels
 	// keep their original case (label values permit uppercase); only
 	// the object NAME is constrained.
-	combined := strings.ToLower(fmt.Sprintf("%s-%s", app, cluster))
+	combined := strings.ToLower(fmt.Sprintf("%s-%s", app, token))
 	if len(combined) <= HRName63 {
 		return combined
 	}
-	h := sha256.Sum256([]byte(app + "\x00" + cluster))
+	h := sha256.Sum256([]byte(app + "\x00" + token))
 	suffix := hex.EncodeToString(h[:])[:5]
 	// Reserve 6 chars for "-" + 5-hash; truncate combined to 57.
 	maxBody := HRName63 - 6
@@ -647,8 +721,8 @@ func standbyIsHot(topology bpv1alpha1.BcpTopology) bool {
 //
 // "First declared cluster is the primary" is the same convention the
 // Blueprint catalog already authors to (bp-postgres declares
-// `clusters: [rtz-A, rtz-B]` with `roles: {rtz-A: active, rtz-B:
-// passive}`), so the derived answer agrees with the declared one
+// `clusters: [A, B]` with `roles: {A: active, B: passive}`), so the
+// derived answer agrees with the declared one
 // wherever both exist.
 func roleFor(cluster string, p *bpv1alpha1.PlacementSpec, topology bpv1alpha1.BcpTopology) string {
 	if p == nil {

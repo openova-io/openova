@@ -103,6 +103,7 @@ GET /api/v1/sovereigns/{id}/compliance/findings compliance.Deps.findings-fm 2
 GET /api/v1/sovereigns/{id}/compliance/policies handler.(*Handler).HandleCompliancePolicies-fm 2
 GET /api/v1/sovereigns/{id}/compliance/policies/{name} handler.(*Handler).HandleCompliancePolicyByName-fm 2
 GET /api/v1/sovereigns/{id}/compliance/posture compliance.Deps.posture-fm 2
+GET /api/v1/sovereigns/{id}/compliance/resilience compliance.Deps.resilience-fm 2
 GET /api/v1/sovereigns/{id}/compliance/resource handler.(*Handler).HandleComplianceResource-fm 2
 GET /api/v1/sovereigns/{id}/compliance/scorecard handler.(*Handler).HandleComplianceScorecard-fm 2
 GET /api/v1/sovereigns/{id}/compliance/stream compliance.Deps.stream-fm 2

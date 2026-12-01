@@ -34,9 +34,9 @@ spec:
       singleton:
         placement:
           tier: ""
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   # #5389 — bp-openclaw is `visibility: listed` (customer-installable) and
   # chart/templates/httproute.yaml publishes a real Cilium-Gateway front door,
   # yet the Blueprint declared NO endpoints at all. Both console surfaces read

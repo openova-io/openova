@@ -65,11 +65,11 @@ spec:
         placement:
           tier: ''
           clusters:
-          - rtz-A
-          - rtz-B
+          - A
+          - B
           roles:
-            rtz-A: singleton
-            rtz-B: singleton
+            A: singleton
+            B: singleton
   endpoints: []
   multiInstance:
     enabled: false

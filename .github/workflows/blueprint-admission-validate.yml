@@ -93,9 +93,9 @@ jobs:
 
           # Canonical cluster-ID form, mirroring the Blueprint CRD pattern
           # (products/catalyst/chart/crds/blueprint.yaml) + the cluster-ID
-          # registry (core/controllers/internal/clusterregistry): a tier
-          # prefix (mgmt|dmz|rtz) + a region suffix (A|B).
-          CLUSTER_RE = re.compile(r'^(mgmt|dmz|rtz)-[AB]$')
+          # registry (core/controllers/internal/clusterregistry): the
+          # region alone (A|B), without the retired tier prefix (NET-227).
+          CLUSTER_RE = re.compile(r'^[AB]$')
           VALID_BCP = {"active-active", "active-hot-standby", "active-passive", "singleton"}
 
           checked = 0
@@ -135,7 +135,7 @@ jobs:
                   roles = pl.get('roles') or {}
                   for c in clusters:
                       if not CLUSTER_RE.match(c):
-                          failures.append(f"{path}: variant '{vk}' cluster '{c}' is not a canonical ID (tier-{{A|B}})")
+                          failures.append(f"{path}: variant '{vk}' cluster '{c}' is not a canonical ID ({{A|B}})")
                   # Every declared cluster must carry a role (the contract
                   # the fan-out renderer reads).
                   for c in clusters:

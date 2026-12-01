@@ -386,11 +386,6 @@ compliancePolicies:
     action: Audit
     excludeNamespaces: *complianceDefaultExcludes
 
-  backupConfigured:
-    enabled: true
-    action: Audit
-    excludeNamespaces: *complianceDefaultExcludes
-
   # G92.6 (Refs #2665, 2026-06-01) — substrate-stays-on-host
   # architecture invariant policy. Per docs/DOD.md §A4 the substrate
   # components (Cilium-agent, Flux, Kyverno, cert-manager, ESO,

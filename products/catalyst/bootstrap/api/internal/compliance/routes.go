@@ -11,6 +11,11 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache/evaluators"
 )
 
 // BaseSovereign is the path of the compliance routes of one Sovereign.
@@ -42,8 +47,8 @@ type Deps struct {
 	Target func(r *http.Request) (Target, bool)
 }
 
-// Register registers the read routes R1 to R5, R12 and the stream R19 under
-// BaseSovereign. None of them writes.
+// Register registers the read routes R1 to R5, R12, R14 and the stream R19
+// under BaseSovereign. None of them writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
 	r.Get(BaseSovereign+"/checks", d.checks)
@@ -51,6 +56,7 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/subjects", d.subjects)
 	r.Get(BaseSovereign+"/subjects/{cluster}/{namespace}/{kind}/{name}", d.subject)
 	r.Get(BaseSovereign+"/vulnerabilities", d.vulnerabilities)
+	r.Get(BaseSovereign+"/resilience", d.resilience)
 	r.Get(BaseSovereign+"/stream", d.stream)
 }
 
@@ -354,4 +360,206 @@ func (d Deps) vulnerabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next, "summary": summary})
+}
+
+// The views of route R14. The view continuity is added by CMP-113.
+const (
+	viewLocations = "locations"
+	viewSchedules = "schedules"
+)
+
+// R14 GET /resilience?view=locations|schedules (CMP-111): the storage
+// locations of the backup tool, or the backup schedules of rule B with
+// their runs and the subjects of the scope each covers, all read from the
+// cache and judged by rule B at the time of the request; and the summary
+// of the scope, whatever the view. Not paged: a Sovereign has a handful of
+// schedules and locations.
+func (d Deps) resilience(w http.ResponseWriter, r *http.Request) {
+	t, q, sc, ok := d.read(w, r)
+	if !ok {
+		return
+	}
+	view := r.URL.Query().Get("view")
+	if view == "" {
+		view = viewSchedules
+	}
+	if view != viewLocations && view != viewSchedules {
+		answer(w, badParameter{"view", "one of locations, schedules"})
+		return
+	}
+	if t.Model.store == nil {
+		fail(w, http.StatusServiceUnavailable, "not-wired", "", "the read model has no cache to read the backup objects from")
+		return
+	}
+	items, summary := sc.resilienceRows(storeSnapshot{store: t.Model.store, cluster: sc.cluster}, view, q.scope == ScopeSovereign, t.Model.now())
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "summary": summary})
+}
+
+// storeSnapshot reads one cluster of the read model's store as the
+// snapshot the evaluators read.
+type storeSnapshot struct {
+	store   Lister
+	cluster string
+}
+
+func (s storeSnapshot) List(kind string, sel labels.Selector) ([]*unstructured.Unstructured, error) {
+	objs, _, err := s.store.List(s.cluster, kind, sel)
+	return objs, err
+}
+
+// resilienceSummary is the summary of R14 over the scope.
+type resilienceSummary struct {
+	Subjects           int      `json:"subjects"`           // subjects whose backup-schedule-declared result is pass, fail, waived or exempt
+	Declared           int      `json:"declared"`           // of those, the ones whose result is pass
+	Recent             int      `json:"recent"`             // subjects whose backup-recent result is pass
+	Schedules          int      `json:"schedules"`          // the schedules of the view schedules
+	SchedulesFailing   int      `json:"schedulesFailing"`   // of those, the ones rule B fails: no success, a failed newest run, or too old (runs not read: not-measured, not counted)
+	Locations          int      `json:"locations"`          // storage locations of the backup tool
+	LocationsAvailable int      `json:"locationsAvailable"` // of those, the ones whose phase is Available
+	Unread             []string `json:"unread"`             // registry kinds the cache does not hold: their definition has not arrived
+}
+
+type backupRunRow struct {
+	Name     string `json:"name"`
+	Phase    string `json:"phase"`
+	Finished string `json:"finished,omitempty"`
+}
+
+type backupScheduleRow struct {
+	Engine          string        `json:"engine"`
+	Namespace       string        `json:"namespace"`
+	Name            string        `json:"name"`
+	Expression      string        `json:"expression"`
+	Paused          bool          `json:"paused"`
+	IntervalSeconds int64         `json:"intervalSeconds"`
+	Result          string        `json:"result"`
+	Message         string        `json:"message"`
+	LastSuccess     *backupRunRow `json:"lastSuccess"`
+	NewestRun       *backupRunRow `json:"newestRun"`
+	Deadline        string        `json:"deadline,omitempty"`
+	Subjects        int           `json:"subjects"`
+}
+
+type backupLocationRow struct {
+	Namespace     string `json:"namespace"`
+	Name          string `json:"name"`
+	Provider      string `json:"provider"`
+	Bucket        string `json:"bucket"`
+	Default       bool   `json:"default"`
+	Phase         string `json:"phase"`
+	LastValidated string `json:"lastValidated,omitempty"`
+}
+
+// backupKinds maps the kind of a subject of rule B to its registry kind.
+var backupKinds = map[string]string{"StatefulSet": "statefulset", "Deployment": "deployment", "Cluster": k8scache.KindCNPGCluster}
+
+func runRow(r *evaluators.BackupRun) *backupRunRow {
+	if r == nil {
+		return nil
+	}
+	row := &backupRunRow{Name: r.Ref.Name, Phase: r.Phase}
+	if !r.Finished.IsZero() {
+		row.Finished = r.Finished.UTC().Format(time.RFC3339)
+	}
+	return row
+}
+
+// resilienceRows is route R14: the rows of the view and the summary of the
+// scope. In the scope of the Sovereign every schedule is listed; in a
+// narrower one only those that cover a subject of the scope.
+func (sc scoped) resilienceRows(snap evaluators.Snapshot, view string, sovereign bool, now time.Time) ([]any, resilienceSummary) {
+	sum := resilienceSummary{Unread: []string{}}
+	declared, recent := -1, -1
+	for i, c := range sc.model.Checks {
+		switch c.ID {
+		case evaluators.CheckBackupDeclared:
+			declared = i
+		case evaluators.CheckBackupRecent:
+			recent = i
+		}
+	}
+	for _, j := range sc.judged {
+		if declared >= 0 && j.results[declared] != NA && j.results[declared] != NotMeasured {
+			sum.Subjects++
+			sum.Declared += one(j.results[declared] == Pass)
+		}
+		if recent >= 0 {
+			sum.Recent += one(j.results[recent] == Pass)
+		}
+	}
+	// The objects of the subjects of rule B in the scope.
+	type subject struct {
+		kind string
+		obj  *unstructured.Unstructured
+	}
+	lists := map[string][]*unstructured.Unstructured{}
+	var subjects []subject
+	for _, s := range sc.subjects {
+		kind := backupKinds[s.Key.Kind]
+		if kind == "" {
+			continue
+		}
+		if _, read := lists[kind]; !read {
+			lists[kind], _ = snap.List(kind, labels.Everything())
+		}
+		for _, o := range lists[kind] {
+			if o.GetNamespace() == s.Key.Namespace && o.GetName() == s.Key.Name && evaluators.BackupSubjectKind(o) == kind {
+				subjects = append(subjects, subject{kind, o})
+			}
+		}
+	}
+	schedules, unread := evaluators.BackupSchedules(snap)
+	sum.Unread = append(sum.Unread, unread...)
+	for _, kind := range []string{k8scache.KindVeleroBackup, k8scache.KindCNPGBackup} {
+		if _, err := snap.List(kind, labels.Everything()); err != nil {
+			sum.Unread = append(sum.Unread, kind) // the runs: a schedule of that engine is not judged
+		}
+	}
+	items := []any{}
+	for _, s := range schedules {
+		covered := 0
+		for _, x := range subjects {
+			covered += one(s.Covers(x.kind, x.obj))
+		}
+		if covered == 0 && !sovereign {
+			continue
+		}
+		st := s.Judge(snap, now)
+		sum.Schedules++
+		sum.SchedulesFailing += one(st.Result == evaluators.ResultFail)
+		result := string(st.Result)
+		if st.Result == evaluators.ResultError {
+			result = string(NotMeasured)
+		}
+		row := backupScheduleRow{Engine: s.Engine, Namespace: s.Namespace, Name: s.Name, Expression: s.Expression, Paused: s.Paused,
+			IntervalSeconds: int64(st.Interval / time.Second), Result: result, Message: st.Message,
+			LastSuccess: runRow(st.LastSuccess), NewestRun: runRow(st.Newest), Subjects: covered}
+		if !st.Deadline.IsZero() {
+			row.Deadline = st.Deadline.UTC().Format(time.RFC3339)
+		}
+		if view == viewSchedules {
+			items = append(items, row)
+		}
+	}
+	locations, err := snap.List(k8scache.KindVeleroBackupStorageLocation, labels.Everything())
+	if err != nil {
+		sum.Unread = append(sum.Unread, k8scache.KindVeleroBackupStorageLocation)
+	}
+	sort.Slice(locations, func(i, j int) bool {
+		return locations[i].GetNamespace()+"/"+locations[i].GetName() < locations[j].GetNamespace()+"/"+locations[j].GetName()
+	})
+	for _, o := range locations {
+		row := backupLocationRow{Namespace: o.GetNamespace(), Name: o.GetName()}
+		row.Provider, _, _ = unstructured.NestedString(o.Object, "spec", "provider")
+		row.Bucket, _, _ = unstructured.NestedString(o.Object, "spec", "objectStorage", "bucket")
+		row.Default, _, _ = unstructured.NestedBool(o.Object, "spec", "default")
+		row.Phase, _, _ = unstructured.NestedString(o.Object, "status", "phase")
+		row.LastValidated, _, _ = unstructured.NestedString(o.Object, "status", "lastValidationTime")
+		sum.Locations++
+		sum.LocationsAvailable += one(row.Phase == "Available")
+		if view == viewLocations {
+			items = append(items, row)
+		}
+	}
+	return items, sum
 }

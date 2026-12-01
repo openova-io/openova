@@ -31,6 +31,8 @@
 
 ## §0 — True DoD: `deployment.status=ready` is NOT proof (G18 / #2561)
 
+> State: rule. Enforced by: FND-G02, FND-G03, FND-G04, FND-G05, FND-G06
+
 **Refs: #2561 (G18, 2026-05-28).** The single most-common pattern of fake
 "done" claims in this repo has been agents treating catalyst-api's
 `deployment.status=ready` flag as proof of convergence. **It is not.** The
@@ -43,36 +45,27 @@ keeps lying.
 
 ### The contract
 
-Claiming a Sovereign "ready" without a green run of
-[`scripts/sovereign-dod-verify.sh`](../scripts/sovereign-dod-verify.sh)
-attached to the issue is **illegal output**. The verifier re-evaluates LIVE
-STATE across six layers at the moment of the check:
+Claiming a Sovereign "ready" without a passing record of the gate workflow
+(`.github/workflows/foundation-gate.yaml`; its records are committed to
+`docs/ledger/acceptance/`) linked from the issue is **illegal output**. The
+gate checks re-evaluate LIVE STATE at the moment of the run. The checks this
+section rests on:
 
-| Layer | What it checks |
+| Check | What it asserts (`docs/ledger/gates.yaml`) |
 |---|---|
-| L1 | Deployment record: status, handover, CP IP, LB IP |
-| L2 | Both regions' kubeconfigs reachable; ≥ 4 nodes Ready per region |
-| L3 | Every required HR has `status.conditions[type=Ready].status=True` **now**; zero False, zero Unknown (excluding intentionally suspended secondary-region control-plane HRs) |
-| L4 | Every catalyst-system control-plane pod is Ready (api, ui, catalog, 4 controllers, marketplace-api) |
-| L5 | HTTPS responds with 2xx/3xx/40x on console / api / auth / gitea / harbor / bao / marketplace / pdns; TLS cert is from REAL Let's Encrypt (not staging) |
-| L6 | **Zero-touch audit**: no `kubectl-set`, `kubectl-patch`, `kubectl-edit` managers on tracked resources; no `kubectl.kubernetes.io/restartedAt` annotations on any tracked Deployment/DaemonSet/StatefulSet (catches `kubectl rollout restart` surgery). |
+| FND-G02 | **Zero touch**: no tracked object carries a `kubectl-*` field manager or a `restartedAt` annotation, at the start and at the end of the run; the deployment record shows no retry call |
+| FND-G03 | Ready nodes in each region equal the number the deployment request asked for |
+| FND-G04 | Every HelmRelease is Ready **now**, none stalled (a suspended HelmRelease is counted and not judged); no pod in the platform namespaces is in CrashLoopBackOff; no container has more than 3 restarts |
+| FND-G05 | Zero live NodePort services in every region |
+| FND-G06 | Each public host answers 200 or a redirect with a publicly trusted certificate, four samples per host; a 404 fails |
 
-L6 is the **load-bearing** check. Without it the verifier is gameable.
-Operators (and agents) who restart a DaemonSet or `kubectl set image` a
-deployment to "fix" a stuck HR have NOT achieved zero-touch — the
-verifier fails loudly and shows exactly which resource was touched.
+FND-G02 is the **load-bearing** check. Operators (and agents) who restart a
+DaemonSet or `kubectl set image` a deployment to "fix" a stuck HR have NOT
+achieved zero-touch — the check fails and lists each object that was touched.
 
 ### How to run
 
-```bash
-./scripts/sovereign-dod-verify.sh <deployment-id>
-```
-
-- Exits 0 only on full pass (≈ 85 checks). Paste full stdout into the issue
-  comment to satisfy the contract.
-- Exits 1 on any failure. Output names every failing check; do not claim
-  ready.
-- Exits 2 on usage/setup error.
+Run the gate workflow. The contract is checks FND-G01 to FND-G13 of `docs/ledger/gates.yaml`.
 
 ### What this replaces
 
@@ -83,10 +76,10 @@ but it is not the contract.
 ### Adjacent: `status/completed` label gating (future G19)
 
 A GitHub workflow (filed as follow-up G19) will refuse to apply
-`status/completed` on any issue whose comments do not contain the
-verifier's full output ending in `✅ TRUE READY — all N checks pass.`. Until
-that ships, the discipline is contractual: agents and operators MUST run
-the verifier and paste its output.
+`status/completed` on any issue whose comments do not link a passing
+record of the gate workflow. Until that ships, the discipline is
+contractual: agents and operators MUST run the gate workflow and link its
+record.
 
 ---
 

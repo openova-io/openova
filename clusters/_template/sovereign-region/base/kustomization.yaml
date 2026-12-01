@@ -26,6 +26,10 @@
 #
 # receiver.yaml (CTL-130) is the push trigger of every region: the Flux
 # Receiver that the Gitea system webhook calls.
+#
+# observability-kustomization.yaml (FND-205; ADR-0035 O9) applies the
+# platform's own objectives, clusters/_template/sovereign-region/observability/
+# of the platform repository, in every region.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
@@ -33,3 +37,4 @@ resources:
   - region-kustomization.yaml
   - intent-kustomization.yaml
   - receiver.yaml
+  - observability-kustomization.yaml

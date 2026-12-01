@@ -142,15 +142,15 @@ spec:
         placement:
           # #4375 (#4325 de-vcluster fallout): the `rtz` plane vCluster was
           # removed; per-Org apps land host-native in their OWN Org namespace
-          # (#4297 keystone). Host placement = empty tier; keep the rtz-A/-B
+          # (#4297 keystone). Host placement = empty tier; keep the A/B
           # region designators (clusters/roles) for the multi-region split.
           tier: ''
           clusters:
-          - rtz-A
-          - rtz-B
+          - A
+          - B
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       active-hot-standby:
         replication:
           backend: cnpg-pair
@@ -163,18 +163,18 @@ spec:
         placement:
           tier: ''
           clusters:
-          - rtz-A
-          - rtz-B
+          - A
+          - B
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
           clusters:
-          - rtz-A
+          - A
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: '{{.AppName}}.{{.OrgDomain}}'

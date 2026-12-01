@@ -138,7 +138,7 @@ echo "[M1] no pod of the Keycloak account names Secret keycloak-admin"
 for f in r x; do
   names_admin "$TMP/$f.post.yaml" >"$TMP/$f.names"
   bad="$(grep -c "/$SA\$" "$TMP/$f.names" || true)"
-  other="$(grep -v -c '^Job/secrets-birth-[0-9a-f]\{10\}/secrets-birth$' "$TMP/$f.names" || true)"
+  other="$(grep -v -c '^Job/secrets-birth-[0-9a-f]\{10\}/keycloak-secrets-birth$' "$TMP/$f.names" || true)"
   if [ "$bad" = 0 ] && [ "$other" = 0 ] && [ "$(grep -c . "$TMP/$f.names" || true)" = 1 ]; then
     pass "M1 ($f) only $(cat "$TMP/$f.names") names it; no pod of account $SA does"
   else
@@ -201,8 +201,8 @@ plan="$(S="$seed" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(S
 [ -n "$seed" ] && [ "$plan" = "openova/apps/keycloak/keycloak-admin/e1 32 0 seed:keycloak-admin/admin-password self" ] \
   && pass "M5 $seed: the store's value is key admin-password of Secret keycloak-admin, or a new value only where that Secret does not exist" \
   || fail "M5 the seed Job '$seed' has the plan '$plan'"
-role="$(yq 'select(.kind == "Role" and .metadata.name == "secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
-[ "$role" = "get keycloak-admin" ] && pass "M5 the seed Job may get Secret keycloak-admin and no other" || fail "M5 Role secrets-birth-seed: '$role'"
+role="$(yq 'select(.kind == "Role" and .metadata.name == "keycloak-secrets-birth-seed") | .rules[] | (.verbs | join(",")) + " " + (.resourceNames | join(","))' "$TMP/r.yaml")"
+[ "$role" = "get keycloak-admin" ] && pass "M5 the seed Job may get Secret keycloak-admin and no other" || fail "M5 Role keycloak-secrets-birth-seed: '$role'"
 yq -o=json 'select(.kind == "ExternalSecret" and .metadata.name == "keycloak-admin")' "$TMP/r.yaml" >"$TMP/es.json"
 if jq -e -s 'length == 1 and (.[0] |
     .spec.target.name == "keycloak-admin" and .metadata.annotations["secrets.openova.io/register-id"] == "keycloak-admin"
@@ -248,7 +248,9 @@ else
 fi
 # The secondary: one realm, imported by the primary; its Keycloak pods read the
 # pushed password through a copy Job that waits for Secret keycloak-admin
-# however late it lands (it comes over the mesh), with no deadline.
+# however late it lands (it comes over the mesh), with no deadline. The
+# primary's birth Job has none either: it waits for its store to bind its
+# ServiceAccount (secrets-lib birth.sh step 1).
 imp() { yq -N 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .metadata.name' "$1"; }
 spcs() { yq -N 'select(.kind == "SecretProviderClass") | .metadata.name' "$1" | sort | tr '\n' ' '; }
 bj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$")))' "$TMP/b.yaml")"
@@ -257,14 +259,14 @@ bdl="$(printf '%s\n' "$bj" | yq '.spec.activeDeadlineSeconds')"
 bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName + "/" + (.secret.optional // false | tostring)] | join(",")')"
 if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
    && [ "$(spcs "$TMP/a.yaml")" = "keycloak-admin keycloak-sso-clients " ] && [ "$(spcs "$TMP/b.yaml")" = "keycloak-admin " ] \
-   && [ "$aj" = 1800 ] && [ "$bdl" = null ] && [ "$bopt" = "keycloak-admin/false" ]; then
-  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin (a volume that is not optional) and has no deadline; the primary's keeps 1800 s"
+   && [ "$aj" = null ] && [ "$bdl" = null ] && [ "$bopt" = "keycloak-admin/false" ]; then
+  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin (a volume that is not optional) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
 else
   fail "M5 two regions: import Jobs '$(imp "$TMP/a.yaml")'/'$(imp "$TMP/b.yaml")', classes '$(spcs "$TMP/a.yaml")'/'$(spcs "$TMP/b.yaml")', deadlines '$aj'/'$bdl', secondary copy volumes '$bopt'"
 fi
 postrender "$TMP/b.yaml" "$TMP/b.post.yaml" || die "the post-render's test operations fail on the secondary's render"
 names_admin "$TMP/b.post.yaml" >"$TMP/b.names"
-[ "$(grep -c "/$SA\$" "$TMP/b.names" || true)" = 0 ] && [ "$(grep -c -x '^Job/secrets-birth-[0-9a-f]\{10\}/secrets-birth$' "$TMP/b.names" || true)" = 1 ] \
+[ "$(grep -c "/$SA\$" "$TMP/b.names" || true)" = 0 ] && [ "$(grep -c -x '^Job/secrets-birth-[0-9a-f]\{10\}/keycloak-secrets-birth$' "$TMP/b.names" || true)" = 1 ] \
   && pass "M5 two regions: the secondary's Keycloak pods mount the password too (post-render); only its copy Job names Secret keycloak-admin" \
   || fail "M5 two regions: the secondary's workloads that name keycloak-admin: $(tr '\n' ' ' <"$TMP/b.names")"
 

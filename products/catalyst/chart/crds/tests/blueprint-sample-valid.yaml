@@ -41,6 +41,11 @@ spec:
     default: single-region
     minRegions: 1
     maxRegions: 5
+    vcluster: host
+  # NET-227: host is the one placement left (the tiers are retired).
+  defaultPlacement:
+    vcluster: host
+  allowedPlacements: [host]
   depends:
     - blueprint: bp-postgres
       version: ^1.4
@@ -96,17 +101,17 @@ spec:
           rtoSeconds: 30
           rpoSeconds: 0
         placement:
-          tier: rtz
-          clusters: [rtz-A, rtz-B]
+          tier: ""
+          clusters: [A, B]
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
-          tier: rtz
-          clusters: [rtz-A]
+          tier: ""
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
     - name: ui
       hostnameTemplate: '{{.AppName}}.{{.OrgSlug}}.{{.SovereignFQDN}}'

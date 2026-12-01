@@ -39,7 +39,7 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [rtz-A]
+          clusters: [A]
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints: []

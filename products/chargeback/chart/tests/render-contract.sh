@@ -291,9 +291,9 @@ seen_secret_env="$(awk '/^ *- name: [A-Za-z_]+$/ { if (toupper($3) ~ /PASSWORD|T
 # this region only), the SecretProviderClass that mounts it, the pod's volume,
 # mount and path annotation, and the seed Role scoped to that one Secret. No
 # key Job, no Secret and no variable of the key remain.
-# masterkey <render> <service account> <release fullname>
+# masterkey <render> <service account> <release fullname> <release name>
 masterkey() {
-  local out="$1" sa="$2" full="$3" path n spc dep role
+  local out="$1" sa="$2" full="$3" rel="$4" path n spc dep role
   path="mounted/data/chargeback/sa/$sa/app-encryption-key/e1"
   n="$(grep -c -x -F "    chargeback/sa/$sa/app-encryption-key/e1 43 0 seed:$full-app-key/APP_ENCRYPTION_KEY self" <<<"$out" || true)"
   [ "$n" = 1 ] || fail "master key ($full): the birth Job's plan line (sa $sa, length 43, seeded from $full-app-key/APP_ENCRYPTION_KEY) appears $n times, not once"
@@ -310,13 +310,13 @@ masterkey() {
   grep -q -x -F -- "        secrets.openova.io/app-encryption-key: \"$path\"" <<<"$dep" || fail "master key ($full): the pod template lacks the annotation of the key's path (an epoch raise would not roll the pod)"
   grep -A2 -x -F -- '            - name: openova-secrets' <<<"$dep" | grep -q -x -F '              mountPath: /var/run/secrets/openova' || fail "master key ($full): the container does not mount volume openova-secrets at /var/run/secrets/openova"
   grep -A6 -x -F -- '        - name: openova-secrets' <<<"$dep" | grep -q -x -F "              secretProviderClass: $full" || fail "master key ($full): volume openova-secrets is not the CSI volume of SecretProviderClass $full"
-  role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$out" | sed -n '/^  name: secrets-birth-seed$/,/^---/p')"
-  grep -q -F "$full-app-key" <<<"$role" || fail "master key ($full): Role secrets-birth-seed does not name Secret $full-app-key"
+  role="$(sed -n '/^kind: Role$/,/^---/p' <<<"$out" | sed -n "/^  name: $rel-secrets-birth-seed$/,/^---/p")"
+  grep -q -F "$full-app-key" <<<"$role" || fail "master key ($full): Role $rel-secrets-birth-seed does not name Secret $full-app-key"
   lacks "$out" "^  name: $full-app-key\$" "master key ($full): an object named $full-app-key rendered (the key Job, its RBAC or a Secret): the Secret is only read"
   lacks "$out" 'head -c 32 /dev/urandom' "master key ($full): the key Job's generation step rendered"
 }
-masterkey "$sov" chargeback chargeback
-masterkey "$("$helm" template acme "$chart_dir" --namespace chargeback --set "sovereignFqdn=$FQDN" 2>/dev/null)" acme-chargeback acme-chargeback
+masterkey "$sov" chargeback chargeback chargeback
+masterkey "$("$helm" template acme "$chart_dir" --namespace chargeback --set "sovereignFqdn=$FQDN" 2>/dev/null)" acme-chargeback acme-chargeback acme
 # The chart refuses a key the billing pod could not read, and a name the chart
 # sets from the release (a seed of another name would birth a new key over the
 # stored envelopes); each case names its rule.

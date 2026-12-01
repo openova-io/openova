@@ -36,18 +36,18 @@ spec:
         placement:
           tier: ''
           clusters:
-          - rtz-A
-          - rtz-B
+          - A
+          - B
           roles:
-            rtz-A: active
-            rtz-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
           clusters:
-          - rtz-A
+          - A
           roles:
-            rtz-A: singleton
+            A: singleton
   endpoints:
   - name: ui
     hostnameTemplate: langfuse.{{.OrgDomain}}

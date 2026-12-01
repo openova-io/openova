@@ -13,9 +13,8 @@
 # 5.102 / PR #2447). The cloudinit at
 # `infra/providers/huawei/cloudinit-control-plane.tftpl` substitutes
 # HCLOUD_HR_SUSPEND="true" on HCS Sovereigns; the Hetzner cloudinit
-# leaves the default (false). The verify script at
-# `scripts/sovereign-dod-verify.sh` correctly EXCLUDES this HR from
-# REQUIRED_HRs and from the Ready=False tally — no action needed.
+# leaves the default (false). The gate check FND-G04 counts this
+# suspended HR and does not judge it — no action needed.
 # Do NOT investigate this HR's empty status on HCS Sovereigns; that
 # is the correct end-state. An HCS-native autoscaler equivalent is
 # tracked as a Wave 6 follow-up.

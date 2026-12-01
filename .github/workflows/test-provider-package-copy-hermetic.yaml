@@ -17,12 +17,14 @@
 #            first-party list (an image and its attestation) whole: the tag keeps the list's
 #            digest; its control shows skopeo's default writes the linux/amd64 child instead;
 #            the image of an unlisted Blueprint nothing installs is not in its list, and the
-#            missing image of a listed Blueprint fails it (case warmup-listed).
+#            missing image of a listed Blueprint fails it (case warmup-listed). The values pins
+#            of its list are read by scripts/values-image-pins.sh, whose self-test runs first.
 # Both registries and the copier share one network namespace with no other network: nothing
 # publishes a port and nothing uses a node port. No cluster is read or written.
 #
 # Triggers: a pull request or a push to main that changes the cutover chart (the copy), the
-# publisher (its command, its workflow), the lists of packages, the warm-up and its cut script,
+# publisher (its command, its workflow), the lists of packages, the warm-up, its cut script and its
+# reader of the values pins,
 # the test or this workflow;
 # workflow_dispatch runs it on any branch.
 name: test-provider-package-copy-hermetic
@@ -35,6 +37,7 @@ on:
       - '.github/workflows/mirror-tofu-providers.yaml'
       - '.github/workflows/warmup-bastion-harbor.yaml'
       - 'scripts/cutover-copy-functions.sh'
+      - 'scripts/values-image-pins.sh'
       - 'infra/providers/*/tofu-providers.txt'
       - 'clusters/_template/infrastructure/providers/base/opentofu-providers.yaml'
       - 'tests/hermetic/provider-package-copy/**'
@@ -47,6 +50,7 @@ on:
       - '.github/workflows/mirror-tofu-providers.yaml'
       - '.github/workflows/warmup-bastion-harbor.yaml'
       - 'scripts/cutover-copy-functions.sh'
+      - 'scripts/values-image-pins.sh'
       - 'infra/providers/*/tofu-providers.txt'
       - 'clusters/_template/infrastructure/providers/base/opentofu-providers.yaml'
       - 'tests/hermetic/provider-package-copy/**'
@@ -79,6 +83,12 @@ jobs:
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v3.18.4
+
+      - name: The warm-up's reader of the values pins gives each image block the ref of its own keys
+        # scripts/values-image-pins.sh, network-free: a digest-only image followed by another
+        # image's tag (the shape of bp-model-gateway), a quoted repository, a tag and a digest
+        # together, and a block with neither, which is an error by name.
+        run: sh scripts/values-image-pins.sh --self-test
 
       - name: Phase A5 copies every package into a real registry at the published digests
         run: bash tests/hermetic/provider-package-copy/provider-package-copy-test.sh

@@ -8,7 +8,7 @@ spec:
   # row 70 (bp-external-dns): per-host-cluster singleton, stateless
   # controller (PowerDNS holds the authoritative records, not ExternalDNS).
   # Runs on every host cluster across all 6 substrate cluster slots
-  # (mgmt-A/B, dmz-A/B, rtz-A/B). Each instance writes to its local
+  # (A/B, A/B, A/B). Each instance writes to its local
   # PowerDNS auth replica via the webhook provider; no cross-cluster
   # replication primitive — the source of truth is PowerDNS state
   # (replicated by bp-powerdns lua-records + PG-backed pair).
@@ -29,9 +29,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   placementSchema:
     modes: [single-region]
     default: single-region

@@ -92,17 +92,17 @@
     "PlacementSpec": {
       "type": "object",
       "properties": {
-        "tier": { "type": "string", "enum": ["mgmt", "dmz", "rtz", ""] },
+        "tier": { "type": "string", "enum": [""] },
         "clusters": {
           "type": "array",
-          "items": { "type": "string", "pattern": "^(mgmt|dmz|rtz)-[A-Z0-9]+$" },
+          "items": { "type": "string", "pattern": "^[A-Z0-9]+$" },
           "minItems": 0,
           "uniqueItems": true
         },
         "roles": {
           "type": "object",
           "patternProperties": {
-            "^(mgmt|dmz|rtz)-[A-Z0-9]+$": {
+            "^[A-Z0-9]+$": {
               "type": "string",
               "enum": ["active", "passive", "singleton"]
             }

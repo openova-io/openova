@@ -328,7 +328,7 @@ checks:
   asserts: Simulation aliases meet the model contract (expected-fail with a nightly record until flipped)
   implementation: tests/acceptance/sovereign/internal/suite/check_aip_g05.go
   implemented_by: AIP-131
-  delivered_by: AIP-320
+  delivered_by: AIP-321
 - id: AIP-G06
   title: Simulation back end installed, truthful and fenced
   owner: AIP
@@ -970,12 +970,13 @@ checks:
 - id: CMP-G17
   title: Backup checks equal their recomputation
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Backup checks equal their recomputation
+  implementation: tests/acceptance/sovereign/internal/suite/check_backup_recency.go
   delivered_by: CMP-111
 - id: CMP-G18
   title: Continuity equals the Continuum object
@@ -1456,12 +1457,13 @@ checks:
 - id: FND-G19
   title: Observability
   owner: FND
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: In every region one collector is Ready; a metric, a log line and a trace written by the check are found in their stores within five minutes; a synthetic alert arrives on the bus as one event with the twelve agreed fields and is resolved again.
+  implementation: tests/acceptance/sovereign/internal/suite/check_observability.go
   delivered_by: FND-205
 - id: FND-G20
   title: 'Console regression: applications and catalogue'

@@ -165,10 +165,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -191,7 +191,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -238,10 +238,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -314,12 +314,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "passive",
-              "rtz-B": "active"
+              "A": "passive",
+              "B": "active"
             }
           }
         },
@@ -329,10 +329,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -351,7 +351,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.2515",
+    "version": "1.4.2529",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -377,12 +377,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -392,10 +392,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -431,20 +431,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -480,20 +472,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -529,10 +513,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -558,7 +542,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.74",
+    "version": "0.1.75",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -575,10 +559,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -614,20 +598,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -667,20 +643,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -716,10 +684,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -761,20 +729,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -828,12 +788,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         }
@@ -869,10 +829,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -908,10 +868,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -949,10 +909,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -988,10 +948,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1027,20 +987,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1076,20 +1028,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1125,20 +1069,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1174,20 +1110,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1223,20 +1151,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1281,12 +1201,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -1296,10 +1216,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1349,12 +1269,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -1364,10 +1284,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1386,7 +1306,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.74",
+    "version": "0.2.75",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1412,12 +1332,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -1427,10 +1347,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1475,12 +1395,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -1490,10 +1410,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1529,10 +1449,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1568,20 +1488,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1617,20 +1529,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1675,12 +1579,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -1690,10 +1594,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1719,7 +1623,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.5.27",
+    "version": "1.5.28",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1745,12 +1649,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -1760,10 +1664,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1811,12 +1715,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -1826,10 +1730,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1874,12 +1778,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -1889,10 +1793,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -1928,20 +1832,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -1977,20 +1873,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -2026,20 +1914,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -2090,12 +1970,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2105,10 +1985,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2164,12 +2044,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -2179,10 +2059,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2218,12 +2098,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -2275,12 +2155,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -2290,10 +2170,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2343,12 +2223,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2358,10 +2238,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2438,12 +2318,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2453,10 +2333,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2501,12 +2381,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2516,10 +2396,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2564,12 +2444,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2579,10 +2459,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2634,12 +2514,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -2649,10 +2529,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2700,12 +2580,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2715,10 +2595,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2760,20 +2640,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -2801,7 +2673,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "1.4.175",
+    "version": "1.4.176",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2827,12 +2699,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2842,10 +2714,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2930,12 +2802,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -2945,10 +2817,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -2967,7 +2839,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.106",
+    "version": "1.2.107",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2993,12 +2865,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -3008,10 +2880,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3056,10 +2928,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3101,10 +2973,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3140,20 +3012,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3189,10 +3053,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3234,20 +3098,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3302,10 +3158,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         },
@@ -3323,12 +3179,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         }
@@ -3347,7 +3203,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.37",
+    "version": "1.2.38",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3364,10 +3220,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3386,7 +3242,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.22",
+    "version": "0.1.23",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3403,10 +3259,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3447,12 +3303,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3488,20 +3344,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3537,20 +3385,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3590,20 +3430,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3641,20 +3473,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3690,10 +3514,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3729,10 +3553,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3768,20 +3592,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -3822,10 +3638,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3870,12 +3686,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -3885,10 +3701,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -3965,7 +3781,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "0.1.20",
+    "version": "0.1.21",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3991,12 +3807,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -4006,10 +3822,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4045,20 +3861,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -4103,12 +3911,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -4118,10 +3926,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4166,12 +3974,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "active",
-              "mgmt-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -4181,10 +3989,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4234,12 +4042,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -4249,10 +4057,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4288,10 +4096,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4346,12 +4154,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -4361,10 +4169,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4400,10 +4208,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4443,20 +4251,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -4496,20 +4296,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A",
-              "mgmt-B",
-              "dmz-A",
-              "dmz-B",
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "mgmt-A": "singleton",
-              "mgmt-B": "singleton",
-              "dmz-A": "singleton",
-              "dmz-B": "singleton",
-              "rtz-A": "singleton",
-              "rtz-B": "singleton"
+              "A": "singleton",
+              "B": "singleton"
             }
           }
         }
@@ -4560,12 +4352,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "active"
+              "A": "active",
+              "B": "active"
             }
           }
         },
@@ -4575,10 +4367,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4614,10 +4406,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "mgmt-A"
+              "A"
             ],
             "roles": {
-              "mgmt-A": "singleton"
+              "A": "singleton"
             }
           }
         }
@@ -4671,12 +4463,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -4694,12 +4486,12 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A",
-              "rtz-B"
+              "A",
+              "B"
             ],
             "roles": {
-              "rtz-A": "active",
-              "rtz-B": "passive"
+              "A": "active",
+              "B": "passive"
             }
           }
         },
@@ -4709,10 +4501,10 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           "placement": {
             "tier": "",
             "clusters": [
-              "rtz-A"
+              "A"
             ],
             "roles": {
-              "rtz-A": "singleton"
+              "A": "singleton"
             }
           }
         }

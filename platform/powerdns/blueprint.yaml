@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-powerdns
 spec:
-  version: 1.2.37
+  version: 1.2.38
   card:
     title: PowerDNS
     summary: Authoritative DNS for every Sovereign zone — per-zone DNSSEC, lua-records for geo + health-checked failover, dnsdist rate-limiting. See docs/MULTI-REGION-DNS.md.
@@ -27,9 +27,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
     - name: ns1
       hostnameTemplate: "ns1.{{.SovereignFQDN}}"

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-powerdns-admin
 spec:
-  version: 0.1.22
+  version: 0.1.23
   card:
     title: PowerDNS-Admin
     summary: Web UI for per-Sovereign PowerDNS zone + record management. CNPG-backed metadata, Catalyst SSO via Keycloak, drives the authoritative server via the bp-powerdns REST API.
@@ -22,9 +22,9 @@ spec:
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
   endpoints:
     - name: ui
       hostnameTemplate: pdns-admin.{{.SovereignFQDN}}

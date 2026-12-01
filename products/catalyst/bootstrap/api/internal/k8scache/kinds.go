@@ -116,6 +116,18 @@ const (
 	KindExposedSecretReport = "exposedsecretreport"
 )
 
+// The registry names of the kinds rule B of the compliance model reads
+// (CMP-111): the database clusters it judges, and the schedules, runs and
+// storage locations of the backup tool and of the database operator.
+const (
+	KindCNPGCluster                 = "cnpgcluster"
+	KindVeleroSchedule              = "veleroschedule"
+	KindVeleroBackup                = "velerobackup"
+	KindVeleroBackupStorageLocation = "velerobackupstoragelocation"
+	KindCNPGScheduledBackup         = "cnpgscheduledbackup"
+	KindCNPGBackup                  = "cnpgbackup"
+)
+
 // The fields of one entry of report.vulnerabilities that
 // TrimVulnerabilityReport keeps, and of one entry of report.secrets that
 // TrimExposedSecretReport keeps. The matched text of a secret (match) and
@@ -346,6 +358,18 @@ var DefaultKinds = []Kind{
 	{Name: "rbacassessmentreport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "rbacassessmentreports"}, Namespaced: true, Optional: true},
 	{Name: "clusterrbacassessmentreport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "clusterrbacassessmentreports"}, Namespaced: false, Optional: true},
 	{Name: "clustercompliancereport", GVR: schema.GroupVersionResource{Group: "aquasecurity.github.io", Version: "v1alpha1", Resource: "clustercompliancereports"}, Namespaced: false, Optional: true},
+	// CMP-111 — the backup kinds of rule B: the schedules, runs and
+	// storage locations of the backup tool (Velero, group velero.io) and
+	// the scheduled backups and backups of the database operator
+	// (CloudNativePG). Optional: a definition may arrive after the API
+	// has started, and the informer of a kind starts when its definition
+	// does (CMP-016). The evaluator of rule B and route R14 read them from
+	// the cache; nothing polls the backup tool.
+	{Name: KindVeleroSchedule, GVR: schema.GroupVersionResource{Group: "velero.io", Version: "v1", Resource: "schedules"}, Namespaced: true, Optional: true},
+	{Name: KindVeleroBackup, GVR: schema.GroupVersionResource{Group: "velero.io", Version: "v1", Resource: "backups"}, Namespaced: true, Optional: true},
+	{Name: KindVeleroBackupStorageLocation, GVR: schema.GroupVersionResource{Group: "velero.io", Version: "v1", Resource: "backupstoragelocations"}, Namespaced: true, Optional: true},
+	{Name: KindCNPGScheduledBackup, GVR: schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "scheduledbackups"}, Namespaced: true, Optional: true},
+	{Name: KindCNPGBackup, GVR: schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "backups"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//
@@ -584,7 +608,7 @@ var DefaultKinds = []Kind{
 	// would otherwise become an ambiguous alias. Short aliases `cnpg` and
 	// `cnpgclusters` resolve here (see kindShortAliases). CNPG has no
 	// standard Ready condition; the FE reads status.phase.
-	{Name: "cnpgcluster", GVR: schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}, Namespaced: true},
+	{Name: KindCNPGCluster, GVR: schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "clusters"}, Namespaced: true},
 	// CloudNativePG Database — a distinct reconciler kind (the founder
 	// listed it alongside the CNPG Cluster). Same group/version, resource
 	// `databases`; Name `cnpgdatabase` to keep the cloud-list rows

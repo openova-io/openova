@@ -47,7 +47,7 @@ spec:
       # StatefulSet. The per-cluster cookie secret is local; nothing
       # cross-region to replicate (replication.backend: none). Failover
       # is a bp-continuum DNS flip of the gated app's hostname to the
-      # mgmt-B instance, identical to the bp-sso-bridge peer. Completes
+      # B instance, identical to the bp-sso-bridge peer. Completes
       # the contract the topology declaration owed (#3375 DoD-3): an
       # HA-supported topology must carry a populated perTopology block.
       active-passive:
@@ -60,13 +60,13 @@ spec:
           rpoSeconds: 0
         placement:
           tier: ''
-          clusters: [mgmt-A, mgmt-B]
+          clusters: [A, B]
           roles:
-            mgmt-A: active
-            mgmt-B: passive
+            A: active
+            B: passive
       singleton:
         placement:
           tier: ''
-          clusters: [mgmt-A]
+          clusters: [A]
           roles:
-            mgmt-A: singleton
+            A: singleton
