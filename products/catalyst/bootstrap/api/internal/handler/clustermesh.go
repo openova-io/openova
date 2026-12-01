@@ -511,7 +511,8 @@ var sharedPGReplicaAuthSecrets = func() []string {
 // pattern from role-secrets.yaml Pass 4 (`-x-mgmt-vcluster` is the default
 // vcluster); only the 4 vc-mgmt-homed bindings declare mangledTarget — the
 // shared-pg-c bindings (org/newapi/openova-flow) keep their `<ns>/*` fromHost
-// wildcard (#3876) and need NO mangled copy.
+// wildcard (#3876) and need NO mangled copy. CLD-168: a Secret an ExternalSecret
+// owns, on the primary or a replica, is not copied there (crossregion).
 var sharedPGConsumerHubSecrets = []string{
 	// instance A (shared-pg, slot 16a)
 	"harbor-database-secret",
@@ -1150,7 +1151,9 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 
 	// #7902: the other follower inputs travel in the same early phase, and what
 	// failed in a follower before they arrived gets a fresh attempt (crossregion.InputSync).
-	inputs := crossregion.InputSync{DeploymentID: dep.ID, Primary: slots[0].clientset, Copy: h.copySecretAcrossClusters,
+	inputs := crossregion.InputSync{DeploymentID: dep.ID, Primary: slots[0].clientset, Copy: func(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, ns string) (bool, error) {
+		return h.copySecretAcrossClusters(ctx, src, dst, ns) // no guard: the follower inputs are copied as before
+	},
 		Deliveries: &h.followerDeliveries, CallTimeout: clusterMeshCallTimeout, Log: h.log,
 		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
 	for i := 1; i < len(slots); i++ {
@@ -2165,6 +2168,10 @@ func (h *Handler) syncSharedPGConsumerHubSecrets(ctx context.Context, dep *Deplo
 				"id", dep.ID, "namespace", sharedPGNamespace, "secret", name)
 			continue
 		}
+		if crossregion.OwnedByExternalSecret(src) { // CLD-168: its operator writes it in every region
+			h.log.Info("clustermesh: shared-pg consumer-hub sync: source hub Secret is owned by an ExternalSecret — not copied (CLD-168, one writer per Secret)", "id", dep.ID, "secret", name)
+			continue
+		}
 		// READINESS GATE (#6072 — was a `-mesh-rw` substring test on this
 		// host; see sharedPGLocalRWHostLabelSuffix for why that test could
 		// never answer "yes" pre-flip and deferred hw293 PERMANENTLY).
@@ -2231,10 +2238,15 @@ func (h *Handler) syncSharedPGConsumerHubSecrets(ctx context.Context, dep *Deplo
 				h.log.Info("clustermesh: shared-pg consumer-hub sync: rewrote the region-local write host onto the replica's ClusterMesh-global alias before delivery (#6072 — region-A's crossRegion flip has not landed, but the alias resolves on the replica today)",
 					"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name, "fromHost", srcHost, "toHost", meshHost)
 			}
-			delivered, verified, err := h.copyAndVerifyConsumerHubSecret(ctx, effSrc, replica.clientset, sharedPGNamespace)
+			delivered, verified, owned, err := h.copyAndVerifyConsumerHubSecret(ctx, effSrc, replica.clientset, sharedPGNamespace)
 			if err != nil {
 				h.log.Warn("clustermesh: shared-pg consumer-hub sync: copy to replica failed — skipping this Secret/region (best-effort, re-run converges)",
 					"id", dep.ID, "region", replica.key, "namespace", sharedPGNamespace, "secret", name, "err", err)
+				verifiedOnAllReplicas = false
+				continue
+			}
+			if owned { // CLD-168: the replica's operator writes it — not written, counted or restarted here
+				h.log.Info("clustermesh: shared-pg consumer-hub sync: replica hub Secret is owned by an ExternalSecret — left to it (CLD-168, one writer per Secret)", "id", dep.ID, "region", replica.key, "secret", name)
 				verifiedOnAllReplicas = false
 				continue
 			}
@@ -2717,22 +2729,14 @@ func (h *Handler) syncSSOOIDCMangledSecrets(ctx context.Context, dep *Deployment
 // drifted). A steady-state match returns changed=false so a caller can
 // gate a downstream side-effect (e.g. #4878's consumer rollout-restart)
 // STRICTLY on a real change and never thrash on the level-trigger re-run.
-func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
+// CLD-168: an existing destination a leave guard reports true for is not
+// written (crossregion.ApplyGuardedCopy); the error is then
+// crossregion.ErrOwnedByExternalSecret.
+func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string, leave ...func(*corev1.Secret) bool) (bool, error) {
 	if src == nil {
 		return false, fmt.Errorf("source Secret is nil")
 	}
-	desired := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        src.Name,
-			Namespace:   namespace,
-			Labels:      src.Labels,
-			Annotations: src.Annotations,
-		},
-		Type:       src.Type,
-		Data:       src.Data,
-		StringData: src.StringData,
-	}
-
+	desired := crossregion.CopyOf(src, namespace)
 	callCtx, cancel := context.WithTimeout(ctx, clusterMeshCallTimeout)
 	defer cancel()
 	existing, err := dst.CoreV1().Secrets(namespace).Get(callCtx, src.Name, metav1.GetOptions{})
@@ -2743,7 +2747,7 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 		if _, createErr := dst.CoreV1().Secrets(namespace).Create(callCtx, desired, metav1.CreateOptions{}); createErr != nil {
 			if apierrors.IsAlreadyExists(createErr) {
 				// Lost a race with another writer — fall through to update.
-				return h.updateCopiedSecret(callCtx, desired, dst, namespace)
+				return h.updateCopiedSecret(callCtx, desired, dst, namespace, leave...)
 			}
 			return false, fmt.Errorf("Create Secret %s/%s on replica: %w", namespace, src.Name, createErr)
 		}
@@ -2755,7 +2759,10 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 	// genuinely re-healing. An Update on every pass would churn
 	// resourceVersions for no reason and add needless apiserver load.
 	// Update in place, orphaned: an owned copy is written too (#7922, crossregion.ApplyCopy).
-	write, changed := crossregion.ApplyCopy(existing, desired, secretContentMatches(existing, desired))
+	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
+	if left {
+		return false, crossregion.ErrOwnedByExternalSecret
+	}
 	if !write {
 		return false, nil
 	}
@@ -2765,54 +2772,31 @@ func (h *Handler) copySecretAcrossClusters(ctx context.Context, src *corev1.Secr
 	return changed, nil
 }
 
-// secretContentMatches reports whether the destination Secret already
-// carries the desired content, so copySecretAcrossClusters /
-// updateCopiedSecret can skip a redundant Update on a steady-state heal
-// pass (#3583). It compares Type and the EFFECTIVE data — Data overlaid
-// with StringData — because the apiserver folds StringData into Data on
-// write, so a destination that was created from `desired` reports the
-// merged bytes under .Data with .StringData cleared. Labels/Annotations
-// are intentionally NOT part of the match: the replica-auth Secrets this
-// path copies carry no meaningful labels, and the heal contract is about
-// the WAL-stream auth material (Data/Type), not cosmetic metadata.
+// secretContentMatches is crossregion.ContentMatches: Type and effective data (#3583).
 func secretContentMatches(existing, desired *corev1.Secret) bool {
-	if existing == nil || desired == nil {
-		return false
-	}
-	if existing.Type != desired.Type {
-		return false
-	}
-	return reflect.DeepEqual(effectiveSecretData(existing), effectiveSecretData(desired))
+	return crossregion.ContentMatches(existing, desired)
 }
 
-// effectiveSecretData returns Data overlaid with StringData (StringData
-// wins, matching apiserver semantics), as a fresh map so callers never
-// mutate the Secret. Empty values normalise to a non-nil empty map so a
-// nil-Data and empty-Data Secret compare equal.
-func effectiveSecretData(s *corev1.Secret) map[string][]byte {
-	out := make(map[string][]byte, len(s.Data)+len(s.StringData))
-	for k, v := range s.Data {
-		out[k] = v
-	}
-	for k, v := range s.StringData {
-		out[k] = []byte(v)
-	}
-	return out
-}
+// effectiveSecretData is crossregion.EffectiveData: Data overlaid with StringData.
+func effectiveSecretData(s *corev1.Secret) map[string][]byte { return crossregion.EffectiveData(s) }
 
 // updateCopiedSecret is the create-raced-update fallback for
 // copySecretAcrossClusters: re-Get to pick up the live resourceVersion,
 // then Update with the desired Data/Type/Labels/Annotations. Returns
 // changed=true only when it actually writes (matches copySecretAcrossClusters'
-// contract so the race path never spuriously reports a change).
-func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
+// contract so the race path never spuriously reports a change), and the
+// copy's leave guards judge what the racing creator wrote (CLD-168).
+func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret, dst kubernetes.Interface, namespace string, leave ...func(*corev1.Secret) bool) (bool, error) {
 	existing, err := dst.CoreV1().Secrets(namespace).Get(ctx, desired.Name, metav1.GetOptions{})
 	if err != nil {
 		return false, fmt.Errorf("Get Secret %s/%s on replica (race fallback): %w", namespace, desired.Name, err)
 	}
 	// #3583: the racing creator may have already written the desired bytes —
 	// skip the redundant Update if so, unless it left the copy owned (#7922).
-	write, changed := crossregion.ApplyCopy(existing, desired, secretContentMatches(existing, desired))
+	write, changed, left := crossregion.ApplyGuardedCopy(existing, desired, leave...)
+	if left {
+		return false, crossregion.ErrOwnedByExternalSecret
+	}
 	if !write {
 		return false, nil
 	}
@@ -2849,11 +2833,13 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 //   - verified: the Secret is confirmed present+matching on the replica right
 //     now (present-from-the-start OR just-delivered). Only a verified Secret is
 //     counted in the honest `synced` total.
+//   - owned (CLD-168): the replica's Secret is owned by an ExternalSecret, so it
+//     is left to that region's operator: no write over it, nothing to verify.
 //   - err: a hard client error on the final attempt (best-effort — the caller
 //     logs it and skips the Secret/region; the level-triggered re-run converges
 //     it). A persistently-absent Secret (write accepted, read-back NotFound)
-//     returns (wrote, false, nil): not an error, just unverified — retry later.
-func (h *Handler) copyAndVerifyConsumerHubSecret(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (delivered bool, verified bool, err error) {
+//     returns (wrote, false, false, nil): not an error, just unverified.
+func (h *Handler) copyAndVerifyConsumerHubSecret(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (delivered, verified, owned bool, err error) {
 	attempts := h.consumerHubSyncVerifyAttempts
 	if attempts <= 0 {
 		attempts = consumerHubSyncVerifyAttemptsDefault
@@ -2866,8 +2852,10 @@ func (h *Handler) copyAndVerifyConsumerHubSecret(ctx context.Context, src *corev
 	wrote := false
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
-		changed, copyErr := h.copySecretAcrossClusters(ctx, src, dst, namespace)
-		if copyErr != nil {
+		changed, copyErr := h.copySecretAcrossClusters(ctx, src, dst, namespace, crossregion.OwnedByExternalSecret)
+		if copyErr == crossregion.ErrOwnedByExternalSecret {
+			return wrote, false, true, nil
+		} else if copyErr != nil {
 			lastErr = copyErr
 		} else {
 			if changed {
@@ -2881,7 +2869,7 @@ func (h *Handler) copyAndVerifyConsumerHubSecret(ctx context.Context, src *corev
 			if verifyErr != nil {
 				lastErr = verifyErr
 			} else if present {
-				return wrote, true, nil
+				return wrote, true, false, nil
 			} else {
 				// A landed-then-verified-present pass clears lastErr; an
 				// unverified pass is NOT an error, so don't leave a stale one.
@@ -2890,11 +2878,11 @@ func (h *Handler) copyAndVerifyConsumerHubSecret(ctx context.Context, src *corev
 		}
 		if attempt < attempts {
 			if sleepErr := sleepCtx(ctx, backoff); sleepErr != nil {
-				return wrote, false, sleepErr
+				return wrote, false, false, sleepErr
 			}
 		}
 	}
-	return wrote, false, lastErr
+	return wrote, false, false, lastErr
 }
 
 // consumerHubSecretPresentAndMatches (#5317) reports whether the replica now

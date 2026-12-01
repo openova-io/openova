@@ -2840,6 +2840,189 @@ func TestSyncSharedPGConsumerHubSecrets(t *testing.T) {
 	})
 }
 
+// ── CLD-168: one writer per hub Secret — the copy stops where External Secrets owns ──
+
+// esoOwnHubSecret makes an existing hub Secret what External Secrets v0.10.7 leaves on an
+// Owner target: its controller ownerReference, created-by label, data-hash and password.
+func esoOwnHubSecret(t *testing.T, cs kubernetes.Interface, name, password string) {
+	t.Helper()
+	ctx := context.Background()
+	s, err := cs.CoreV1().Secrets(sharedPGNamespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get hub Secret %s to own it: %v", name, err)
+	}
+	controller := true
+	s.OwnerReferences = []metav1.OwnerReference{{APIVersion: "external-secrets.io/v1beta1", Kind: "ExternalSecret", Name: name, UID: "uid-es", Controller: &controller}}
+	s.Labels = map[string]string{"reconcile.external-secrets.io/created-by": "hash-of-" + name}
+	s.Annotations["reconcile.external-secrets.io/data-hash"] = "data-hash-" + password
+	s.Data["password"] = []byte(password)
+	if _, err := cs.CoreV1().Secrets(sharedPGNamespace).Update(ctx, s, metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("own hub Secret %s: %v", name, err)
+	}
+}
+
+// secretWrites counts the write actions on Secrets a fake clientset recorded.
+func secretWrites(cs *kfake.Clientset) int {
+	n := 0
+	for _, a := range cs.Actions() {
+		if a.GetResource().Resource == "secrets" && (a.GetVerb() == "create" || a.GetVerb() == "update" || a.GetVerb() == "patch" || a.GetVerb() == "delete") {
+			n++
+		}
+	}
+	return n
+}
+
+// assertESOOwned fails unless the hub Secret still carries the operator's owner and password.
+func assertESOOwned(t *testing.T, cs kubernetes.Interface, name, password string) {
+	t.Helper()
+	got, ok := getSharedDataSecret(t, cs, name)
+	if !ok {
+		t.Fatalf("%s: the ExternalSecret-owned Secret is gone — the copy must never delete an object the operator owns", name)
+	}
+	if len(got.OwnerReferences) != 1 || got.OwnerReferences[0].Kind != "ExternalSecret" {
+		t.Errorf("%s: ownerReferences = %v, want the ExternalSecret's still there — the copy orphaned an object the operator owns", name, got.OwnerReferences)
+	}
+	if p := string(got.Data["password"]); p != password {
+		t.Errorf("%s: password = %q, want the operator's %q — the copy overwrote an object the operator owns", name, p, password)
+	}
+}
+
+// TestSyncSharedPGConsumerHubSecrets_OneWriterPerSecret_CLD168 walks the states
+// a roll-out of SEC-231 passes through. Plain in every region → copied exactly
+// as before (TestSyncSharedPGConsumerHubSecrets, unchanged, proves it). Owned in
+// every region → the copy writes nothing. Mixed, owned on
+// the primary only → copied nowhere: the replica's plain Secret keeps the last
+// copied bytes and has no writer until its own ExternalSecret adopts it. Mixed,
+// owned on one replica only → that replica is left to its operator and a
+// replica still plain gets the copy. And the operator taking a replica's Secret
+// over between the copy's read and its write is never overwritten.
+func TestSyncSharedPGConsumerHubSecrets_OneWriterPerSecret_CLD168(t *testing.T) {
+	const name = "keycloak-database-secret"
+	const mangled = "keycloak-database-secret-x-keycloak-x-mgmt-vcluster"
+	const meshRW = "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+	const esoV1beta1 = "external-secrets.io/v1beta1"
+	newHandler := func() *Handler {
+		return &Handler{log: silentLogger(), consumerHubSyncVerifyAttempts: 3, consumerHubSyncVerifyBackoff: time.Millisecond}
+	}
+
+	t.Run("owned-in-both-regions-is-not-written", func(t *testing.T) {
+		h, dep := newHandler(), &Deployment{ID: "dep-cld168-both"}
+		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+		for _, n := range []string{name, mangled} {
+			seedHubSecret(t, primaryCS, n, meshRW, "seed")
+			esoOwnHubSecret(t, primaryCS, n, "region-A-eso")
+			seedHubSecret(t, replicaCS, n, meshRW, "seed")
+			esoOwnHubSecret(t, replicaCS, n, "region-B-eso")
+		}
+		replicaCS.ClearActions()
+		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
+		if w := secretWrites(replicaCS); w != 0 {
+			t.Errorf("the copy wrote %d time(s) to replica Secrets that External Secrets owns in both regions; want 0 (one writer: the operator)", w)
+		}
+		for _, n := range []string{name, mangled} {
+			assertESOOwned(t, replicaCS, n, "region-B-eso")
+		}
+		if hasClusterMeshEvent(dep, "info", "synced") {
+			t.Errorf("Secrets the operator owns were reported synced by the copy; events:\n%s", dumpClusterMeshEvents(dep))
+		}
+	})
+
+	t.Run("owned-on-primary-only-copies-nothing", func(t *testing.T) {
+		h, dep := newHandler(), &Deployment{ID: "dep-cld168-primary-only"}
+		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+		seedHubSecret(t, primaryCS, name, meshRW, "seed")
+		esoOwnHubSecret(t, primaryCS, name, "region-A-eso")
+		// The replica still holds the plain copy of an earlier pass.
+		seedHubSecret(t, replicaCS, name, meshRW, "last-copied")
+		replicaCS.ClearActions()
+		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
+		if w := secretWrites(replicaCS); w != 0 {
+			t.Errorf("the copy wrote %d time(s) from a primary Secret External Secrets owns; want 0 (the operator carries the value to the peers)", w)
+		}
+		got, ok := getSharedDataSecret(t, replicaCS, name)
+		if !ok || string(got.Data["password"]) != "last-copied" || len(got.OwnerReferences) != 0 {
+			t.Errorf("the replica's plain Secret must keep the last copied bytes untouched until its own ExternalSecret adopts it; got present=%v", ok)
+		}
+	})
+
+	t.Run("owned-on-one-replica-only-leaves-it-to-the-operator", func(t *testing.T) {
+		h, dep := newHandler(), &Deployment{ID: "dep-cld168-replica-only"}
+		primaryCS, ownedCS, plainCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+		seedHubSecret(t, primaryCS, name, meshRW, "region-A-pw")
+		seedHubSecret(t, ownedCS, name, meshRW, "seed")
+		esoOwnHubSecret(t, ownedCS, name, "region-B-eso")
+		seedHubSecret(t, plainCS, name, "shared-pg-rw.shared-data.svc.cluster.local", "region-C-stale")
+		ownedCS.ClearActions()
+		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{
+			{key: "", clientset: primaryCS}, {key: "secondary", clientset: ownedCS}, {key: "tertiary", clientset: plainCS}})
+		if w := secretWrites(ownedCS); w != 0 {
+			t.Errorf("the copy wrote %d time(s) to a replica Secret External Secrets owns; want 0", w)
+		}
+		assertESOOwned(t, ownedCS, name, "region-B-eso")
+		got, ok := getSharedDataSecret(t, plainCS, name)
+		if !ok || string(got.Data["password"]) != "region-A-pw" {
+			t.Errorf("a replica whose Secret is still plain must still get the primary's copy; got present=%v", ok)
+		}
+		if hasClusterMeshEvent(dep, "info", "synced") {
+			t.Errorf("a Secret the copy did not deliver to every replica was reported synced; events:\n%s", dumpClusterMeshEvents(dep))
+		}
+	})
+
+	t.Run("operator-takeover-between-read-and-write-is-not-overwritten", func(t *testing.T) {
+		h, dep := newHandler(), &Deployment{ID: "dep-cld168-race"}
+		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+		seedHubSecret(t, primaryCS, name, meshRW, "region-A-pw")
+		seedHubSecret(t, replicaCS, name, meshRW, "region-B-stale")
+		gvr := schema.GroupVersionResource{Version: "v1", Resource: "secrets"}
+		updates := 0
+		replicaCS.PrependReactor("update", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
+			updates++
+			if updates > 1 {
+				return false, nil, nil
+			}
+			// The operator adopts the Secret after the copy read it: its write
+			// lands first, so the copy's Update carries a stale resourceVersion.
+			obj, err := replicaCS.Tracker().Get(gvr, sharedPGNamespace, name)
+			if err != nil {
+				t.Fatalf("tracker get: %v", err)
+			}
+			s := obj.(*corev1.Secret).DeepCopy()
+			controller := true
+			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: esoV1beta1, Kind: "ExternalSecret", Name: name, UID: "uid-es", Controller: &controller}}
+			s.Data["password"] = []byte("region-B-eso")
+			if err := replicaCS.Tracker().Update(gvr, s, sharedPGNamespace); err != nil {
+				t.Fatalf("tracker update: %v", err)
+			}
+			return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "secrets"}, name, fmt.Errorf("the object has been modified"))
+		})
+		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
+		if updates != 1 {
+			t.Errorf("the copy sent %d Update(s); want exactly the one that lost the race, and none after it read the operator's ownerReference", updates)
+		}
+		assertESOOwned(t, replicaCS, name, "region-B-eso")
+	})
+
+	t.Run("operator-creating-it-during-the-copy-is-not-overwritten", func(t *testing.T) {
+		h, dep := newHandler(), &Deployment{ID: "dep-cld168-create-race"}
+		primaryCS, replicaCS := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+		seedHubSecret(t, primaryCS, name, meshRW, "region-A-pw")
+		replicaCS.PrependReactor("create", "secrets", func(action ktesting.Action) (bool, runtime.Object, error) {
+			// The operator's Secret lands after the copy's Get found none, so the
+			// Create loses the race and the copy re-reads it.
+			s := action.(ktesting.CreateAction).GetObject().(*corev1.Secret).DeepCopy()
+			controller := true
+			s.OwnerReferences = []metav1.OwnerReference{{APIVersion: esoV1beta1, Kind: "ExternalSecret", Name: name, UID: "uid-es", Controller: &controller}}
+			s.Data = map[string][]byte{"password": []byte("region-B-eso")}
+			if err := replicaCS.Tracker().Add(s); err != nil {
+				t.Fatalf("tracker add: %v", err)
+			}
+			return true, nil, apierrors.NewAlreadyExists(schema.GroupResource{Resource: "secrets"}, name)
+		})
+		h.syncSharedPGConsumerHubSecrets(context.Background(), dep, []regionSlot{{key: "", clientset: primaryCS}, {key: "secondary", clientset: replicaCS}})
+		assertESOOwned(t, replicaCS, name, "region-B-eso")
+	})
+}
+
 // ── #5261 — cascade force-reconciles replica HRs stalled pre-delivery ──
 
 // buildTestHelmRelease returns a flux-system HelmRelease (the unstructured
