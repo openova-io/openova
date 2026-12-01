@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T05:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-01T06:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9075](https://github.com/openova-io/openova/issues/9075) | NET-196 Organization passthrough listeners: the platform API writes them for int | Other |
 | [#9076](https://github.com/openova-io/openova/issues/9076) | SVC-270 In-cluster object storage and the capability probe | Other |
 | [#9079](https://github.com/openova-io/openova/issues/9079) | SEC-227 The library inputs of every open secret roll-out | Other |
 | [#9085](https://github.com/openova-io/openova/issues/9085) | CMP-043 CMP-G03 is required in the conformance pack | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9426](https://github.com/openova-io/openova/issues/9426) | AIP-141 bp-model-gateway: kit slots 81a and 81, Blueprint file and catalogue ent | Other |
 | [#9427](https://github.com/openova-io/openova/issues/9427) | CLD-124 Remove the legacy credential aliases | Other |
 | [#9428](https://github.com/openova-io/openova/issues/9428) | SEC-231 Roll-out: platform/postgres | Other |
+| [#9430](https://github.com/openova-io/openova/issues/9430) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
 | 2026-12-01T04:23 | [#9424](https://github.com/openova-io/openova/pull/9424) | #7087 | docs(ledger): plan update |
 | 2026-12-01T03:41 | [#9419](https://github.com/openova-io/openova/pull/9419) | #9400 | fix(release): the first-party image list takes a digest pin  |
 | 2026-12-01T03:32 | [#9418](https://github.com/openova-io/openova/pull/9418) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T02:53 | [#9387](https://github.com/openova-io/openova/pull/9387) | #9385 | feat(observability): the platform objectives as PrometheusRu |
 | 2026-11-30T21:22 | [#9386](https://github.com/openova-io/openova/pull/9386) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:11 | [#9384](https://github.com/openova-io/openova/pull/9384) | #7087 | docs(ledger): plan update |
-| 2026-11-30T20:17 | [#9381](https://github.com/openova-io/openova/pull/9381) | #7087 | docs(ledger): plan update |
 
 ---
 
