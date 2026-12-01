@@ -95,8 +95,9 @@
 #       region render as without it, byte for byte; the other region renders
 #       as without it: the ExternalSecrets and a birth Job that only copies,
 #       with no activeDeadlineSeconds and a Secret volume that is not
-#       optional; a Job with a value to write keeps 1800 s (R2), the copy Job
-#       of R6 has none;
+#       optional; a Job with a value to write has no deadline either and
+#       says it waits for its store to bind its ServiceAccount (R2), the copy
+#       Job of R6 says it waits for its Secrets;
 #   F1-F95 every refused input fails the render with its message; F33 is a
 #       copy in another namespace, F45 the seedFrom of an external value
 #       (SEC-254), F46 to F51 the seedFrom of SEC-226, F52 to F66 the source
@@ -1260,6 +1261,9 @@ spec:
 EOV
 # nodeadline <file> <Job>: the Job has no activeDeadlineSeconds and says why.
 nodeadline() { doc "$1" Job "$2" > "$TMP/nd.doc"; ! grep -q '^  activeDeadlineSeconds:' "$TMP/nd.doc" && grep -qxF '  # No deadline: this Job only copies Secrets into mounted/, and its Pod' "$TMP/nd.doc"; }
+# waits <file> <Job>: a Job with a value to write has no activeDeadlineSeconds
+# either: it waits for its store to bind its ServiceAccount, and says so.
+waits() { doc "$1" Job "$2" > "$TMP/wt.doc"; [ -s "$TMP/wt.doc" ] && ! grep -q '^  activeDeadlineSeconds:' "$TMP/wt.doc" && grep -qxF "  # No deadline: its Pod waits for this region's store to bind its" "$TMP/wt.doc"; }
 r21=""
 if ! r "$TMP/r21.v" "$TMP/r21.yaml"; then r21=" render($(tr '\n' ' ' < "$TMP/r21.yaml.err"))"
 else
@@ -1274,7 +1278,7 @@ else
     || r21="$r21 birth-plan($(planof "$TMP/r21.yaml" "$J21" | tr '\n' ';'))"
   for j in "$S21" "$J21"; do
     has "$TMP/r21.yaml" Job "$j" '            - {name: PEERS, value: ""}' || r21="$r21 peers[$j]"
-    has "$TMP/r21.yaml" Job "$j" '  activeDeadlineSeconds: 1800' || r21="$r21 deadline[$j]"
+    waits "$TMP/r21.yaml" "$j" || r21="$r21 deadline[$j]"
   done
   # The generated value is pushed by its own PushSecret, to the peer too, as without pushToPeers.
   has "$TMP/r21.yaml" PushSecret fresh-e1 '      name: vault-hw-b' && has "$TMP/r21.yaml" PushSecret fresh-e1 '      name: openbao' || r21="$r21 generated-push"
@@ -1300,14 +1304,14 @@ else
   nodeadline "$TMP/r21b.yaml" "$J21B" || r21="$r21 b-copy-job-deadline"
   doc "$TMP/r21b.yaml" Job "$J21B" > "$TMP/r21b.job"
   grep -qxF '            secretName: admin' "$TMP/r21b.job" && ! grep -q 'optional:' "$TMP/r21b.job" || r21="$r21 b-copy-volume"
-  has "$TMP/r21b.yaml" Job "$S21B" '  activeDeadlineSeconds: 1800' || r21="$r21 b-seed-deadline"
+  waits "$TMP/r21b.yaml" "$S21B" || r21="$r21 b-seed-deadline"
   grep -v '^pushToPeers:' "$TMP/r21b.v" > "$TMP/r21bo.v"
   r "$TMP/r21bo.v" "$TMP/r21bo.yaml" && cmp -s "$TMP/r21b.yaml" "$TMP/r21bo.yaml" || r21="$r21 b-differs-from-no-push"
-  # A Job with a value to write keeps its deadline (R2), a Job of copies alone has none (R6).
-  has "$TMP/r2.yaml" Job "$J2" '  activeDeadlineSeconds: 1800' || r21="$r21 r2-deadline"
+  # No Job has a deadline: one with a value to write waits for its store (R2), one of copies alone also for its Secrets (R6).
+  waits "$TMP/r2.yaml" "$J2" || r21="$r21 r2-deadline"
   nodeadline "$TMP/r6.yaml" "$J6" || r21="$r21 r6-deadline"
 fi
-[ -z "$r21" ] && pass "R21 pushToPeers (SEC-341): in the primary every plan line reaches this region only and no Job names a peer; PushSecret admin-e1 writes key password of Secret admin into vault-hw-b; a generated value keeps its own PushSecret; false, null and one region render as without it; the other region renders the ExternalSecrets and a copy Job with no deadline that waits for its Secret, as without it; a Job with a value to write keeps 1800 s" || fail "R21:$r21"
+[ -z "$r21" ] && pass "R21 pushToPeers (SEC-341): in the primary every plan line reaches this region only and no Job names a peer; PushSecret admin-e1 writes key password of Secret admin into vault-hw-b; a generated value keeps its own PushSecret; false, null and one region render as without it; the other region renders the ExternalSecrets and a copy Job with no deadline that waits for its Secret, as without it; a Job with a value to write has no deadline and waits for its store to bind its ServiceAccount" || fail "R21:$r21"
 
 # ── R19 ─────────────────────────────────────────────────────────────────
 # secret-not-in-env (SEC-256) refuses a container variable whose name matches

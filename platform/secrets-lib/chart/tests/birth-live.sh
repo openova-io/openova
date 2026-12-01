@@ -77,7 +77,14 @@
 #       each birth Job writes its own shared value at
 #       acme/sa/wordpress/<release>-db-password/e1 in A and B, two values;
 #       a second run writes nothing; the Pod's account wordpress reads it as
-#       the rendered policy workload, another account is refused.
+#       the rendered policy workload, another account is refused;
+#   L14 a store from before the per-release account (role secrets-birth
+#       binds only secrets-birth): the Job of account fx-secrets-birth is
+#       refused with "service account name not authorized" (403), logs in
+#       again every LOGIN_WAIT_SECONDS with nothing written in A or B, and,
+#       once the role binds the rendered names, writes acme/shared/late/e1 in
+#       A and B (version 1, one value); a 403 for another reason fails the run
+#       at once (exit 1), nothing written.
 #
 # The stand-ins: the Job and the reconciler log in through a `jwt` mount
 # (login-jwt) instead of Kubernetes TokenReview (there is no API server here;
@@ -102,7 +109,7 @@ OPENBAO_VERSION="${OPENBAO_VERSION:-2.7.2}"
 for t in helm jq openssl curl wget tar; do command -v "$t" >/dev/null || { echo "FAIL: $t required"; exit 2; }; done
 TMP="$(mktemp -d)"
 PIDS=()
-cleanup() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null; done; rm -rf "$TMP"; }
+cleanup() { for p in "${PIDS[@]:-}"; do [ -n "$p" ] && { kill "$p" 2>/dev/null || true; }; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 FAIL=0
 pass() { echo "  PASS  $1"; }
@@ -673,6 +680,55 @@ tw="$(login "$AURL/v1/auth/login-jwt/login" workload "$(mint acme wordpress)")";
 [ -n "$tw" ] && [ -n "$to" ] && [ "$(curl -s -H "X-Vault-Token: $tw" "$AURL/v1/mounted/data/$P13B" | jq -r '.data.data.password // empty')" = "$b13" ] \
   && [ "$(code -H "X-Vault-Token: $to" "$AURL/v1/mounted/data/$P13B")" = 403 ] || l13="$l13 pod-read"
 [ -z "$l13" ] && pass "L13 perRelease: releases blog-a and blog-b of one chart in acme write their own value at $P13A and $P13B in A and B (version 1, 32 characters, two values); a second run writes nothing; account wordpress reads it as policy workload, account other is refused" || fail "L13:$l13"
+
+# ── L14 ───────────────────────────────────────────────────────────────────
+# A store from before the per-release account: the stand-in role
+# secrets-birth binds only secrets-birth, as bp-openbao's did. The jwt
+# stand-in refuses the account fx-secrets-birth for its bound claim (400); the
+# curl in front of the birth script answers that refusal as Kubernetes auth
+# does (OpenBao 2.7.2 path_login.go: 403 "service account name not
+# authorized"), or with REFUSE_AS, and passes every other request on.
+standin() {  # $1 the service account names (JSON) that the stand-in role secrets-birth of A binds
+  jq -c --argjson sa "$1" '{role_type: "jwt", user_claim: "sub", bound_audiences: ["openbao-live"], token_policies: .policies, token_ttl: "15m",
+    bound_claims_type: "glob", bound_claims: {"/kubernetes.io/sa": $sa},
+    claim_mappings: {"/kubernetes.io/namespace": "service_account_namespace", "/kubernetes.io/sa": "service_account_name"}}' "$TMP/desired-A/auth.kubernetes.role.secrets-birth.json" \
+    | curl -sf "${RT[@]}" -X POST -o /dev/null -d @- "$AURL/v1/auth/login-jwt/role/secrets-birth"
+}
+l14=""; P14=acme/shared/late/e1
+REAL_CURL="$(command -v curl)"; export REAL_CURL
+mkdir -p "$TMP/old-store"
+cat > "$TMP/old-store/curl" <<'EOF'
+#!/bin/sh
+case "$*" in
+  */v1/auth/login-jwt/login*)
+    o="$("$REAL_CURL" "$@")" || exit $?
+    if [ "$(printf '%s\n' "$o" | tail -n 1)" = 400 ] && printf '%s' "$o" | grep -q 'bound claim'; then
+      printf '{"errors":["%s"]}\n403' "${REFUSE_AS:-service account name not authorized}"; exit 0
+    fi
+    printf '%s' "$o"; exit 0 ;;
+esac
+exec "$REAL_CURL" "$@"
+EOF
+chmod +x "$TMP/old-store/curl"
+printf '%s 32 0 - all\n' "$P14" > "$TMP/plan14"
+standin '["secrets-birth"]' || l14="$l14 old-role"
+o14="$(printf '{"role":"secrets-birth","jwt":"%s"}' "$(mint acme "$(jobsa "$TMP/fx.yaml")")" | curl -s -w '\n%{http_code}' -X POST -d @- "$AURL/v1/auth/login-jwt/login")"
+[ "$(printf '%s\n' "$o14" | tail -n 1)" = 400 ] && grep -q 'bound claim' <<<"$o14" || l14="$l14 stand-in-refusal($(printf '%s' "$o14" | tr '\n' ' '))"
+# Another refusal (403, namespace not authorized) fails the run at once, nothing written.
+rc=0; ( export PATH="$TMP/old-store:$PATH" LOGIN_WAIT_SECONDS=1 REFUSE_AS="namespace not authorized"; PLAN="$TMP/plan14" run acme "$TMP/run14-other.log" ) || rc=$?
+[ "$rc" = 1 ] && grep -q 'refused (HTTP 403)' "$TMP/run14-other.log" && ! grep -q 'trying again' "$TMP/run14-other.log" \
+  && [ "$(ver "$AURL" $P14)$(ver "$BURL" $P14)" = 00 ] || l14="$l14 other-refusal(rc=$rc: $(tr '\n' ' ' < "$TMP/run14-other.log"))"
+# The account's refusal: the run waits, writes nothing, and goes on once the role binds *-secrets-birth.
+( export PATH="$TMP/old-store:$PATH" LOGIN_WAIT_SECONDS=1; PLAN="$TMP/plan14" run acme "$TMP/run14.log" ) & p14=$!; PIDS+=("$p14")
+for _ in $(seq 60); do w14="$(grep -c 'trying again in 1 s' "$TMP/run14.log" 2>/dev/null || true)"; [ "${w14:-0}" -ge 3 ] && break; sleep 0.5; done
+kill -0 "$p14" 2>/dev/null && [ "${w14:-0}" -ge 3 ] && [ "$(ver "$AURL" $P14)$(ver "$BURL" $P14)" = 00 ] || l14="$l14 no-wait(waits=${w14:-0}: $(tr '\n' ' ' < "$TMP/run14.log"))"
+standin "$(jq -c .bound_service_account_names "$TMP/desired-A/auth.kubernetes.role.secrets-birth.json")" || l14="$l14 new-role"
+rc=0; wait "$p14" || rc=$?
+v14="$(rd "$AURL" $P14)"
+[ "$rc" = 0 ] && [ "${#v14}" = 32 ] && [ "$(rd "$BURL" $P14)" = "$v14" ] && [ "$(ver "$AURL" $P14)$(ver "$BURL" $P14)" = 11 ] \
+  && grep -q 'login as secrets-birth on auth/login-jwt: the store does not bind this ServiceAccount yet (service account name not authorized)' "$TMP/run14.log" \
+  || l14="$l14 after(rc=$rc A=${#v14}: $(tr '\n' ' ' < "$TMP/run14.log"))"
+[ -z "$l14" ] && pass "L14 a store whose role secrets-birth binds only secrets-birth: the Job of fx-secrets-birth is refused (403, service account name not authorized), logs in again every second with nothing written, and once the role binds *-secrets-birth writes $P14 in A and B (version 1, 32 characters, one value); a 403 for another reason fails the run at once (exit 1), nothing written" || fail "L14:$l14"
 
 if [ "$FAIL" -ne 0 ]; then tail -30 "$TMP/reconcile.log"; echo "FAIL: secrets-lib birth Job against two OpenBao servers"; exit 1; fi
 echo "PASS: secrets-lib birth Job — a shared tier B value in every region, a second run changes nothing"

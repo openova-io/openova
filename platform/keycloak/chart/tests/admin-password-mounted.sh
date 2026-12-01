@@ -248,7 +248,9 @@ else
 fi
 # The secondary: one realm, imported by the primary; its Keycloak pods read the
 # pushed password through a copy Job that waits for Secret keycloak-admin
-# however late it lands (it comes over the mesh), with no deadline.
+# however late it lands (it comes over the mesh), with no deadline. The
+# primary's birth Job has none either: it waits for its store to bind its
+# ServiceAccount (secrets-lib birth.sh step 1).
 imp() { yq -N 'select(.kind == "Job" and .metadata.name == "keycloak-keycloak-config-cli") | .metadata.name' "$1"; }
 spcs() { yq -N 'select(.kind == "SecretProviderClass") | .metadata.name' "$1" | sort | tr '\n' ' '; }
 bj="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$")))' "$TMP/b.yaml")"
@@ -257,8 +259,8 @@ bdl="$(printf '%s\n' "$bj" | yq '.spec.activeDeadlineSeconds')"
 bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName + "/" + (.secret.optional // false | tostring)] | join(",")')"
 if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
    && [ "$(spcs "$TMP/a.yaml")" = "keycloak-admin keycloak-sso-clients " ] && [ "$(spcs "$TMP/b.yaml")" = "keycloak-admin " ] \
-   && [ "$aj" = 1800 ] && [ "$bdl" = null ] && [ "$bopt" = "keycloak-admin/false" ]; then
-  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin (a volume that is not optional) and has no deadline; the primary's keeps 1800 s"
+   && [ "$aj" = null ] && [ "$bdl" = null ] && [ "$bopt" = "keycloak-admin/false" ]; then
+  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin (a volume that is not optional) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
 else
   fail "M5 two regions: import Jobs '$(imp "$TMP/a.yaml")'/'$(imp "$TMP/b.yaml")', classes '$(spcs "$TMP/a.yaml")'/'$(spcs "$TMP/b.yaml")', deadlines '$aj'/'$bdl', secondary copy volumes '$bopt'"
 fi

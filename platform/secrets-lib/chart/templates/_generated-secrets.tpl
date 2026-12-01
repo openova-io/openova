@@ -158,11 +158,14 @@ Organization's: bp-stalwart-tenant and each Application release); bp-openbao's
 birth roles bind the service accounts secrets-birth (the name before) and
 *-secrets-birth. The Job's name carries a hash of the plan and of the
 ServiceAccount, so raising an epoch runs a new Job, and so does a new
-ServiceAccount (the Job's template cannot change in place). A Job whose plan
+ServiceAccount (the Job's template cannot change in place). No Job has an
+activeDeadlineSeconds. Each waits, however late, for this region's store to
+bind its ServiceAccount (a bp-openbao from before binds only secrets-birth,
+and nothing orders its upgrade before this library's): until then it logs in
+again every 30 s and writes nothing (openova.birthScript). A Job whose plan
 only copies Secrets into mounted/ (mountedCopies; the plan of a region that
-is not the primary) has no activeDeadlineSeconds (SEC-341): its Pod waits for
-each Secret, a volume that is not optional, however late it lands. Every
-other Job ends after 1800 s.
+is not the primary) also waits for each Secret, a volume that is not
+optional, however late it lands (SEC-341).
 
 Settings, under .Values.openova.secrets (all optional):
   openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
@@ -527,8 +530,9 @@ secrets-seed (mount secret/, the seeded synced values). Input: dict "prefix",
 secrets-birth-readers-<ns>), "copies" (the Secret volumes, each volume and
 secret), "ns", "image", "addr", "self", "peers", "baoNs" and "sa" (the
 release's ServiceAccount <release>-secrets-birth, which the Job runs as and
-its hash covers). A plan without a reader line renders as before SEC-225; a
-plan of copies alone has no activeDeadlineSeconds (SEC-341).
+its hash covers). A plan without a reader line renders as before SEC-225. No
+Job has an activeDeadlineSeconds: each waits for its store to bind its
+ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 */ -}}
 {{- define "openova.secretsBirthJob" -}}
 {{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}
@@ -583,7 +587,8 @@ spec:
   # No deadline: this Job only copies Secrets into mounted/, and its Pod
   # waits for each (a volume that is not optional) however late it lands.
 {{- else }}
-  activeDeadlineSeconds: 1800
+  # No deadline: its Pod waits for this region's store to bind its
+  # ServiceAccount (birth.sh step 1) however late, and writes nothing before.
 {{- end }}
   # Exit 3: something was written and the run failed after it. A retry could
   # write a second value; the Job ends and the epoch is raised instead.

@@ -10,6 +10,9 @@ Input (environment of the Job):
   BAO_ADDR BAO_K8S_AUTH_PATH BAO_ROLE JWT_FILE   this region's OpenBao and the
                        Job's login (role secrets-birth: create on
                        mounted/data/<ns>/*, read on mounted/metadata/<ns>/*)
+  LOGIN_WAIT_SECONDS   optional, default 30: the pause between two logins
+                       while this region's store does not bind the Job's
+                       ServiceAccount (below)
   SELF_REGION PEERS    this region's id and "<peer>=<address> ..." of the
                        peer regions; a peer is reached through the existing
                        peer trust: a token of identity role
@@ -55,6 +58,14 @@ is read only when its path is absent here: a value the store holds is never
 compared with the Secret and never replaced. Once a value is written, a
 failure ends the Job (exit 3, podFailurePolicy FailJob): raise the epoch to
 start again.
+A login that this region's store refuses because its role does not bind the
+Job's ServiceAccount (Kubernetes auth: 403 "service account name not
+authorized") is tried again every LOGIN_WAIT_SECONDS, without end, with the
+token read anew: a bp-openbao from before the account was named
+<release>-secrets-birth binds only secrets-birth, and its reconciler writes
+the new binding once it is upgraded, in whatever order the charts arrive.
+Nothing is written before that login, and the Job has no deadline, so the run
+goes on when the store catches up. Any other refusal fails the run (exit 1).
 A second run writes nothing and fails on no region.
 A reader's path (SEC-225) is never read: before anything is written it is
 probed in each region the line reaches with a create whose check-and-set
@@ -233,9 +244,15 @@ seed() {
 
 [ -r "$PLAN_FILE" ] || die "$HERE" "the plan $PLAN_FILE is not mounted"
 [ -r "$JWT_FILE" ] || die "$HERE" "the service-account token $JWT_FILE is not mounted"
-# 1. Log in here, and at every peer when a value reaches all regions.
-out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
-  | req - POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
+# 1. Log in here, and at every peer when a value reaches all regions. While the
+# store's role does not bind this ServiceAccount (an older bp-openbao), wait.
+while :; do
+  out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
+    | req - POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
+  [ "$(last "$out")" = 403 ] && printf '%s\n' "$out" | grep -q 'service account name not authorized' || break
+  say "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH: the store does not bind this ServiceAccount yet (service account name not authorized); trying again in ${LOGIN_WAIT_SECONDS:-30} s"
+  sleep "${LOGIN_WAIT_SECONDS:-30}"
+done
 keep self "$BAO_ADDR" "$out" || die "$HERE" "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH refused (HTTP $(last "$out"))"
 PEER_IDS=""
 if grep -qE '^[^ ]+ [^ ]+ [^ ]+ [^ ]+ all( |$)' "$PLAN_FILE" && [ -n "${PEERS:-}" ]; then

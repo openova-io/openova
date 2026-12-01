@@ -205,8 +205,8 @@ generatedSecrets:
   `mountedCopies` copy (a single region with no other value, or a region
   that is not the primary) has no `activeDeadlineSeconds`: its Pod waits for
   each Secret, a volume that is not optional, however late it lands (a
-  peer's value comes over the cluster mesh). Every other Job ends after
-  1800 s.
+  peer's value comes over the cluster mesh). No other Job has a deadline
+  either: each waits for its store to bind its ServiceAccount (below).
 - **synced, `seedFrom`, `readers`** (SEC-225) — a value read in another
   namespace is written through by its producer (ADR-0018 S20, as SEC-192).
   Each entry names the reader: `namespace` (not the value's own), `name`
@@ -254,6 +254,17 @@ generatedSecrets:
   each as a glob. The Job's name hashes its ServiceAccount too: an upgrade
   that renames the account runs a new Job (a Job's template cannot change in
   place), which writes nothing the store already holds.
+- **A store that does not bind the account yet.** Nothing orders a
+  bp-openbao upgrade before a chart built with this library (an
+  Organization's `bp-stalwart-tenant` follows the newest chart, and each
+  chart publishes on its own), and a bp-openbao from before binds only
+  `secrets-birth`. So a Job whose login this region's store refuses with
+  `service account name not authorized` (403) logs in again every 30 s
+  (`LOGIN_WAIT_SECONDS`) with its token read anew, writes nothing meanwhile,
+  and goes on once the store's reconciler writes the new binding. No Job has
+  an `activeDeadlineSeconds`, so a late store never leaves a Failed Job that
+  no chart bump would run again. Any other refusal of the login fails the
+  run (exit 1) as before.
 
 ```yaml
 generatedSecrets:
@@ -432,4 +443,7 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   wrote and a path `birthReaders` does not list fail with nothing written;
   L13 perRelease (SEC-264): two releases of one chart in a namespace each
   write their own value in both regions, and the Pod's account reads it as
-  the rendered policy `workload`.
+  the rendered policy `workload`; L14 a store from before the per-release
+  account (role `secrets-birth` binds only `secrets-birth`): the Job waits
+  with nothing written, and writes in both regions once the role binds
+  `*-secrets-birth`; a login refused for another reason still fails at once.
