@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-01T06:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-01T07:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-01T06:50 | [#9434](https://github.com/openova-io/openova/pull/9434) | #9427 | refactor(api): the legacy credential aliases are gone; the w |
 | 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
 | 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
 | 2026-12-01T04:23 | [#9424](https://github.com/openova-io/openova/pull/9424) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-11-30T22:07 | [#9389](https://github.com/openova-io/openova/pull/9389) | #7087 | docs(ledger): plan update |
 | 2026-11-30T21:51 | [#9388](https://github.com/openova-io/openova/pull/9388) | #7087 | docs(ledger): plan update |
 | 2026-12-01T02:53 | [#9387](https://github.com/openova-io/openova/pull/9387) | #9385 | feat(observability): the platform objectives as PrometheusRu |
-| 2026-11-30T21:22 | [#9386](https://github.com/openova-io/openova/pull/9386) | #7087 | docs(ledger): plan update |
 
 ---
 
