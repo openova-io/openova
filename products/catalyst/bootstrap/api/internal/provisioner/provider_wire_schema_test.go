@@ -133,27 +133,6 @@ func TestRequest_CredentialAccessors(t *testing.T) {
 	}
 }
 
-// TestRequest_UnmarshalJSON_LegacyAliases — for a provider whose adapter
-// names legacy JSON fields, decoding copies each into the credentials map; a
-// key the map already holds keeps its value, and a provider without aliases
-// decodes as before.
-func TestRequest_UnmarshalJSON_LegacyAliases(t *testing.T) {
-	var r Request
-	if err := json.Unmarshal([]byte(`{"provider":"aliasing","legacyToken":"t-1","legacyProject":"p-1","credentials":{"project":"kept"}}`), &r); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if r.Credentials["token"] != "t-1" || r.Credentials["project"] != "kept" || len(r.Credentials) != 2 {
-		t.Errorf("credentials = %v, want token from the alias and project kept", r.Credentials)
-	}
-	var plain Request
-	if err := json.Unmarshal([]byte(`{"provider":"hetzner","legacyToken":"t-1","orgName":"O"}`), &plain); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if plain.Credentials != nil || plain.OrgName != "O" {
-		t.Errorf("a provider without aliases: credentials %v, orgName %q", plain.Credentials, plain.OrgName)
-	}
-}
-
 // TestRequestValidate_Provider_HuaweiRequiresAccessKey — the three
 // missing-Huawei-field cases each surface as a distinct 400 with the
 // offending field name in the message. Run as a table-driven test so a
@@ -268,7 +247,7 @@ func TestRequestValidate_Provider_UnknownRejected(t *testing.T) {
 // from the operator's credential files (CLD-106), NEVER accepted from the
 // wizard POST body. Since CLD-104 the request carries them in its credentials map,
 // so the contract is pinned on the way in: the old JSON names decode into
-// nothing (the Huawei adapter names no legacy alias), and a body whose
+// nothing (no field of the request carries them), and a body whose
 // credentials map names one of the server-only keys is refused.
 //
 // History: the original v1 of this test (PR #2143, Wave 4) asserted

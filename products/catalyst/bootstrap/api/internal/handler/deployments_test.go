@@ -46,8 +46,7 @@ func TestCreateDeployment_ManagedPoolReservesViaPDM(t *testing.T) {
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
 		"provider": "hetzner",
-		"hetznerToken":           "tok",
-		"hetznerProjectID":       "proj",
+		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
 		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
@@ -113,8 +112,7 @@ func TestCreateDeployment_PDMConflictBlocksDeployment(t *testing.T) {
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
 		"provider": "hetzner",
-		"hetznerToken":           "tok",
-		"hetznerProjectID":       "proj",
+		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
 		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
@@ -149,8 +147,7 @@ func TestCreateDeployment_BYODoesNotReserve(t *testing.T) {
 		"sovereignPoolDomain":    "acme.io",
 		"sovereignSubdomain":     "k8s",
 		"provider": "hetzner",
-		"hetznerToken":           "tok",
-		"hetznerProjectID":       "proj",
+		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Acme",
 		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
@@ -198,8 +195,7 @@ func TestCreateDeployment_DerivesObjectStorageBucketFromFQDN(t *testing.T) {
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "k8s",
 		"provider": "hetzner",
-		"hetznerToken":           "tok",
-		"hetznerProjectID":       "proj",
+		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Acme",
 		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
@@ -278,8 +274,7 @@ func TestCreateDeployment_MarketplaceEnabledDefaultsTrue(t *testing.T) {
 				"sovereignDomainMode":    "byo",
 				"sovereignSubdomain":     "k8s",
 				"provider": "hetzner",
-				"hetznerToken":           "tok",
-				"hetznerProjectID":       "proj",
+				"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 				"region":                 "fsn1",
 				"orgName":                "Acme",
 				"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
@@ -355,8 +350,7 @@ func TestCreateDeployment_EnableSharedPostgresDefaultsTrue(t *testing.T) {
 				"sovereignDomainMode":    "byo",
 				"sovereignSubdomain":     "k8s",
 				"provider": "hetzner",
-				"hetznerToken":           "tok",
-				"hetznerProjectID":       "proj",
+				"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 				"region":                 "fsn1",
 				"orgName":                "Acme",
 				"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected
@@ -415,8 +409,7 @@ func TestCreateDeployment_RejectsMismatchedOrgEmail(t *testing.T) {
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
 		"provider": "hetzner",
-		"hetznerToken":           "tok",
-		"hetznerProjectID":       "proj",
+		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
 		"orgEmail":               "other@example.com", // ← differs from session
@@ -468,8 +461,7 @@ func TestCreateDeployment_AcceptsMatchingOrgEmail(t *testing.T) {
 		"sovereignPoolDomain":    "omani.works",
 		"sovereignSubdomain":     "omantel",
 		"provider": "hetzner",
-		"hetznerToken":           "tok",
-		"hetznerProjectID":       "proj",
+		"credentials":            map[string]string{"hcloud_token": "tok", "hcloud_project_id": "proj"},
 		"region":                 "fsn1",
 		"orgName":                "Omantel",
 		"bcpTopology": "single-region", // #4706 — implicit 1-region is rejected

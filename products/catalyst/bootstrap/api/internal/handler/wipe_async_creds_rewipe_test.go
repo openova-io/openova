@@ -59,7 +59,7 @@ func TestWipeDeployment_RespondsBeforePurgeCompletes(t *testing.T) {
 	h.deployments.Store(dep.ID, dep)
 
 	start := time.Now()
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody)
 	elapsed := time.Since(start)
 
 	if w.Code != http.StatusAccepted {
@@ -128,7 +128,7 @@ func TestWipeDeployment_PurgeSurvivesRequestContextCancellation(t *testing.T) {
 	router.Post("/api/v1/deployments/{id}/wipe", h.WipeDeployment)
 
 	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/wipe", bytes.NewBufferString(`{"hetznerToken":"fake-hetzner-token"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+dep.ID+"/wipe", bytes.NewBufferString(hetznerWipeBody))
 	req = req.WithContext(ctx)
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
@@ -288,7 +288,7 @@ func TestWipeDeployment_StrandedWipingRecordIsReWipeable(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody)
 
 	if w.Code == http.StatusConflict {
 		t.Fatalf("stranded wiping record was refused with 409 — a Status=wiping record with no live owning goroutine must be re-wipeable: body=%s", w.Body.String())
@@ -336,7 +336,7 @@ func TestWipeDeployment_GenuinelyInFlightWipeReturns409(t *testing.T) {
 	dep.mu.Unlock()
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody)
 
 	if w.Code != http.StatusConflict {
 		t.Fatalf("status=%d, want 409 (a genuinely in-flight purge must refuse a concurrent wipe) — body=%s", w.Code, w.Body.String())

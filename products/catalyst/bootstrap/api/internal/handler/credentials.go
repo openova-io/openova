@@ -29,19 +29,16 @@ type validateResponse struct {
 }
 
 // ValidateCredentials handles POST /api/v1/credentials/validate. The body is
-// {"provider","installation","credentials":{<key>:<value>}}; a legacy body
-// carries a credential in a field that the adapter names
-// (providers.LegacyAliaser). Each value is checked against the credential
-// fields of the effective cloud profile, and so is every required field
-// unless a legacy field supplied a value; then the adapter's ValidateCreds
-// calls the cloud. Answers: 400 with the field, 404 for an unknown provider,
+// {"provider","installation","credentials":{<key>:<value>}}; the map is the
+// only field that carries a credential (CLD-124). Each value is checked
+// against the credential fields of the effective cloud profile, and so is
+// every required field; then the adapter's ValidateCreds calls the cloud. Answers: 400 with the field, 404 for an unknown provider,
 // 200 with valid false for rejected credentials, 503 when the cloud cannot be
 // reached. No credential value is logged.
 func (h *Handler) ValidateCredentials(w http.ResponseWriter, r *http.Request) {
 	var req validateRequest
-	var fields map[string]json.RawMessage
 	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	if err != nil || json.Unmarshal(body, &req) != nil || json.Unmarshal(body, &fields) != nil {
+	if err != nil || json.Unmarshal(body, &req) != nil {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
@@ -64,8 +61,8 @@ func (h *Handler) ValidateCredentials(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, validateResponse{Field: field, Message: err.Error()})
 		return
 	}
-	creds, legacy := credentialsOf(cp, req.Credentials, fields)
-	if err := providers.CheckCredentialValues(creds, profile, !legacy); err != nil {
+	creds := credentialsOf(req.Credentials)
+	if err := providers.CheckCredentialValues(creds, profile, true); err != nil {
 		var fe *providers.FieldError
 		if errors.As(err, &fe) {
 			writeJSON(w, http.StatusBadRequest, validateResponse{Field: fe.Field, Message: fe.Message})
@@ -89,24 +86,13 @@ func (h *Handler) ValidateCredentials(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, validateResponse{Valid: true, Message: "read/write access confirmed"})
 }
 
-// credentialsOf returns the credentials of a validation body: its map, and
-// each legacy field the adapter names that the map lacks. legacy reports
-// whether a legacy field supplied a value.
-func credentialsOf(cp providers.CloudProvider, m map[string]string, fields map[string]json.RawMessage) (creds providers.ProviderCreds, legacy bool) {
+// credentialsOf returns the credentials of a body's map, each value trimmed.
+func credentialsOf(m map[string]string) providers.ProviderCreds {
 	raw := make(map[string]string, len(m))
 	for k, v := range m {
 		raw[k] = strings.TrimSpace(v)
 	}
-	if a, ok := cp.(providers.LegacyAliaser); ok {
-		for field, key := range a.LegacyCredentialAliases() {
-			var v string
-			if json.Unmarshal(fields[field], &v) != nil || strings.TrimSpace(v) == "" || raw[key] != "" {
-				continue
-			}
-			raw[key], legacy = strings.TrimSpace(v), true
-		}
-	}
-	return providers.ProviderCreds{Raw: raw}, legacy
+	return providers.ProviderCreds{Raw: raw}
 }
 
 // validateObjectStorageRequest carries the Object Storage keys of the

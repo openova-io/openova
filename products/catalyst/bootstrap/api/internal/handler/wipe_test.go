@@ -33,6 +33,11 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
+// hetznerWipeBody is a wipe body that carries every credential the Hetzner
+// profile marks required, in the credentials map: the only field of the body
+// that carries a credential (CLD-124).
+const hetznerWipeBody = `{"credentials":{"hcloud_token":"fake-hetzner-token","object_storage_access_key":"FAKEACCESSKEY1234567","object_storage_secret_key":"FAKESECRETKEY1234567890123456789012345678","object_storage_region":"fsn1"}}`
+
 // callWipeDeployment wires a chi router so chi.URLParam("id") resolves
 // to the supplied id and returns the recorded response.
 func callWipeDeployment(h *Handler, id, query, bodyJSON string) *httptest.ResponseRecorder {
@@ -252,7 +257,7 @@ func TestWipeDeployment_StillConvergingReturns409(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody)
 
 	if w.Code != http.StatusConflict {
 		t.Fatalf("status=%d, want 409 — body=%s", w.Code, w.Body.String())
@@ -331,7 +336,7 @@ func TestWipeDeployment_ForceFlagBypassesGuard(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeployment(h, dep.ID, "force=true", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "force=true", hetznerWipeBody)
 
 	// The guard must NOT have returned 409 with the still-converging
 	// body. The downstream destructive path may set its own status
@@ -361,7 +366,7 @@ func TestWipeDeployment_ForceFlagBypassesGuard(t *testing.T) {
 
 // TestWipeDeployment_MissingTokenIs400 — defensive cross-check that
 // the guard does NOT fire before token validation. A wipe call
-// without a hetznerToken must still return 400, not 409, even on a
+// without the token (credentials.hcloud_token) must still return 400, not 409, even on a
 // still-converging deployment.
 func TestWipeDeployment_MissingTokenIs400(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
@@ -390,7 +395,7 @@ func TestWipeDeployment_MissingTokenIs400(t *testing.T) {
 func TestWipeDeployment_UnknownDeploymentIs404(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 
-	w := callWipeDeployment(h, "no-such-deployment", "", `{"hetznerToken":"x"}`)
+	w := callWipeDeployment(h, "no-such-deployment", "", hetznerWipeBody)
 
 	if w.Code != http.StatusNotFound {
 		t.Errorf("status=%d, want 404 — body=%s", w.Code, w.Body.String())
@@ -399,29 +404,26 @@ func TestWipeDeployment_UnknownDeploymentIs404(t *testing.T) {
 
 // ── issue #166 wire-shape + body-supplied S3 creds tests ────────────
 
-// TestWipeBody_LegacyFieldsReachTheCredentials — issue #166. The wizard
-// re-prompts the operator for the token and the S3 creds after a Pod
-// restart and POSTs the legacy fields; they reach the credentials through
-// the Hetzner adapter's aliases (CLD-124 removes them), and the
-// credentials map of the body wins over a legacy field.
-func TestWipeBody_LegacyFieldsReachTheCredentials(t *testing.T) {
-	raw := []byte(`{
-		"hetznerToken": "fake-hetzner-token-1234567890",
-		"objectStorageAccessKey": "FAKEACCESSKEY1234567",
-		"objectStorageSecretKey": "FAKESECRETKEY1234567890123456789012345678",
-		"objectStorageRegion": "fsn1",
-		"credentials": {"object_storage_region": "nbg1"}
-	}`)
+// TestWipeBody_CredentialsMapReachesTheCredentials — issue #166. The console
+// re-prompts the operator for the token and the S3 creds after a Pod restart
+// and POSTs them in the credentials map, the only field of the body that
+// carries a credential (CLD-124); each value is trimmed.
+func TestWipeBody_CredentialsMapReachesTheCredentials(t *testing.T) {
+	raw := []byte(`{"credentials": {
+		"hcloud_token": " fake-hetzner-token-1234567890 ",
+		"object_storage_access_key": "FAKEACCESSKEY1234567",
+		"object_storage_secret_key": "FAKESECRETKEY1234567890123456789012345678",
+		"object_storage_region": "nbg1"
+	}}`)
 	var body wipeRequest
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &body) != nil || json.Unmarshal(raw, &fields) != nil {
+	if json.Unmarshal(raw, &body) != nil {
 		t.Fatal("unmarshal")
 	}
 	cp, err := providers.Get("hetzner")
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, legacy := deploymentCredentials(cp, "hetzner", body.Credentials, fields, provisioner.Request{}, "")
+	got := deploymentCredentials(cp, "hetzner", body.Credentials, provisioner.Request{}, "")
 	want := map[string]string{
 		"hcloud_token":              "fake-hetzner-token-1234567890",
 		"object_storage_access_key": "FAKEACCESSKEY1234567",
@@ -432,9 +434,6 @@ func TestWipeBody_LegacyFieldsReachTheCredentials(t *testing.T) {
 		if got[k] != v {
 			t.Errorf("%s = %q, want %q", k, got[k], v)
 		}
-	}
-	if !legacy {
-		t.Error("legacy = false, want true: a legacy field supplied a value")
 	}
 }
 
@@ -479,12 +478,12 @@ func TestWipeDeployment_BodyS3CredsBypassPodRestartScrub(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	body := `{
-		"hetznerToken": "fake-hetzner-token",
-		"objectStorageAccessKey": "BODYACCESSKEY1234567",
-		"objectStorageSecretKey": "BODYSECRETKEY1234567890123456789012345678",
-		"objectStorageRegion": "fsn1"
-	}`
+	body := `{"credentials": {
+		"hcloud_token": "fake-hetzner-token",
+		"object_storage_access_key": "BODYACCESSKEY1234567",
+		"object_storage_secret_key": "BODYSECRETKEY1234567890123456789012345678",
+		"object_storage_region": "fsn1"
+	}}`
 	w := callWipeDeployment(h, dep.ID, "", body)
 
 	// The handler must not have rejected the body (400) or refused via
@@ -509,22 +508,16 @@ func TestWipeDeployment_BodyS3CredsBypassPodRestartScrub(t *testing.T) {
 	}
 }
 
-// TestWipeDeployment_NoS3CredsAnywhereSurfacesError — issue #166
-// negative path. When neither body nor in-memory Request carries S3
-// creds, the purge report's Errors slice MUST surface a clear message
-// telling the operator to re-prompt + retry. Pre-#166 this case
-// silently logged a warn and reported "wipe complete" while a bucket
-// leaked. We assert the error message names both sources so future
-// readers immediately see why their bucket-purge skipped.
-//
-// #5193: the purge now runs asynchronously (WipeDeployment responds
-// 202 immediately), so this test waits for runWipePurge to finish and
-// reads the result off dep.lastWipeReport instead of the HTTP body.
-//
-// Test setup: terminal status (`failed`) so the guard allows the
-// wipe, EMPTY S3 creds on the Deployment Request, and a body with
-// HetznerToken but NO S3 fields.
-func TestWipeDeployment_NoS3CredsAnywhereSurfacesError(t *testing.T) {
+// TestWipeDeployment_NoS3CredsAnywhereIsRefused — issue #166 negative
+// path. When neither the body, the record, a variables file nor the
+// operator's configuration carries the S3 creds, the wipe is refused before
+// anything is destroyed, on the first Object Storage field the Hetzner
+// profile marks required, so the operator re-prompts and retries instead of
+// leaking a bucket. Since CLD-124 no legacy field of the body skips this
+// check.
+func TestWipeDeployment_NoS3CredsAnywhereIsRefused(t *testing.T) {
+	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	operatorCredentialFiles(t, "hetzner", nil)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 
 	dep := &Deployment{
@@ -539,31 +532,14 @@ func TestWipeDeployment_NoS3CredsAnywhereSurfacesError(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeployment(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
-
-	// #5193 — the handler now acks 202 immediately; the purge (and any
-	// errors it surfaces) completes asynchronously.
-	if w.Code != http.StatusAccepted {
-		t.Fatalf("status=%d, want 202 — body=%s", w.Code, w.Body.String())
+	w := callWipeDeployment(h, dep.ID, "", `{"credentials":{"hcloud_token":"fake-hetzner-token"}}`)
+	var body map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if w.Code != http.StatusBadRequest || body["field"] != "credentials.object_storage_access_key" {
+		t.Fatalf("status=%d body=%s, want 400 on field credentials.object_storage_access_key", w.Code, w.Body.String())
 	}
-
-	waitForWipeDone(t, dep, 10*time.Second)
-
-	dep.mu.Lock()
-	report := dep.lastWipeReport
-	dep.mu.Unlock()
-	if report == nil {
-		t.Fatalf("dep.lastWipeReport is nil after purge completed")
-	}
-	foundS3Err := false
-	for _, e := range report.Errors {
-		if bytes.Contains([]byte(e), []byte("object-storage credentials not supplied on request body AND not retained on in-memory deployment record")) {
-			foundS3Err = true
-			break
-		}
-	}
-	if !foundS3Err {
-		t.Errorf("expected hard error naming both creds sources in lastWipeReport.errors; got errors=%v", report.Errors)
+	if dep.Status != "failed" {
+		t.Errorf("status = %q, want failed: nothing may be destroyed", dep.Status)
 	}
 }
 
@@ -634,7 +610,7 @@ func TestWipeDeployment_HandedOverWithoutConfirmIs412(t *testing.T) {
 	dep := handedOverDeployment("dep-handed-noconfirm")
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "", hetznerWipeBody)
 	assertWipeRefused412(t, w, dep, "ready")
 }
 
@@ -643,7 +619,7 @@ func TestWipeDeployment_HandedOverWrongConfirmIs412(t *testing.T) {
 	dep := handedOverDeployment("dep-handed-wrong")
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "otech-other.omani.works", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "otech-other.omani.works", hetznerWipeBody)
 	assertWipeRefused412(t, w, dep, "ready")
 }
 
@@ -653,7 +629,7 @@ func TestWipeDeployment_HandedOverForceWithoutConfirmIs412(t *testing.T) {
 	dep := handedOverDeployment("dep-handed-force")
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeployment(h, dep.ID, "force=true", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeployment(h, dep.ID, "force=true", hetznerWipeBody)
 	assertWipeRefused412(t, w, dep, "ready")
 }
 
@@ -665,7 +641,7 @@ func TestWipeDeployment_HandoverFiredOnlyWithoutConfirmIs412(t *testing.T) {
 	dep.Result.HandoverCompletedAt = nil
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "", hetznerWipeBody)
 	assertWipeRefused412(t, w, dep, "ready")
 }
 
@@ -683,7 +659,7 @@ func TestWipeDeployment_AdoptedWithoutConfirmIs412(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "", hetznerWipeBody)
 	assertWipeRefused412(t, w, dep, "adopted")
 }
 
@@ -692,7 +668,7 @@ func TestWipeDeployment_HandedOverRightConfirmProceeds(t *testing.T) {
 	dep := handedOverDeployment("dep-handed-confirmed")
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "otech-handed.omani.works", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "otech-handed.omani.works", hetznerWipeBody)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("status=%d, want 202 — body=%s", w.Code, w.Body.String())
 	}
@@ -714,7 +690,7 @@ func TestWipeDeployment_NeverHandedOverNeedsNoConfirm(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "", hetznerWipeBody)
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("status=%d, want 202 — body=%s", w.Code, w.Body.String())
 	}
@@ -746,7 +722,7 @@ func TestFireHandover_StampsHandoverCompletedAt(t *testing.T) {
 		t.Fatal("fireHandover did not set Result.HandoverCompletedAt")
 	}
 
-	w := callWipeDeploymentConfirm(h, dep.ID, "", `{"hetznerToken":"fake-hetzner-token"}`)
+	w := callWipeDeploymentConfirm(h, dep.ID, "", hetznerWipeBody)
 	if w.Code != http.StatusPreconditionFailed {
 		t.Fatalf("wipe after the hand-over without the header: status=%d, want 412 — body=%s", w.Code, w.Body.String())
 	}

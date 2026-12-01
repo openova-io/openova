@@ -135,24 +135,22 @@ func TestNormalize_SkuAvailability(t *testing.T) {
 	}
 }
 
-// Decoding a request copies the legacy JSON fields into the credentials map.
-func TestLegacyCredentialAliases_Decode(t *testing.T) {
+// The JSON fields that carried a Hetzner credential before the credentials
+// map carry none since CLD-124: decoding a request with them leaves the
+// token and the project out of the credentials map.
+func TestLegacyCredentialFields_DecodeIntoNothing(t *testing.T) {
 	var r provisioner.Request
-	body := `{"provider":"hetzner","hetznerToken":"t-1","hetznerProjectID":"p-1","objectStorageRegion":"fsn1","objectStorageAccessKey":"a-1","objectStorageSecretKey":"s-1"}`
+	body := `{"provider":"hetzner","hetznerToken":"t-1","hetznerProjectID":"p-1","token":"t-2","credentials":{"object_storage_region":"fsn1"}}`
 	if err := json.Unmarshal([]byte(body), &r); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	want := map[string]string{"hcloud_token": "t-1", "hcloud_project_id": "p-1", "object_storage_region": "fsn1", "object_storage_access_key": "a-1", "object_storage_secret_key": "s-1"}
-	if len(r.Credentials) != len(want) {
-		t.Fatalf("credentials = %v, want %v", r.Credentials, want)
-	}
-	for k, v := range want {
-		if r.Credentials[k] != v {
-			t.Errorf("credentials[%s] = %q, want %q", k, r.Credentials[k], v)
+	for _, key := range []string{"hcloud_token", "hcloud_project_id"} {
+		if v, ok := r.Credentials[key]; ok {
+			t.Errorf("credentials[%s] = %q from a legacy field, want no key", key, v)
 		}
 	}
-	if r.Credentials["hcloud_token"] != "t-1" {
-		t.Errorf("the legacy field still decodes: HetznerToken = %q", r.Credentials["hcloud_token"])
+	if len(r.Credentials) != 1 || r.Credentials["object_storage_region"] != "fsn1" {
+		t.Errorf("credentials = %v, want only the map's object_storage_region", r.Credentials)
 	}
 }
 
