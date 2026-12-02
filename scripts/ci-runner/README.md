@@ -24,6 +24,24 @@ workflows run, and 20 seconds have passed since the last start. The jobs of `hos
 (the install check `conformance-local` and `test-mesh-hermetic`, which bring two regions of
 the local pack up) run on the machine itself, one at a time.
 
+## Registry caches (`regcache.sh`)
+
+The install check pulls every image of the kit at each install, on two regions. `regcache.sh`
+keeps one pull-through cache per upstream the pack's registry file names (ghcr.io with the
+registry pull credential, quay.io, registry.k8s.io, mirror.gcr.io, registry-1.docker.io), each a
+`registry:2` on the machine's docker0 address (not reachable from outside the machine), its
+blobs under `/var/lib/ci/regcache/` between runs. `run-workflow.sh` hands the pack a registry
+file with each cache before the upstream it stands for (`LOCAL_PACK_REGISTRY_MIRROR`, an
+optional input of `scripts/local-pack.sh`; unset, the pack's registry file is the one it always
+wrote): every image keeps its name and digest, only its bytes come from the cache. A checkout
+whose `local-pack.sh` does not read that input yet (before this change is on main) gets the same
+two-line change in its run folder (`pack-mirror-shim.awk`), and the run's output says so. The
+charts Flux pulls (OCI `HelmRepository` of ghcr.io) do not go through the caches: Flux's source
+controller fetches them itself and does not read the machines' registry file.
+
+`host-metrics.sh` samples the machine during an install (network bytes, load and CPU every 10
+seconds; the image events of the pack's clusters every minute) into the run folder.
+
 ## What one run does
 
 `sh run-pr.sh <pull request number> [workflow file ...]`, as root (the timer, or by hand):
@@ -31,7 +49,7 @@ the local pack up) run on the machine itself, one at a time.
 1. Fetches every branch and the pull request's head into `/var/lib/ci/repo.git`, clones it and
    checks out the merge of the head into the base (`HEAD^1` = base, `HEAD^2` = head), as
    GitHub's checkout of a pull request does; every branch is there as `origin/<branch>`. A
-   head that does not merge gets one status `ownci` = failure and nothing runs.
+   head that does not merge into its base gets no run and no status.
 2. Selects the workflows (`ownci select`): a `pull_request` trigger, its `branches` and `types`
    filters, its `paths` / `paths-ignore` filters (GitHub's pattern rules: `*`, `**`, `?`, `+`,
    `[]`, `!`), merge base to head. A workflow that asks to write runs as GitHub ran it on a

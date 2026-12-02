@@ -91,10 +91,11 @@ git -C "$src" checkout -q --detach "origin/$base_ref"
 base_sha="$(git -C "$src" rev-parse HEAD)"
 if ! git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
   merge -q --no-ff -m "Merge $head_sha into $base_sha" "$head_sha" > "$run/merge.log" 2>&1; then
-  log "the head does not merge into $base_ref"
-  ownci status -repo "$REPO" -sha "$head_sha" -context ownci -state failure \
-    -description "the head does not merge into $base_ref at ${base_sha%"${base_sha#????????????}"}: no workflow ran"
-  exit 1
+  # GitHub runs no pull_request workflow on a head that conflicts with its base either: no
+  # status is written; the next head (a rebase) gets its run.
+  log "the head does not merge into $base_ref at $base_sha: no workflow runs, no status is written"
+  rm -rf "$src"
+  exit 0
 fi
 {
   echo "REPO=$REPO"

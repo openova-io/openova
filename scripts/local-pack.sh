@@ -133,6 +133,10 @@
 #            started, or when after that no container, volume or network of the pack is left;
 #            otherwise exit 1 naming what is left.
 #
+# LOCAL_PACK_REGISTRY_MIRROR, when set, is the body of the machines' registry file instead of
+# MIRROR below: the repository's own runner (scripts/ci-runner/regcache.sh) passes the same
+# mirrors with its pull-through caches before the same upstreams, so every image keeps its name
+# and digest and only its bytes come from a cache that lasts between runs. Unset, nothing changes.
 # LOCAL_PACK_DIR defaults to $RUNNER_TEMP/local-pack (CI) or /tmp/local-pack. Requires bash,
 # python3 with PyYAML, docker with BuildKit (buildx), timeout, tofu, kubectl, yq (v4), curl and go;
 # charts needs kubectl and yq; --self-test needs bash, timeout, python3, kubectl (its kustomize)
@@ -202,7 +206,7 @@ MESH_STATUS='jsonpath={range .cluster-mesh.clusters[*]}{.name}={.ready};{end}'
 # the upstream registries, and to harbor.openova.io itself only when every endpoint fails
 # (lab test CLD-055, docs/ledger/plan/spikes/CLD-055.md). The $2 is the registry's, not bash's.
 # shellcheck disable=SC2016
-MIRROR='mirrors:
+MIRROR_DEFAULT='mirrors:
   docker.io:
     endpoint:
       - "https://mirror.gcr.io"
@@ -215,6 +219,7 @@ MIRROR='mirrors:
       - "https://registry-1.docker.io"
     rewrite:
       "^proxy-(ghcr|quay|k8s|dockerhub|docker)/(.*)": "$2"'
+MIRROR="${LOCAL_PACK_REGISTRY_MIRROR:-$MIRROR_DEFAULT}"
 
 log() { echo "[local-pack $(date -u +%H:%M:%S)] $*"; }
 die() { echo "local-pack: $*" >&2; exit 1; }

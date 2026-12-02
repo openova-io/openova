@@ -67,6 +67,13 @@ if [ "$token_src" != - ]; then
 fi
 
 play() {
+  # A value with newlines (the registry file) reaches the job only as one "--env NAME=value"
+  # argument: act gives "--env NAME" without a value an empty one (measured on pull request 9493).
+  if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
+    set -- --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
+  else
+    set --
+  fi
   mkdir -p "$run/artifacts/$stem"
   cd "$run"
   # The files act reads from its working folder (.env, .secrets, .vars, .input, .actrc) are
@@ -83,6 +90,7 @@ play() {
     --rm \
     $platforms \
     $secret_flags \
+    "$@" \
     --secret-file /dev/null --env-file /dev/null --var-file /dev/null --input-file /dev/null \
     --actor "$PR_AUTHOR" \
     --defaultbranch main \
@@ -187,7 +195,35 @@ while :; do
 done
 rm -f "$ticket"
 : > "/var/lib/ci/queue/running/$$"
-if [ "$mode" = host ]; then pack_leftovers; fi
+metrics_pid=""
+if [ "$mode" = host ]; then
+  pack_leftovers
+  # The registry caches (regcache.sh): the pack's machines pull through them
+  # (LOCAL_PACK_REGISTRY_MIRROR). A checkout whose local-pack.sh does not read that input yet
+  # gets the same two-line change in the run folder (pack-mirror-shim.awk), said here.
+  if sh "$here/regcache.sh" > "$run/regcache-$stem.txt" 2>&1; then
+    pack="$run/src/scripts/local-pack.sh"
+    if [ -f "$pack" ] && ! grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack"; then
+      if awk -f "$here/pack-mirror-shim.awk" "$pack" > "$pack.shim" && grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack.shim" \
+        && bash -n "$pack.shim"; then
+        cat "$pack.shim" > "$pack"
+        echo "run-workflow: scripts/local-pack.sh of this checkout does not read LOCAL_PACK_REGISTRY_MIRROR: the runner's two-line change (pack-mirror-shim.awk) is applied in the run folder"
+      else
+        echo "run-workflow: the shim did not apply to scripts/local-pack.sh: the pack pulls without the caches"
+      fi
+      rm -f "$pack.shim"
+    fi
+    if grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack" 2> /dev/null; then
+      LOCAL_PACK_REGISTRY_MIRROR="$(cat /var/lib/ci/regcache/registries.yaml)"
+      export LOCAL_PACK_REGISTRY_MIRROR
+      echo "run-workflow: the pack's machines pull through the registry caches (/var/lib/ci/regcache)"
+    fi
+  else
+    echo "run-workflow: the registry caches did not start (regcache-$stem.txt): the pack pulls without them"
+  fi
+  sh "$here/host-metrics.sh" "$run/metrics-$stem" > /dev/null 2>&1 &
+  metrics_pid=$!
+fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"
 
 # One run of a workflow on the machine at a time. act names a job's container after the
@@ -216,6 +252,7 @@ if [ "$uses_kind" = true ]; then
 fi
 rc=0
 play || rc=$?
+[ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true
 if [ "$uses_kind" = true ]; then
   for c in $(kind get clusters 2> /dev/null || true); do
     if ! printf '%s\n' "$before" | grep -q -x -F -- "$c"; then
