@@ -363,11 +363,6 @@ func (c *ComplianceConfig) defaults() {
 	}
 }
 
-// ComplianceSubscriber is the user of the aggregator's subscription to the
-// Factory's fanout. The evaluator engine reads Factory.Dropped of it: when the
-// fanout dropped an event for the aggregator, the engine sends its rows again.
-const ComplianceSubscriber = "system:catalyst-compliance"
-
 // ── Interfaces — nil-tolerant integrations ───────────────────────────────
 
 // PolicyRollupPublisher writes one scope:id → JSON entry to the NATS
@@ -426,7 +421,6 @@ type ComplianceHandler struct {
 	// score frames below and the change frames of every touched scope.
 	stream *compliance.Stream
 	sent   compliance.Sent // the last score published of each scope and id: publishScore sends only a changed one
-	pubMu  sync.Mutex      // serialises publishChanges (the watch and the expiry of a waiver): the last score sent is the newest
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -535,7 +529,7 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	for _, k := range c.cfg.WorkloadEnrichKinds {
 		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
 	}
-	ch, unsub := c.k8sCache.Subscribe(ComplianceSubscriber, kinds)
+	ch, unsub := c.k8sCache.Subscribe(compliance.AggregatorSubscriber, kinds)
 	defer unsub()
 
 	// Signal readiness — tests block on WaitReady so a Publish
@@ -698,8 +692,7 @@ func (c *ComplianceHandler) isWorkloadKind(kind string) bool {
 // its last finding (#5352), publishes the scores of the touched subjects and the
 // cluster's rollups (publishScore) and notes each touched scope for a change frame.
 func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID, kind string, current, gone []compliance.Subject) {
-	c.pubMu.Lock()
-	defer c.pubMu.Unlock()
+	defer c.sent.Batch()() // one at a time: the watch and the expiry of a waiver both publish
 	for _, s := range gone {
 		metricComplianceScore.DeleteLabelValues("resource", subjectID(s.Key), s.Environment, clusterID)
 		c.sent.Forget(clusterID, "resource/"+subjectID(s.Key))
@@ -789,9 +782,8 @@ func (c *ComplianceHandler) rollups(clusterID string) []Score {
 	return out
 }
 
-// publishScore writes a Score unlike the last of its scope and id, or sent longer than
-// c.sent.MaxAge ago, to NATS KV (if wired, best-effort: a failure is logged and the
-// score is not counted as sent), the SSE subscribers and the gauges.
+// publishScore writes a Score unlike the last of its scope and id (c.sent) to NATS KV
+// (if wired; a failed put is logged and put again: c.sent.Put), the SSE subscribers and the gauges.
 func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, s Score) {
 	if s.Scope == "" || s.ID == "" || !c.sent.Changed(clusterID, s.Scope+"/"+s.ID, s) {
 		return
@@ -811,12 +803,10 @@ func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, 
 		key := s.Scope + "." + s.ID
 		body, err := json.Marshal(s)
 		if err == nil {
-			natsCtx, cancel := context.WithTimeout(ctx, c.cfg.NATSPublishTimeout)
-			if err := c.publisher.Put(natsCtx, key, body); err != nil {
+			put := func(ctx context.Context) error { return c.publisher.Put(ctx, key, body) }
+			if err := c.sent.Put(ctx, c.cfg.NATSPublishTimeout, clusterID, s.Scope+"/"+s.ID, put); err != nil {
 				c.log.Warn("compliance: nats kv put failed", "scope", s.Scope, "id", s.ID, "err", err)
-				c.sent.Forget(clusterID, s.Scope+"/"+s.ID) // not stored: the next publish of the score puts it again
 			}
-			cancel()
 		}
 	}
 	// SSE: a score frame, filtered by the stream's ?scope= on its scope.

@@ -1,6 +1,8 @@
 package compliance
 
 import (
+	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -73,4 +75,38 @@ func TestSent_MaxAge(t *testing.T) {
 	if zero.Changed("a", "k", 1); zero.Changed("a", "k", 1) {
 		t.Fatalf("the zero Sent (MaxAge %v): an equal value at once is a change", DefaultSentMaxAge)
 	}
+}
+
+// A value whose put failed is forgotten, so the same value next is a change
+// and is put again; a value put is kept. The put runs within the timeout.
+// One batch runs at a time.
+func TestSent_PutAndBatch(t *testing.T) {
+	var s Sent
+	fail := errors.New("nats: timeout")
+	s.Changed("a", "k", 1)
+	if err := s.Put(context.Background(), time.Second, "a", "k", func(context.Context) error { return fail }); !errors.Is(err, fail) {
+		t.Fatalf("Put returned %v, want the error of put", err)
+	}
+	if !s.Changed("a", "k", 1) {
+		t.Fatal("the same value after a failed put: Changed = false, want true (put again)")
+	}
+	_ = s.Put(context.Background(), time.Second, "a", "k", func(ctx context.Context) error {
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("put ran without a deadline")
+		}
+		return nil
+	})
+	if s.Changed("a", "k", 1) {
+		t.Fatal("the same value after a put that worked: Changed = true, want false")
+	}
+	end := s.Batch()
+	second := make(chan struct{})
+	go func() { defer close(second); s.Batch()() }()
+	select {
+	case <-second:
+		t.Fatal("a second batch ran while the first had not ended")
+	case <-time.After(50 * time.Millisecond):
+	}
+	end()
+	<-second
 }

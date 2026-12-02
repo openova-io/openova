@@ -403,13 +403,6 @@ func main() {
 			startCompliance(ctx, log, compliance, os.Getenv)
 			h.SetComplianceHandler(compliance)
 			log.Info("compliance: aggregator started")
-			// The engine's first judgement goes out once the aggregator
-			// listens: a row sent before its subscription reaches nobody.
-			readyCtx, readyCancel := context.WithTimeout(ctx, 10*time.Second)
-			if err := compliance.WaitReady(readyCtx); err != nil {
-				log.Warn("compliance: aggregator not subscribed before the evaluator engine starts", "err", err)
-			}
-			readyCancel()
 
 			// Wave 5.65b (#2337, #1096) — custom evaluator Engine.
 			// HPA-effective / OTel-injected / Hubble-flows-seen /
@@ -418,7 +411,7 @@ func main() {
 			// PolicyReports so the scorecard aggregator treats them
 			// uniformly. Engine subscribes to Factory SSE for trigger
 			// re-evaluations + ticks for full sweeps.
-			if err := wireEvaluatorEngine(ctx, log, k8sFactory); err != nil {
+			if err := wireEvaluatorEngine(ctx, log, k8sFactory, compliance.WaitReady); err != nil {
 				log.Warn("evaluators: engine wire-up failed; custom evaluators disabled",
 					"err", err,
 				)

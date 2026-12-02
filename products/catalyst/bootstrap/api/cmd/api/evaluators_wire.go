@@ -34,26 +34,29 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache/evaluators"
 )
 
 // wireEvaluatorEngine builds + starts the evaluators.Engine over the
 // running k8scache.Factory. Returns nil on success. On error, caller
-// logs and continues without custom evaluators.
-func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scache.Factory) error {
+// logs and continues without custom evaluators. aggregatorReady returns
+// once the compliance aggregator has subscribed to the fanout
+// (ComplianceHandler.WaitReady); the engine runs after it, or after 10s.
+func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scache.Factory, aggregatorReady func(context.Context) error) error {
 	if factory == nil {
 		return fmt.Errorf("nil factory")
 	}
 
 	// Dropped: a row the fanout dropped for the aggregator is sent again at
 	// its subject's next evaluation (the engine sends a row only when it changed).
-	cfg := evaluators.Config{Logger: log, Dropped: func() uint64 { return factory.Dropped(handler.ComplianceSubscriber) }}
+	cfg := evaluators.Config{Logger: log, Dropped: func() uint64 { return factory.Dropped(compliance.AggregatorSubscriber) }}
 
 	evals := []evaluators.Evaluator{
 		evaluators.OnPods(evaluators.NewHPAEvaluator(cfg)),
@@ -106,6 +109,14 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 	if err != nil {
 		return fmt.Errorf("NewEngine: %w", err)
 	}
+
+	// The engine's first judgement goes out once the aggregator listens: a
+	// row sent before its subscription reaches nobody.
+	readyCtx, readyCancel := context.WithTimeout(ctx, 10*time.Second)
+	if err := aggregatorReady(readyCtx); err != nil {
+		log.Warn("compliance: aggregator not subscribed before the evaluator engine starts", "err", err)
+	}
+	readyCancel()
 
 	go func() {
 		if err := engine.Run(ctx); err != nil && ctx.Err() == nil {
