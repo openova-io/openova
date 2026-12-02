@@ -2247,25 +2247,25 @@ checks:
   implemented_by: SEC-095
   delivered_by: SEC-096
 - id: SEC-G12
-  title: The proof Application runs with no secretKeyRef and no Secret holding its credentials
+  title: The proof Application runs with no secretKeyRef and reads its database password from a mounted file
   owner: SEC
   state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
-  asserts: The proof Application runs with no secretKeyRef and no Secret holding its credentials
+  asserts: 'The proof Application runs with no secretKeyRef in its pods and reads its database password from a mounted file; one Secret in its namespace holds the database owner''s password, the one the database operator needs, registered as class U.'
   implementation: tests/acceptance/sovereign/internal/suite/check_sec_app.go
   delivered_by: SEC-213
 - id: SEC-G13
-  title: A static-role database password and a dynamic database user work, are scoped and expire
+  title: A static-role database password rotates; a dynamic user is scoped and gone after its lifetime
   owner: SEC
   state: not-built
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
-  asserts: A static-role database password and a dynamic database user work, are scoped and expire
+  asserts: 'A static-role database password read from the mounted file works and changes at rotation; a dynamic database user works, is refused to another service account, and is gone after its lifetime; the management role is not a superuser and cannot read an Application''s table; no Secret in the Application''s namespace holds the password of a role that can log in.'
   delivered_by: SEC-290
 - id: SEC-G14
   title: Unsigned platform image refused at admission
