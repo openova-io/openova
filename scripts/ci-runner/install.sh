@@ -107,6 +107,19 @@ if ! has_version "$KIND_VERSION" kind version; then
   install -m 0755 "$tmp/kind" /usr/local/bin/kind
 fi
 
+if ! has_version "$NODE_VERSION" node --version; then
+  log "node $NODE_VERSION (the JavaScript actions of the jobs that run on the machine)"
+  fetch "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" "$tmp/node.txz" "$NODE_SHA256"
+  rm -rf /usr/local/node
+  mkdir -p /usr/local/node
+  tar -xJf "$tmp/node.txz" -C /usr/local/node --strip-components=1
+  for b in node npm npx; do ln -sf "/usr/local/node/bin/$b" "/usr/local/bin/$b"; done
+fi
+
+# pip installs into the system Python, as on GitHub's machine ("pip install pyyaml" in a step
+# of a job that runs on the machine; Ubuntu 24.04 refuses it otherwise, PEP 668).
+printf '[global]\nbreak-system-packages = true\n' > /etc/pip.conf
+
 if [ "${OWNCI_TOOLS_ONLY:-}" != 1 ]; then
   log "ownci (the program that selects the workflows, writes the event and the statuses)"
   (cd "$here/ownci" && CGO_ENABLED=0 go build -trimpath -o /usr/local/bin/ownci .)
@@ -137,4 +150,5 @@ tofu version | head -n 1
 kind version
 docker version --format 'docker {{.Server.Version}}'
 python3 --version
+printf 'node %s\n' "$(node --version)"
 log "done"

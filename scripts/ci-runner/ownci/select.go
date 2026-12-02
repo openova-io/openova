@@ -201,18 +201,6 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 	if len(pf.BranchesIgnore) > 0 && matchList(pf.BranchesIgnore, baseRef) {
 		return skip("base branch " + baseRef + " is in on.pull_request.branches-ignore"), nil
 	}
-	if w := writes(wf.Permissions); len(w) > 0 {
-		return skip("writes: " + strings.Join(w, ",")), nil
-	}
-	for _, id := range wf.JobOrder {
-		var j job
-		if err := json.Unmarshal(wf.Jobs[id], &j); err != nil {
-			return nil, fmt.Errorf("job %s: %w", id, err)
-		}
-		if w := writes(j.Permissions); len(w) > 0 {
-			return skip("job " + id + " writes: " + strings.Join(w, ",")), nil
-		}
-	}
 	pathReason := ""
 	switch {
 	case len(pf.Paths) > 0:
@@ -241,6 +229,19 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 		pathReason = "paths-ignore leaves " + hit
 	default:
 		pathReason = "no path filter"
+	}
+	// The filters say the workflow applies; one that writes still never runs here.
+	if w := writes(wf.Permissions); len(w) > 0 {
+		return skip("applies (" + pathReason + "), not run: writes " + strings.Join(w, ",")), nil
+	}
+	for _, id := range wf.JobOrder {
+		var j job
+		if err := json.Unmarshal(wf.Jobs[id], &j); err != nil {
+			return nil, fmt.Errorf("job %s: %w", id, err)
+		}
+		if w := writes(j.Permissions); len(w) > 0 {
+			return skip("applies (" + pathReason + "), not run: job " + id + " writes " + strings.Join(w, ",")), nil
+		}
 	}
 	var out []selection
 	for _, id := range wf.JobOrder {
