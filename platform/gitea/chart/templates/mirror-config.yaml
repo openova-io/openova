@@ -1,0 +1,29 @@
+{{- /*
+CTL-801 (decision record 0027 R2): the hosts the writer's push mirrors may
+push to. Gitea allows a push mirror only to a host of [migrations]
+ALLOWED_DOMAINS (ALLOW_LOCALNETWORKS stays off); values.yaml binds key
+allowedDomains to GITEA__migrations__ALLOWED_DOMAINS. One host per follower
+region: its stub Service gitea-<region> in namespace gitea. Empty in a follower
+(platformRepos.follower) and on a Sovereign of one region, which keeps
+Gitea's default. A ConfigMap because the upstream subchart reads
+additionalConfigFromEnvs with toYaml, so a value cannot be templated into it.
+*/ -}}
+{{- $follower := eq (toString .Values.platformRepos.follower) "true" }}
+{{- $hosts := list }}
+{{- if not $follower }}
+{{- range splitList " " (toString .Values.mirror.followers) }}
+{{- if . }}
+{{- $hosts = append $hosts (printf "gitea-%s.gitea.svc.cluster.local" .) }}
+{{- end }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gitea-mirror
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-gitea
+    catalyst.openova.io/component: gitea-mirror
+data:
+  allowedDomains: {{ join "," $hosts | quote }}

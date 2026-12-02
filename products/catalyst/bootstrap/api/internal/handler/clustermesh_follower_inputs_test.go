@@ -66,6 +66,9 @@ func TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair(t *testi
 		map[string]string{"username": "gitea_admin", "password": "primary-git-token"})
 	seedPlainSecret(t, primaryCS, "harbor", "harbor-admin",
 		map[string]string{"HARBOR_ADMIN_PASSWORD": "primary-harbor-admin"})
+	// CTL-801: the Git server's admin credential, one value in every region.
+	seedPlainSecret(t, primaryCS, "gitea", "gitea-admin-secret",
+		map[string]string{"username": "gitea_admin", "password": "primary-gitea-admin"})
 	// Follower: its own minted values, which the shared databases reject.
 	seedKeycloakAdminSecret(t, followerCS, "follower-own-keycloak-admin")
 	seedPlainSecret(t, followerCS, "harbor", "harbor-admin",
@@ -114,8 +117,13 @@ func TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair(t *testi
 	if got, _ := secretValue(t, followerCS, keycloakAdminSecretNamespace, keycloakAdminSecretName, "admin-password"); got != "primary-keycloak-admin" {
 		t.Errorf("follower keycloak admin password = %q, want the primary's: the follower's config-cli answers HTTP 401 against the shared database until its retries are used up (defect 3)", got)
 	}
-	if got, ok := secretValue(t, followerCS, fluxSystemNamespace, "openova-org-tenants-git-auth", "password"); !ok || got != "primary-git-token" {
-		t.Errorf("follower flux-system/openova-org-tenants-git-auth password = %q (present=%v), want the primary's: the follower's sovereign-region source cannot authenticate to its Gitea (defect 4)", got, ok)
+	// CTL-801: each region's Git server has its own database, so the follower's
+	// source logs in with the admin credential, never the primary's token.
+	if got, ok := secretValue(t, followerCS, fluxSystemNamespace, "openova-org-tenants-git-auth", "password"); !ok || got != "primary-gitea-admin" {
+		t.Errorf("follower flux-system/openova-org-tenants-git-auth password = %q (present=%v), want the admin credential: the follower's sovereign-region source cannot authenticate to its Gitea (defect 4, CTL-801)", got, ok)
+	}
+	if got, _ := secretValue(t, followerCS, "gitea", "gitea-admin-secret", "password"); got != "primary-gitea-admin" {
+		t.Errorf("follower gitea-admin-secret password = %q, want the primary's: one admin credential in every region (CTL-801)", got)
 	}
 	if got, _ := secretValue(t, followerCS, "harbor", "harbor-admin", "HARBOR_ADMIN_PASSWORD"); got != "primary-harbor-admin" {
 		t.Errorf("follower harbor admin password = %q, want the primary's: the follower's Harbor setup Jobs answer 401 (defect 5)", got)

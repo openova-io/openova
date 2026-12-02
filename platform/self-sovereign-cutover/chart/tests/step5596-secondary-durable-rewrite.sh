@@ -131,7 +131,7 @@ say("kit-rewrite.sh" in cm_on["data"], "kit-rewrite.sh is a key of the step-06 C
 say(any(m["mountPath"] == "/kit-rewrite" for m in c["volumeMounts"]) and any(m["mountPath"] == "/secondary-pivot" for m in c["volumeMounts"]),
     "step-06 mounts /kit-rewrite and /secondary-pivot")
 env = {e["name"]: e for e in c["env"]}
-for k in ("SECONDARY_GITEA_NAMESPACE", "SECONDARY_GITEA_PAT_SECRET", "PAT_SOURCE_NAMESPACE", "PIVOT_JOB_WAIT_SECONDS", "SECONDARY_GITREPO_READY_SECONDS"):
+for k in ("SECONDARY_GITEA_NAMESPACE", "PIVOT_JOB_WAIT_SECONDS", "SECONDARY_GITREPO_READY_SECONDS"):
     say(k in env, f"step-06 env carries {k}")
 # OFF: no call, no mount, but the shared key + mount stay.
 cm_off = step06(off); a2, c2, _ = args_of(cm_off)
@@ -147,7 +147,7 @@ say(job["metadata"]["labels"].get("app.kubernetes.io/managed-by") == "flux", "in
 say(job["metadata"]["namespace"] == "gitea", "in-region Job is stamped in the secondary's gitea namespace")
 jc = job["spec"]["template"]["spec"]["containers"][0]
 jenv = {e["name"]: e for e in jc["env"]}
-say(jenv["GITEA_PAT"].get("valueFrom", {}).get("secretKeyRef", {}).get("name") == "cutover-secondary-gitea-pat", "in-region Job reads the SHARED PAT via secretKeyRef cutover-secondary-gitea-pat (#6754)")
+say("GITEA_PAT" not in jenv and "SECONDARY_GITEA_PAT_SECRET" not in env and [jenv[k]["valueFrom"]["secretKeyRef"]["name"] for k in ("GITEA_ADMIN_USERNAME", "GITEA_ADMIN_PASSWORD")] == ["gitea-admin-secret"] * 2, "in-region Job reads this region's own gitea-admin-secret, no token of the writer's database is copied in (CTL-801)")
 say("gitea-http.gitea.svc" in jenv["GITEA_INTERNAL_URL"]["value"] and "gitea." + "hw306" not in jenv["GITEA_INTERNAL_URL"]["value"], "in-region Job pushes to the region-LOCAL gitea-http Service, not the cross-region door")
 say(jenv["LOCAL_PREFIX"]["value"] == local and jenv["TRUST_SECRET"]["value"] == trust, "LOCAL_PREFIX / TRUST_SECRET are substituted at run time")
 say(jc["command"] == ["/bin/sh", "/secondary-pivot/secondary-pivot.sh"], "in-region Job runs the distributed secondary-pivot.sh")

@@ -7,13 +7,27 @@
 #                              headless and region-local by construction, so a
 #                              peer region can only reach this Gitea through
 #                              this Service.
-#   gitea-sync-ingress.yaml    lets peer regions' sync Jobs reach this Gitea.
+#   gitea-sync-ingress.yaml    lets the peer regions' writers of Git (the
+#                              writer's Gitea push mirrors, its controllers and
+#                              API, its mirror backfill Job) and Continuum reach
+#                              this Gitea.
+#   gitea-follower-stub.yaml   CTL-801 (decision record 0027 R2): the writer's
+#                              stub of the follower region's gitea-<follower-id>
+#                              Service. Writer region only:
+#                              ../multi-region-follower deletes it.
+#   gitea-follower-egress.yaml CTL-801: the egress of a region's Gitea and mirror
+#                              backfill Job to the peer region's Gitea pods (the
+#                              writer pushes; after a promotion, the other way).
 #
-# Follower regions (every region except the writer — the region the Catalyst
-# controllers run in) use ../multi-region-follower, which adds the pull replication.
+# Each region's Gitea has its own database (gitea-pg). The writer region (the
+# region the Catalyst controllers run in) pushes every repository to each
+# follower with Gitea's push mirror and sync on commit. Follower regions use
+# ../multi-region-follower.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../base
   - gitea-region-service.yaml
   - gitea-sync-ingress.yaml
+  - gitea-follower-stub.yaml
+  - gitea-follower-egress.yaml

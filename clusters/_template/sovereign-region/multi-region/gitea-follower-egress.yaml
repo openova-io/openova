@@ -1,0 +1,36 @@
+# CTL-801 (decision record 0027 R2) — egress of the writer region's Gitea and of
+# the mirror backfill Job of bp-gitea to the follower region's Gitea pods over
+# the ClusterMesh: the Gitea pushes its push mirrors there, and the Job creates
+# the repositories there first. The gitea namespace's default-deny admits pods
+# of the local cluster only (Cilium narrows a selector without the cluster key
+# to the local cluster), so the remote pods need this rule; Cilium adds it to
+# what the default-deny allows. Applied in every region: a follower runs no
+# backfill Job and its Gitea pushes only once it is the writer (decision record
+# 0027 R6). The peer admits this traffic in gitea-sync-ingress.yaml.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: gitea-follower-egress
+  namespace: gitea
+  labels:
+    catalyst.openova.io/component: gitea-mirror
+spec:
+  endpointSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values:
+          - gitea
+          - gitea-mirror-backfill
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: gitea
+            k8s:app.kubernetes.io/name: gitea
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP

@@ -469,6 +469,47 @@ func TestReleaseRefusals(t *testing.T) {
 	}
 }
 
+// TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801: a
+// follower's Job brings that region's admin credential and no token (CTL-801:
+// each region's Gitea has its own database); release-region.sh mints a token of
+// that database with it, works with it, revokes it at exit and never prints it.
+func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *testing.T) {
+	f := newFixture(t)
+	id, cand := f.candidate(1, f.laterRelease)
+	bin := t.TempDir()
+	calls := filepath.Join(bin, "calls.log")
+	stub := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in *\"-X POST\"*) printf '{\"id\":1,\"sha1\":\"0123456789abcdef0123456789abcdef01234567\"}';; esac\nexit 0\n"
+	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(stub), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(bin, "curl"), 0o700); err != nil { //nolint:gosec // a fake program must be executable
+		t.Fatal(err)
+	}
+	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id, "DRY_RUN=true", "GITEA_PAT=",
+		"GITEA_ADMIN_USERNAME=gitea_admin", "GITEA_ADMIN_PASSWORD=s3cret", "PATH="+bin+":"+os.Getenv("PATH"))
+	if r := resultOf(out); code != 0 || r["phase"] != "dry-run" || r["candidate"] != cand {
+		t.Fatalf("a follower with the admin credential and no token: exit %d, result %v\n%s", code, r, out)
+	}
+	b, _ := os.ReadFile(filepath.Clean(calls))
+	mint := regexp.MustCompile(`(?m)^-fsS --max-time 40 -u gitea_admin:s3cret -X POST .*/api/v1/users/gitea_admin/tokens$`)
+	revoke := regexp.MustCompile(`(?m)^-fsS -o /dev/null --max-time 40 -u gitea_admin:s3cret -X DELETE .*/api/v1/users/gitea_admin/tokens/release-follower-[0-9]+$`)
+	if !mint.Match(b) || !revoke.Match(b) {
+		t.Fatalf("want the mint with the admin credential and its revoke at exit, curl was called with:\n%s", b)
+	}
+	if strings.Contains(out, "0123456789abcdef") {
+		t.Fatalf("the minted token is printed:\n%s", out)
+	}
+	// An empty Git server address is named before any mint is tried.
+	if err := os.Remove(calls); err != nil {
+		t.Fatal(err)
+	}
+	out, code = f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id, "DRY_RUN=true", "GITEA_PAT=", "GITEA_INTERNAL_URL=",
+		"GITEA_ADMIN_USERNAME=gitea_admin", "GITEA_ADMIN_PASSWORD=s3cret", "PATH="+bin+":"+os.Getenv("PATH"))
+	if b, _ := os.ReadFile(filepath.Clean(calls)); code != 1 || !strings.Contains(out, "GITEA_INTERNAL_URL is empty") || strings.Contains(out, "no Gitea token") || len(b) != 0 {
+		t.Fatalf("an empty GITEA_INTERNAL_URL: exit %d, curl called with %q, want exit 1 naming it before any mint\n%s", code, b, out)
+	}
+}
+
 func TestReleaseOfTheInstalledCandidateIsUpToDate(t *testing.T) {
 	f := newFixture(t)
 	id := rcID(f.installed, 0)

@@ -277,6 +277,24 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
+    # 3d. CTL-801 (decision record 0027 R2): the Gitea Pods of EVERY
+    #     region, on their HTTP port 3000. Each region's Git server has its
+    #     own database; the controllers and catalyst-api create every
+    #     repository on each follower region's Git server, through its
+    #     ClusterMesh stub Service gitea-<region-id>, before the push mirror
+    #     (core/controllers/pkg/gitea/followers.go). Rule 4 names the gitea
+    #     namespace of the LOCAL cluster only, the trap of rule 3b.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: gitea
+            k8s:app.kubernetes.io/name: gitea
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.

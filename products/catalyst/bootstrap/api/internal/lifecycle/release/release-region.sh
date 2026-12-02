@@ -50,7 +50,7 @@
 #
 # Environment: PHASE CANDIDATE REGION DRY_RUN MAIN_SHA STAGED_SHA UPSTREAM_REPO_URL
 # UPSTREAM_BRANCH UPSTREAM_PREFIX GITEA_INTERNAL_URL GITEA_ORG GITEA_REPO
-# GITEA_USERNAME GITEA_PAT KIT_REWRITE PIN_EXTRACTOR FOLLOWER_SOURCE_DIRS
+# GITEA_USERNAME GITEA_PAT GITEA_ADMIN_USERNAME GITEA_ADMIN_PASSWORD KIT_REWRITE PIN_EXTRACTOR FOLLOWER_SOURCE_DIRS
 # IMAGE_REGISTRY_SLOT_FILES REPORT_MAX WORK MECHANISM_OUT CUTOVER_CHART_PATH CUTOVER_SLOT
 # PROVIDER_PIVOT SOVEREIGN_FQDN REGISTRY_PATH UPSTREAM_HOST MOTHERSHIP_PROXY_PREFIX.
 set -eu
@@ -73,10 +73,28 @@ fail() { report "reason $*"; say "FAILED: $*"; result "phase=failed"; exit 1; }
 printf '%s\n' "${CANDIDATE:-}" | grep -Eqx '[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}' \
   || refuse "'${CANDIDATE:-}' is not a candidate id (<yyyymmddThhmmssZ>-<first 7 hex of the commit>)"
 case "${PHASE:-}" in stage|check|promote|rollback) ;; *) refuse "unknown phase '${PHASE:-}'" ;; esac
-[ -n "${GITEA_PAT:-}" ] || fail "no Gitea token in this region"
 for v in UPSTREAM_REPO_URL UPSTREAM_BRANCH UPSTREAM_PREFIX GITEA_INTERNAL_URL GITEA_ORG GITEA_REPO GITEA_USERNAME; do
   eval "[ -n \"\${${v}:-}\" ]" || fail "${v} is empty"
 done
+# CTL-801: a follower region's Gitea has its own database, which holds no token
+# of the writer's. A follower's Job (the follower pivot Job of the installed
+# cutover chart) brings this region's admin credential instead of a token: mint
+# a token of this region's database with it (at GITEA_INTERNAL_URL, checked
+# above), the way the cutover's follower legs do (followerGiteaToken of the
+# cutover chart), and revoke it at exit.
+if [ -z "${GITEA_PAT:-}" ] && [ -n "${GITEA_ADMIN_USERNAME:-}" ] && [ -n "${GITEA_ADMIN_PASSWORD:-}" ]; then
+  mint_url="${GITEA_INTERNAL_URL%/}/api/v1/users/${GITEA_ADMIN_USERNAME}/tokens"
+  mint_name="release-follower-$(date +%s)"
+  for _try in 1 2 3 4 5 6; do
+    GITEA_PAT=$(curl -fsS --max-time 40 -u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X POST -H "Content-Type: application/json" \
+      -d "{\"name\":\"${mint_name}\",\"scopes\":[\"all\"]}" "${mint_url}" 2>/dev/null | grep -o '"sha1":"[^"]*"' | sed -E 's/"sha1":"([^"]*)"/\1/' || true)
+    [ -n "${GITEA_PAT}" ] && break
+    say "mint attempt ${_try}/6 of a token of this region's Gitea failed; retrying in 15s"
+    sleep 15
+  done
+  [ -z "${GITEA_PAT}" ] || trap 'curl -fsS -o /dev/null --max-time 40 -u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X DELETE "${mint_url}/${mint_name}" 2>/dev/null || say "could not revoke the token ${mint_name}"' EXIT
+fi
+[ -n "${GITEA_PAT:-}" ] || fail "no Gitea token in this region"
 
 rc_ref="rc/${CANDIDATE}"
 staging="release/${CANDIDATE}"

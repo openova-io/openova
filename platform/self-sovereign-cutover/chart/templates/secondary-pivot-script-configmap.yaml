@@ -16,7 +16,10 @@ applies the SAME kit transform region-A applies (kit-rewrite.sh, one copy, #5646
 to the kit and to secondaryRegions.followerSourceDirs (#7834: the follower
 catalog source), writes the imageRegistry seam of the additionalHRs slots marked
 followerRegions (#7834: step-07 edits region-A's Gitea only), commits, pushes
-with the shared PAT (#6754) and self-verifies the remote main sha. Region-A then
+with a token of this region's own Gitea database that it mints from this
+region's gitea-admin-secret (CTL-801: each region's Gitea has its own database,
+so the writer's PAT is refused here; the helper followerGiteaToken) and
+self-verifies the remote main sha. Region-A then
 forces the secondary's GitRepository to that revision BEFORE the live patch loop
 and the #5596 durable assert. No Kubernetes API calls (default SA, ns gitea).
 RENDER-GATED on secondaryRegions.mirrorToSecondaryGitea (single-region: none).
@@ -53,10 +56,7 @@ data:
         ;;
     esac
 
-    if [ -z "${GITEA_PAT:-}" ]; then
-      echo "[secondary-pivot] FATAL: catalyst-gitea-token PAT is empty in this region — region-A's copy into the gitea namespace did not land; refusing to push with no usable credential (#6754)" >&2
-      exit 1
-    fi
+    {{- include "bp-self-sovereign-cutover.followerGiteaToken" (dict "tag" "secondary-pivot") | nindent 4 }}
     token_auth=$(printf '%s' "${GITEA_USERNAME}:${GITEA_PAT}" | base64 -w0 2>/dev/null || printf '%s' "${GITEA_USERNAME}:${GITEA_PAT}" | base64 | tr -d '\n')
     redact() { sed -E "s,${GITEA_PAT}+,REDACTED,g"; }
 
@@ -137,8 +137,9 @@ data:
    The in-region Job manifest, Helm-rendered like secondary-mirror-job.yaml; the
    region-A leg sed-substitutes __REGION__, __LOCAL_PREFIX__ and __TRUST_SECRET__
    (the last two are only known at step-06 run time). managed-by: flux is the
-   kyverno flux-managed escape ns gitea requires (#6493). GITEA_PAT is the shared
-   PAT region-A copied into this namespace (#6754).
+   kyverno flux-managed escape ns gitea requires (#6493). GITEA_ADMIN_USERNAME and
+   GITEA_ADMIN_PASSWORD are this namespace's own gitea-admin-secret, the
+   credential the script mints its token of this region's database with (CTL-801).
   */}}
   secondary-pivot-job.yaml: |
     apiVersion: batch/v1
@@ -182,11 +183,16 @@ data:
                   value: {{ .Values.gitea.repo | quote }}
                 - name: GITEA_USERNAME
                   value: {{ .Values.gitRepositorySecretRef.username | quote }}
-                - name: GITEA_PAT
+                - name: GITEA_ADMIN_USERNAME
                   valueFrom:
                     secretKeyRef:
-                      name: {{ .Values.secondaryRegions.secondaryGiteaPatSecretName | quote }}
-                      key: token
+                      name: {{ .Values.gitea.adminSecretRef.name | quote }}
+                      key: {{ .Values.gitea.adminSecretRef.usernameKey | quote }}
+                - name: GITEA_ADMIN_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.gitea.adminSecretRef.name | quote }}
+                      key: {{ .Values.gitea.adminSecretRef.passwordKey | quote }}
                 - name: UPSTREAM_PREFIX
                   value: {{ .Values.helmRepositories.upstreamPrefix | quote }}
                 - name: LOCAL_PREFIX

@@ -284,7 +284,9 @@ func followerPivotJob(giteaURL string) *batchv1.Job {
 					plain("HOME", "/tmp"), plain("REGION", "__REGION__"), plain("UPSTREAM_BRANCH", "main"),
 					plain("GITEA_INTERNAL_URL", giteaURL), plain("GITEA_ORG", "openova"), plain("GITEA_REPO", "openova"),
 					plain("GITEA_USERNAME", "gitea_admin"),
-					{Name: "GITEA_PAT", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "cutover-secondary-gitea-pat"}, Key: "token"}}},
+					// CTL-801: this region's own admin credential; release-region.sh mints its token with it.
+					{Name: "GITEA_ADMIN_USERNAME", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitea-admin-secret"}, Key: "username"}}},
+					{Name: "GITEA_ADMIN_PASSWORD", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{LocalObjectReference: corev1.LocalObjectReference{Name: "gitea-admin-secret"}, Key: "password"}}},
 					plain("UPSTREAM_PREFIX", upstreamPrefix), plain("LOCAL_PREFIX", "__LOCAL_PREFIX__"), plain("TRUST_SECRET", "__TRUST_SECRET__"),
 					plain("FOLLOWER_SOURCE_DIRS", ""), plain("IMAGE_REGISTRY_SLOT_FILES", ""),
 				},
