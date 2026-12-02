@@ -8,7 +8,7 @@
 #
 #   bash scripts/local-pack.sh image
 #   bash scripts/local-pack.sh charts [--changed <file>]
-#   bash scripts/local-pack.sh up --regions <1|2> --branch <name> --commit <sha> [--changed <file>]
+#   bash scripts/local-pack.sh up --regions <1|2> --branch <name> --commit <sha> [--changed <file>] [--kit <folder>] [--variables <file>] [--mirror <file>] [--after-apply <command>]
 #   bash scripts/local-pack.sh discovery
 #   bash scripts/local-pack.sh claim
 #   bash scripts/local-pack.sh collect
@@ -113,6 +113,20 @@
 #            imageID they run. A secondary region holds no catalyst-api (slot 13 suspends the
 #            console release there): that is said, not judged. Each line goes to the log and to
 #            LOCAL_PACK_DIR/api-image.txt.
+#            The inputs of a scenario (tests/hermetic/handover, SOV-210); without them up runs as
+#            above. --kit <folder>: a kit folder of the tree (with a kustomization.yaml) that
+#            bootstrap-kit applies instead of KIT_PATH; the chart plan reads it, and as soon as
+#            the template has applied sovereign-root, kit_redirect appends kit_patch to its
+#            spec.patches, after the module's own entry, so its path wins, and adds !/<folder>
+#            to spec.ignore of the GitRepository flux-system/openova (kit_ignore), so its
+#            artifact holds the folder. --variables <file>:
+#            lines KEY=VALUE set into the module input variables (vars_override); a key the
+#            fixture's variables do not hold stops up. --mirror <file>: the body of
+#            registries.yaml instead of MIRROR and of LOCAL_PACK_REGISTRY_MIRROR (mirror_file).
+#            --after-apply <command>: run once right after the
+#            apply as one command line of bash (after_apply; a path in it that holds a space is
+#            quoted), with the pack's network and every machine container as its arguments
+#            (machines); a failure stops up.
 # discovery  Runs the suite tests/acceptance/sovereign against the pack, with the env file, as a
 #            run that requests no journey and no gate check (run --run-in local --journeys ''),
 #            so that its discovery leaves out the steps that only the journeys need. It passes
@@ -150,7 +164,8 @@
 # image keeps its name and digest and only its bytes come from a cache that lasts between runs. The runner gives it to act as an
 # environment variable, so it reaches the pack in any checkout of the tree, also in the fresh one
 # the step Checkout of conformance-local.yaml makes since it names a ref. Unset or empty (act's
-# --env NAME without a value), the file is MIRROR. up logs which of the two the machines got.
+# --env NAME without a value), the file is MIRROR. up --mirror <file> replaces both (mirror_file).
+# up logs which file the machines got.
 # LOCAL_PACK_DIR defaults to $RUNNER_TEMP/local-pack (CI) or /tmp/local-pack. Requires bash,
 # python3 with PyYAML, docker with BuildKit (buildx), timeout, tofu, kubectl, yq (v4), curl and go;
 # charts needs kubectl and yq; --self-test needs bash, timeout, python3, kubectl (its kustomize)
@@ -871,6 +886,66 @@ tree_patch() {
   printf '[{"op":"add","path":"/spec/patches/-","value":{"patch":"{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system}, spec: {patches: [%s]}}"}}]\n' "$entries"
 }
 
+# kit_patch <kit folder>: the JSON patch that appends one entry to spec.patches of the
+# Kustomization sovereign-root: its child bootstrap-kit applies that folder of the tree. Exit 1
+# when the folder is not a plain relative path of the tree.
+kit_patch() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9./_-]*$ ]] && [[ "$1" != *..* ]] || return 1
+  printf '[{"op":"add","path":"/spec/patches/-","value":{"patch":"{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system}, spec: {path: ./%s}}"}}]\n' "${1%/}"
+}
+
+# kit_ignore <spec.ignore of the GitRepository> <kit folder>: that value with one more line,
+# !/<kit folder>, so the artifact of the GitRepository flux-system/openova, which bootstrap-kit
+# reads, holds the kit folder. The template's GitRepository ignores every top folder but
+# clusters/_template, platform and products (infra/providers/_shared/cloudinit-control-plane.tftpl),
+# so without the line a kit outside them, as tests/hermetic/handover/fixtures/kit, is not in the
+# artifact and bootstrap-kit fails with "kustomization path not found". A value that holds the
+# line already is printed unchanged. Exit 1 when the folder is not a plain relative path of the
+# tree (kit_patch).
+kit_ignore() {
+  local cur=$1 line="!/${2%/}"
+  kit_patch "$2" > /dev/null || return 1
+  printf '%s\n' "$cur" | grep -q -x -F -- "$line" || cur="${cur:+$cur$'\n'}$line"
+  printf '%s\n' "$cur"
+}
+
+# vars_override <module inputs> <file>: sets each line KEY=VALUE of the file (the value is the
+# rest of the line; blank lines and lines starting with # are skipped) into the module input
+# variables of the inputs file, in place, keeping its mode. Exit 1 when a line is not KEY=VALUE
+# or names a key the inputs do not hold: a misspelt key never adds a key the contract does not
+# know.
+vars_override() {
+  local f=$1 line k
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in '' | '#'*) continue ;; esac
+    k=${line%%=*}
+    [[ "$line" == *=* ]] && [[ "$k" =~ ^[A-Z][A-Z0-9_]{0,57}$ ]] || return 1
+    K="$k" yq -e -p json '.variables | has(strenv(K))' "$f" > /dev/null || return 1
+    ( umask 077; K="$k" V="${line#*=}" yq -p json -o json '.variables[strenv(K)] = strenv(V)' "$f" > "$f.next" ) || return 1
+    cat "$f.next" > "$f" && rm -f "$f.next"
+  done < "$2"
+}
+
+# mirror_file <file>: the file of up --mirror becomes the machines' registry file. It replaces
+# MIRROR and also LOCAL_PACK_REGISTRY_MIRROR, which the repository's own runner gives every step
+# (its caches before the upstreams): write_tfvars reads that variable first, and a scenario that
+# names the only registries its machines may pull from must not get the runner's file instead.
+# Exit 1 when the file does not exist or is empty.
+mirror_file() {
+  [ -s "$1" ] || return 1
+  LOCAL_PACK_REGISTRY_MIRROR=$(cat "$1") || return 1
+  MIRROR=$LOCAL_PACK_REGISTRY_MIRROR
+}
+
+# after_apply <command> <network> <machine>...: runs the command of up --after-apply once, as one
+# command line of bash (its words are quoted as bash quotes them, so the caller quotes a path that
+# holds a space, as printf %q does), with the network and every machine as its arguments.
+after_apply() {
+  local c=$1
+  shift
+  bash -c "$c \"\$@\"" after-apply "$@"
+}
+
 # jfields <json file> <expression>...: the values of the expressions in one JSON document,
 # joined by "|"; a value the document does not hold is empty.
 jfields() {
@@ -1149,6 +1224,26 @@ tree_redirect() {
   [ -n "$tag" ] || { log "$code: bootstrap-kit takes $what (sovereign-root patched; bootstrap-kit existed before: $before)"; return 0; }
   [ -s "$DIR/tree-charts.tsv" ] || what="no chart from the tree"
   log "$code: bootstrap-kit takes $what, and $CONSOLE_RELEASE runs the catalyst-api image $API_REPO:$tag (sovereign-root patched; bootstrap-kit existed before: $before)"
+}
+
+# kit_redirect <region> <machine> <kit folder>: makes bootstrap-kit of the region apply that
+# folder (up --kit). Returns 1 while the template has not applied the Kustomization sovereign-root
+# and the GitRepository flux-system/openova yet. Then it sets spec.ignore of the GitRepository to
+# kit_ignore of its value, so the artifact holds the kit folder, and appends kit_patch to
+# sovereign-root's spec.patches, after the module's own entry that names KIT_PATH, so the later
+# path wins; nothing applies either after first boot (pin_flux patches spec.ref alone), so both
+# stay. A patch that fails stops the run naming the object.
+kit_redirect() {
+  local code=$1 m=$2 ign
+  kin "$m" -n flux-system get kustomization sovereign-root > /dev/null 2>&1 || return 1
+  ign=$(kin "$m" -n flux-system get gitrepository openova -o 'jsonpath={.spec.ignore}' 2> /dev/null) || return 1
+  ign=$(kit_ignore "$ign" "$3") || die "$code: the kit $3 is not a kit folder of the tree"
+  V="$ign" yq -n -o json -I 0 '.spec.ignore = strenv(V)' \
+    | kin "$m" -n flux-system patch gitrepository openova --type merge --patch-file /dev/stdin > /dev/null \
+    || die "$code: the patch of spec.ignore of the GitRepository flux-system/openova (the kit $3) failed"
+  kit_patch "$3" | kin "$m" -n flux-system patch kustomization sovereign-root --type json --patch-file /dev/stdin > /dev/null \
+    || die "$code: the patch of the Kustomization flux-system/sovereign-root (the kit $3) failed"
+  log "$code: bootstrap-kit applies the kit $3 (sovereign-root patched; the GitRepository flux-system/openova keeps !/$3)"
 }
 
 # tree_states <region> <machine> <releases required Ready> <commit>: judges each release of
@@ -1461,17 +1556,29 @@ cmd_image() {
 }
 
 cmd_up() {
-  local regions="" branch="" commit="" changed="" changed_set=no
+  local regions="" branch="" commit="" changed="" changed_set=no kit="" varsfile="" mirror="" after=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --regions) regions="${2:-}"; shift 2 ;;
       --branch) branch="${2:-}"; shift 2 ;;
       --commit) commit="${2:-}"; shift 2 ;;
       --changed) changed="${2:-}"; changed_set=yes; shift 2 ;;
+      --kit) kit="${2:-}"; [ -n "$kit" ] || usage; shift 2 ;;
+      --variables) varsfile="${2:-}"; [ -n "$varsfile" ] || usage; shift 2 ;;
+      --mirror) mirror="${2:-}"; [ -n "$mirror" ] || usage; shift 2 ;;
+      --after-apply) after="${2:-}"; [ -n "$after" ] || usage; shift 2 ;;
       *) usage ;;
     esac
   done
   [ "$changed_set" = no ] || [ -n "$changed" ] || usage
+  if [ -n "$kit" ]; then
+    if ! kit_patch "$kit" > /dev/null || [ ! -f "$ROOT/$kit/kustomization.yaml" ]; then die "--kit $kit is not a kit folder of the tree"; fi
+    KIT_PATH="${kit%/}"
+  fi
+  [ -z "$varsfile" ] || [ -f "$varsfile" ] || die "--variables $varsfile does not exist"
+  if [ -n "$mirror" ]; then
+    mirror_file "$mirror" || die "--mirror $mirror does not exist or is empty"
+  fi
   case "$regions" in
     1) fixture="$FIXTURES/single-region.tfvars.json" ;;
     2) fixture="$FIXTURES/two-region.tfvars.json" ;;
@@ -1527,10 +1634,16 @@ cmd_up() {
   fi
   write_tfvars "$fixture" "$vars" "$dep" "$branch" "$image"
   # The kit's images are pulled within CORE_LIMIT: say where from, so a run without the caches shows.
-  if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
+  if [ -n "$mirror" ]; then
+    log "machines: their registry file is the one --mirror $mirror gives (it replaces MIRROR and LOCAL_PACK_REGISTRY_MIRROR)"
+  elif [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     log "machines: their registry file is the one LOCAL_PACK_REGISTRY_MIRROR gives (set by the caller; not whether its endpoints answer)"
   else
     log "machines: their registry file is the pack's own (MIRROR: the upstream registries, no cache)"
+  fi
+  if [ -n "$varsfile" ]; then
+    vars_override "$vars" "$varsfile" || die "--variables $varsfile: a line is not KEY=VALUE of a key the fixture's variables hold"
+    log "variables: $(grep -c '^[A-Z]' "$varsfile") keys set from $varsfile"
   fi
   local codes
   mapfile -t codes < <(region_codes "$vars")
@@ -1557,8 +1670,16 @@ cmd_up() {
     die "tofu apply failed"
   fi
   t0=$(date +%s)
+  if [ -n "$after" ]; then
+    local net ms
+    net=$(pack_prefix "$vars") || die "the network of the pack cannot be named"
+    mapfile -t ms < <(machines "$vars")
+    [ "${#ms[@]}" -gt 0 ] || die "the machines of the pack cannot be named"
+    log "after the apply: $after $net ${ms[*]}"
+    after_apply "$after" "$net" "${ms[@]}" || die "the command after the apply failed: $after"
+  fi
 
-  declare -A pinned=() done_=() redirected=()
+  declare -A pinned=() done_=() redirected=() kitted=()
   while :; do
     local all=yes
     for code in "${codes[@]}"; do
@@ -1566,6 +1687,9 @@ cmd_up() {
       if docker exec "$m" sh -c 'ls /var/lib/catalyst/*-FAILED' > /dev/null 2>&1; then
         docker exec "$m" sh -c 'ls /var/lib/catalyst/*-FAILED; tail -60 /var/log/cloud-init-output.log' || true
         die "$code: the boot template failed"
+      fi
+      if [ -n "$kit" ] && [ -z "${kitted[$code]:-}" ]; then
+        if kit_redirect "$code" "$m" "$KIT_PATH"; then kitted[$code]=1; else all=no; fi
       fi
       if { [ -s "$DIR/tree-charts.tsv" ] || [ -s "$DIR/api-tag" ]; } && [ -z "${redirected[$code]:-}" ]; then
         if tree_redirect "$code" "$m"; then redirected[$code]=1; else all=no; fi
@@ -2666,6 +2790,8 @@ case "$*" in
   *" annotate helmrelease bp-x --overwrite "*) shift 13; echo "annotate $*" >> "$h/journal" ;;
   *" get kustomization sovereign-root") [ -f "$h/root" ] ;;
   *" get kustomization bootstrap-kit") [ -f "$h/kit" ] ;;
+  *" get gitrepository openova -o jsonpath={.spec.ignore}") cat "$h/ignore" ;;
+  *" patch gitrepository openova --type merge --patch-file /dev/stdin") echo "source $(cat)" >> "$h/journal"; [ ! -f "$h/fail-source" ] ;;
   *" patch kustomization sovereign-root --type json --patch-file /dev/stdin") echo "patch $(cat)" >> "$h/journal"; [ ! -f "$h/fail-patch" ] ;;
   *) exit 3 ;;
 esac
@@ -3046,6 +3172,69 @@ SH
     mv "$t/ts/dir/tree-charts.aside" "$t/ts/dir/tree-charts.tsv"; rm -f "$t/ts/dir/api-tag"
     return "$st"; }
   expect 0 "tree_redirect: with the tag of the image of the tree the entry also gives the console release that image, with or without a chart of the tree" rr_api
+
+  # The inputs of a scenario (up --kit, --variables, --mirror).
+  kp_path() { kit_patch "$1" | yq -p json '.[0].value.patch' | yq '[.kind, .metadata.name, .spec.path] | join("|")'; }
+  expect 0 "kit_patch: the entry gives bootstrap-kit the path of the kit folder" \
+    test "$(kp_path tests/hermetic/handover/fixtures/kit/)" = "Kustomization|bootstrap-kit|./tests/hermetic/handover/fixtures/kit"
+  expect 0 "kit_patch: it appends to spec.patches of sovereign-root" test "$(kit_patch a/b | yq -p json '.[0].op + " " + .[0].path')" = "add /spec/patches/-"
+  expect 1 "kit_patch: a path that leaves the tree is refused" kit_patch ../outside
+  expect 1 "kit_patch: an absolute path is refused" kit_patch /tmp/kit
+  expect 1 "kit_patch: a path with a character the flow mapping does not quote is refused" kit_patch "a b"
+  # The template's spec.ignore of the GitRepository flux-system/openova, and that value with the kit.
+  local ign_t ign_k
+  ign_t=$(printf '/*\n!/clusters/_template\n!/platform\n!/products')
+  ign_k=$(printf '%s\n!/tests/hermetic/handover/fixtures/kit' "$ign_t")
+  expect 0 "kit_ignore: the template's value keeps its lines and gains !/<kit folder>" \
+    test "$(kit_ignore "$ign_t" tests/hermetic/handover/fixtures/kit/)" = "$ign_k"
+  expect 0 "kit_ignore: a value that holds the line already is unchanged" \
+    test "$(kit_ignore "$ign_k" tests/hermetic/handover/fixtures/kit)" = "$ign_k"
+  expect 1 "kit_ignore: a path that leaves the tree is refused" kit_ignore "$ign_t" ../outside
+  kr_run() { (PATH="$t/ts/bin:$PATH" kit_redirect region-a m1 tests/hermetic/handover/fixtures/kit) > "$t/ts/out" 2> "$t/ts/err"; }
+  kr_cases() { : > "$t/ts/host/journal"; rm -f "$t/ts/host/root" "$t/ts/host/ignore" "$t/ts/host/fail-patch" "$t/ts/host/fail-source"
+    ! kr_run && [ ! -s "$t/ts/host/journal" ] || return 1
+    : > "$t/ts/host/root"
+    ! kr_run && [ ! -s "$t/ts/host/journal" ] || return 1
+    printf '%s\n' "$ign_t" > "$t/ts/host/ignore"
+    kr_run && [ "$(grep -c . "$t/ts/host/journal")" = 2 ] \
+      && [ "$(head -n 1 "$t/ts/host/journal" | cut -c8- | yq -p json '.spec.ignore')" = "$ign_k" ] \
+      && [ "$(tail -n 1 "$t/ts/host/journal")" = "patch $(kit_patch tests/hermetic/handover/fixtures/kit)" ] || return 1
+    : > "$t/ts/host/fail-source"; : > "$t/ts/host/journal"
+    ! kr_run && grep -q -F 'region-a: the patch of spec.ignore of the GitRepository flux-system/openova' "$t/ts/err" \
+      && [ "$(grep -c '^patch ' "$t/ts/host/journal")" = 0 ]; }
+  expect 0 "kit_redirect: waits for sovereign-root and the GitRepository, sets spec.ignore to kit_ignore of its value, then appends kit_patch; a failed patch of the GitRepository stops the run" kr_cases
+  write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/vo.json" 0123456789abcdef wp/X
+  printf '# a comment\n\nREGISTRY_HOST=registry.parent.test\nORIGIN_PARENT_API_URL=https://console.parent.test/a=b\n' > "$t/vo.env"
+  expect 0 "vars_override: the lines of the file are set" vars_override "$t/vo.json" "$t/vo.env"
+  expect 0 "vars_override: each key holds its value, the rest of the line" \
+    test "$(yq -p json '.variables.REGISTRY_HOST + "|" + .variables.ORIGIN_PARENT_API_URL + "|" + .variables.SOVEREIGN_MODE' "$t/vo.json")" = "registry.parent.test|https://console.parent.test/a=b|sovereign"
+  expect 0 "vars_override: the inputs keep mode 600" test "$(stat -c %a "$t/vo.json")" = 600
+  printf 'REGISTRY_HOTS=x\n' > "$t/vo-typo.env"
+  expect 1 "vars_override: a key the fixture's variables do not hold is refused" vars_override "$t/vo.json" "$t/vo-typo.env"
+  expect 0 "vars_override: and the inputs are unchanged" test "$(yq -p json '.variables | has("REGISTRY_HOTS")' "$t/vo.json")" = false
+  printf 'not a line\n' > "$t/vo-bad.env"
+  expect 1 "vars_override: a line that is not KEY=VALUE is refused" vars_override "$t/vo.json" "$t/vo-bad.env"
+  # The file of --mirror against the runner's file (LOCAL_PACK_REGISTRY_MIRROR set, as on the runner).
+  printf 'mirrors:\n  "*":\n    endpoint:\n      - "https://registry.parent.test"\n' > "$t/mf.yaml"
+  : > "$t/mf-empty.yaml"
+  mf_run() { ( LOCAL_PACK_REGISTRY_MIRROR=$'mirrors:\n  quay.io:\n    endpoint:\n      - http://cache.test:5002'
+    mirror_file "$t/mf.yaml" && write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/vmf.json" 0123456789abcdef wp/X ) \
+    && test "$(tfvar "$t/vmf.json" registry_mirror_yaml)" = "$(cat "$t/mf.yaml")"; }
+  expect 0 "mirror_file: the file of --mirror is the machines' registry file, also when LOCAL_PACK_REGISTRY_MIRROR is set" mf_run
+  expect 1 "mirror_file: an empty file is refused" mirror_file "$t/mf-empty.yaml"
+  # The kit of the hand-over scenario plans like the pack's own kit (KIT_PATH from --kit).
+  ho_plan() { local KIT_PATH="tests/hermetic/handover/fixtures/kit"; kit_plan "$ROOT" > "$t/ho-plan" \
+    && cut -f1 "$t/ho-plan" | grep -q -x bp-self-sovereign-cutover && cut -f1 "$t/ho-plan" | grep -q -x bp-harbor; }
+  expect 0 "kit_plan: the kit of --kit is the one planned (the hand-over kit holds the cutover and Harbor)" ho_plan
+  pack_plan() { kit_plan "$ROOT" > "$t/pk-plan" && ! cut -f1 "$t/pk-plan" | grep -q -x bp-harbor; }
+  expect 0 "kit_plan: without --kit the pack's own kit is planned (no Harbor)" pack_plan
+  # The command of up --after-apply, from a folder whose path holds a space (handover.sh quotes it).
+  mkdir -p "$t/a b"
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\nprintf "%%s|" "$@" > "$(dirname "$0")/args"\n' > "$t/a b/hook.sh"
+  aa_run() { after_apply "bash $(printf '%q' "$t/a b/hook.sh") attach" net0 "m 1" m2 && [ "$(cat "$t/a b/args")" = "attach|net0|m 1|m2|" ]; }
+  expect 0 "after_apply: the command runs from a path that holds a space, with the network and every machine as its arguments" aa_run
+  expect 1 "after_apply: a command that fails fails" after_apply false net0 m1
 
   echo "self-test: $n cases, $fail failed"
   [ "$fail" = 0 ]

@@ -1,0 +1,7 @@
+# Images the machines of the local pack pull that no release lists, besides the k3s images of the
+# pinned k3s (handover.sh reads k3s-images.txt of that release). One reference with its tag per
+# line. The local pack's local-path storage (clusters/_template/providers/local/kit/local-path.yaml)
+# installs the chart of local-path-provisioner v0.0.30 from a GitRepository, which release-build
+# cannot list; these are that chart's default images.
+docker.io/rancher/local-path-provisioner:v0.0.30
+docker.io/library/busybox:latest
