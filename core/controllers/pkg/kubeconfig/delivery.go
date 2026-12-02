@@ -261,6 +261,17 @@ func HostPort(serverURL, defaultPort string) string {
 // at least minRegionRunTokens long, or it is the declared identifier exactly
 // (which is what keeps a genuinely short provider key like `fsn1-1` against a
 // declared `fsn1` attributable).
+//
+// One more shape attributes: a one-token key against a declared region label
+// of the canonical four segments `{prov}-{reg}-{bb}-{env_type}` (ADR-0015 D3,
+// NAMING §2.1) whose `{reg}` is that key's location without its trailing
+// digits. The Hetzner module writes the region label as the location with its
+// digits dropped (`hel1` → `hz-hel-rtz-prod`) while the secondary's key stays
+// the location (`hel1-1`), so `hel1` is no token of the label and neither rule
+// above can attribute it. The match is to the `{reg}` segment only, never to
+// the provider, building-block or environment segment, and a key of digits
+// alone never matches. It is exactly as precise as the label: two locations
+// that drop to the same letters already share one region id.
 func RegionDeclared(regionKey string, declared []string) bool {
 	key := regionKeyRun(regionKey)
 	if len(key) == 0 {
@@ -271,6 +282,9 @@ func RegionDeclared(regionKey string, declared []string) bool {
 		if len(dt) == 0 {
 			continue
 		}
+		if locationOfLabel(key, dt) {
+			return true
+		}
 		if !containsRun(dt, key) && !containsRun(key, dt) {
 			continue
 		}
@@ -279,6 +293,17 @@ func RegionDeclared(regionKey string, declared []string) bool {
 		}
 	}
 	return false
+}
+
+// locationOfLabel reports whether the one-token key run names the `{reg}`
+// segment of the canonical four-segment region label dt once the key's
+// trailing digits are dropped (`hel1` against [hz hel rtz prod]).
+func locationOfLabel(key, dt []string) bool {
+	if len(key) != 1 || len(dt) != 4 {
+		return false
+	}
+	loc := strings.TrimRight(key[0], "0123456789")
+	return loc != "" && loc == dt[1]
 }
 
 // minRegionRunTokens is how many tokens a region key must contribute before

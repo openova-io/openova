@@ -296,6 +296,64 @@ func TestLoad_PerRegionFullSlugRegionMatchesBareCodeKubeconfig_5274(t *testing.T
 	}
 }
 
+// TestLoad_PerRegionHetznerRegionIDMatchesLocationKubeconfig: on a Hetzner
+// Sovereign the region list (SOVEREIGN_REGIONS_JSON) carries the region ids
+// hz-fsn-rtz-prod and hz-hel-rtz-prod (ADR-0015 D3), while the mothership
+// shipped the second region's kubeconfig as "<depID>-hel1-1": the id drops the
+// location's digits, so neither the prefix match nor the token match reaches
+// it. The provisioning index does: region 1 is the cluster whose
+// materialisation index is 1. Without it region 2 renders absent.
+func TestLoad_PerRegionHetznerRegionIDMatchesLocationKubeconfig(t *testing.T) {
+	const depID = "hz0dep0000abcdef"
+	primaryClient := vclusterRoleNamespaceClient(t, "primary-mgmt")
+	secondaryClient := vclusterRoleNamespaceClient(t, "secondary-mgmt")
+
+	cache := &fakeK8sCache{clients: map[string]dynamic.Interface{
+		depID:             primaryClient,
+		depID + "-hel1-1": secondaryClient,
+	}}
+	in := LoaderInput{
+		DeploymentID:  depID,
+		Status:        "ready",
+		SovereignFQDN: "hz0.omani.works",
+		Provider:      "hetzner",
+		Region:        "hz-fsn-rtz-prod",
+		Regions: []provisioner.RegionSpec{
+			{Provider: "hetzner", CloudRegion: "hz-fsn-rtz-prod", WorkerCount: 1},
+			{Provider: "hetzner", CloudRegion: "hz-hel-rtz-prod", WorkerCount: 1},
+		},
+		DynamicClient: primaryClient,
+		K8sCache:      cache,
+	}
+
+	var regB *Region
+	regions := Load(context.Background(), in).Topology.Regions
+	for i := range regions {
+		if regions[i].Name == "hz-hel-rtz-prod" {
+			regB = &regions[i]
+		}
+	}
+	if regB == nil {
+		t.Fatalf("missing region hz-hel-rtz-prod; got %v", regionNames(regions))
+	}
+	if len(regB.Clusters) != 1 {
+		t.Fatalf("region hz-hel-rtz-prod should carry its live cluster <depID>-hel1-1, got %d clusters (rendered absent)", len(regB.Clusters))
+	}
+	if vc := vclusterNames(*regB); !contains(vc, "secondary-mgmt") || contains(vc, "primary-mgmt") {
+		t.Errorf("region hz-hel-rtz-prod must read its own cluster's vClusters, got %v", vc)
+	}
+
+	// Two clusters with the same materialisation index resolve nothing.
+	in.K8sCache = &fakeK8sCache{clients: map[string]dynamic.Interface{
+		depID:             primaryClient,
+		depID + "-hel1-1": secondaryClient,
+		depID + "-nbg1-1": secondaryClient,
+	}}
+	if dc := perRegionDynamicClient(in, in.Regions[1]); dc != nil {
+		t.Errorf("two clusters with materialisation index 1 must resolve no client for region 1")
+	}
+}
+
 // TestRegionTokenMatchingHelpers locks the token-overlap semantics that
 // bridge the declared-region ↔ kubeconfig-id naming divergence without the
 // false positives a raw substring test would allow.

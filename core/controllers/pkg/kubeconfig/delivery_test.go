@@ -54,6 +54,10 @@ const (
 // `configuredRegions`, injected as CATALYST_CONFIGURED_REGIONS.
 var hw293DeclaredRegions = []string{"hw-me-east-215-a-rtz-prod", "hw-me-east-215-b-rtz-prod"}
 
+// hetznerDeclaredRegions is CATALYST_CONFIGURED_REGIONS of a Hetzner Sovereign
+// of two regions (fsn1, hel1): the region labels (ADR-0015 D3).
+var hetznerDeclaredRegions = []string{"hz-fsn-rtz-prod", "hz-hel-rtz-prod"}
+
 // genuineRegionBValue is the CONTROL. It shares every property that made the
 // live value pass: same five sections, same resolvable current-context, same
 // bearer-shaped credential, same brevity. The ONE difference is that its
@@ -253,6 +257,16 @@ func TestRegionDeclared(t *testing.T) {
 		// working under the minimum-run rule.
 		{"short provider key equal to declared", "fsn1-1", []string{"fsn1", "hel1"}, true},
 		{"short provider key not declared", "nbg1-1", []string{"fsn1", "hel1"}, false},
+		// ADR-0015 D3: the Hetzner list carries the region labels, the
+		// location without its digits, while the secondary's key stays the
+		// location. The key attributes to the label's {reg} segment only.
+		{"hetzner key against the region labels", "hel1-1", hetznerDeclaredRegions, true},
+		{"hetzner primary location against the region labels", "fsn1-1", hetznerDeclaredRegions, true},
+		{"hetzner location not declared, against the region labels", "nbg1-1", hetznerDeclaredRegions, false},
+		{"provider segment alone does not attribute", "hz1-1", hetznerDeclaredRegions, false},
+		{"building-block segment alone does not attribute", "rtz-1", hetznerDeclaredRegions, false},
+		{"bare number against the region labels", "1", hetznerDeclaredRegions, false},
+		{"one-token key against a longer label", "me1-1", hw293DeclaredRegions, false},
 		{"no declared regions", "me-east-215-b-1", nil, false},
 	}
 	for _, tc := range cases {

@@ -316,7 +316,45 @@ func perRegionDynamicClient(in LoaderInput, rs provisioner.RegionSpec) dynamic.I
 			return clientForCluster(in, cid)
 		}
 	}
-	return nil
+
+	// Provisioning-index fallback — a region id that does not embed the
+	// cloud location verbatim. The Hetzner region id drops the location's
+	// digits (hz-hel-rtz-prod for hel1), so neither match above reaches the
+	// kubeconfig the mothership shipped as "<depID>-hel1-1". Every secondary
+	// kubeconfig id ends with its region's provisioning index (the tofu
+	// secondary_regions key "<cloud_region>-<i>", PutKubeconfig ?region=<k>,
+	// handler.regionKeysForExport), and the region list is in provisioning
+	// order (ADR-0015 D3), so declared region i resolves to the ONE
+	// registered cluster whose materialisation index is i. Two such
+	// clusters resolve nothing.
+	idx := -1
+	for i, r := range in.Regions {
+		if strings.TrimSpace(r.CloudRegion) == region {
+			idx = i
+			break
+		}
+	}
+	if idx <= 0 {
+		return nil
+	}
+	match := ""
+	for _, cid := range in.K8sCache.Clusters() {
+		if cid == in.DeploymentID || !strings.HasPrefix(cid, in.DeploymentID+"-") {
+			continue
+		}
+		key := strings.TrimPrefix(cid, in.DeploymentID+"-")
+		if trimMaterialisationIndex(key) == key || !strings.HasSuffix(key, "-"+itoa(idx)) {
+			continue // no materialisation index, or another region's
+		}
+		if match != "" {
+			return nil
+		}
+		match = cid
+	}
+	if match == "" {
+		return nil
+	}
+	return clientForCluster(in, match)
 }
 
 // clientForCluster fetches the k8sCache dynamic client for cid, returning

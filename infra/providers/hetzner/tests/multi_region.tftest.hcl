@@ -852,9 +852,44 @@ run "per_region_cloud_init_carries_secondarys_own_region" {
 
   # ── CLD-090: SOVEREIGN_REGIONS_JSON keeps the field names the Sovereign
   # ── reads (core/controllers/pkg/regions), not the contract's names.
+  # ── ADR-0015 D3: cloudRegion is the region id, the label of each region
+  # ── (hel1 → hz-hel-rtz-prod), not the Hetzner location.
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGIONS_JSON: '${jsonencode([for r in ["hel1", "nbg1", "sin"] : { provider = "hetzner", cloudRegion = r, controlPlaneSize = "cpx32", workerSize = "cpx32", workerCount = 1 }])}'")
-    error_message = "CLD-090: the Flux bootstrap document of the primary cloud-init must carry SOVEREIGN_REGIONS_JSON with the fields provider, cloudRegion, controlPlaneSize, workerSize and workerCount."
+    condition     = strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGIONS_JSON: '${jsonencode([for r in ["hz-hel-rtz-prod", "hz-nbg-rtz-prod", "hz-sin-rtz-prod"] : { provider = "hetzner", cloudRegion = r, controlPlaneSize = "cpx32", workerSize = "cpx32", workerCount = 1 }])}'")
+    error_message = "CLD-090: the Flux bootstrap document of the primary cloud-init must carry SOVEREIGN_REGIONS_JSON with the fields provider, cloudRegion (the region labels hz-hel-rtz-prod, hz-nbg-rtz-prod, hz-sin-rtz-prod), controlPlaneSize, workerSize and workerCount."
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_CONFIGURED_REGIONS_YAML: '${jsonencode(["hz-hel-rtz-prod", "hz-nbg-rtz-prod", "hz-sin-rtz-prod"])}'")
+    error_message = "ADR-0015 D3: the Flux bootstrap document of the primary cloud-init must carry SOVEREIGN_CONFIGURED_REGIONS_YAML with the region labels, in the order of var.regions."
+  }
+
+  # ── ADR-0015 D3: in every region's own Flux bootstrap, the region's own id
+  # ── (SOVEREIGN_REGION_CANONICAL_LABEL) is one of the ids of the region list
+  # ── (SOVEREIGN_REGIONS_JSON[].cloudRegion and
+  # ── SOVEREIGN_CONFIGURED_REGIONS_YAML). bp-openbao, bp-external-secrets-stores
+  # ── and bp-keycloak take a region's peers only when its own id is in the
+  # ── list, and render no peer object when it is not.
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      contains(
+        [for r in jsondecode(regex("SOVEREIGN_REGIONS_JSON: '([^']*)'", doc)[0]) : r.cloudRegion],
+        regex("SOVEREIGN_REGION_CANONICAL_LABEL: \"([^\"]*)\"", doc)[0]
+      )
+    ])
+    error_message = "ADR-0015 D3: in the Flux bootstrap of every region, SOVEREIGN_REGION_CANONICAL_LABEL must be one of the cloudRegion ids of SOVEREIGN_REGIONS_JSON; otherwise no peer store, peer trust or pushed Secret renders for that region."
+  }
+
+  assert {
+    condition = alltrue([
+      for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) :
+      contains(
+        jsondecode(regex("SOVEREIGN_CONFIGURED_REGIONS_YAML: '([^']*)'", doc)[0]),
+        regex("SOVEREIGN_REGION_CANONICAL_LABEL: \"([^\"]*)\"", doc)[0]
+      )
+    ])
+    error_message = "ADR-0015 D3: in the Flux bootstrap of every region, SOVEREIGN_REGION_CANONICAL_LABEL must be one of the ids of SOVEREIGN_CONFIGURED_REGIONS_YAML."
   }
 
   # ── Primary's cloud-init still carries the primary's region.

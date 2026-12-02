@@ -139,7 +139,11 @@ spec:
     #                       regions by catalyst-api only once ClusterMesh is
     #                       established; single-region provs stay false and
     #                       the chart renders nothing extra.
-    #   self              ← SOVEREIGN_REGION_KEY (this region's id).
+    #   self              ← SOVEREIGN_REGION_CANONICAL_LABEL (this region's
+    #                       id, ADR-0015 D3; one of the ids of the list below
+    #                       on every provider. SOVEREIGN_REGION_KEY is the
+    #                       same value on Huawei and local, but the Hetzner
+    #                       location key, fsn1 or hel1-1, on Hetzner).
     #   configuredRegions ← SOVEREIGN_CONFIGURED_REGIONS_YAML; the chart
     #                       derives peers = configuredRegions − self.
     #   peerClusters      ← SOVEREIGN_PEER_CLUSTERMESH_NAMES (CNPs only when
@@ -148,6 +152,6 @@ spec:
     # `openova.topology.{self,peers}` first and these become the fallback.
     crossRegion:
       enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:-false}
-      self: '${SOVEREIGN_REGION_KEY:-}'
+      self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       configuredRegions: ${SOVEREIGN_CONFIGURED_REGIONS_YAML:-[]}
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
