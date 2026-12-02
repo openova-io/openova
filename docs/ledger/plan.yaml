@@ -15365,23 +15365,33 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [SEC-006, SEC-110, SEC-162, SEC-213]
-  after: [FND-064, FND-104, SEC-010, SEC-153, NET-055]
+  after: []
   touches:
   - docs/SECURITY.md
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -x -F '## 5. Multi-region OpenBao — INDEPENDENT, NOT STRETCHED' docs/SECURITY.md"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "python3 scripts/check-doc-state.py && test \"$(awk 'f && NF {print; exit} $0 == \"## 3. Secrets: OpenBao, injection and the exception register\" {f=1}' docs/SECURITY.md)\" = '> State: built. Evidence: SEC-G07, SEC-G08, SEC-G11, SEC-G12, platform/secrets-store-csi, platform/secrets-lib, scripts/secret-guard-baselines/secret-object-register.yaml' && test \"$(awk 'f && NF {print; exit} $0 == \"### 3.1 Not built: what Git and Secret objects still hold\" {f=1}' docs/SECURITY.md)\" = '> State: target. Decision: ADR-0018'"
+  - id: A2
+    run: "python3 scripts/check-doc-state.py && test \"$(awk 'f && NF {print; exit} $0 == \"## 5. OpenBao: one independent store per region, never stretched\" {f=1}' docs/SECURITY.md)\" = '> State: built. Evidence: SEC-G03, SEC-G04, SEC-G05, SEC-G10, platform/openbao/chart/values.yaml, clusters/_template/bootstrap-kit/08-openbao.yaml, docs/contracts/c8-seal-provider.md' && test \"$(awk 'f && NF {print; exit} $0 == \"### 5.6 Not built\" {f=1}' docs/SECURITY.md)\" = '> State: target. Decision: ADR-0018'"
+  - id: A3
+    run: "python3 scripts/check-doc-state.py && test \"$(awk 'f && NF {print; exit} $0 == \"## 8. The path of a secret value (no leakage)\" {f=1}' docs/SECURITY.md)\" = '> State: built. Evidence: SEC-G01, SEC-G05, SEC-G08, SEC-G12, platform/secrets-lib'"
+  - id: A4
+    run: "bash scripts/check-secret-object-register.sh > /dev/null && ! grep -n -E 'async log shipping|Replication lag|3 Raft nodes|SecretPolicy controller|replication propagates|only secrets engine that OpenBao mounts|unseal key is kept in a Kubernetes Secret|It has no audit device' docs/SECURITY.md"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Section 5 (OpenBao) and the secret-flow text describe what is built: injection, seal, register. Parts not built carry the target marker.'
+  delivers: docs/SECURITY.md sections 3 (secrets), 5 (OpenBao) and 8 (the path of a secret value) describe what is built, the injection of a value as a mounted file, the synced register entries, the node-file seal with self-initialisation, the audit device, backup and peer push, under built markers that name their gate checks, and the parts not built sit in sections 3.1 and 5.6 under target markers of ADR-0018.
 - id: SEC-120
   title: etcd dump check and node hygiene check, as check files
   area: SEC
