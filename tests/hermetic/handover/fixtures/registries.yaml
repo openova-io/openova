@@ -1,0 +1,66 @@
+# Body of /etc/rancher/k3s/registries.yaml on every machine of the hand-over scenario
+# (scripts/local-pack.sh up --mirror). Every name a machine pulls from goes to the fixture parent
+# registry.parent.test, and to nothing else. The first boot runs k3s with
+# --disable-default-registry-endpoint, which only stops the fallback of a name that has an
+# entry; so, as contract C5 renders the file (core/controllers/pkg/upstream/upstream.go,
+# RegistriesYAML; infra/providers/hetzner/main.tf, registry_mirror_yaml_hetzner), the entry "*"
+# gives every name without an entry of its own the parent as its one endpoint, with no rewrite:
+# no name is pulled from its public address, and an image the parent does not hold fails to
+# pull. The parent holds each image at the path release-build gives it
+# (core/cmd/sovereign-ops/internal/releasebuild/refs.go): a host of REGISTRY_PROXY_PROJECTS_JSON
+# under its proxy project, a first-party image of ghcr.io at its own path (the hosted rewrites of
+# refs.go, copied here), and any other host's path as it is (harbor.openova.io/proxy-ghcr/x is
+# proxy-ghcr/x, and the "*" entry asks for the path alone). handover.sh attach puts the fixture
+# CA at the ca_file below. The $1 and $0 are the registry's.
+mirrors:
+  harbor.openova.io:
+    endpoint:
+      - "https://registry.parent.test"
+  docker.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-dockerhub/$1"
+  registry-1.docker.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-dockerhub/$1"
+  quay.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-quay/$1"
+  gcr.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-gcr/$1"
+  registry.k8s.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-k8s/$1"
+  public.ecr.aws:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-ecr/$1"
+  xpkg.upbound.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^(.*)$": "proxy-xpkg/$1"
+  ghcr.io:
+    endpoint:
+      - "https://registry.parent.test"
+    rewrite:
+      "^openova-io/openova/(.*)": "openova-io/openova/$1"
+      "^(openova-io/(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^/]).*|(?:[^o]|o[^p]|op[^e]|ope[^n]|open[^o]|openo[^v]|openov[^a]|openova[^-]|openova-[^i]|openova-i[^o]).*)": "proxy-ghcr/$0"
+  "*":
+    endpoint:
+      - "https://registry.parent.test"
+configs:
+  registry.parent.test:
+    tls:
+      ca_file: /etc/rancher/k3s/parent-ca.pem

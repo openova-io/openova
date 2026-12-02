@@ -615,3 +615,152 @@ jobs:
       - name: Down
         if: always() && steps.decide.outputs.run == 'true'
         run: bash scripts/local-pack.sh down
+
+  # The hand-over scenario, part 1 (SOV-210): on a runner of its own, a fixture parent registry with
+  # a signed fixture release built by sovereign-ops release-build from the reduced kit, then two
+  # regions of the local pack that scripts/local-pack.sh brings up on that reduced kit, with their
+  # variables and their node registry mirror pointing at the fixture parent; the job passes when
+  # every HelmRelease of the reduced kit is Ready in both regions (tests/hermetic/handover/Makefile,
+  # handover.sh). It has no workflow, runner or mode of its own. It runs on a start by hand and on a
+  # merge group that changes a path of the scenario (the step decide names them; otherwise every
+  # later step is skipped and it ends green under the same name), never on a pull request: its if is
+  # false there, so a pull request still starts at most the 13 jobs of scripts/check-pr-jobs.py
+  # count. A pull request proves it with a start by hand on its branch (gh workflow run
+  # conformance-local.yaml --ref <branch>). Nothing publishes a port and nothing uses a node port.
+  handover-hermetic:
+    name: handover-hermetic
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Decide whether the scenario runs
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != merge_group ]; then
+            echo "Event $EVENT_NAME: the scenario runs."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! changed="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"; then
+            echo "The changed paths could not be listed: the scenario runs."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf '%s\n' "$changed" > "$RUNNER_TEMP/changed-paths.txt"
+          # The paths of the scenario: its files, the pack, the kit, the release builder, the cutover.
+          paths='^(tests/hermetic/handover/|tools/guards/cmd/handover-kit/|scripts/local-pack\.sh$|infra/providers/(local|_shared)/|clusters/_template/|core/cmd/sovereign-ops/|core/controllers/pkg/(upstream|release)/|platform/self-sovereign-cutover/|products/catalyst/bootstrap/api/internal/handler/cutover|\.github/workflows/conformance-local\.yaml$)'
+          if hit="$(grep -m 1 -E "$paths" "$RUNNER_TEMP/changed-paths.txt")"; then
+            echo "The change touches $hit: the scenario runs."
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=handover-hermetic::No path of the hand-over scenario changed: skipped."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Free disk (toolchains this job does not use)
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Install OpenTofu
+        if: steps.decide.outputs.run == 'true'
+        uses: opentofu/setup-opentofu@v1
+        with:
+          tofu_version: 1.11.6
+          tofu_wrapper: false
+
+      - name: Install kubectl
+        if: steps.decide.outputs.run == 'true'
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.31.4
+
+      - name: Install Go (the release builder, the closure and the suite's session minter)
+        if: steps.decide.outputs.run == 'true'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+
+      - name: Install Helm (the release builder renders the charts)
+        if: steps.decide.outputs.run == 'true'
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Install yq, cosign and oras (pinned, each checked by its digest)
+        if: steps.decide.outputs.run == 'true'
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+          echo "a2c097180dd884a8d50c956ee16a9cec070f30a7947cf4ebf87d5f36213e9ed7  $d/yq" | sha256sum -c -
+          sudo install -m 0755 "$d/yq" /usr/local/bin/yq
+          yq --version | grep -F v4.44.3
+          wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+          wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+          tar -xzf "$d/oras.tgz" -C "$d" oras
+          sudo install -m 0755 "$d/cosign" "$d/oras" /usr/local/bin/
+          cosign version | grep -F v2.4.1
+          oras version | grep -F 1.2.2
+
+      # The release builder and oras read the logins of the Docker client: the kit's charts and the
+      # first-party images are packages of ghcr.io.
+      - name: Log in to ghcr.io (read)
+        if: steps.decide.outputs.run == 'true'
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USER" --password-stdin
+
+      - name: Self-tests of the scenario
+        if: steps.decide.outputs.run == 'true'
+        run: make -C tests/hermetic/handover self-test
+
+      - name: Bootstrap (fixture parent, then two regions on the reduced kit)
+        if: steps.decide.outputs.run == 'true'
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # The kit charts a merge group changes come from the tree (scripts/local-pack.sh up --changed).
+          if [ "$EVENT_NAME" = merge_group ]; then
+            export CHANGED="$RUNNER_TEMP/changed-paths.txt"
+          fi
+          make -C tests/hermetic/handover bootstrap
+
+      - name: Collect evidence
+        if: failure() && steps.decide.outputs.run == 'true'
+        run: bash scripts/local-pack.sh collect
+
+      # The keys under handover/keys are never uploaded.
+      - name: Upload evidence
+        if: failure() && steps.decide.outputs.run == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: handover-hermetic-evidence
+          path: |
+            ${{ runner.temp }}/local-pack/evidence
+            ${{ runner.temp }}/handover/*.log
+            ${{ runner.temp }}/handover/*.txt
+            ${{ runner.temp }}/handover/release/release.yaml
+          if-no-files-found: warn
+
+      - name: Down
+        if: always() && steps.decide.outputs.run == 'true'
+        run: make -C tests/hermetic/handover down
