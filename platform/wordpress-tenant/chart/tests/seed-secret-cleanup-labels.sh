@@ -18,10 +18,12 @@
 #       Exists key, rendered from platform/kyverno-policies;
 #   L3  no openova.application.name: no secretTemplate (the HelmRelease
 #       cannot be identified, so the Secret must never be selected);
-#   L4  the seed outside the release namespace (database.cluster.namespace),
-#       or openova.application.namespace not the release namespace: no
+#   L4  openova.application.namespace not the release namespace: no
 #       secretTemplate (the policy would look for the HelmRelease in the
-#       wrong namespace and delete a live seed).
+#       wrong namespace and delete a live seed);
+#   L5  the database outside the release namespace (database.cluster.namespace)
+#       is refused by the render since SEC-213: the owner password is a value
+#       of the release namespace, mounted by the WordPress pods there.
 #
 # Vacuity: L1's body against the L3 render must FAIL.
 #
@@ -58,7 +60,11 @@ APP=(--set openova.application.name=blog --set openova.application.namespace=acm
 
 helm template blog-rtz-a . "${COMMON[@]}" "${APP[@]}" > "$TMP/primary.yaml"
 helm template wordpress-rtz-a . "${COMMON[@]}" > "$TMP/noapp.yaml"
-helm template blog-rtz-a . "${COMMON[@]}" "${APP[@]}" --set database.cluster.namespace=elsewhere > "$TMP/otherns.yaml"
+if helm template blog-rtz-a . "${COMMON[@]}" "${APP[@]}" --set database.cluster.namespace=elsewhere > "$TMP/otherns.yaml" 2> "$TMP/otherns.err"; then
+  otherns=rendered
+else
+  otherns="$(grep -c -F "database.cluster.namespace=\"elsewhere\" is not the release's namespace \"acme\"" "$TMP/otherns.err" || true)"
+fi
 helm template blog-rtz-a . "${COMMON[@]}" --set openova.application.name=blog --set openova.application.namespace=other > "$TMP/appns.yaml"
 
 # The policy, rendered from its own chart.
@@ -107,7 +113,9 @@ else
   fail "L2 the policy selects component=$pc ($pm matchLabels) and '$pk', the Certificate writes component=$cc"
 fi
 
-for r in noapp otherns appns; do
+if [ "$otherns" = 1 ]; then pass "L5 database.cluster.namespace=elsewhere: the render is refused and names both namespaces"; else fail "L5 database.cluster.namespace=elsewhere: $otherns ($(head -c 300 "$TMP/otherns.err"))"; fi
+
+for r in noapp appns; do
   t="$(cert "$TMP/$r.yaml" '.spec.secretTemplate')"
   n="$(yq ea '[select(.kind == "Certificate" and (.metadata.name | test("-replication-ca-seed$")))] | length' "$TMP/$r.yaml")"
   if [ "$n" = "1" ] && [ "$t" = "null" ]; then pass "L3/L4 $r: the seed Certificate renders without secretTemplate"; else fail "L3/L4 $r: $n seed Certificate(s), secretTemplate=$t"; fi

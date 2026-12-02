@@ -106,7 +106,7 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 	defer unsubscribe()
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
-	if err := wireEvaluatorEngine(ctx, log, f); err != nil {
+	if err := wireEvaluatorEngine(ctx, log, f, func(context.Context) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	await := func(typ k8scache.EventType, failure string) {

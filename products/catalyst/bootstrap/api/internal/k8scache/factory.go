@@ -257,6 +257,7 @@ type Factory struct {
 	subMu       sync.Mutex
 	subscribers map[int64]*subscriber
 	nextSubID   int64
+	dropped     map[string]uint64 // events the fanout dropped, by subscriber user (Dropped); under subMu
 
 	// stopped fires when Stop is called; the snapshot loop drains
 	// it.
@@ -1787,8 +1788,22 @@ func (f *Factory) fanout(ev Event) {
 			default:
 			}
 			metricSubDrops.WithLabelValues(ev.Cluster, ev.Kind).Inc()
+			if f.dropped == nil {
+				f.dropped = map[string]uint64{}
+			}
+			f.dropped[s.user]++
 		}
 	}
+}
+
+// Dropped returns how many events the fanout dropped, since the factory was
+// made, for the subscribers of user: each an event a full buffer pushed out.
+// A consumer that keeps state from its events reads it to learn it lost some;
+// a producer that sends only what changed reads it to know what to send again.
+func (f *Factory) Dropped(user string) uint64 {
+	f.subMu.Lock()
+	defer f.subMu.Unlock()
+	return f.dropped[user]
 }
 
 // Subscribe registers an SSE consumer with optional kind filter +

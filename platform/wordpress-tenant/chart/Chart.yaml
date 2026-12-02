@@ -266,7 +266,7 @@ name: bp-wordpress-tenant
 #      FIX: WORDPRESS_DB_PASSWORD (deployment) + WP_DB_PASSWORD (admin-user
 #      Job) + WORDPRESS_DB_PASSWORD (oidc-config Job) now bind DIRECTLY to the
 #      CNPG-generated `<cluster>-app` Secret's `password` key via secretKeyRef
-#      (resolved by _helpers.tpl `cnpgAppSecret`). CNPG creates that Secret
+#      (since SEC-213 a mounted file of the store value, no secretKeyRef). CNPG creates that Secret
 #      WITH the real password when the Cluster CR is admitted — well inside the
 #      `--wait` window — so there is NO async populate to race. DROPPED the
 #      empty reflector Secret (templates/database-secret.yaml), the post-install
@@ -494,7 +494,7 @@ name: bp-wordpress-tenant
 #   write-once material reaches every region's own OpenBao with no operator
 #   values. seed.secretStoreRefs still overrides. 0.6.0's media store is
 #   unchanged. tests/shared-secrets-render.sh S6/S8.
-version: 0.6.9
+version: 0.6.10
 appVersion: "6"
 description: |
   Catalyst Blueprint scratch chart for in-vcluster WordPress, one
@@ -504,7 +504,8 @@ description: |
       `openid-connect-generic` plugin (auto-create-on-first-login,
       configurable default role, Keycloak-group → WP-role mapping).
     - Postgres provisioned by bp-cnpg (Cluster CR) in the Organization tenant
-      namespace; password mirrored via reflector + post-install Job.
+      namespace; the owner password is a value of the secret store, read by
+      the pods as a mounted file (SEC-213).
     - Media (uploads) in the Sovereign's replicated SeaweedFS S3 bucket
       (ADR-0015 D6); wp-content rebuilt from the image on every start.
     - Ingress at `wordpress.<org-domain>` routed via the Organization's ingress
@@ -550,3 +551,9 @@ dependencies:
   - name: topology-lib
     version: "0.1.0"
     repository: "file://../../topology-lib/chart"
+  # SEC-213 — platform/secrets-lib, the one way a chart declares its secrets
+  # (templates/generated-secrets.yaml: the database owner password). A library:
+  # it renders nothing on its own and is vendored the same way.
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
