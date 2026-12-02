@@ -95,7 +95,8 @@
 #            region, is appended to kit-charts.txt. A file named that does not exist stops up.
 #            The plan and the image are read from this tree, and the pack installs <commit>: when
 #            anything comes from the tree, up stops before the apply unless this tree is checked
-#            out at <commit> (tree_commit).
+#            out at <commit> (tree_commit), and it stops when the image comes from the tree and
+#            the console release does not (api_console).
 #            The catalyst-api image of the change: when api_plan says TREE, up builds the image
 #            from this tree with API_CONTAINERFILE before the apply (api_build), named
 #            API_REPO:tree-<the first 12 hex digits of the commit of the tree> and never pushed;
@@ -902,6 +903,20 @@ api_chart() {
     { print }'
 }
 
+# api_console: stdin has the lines of kit_plan after api_chart; stdout says where the console release
+# CONSOLE_RELEASE takes its chart from (tree ./<folder>, published <url>/<chart>:<version>, source
+# <kind> <name> <url>, or nowhere); exit 0 when from the tree, else 1. api_chart leaves a console
+# release that is not published with a folder of the tree as it is, and the image of the tree would
+# again run under a chart that is not of its commit: up stops on it.
+api_console() {
+  awk -F'\t' -v r="$CONSOLE_RELEASE" '
+    $1 == r { n++
+      if ($8 == "tree") { print "tree ./" $9; t = 1 }
+      else if ($8 == "published") print "published " $7 "/" $3 ":" $4 (($9 == "-") ? " (no folder of the tree holds it)" : "")
+      else print "source " $5 " " $6 " " $7 }
+    END { if (!n) print "nowhere (the kit holds no release " r ")"; exit (t && n == 1) ? 0 : 1 }'
+}
+
 # tree_commit <commit>: exit 0 when the tree ROOT is checked out at <commit>, the commit the pack
 # installs (pin_flux); else 1, saying both. A chart plan and an image of the tree are read from
 # ROOT, so they must be that commit: on 2 December a pull request whose head predates CTL-801
@@ -1364,6 +1379,11 @@ cmd_up() {
   awk -F'\t' '$8 == "tree"' "$DIR/kit-plan.tsv" > "$DIR/tree-charts.tsv"
   plan_report "$changed" < "$DIR/kit-plan.tsv" > "$DIR/kit-charts.txt"
   cat "$DIR/kit-charts.txt"
+  # The image of the tree runs only under the console chart of the tree (api_console).
+  local console
+  if [ "$api_origin" = tree ] && ! console=$(api_console < "$DIR/kit-plan.tsv"); then
+    die "the catalyst-api image comes from the tree and the console release $CONSOLE_RELEASE takes its chart from $console: the image of a commit runs only under the console chart of that commit"
+  fi
   # What comes from the tree is read from ROOT and installed from the commit under test: one commit.
   if [ "$api_origin" = tree ] || [ -s "$DIR/tree-charts.tsv" ]; then
     tree_commit "$commit" || die "the tree is not the commit under test: check out $commit, the commit the pack installs, so that the charts and the catalyst-api image of the tree are that commit"
@@ -2530,12 +2550,49 @@ SH
   expect 0 "charts: a change of the image's paths installs the console release from the tree, and nothing else; a change of none keeps it published" ac_charts
   expect 0 "tree_commit: the commit the tree is checked out at" tree_commit "$(git -C "$ROOT" rev-parse HEAD)"
   expect 1 "tree_commit: any other commit is refused" tree_commit "$(printf 'a%.0s' $(seq 40))"
-  # tc_up: up with an image of the tree, at a commit that is not the tree's, stops before it writes
-  # the image plan, and so before any build or apply.
-  tc_up() { ! GHCR_USER=x GHCR_TOKEN=x LOCAL_PACK_DIR="$t/pack-tc" bash "${BASH_SOURCE[0]}" up --regions 2 --branch b \
-      --commit "$(printf 'a%.0s' $(seq 40))" --changed "$t/charts-api" > "$t/tc-up.out" 2>&1 \
-      && grep -q -F "local-pack: the tree is not the commit under test" "$t/tc-up.out" && [ ! -e "$t/pack-tc/api-image.txt" ]; }
-  expect 0 "up: an image or a chart of the tree read from a tree that is not the commit under test stops up before any build" tc_up
+  # ac_console: the console release with its chart from the tree passes; published or missing is
+  # refused, saying where its chart comes from.
+  ac_console() { [ "$(api_console < "$t/ac-plan")" = "tree ./products/catalyst/chart" ] \
+      && ! api_console < "$t/real-plan" > "$t/ac-console" && grep -q "^published $PUBLISHED_URL/$CONSOLE_RELEASE:" "$t/ac-console" \
+      && ! api_console < /dev/null > "$t/ac-console" && grep -q -x -F "nowhere (the kit holds no release $CONSOLE_RELEASE)" "$t/ac-console"; }
+  expect 0 "api_console: the console chart of the tree passes; a published or a missing one is refused and named" ac_console
+  # up below runs at a commit that is not the tree's, against a stand-in docker, sudo and tofu on
+  # PATH that fail and note the call, and within a timeout: a guard that regressed stops at the
+  # build of the machine image, never at a real build, modprobe or apply.
+  mkdir -p "$t/tc/bin"
+  cat > "$t/tc/bin/docker" << 'SH'
+#!/usr/bin/env bash
+echo "$(basename "$0") $*" >> "$(dirname "$0")/../calls"
+exit 1
+SH
+  chmod +x "$t/tc/bin/docker"
+  cp "$t/tc/bin/docker" "$t/tc/bin/sudo"
+  cp "$t/tc/bin/docker" "$t/tc/bin/tofu"
+  # tc_run <name> <file of changed paths>: exit 0 when up failed before it wrote the image plan and
+  # called no stand-in; its output is in $t/tc-<name>.out, its folder $t/pack-<name>.
+  tc_run() { rm -f "$t/tc/calls"
+    ! timeout 300 env PATH="$t/tc/bin:$PATH" GHCR_USER=x GHCR_TOKEN=x LOCAL_PACK_DIR="$t/pack-$1" bash "${BASH_SOURCE[0]}" up \
+      --regions 2 --branch b --commit "$(printf 'a%.0s' $(seq 40))" --changed "$2" > "$t/tc-$1.out" 2>&1 \
+      && [ ! -e "$t/tc/calls" ] && [ ! -e "$t/pack-$1/api-image.txt" ]; }
+  # tc_up: an image of the tree stops up on tree_commit, and up's own plan has the console release
+  # from the tree (the api_chart of cmd_up).
+  tc_up() { tc_run up "$t/charts-api" && grep -q -F "local-pack: the tree is not the commit under test" "$t/tc-up.out" \
+      && [ "$(api_console < "$t/pack-up/kit-plan.tsv")" = "tree ./products/catalyst/chart" ]; }
+  expect 0 "up: an image of the tree read from a tree that is not the commit under test stops up before any build; the console chart is the tree's" tc_up
+  # tc_chart: a chart of the tree with the pinned image stops up on tree_commit too.
+  tc_chart() { [ "$(api_plan "$ROOT" "$t/cmp065" | cut -f 1)" = pinned ] && tc_run chart "$t/cmp065" \
+      && grep -q -F "local-pack: the tree is not the commit under test" "$t/tc-chart.out" \
+      && [ "$(awk -F'\t' '$8 == "tree" {print $1}' "$t/pack-chart/kit-plan.tsv")" = bp-kyverno-policies ]; }
+  expect 0 "up: a chart of the tree with the pinned image, read from a tree that is not the commit under test, stops up before any build" tc_chart
+  # tc_console: when the console release keeps a published chart beside the image of the tree
+  # (api_chart a no-op here), up stops on api_console, naming both, before tree_commit.
+  tc_console() { rm -f "$t/tc/calls"
+    ( export PATH="$t/tc/bin:$PATH" GHCR_USER=x GHCR_TOKEN=x; DIR="$t/pack-cs"
+      api_chart() { cat; }
+      cmd_up --regions 2 --branch b --commit "$(printf 'a%.0s' $(seq 40))" --changed "$t/charts-api" ) > "$t/tc-console.out" 2>&1 && return 1
+    grep -q -F "local-pack: the catalyst-api image comes from the tree and the console release $CONSOLE_RELEASE takes its chart from published $PUBLISHED_URL/$CONSOLE_RELEASE:" "$t/tc-console.out" \
+      && [ ! -e "$t/tc/calls" ] && [ ! -e "$t/pack-cs/api-image.txt" ]; }
+  expect 0 "up: the image of the tree beside a published console chart stops up before any build, naming both" tc_console
 
   # tree_patch with the tag of the image of the tree, rendered as Flux applies it (real_chain).
   local atag=tree-0123456789ab
