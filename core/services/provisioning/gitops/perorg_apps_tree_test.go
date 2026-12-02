@@ -16,7 +16,7 @@ func TestGeneratePerOrgAppsTree_WordpressCart(t *testing.T) {
 
 	for _, plan := range []string{"s", "m"} {
 		t.Run("plan="+plan, func(t *testing.T) {
-			files, docs := g.GeneratePerOrgAppsTree("g6wpwalk", plan, []string{"wordpress"}, "pw123")
+			files, docs := g.GeneratePerOrgAppsTree("g6wpwalk", plan, []string{"wordpress"})
 
 			// The wordpress workload MUST land at vcluster/apps/app-wordpress.yaml.
 			wp, ok := files["vcluster/apps/app-wordpress.yaml"]
@@ -27,21 +27,26 @@ func TestGeneratePerOrgAppsTree_WordpressCart(t *testing.T) {
 				t.Errorf("app-wordpress.yaml does not mention wordpress:\n%s", wp)
 			}
 
-			// Its DB Secret must travel with it under vcluster/apps/.
+			// Its database must travel with it under vcluster/apps/.
 			if _, ok := files["vcluster/apps/db-mysql.yaml"]; !ok {
-				t.Errorf("wordpress db Secret NOT at vcluster/apps/db-mysql.yaml (keys: %v)", keys(files))
+				t.Errorf("wordpress database NOT at vcluster/apps/db-mysql.yaml (keys: %v)", keys(files))
 			}
 
 			// NOTHING may land under the legacy contabo tenant-dir tree — that
 			// repo (openova/openova) is the wrong target for a Sovereign's
-			// per-Org apps (#4384 root cause).
+			// per-Org apps (#4384 root cause). The one host file is the birth Job
+			// and SecretProviderClass of the database password (SEC-214), which
+			// belong in the host `<slug>` namespace: vcluster/host-apps/.
 			for p := range files {
 				if strings.HasPrefix(p, "clusters/") {
 					t.Errorf("per-Org tree leaked a contabo-model path %q — must be vcluster/apps relative", p)
 				}
-				if !strings.HasPrefix(p, "vcluster/apps/") {
+				if !strings.HasPrefix(p, "vcluster/apps/") && p != PerOrgHostAppsDir+"/"+OrgInjectionDoc {
 					t.Errorf("per-Org tree path %q is not under vcluster/apps/", p)
 				}
+			}
+			if _, ok := files[PerOrgHostAppsDir+"/"+OrgInjectionDoc]; !ok {
+				t.Errorf("wordpress cart did not render %s/%s, the birth of the database password its pods mount (keys: %v)", PerOrgHostAppsDir, OrgInjectionDoc, keys(files))
 			}
 
 			// The org-controller OWNS the boundary ns + the apps kustomization;
@@ -81,7 +86,7 @@ func TestGeneratePerOrgAppsTree_NoDuplicateAppsSyncKustomization(t *testing.T) {
 
 	for _, plan := range []string{"s", "m"} {
 		t.Run("plan="+plan, func(t *testing.T) {
-			files, _ := g.GeneratePerOrgAppsTree("g6wpwalk", plan, []string{"wordpress"}, "pw123")
+			files, _ := g.GeneratePerOrgAppsTree("g6wpwalk", plan, []string{"wordpress"})
 
 			for path, content := range files {
 				// The contabo apps-sync scaffolding must be dropped entirely.
@@ -203,7 +208,7 @@ resources:
 	// only re-called a plan-blind function would prove nothing per slug.
 	g := NewManifestGenerator("clusters/sov/org-tenants")
 	for _, plan := range []string{"m", "l", "xl", "flexi", "s", "free", ""} {
-		_, appDocs := g.GeneratePerOrgAppsTree("acme", plan, []string{"umami"}, "pw")
+		_, appDocs := g.GeneratePerOrgAppsTree("acme", plan, []string{"umami"})
 		if len(appDocs) == 0 {
 			t.Fatalf("control failed: plan=%q rendered no app docs", plan)
 		}

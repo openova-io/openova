@@ -29,7 +29,6 @@ import (
 func renderPostgresForTest() string {
 	return generatePostgres(
 		"theta-corp",
-		"pw-not-a-real-secret",
 		[]string{"umami", "uptime-kuma"},
 		map[string]any{},
 		"",

@@ -105,7 +105,7 @@ func newOrgTree(t *testing.T) (files map[string]string, hostIndex string) {
 	t.Helper()
 	g := NewManifestGenerator(testBasePath)
 	g.ParentDomain = defaultAppsParent
-	files, _ = g.GeneratePerOrgAppsTree(defaultAppsSlug, "s", defaultAppsCart, "pw")
+	files, _ = g.GeneratePerOrgAppsTree(defaultAppsSlug, "s", defaultAppsCart)
 	routeFiles, routeDocs := g.GeneratePerOrgHostAppRoutes(defaultAppsSlug, defaultAppsCart)
 	for p, c := range routeFiles {
 		files[p] = c

@@ -58,8 +58,8 @@ func TestRegistryMirror_PostCutover_NoMothershipHost(t *testing.T) {
 	// The rendered artefacts, not just the accessor: an assertion on the
 	// accessor alone would go green if a caller stopped using it.
 	for name, body := range map[string]string{
-		"db-postgres.yaml": generatePostgres("uatco-apps", "pw", []string{"wordpress"}, nil, g.registryMirror()),
-		"db-mysql.yaml":    generateMySQL("uatco-apps", "pw", []string{"wordpress"}, nil, g.registryMirror()),
+		"db-postgres.yaml": generatePostgres("uatco-apps", []string{"wordpress"}, nil, g.registryMirror()),
+		"db-mysql.yaml":    generateMySQL("uatco-apps", []string{"wordpress"}, nil, g.registryMirror()),
 		"db-redis.yaml":    generateRedis("uatco-apps", g.registryMirror()),
 	} {
 		if strings.Contains(body, mothershipHarborHost) {

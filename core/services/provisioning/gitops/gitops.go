@@ -2,7 +2,7 @@ package gitops
 
 import (
 	"crypto/rand"
-	"encoding/base64"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"log/slog"
@@ -387,14 +387,6 @@ func (g *ManifestGenerator) GenerateAll(slug, planSlug string, appSlugs []string
 	return g.GenerateAllWithAppConfigs(slug, planSlug, appSlugs, "", nil)
 }
 
-// GenerateAllWithPassword is like GenerateAll but reuses an existing DB
-// password when provided. Day-2 installs pass the password that was minted on
-// initial provision so app deployments keep connecting to the same DB.
-// Passing "" generates a fresh password (initial provision path).
-func (g *ManifestGenerator) GenerateAllWithPassword(slug, planSlug string, appSlugs []string, dbPassword string) map[string]string {
-	return g.GenerateAllWithAppConfigs(slug, planSlug, appSlugs, dbPassword, nil)
-}
-
 // GenerateAllWithAppConfigs is the canonical entry point (TBD-V27 #2042).
 // `appConfigs` carries the customer-chosen configSchema values keyed by
 // app SLUG (e.g. {"postgres": {"replicas": 3, "disk_gb": 20,
@@ -411,6 +403,12 @@ func (g *ManifestGenerator) GenerateAllWithPassword(slug, planSlug string, appSl
 // appConfigs preserves the historical default behavior (replicas:1,
 // 2Gi PVC) — every call site that doesn't ship customer values keeps
 // working unchanged.
+//
+// SEC-214: the single-cluster databases and the Applications carry no
+// password. The value is born in OpenBao by a Job (generateOrgSecrets, a host
+// file) and every pod reads it as a mounted file. dbPassword is read only by
+// the database-pair path below (SEC-215 takes it out of Git); "" there makes a
+// fresh one, as before.
 func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, appSlugs []string, dbPassword string, appConfigs map[string]map[string]any) map[string]string {
 	// Workstream A (#4290 / EPIC #4293) — the per-Organization host namespace
 	// + vCluster are produced by the org-controller (the SINGLE boundary
@@ -446,9 +444,6 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 			needsRedis = true
 		}
 	}
-	if dbPassword == "" {
-		dbPassword = randomHex(16)
-	}
 
 	// --- host-scoped files ---
 	// Workstream A (#4290 / EPIC #4293): NO namespace.yaml + NO vcluster.yaml.
@@ -465,6 +460,12 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 		"ingress.yaml":           generateHostIngress(hostNS, slug, g.parentDomain(), appSlugs),
 		"apps-sync.yaml":         generateAppsSyncKustomization(hostNS, slug, g.BasePath, g.appsSyncSourceRepo()),
 		"provisioning-rbac.yaml": generateProvisioningTenantRBAC(hostNS),
+	}
+	// SEC-214: the values the Applications read as files, born in the host
+	// `<slug>` namespace (the SecretProviderClass of a pod the vCluster syncs
+	// must live there, SEC-140 step 4).
+	if names := orgSecretNames(appSlugs); len(names) > 0 {
+		hostFiles[OrgInjectionDoc] = generateOrgSecrets(hostNS, names, g.registryMirror())
 	}
 
 	// --- in-vCluster files under apps/ ---
@@ -561,6 +562,9 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 			// externalClusters source resolve; only `cnpgPair.side` and the
 			// kubeConfig differ. This mirrors the bootstrap-kit slot-16b path
 			// where each region's own Flux installs its side from the same chart.
+			if dbPassword == "" {
+				dbPassword = randomHex(16)
+			}
 			hostFiles["db-cnpg-pair-primary.yaml"] = generateCNPGPair(cnpgPairOpts{
 				side:          "primary",
 				ns:            slug,
@@ -596,11 +600,12 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 				storageClass:  strings.TrimSpace(g.DefaultStorageClass),
 				kubeSecret:    g.replicaRegionKubeSecret(),
 			})
-			// The standalone postgres-credentials Secret the app pods read goes
-			// INSIDE the vcluster (apps/ tree), co-located with the app pods. It
-			// is authored with the apps-tree namespace ("apps"); the apps-sync
-			// Kustomization rewrites it to `<slug>` on apply, matching the chart
-			// targetNamespace above.
+			// The standalone postgres-credentials Secret goes INSIDE the
+			// vcluster (apps/ tree). It is authored with the apps-tree namespace
+			// ("apps"); the apps-sync Kustomization rewrites it to `<slug>` on
+			// apply, matching the chart targetNamespace above. The app pods do
+			// not read it: since SEC-214 they read the mounted file db-password
+			// (org-db), and SEC-215 makes that the pair's owner password.
 			vcFiles["db-cnpg-pair-secret.yaml"] = generateCNPGPairSecret(appNS, dbPassword, postgresApps)
 		} else {
 			if enableHA {
@@ -610,11 +615,11 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 				slog.Warn("provisioning/gitops: active_hot_standby requested but region pair invalid — falling back to single-cluster postgres",
 					"app", "postgres", "primary_region", primaryRegion, "replica_region", replicaRegion)
 			}
-			vcFiles["db-postgres.yaml"] = generatePostgres(appNS, dbPassword, postgresApps, pgCfg, g.registryMirror())
+			vcFiles["db-postgres.yaml"] = generatePostgres(appNS, postgresApps, pgCfg, g.registryMirror())
 		}
 	}
 	if len(mysqlApps) > 0 {
-		vcFiles["db-mysql.yaml"] = generateMySQL(appNS, dbPassword, mysqlApps, appConfigs["mysql"], g.registryMirror())
+		vcFiles["db-mysql.yaml"] = generateMySQL(appNS, mysqlApps, appConfigs["mysql"], g.registryMirror())
 	}
 	if needsRedis {
 		vcFiles["db-redis.yaml"] = generateRedis(appNS, g.registryMirror())
@@ -660,7 +665,7 @@ func (g *ManifestGenerator) GenerateAllWithAppConfigs(slug, planSlug string, app
 		// a no-op when registryMirror is empty or the image is already
 		// proxied / on a registry without a Harbor proxy project.
 		spec.Image = proxyImage(spec.Image, g.registryMirror())
-		vcFiles[fmt.Sprintf("app-%s.yaml", a)] = generateAppDeployment(appNS, slug, planSlug, a, spec, dbPassword, g.parentDomain())
+		vcFiles[fmt.Sprintf("app-%s.yaml", a)] = generateAppDeployment(appNS, slug, planSlug, a, spec, g.parentDomain())
 	}
 	vcFiles["kustomization.yaml"] = generateKustomization(appNS, vcFiles)
 
@@ -926,7 +931,14 @@ metadata:
 // through the registry-appropriate Sovereign Harbor proxy project
 // (proxy-dockerhub here), identically to the app-deployment images; it is a
 // no-op when the mirror is empty or the reference is already proxied.
-func generatePostgres(ns, password string, apps []string, cfg map[string]any, registryMirror string) string {
+//
+// SEC-214: no Secret and no password. The server reads its password through
+// POSTGRES_PASSWORD_FILE (route 2 of the injection design) from the file
+// db-password of the CSI volume of SecretProviderClass org-db; the variable
+// names a path, so it sits in ConfigMap postgres-env with the user and the
+// database (a variable of that name with a value in the pod spec is what the
+// policy secret-not-in-env refuses, whatever the value).
+func generatePostgres(ns string, apps []string, cfg map[string]any, registryMirror string) string {
 	// Per-app database isolation: create db_<appSlug> for each postgres-backed
 	// app so co-installed apps (e.g. gitea + nextcloud on the same tenant)
 	// don't collide on a shared schema. The first database is also created by
@@ -979,14 +991,13 @@ GRANT ALL PRIVILEGES ON DATABASE %s TO app;
 	}
 
 	return fmt.Sprintf(`apiVersion: v1
-kind: Secret
+kind: ConfigMap
 metadata:
-  name: postgres-credentials
+  name: postgres-env
   namespace: %s
-type: Opaque
-stringData:
+data:
   POSTGRES_USER: app
-  POSTGRES_PASSWORD: "%s"
+  POSTGRES_PASSWORD_FILE: "%s"
   POSTGRES_DB: %s
 ---
 apiVersion: v1
@@ -1053,12 +1064,12 @@ spec:
           ports:
             - containerPort: 5432
           envFrom:
-            - secretRef:
-                name: postgres-credentials
+            - configMapRef:
+                name: postgres-env
           # #4389: Kyverno 'probes-present' (svc-fail/enforce) blocks any
           # Deployment whose containers omit BOTH probes → the vcluster/apps
           # Kustomization fails dry-run and no app in the apply lands. pg_isready
-          # readiness + TCP liveness (POSTGRES_USER from the credentials envFrom).
+          # readiness + TCP liveness (POSTGRES_USER from the postgres-env envFrom).
           livenessProbe:
             tcpSocket:
               port: 5432
@@ -1112,14 +1123,14 @@ spec:
               subPath: pgdata
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
-      volumes:
+%s      volumes:
         - name: pgdata
           persistentVolumeClaim:
             claimName: postgres-data
         - name: initdb
           configMap:
             name: postgres-initdb
----
+%s---
 apiVersion: v1
 kind: Service
 metadata:
@@ -1131,7 +1142,8 @@ spec:
   ports:
     - port: 5432
       targetPort: 5432
-`, ns, password, primaryDB, ns, indentBlock(initSQL, "    "), ns, diskGB, ns, backupsEnabled, replicas, proxyImage("postgres:16-alpine", registryMirror), ns)
+`, ns, orgSecretFile(orgDBPasswordObject), primaryDB, ns, indentBlock(initSQL, "    "), ns, diskGB, ns, backupsEnabled, replicas, proxyImage("postgres:16-alpine", registryMirror),
+		orgSecretsVolumeMount, orgSecretsVolume, ns)
 }
 
 // generateCNPGPair renders the bp-cnpg-pair HelmRelease — the Pillar-3
@@ -1397,7 +1409,7 @@ spec:
 `,
 		side, side, side, opt.replicaRegion, // header comment
 		hrName, hrNamespace, // HelmRepository name/ns
-		catalogSourceLines(), // chart source and pull Secret (SOV-183)
+		catalogSourceLines(),                                        // chart source and pull Secret (SOV-183)
 		hrName, hrNamespace, side, releaseName, ns, kubeConfigBlock, // HR metadata + spec head
 		hrName, hrNamespace, // sourceRef name/ns
 		side,                                                          // cnpgPair.side
@@ -1406,8 +1418,9 @@ spec:
 	)
 }
 
-// generateCNPGPairSecret emits the standalone postgres-credentials Secret the
-// marketplace app pods read (POSTGRES_USER/PASSWORD/DB). It is NOT chart-
+// generateCNPGPairSecret emits the standalone postgres-credentials Secret
+// (POSTGRES_USER/PASSWORD/DB). The app pods no longer read a password from it
+// (SEC-214: they mount db-password; SEC-215 removes this Secret). It is NOT chart-
 // templated, so it must live INSIDE the vcluster alongside the app pods — it is
 // emitted into the apps/ tree (Kustomization-redirected into the vcluster),
 // separate from the host-reconciled HelmRelease (#4297). ns is the in-vcluster
@@ -1419,8 +1432,8 @@ func generateCNPGPairSecret(ns, password string, apps []string) string {
 	if len(sortedApps) > 0 {
 		primaryDB = "db_" + sortedApps[0]
 	}
-	return fmt.Sprintf(`# postgres-credentials — read by the in-vcluster marketplace app pods
-# (POSTGRES_HOST=postgres, POSTGRES_USER=app, etc.). Lives inside the vcluster
+	return fmt.Sprintf(`# postgres-credentials — POSTGRES_USER=app, the database and its password
+# (the app pods read the password as the mounted file db-password). Lives inside the vcluster
 # (apps/ tree) so it co-locates with the app pods; the CNPG Clusters are
 # installed by the host-reconciled bp-cnpg-pair HelmRelease (#4297).
 apiVersion: v1
@@ -1436,7 +1449,11 @@ stringData:
 `, ns, password, primaryDB)
 }
 
-func generateMySQL(ns, password string, apps []string, cfg map[string]any, registryMirror string) string {
+// generateMySQL: as generatePostgres (SEC-214), the server reads the root and
+// the `app` password, one value, through MARIADB_ROOT_PASSWORD_FILE and
+// MARIADB_PASSWORD_FILE (route 2) from the mounted file db-password; both
+// variables sit in ConfigMap mysql-env.
+func generateMySQL(ns string, apps []string, cfg map[string]any, registryMirror string) string {
 	// Per-app database isolation: create db_<appSlug> for each mysql-backed
 	// app so co-installed apps (e.g. wordpress + ghost) don't collide on a
 	// shared schema. MYSQL_DATABASE bootstraps the first one; an init script
@@ -1473,16 +1490,16 @@ func generateMySQL(ns, password string, apps []string, cfg map[string]any, regis
 	backupsEnabled := readBoolCfg(cfg, "backups_enabled", false, "mysql")
 	logUnknownKeys(cfg, []string{"replicas", "disk_gb", "backups_enabled"}, "mysql")
 
+	pwFile := orgSecretFile(orgDBPasswordObject)
 	return fmt.Sprintf(`apiVersion: v1
-kind: Secret
+kind: ConfigMap
 metadata:
-  name: mysql-credentials
+  name: mysql-env
   namespace: %s
-type: Opaque
-stringData:
-  MYSQL_ROOT_PASSWORD: "%s"
+data:
+  MARIADB_ROOT_PASSWORD_FILE: "%s"
   MYSQL_USER: app
-  MYSQL_PASSWORD: "%s"
+  MARIADB_PASSWORD_FILE: "%s"
   MYSQL_DATABASE: %s
 ---
 apiVersion: v1
@@ -1550,15 +1567,15 @@ spec:
           ports:
             - containerPort: 3306
           envFrom:
-            - secretRef:
-                name: mysql-credentials
+            - configMapRef:
+                name: mysql-env
           # #4389: the Sovereign's Kyverno 'probes-present' policy
           # (containers-must-have-liveness-and-readiness, svc-fail/enforce)
           # blocks any Deployment whose containers omit BOTH probes — without
           # these the whole vcluster/apps Kustomization fails dry-run and
           # NEITHER mysql NOR the co-installed app (wordpress) lands. TCP
           # liveness + 'mariadb-admin ping' readiness (mariadb:11 ships the
-          # client; root creds come from the mysql-credentials envFrom).
+          # client; the root password is read from the mounted file).
           livenessProbe:
             tcpSocket:
               port: 3306
@@ -1571,7 +1588,7 @@ spec:
               command:
                 - sh
                 - -c
-                - mariadb-admin ping -h 127.0.0.1 -uroot -p"$MYSQL_ROOT_PASSWORD"
+                - mariadb-admin ping -h 127.0.0.1 -uroot -p"$(cat "$MARIADB_ROOT_PASSWORD_FILE")"
             initialDelaySeconds: 10
             periodSeconds: 10
             timeoutSeconds: 5
@@ -1593,14 +1610,14 @@ spec:
               mountPath: /var/lib/mysql
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
-      volumes:
+%s      volumes:
         - name: mysqldata
           persistentVolumeClaim:
             claimName: mysql-data
         - name: initdb
           configMap:
             name: mysql-initdb
----
+%s---
 apiVersion: v1
 kind: Service
 metadata:
@@ -1612,7 +1629,8 @@ spec:
   ports:
     - port: 3306
       targetPort: 3306
-`, ns, password, password, primaryDB, ns, indentBlock(initSQL, "    "), ns, diskGB, ns, backupsEnabled, replicas, proxyImage("mariadb:11", registryMirror), ns)
+`, ns, pwFile, pwFile, primaryDB, ns, indentBlock(initSQL, "    "), ns, diskGB, ns, backupsEnabled, replicas, proxyImage("mariadb:11", registryMirror),
+		orgSecretsVolumeMount, orgSecretsVolume, ns)
 }
 
 // indentBlock prefixes every non-empty line of s with indent. Used to embed a
@@ -1731,7 +1749,7 @@ func qosResources(planSlug, reqCPU, reqMem string) (cpu string, mem string, guar
 	}
 }
 
-func generateAppDeployment(ns, slug, planSlug, appSlug string, spec AppSpec, dbPassword, parentDomain string) string {
+func generateAppDeployment(ns, slug, planSlug, appSlug string, spec AppSpec, parentDomain string) string {
 	// QoS split (#4292): fixed tiers (S/M/L/XL) render limits==requests →
 	// Guaranteed (also what the per-Org LimitRange maxLimitRequestRatio
 	// {cpu:1,memory:1} requires to admit the pod); Flexi keeps the historical
@@ -1775,125 +1793,62 @@ func generateAppDeployment(ns, slug, planSlug, appSlug string, spec AppSpec, dbP
 		envLines += fmt.Sprintf("            - name: %s\n              value: \"%s\"\n", k, val)
 	}
 
-	// Each app gets its own database inside the shared server so tenants
-	// can co-install multiple db-backed apps (e.g. wordpress + ghost on
-	// mysql) without stepping on each other's tables. The db-*.yaml init
-	// script creates db_<appSlug> and grants it to the `app` user.
-	appDB := "db_" + appSlug
-	switch spec.NeedsDB {
-	case "postgres":
-		switch spec.DBEnvStyle {
-		case "listmonk":
-			// Listmonk's config.toml is baked into the image with host=localhost.
-			// The app reads the [db] block only; it does NOT honour DATABASE_URL.
-			// We override individual fields via LISTMONK_db__* envs (documented
-			// convention: [db] host -> LISTMONK_db__host, etc.). Issue #101.
-			envLines += fmt.Sprintf(`            - name: LISTMONK_db__host
-              value: "postgres"
-            - name: LISTMONK_db__port
-              value: "5432"
-            - name: LISTMONK_db__user
-              value: "app"
-            - name: LISTMONK_db__password
-              value: "%s"
-            - name: LISTMONK_db__database
-              value: "%s"
-            - name: LISTMONK_db__ssl_mode
-              value: "disable"
-            - name: LISTMONK_db__max_open
-              value: "25"
-            - name: LISTMONK_db__max_idle
-              value: "25"
-            - name: LISTMONK_db__max_lifetime
-              value: "300s"
-`, dbPassword, appDB)
+	// SEC-214: no value is a literal. appDBEnv lists the variables that carry
+	// one (the database password, BookStack's key), and the app's route
+	// (appInjections) delivers them from the files of SecretProviderClass org-db:
+	// route 2 sets the image's file variables, route 3 runs the entrypoint shim.
+	dbEnv, fromFile, compose := appDBEnv(appSlug, spec, slug, parentDomain)
+	envLines += dbEnv
+
+	cmdLines := ""
+	initCmd := fmt.Sprintf("          command: [\"sh\", \"-c\"]\n          args: [\"%s\"]\n", spec.InitCommand)
+	var envFrom, filesConfigMap string
+	if len(fromFile) > 0 {
+		inj, ok := appInjections[appSlug]
+		switch {
+		case !ok:
+			// TestEveryDBAppReadsItsValuesFromFiles holds every catalogue app that
+			// needs a database to an entry; this is an app outside it.
+			slog.Error("provisioning/gitops: app needs injected values but has no injection route — its pods get none (SEC-214)",
+				"app", appSlug)
+		case inj.fileVars != nil:
+			var data strings.Builder
+			for _, f := range fromFile {
+				fv, listed := inj.fileVars[f.name]
+				if !listed {
+					slog.Error("provisioning/gitops: route-2 app has no file variable for a value — none is set (SEC-214)",
+						"app", appSlug, "variable", f.name)
+					continue
+				}
+				if fv == "" {
+					continue // the image reads no such variable
+				}
+				fmt.Fprintf(&data, "  %s: \"%s\"\n", fv, orgSecretFile(f.object))
+			}
+			if len(compose) > 0 {
+				slog.Error("provisioning/gitops: route-2 app has a composed variable, which only the shim builds (SEC-214)",
+					"app", appSlug)
+			}
+			filesConfigMap = fmt.Sprintf(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: %s-secret-files
+  namespace: %s
+data:
+%s---
+`, appSlug, ns, data.String())
+			envFrom = fmt.Sprintf("          envFrom:\n            - configMapRef:\n                name: %s-secret-files\n", appSlug)
 		default:
-			envLines += fmt.Sprintf(`            - name: DATABASE_URL
-              value: "postgresql://app:%s@postgres:5432/%s"
-            - name: POSTGRES_HOST
-              value: "postgres"
-            - name: POSTGRES_PORT
-              value: "5432"
-            - name: POSTGRES_DATABASE
-              value: "%s"
-            - name: POSTGRES_USERNAME
-              value: "app"
-            - name: POSTGRES_PASSWORD
-              value: "%s"
-`, dbPassword, appDB, appDB, dbPassword)
-		}
-	case "mysql":
-		switch spec.DBEnvStyle {
-		case "bookstack":
-			// linuxserver/bookstack docs advertise DB_USER/DB_PASS, but the
-			// container's init script (init-bookstack-config) only copies
-			// .env.example into place — it does NOT substitute DB_USER ->
-			// DB_USERNAME or DB_PASS -> DB_PASSWORD. Laravel reads env vars
-			// natively, but using the Laravel-native names DB_USERNAME and
-			// DB_PASSWORD. Without those, Laravel falls back to the .env
-			// placeholder values (database_username / database_user_password)
-			// and the app fails with SQLSTATE[HY000] [1045] Access denied for
-			// user 'database_username'@... — caught live on tenant
-			// 'bookcheck' on 2026-05-06. We emit BOTH name pairs so the env
-			// works regardless of which the LSIO upstream eventually wires.
-			// APP_KEY must be a Laravel-style base64:<32-byte> string;
-			// without it, init halts with "The application key is missing".
-			envLines += fmt.Sprintf(`            - name: DB_HOST
-              value: "mysql"
-            - name: DB_PORT
-              value: "3306"
-            - name: DB_USER
-              value: "app"
-            - name: DB_USERNAME
-              value: "app"
-            - name: DB_PASS
-              value: "%s"
-            - name: DB_PASSWORD
-              value: "%s"
-            - name: DB_DATABASE
-              value: "%s"
-            - name: APP_URL
-              value: "https://%s"
-            - name: APP_KEY
-              value: "%s"
-`, dbPassword, dbPassword, appDB, appPublicHost(slug, parentDomain), randomAppKey())
-		case "ghost":
-			envLines += fmt.Sprintf(`            - name: database__client
-              value: "mysql"
-            - name: database__connection__host
-              value: "mysql"
-            - name: database__connection__port
-              value: "3306"
-            - name: database__connection__user
-              value: "app"
-            - name: database__connection__password
-              value: "%s"
-            - name: database__connection__database
-              value: "%s"
-`, dbPassword, appDB)
-		default:
-			envLines += fmt.Sprintf(`            - name: WORDPRESS_DB_HOST
-              value: "mysql"
-            - name: WORDPRESS_DB_USER
-              value: "app"
-            - name: WORDPRESS_DB_PASSWORD
-              value: "%s"
-            - name: WORDPRESS_DB_NAME
-              value: "%s"
-            - name: MYSQL_HOST
-              value: "mysql"
-            - name: MYSQL_USER
-              value: "app"
-            - name: MYSQL_PASSWORD
-              value: "%s"
-            - name: MYSQL_DATABASE
-              value: "%s"
-`, dbPassword, appDB, dbPassword, appDB)
+			cmdLines = envFromFilesCommand("          ", fromFile, compose, inj.exec)
+			if spec.InitCommand != "" {
+				initCmd = envFromFilesCommand("          ", fromFile, compose, []string{"sh", "-c", spec.InitCommand})
+			}
 		}
 	}
 
-	// Optional per-app PVC mount (Ghost's /var/lib/ghost/content).
-	var pvcManifest, volumeMounts, volumes string
+	// Optional per-app PVC mount (Ghost's /var/lib/ghost/content), and the
+	// mounted values (SEC-214).
+	var pvcManifest, mounts, vols string
 	if spec.ContentPath != "" {
 		pvcManifest = fmt.Sprintf(`apiVersion: v1
 kind: PersistentVolumeClaim
@@ -1907,28 +1862,33 @@ spec:
       storage: 2Gi
 ---
 `, appSlug, ns)
-		volumeMounts = fmt.Sprintf(`          volumeMounts:
-            - name: content
-              mountPath: %s
-`, spec.ContentPath)
-		volumes = fmt.Sprintf(`      volumes:
-        - name: content
-          persistentVolumeClaim:
-            claimName: %s-data
-`, appSlug)
+		mounts += fmt.Sprintf("            - name: content\n              mountPath: %s\n", spec.ContentPath)
+		vols += fmt.Sprintf("        - name: content\n          persistentVolumeClaim:\n            claimName: %s-data\n", appSlug)
+	}
+	secretMounts := ""
+	if len(fromFile) > 0 {
+		secretMounts = "          volumeMounts:\n" + orgSecretsVolumeMount
+		mounts += orgSecretsVolumeMount
+		vols += orgSecretsVolume
+	}
+	var volumeMounts, volumes string
+	if mounts != "" {
+		volumeMounts = "          volumeMounts:\n" + mounts
+	}
+	if vols != "" {
+		volumes = "      volumes:\n" + vols
 	}
 
 	// Optional initContainer for apps whose binary ships a --install flag
 	// that must run once before the main container starts (listmonk — #101).
+	// It reads the same values as the main container, by the same route.
 	var initContainers string
 	if spec.InitCommand != "" {
 		initContainers = fmt.Sprintf(`      initContainers:
         - name: %s-init
           image: %s
-          command: ["sh", "-c"]
-          args: ["%s"]
-          env:
-%s`, appSlug, spec.Image, spec.InitCommand, envLines)
+%s          env:
+%s%s%s`, appSlug, spec.Image, initCmd, envLines, envFrom, secretMounts)
 	}
 
 	// Cilium-Gateway HTTP exposure for the Deployment-shaped app (#3376 — the
@@ -1953,7 +1913,7 @@ spec:
 	// in every per-Org apps tree, so NO per-app CNP is emitted here.
 	httpRoute := generateAppHTTPRoute(ns, slug, appSlug, parentDomain)
 
-	return fmt.Sprintf(`%sapiVersion: apps/v1
+	return fmt.Sprintf(`%s%sapiVersion: apps/v1
 kind: Deployment
 metadata:
   name: %s
@@ -1977,10 +1937,10 @@ spec:
 %s      containers:
         - name: %s
           image: %s
-          ports:
+%s          ports:
             - containerPort: %d
           env:
-%s          # #4389: the Sovereign's Kyverno 'probes-present' policy
+%s%s          # #4389: the Sovereign's Kyverno 'probes-present' policy
           # (containers-must-have-liveness-and-readiness, svc-fail/enforce)
           # rejects any Deployment whose containers omit BOTH probes — without
           # these the whole vcluster/apps Kustomization fails dry-run and the
@@ -2020,18 +1980,137 @@ spec:
   ports:
     - port: 80
       targetPort: %d
-%s`, pvcManifest,
+%s`, pvcManifest, filesConfigMap,
 		appSlug, ns, appSlug, slug,
 		appSlug, appSlug, slug,
 		initContainers,
-		appSlug, spec.Image, spec.Port,
-		envLines,
+		appSlug, spec.Image, cmdLines, spec.Port,
+		envLines, envFrom,
 		spec.Port, spec.Port,
 		spec.CPUMilli, spec.RAMMI,
 		limCPU, limMem,
 		volumeMounts, volumes,
 		appSlug, ns, appSlug, spec.Port,
 		httpRoute)
+}
+
+// appDBEnv returns the database variables of a Deployment-shaped app: the
+// plain ones as env lines, the ones that carry a value as (variable, mounted
+// object), and the lines (route 3 only) that build a connection string from
+// such a variable. Each app gets its own database inside the shared server so
+// an Organization can co-install several db-backed apps (e.g. wordpress + ghost
+// on mysql) without one stepping on another's tables: the db-*.yaml init
+// script creates db_<appSlug> and grants it to the `app` user.
+func appDBEnv(appSlug string, spec AppSpec, slug, parentDomain string) (env string, fromFile []fileVar, compose []string) {
+	appDB := "db_" + appSlug
+	switch spec.NeedsDB {
+	case "postgres":
+		switch spec.DBEnvStyle {
+		case "listmonk":
+			// Listmonk's config.toml is baked into the image with host=localhost.
+			// The app reads the [db] block only; it does NOT honour DATABASE_URL.
+			// We override individual fields via LISTMONK_db__* envs (documented
+			// convention: [db] host -> LISTMONK_db__host, etc.). Issue #101.
+			env = fmt.Sprintf(`            - name: LISTMONK_db__host
+              value: "postgres"
+            - name: LISTMONK_db__port
+              value: "5432"
+            - name: LISTMONK_db__user
+              value: "app"
+            - name: LISTMONK_db__database
+              value: "%s"
+            - name: LISTMONK_db__ssl_mode
+              value: "disable"
+            - name: LISTMONK_db__max_open
+              value: "25"
+            - name: LISTMONK_db__max_idle
+              value: "25"
+            - name: LISTMONK_db__max_lifetime
+              value: "300s"
+`, appDB)
+			fromFile = []fileVar{{"LISTMONK_db__password", orgDBPasswordObject}}
+		default:
+			env = fmt.Sprintf(`            - name: POSTGRES_HOST
+              value: "postgres"
+            - name: POSTGRES_PORT
+              value: "5432"
+            - name: POSTGRES_DATABASE
+              value: "%s"
+            - name: POSTGRES_USERNAME
+              value: "app"
+`, appDB)
+			fromFile = []fileVar{{"POSTGRES_PASSWORD", orgDBPasswordObject}}
+			// The connection string embeds the password, so the shim builds it.
+			compose = []string{fmt.Sprintf(`DATABASE_URL="postgresql://app:${POSTGRES_PASSWORD}@postgres:5432/%s"`, appDB)}
+		}
+	case "mysql":
+		switch spec.DBEnvStyle {
+		case "bookstack":
+			// linuxserver/bookstack docs advertise DB_USER/DB_PASS, but the
+			// container's init script (init-bookstack-config) only copies
+			// .env.example into place — it does NOT substitute DB_USER ->
+			// DB_USERNAME or DB_PASS -> DB_PASSWORD. Laravel reads env vars
+			// natively, but using the Laravel-native names DB_USERNAME and
+			// DB_PASSWORD. Without those, Laravel falls back to the .env
+			// placeholder values (database_username / database_user_password)
+			// and the app fails with SQLSTATE[HY000] [1045] Access denied for
+			// user 'database_username'@... — caught live on tenant
+			// 'bookcheck' on 2026-05-06. We emit BOTH name pairs so the env
+			// works regardless of which the LSIO upstream eventually wires.
+			// Without APP_KEY, init halts with "The application key is
+			// missing"; it is a value of its own (bookstack-app-key).
+			env = fmt.Sprintf(`            - name: DB_HOST
+              value: "mysql"
+            - name: DB_PORT
+              value: "3306"
+            - name: DB_USER
+              value: "app"
+            - name: DB_USERNAME
+              value: "app"
+            - name: DB_DATABASE
+              value: "%s"
+            - name: APP_URL
+              value: "https://%s"
+`, appDB, appPublicHost(slug, parentDomain))
+			fromFile = []fileVar{
+				{"DB_PASS", orgDBPasswordObject},
+				{"DB_PASSWORD", orgDBPasswordObject},
+				{"APP_KEY", orgBookstackAppKeyObject},
+			}
+		case "ghost":
+			env = fmt.Sprintf(`            - name: database__client
+              value: "mysql"
+            - name: database__connection__host
+              value: "mysql"
+            - name: database__connection__port
+              value: "3306"
+            - name: database__connection__user
+              value: "app"
+            - name: database__connection__database
+              value: "%s"
+`, appDB)
+			fromFile = []fileVar{{"database__connection__password", orgDBPasswordObject}}
+		default:
+			env = fmt.Sprintf(`            - name: WORDPRESS_DB_HOST
+              value: "mysql"
+            - name: WORDPRESS_DB_USER
+              value: "app"
+            - name: WORDPRESS_DB_NAME
+              value: "%s"
+            - name: MYSQL_HOST
+              value: "mysql"
+            - name: MYSQL_USER
+              value: "app"
+            - name: MYSQL_DATABASE
+              value: "%s"
+`, appDB, appDB)
+			fromFile = []fileVar{
+				{"WORDPRESS_DB_PASSWORD", orgDBPasswordObject},
+				{"MYSQL_PASSWORD", orgDBPasswordObject},
+			}
+		}
+	}
+	return env, fromFile, compose
 }
 
 // appsGatewayName / appsGatewayNamespace are the dedicated console Gateway the
@@ -2486,33 +2565,543 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// randomAppKey generates a Laravel-style APP_KEY of the form
-// "base64:<32-byte-base64>". BookStack (lscr.io/linuxserver/bookstack) and
-// other Laravel apps refuse to start when APP_KEY is missing — the linuxserver
-// container halts in init with "The application key is missing, halting init!".
-func randomAppKey() string {
-	b := make([]byte, 32)
-	rand.Read(b)
-	return "base64:" + base64.StdEncoding.EncodeToString(b)
+// --- SEC-214: the values an Organization's Applications read as files ---
+//
+// No password of a single-cluster database and no key of an Application is
+// written to Git any more. Each value is born once in OpenBao, on the tier B
+// mount mounted/, by a Job of the Organization's host namespace, and every pod
+// that needs it mounts it as a file through the CSI driver.
+// The Go code never sees a value: it renders the Job, the plan the Job
+// follows and the SecretProviderClass, nothing else.
+//
+// The birth Job is the one writer of a tier B value (SEC-140 step 2 measured
+// that External Secrets cannot create one with create-only rights), so no
+// Password generator and no PushSecret is rendered: the Job takes their
+// place, exactly as the library chart platform/secrets-lib renders it for a
+// chart (openova.generatedSecrets, delivery mounted, scope shared, one
+// region). The Go module cannot include a Helm template, so orgBirthScript is
+// a copy of the library's birth script; TestOrgBirthScriptIsTheLibrarys
+// renders the library's template and holds the copy equal to it (as each Go
+// module holds its own copy of the thirty-line secretfile package rather than
+// share a module).
+//
+// Scope shared (SEC-140 step 4, outcome "shared"): with the platform's vCluster
+// values every pod of an Organization reaches OpenBao as
+// `<slug>/vc-workload-vcluster`, so the value lives at
+// mounted/data/<slug>/shared/<name>/e<epoch> and the Applications of one
+// Organization are not isolated from each other.
+
+// OrgInjectionDoc is the host file that holds the birth Job, its plan and the
+// SecretProviderClass. On a Sovereign GeneratePerOrgAppsTree places it in
+// vcluster/host-apps/, the tree applied to the host `<slug>` namespace; in the
+// legacy tree it is a host file of the tenant directory.
+const OrgInjectionDoc = "db-secrets.yaml"
+
+const (
+	// orgSecretsProviderClass is the SecretProviderClass every pod that reads a
+	// value mounts. It lives in the host `<slug>` namespace: a pod the vCluster
+	// syncs to the host names it there, and the vCluster serves no such API
+	// (SEC-140 step 4).
+	orgSecretsProviderClass = "org-db"
+	orgInjectMountDir       = "/var/run/secrets/openova"
+	// orgDBPasswordObject is the password of the `app` user (and of root) of the
+	// single-cluster PostgreSQL and MariaDB servers.
+	orgDBPasswordObject = "db-password"
+	// orgBookstackAppKeyObject is BookStack's APP_KEY: 32 random characters,
+	// which Laravel takes as the raw 32-byte key of its AES-256-CBC cipher.
+	orgBookstackAppKeyObject = "bookstack-app-key"
+	orgSecretsEpoch          = 1
+	orgSecretsLength         = 32
+	// orgBirthServiceAccount matches `*-secrets-birth`, the account names
+	// bp-openbao's role secrets-birth binds in every namespace.
+	orgBirthServiceAccount = "org-db-secrets-birth"
+	orgBirthImage          = "curlimages/curl:8.10.1"
+	orgOpenBaoAddress      = "http://openbao.openbao.svc.cluster.local:8200"
+)
+
+// orgSecretFile is the path at which a pod reads one mounted value.
+func orgSecretFile(object string) string { return orgInjectMountDir + "/" + object }
+
+// orgSecretsVolumeMount and orgSecretsVolume are the CSI mount of
+// SecretProviderClass org-db, at the indentation of a container's
+// volumeMounts and of a pod's volumes.
+const orgSecretsVolumeMount = `            - name: openova-secrets
+              mountPath: /var/run/secrets/openova
+              readOnly: true
+`
+
+const orgSecretsVolume = `        - name: openova-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: org-db
+`
+
+// orgSecretNames returns, sorted, the values the cart's workloads read:
+// db-password when an app needs PostgreSQL or MySQL (its server reads it too),
+// and every object an app's variables name (appDBEnv). It is the one predicate
+// of the host file and of its entry in the host index (PerOrgHostSecretDocs).
+func orgSecretNames(appSlugs []string) []string {
+	set := map[string]struct{}{}
+	for _, a := range appSlugs {
+		spec := GetAppSpec(a)
+		switch spec.NeedsDB {
+		case "postgres", "mysql":
+			set[orgDBPasswordObject] = struct{}{}
+		}
+		if isHelmReleaseApp(a) || !AppIsRenderable(a) {
+			continue
+		}
+		_, fromFile, _ := appDBEnv(a, spec, "", "")
+		for _, f := range fromFile {
+			set[f.object] = struct{}{}
+		}
+	}
+	if len(set) == 0 {
+		return nil
+	}
+	names := make([]string, 0, len(set))
+	for n := range set {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
 }
 
-// ExtractDBPassword scans a tenant DB manifest (db-postgres.yaml or
-// db-mysql.yaml as committed by GenerateAll) and returns the password string
-// baked into the Secret. Returns "" when no password can be extracted — the
-// caller should fall back to generating a fresh one, but note that this will
-// orphan the existing DB pods' credentials.
-func ExtractDBPassword(manifestContent string) string {
-	for _, key := range []string{`POSTGRES_PASSWORD: "`, `MYSQL_ROOT_PASSWORD: "`} {
-		idx := strings.Index(manifestContent, key)
-		if idx < 0 {
-			continue
-		}
-		rest := manifestContent[idx+len(key):]
-		end := strings.Index(rest, `"`)
-		if end < 0 {
-			continue
-		}
-		return rest[:end]
+// PerOrgHostSecretDocs returns the host-apps index entry of OrgInjectionDoc when
+// the cart needs it (the same predicate as the file), else nil. The caller
+// unions it into vcluster/host-apps/kustomization.yaml beside the route and
+// HelmRelease docs.
+func PerOrgHostSecretDocs(appSlugs []string) []string {
+	if len(orgSecretNames(appSlugs)) == 0 {
+		return nil
 	}
-	return ""
+	return []string{OrgInjectionDoc}
 }
+
+// orgSecretPath is the path of one value under mount mounted/ (scope shared).
+func orgSecretPath(ns, object string) string {
+	return fmt.Sprintf("%s/shared/%s/e%d", ns, object, orgSecretsEpoch)
+}
+
+// generateOrgSecrets renders OrgInjectionDoc for namespace ns: the birth Job's
+// ServiceAccount, plan ConfigMap and Job, as secrets-lib renders them for a
+// mounted value of one region (BAO_ROLE secrets-birth, reach self, no seed),
+// and SecretProviderClass org-db with one object per name. The Job and its
+// ConfigMap are named after a hash of the plan, the script, the image, the
+// store's address and the account, as in the library: a new value (an app that
+// adds one, or a raised epoch) runs a new Job, which writes only what is absent.
+func generateOrgSecrets(ns string, names []string, registryMirror string) string {
+	plan := make([]string, 0, len(names))
+	var objects strings.Builder
+	for _, n := range names {
+		plan = append(plan, fmt.Sprintf("%s %d 0 - self", orgSecretPath(ns, n), orgSecretsLength))
+		fmt.Fprintf(&objects, "      - objectName: %s\n        secretPath: mounted/data/%s\n        secretKey: password\n", n, orgSecretPath(ns, n))
+	}
+	planText := strings.Join(plan, "\n") + "\n"
+	image := proxyImage(orgBirthImage, registryMirror)
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s|%s|%s|%s", planText, orgBirthScript, image, "", orgOpenBaoAddress, orgBirthServiceAccount)))
+	job := orgBirthServiceAccount + "-" + hex.EncodeToString(sum[:])[:10]
+	return fmt.Sprintf(`# SEC-214: the values the Organization's Applications read as files. The Job
+# writes each absent value once into OpenBao (mount mounted/, create only); the
+# pods mount them through SecretProviderClass %[5]s. No Secret holds them.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: %[2]s
+  namespace: %[1]s
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    openova.io/organization: %[1]s
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: %[3]s
+  namespace: %[1]s
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    openova.io/organization: %[1]s
+data:
+  # <path under mounted/> <length> <symbols> <source: - = new random value | empty = placeholder | file> <reach: all | self> [<key>, default password]
+  plan: |
+%[4]s
+  birth.sh: |
+%[6]s
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: %[3]s
+  namespace: %[1]s
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    openova.io/organization: %[1]s
+spec:
+  backoffLimit: 6
+  # No deadline: its Pod waits for this region's store to bind its
+  # ServiceAccount (birth.sh step 1) however late, and writes nothing before.
+  # Exit 3: something was written and the run failed after it. A retry could
+  # write a second value; the Job ends and the epoch is raised instead.
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: birth
+          operator: In
+          values: [3]
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: secrets-birth
+        openova.io/organization: %[1]s
+    spec:
+      restartPolicy: Never
+      serviceAccountName: %[2]s
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: birth
+          image: %[7]q
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh"]
+          args: ["/etc/secrets-birth/plan/birth.sh"]
+          env:
+            - {name: BAO_ADDR, value: %[8]q}
+            - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
+            - {name: BAO_ROLE, value: secrets-birth}
+            - {name: JWT_FILE, value: /var/run/secrets/openova-birth/jwt}
+            - {name: SELF_REGION, value: ""}
+            - {name: PEERS, value: ""}
+            - {name: PEER_ROLE, value: "secrets-birth-%[1]s"}
+            - {name: PEER_OIDC_ROLE, value: "openbao-peer-birth-%[1]s"}
+            - {name: PLAN_FILE, value: /etc/secrets-birth/plan/plan}
+            - {name: WORK_DIR, value: /work}
+            - {name: MOUNT, value: mounted}
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "200m"
+              memory: "64Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - {name: plan, mountPath: /etc/secrets-birth/plan, readOnly: true}
+            - {name: jwt, mountPath: /var/run/secrets/openova-birth, readOnly: true}
+            - {name: work, mountPath: /work}
+      volumes:
+        - name: plan
+          configMap:
+            name: %[3]s
+        - name: jwt
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 600
+                  path: jwt
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+---
+# spec.secretObjects is never set: the values stay files, no Secret is made.
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: %[5]s
+  namespace: %[1]s
+  labels:
+    openova.io/organization: %[1]s
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: %[8]q
+    roleName: workload
+    audience: openbao
+    objects: |
+%[9]s`, ns, orgBirthServiceAccount, job, indentBlock(planText, "    "), orgSecretsProviderClass,
+		indentBlock(orgBirthScript, "    "), image, orgOpenBaoAddress, objects.String())
+}
+
+// fileVar is one variable of a container whose value is a mounted object.
+type fileVar struct{ name, object string }
+
+// appInjection is how one Deployment-shaped app's container reads the values
+// appDBEnv lists, by the first route of the injection design (the routes of
+// platform/secrets-lib, whose openova.envFromFiles is route 3) that applies to
+// its image:
+//   - route 2: fileVars gives, for each such variable, the variable of the image
+//     that takes the file's path instead; "" = the image reads no such
+//     variable, so none is set. They sit in ConfigMap <app>-secret-files: a
+//     variable of such a name with a value in the pod spec is what the policy
+//     secret-not-in-env refuses, whatever the value (the precedent is
+//     bp-wordpress-tenant's ConfigMap of SEC-213).
+//   - route 3: exec is the image's own entrypoint and arguments, read from the
+//     configuration of image (skopeo inspect --config, 2 December 2026, linux
+//     amd64); the container runs the entrypoint shim (envFromFilesCommand),
+//     which exports each variable from its file, and then exec.
+//
+// image is the reference the entry was read for. TestEveryDBAppReadsItsValuesFromFiles
+// holds it equal to the app's AppSpec.Image, so a new tag re-reads the
+// entrypoint before it ships.
+type appInjection struct {
+	image    string
+	fileVars map[string]string
+	exec     []string
+}
+
+var appInjections = map[string]appInjection{
+	// docker-entrypoint.sh and wp-config-docker.php read WORDPRESS_DB_PASSWORD_FILE
+	// (getenv_docker); no MYSQL_* variable is read by this image.
+	"wordpress": {image: "wordpress:6-apache", fileVars: map[string]string{
+		"WORDPRESS_DB_PASSWORD": "WORDPRESS_DB_PASSWORD_FILE",
+		"MYSQL_PASSWORD":        "",
+	}},
+	// linuxserver.io images read FILE__<VAR> as the path of <VAR>'s value
+	// (their init-envfile step, before init-bookstack-config checks APP_KEY).
+	"bookstack": {image: "lscr.io/linuxserver/bookstack:26.05.2", fileVars: map[string]string{
+		"DB_PASS":     "FILE__DB_PASS",
+		"DB_PASSWORD": "FILE__DB_PASSWORD",
+		"APP_KEY":     "FILE__APP_KEY",
+	}},
+	"umami":        {image: "ghcr.io/umami-software/umami:postgresql-v2.9.0", exec: []string{"docker-entrypoint.sh", "yarn", "start-docker"}},
+	"cal-com":      {image: "calcom/cal.com:v6.2.0", exec: []string{"docker-entrypoint.sh", "/calcom/scripts/start.sh"}},
+	"chatwoot":     {image: "chatwoot/chatwoot:v4.16.1", exec: []string{"irb"}},
+	"invoiceshelf": {image: "invoiceshelf/invoiceshelf:2.4.1", exec: []string{"docker-php-serversideup-entrypoint", "/init"}},
+	"ghost":        {image: "ghost:5-alpine", exec: []string{"docker-entrypoint.sh", "node", "current/index.js"}},
+	"nextcloud":    {image: "nextcloud:29-apache", exec: []string{"/entrypoint.sh", "apache2-foreground"}},
+	"gitea":        {image: "gitea/gitea:1.27.0-rootless", exec: []string{"/usr/bin/dumb-init", "--", "/usr/local/bin/docker-entrypoint.sh"}},
+	"nocodb":       {image: "nocodb/nocodb:2026.07.0", exec: []string{"/usr/bin/dumb-init", "--", "/usr/src/appEntry/start.sh"}},
+	"listmonk":     {image: "listmonk/listmonk:v6.2.0", exec: []string{"docker-entrypoint.sh", "./listmonk"}},
+	"formbricks": {image: "formbricks/formbricks:3.6.0", exec: []string{"docker-entrypoint.sh", "/bin/sh", "-c",
+		`if [ "${DOCKER_CRON_ENABLED:-1}" = "1" ]; then       echo "Starting cron jobs...";       supercronic -quiet /app/docker/cronjobs &     else       echo "Docker cron jobs are disabled via DOCKER_CRON_ENABLED=0";     fi;     (cd packages/database && npm run db:migrate:deploy) &&     (cd packages/database && npm run db:create-saml-database:deploy) &&     exec node apps/web/server.js`}},
+}
+
+// shellQuote quotes s for /bin/sh, as secrets-lib's openova.envFromFiles does.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// envFromFilesCommand renders a container's command and args for route 3, at
+// the container's field indentation: the text of secrets-lib's
+// openova.envFromFiles (platform/secrets-lib/chart/templates/_env-from-files.tpl;
+// the variables sorted by name), then one `export` line per compose entry,
+// which builds a string from a variable the loop exported (a connection string
+// that embeds the password), then exec of the image's own command. A mapped
+// file that is missing ends the container with exit code 78.
+func envFromFilesCommand(indent string, vars []fileVar, compose, exec []string) string {
+	sorted := append([]fileVar{}, vars...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].name < sorted[j].name })
+	lines := []string{
+		"set -eu",
+		"while IFS='=' read -r var file; do",
+		`  [ -n "$var" ] || continue`,
+		`  [ -r "/var/run/secrets/openova/$file" ] || { echo "openova: secret file $file is not mounted" >&2; exit 78; }`,
+		`  export "$var=$(cat "/var/run/secrets/openova/$file")"`,
+		"done <<'OPENOVA_ENV_MAP'",
+	}
+	for _, v := range sorted {
+		lines = append(lines, v.name+"="+v.object)
+	}
+	lines = append(lines, "OPENOVA_ENV_MAP")
+	for _, c := range compose {
+		lines = append(lines, "export "+c)
+	}
+	quoted := make([]string, 0, len(exec))
+	for _, e := range exec {
+		quoted = append(quoted, shellQuote(e))
+	}
+	lines = append(lines, "exec "+strings.Join(quoted, " "))
+	var b strings.Builder
+	fmt.Fprintf(&b, "%scommand: [\"/bin/sh\", \"-c\"]\n%sargs:\n%s  - |\n", indent, indent, indent)
+	for _, l := range lines {
+		fmt.Fprintf(&b, "%s    %s\n", indent, l)
+	}
+	return b.String()
+}
+
+// orgBirthScript is secrets-lib's openova.birthScript
+// (platform/secrets-lib/chart/templates/_birth.tpl) as it renders for a plan
+// with no seed and no reader line, which is every plan of generateOrgSecrets.
+// TestOrgBirthScriptIsTheLibrarys holds the two equal: change the library, then
+// copy its rendering here.
+const orgBirthScript = `#!/bin/sh
+# secrets-birth (SEC-200): writes this namespace's tier B values into OpenBao.
+set -eu
+umask 077
+MOUNT="${MOUNT:-mounted}"
+SELF="${SELF_REGION:-}"
+HERE="${SELF:-this region}"
+WROTE=0
+say() { echo "secrets-birth: $*"; }
+# die <region> <text>: exit 1 while nothing is written (the Job retries),
+# exit 3 once something is written (the Job ends; raise the epoch).
+die() {
+  echo "secrets-birth: FATAL: region $1: $2" >&2
+  [ "$WROTE" = 0 ] && exit 1
+  exit 3
+}
+last() { printf '%s\n' "$1" | tail -n 1; }
+# req <header file|-> <method> <url> [curl args]: the body, then the status.
+req() {
+  _h="$1"; _m="$2"; _u="$3"; shift 3
+  if [ "$_h" = - ]; then
+    curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+  else
+    curl -sS --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+  fi
+}
+revoke() {
+  for _r in $REGIONS; do
+    _f="$WORK_DIR/tok-$_r"
+    [ -f "$_f" ] && curl -sS --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    rm -f "$_f"
+  done
+}
+REGIONS="self"
+trap revoke EXIT
+# keep <region> <address> <login response>: store the region's token.
+keep() {
+  _t="$(printf '%s' "$3" | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p')"
+  [ -n "$_t" ] || return 1
+  printf 'X-Vault-Token: %s\n' "$_t" > "$WORK_DIR/tok-$1"
+  printf '%s' "$2" > "$WORK_DIR/addr-$1"
+}
+# can_create <region> <path>: the region's token may create mounted/data/<path>.
+can_create() {
+  _o="$(printf '{"paths":["%s/data/%s"]}' "$MOUNT" "$2" \
+    | req "$WORK_DIR/tok-$1" POST "$(cat "$WORK_DIR/addr-$1")/v1/sys/capabilities-self" --data-binary @-)" || true
+  printf '%s\n' "$_o" | grep -q "\"$MOUNT/data/$2\":\[[^]]*\"create\""
+}
+# put <region> <path> <key> <value>: written | refused | error <status>.
+put() {
+  _e="$(printf '%s' "$4" | sed 's/\\/\\\\/g; s/"/\\"/g')"
+  _o="$(printf '{"options":{"cas":0},"data":{"%s":"%s"}}' "$3" "$_e" \
+    | req "$WORK_DIR/tok-$1" POST "$(cat "$WORK_DIR/addr-$1")/v1/$MOUNT/data/$2" --data-binary @-)" || true
+  case "$(last "$_o")" in
+    200|204) echo written ;;
+    403) echo refused ;;
+    400) if printf '%s' "$_o" | grep -q 'check-and-set'; then echo refused; else echo "error 400"; fi ;;
+    *) echo "error $(last "$_o")" ;;
+  esac
+}
+# state <path>: present | absent | empty | error <status>, read here.
+state() {
+  _o="$(req "$WORK_DIR/tok-self" GET "$BAO_ADDR/v1/$MOUNT/metadata/$1")" || true
+  case "$(last "$_o")" in
+    404) echo absent ;;
+    200)
+      _v="$(printf '%s' "$_o" | sed -n 's/.*"current_version":\([0-9]*\).*/\1/p')"
+      if [ "${_v:-0}" -ge 1 ]; then echo present; else echo empty; fi ;;
+    *) echo "error $(last "$_o")" ;;
+  esac
+}
+# value <length> <symbols> <source>: a new random value, the empty string of
+# a placeholder, or the file's content.
+value() {
+  if [ "$3" = empty ]; then
+    return 0
+  fi
+  if [ "$3" != - ]; then
+    [ -s "$3" ] || return 1
+    cat "$3"
+    return 0
+  fi
+  _a=$(( $1 - $2 )); _v=""; _s=""
+  while [ "${#_v}" -lt "$_a" ]; do _v="$_v$(head -c 96 /dev/urandom | LC_ALL=C tr -dc 'A-Za-z0-9')"; done
+  while [ "${#_s}" -lt "$2" ]; do _s="$_s$(head -c 96 /dev/urandom | LC_ALL=C tr -dc '!#%+,.:=@^_~-')"; done
+  printf '%s%s' "$(printf '%s' "$_v" | cut -c "1-$_a")" "$( [ "$2" -gt 0 ] && printf '%s' "$_s" | cut -c "1-$2")"
+}
+
+[ -r "$PLAN_FILE" ] || die "$HERE" "the plan $PLAN_FILE is not mounted"
+[ -r "$JWT_FILE" ] || die "$HERE" "the service-account token $JWT_FILE is not mounted"
+# 1. Log in here, and at every peer when a value reaches all regions. While the
+# store's role does not bind this ServiceAccount (an older bp-openbao), wait.
+while :; do
+  out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
+    | req - POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
+  [ "$(last "$out")" = 403 ] && printf '%s\n' "$out" | grep -q 'service account name not authorized' || break
+  say "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH: the store does not bind this ServiceAccount yet (service account name not authorized); trying again in ${LOGIN_WAIT_SECONDS:-30} s"
+  sleep "${LOGIN_WAIT_SECONDS:-30}"
+done
+keep self "$BAO_ADDR" "$out" || die "$HERE" "login as $BAO_ROLE on auth/$BAO_K8S_AUTH_PATH refused (HTTP $(last "$out"))"
+PEER_IDS=""
+if grep -qE '^[^ ]+ [^ ]+ [^ ]+ [^ ]+ all( |$)' "$PLAN_FILE" && [ -n "${PEERS:-}" ]; then
+  [ -n "$SELF" ] || die "$HERE" "SELF_REGION is empty: the peers cannot name this region's trust"
+  for p in $PEERS; do
+    id="${p%%=*}"; addr="${p#*=}"
+    out="$(req "$WORK_DIR/tok-self" GET "$BAO_ADDR/v1/identity/oidc/token/$PEER_OIDC_ROLE")" || true
+    jwt="$(printf '%s' "$out" | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+    [ -n "$jwt" ] || die "$HERE" "no identity token of role $PEER_OIDC_ROLE for peer $id (HTTP $(last "$out"))"
+    out="$(printf '{"role":"%s","jwt":"%s"}' "$PEER_ROLE" "$jwt" \
+      | req - POST "$addr/v1/auth/jwt-peer-$SELF/login" --data-binary @-)" || true
+    REGIONS="$REGIONS $id"
+    keep "$id" "$addr" "$out" || die "$id" "login as $PEER_ROLE on auth/jwt-peer-$SELF refused (HTTP $(last "$out"))"
+    PEER_IDS="$PEER_IDS $id"
+  done
+fi
+# 2. Every region must grant create on every path before anything is written.
+while read -r path len sym src reach key; do
+  [ -n "$path" ] || continue
+  can_create self "$path" || die "$HERE" "no create right on $MOUNT/data/$path"
+  if [ "$reach" = all ]; then
+    for id in $PEER_IDS; do can_create "$id" "$path" || die "$id" "no create right on $MOUNT/data/$path"; done
+  fi
+done < "$PLAN_FILE"
+# 3. Write: here first, then each peer.
+DIVERGED=""
+while read -r path len sym src reach key; do
+  [ -n "$path" ] || continue
+  key="${key:-password}"
+  st="$(state "$path")"
+  case "$st" in
+    present|absent) ;;
+    empty) die "$HERE" "$MOUNT/metadata/$path exists with no value (version 0): raise the epoch" ;;
+    *) die "$HERE" "reading $MOUNT/metadata/$path failed ($st)" ;;
+  esac
+  v="$(value "$len" "$sym" "$src")" || die "$HERE" "the source $src of $path is missing or empty"
+  if [ "$st" = absent ]; then
+    r="$(put self "$path" "$key" "$v")"
+    case "$r" in
+      written) WROTE=1; say "$path: written in $HERE" ;;
+      *) die "$HERE" "writing $MOUNT/data/$path failed ($r)" ;;
+    esac
+  else
+    say "$path: present in $HERE"
+  fi
+  if [ "$reach" = all ]; then
+    for id in $PEER_IDS; do
+      r="$(put "$id" "$path" "$key" "$v")"
+      case "$r" in
+        written)
+          WROTE=1
+          if [ "$st" = present ]; then DIVERGED="$DIVERGED $id:$path"; fi
+          say "$path: written in $id" ;;
+        refused)
+          can_create "$id" "$path" || die "$id" "writing $MOUNT/data/$path refused and the create right is gone"
+          [ "$st" = present ] || say "$path: WARNING: $id already holds a value that $HERE did not hold"
+          say "$path: present in $id" ;;
+        *) die "$id" "writing $MOUNT/data/$path failed ($r)" ;;
+      esac
+    done
+  fi
+done < "$PLAN_FILE"
+v=""
+for d in $DIVERGED; do
+  echo "secrets-birth: FATAL: region ${d%%:*}: ${d#*:} was missing there while present in $HERE; it now holds another value: raise the epoch" >&2
+done
+[ -z "$DIVERGED" ] || exit 3
+say "done"`

@@ -11,12 +11,12 @@ import (
 // rendered a single Deployment (Image + Port) and they need HelmRelease-shaped
 // overlays. The fix (helmrelease_apps.go) emits the upstream bp-openclaw /
 // bp-stalwart-tenant HelmReleases as HOST files from the generic generator, so
-// a funnel cart Org (which #4364 dispatches through GenerateAllWithPassword)
+// a funnel cart Org (which #4364 dispatches through the day-2 path, GenerateAll)
 // now renders their HelmReleases into the per-Org gitops tree. These tests are
 // the render-proof: a cart Org with openclaw+stalwart produces their HRs.
 
 // cartOrgFor renders a funnel cart Org with the given apps + plan tier and
-// returns the full file map (mirrors the day-2 GenerateAllWithPassword call in
+// returns the full file map (mirrors the day-2 GenerateAll call in
 // consumer.go: GenerateAllWithAppConfigs with an empty appConfigs map).
 func cartOrgFor(t *testing.T, slug, planSlug string, apps []string) map[string]string {
 	t.Helper()

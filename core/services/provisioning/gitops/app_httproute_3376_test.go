@@ -89,7 +89,7 @@ func TestAppHTTPRoute_SurvivesPerOrgReRoot(t *testing.T) {
 	g := NewManifestGenerator("clusters/sov/org-tenants")
 	g.ParentDomain = "omani.homes"
 
-	files, _ := g.GeneratePerOrgAppsTree("g6wp", "m", []string{"wordpress"}, "pw")
+	files, _ := g.GeneratePerOrgAppsTree("g6wp", "m", []string{"wordpress"})
 	wp, ok := files["vcluster/apps/app-wordpress.yaml"]
 	if !ok {
 		t.Fatalf("app-wordpress.yaml missing from per-Org tree (keys: %v)", keys(files))

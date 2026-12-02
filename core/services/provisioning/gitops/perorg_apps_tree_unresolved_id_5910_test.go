@@ -38,13 +38,13 @@ func TestPerOrgAppsTree_UnresolvedIDRendersNoWorkload_5910(t *testing.T) {
 
 	for _, plan := range []string{"s", "m"} {
 		t.Run("plan="+plan, func(t *testing.T) {
-			files, _ := g.GeneratePerOrgAppsTree("g95walk", plan, []string{unresolved}, "pw123")
+			files, _ := g.GeneratePerOrgAppsTree("g95walk", plan, []string{unresolved})
 
 			// CONTROL FIRST. The identical call with a REAL slug must produce a
 			// workload — otherwise the assertion below passes because the
 			// generator produces nothing for any input, which would make this
 			// test worthless. This is the vacuity check.
-			ctl, _ := g.GeneratePerOrgAppsTree("g95walk", plan, []string{"wordpress"}, "pw123")
+			ctl, _ := g.GeneratePerOrgAppsTree("g95walk", plan, []string{"wordpress"})
 			ctlHasWorkload := false
 			for path := range ctl {
 				if strings.Contains(path, "app-wordpress") {
@@ -121,9 +121,9 @@ func TestPerOrgAppsTree_UnresolvedIDIsIndistinguishable_5910(t *testing.T) {
 	g.ParentDomain = "omani.homes"
 
 	uuidFiles, _ := g.GeneratePerOrgAppsTree("g95walk", "s",
-		[]string{"0f8b2c41-9d3e-4a77-b512-6ac0e9f31d84"}, "pw123")
+		[]string{"0f8b2c41-9d3e-4a77-b512-6ac0e9f31d84"})
 	wordFiles, _ := g.GeneratePerOrgAppsTree("g95walk", "s",
-		[]string{"definitely-not-a-real-app"}, "pw123")
+		[]string{"definitely-not-a-real-app"})
 
 	if len(uuidFiles) != len(wordFiles) {
 		t.Errorf("expected an unresolved UUID and an unknown slug to render identically at this seam "+
@@ -166,7 +166,7 @@ func TestPerOrgAppsTree_UnresolvableEntryDoesNotSinkTheCart_5910(t *testing.T) {
 				// The realistic funnel cart: a real purchase, its database, and
 				// one entry whose catalog id never resolved.
 				cart := []string{"wordpress", "mysql", unresolved}
-				files, appDocs := g.GeneratePerOrgAppsTree(org.slug, plan, cart, "pw123")
+				files, appDocs := g.GeneratePerOrgAppsTree(org.slug, plan, cart)
 
 				// 1. The paid-for app still renders — row 90's subject.
 				wp, ok := files["vcluster/apps/app-wordpress.yaml"]

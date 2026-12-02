@@ -601,16 +601,10 @@ func (h *Handler) applyTenantChange(ctx context.Context, data appChangeData, act
 		return h.applyTenantChangePerOrg(ctx, data, action, planSlug, appSlugs, branch)
 	}
 
-	// Preserve the existing DB password if a db file is present in Git.
-	// Without this, regenerating the Secret mints a fresh password and the
-	// running DB pods keep the old one — apps would fail to connect.
-	dbPassword := h.readExistingDBPassword(ctx, data.TenantSlug)
-	if dbPassword == "" {
-		slog.Info("day-2: no existing DB password found in Git — generating fresh (first DB install)",
-			"tenant", data.TenantSlug, "action", action)
-	}
-
-	manifests := h.Generator.GenerateAllWithPassword(data.TenantSlug, planSlug, appSlugs, dbPassword)
+	// SEC-214: no database password is read back from Git. The single-cluster
+	// databases and the apps read it as a file that OpenBao holds, so a
+	// re-render carries no value and cannot change one.
+	manifests := h.Generator.GenerateAll(data.TenantSlug, planSlug, appSlugs)
 	if len(manifests) == 0 {
 		return fmt.Errorf("manifest generation produced no files")
 	}
@@ -675,8 +669,8 @@ func (h *Handler) perOrgBranch() string {
 // (the exact #1031 defect class, now against the org-controller's #5104
 // merge-writes). The build now runs inside a rebuild closure the client
 // invokes at the start of EVERY attempt: each retry re-reads the remote
-// head's kustomization indexes / tree listings / DB password and re-merges
-// onto them before re-pushing with fresh per-file SHA preconditions.
+// head's kustomization indexes / tree listings and re-merges onto them before
+// re-pushing with fresh per-file SHA preconditions.
 func (h *Handler) applyTenantChangePerOrg(ctx context.Context, data appChangeData, action, planSlug string, appSlugs []string, _ string) error {
 	slug := data.TenantSlug
 	repoClient := h.GitHubClient.WithRepo(slug, h.perOrgRepoName())
@@ -724,17 +718,10 @@ func (h *Handler) applyTenantChangePerOrg(ctx context.Context, data appChangeDat
 	// every ref-race retry (#5234) so a retry never replays a merge computed
 	// against a superseded head.
 	buildPerOrgFiles := func(ctx context.Context) (map[string]string, int, error) {
-		// Preserve the existing DB password if the per-Org repo already carries a
-		// db Secret (so a second cart install / day-2 change keeps the running DB
-		// password). Read from the SAME per-Org tree we write to — re-read per
-		// attempt so a concurrent install's freshly-minted password is honored.
-		dbPassword := readDBPasswordFromTree(ctx, repoClient, branch, gitops.PerOrgAppsDir)
-		if dbPassword == "" {
-			slog.Info("day-2: no existing DB password found in per-Org repo — generating fresh (first DB install)",
-				"tenant", slug, "action", action, "repo", slug+"/"+h.perOrgRepoName())
-		}
-
-		appFiles, appDocs := gen.GeneratePerOrgAppsTree(slug, planSlug, appSlugs, dbPassword)
+		// SEC-214: the tree carries no database password, so none is read back
+		// from it: the databases and the apps read the value OpenBao holds as a
+		// file, born once by the Job of vcluster/host-apps/db-secrets.yaml.
+		appFiles, appDocs := gen.GeneratePerOrgAppsTree(slug, planSlug, appSlugs)
 		payloadCount := len(appFiles)
 		if appFiles == nil {
 			appFiles = map[string]string{}
@@ -802,6 +789,11 @@ func (h *Handler) applyTenantChangePerOrg(ctx context.Context, data appChangeDat
 			// rebuilt list carries only the surviving HR apps, which prunes
 			// the removed one exactly like the route docs above.
 			hostAppDocs = append(hostAppDocs, gitops.PerOrgHostHelmReleaseAppDocs(appSlugs)...)
+			// SEC-214 — the birth Job and SecretProviderClass org-db
+			// (db-secrets.yaml) of the values the apps read as files; on an
+			// uninstall of the last app that needs one, the rebuilt list drops
+			// it and the "/db-" prune prefix removes the file.
+			hostAppDocs = append(hostAppDocs, gitops.PerOrgHostSecretDocs(appSlugs)...)
 			hostKustPath := gitops.PerOrgHostAppsDir + "/kustomization.yaml"
 			existingHostKust := ""
 			if content, err := repoClient.ReadFile(ctx, branch, hostKustPath); err == nil {
@@ -848,13 +840,15 @@ func (h *Handler) applyTenantChangePerOrg(ctx context.Context, data appChangeDat
 	// prefix that are NOT in the committed file set; we re-commit every funnel
 	// app doc each render, so a removed app's stale file is the only thing
 	// pruned. Scope the prefix to app-/db- files under the apps dir + the
-	// host-native app-route files under host-apps (#4993) — the org-controller
-	// baseline there (ciliumnetworkpolicy.yaml / provisioning-rbac.yaml) does NOT
-	// start with `app-`, so it is never pruned.
+	// host-native app-route files and the secrets birth file (SEC-214) under
+	// host-apps (#4993) — the org-controller baseline there
+	// (ciliumnetworkpolicy.yaml / provisioning-rbac.yaml / eso-stores.yaml)
+	// starts with neither `app-` nor `db-`, so it is never pruned.
 	prunePrefixes := []string{
 		gitops.PerOrgAppsDir + "/app-",
 		gitops.PerOrgAppsDir + "/db-",
 		gitops.PerOrgHostAppsDir + "/app-",
+		gitops.PerOrgHostAppsDir + "/db-",
 	}
 
 	// Rebuild-per-attempt (#5234): attempt 1 reuses the map built above (no
@@ -879,44 +873,6 @@ func (h *Handler) applyTenantChangePerOrg(ctx context.Context, data appChangeDat
 		"tenant", slug, "action", action, "apps", len(appSlugs),
 		"repo", slug+"/"+h.perOrgRepoName(), "branch", branch)
 	return nil
-}
-
-// readDBPasswordFromTree reads db-postgres.yaml / db-mysql.yaml from the given
-// dir in the given repo client + branch and extracts the DB password, "" if
-// neither exists (first install) or it can't be parsed.
-func readDBPasswordFromTree(ctx context.Context, client *ghclient.Client, branch, dir string) string {
-	for _, name := range []string{"db-postgres.yaml", "db-mysql.yaml"} {
-		content, err := client.ReadFile(ctx, branch, dir+"/"+name)
-		if err != nil {
-			continue
-		}
-		if pw := gitops.ExtractDBPassword(content); pw != "" {
-			return pw
-		}
-	}
-	return ""
-}
-
-// readExistingDBPassword tries db-postgres.yaml then db-mysql.yaml from the
-// tenant's apps/ dir on the configured branch (default "main"). Returns ""
-// if neither file exists (first-time DB install) or the password couldn't
-// be parsed.
-func (h *Handler) readExistingDBPassword(ctx context.Context, tenantSlug string) string {
-	dir := h.Generator.TenantDir(tenantSlug) + "/apps"
-	branch := h.GitBranch
-	if branch == "" {
-		branch = "main"
-	}
-	for _, name := range []string{"db-postgres.yaml", "db-mysql.yaml"} {
-		content, err := h.GitHubClient.ReadFile(ctx, branch, dir+"/"+name)
-		if err != nil {
-			continue
-		}
-		if pw := gitops.ExtractDBPassword(content); pw != "" {
-			return pw
-		}
-	}
-	return ""
 }
 
 // waitForVclusterAppGone is the inverse of waitForVclusterApp — it waits

@@ -114,7 +114,7 @@ func TestPerOrgAppsTree_EveryKnownApp_ImagePinned_5450(t *testing.T) {
 		t.Run(slug, func(t *testing.T) {
 			g := NewManifestGenerator("clusters/sov/org-tenants")
 			g.ParentDomain = "omani.homes"
-			files, _ := g.GeneratePerOrgAppsTree("guard5450", "s", []string{slug}, "pw123")
+			files, _ := g.GeneratePerOrgAppsTree("guard5450", "s", []string{slug})
 			assertTreeAdmissionClean(t, slug, files)
 		})
 	}
@@ -125,7 +125,7 @@ func TestPerOrgAppsTree_EveryKnownApp_ImagePinned_5450(t *testing.T) {
 func TestPerOrgAppsTree_FullCart_ImagePinned_5450(t *testing.T) {
 	g := NewManifestGenerator("clusters/sov/org-tenants")
 	g.ParentDomain = "omani.homes"
-	files, _ := g.GeneratePerOrgAppsTree("guard5450", "m", sortedKnownAppSlugs(t), "pw123")
+	files, _ := g.GeneratePerOrgAppsTree("guard5450", "m", sortedKnownAppSlugs(t))
 	assertTreeAdmissionClean(t, "full-cart", files)
 }
 

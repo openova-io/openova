@@ -58,7 +58,7 @@ func TestFunnelMySQL_AdmissionClean(t *testing.T) {
 	// prove the SHIPPED path, not a unit helper.
 	for _, plan := range []string{"s", "m", "l", "xl", "flexi"} {
 		t.Run("plan="+plan, func(t *testing.T) {
-			files, _ := g.GeneratePerOrgAppsTree("w3376walk", plan, []string{"wordpress"}, "pw123")
+			files, _ := g.GeneratePerOrgAppsTree("w3376walk", plan, []string{"wordpress"})
 
 			mysql, ok := files["vcluster/apps/db-mysql.yaml"]
 			if !ok {
@@ -103,7 +103,7 @@ func TestFunnelPostgresRedis_AdmissionClean(t *testing.T) {
 	g := NewManifestGenerator("clusters/sov/org-tenants")
 	g.ParentDomain = "omani.homes"
 
-	files, _ := g.GeneratePerOrgAppsTree("pgwalk", "s", []string{"listmonk"}, "pw123")
+	files, _ := g.GeneratePerOrgAppsTree("pgwalk", "s", []string{"listmonk"})
 	if pg, ok := files["vcluster/apps/db-postgres.yaml"]; ok {
 		assertGuaranteedDB(t, "postgres", pg, "250m", "256Mi")
 		if !strings.Contains(pg, "velero.io/backup-volumes: pgdata") {

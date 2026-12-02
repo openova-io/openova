@@ -81,7 +81,7 @@ var perOrgHostAppsBaselineDocs = []string{
 // workload payload into `vcluster/apps/`:
 //
 //   - the in-tree workloads under `<basePath>/<slug>/apps/<file>` →
-//     `vcluster/apps/<file>` (the Deployment-shaped apps + their db Secrets),
+//     `vcluster/apps/<file>` (the Deployment-shaped apps + their databases),
 //     EXCLUDING `apps/namespace.yaml` and `apps/kustomization.yaml` — the
 //     org-controller OWNS the boundary namespace + the apps kustomization, and
 //     re-creating the `apps` ns here would collide with the targetNamespace
@@ -120,11 +120,17 @@ var perOrgHostAppsBaselineDocs = []string{
 // planSlug is still threaded through to GenerateAllWithAppConfigs for the
 // per-plan QoS class (qosResources); it does not influence the tree shape.
 //
+// SEC-214: the tree carries no password and the function takes none. The
+// host file OrgInjectionDoc (the birth Job of the values the apps read as files,
+// and SecretProviderClass org-db) is re-rooted into `vcluster/host-apps/`: the
+// synced pods name the SecretProviderClass in the host `<slug>` namespace, and
+// the Job runs there. PerOrgHostSecretDocs feeds the host-apps index.
+//
 // Returns the re-rooted file map (paths relative to the per-Org repo root) and
 // the sorted list of app file basenames the caller merges into
 // `vcluster/apps/kustomization.yaml`.
-func (g *ManifestGenerator) GeneratePerOrgAppsTree(slug, planSlug string, appSlugs []string, dbPassword string) (files map[string]string, appDocs []string) {
-	raw := g.GenerateAllWithAppConfigs(slug, planSlug, appSlugs, dbPassword, nil)
+func (g *ManifestGenerator) GeneratePerOrgAppsTree(slug, planSlug string, appSlugs []string) (files map[string]string, appDocs []string) {
+	raw := g.GenerateAllWithAppConfigs(slug, planSlug, appSlugs, "", nil)
 
 	tenantDir := g.TenantDir(slug)     // e.g. clusters/<fqdn>/org-tenants/<slug>
 	appsPrefix := tenantDir + "/apps/" // in-tree workload payload
@@ -155,6 +161,11 @@ func (g *ManifestGenerator) GeneratePerOrgAppsTree(slug, planSlug string, appSlu
 			// (the #4567 failure mode). PerOrgHostHelmReleaseAppDocs feeds the
 			// host-apps index instead.
 			out[PerOrgHostAppsDir+"/"+name] = content
+		case path == hostHRPrefix+OrgInjectionDoc:
+			// SEC-214 — host objects (the birth Job and SecretProviderClass
+			// org-db): host-apps, never the vCluster tree. Not listed in
+			// appDocs; PerOrgHostSecretDocs feeds the host-apps index.
+			out[PerOrgHostAppsDir+"/"+OrgInjectionDoc] = content
 		default:
 			// Drop the contabo-model host scaffolding (apps-sync, ingress,
 			// provisioning-rbac, host kustomization) — the org-controller's
