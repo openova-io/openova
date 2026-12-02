@@ -55,7 +55,10 @@
 # spike records), the step "Decide whether the pack runs" says so in one line and every later
 # step is skipped, so the job ends green under the same name in about a minute. Any other path,
 # an empty list, or a list that cannot be made runs the job in full.
-# Images come from ghcr.io at the versions the kit pins; the job token pulls them. So do the
+# Images come from ghcr.io at the versions the kit pins; the pull credential pulls them: the
+# secrets GHCR_PULL_USER and GHCR_PULL_TOKEN when they are set (the repository's own runner,
+# scripts/ci-runner, sets the token, so that its pull credential is not the job's API token),
+# else github.actor and the job token. So do the
 # kit's charts (bash scripts/local-pack.sh charts lists each release, its chart and its source),
 # except the charts of this change: on a pull request or a merge group the same list of changed
 # paths goes to up as --changed, and every kit release whose chart folder (platform/<name>/chart,
@@ -276,8 +279,8 @@ jobs:
       - name: Up (two regions)
         if: steps.decide.outputs.run == 'true'
         env:
-          GHCR_USER: ${{ github.actor }}
-          GHCR_TOKEN: ${{ github.token }}
+          GHCR_USER: ${{ secrets.GHCR_PULL_USER || github.actor }}
+          GHCR_TOKEN: ${{ secrets.GHCR_PULL_TOKEN || github.token }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT_NAME: ${{ github.event_name }}
