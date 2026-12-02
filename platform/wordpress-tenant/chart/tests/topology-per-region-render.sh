@@ -104,7 +104,7 @@ if mode == "legacy":
     ok("initdb" in s.get("bootstrap", {}), "R11 legacy must initdb")
     dep = [d for d in docs if d.get("kind") == "Deployment"]
     ok(dep and dep[0]["spec"]["replicas"] == 1, "R11 legacy WordPress must serve (replicas 1)")
-    jobs = [d for d in docs if d.get("kind") == "Job"]
+    jobs = [d for d in docs if d.get("kind") == "Job" and "helm.sh/hook" in (d["metadata"].get("annotations") or {})]
     ok(len(jobs) == 2, f"R11 legacy must keep both hook Jobs, got {len(jobs)}")
     svc = [d for d in docs if d.get("kind") == "Service"]
     ok(all("service.cilium.io/global" not in (d["metadata"].get("annotations") or {}) for d in svc),
@@ -151,7 +151,7 @@ else:
     ok(s.get("certificates", {}).get("clientCASecret") == "wordpress-db-replication-ca", "R7 shared client CA must be pinned")
     dep = [d for d in docs if d.get("kind") == "Deployment"]
     ok(dep and dep[0]["spec"]["replicas"] == (1 if is_primary else 0), f"R8 WordPress replicas {dep[0]['spec']['replicas'] if dep else None}")
-    jobs = [d for d in docs if d.get("kind") == "Job"]
+    jobs = [d for d in docs if d.get("kind") == "Job" and "helm.sh/hook" in (d["metadata"].get("annotations") or {})]
     ok(len(jobs) == (2 if is_primary else 0), f"R8 hook Jobs on primary only, got {len(jobs)}")
     wsvc = [d for d in docs if d.get("kind") == "Service" and d["metadata"]["name"] == "wp-bp-wordpress-tenant"]
     ok(wsvc and (wsvc[0]["metadata"].get("annotations") or {}).get("service.cilium.io/global") == "true", "R8 WordPress Service must be mesh-global")

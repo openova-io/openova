@@ -1,0 +1,286 @@
+package suite
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
+)
+
+// appRepo is the checkout this test runs in: its register is the one the
+// check reads on a run.
+const appRepo = "../../../../.."
+
+// The password the fake store hands the pod, and the names the chart renders
+// for the Application sec-g12-wp (platform/wordpress-tenant/chart:
+// <application>-bp-wordpress-tenant, <application>-db-app-credentials).
+const (
+	appStoreValue = "Q7wTz0pLm3XcV9bN2sDf4GhJ6kRy8uIo"
+	appRelease    = "sec-g12-wp-rtz-a"
+	appFull       = "sec-g12-wp-bp-wordpress-tenant"
+	appOwner      = "sec-g12-wp-db-app-credentials"
+	appSPC        = appFull + "-db-password"
+	appPath       = "mounted/data/gate-sec-g12/sa/" + appFull + "/" + appOwner + "/e1"
+)
+
+// appFake answers kubectl for check SEC-G12 and stands in for the helper of a
+// test Organization.
+type appFake struct {
+	t        *testing.T
+	pod      obj            // the WordPress pod of the release
+	spc      obj            // the SecretProviderClass
+	page     string         // what the PHP of the page step prints
+	file     string         // the mounted file
+	secrets  map[string]obj // the Secrets of the namespace: name -> data
+	clusters []obj          // the CNPG Clusters of the namespace
+	hrs      string         // the HelmReleases answer
+	install  error          // what InstallBlueprint answers
+	calls    []string       // ensure, install, remove
+	removed  int
+}
+
+func appPod() obj {
+	return obj{"metadata": obj{"name": "wp-0", "namespace": "gate-sec-g12", "labels": obj{"app.kubernetes.io/instance": appRelease}},
+		"spec": obj{"serviceAccountName": appFull,
+			"initContainers": []any{obj{"name": "wp-content-bootstrap"}},
+			"containers": []any{obj{"name": "wordpress", "ports": []any{obj{"name": "http", "containerPort": 80}},
+				"env":            []any{obj{"name": "WORDPRESS_DB_USER", "value": "wordpress"}},
+				"envFrom":        []any{obj{"configMapRef": obj{"name": appFull + "-db-password-file"}}},
+				"volumeMounts":   []any{obj{"name": "wp-content", "mountPath": "/var/www/html/wp-content"}, obj{"name": "db-password", "mountPath": "/var/run/secrets/openova"}},
+				"readinessProbe": obj{"httpGet": obj{"path": "/", "port": "http", "httpHeaders": []any{obj{"name": "Host", "value": "wordpress.gate-sec-g12.example"}}}}}},
+			"volumes": []any{obj{"name": "wp-content", "emptyDir": obj{}},
+				obj{"name": "db-password", "csi": obj{"driver": "secrets-store.csi.k8s.io", "readOnly": true, "volumeAttributes": obj{"secretProviderClass": appSPC}}}}},
+		"status": obj{"phase": "Running", "conditions": []any{obj{"type": "Ready", "status": "True"}}}}
+}
+
+func goodApp(t *testing.T) *appFake {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	return &appFake{t: t, pod: appPod(), page: "HTTP/1.1 200 OK\nwordpress\n", file: appStoreValue + "\n",
+		spc: obj{"spec": obj{"provider": "openbao", "parameters": obj{"roleName": "workload", "audience": "openbao",
+			"objects": "- objectName: db-password\n  secretPath: " + appPath + "\n  secretKey: password\n"}}},
+		secrets: map[string]obj{
+			appOwner:                       {"username": b64("wordpress"), "password": b64(appStoreValue)},
+			"wordpress-oidc-client-secret": {"client-secret": b64("another-value")},
+			"sh.helm.release.v1." + appRelease + ".v1": {"release": b64("H4sIAAAA")},
+		},
+		clusters: []obj{{"metadata": obj{"name": "sec-g12-wp-db-6e1e3f9c", "labels": obj{"app.kubernetes.io/instance": appRelease}},
+			"spec": obj{"bootstrap": obj{"initdb": obj{"secret": obj{"name": appOwner}}}}}},
+		hrs: `{"items":[{"metadata":{"name":"` + appRelease + `","namespace":"gate-sec-g12"},"spec":{}}]}`}
+}
+
+func (f *appFake) kubectl(_ kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
+	line := strings.Join(args, " ")
+	list := func(items ...obj) ([]byte, error) { return json.Marshal(obj{"items": items}) }
+	switch {
+	case line == "-n gate-sec-g12 get helmreleases.helm.toolkit.fluxcd.io -l catalyst.openova.io/app=sec-g12-wp -o json":
+		return []byte(f.hrs), nil
+	case line == "-n gate-sec-g12 get pods -l app.kubernetes.io/instance="+appRelease+" -o json":
+		return list(f.pod, obj{"metadata": obj{"name": "secrets-birth-x"}, "spec": obj{"containers": []any{obj{"name": "birth"}}}, "status": obj{"phase": "Succeeded"}})
+	case line == "-n gate-sec-g12 get secretproviderclasses.secrets-store.csi.x-k8s.io "+appSPC+" -o json":
+		return json.Marshal(f.spc)
+	case strings.HasPrefix(line, "-n gate-sec-g12 exec wp-0 -c wordpress -- php -r "):
+		if !strings.HasSuffix(line, " -- http://127.0.0.1:80/ wordpress.gate-sec-g12.example") {
+			f.t.Errorf("the page is read with %q", line)
+		}
+		return []byte(f.page), nil
+	case line == "-n gate-sec-g12 exec wp-0 -c wordpress -- cat /var/run/secrets/openova/db-password":
+		return []byte(f.file), nil
+	case line == "-n gate-sec-g12 get clusters.postgresql.cnpg.io -o json":
+		return list(f.clusters...)
+	case line == "-n gate-sec-g12 get secrets -o json":
+		items := []obj{}
+		for name, data := range f.secrets {
+			items = append(items, obj{"metadata": obj{"name": name}, "data": data})
+		}
+		return list(items...)
+	}
+	f.t.Fatalf("unexpected kubectl %q", line)
+	return nil, nil
+}
+
+func runApp(t *testing.T, f *appFake, root string) ([]string, []string) {
+	t.Helper()
+	c := secAppCheck{kubectl: f.kubectl,
+		ensure: func(_ context.Context, _ *CheckContext, slug string) error {
+			f.calls = append(f.calls, "ensure "+slug)
+			return nil
+		},
+		install: func(_ context.Context, _ *CheckContext, org, bp, name string, values map[string]any) error {
+			f.calls = append(f.calls, "install "+org+" "+bp+" "+name)
+			return f.install
+		},
+		remove: func(_ context.Context, _ *CheckContext, slug string) error {
+			f.calls = append(f.calls, "remove "+slug)
+			f.removed++
+			return nil
+		}}
+	r := runCheck(t, "sec-app", c, &CheckContext{RepoRoot: root})
+	names := []string{}
+	for _, s := range r.run.Steps {
+		names = append(names, string(s.Status)+" "+s.Name)
+	}
+	return failedSteps(r), names
+}
+
+func TestSecAppPasses(t *testing.T) {
+	f := goodApp(t)
+	failed, steps := runApp(t, f, appRepo)
+	if len(failed) != 0 || len(steps) != 6 {
+		t.Fatalf("%d steps (want 6), failed: %q\n%s", len(steps), failed, strings.Join(steps, "\n"))
+	}
+	if got := strings.Join(f.calls, ", "); got != "ensure gate-sec-g12, install gate-sec-g12 bp-wordpress-tenant sec-g12-wp, remove gate-sec-g12" {
+		t.Errorf("helper calls %q", got)
+	}
+}
+
+// TestSecAppEvidenceHoldsNoPassword: no step writes the password.
+func TestSecAppEvidenceHoldsNoPassword(t *testing.T) {
+	f := goodApp(t)
+	c := secAppCheck{kubectl: f.kubectl,
+		ensure:  func(context.Context, *CheckContext, string) error { return nil },
+		install: func(context.Context, *CheckContext, string, string, string, map[string]any) error { return nil },
+		remove:  func(context.Context, *CheckContext, string) error { return nil }}
+	r := runCheck(t, "sec-app", c, &CheckContext{RepoRoot: appRepo})
+	b, err := json.Marshal(r.run.Steps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), appStoreValue) || len(failedSteps(r)) != 0 {
+		t.Errorf("the evidence holds the password or a step failed: %q", failedSteps(r))
+	}
+}
+
+func TestSecAppFails(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	container := func(f *appFake) obj { return f.pod["spec"].(obj)["containers"].([]any)[0].(obj) }
+	cases := []struct {
+		name   string
+		change func(f *appFake)
+		want   string
+	}{
+		{"the Application never gets Ready", func(f *appFake) { f.install = errors.New("the Application sec-g12-wp in gate-sec-g12 is not Ready") },
+			"is not Ready"},
+		{"no HelmRelease of the Application", func(f *appFake) { f.hrs = `{"items":[]}` }, "no HelmRelease labelled catalyst.openova.io/app=sec-g12-wp"},
+		{"no running WordPress pod", func(f *appFake) { f.pod["status"].(obj)["phase"] = "Pending" }, "nothing was measured"},
+		{"the password comes from a secretKeyRef", func(f *appFake) {
+			c := container(f)
+			c["env"] = append(c["env"].([]any), obj{"name": "WORDPRESS_DB_PASSWORD", "valueFrom": obj{"secretKeyRef": obj{"name": appOwner, "key": "password"}}})
+		}, "wp-0/wordpress env WORDPRESS_DB_PASSWORD <- secretKeyRef " + appOwner},
+		{"an init container takes a Secret", func(f *appFake) {
+			f.pod["spec"].(obj)["initContainers"].([]any)[0].(obj)["envFrom"] = []any{obj{"secretRef": obj{"name": "x"}}}
+		}, "wp-0/wp-content-bootstrap envFrom secretRef x"},
+		{"no CSI volume", func(f *appFake) {
+			f.pod["spec"].(obj)["volumes"] = []any{obj{"name": "db-password", "secret": obj{"secretName": appOwner}}}
+		}, "mounts no CSI volume of driver secrets-store.csi.k8s.io in container wordpress"},
+		{"the class makes a Secret", func(f *appFake) { f.spc["spec"].(obj)["secretObjects"] = []any{obj{"secretName": "x"}} }, "sets secretObjects"},
+		{"the class reads another service account's path", func(f *appFake) {
+			f.spc["spec"].(obj)["parameters"].(obj)["objects"] = "- objectName: db-password\n  secretPath: mounted/data/gate-sec-g12/sa/default/x/e1\n"
+		}, "not below mounted/data/gate-sec-g12/sa/" + appFull + "/"},
+		{"the class names no db-password object", func(f *appFake) {
+			f.spc["spec"].(obj)["parameters"].(obj)["objects"] = "- objectName: other\n  secretPath: " + appPath + "\n"
+		}, `reads object db-password at ""`},
+		{"another provider", func(f *appFake) { f.spc["spec"].(obj)["provider"] = "vault" }, `provider "vault"`},
+		{"the page is a database error", func(f *appFake) { f.page = "HTTP/1.1 500 Internal Server Error\nother\n" }, "not HTTP 200 with a WordPress page"},
+		{"the page is not WordPress", func(f *appFake) { f.page = "HTTP/1.1 200 OK\nother\n" }, "not HTTP 200 with a WordPress page"},
+		{"no pod is Ready", func(f *appFake) { f.pod["status"].(obj)["conditions"] = []any{obj{"type": "Ready", "status": "False"}} },
+			"no WordPress pod of the Application is Ready"},
+		{"the mounted file is empty", func(f *appFake) { f.file = "\n" }, "is empty: nothing was measured"},
+		{"a second Secret holds the password", func(f *appFake) {
+			f.secrets["sec-g12-wp-db-6e1e3f9c-app"] = obj{"password": b64(appStoreValue)}
+		}, "the database password is in the Secrets [sec-g12-wp-db-6e1e3f9c-app " + appOwner + "]"},
+		{"the owner Secret holds another value", func(f *appFake) { f.secrets[appOwner] = obj{"password": b64("stale")} },
+			"the database password is in the Secrets []"},
+		{"the Cluster names no owner Secret", func(f *appFake) { f.clusters[0]["spec"] = obj{"bootstrap": obj{"initdb": obj{}}} },
+			"names no owner Secret in spec.bootstrap"},
+		{"no Cluster of the release", func(f *appFake) { f.clusters[0]["metadata"].(obj)["labels"] = obj{} }, "have 0 CNPG Cluster(s)"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := goodApp(t)
+			tc.change(f)
+			failed, _ := runApp(t, f, appRepo)
+			if len(failed) == 0 {
+				t.Fatal("the check passed")
+			}
+			if all := strings.Join(failed, "\n"); !strings.Contains(all, tc.want) {
+				t.Errorf("no failed step says %q; failed: %q", tc.want, failed)
+			}
+			if f.removed != 1 {
+				t.Errorf("the Organization was removed %d times, want 1", f.removed)
+			}
+		})
+	}
+}
+
+// TestSecAppRegister: the entry is read from the register file, and a
+// register without it, or with another class or removal, fails the check.
+func TestSecAppRegister(t *testing.T) {
+	real, err := os.ReadFile(filepath.Join(appRepo, secAppRegister))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct{ name, from, to, want string }{
+		{"no entry", "  - id: wordpress-db-owner\n", "  - id: wordpress-db-gone\n", "has no entry wordpress-db-owner"},
+		{"class T", "    class: U\n    consumer: \"spec.bootstrap.initdb.secret", "    class: T\n    consumer: \"spec.bootstrap.initdb.secret", `class "T"`},
+		{"a name that does not match", `"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-app-credentials$"`, `"^wordpress-db-app-credentials$"`, "does not match the owner Secret " + appOwner},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(string(real), tc.from) {
+				t.Fatalf("the register holds no %q to change", tc.from)
+			}
+			root := t.TempDir()
+			path := filepath.Join(root, filepath.FromSlash(secAppRegister))
+			if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(strings.Replace(string(real), tc.from, tc.to, 1)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			failed, _ := runApp(t, goodApp(t), root)
+			if all := strings.Join(failed, "\n"); !strings.Contains(all, tc.want) {
+				t.Errorf("no failed step says %q; failed: %q", tc.want, failed)
+			}
+		})
+	}
+}
+
+func TestSecAppObjectPath(t *testing.T) {
+	for objects, want := range map[string]string{
+		"- objectName: db-password\n  secretPath: a/b\n  secretKey: password\n":                      "a/b",
+		"- objectName: other\n  secretPath: x\n- objectName: \"db-password\"\n  secretPath: 'y/z'\n": "y/z",
+		"- secretPath: q\n  objectName: db-password\n":                                               "q",
+		"- objectName: other\n  secretPath: x\n":                                                     "",
+		"":                                                                                           "",
+	} {
+		if got := secAppObjectPath(objects, "db-password"); got != want {
+			t.Errorf("secAppObjectPath(%q) = %q, want %q", objects, got, want)
+		}
+	}
+}
+
+func TestSecAppNeedsRegionAndRepo(t *testing.T) {
+	c := secAppCheck{}
+	if err := c.Run(context.Background(), &CheckContext{RepoRoot: "x"}, nil); err == nil || !strings.Contains(err.Error(), "no region") {
+		t.Errorf("no region: %v", err)
+	}
+	if err := c.Run(context.Background(), &CheckContext{Regions: []kube.Region{{ID: "a"}}}, nil); err == nil || !strings.Contains(err.Error(), "no --repo-root") {
+		t.Errorf("no repo root: %v", err)
+	}
+}
+
+func TestSecAppRegistered(t *testing.T) {
+	for _, c := range RegisteredChecks() {
+		if c.ID() == secAppID {
+			return
+		}
+	}
+	t.Fatal("SEC-G12 is not registered")
+}

@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # bp-wordpress-tenant — shared cross-region secrets render gate (0.5.1, Refs #7067).
 #
-# A two-region CNPG pair needs `<pair>-replication-ca` and
-# `<pair>-app-credentials` with the SAME bytes in every region. The chart
+# A two-region CNPG pair needs `<pair>-replication-ca` with the SAME bytes in
+# every region. (`<pair>-app-credentials`, the owner password, is a value of
+# platform/secrets-lib since SEC-213: tests/db-password-render.sh; its objects,
+# labelled secrets.openova.io/library, are left out here.) The chart
 # renders, per region:
 #
-#   S1  primary: the SEED — ESO Password generator + cert-manager self-signed
-#       CA (Issuer + Certificate) + two PushSecrets, both
+#   S1  primary: the SEED — cert-manager self-signed CA (Issuer + Certificate)
+#       + one PushSecret, no Password generator (the db-owner seed is gone),
 #       updatePolicy=IfNotExists and deletionPolicy=None (write-once; never
 #       regenerated, never deleted on a primary move);
 #   S2  replica: NO seed object at all (only the writer pushes);
-#   S3  every region: the two ExternalSecrets, reading the SAME remote keys in
+#   S3  every region: the ExternalSecret, reading the SAME remote keys in
 #       both regions even though each region's release has a different name
 #       (the HelmRelease is `<app>-<cluster>`) — the prefix is the PAIR
 #       identity `openova/apps/<ns>/<cnpgClusterName>`;
@@ -100,7 +102,7 @@ cat > "$TMP/check.py" <<'PYEOF'
 import sys, yaml, json
 mode, path = sys.argv[1], sys.argv[2]
 arg = sys.argv[3] if len(sys.argv) > 3 else ""
-docs = [d for d in yaml.safe_load_all(open(path)) if d]
+docs = [d for d in yaml.safe_load_all(open(path)) if d and ((d.get("metadata") or {}).get("labels") or {}).get("secrets.openova.io/library") != "secrets-lib"]
 kind = lambda k: [d for d in docs if d.get("kind") == k]
 errs = []
 def ok(c, m):
@@ -125,25 +127,23 @@ def ps_keys(ds):
 
 if mode == "seed":                      # S1 + S4
     ps = kind("PushSecret")
-    ok(len(ps) == 2, f"S1 want 2 PushSecrets, got {len(ps)}")
+    ok(len(ps) == 1, f"S1 want 1 PushSecret, got {len(ps)}")
     for p in ps:
         ok(p["spec"].get("updatePolicy") == "IfNotExists", f"S1 {p['metadata']['name']} must be IfNotExists (write-once)")
         ok(p["spec"].get("deletionPolicy") == "None", f"S1 {p['metadata']['name']} must keep the material on uninstall")
-    ok(len(kind("Password")) == 1, "S1 want the ESO Password generator")
+    ok(not kind("Password"), "S1 the db-owner Password generator is gone (SEC-213)")
     certs = kind("Certificate")
     ok(len(certs) == 1 and certs[0]["spec"].get("isCA") is True, "S1 want one isCA Certificate")
     ok(len(kind("Issuer")) == 1, "S1 want the self-signed Issuer")
     gen = [p for p in ps if "generatorRef" in p["spec"]["selector"]]
-    ok(len(gen) == 1, "S1 the db-owner PushSecret must push from the generator")
-    want = {(PREFIX + "/db-owner", "username"), (PREFIX + "/db-owner", "password"),
-            (PREFIX + "/replication-ca", "ca.crt"), (PREFIX + "/replication-ca", "ca.key")}
+    ok(not gen, "S1 no PushSecret pushes from a generator (SEC-213)")
+    want = {(PREFIX + "/replication-ca", "ca.crt"), (PREFIX + "/replication-ca", "ca.key")}
     ok(ps_keys(ps) == want, f"S4 seed writes {sorted(ps_keys(ps))}, want {sorted(want)}")
     ok(es_keys(kind("ExternalSecret")) == want, f"S4 readers read {sorted(es_keys(kind('ExternalSecret')))}, want {sorted(want)}")
 elif mode == "noseed-replica":         # S2 + S3
     for k in SEED_KINDS:
         ok(not kind(k), f"S2 a replica rendered {k} — only the writer may push")
-    want = {(PREFIX + "/db-owner", "username"), (PREFIX + "/db-owner", "password"),
-            (PREFIX + "/replication-ca", "ca.crt"), (PREFIX + "/replication-ca", "ca.key")}
+    want = {(PREFIX + "/replication-ca", "ca.crt"), (PREFIX + "/replication-ca", "ca.key")}
     ok(es_keys(kind("ExternalSecret")) == want, f"S3 replica reads {sorted(es_keys(kind('ExternalSecret')))}, want {sorted(want)}")
 elif mode == "fanout":                  # S6 explicit override
     for p in kind("PushSecret"):
@@ -152,7 +152,7 @@ elif mode == "fanout":                  # S6 explicit override
 elif mode == "default-fanout":          # S6 default: self + one per topology peer
     want = arg.split(",")
     ps = kind("PushSecret")
-    ok(len(ps) == 2, f"S6 want 2 PushSecrets, got {len(ps)}")
+    ok(len(ps) == 1, f"S6 want 1 PushSecret, got {len(ps)}")
     for p in ps:
         refs = p["spec"]["secretStoreRefs"]
         names = [s["name"] for s in refs]
@@ -173,7 +173,7 @@ elif mode == "none":                    # S7
 elif mode == "es-only":
     for k in SEED_KINDS:
         ok(not kind(k), f"S7 seed.enabled=false rendered {k}")
-    ok(len(kind("ExternalSecret")) == 2, "S7 seed.enabled=false must keep the 2 ExternalSecrets")
+    ok(len(kind("ExternalSecret")) == 1, "S7 seed.enabled=false must keep the ExternalSecret")
 else:
     raise SystemExit("bad mode " + mode)
 if errs:

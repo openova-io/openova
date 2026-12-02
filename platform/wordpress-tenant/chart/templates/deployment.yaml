@@ -78,6 +78,8 @@ spec:
       annotations:
         # Roll the pod when the OIDC config / DB secret name changes.
         checksum/oidc-job: {{ include (print $.Template.BasePath "/oidc-config-job.yaml") . | sha256sum }}
+        # Roll the pod when the database password moves (an epoch raise, SEC-213).
+        checksum/db-password: {{ (include "bp-wordpress-tenant.dbOwner" . | fromJson).path | sha256sum }}
     spec:
       serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
@@ -310,33 +312,23 @@ spec:
             - name: http
               containerPort: {{ .Values.wordpress.port }}
               protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ printf "%s-db-password-file" (include "bp-wordpress-tenant.fullname" .) }}
           env:
-            # ── Database connection (CNPG-emitted app Secret, direct) ─
+            # ── Database connection (CNPG Cluster of this region) ─
             - name: WORDPRESS_DB_HOST
               value: {{ include "bp-wordpress-tenant.cnpgRwHost" . | quote }}
             - name: WORDPRESS_DB_NAME
               value: {{ .Values.database.cluster.database | default "wordpress" | quote }}
             - name: WORDPRESS_DB_USER
               value: {{ .Values.database.cluster.owner | default "wordpress" | quote }}
-            - name: WORDPRESS_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  # 0.4.21 (#4936): bind DIRECTLY to the CNPG-generated
-                  # `<cluster>-app` Secret (default `wordpress-db-app`, key
-                  # `password`). CNPG synthesises this Secret WITH the real
-                  # password the moment the Cluster CR is admitted — well
-                  # inside Helm's `--wait` window. The previous indirection
-                  # through the reflector-mirrored `wordpress-database-secret`
-                  # populated ~6 min AFTER install (reflector is a separate
-                  # watch controller), which blew past the 5 m `--wait` →
-                  # HR `InstallFailed: context deadline exceeded` → the
-                  # external HTTPRoute was never created (host 404). Pointing
-                  # at the source Secret removes the async populate + the
-                  # empty-placeholder race entirely. NOT `optional`: the key
-                  # is guaranteed present once CNPG has created the Secret, so
-                  # the Pod must never boot binding an empty password.
-                  name: {{ include "bp-wordpress-tenant.cnpgAppSecret" . }}
-                  key: password
+            # The password is NOT an env value (SEC-213): it is the file
+            # db-password of the CSI volume below, and envFrom sets
+            # WORDPRESS_DB_PASSWORD_FILE to its path (route 2: the image's
+            # wp-config-docker.php reads <VAR>_FILE first). A `kubectl exec`
+            # php process inherits the same variable, so it reaches the
+            # database too.
             # ── Site URL (used by WP to construct admin/login links) ─
             - name: WORDPRESS_CONFIG_EXTRA
               value: |
@@ -394,12 +386,23 @@ spec:
           volumeMounts:
             - name: wp-content
               mountPath: /var/www/html/wp-content
+            - name: db-password
+              mountPath: {{ dir (include "bp-wordpress-tenant.dbPasswordFile" .) }}
+              readOnly: true
             {{- if eq $mediaStore "s3" }}
             - name: media-s3
               mountPath: /etc/openova/media-s3
               readOnly: true
             {{- end }}
       volumes:
+        # SEC-213: the database owner password as the file db-password, from
+        # the store through the CSI driver (templates/generated-secrets.yaml).
+        - name: db-password
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ printf "%s-db-password" (include "bp-wordpress-tenant.fullname" .) }}
         - name: wp-content
           {{- if $onPvc }}
           persistentVolumeClaim:

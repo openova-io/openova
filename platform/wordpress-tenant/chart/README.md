@@ -21,9 +21,9 @@ pattern.
 | `Secret <release>-media-s3` (reflected) | `media.store=s3` (default): the SeaweedFS S3 credentials, reflected by bp-reflector from `seaweedfs/seaweedfs-s3-secret`, mounted as files. Uploads go to the replicated bucket `replicated` under `<org>/<app>/uploads/` (ADR-0015 D6, see §Media store). |
 | `PersistentVolumeClaim` (10Gi default, RWO) | LEGACY `media.store=pvc` only (single region): backs `/var/www/html/wp-content` including uploads. `helm.sh/resource-policy: keep`. |
 | `Job <release>-media-migrate` (post-install/upgrade) | Only when a legacy wp-content PVC still exists: copies its `uploads/` into the bucket (idempotent). |
-| `Cluster.postgresql.cnpg.io` (1 instance, 10Gi) | Tenant-isolated Postgres provisioned by bp-cnpg. The CNPG-emitted `<cluster>-app` Secret carries the password. |
-| `Secret wordpress-database-secret` (placeholder) | Reflector-managed bridge that the WordPress Pod reads via `secretKeyRef`. Populated by the post-install `db-secret-sync` Job. |
-| `Job <release>-db-secret-sync` (post-install/upgrade) | Mirrors `<cluster>-app.password` into `wordpress-database-secret.password`. Eliminates the otech30-class Reflector race documented in `bp-gitea`. |
+| `Cluster.postgresql.cnpg.io` (1 instance, 10Gi) | Tenant-isolated Postgres provisioned by bp-cnpg. `bootstrap.initdb.secret` (a replica: `pg_basebackup.secret`) names `<cnpgClusterName>-app-credentials`, the owner password Secret of the database operator: the one Secret of this value, register entry `wordpress-db-owner` (class U) until SEC-290. |
+| `ExternalSecret` / `Job secrets-seed-<hash>` / `Job secrets-birth-<hash>` (`templates/generated-secrets.yaml`, SEC-213) | The owner password is one value of the secret store through `platform/secrets-lib`: the seed Job writes it once (from the Secret that holds it today; a new random value on a fresh install), the ExternalSecret writes `<cnpgClusterName>-app-credentials`, the birth Job copies it below `mounted/<ns>/sa/<service account>/`. In the primary of several regions a PushSecret writes it into each peer's store. |
+| `SecretProviderClass <fullname>-db-password` + `ConfigMap <fullname>-db-password-file` | The WordPress pod and the two Jobs mount the copy as `/var/run/secrets/openova/db-password` (CSI driver, no `secretObjects`). WordPress reads it through `WORDPRESS_DB_PASSWORD_FILE` (the ConfigMap, envFrom); the Jobs' scripts read the file. No pod names a Secret for it. |
 | `Job <release>-oidc-config` (post-install/upgrade) | Runs the canonical `wordpress:cli` image: `wp core install` (idempotent), `wp plugin install openid-connect-generic --activate` (idempotent), `wp option update openid_connect_generic_settings <json>` with the per-tenant Keycloak realm + client + secret, `wp option update default_role`, `wp theme activate`, `wp option update siteurl/home`. Idempotent — re-running on `helm upgrade` is safe. |
 | `Job <release>-admin-user` (post-install/upgrade, hook weight 15) | Pre-seeds the Org admin into `wp_users` + `wp_usermeta` with the `administrator` role + the SSO email mapping. The user can log in via Keycloak only. |
 | `NetworkPolicy` | Restricts egress to: bp-cnpg :5432, Keycloak :8443/:8080, kube-dns, and HTTPS to public IPs (for plugin/theme fetches at first install). Ingress allowed only from the configured ingress namespace (default `traefik`). |
@@ -144,10 +144,11 @@ build). Each release renders **only its own half**:
 - **Shared Secrets** — identical bytes in every region, must exist before the
   Cluster can start: `<cnpgClusterName>-replication-ca` (`ca.crt`, `ca.key`:
   every member's `clientCASecret`) and `<cnpgClusterName>-app-credentials`
-  (basic-auth: the DB owner). They are pulled from
+  (basic-auth: the DB owner). The CA is pulled from
   `database.topology.sharedSecrets.externalSecret.storeRef` (default
-  `vault-region1`) at `<prefix>/replication-ca` and `<prefix>/db-owner`; see
-  §Shared secrets for who writes them.
+  `vault-region1`) at `<prefix>/replication-ca`; the owner credentials are the
+  store value of `templates/generated-secrets.yaml` since SEC-213 (above); see
+  §Shared secrets for who writes the CA.
 - **Traffic follows the primary**: WordPress cannot serve against a read-only
   replica (sessions, options, wp-cron, login all write), and pointing a
   passive region's Pods at the primary's DB over the mesh would pay the
@@ -193,15 +194,15 @@ build). Each release renders **only its own half**:
 
 Who creates the two shared Secrets:
 
-- **Every region** renders two ExternalSecrets that read them from
+- **Every region** renders the ExternalSecret that reads the CA from
   `externalSecret.storeRef` (default the platform's OpenBao store
-  `vault-region1`) at `<prefix>/replication-ca` and `<prefix>/db-owner`.
+  `vault-region1`) at `<prefix>/replication-ca` (the owner password: SEC-213, above).
   `<prefix>` defaults to `openova/apps/<namespace>/<cnpgClusterName>`, the pair
   identity. It is the same in every region; the release name is not, because
   each region's HelmRelease is named `<app>-<cluster>`.
 - **Only the primary** renders the seed (`templates/shared-secrets-seed.yaml`):
-  an ESO `Password` generator and a cert-manager self-signed CA, pushed by two
-  PushSecrets with `updatePolicy: IfNotExists` and `deletionPolicy: None`. The
+  a cert-manager self-signed CA, pushed by a
+  PushSecret with `updatePolicy: IfNotExists` and `deletionPolicy: None`. The
   material is written once. A re-render, a refresh, a renewed seed CA or a
   primary move never overwrites or deletes it. The new primary's seed finds
   every property present and does nothing.
