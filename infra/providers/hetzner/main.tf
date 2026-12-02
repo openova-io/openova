@@ -564,13 +564,26 @@ locals {
     { for k, r in local.secondary_regions : k => r.code },
   )
 
+  # ADR-0015 D3 — the region id of every entry of var.regions, in order: the
+  # label region_canonical_label gives that region itself (its node label
+  # openova.io/region and its SOVEREIGN_REGION_CANONICAL_LABEL). The region
+  # list a region reads (SOVEREIGN_REGIONS_JSON, SOVEREIGN_CONFIGURED_REGIONS_YAML)
+  # carries these ids, so a region's own id is one of them, as on the Huawei
+  # and local modules. The Hetzner location stays r.cloud_region: servers, load
+  # balancers, HCLOUD_LB_LOCATION and the region keys read it there.
+  region_ids = [
+    for i, r in var.regions :
+    i == 0 ? local.region_canonical_label["primary"] : local.region_canonical_label["${r.cloud_region}-${i}"]
+  ]
+
   # CLD-090 — var.regions in the field names the Sovereign reads from
   # SOVEREIGN_REGIONS_JSON (core/controllers/pkg/regions): the names this
-  # module passed before `regions` took the contract's type.
+  # module passed before `regions` took the contract's type. cloudRegion is
+  # the region id (local.region_ids), not the Hetzner location.
   sovereign_regions_wire = [
-    for r in var.regions : {
+    for i, r in var.regions : {
       provider         = "hetzner"
-      cloudRegion      = r.cloud_region
+      cloudRegion      = local.region_ids[i]
       controlPlaneSize = r.control_plane_size
       workerSize       = r.worker_size
       workerCount      = r.worker_count
@@ -897,9 +910,9 @@ locals {
       format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn)
     )
     sovereign_regions_json = jsonencode(local.sovereign_regions_wire)
-    sovereign_configured_regions_yaml = jsonencode([
-      for r in var.regions : r.cloud_region
-    ])
+    sovereign_configured_regions_yaml = jsonencode(
+      local.region_ids
+    )
     enable_unattended_upgrades = var.enable_unattended_upgrades
     enable_fail2ban            = var.enable_fail2ban
     ghcr_pull_username         = local.ghcr_pull_username
@@ -1499,9 +1512,9 @@ locals {
         format("[{name: \"%s\", role: \"primary\"}]", var.sovereign_fqdn)
       )
       sovereign_regions_json = jsonencode(local.sovereign_regions_wire)
-      sovereign_configured_regions_yaml = jsonencode([
-        for rr in var.regions : rr.cloud_region
-      ])
+      sovereign_configured_regions_yaml = jsonencode(
+        local.region_ids
+      )
       enable_unattended_upgrades = var.enable_unattended_upgrades
       enable_fail2ban            = var.enable_fail2ban
       ghcr_pull_username         = local.ghcr_pull_username

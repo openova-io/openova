@@ -261,7 +261,7 @@ The values follow the ADR-0015 D2 topology contract: the chart reads `openova.to
 | Value | Substitute |
 |---|---|
 | `crossRegion.enabled` | `SOVEREIGN_ENABLE_CNPG_PAIR` (set to true on both regions by catalyst-api only after ClusterMesh is established) |
-| `crossRegion.self` | `SOVEREIGN_REGION_KEY` |
+| `crossRegion.self` | `SOVEREIGN_REGION_CANONICAL_LABEL` (the region id, one of the ids of `SOVEREIGN_CONFIGURED_REGIONS_YAML` on every provider) |
 | `crossRegion.configuredRegions` | `SOVEREIGN_CONFIGURED_REGIONS_YAML` (peers = this list minus self) |
 | `crossRegion.peerClusters` | `SOVEREIGN_PEER_CLUSTERMESH_NAMES` (used only by the CNPs) |
 
