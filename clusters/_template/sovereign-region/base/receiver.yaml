@@ -19,6 +19,13 @@
 # organization-controller-webhook-token.yaml). Gitea calls the cluster-local
 # host webhook-receiver.flux-system.svc.cluster.local, so each region's
 # Gitea calls the Receiver of its own cluster.
+#
+# CTL-620 (Flux 2.8, notification-controller v1.8.4): resourceFilter narrows a
+# push to the sources of the pushed repository. A source that carries the
+# annotation catalyst.openova.io/git-repo is reconciled only when the
+# annotation equals the push's repository.full_name; a source without the
+# annotation is reconciled on every push, as before. The annotation is added
+# to a renderer by the package that next edits it.
 apiVersion: notification.toolkit.fluxcd.io/v1
 kind: Receiver
 metadata:
@@ -29,6 +36,7 @@ spec:
   events: ["push"]
   secretRef:
     name: gitea-webhook-token
+  resourceFilter: "has(res.metadata.annotations) && 'catalyst.openova.io/git-repo' in res.metadata.annotations ? res.metadata.annotations['catalyst.openova.io/git-repo'] == req.repository.full_name : true"
   resources:
     - apiVersion: source.toolkit.fluxcd.io/v1
       kind: GitRepository

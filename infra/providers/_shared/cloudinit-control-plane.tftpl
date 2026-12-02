@@ -1329,15 +1329,18 @@ runcmd:
   # zero-trust posture via CCNPs with flux-system allowlisted). ONE shell for the
   # whole leg so KUBECONFIG is exported once — keeps the byte-tight Hetzner render
   # under the 32256B cap; explicit exit 93/94 still halt runcmd fail-loud (#5042).
+  # CTL-620: the Flux 2.8.8 install.yaml also runs source-watcher, which nothing
+  # uses and bp-flux leaves off (platform/flux/chart/values.yaml); delete it too.
   - |
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     n=0
     until kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; do
      n=$((n+1)); [ "$n" -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
-     sh /var/lib/catalyst/oci_fetch flux-install v2.4.0 /var/lib/catalyst/flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.4.0/install.yaml && kubectl apply -f /var/lib/catalyst/flux.yaml || true
+     sh /var/lib/catalyst/oci_fetch flux-install v2.8.8 /var/lib/catalyst/flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f /var/lib/catalyst/flux.yaml || true
      sleep $((n*10))
     done
     kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found || true
+    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found || true
     for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ "$j" = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
 
   # Apply the bootstrap secrets BEFORE Flux reconciles bootstrap-kit (each
