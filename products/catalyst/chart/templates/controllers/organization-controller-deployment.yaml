@@ -184,7 +184,7 @@ spec:
             - name: CATALYST_FLUX_NAMESPACE
               value: {{ .Values.controllers.organization.fluxNamespace | default "flux-system" | quote }}
             - name: CATALYST_FLUX_INTERVAL_SECONDS
-              value: {{ .Values.controllers.organization.fluxIntervalSeconds | default 60 | quote }}
+              value: {{ .Values.controllers.organization.fluxIntervalSeconds | default 600 | quote }}
             # Flux basic-auth Secret (in CATALYST_FLUX_NAMESPACE) holding the
             # Gitea PAT the per-Org GitRepository uses to clone — bp-gitea
             # REQUIRE_SIGNIN_VIEW=true makes anonymous clone 401. Empty ==

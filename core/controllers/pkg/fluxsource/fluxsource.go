@@ -124,6 +124,17 @@ func hostOf(rawURL string) string {
 	return strings.ToLower(u.Hostname())
 }
 
+// DefaultIntervalSeconds is the spec.interval of a source, and of the
+// Kustomizations over it, when the caller gives none: ten minutes (CTL-132).
+// A push reaches the source at once through the Flux Receiver
+// (clusters/_template/sovereign-region/base/receiver.yaml); the interval is
+// the safety net for a lost hook.
+const DefaultIntervalSeconds = 600
+
+// DefaultRetryIntervalSeconds is the spec.retryInterval of a Kustomization
+// over such a source: a failed apply is tried again after one minute.
+const DefaultRetryIntervalSeconds = 60
+
 // GitRepositorySpecInput is the minimal field set every generator already has
 // when it builds a Flux GitRepository spec.
 type GitRepositorySpecInput struct {
@@ -131,7 +142,8 @@ type GitRepositorySpecInput struct {
 	URL string
 	// Branch is the spec.ref.branch.
 	Branch string
-	// IntervalSeconds is the spec.interval (seconds). <=0 defaults to 60.
+	// IntervalSeconds is the spec.interval (seconds). <=0 defaults to
+	// DefaultIntervalSeconds.
 	IntervalSeconds int
 	// SecretRef is the name of the Flux basic-auth Secret. MUST be non-empty
 	// when URL targets the Sovereign-local Gitea/Harbor.
@@ -153,7 +165,7 @@ func BuildGitRepositorySpec(in GitRepositorySpecInput) (map[string]interface{}, 
 	}
 	interval := in.IntervalSeconds
 	if interval <= 0 {
-		interval = 60
+		interval = DefaultIntervalSeconds
 	}
 	spec := map[string]interface{}{
 		"interval": fmt.Sprintf("%ds", interval),

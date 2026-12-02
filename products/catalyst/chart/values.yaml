@@ -857,7 +857,8 @@ controllers:
     # Empty = flux-system (matches the chart's other Flux sources).
     fluxNamespace: ""
     # Reconcile interval (seconds) stamped on the per-Org Flux CRs. Empty/0
-    # = 60s default.
+    # = 600s (CTL-132: a push reaches the source at once through the Flux
+    # Receiver); the Kustomizations retry a failed apply after 60s.
     fluxIntervalSeconds: ""
     # Name of a Flux basic-auth Secret (in fluxNamespace) holding the Gitea
     # PAT the per-Org GitRepository clones with.
@@ -1858,7 +1859,10 @@ catalogSovereign:
     org: openova
     repo: openova
     branch: catalog-sovereign
-    interval: 1m
+    # CTL-132: a push reaches the source at once through the Flux Receiver
+    # (clusters/_template/sovereign-region/base/receiver.yaml); the interval
+    # is the safety net for a lost hook.
+    interval: 10m
     secretRef:
       # Flux basic-auth Secret in flux-system (same name the auth-secret-sync
       # Job applies). Without it the catalog-sovereign source sits 401.

@@ -257,7 +257,7 @@ func (r *Reconciler) renderPerOrgRegionFlux(org *orgapi.Organization, region str
 	}
 	interval := r.FluxIntervalSeconds
 	if interval <= 0 {
-		interval = 60
+		interval = fluxsource.DefaultIntervalSeconds
 	}
 	gitRepoName, kustomizationName := perOrgFluxNames(slug)
 	repoURL := fmt.Sprintf("%s/%s/%s.git",
@@ -305,7 +305,7 @@ func (r *Reconciler) renderPerOrgRegionFlux(org *orgapi.Organization, region str
 	ks := func(path string, extra map[string]any) map[string]any {
 		spec := map[string]any{
 			"interval":      fmt.Sprintf("%ds", interval),
-			"retryInterval": fmt.Sprintf("%ds", interval),
+			"retryInterval": fmt.Sprintf("%ds", fluxsource.DefaultRetryIntervalSeconds),
 			"path":          path,
 			"prune":         true,
 			"sourceRef":     sourceRef(),

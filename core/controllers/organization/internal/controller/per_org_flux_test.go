@@ -516,3 +516,58 @@ func TestTeardownPerOrgFlux_DeletesAppsKustomization(t *testing.T) {
 		t.Errorf("host-apps Kustomization must be deleted after teardown")
 	}
 }
+
+// TestRenderPerOrgRegionFlux_TenMinuteIntervalOneMinuteRetry: CTL-132. With no
+// configured interval every per-Org Flux object of a region polls every ten
+// minutes and every Kustomization retries a failed apply after one minute; a
+// configured interval moves the poll and never the retry. A GitRepository has
+// no retryInterval. The home region's intent Kustomization (CTL-122) keeps
+// the 10m and 1m of contract C4 whatever is configured, and its account has
+// no spec.
+func TestRenderPerOrgRegionFlux_TenMinuteIntervalOneMinuteRetry(t *testing.T) {
+	for _, tc := range []struct {
+		configured int
+		want       string
+	}{{0, "600s"}, {120, "120s"}} {
+		r := &Reconciler{
+			GiteaInClusterURL:   "http://gitea-http.gitea.svc.cluster.local:3000",
+			FluxGiteaSecretRef:  "openova-org-tenants-git-auth",
+			Regions:             testRegions,
+			FluxIntervalSeconds: tc.configured,
+		}
+		for _, region := range []string{testRegionA, testRegionB} {
+			objs, err := r.renderPerOrgRegionFlux(newTestOrg("acme"), region)
+			if err != nil {
+				t.Fatalf("configured %d, %s: %v", tc.configured, region, err)
+			}
+			kinds := ""
+			for _, o := range objs {
+				kinds += o.GetKind() + ","
+				want, wantRetry := tc.want, "60s"
+				if o.GetKind() == "ServiceAccount" {
+					continue
+				}
+				if o.GetName() == perOrgIntentKustomizationName("acme") {
+					want, wantRetry = "10m", "1m"
+				}
+				if got, _, _ := unstructured.NestedString(o.Object, "spec", "interval"); got != want {
+					t.Errorf("configured %d, %s: %s %s spec.interval = %q, want %q", tc.configured, region, o.GetKind(), o.GetName(), got, want)
+				}
+				retry, found, _ := unstructured.NestedString(o.Object, "spec", "retryInterval")
+				if o.GetKind() == "Kustomization" && retry != wantRetry {
+					t.Errorf("configured %d, %s: Kustomization %s spec.retryInterval = %q (found=%v), want %q", tc.configured, region, o.GetName(), retry, found, wantRetry)
+				}
+				if o.GetKind() == "GitRepository" && found {
+					t.Errorf("configured %d, %s: GitRepository %s carries spec.retryInterval %q", tc.configured, region, o.GetName(), retry)
+				}
+			}
+			want := "GitRepository,Kustomization,Kustomization,Kustomization,Kustomization,"
+			if region == testRegionA {
+				want += "ServiceAccount,Kustomization,"
+			}
+			if kinds != want {
+				t.Errorf("configured %d, %s: rendered kinds %q, want %q", tc.configured, region, kinds, want)
+			}
+		}
+	}
+}

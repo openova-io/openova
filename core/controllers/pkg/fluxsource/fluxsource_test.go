@@ -106,3 +106,26 @@ func TestValidateGiteaSecretRef(t *testing.T) {
 		t.Fatalf("unexpected error for external source: %v", err)
 	}
 }
+
+// TestBuildGitRepositorySpec_DefaultIntervalIsTenMinutes: CTL-132. A caller
+// that gives no interval gets the ten-minute safety interval, written as the
+// literal Flux duration; a given interval is kept as it is.
+func TestBuildGitRepositorySpec_DefaultIntervalIsTenMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		seconds int
+		want    string
+	}{{0, "600s"}, {-5, "600s"}, {90, "90s"}} {
+		spec, err := BuildGitRepositorySpec(GitRepositorySpecInput{
+			URL:             "http://gitea-http.gitea.svc.cluster.local:3000/acme/catalyst-tenant.git",
+			Branch:          "main",
+			IntervalSeconds: tc.seconds,
+			SecretRef:       "openova-org-tenants-git-auth",
+		})
+		if err != nil {
+			t.Fatalf("IntervalSeconds %d: unexpected error: %v", tc.seconds, err)
+		}
+		if got, ok := spec["interval"].(string); !ok || got != tc.want {
+			t.Errorf("IntervalSeconds %d: interval = %#v, want %q", tc.seconds, spec["interval"], tc.want)
+		}
+	}
+}

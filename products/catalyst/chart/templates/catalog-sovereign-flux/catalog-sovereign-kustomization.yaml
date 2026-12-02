@@ -56,7 +56,8 @@ CONTRACT
   sourceRef: flux-system/openova-catalog-sovereign  (sibling GitRepository,
              dedicated catalog-sovereign branch, mirror-clobber-immune)
   path:      ./clusters/<sovereignFQDN>/catalog-sovereign
-  interval:  1m
+  interval:  10m  (a push reaches the source at once through the Receiver;
+             retryInterval 1m retries a failed apply)
   prune:     true   (deleting a curated Blueprint from Gitea GCs its CR)
   wait:      false  (Blueprint CRs validate at admission via the CRD schema;
                      readiness is per-CR, no inter-CR gating)
@@ -93,7 +94,7 @@ metadata:
     catalyst.openova.io/component: catalog-sovereign-reconciler
     app.kubernetes.io/part-of: catalog
 spec:
-  interval: {{ $kt.interval | default "1m" | quote }}
+  interval: {{ $kt.interval | default "10m" | quote }}
   retryInterval: {{ $kt.retryInterval | default "1m" | quote }}
   timeout: {{ $kt.timeout | default "5m" | quote }}
   path: ./clusters/{{ $sovFQDN }}/catalog-sovereign

@@ -91,7 +91,7 @@ metadata:
     catalyst.openova.io/component: catalog-sovereign-source
     app.kubernetes.io/part-of: catalog
 spec:
-  interval: {{ $gr.interval | default "1m" | quote }}
+  interval: {{ $gr.interval | default "10m" | quote }}
   url: {{ printf "%s/%s/%s" $apiURL $org $repo | quote }}
   ref:
     branch: {{ $gr.branch | default "catalog-sovereign" | quote }}
