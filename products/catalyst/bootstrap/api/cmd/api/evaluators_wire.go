@@ -10,7 +10,8 @@
 //     (rule B: a backup that becomes too old) and evaluates that subject
 //     again when it fires. When it starts it evaluates once what the
 //     cache of every cluster already holds.
-//   - Each evaluator emits zero or more SyntheticReport rows; the
+//   - Each evaluator emits zero or more SyntheticReport rows; the engine
+//     publishes a row only when it is new or changed, and the
 //     Publisher sends each on the fanout as an event of kind
 //     compliance-evaluator whose object is the report's JSON, the shape
 //     the compliance read model's evaluator adapter reads. A row of a

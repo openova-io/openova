@@ -23,6 +23,12 @@
 // subject already in the cache is evaluated, because the events of the
 // objects the informers listed before the subscription are gone.
 //
+// The engine publishes a row only when it changed: it keeps the rows it
+// last published of each evaluator and subject, and a row that a new
+// evaluation returns equal to the kept one in every field but Time is not
+// sent again. A status-only event that changes no verdict therefore sends
+// nothing; a row the evaluation no longer returns is withdrawn.
+//
 //	k8scache.Factory                    evaluators.Engine
 //	─────────────────                   ──────────────────
 //	[informer events] ──────────────→  Subscribe(kinds = ∪ Kinds())
@@ -48,6 +54,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -377,6 +384,10 @@ type Engine struct {
 	// of the rows it last produced. Only the Run goroutine touches it.
 	deadlines map[deadlineKey]time.Time
 
+	// published holds, per evaluator and subject, the rows last published,
+	// in the order of the evaluation. Only the Run goroutine touches it.
+	published map[deadlineKey][]SyntheticReport
+
 	mu      sync.Mutex
 	started bool
 }
@@ -427,6 +438,7 @@ func NewEngine(cfg Config, evals []Evaluator, pub Publisher,
 		resolveSnapshot: resolveSnapshot,
 		subscribe:       subscribe,
 		deadlines:       map[deadlineKey]time.Time{},
+		published:       map[deadlineKey][]SyntheticReport{},
 	}, nil
 }
 
@@ -581,21 +593,27 @@ func (e *Engine) evaluateDue(ctx context.Context) {
 }
 
 // evaluateKey reads the subject from the snapshot and evaluates it; a
-// subject the cache no longer holds has no deadline.
+// subject the cache no longer holds has no deadline and no kept rows.
 func (e *Engine) evaluateKey(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot) {
 	target := find(snap, k)
 	if target == nil {
 		delete(e.deadlines, deadlineKey{cluster, i, k})
+		delete(e.published, deadlineKey{cluster, i, k})
 		return
 	}
 	e.evaluate(ctx, cluster, i, k, snap, target)
 }
 
-// evaluate runs one evaluator on the subject, publishes its rows and
-// keeps the nearest NextChange that is still to come as its deadline.
+// evaluate runs one evaluator on the subject, publishes each row that is
+// new or differs from the one last published, withdraws each row last
+// published that the evaluation no longer returns, and keeps the nearest
+// NextChange that is still to come as its deadline.
 func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot, target *unstructured.Unstructured) {
 	now := e.cfg.Now()
+	key := deadlineKey{cluster, i, k}
+	last := e.published[key]
 	var next time.Time
+	var kept []SyntheticReport
 	for _, row := range e.evaluators[i].Evaluate(ctx, snap, target) {
 		if row.Time.IsZero() {
 			row.Time = metav1.NewTime(now)
@@ -603,9 +621,25 @@ func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectK
 		if at := row.NextChange.Time; at.After(now) && (next.IsZero() || at.Before(next)) {
 			next = at
 		}
+		if prev, ok := rowOf(last, row); ok && sameRow(prev, row) {
+			kept = append(kept, prev)
+			continue
+		}
+		kept = append(kept, row)
 		e.pub.Publish(cluster, row)
 	}
-	key := deadlineKey{cluster, i, k}
+	for _, prev := range last {
+		if _, ok := rowOf(kept, prev); !ok {
+			prev.Deleted = true
+			prev.Time = metav1.NewTime(now)
+			e.pub.Publish(cluster, prev)
+		}
+	}
+	if len(kept) == 0 {
+		delete(e.published, key)
+	} else {
+		e.published[key] = kept
+	}
 	if next.IsZero() {
 		delete(e.deadlines, key)
 		return
@@ -614,14 +648,47 @@ func (e *Engine) evaluate(ctx context.Context, cluster string, i int, k SubjectK
 }
 
 // withdraw publishes the rows of a deleted subject as deleted, so its
-// findings leave the read model, and drops its deadline.
+// findings leave the read model: the rows the gone object evaluates to and
+// any other row last published of it, each once. It drops its deadline and
+// its kept rows.
 func (e *Engine) withdraw(ctx context.Context, cluster string, i int, k SubjectKey, snap Snapshot, gone *unstructured.Unstructured) {
-	delete(e.deadlines, deadlineKey{cluster, i, k})
-	for _, row := range e.evaluators[i].Evaluate(ctx, snap, gone) {
+	key := deadlineKey{cluster, i, k}
+	rows := e.evaluators[i].Evaluate(ctx, snap, gone)
+	for _, prev := range e.published[key] {
+		if _, ok := rowOf(rows, prev); !ok {
+			rows = append(rows, prev)
+		}
+	}
+	delete(e.deadlines, key)
+	delete(e.published, key)
+	for _, row := range rows {
 		row.Deleted = true
 		row.Time = metav1.NewTime(e.cfg.Now())
 		e.pub.Publish(cluster, row)
 	}
+}
+
+// rowOf returns the row of rows that names the same finding as row: the
+// same check of the same object, the key under which the read model keeps
+// it (adapters.Evaluator.SourceKey).
+func rowOf(rows []SyntheticReport, row SyntheticReport) (SyntheticReport, bool) {
+	for _, r := range rows {
+		if r.Policy == row.Policy && r.Resource.Kind == row.Resource.Kind && r.Namespace == row.Namespace && r.Resource.Name == row.Resource.Name {
+			return r, true
+		}
+	}
+	return SyntheticReport{}, false
+}
+
+// sameRow reports whether two rows of one finding are equal in every field
+// a reader sees: all but Time, the instant each was produced.
+func sameRow(a, b SyntheticReport) bool {
+	if !a.NextChange.Equal(&b.NextChange) {
+		return false
+	}
+	a.Time, b.Time = metav1.Time{}, metav1.Time{}
+	a.NextChange, b.NextChange = metav1.Time{}, metav1.Time{}
+	return reflect.DeepEqual(a, b)
 }
 
 // declares reports whether the evaluator declares the kind.

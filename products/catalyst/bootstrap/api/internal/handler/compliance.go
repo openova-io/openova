@@ -420,6 +420,7 @@ type ComplianceHandler struct {
 	// stream — the frames of /compliance/stream (compliance.Stream): the
 	// score frames below and the change frames of every touched scope.
 	stream *compliance.Stream
+	sent   compliance.Sent // the last score published of each scope and id: publishScore sends only a changed one
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -687,13 +688,13 @@ func (c *ComplianceHandler) isWorkloadKind(kind string) bool {
 
 // ── Publish path — read model to wire shape ──────────────────────────────
 
-// publishChanges drops the gauge series of every subject that lost its last
-// finding (#5352), publishes the resource score of every other subject the
-// event touched, then the rollups of the cluster, once, and notes every
-// scope of every touched subject for the next change frame of the kind.
+// publishChanges drops the gauge series and last score of each subject that lost
+// its last finding (#5352), publishes the scores of the touched subjects and the
+// cluster's rollups (publishScore) and notes each touched scope for a change frame.
 func (c *ComplianceHandler) publishChanges(ctx context.Context, clusterID, kind string, current, gone []compliance.Subject) {
 	for _, s := range gone {
 		metricComplianceScore.DeleteLabelValues("resource", subjectID(s.Key), s.Environment, clusterID)
+		c.sent.Forget(clusterID, "resource/"+subjectID(s.Key))
 	}
 	for _, s := range current {
 		if v, ok := c.model.Subject(s.Key); ok {
@@ -780,11 +781,10 @@ func (c *ComplianceHandler) rollups(clusterID string) []Score {
 	return out
 }
 
-// publishScore writes one Score to all destinations: NATS KV (if
-// publisher wired), SSE subscribers, Prometheus gauges. Best-effort
-// for NATS — failures are logged not propagated.
+// publishScore writes a Score unlike the last of its scope and id (c.sent) to NATS KV
+// (if wired, best-effort: a failure is logged), the SSE subscribers and the gauges.
 func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, s Score) {
-	if s.Scope == "" || s.ID == "" {
+	if s.Scope == "" || s.ID == "" || !c.sent.Changed(clusterID, s.Scope+"/"+s.ID, s) {
 		return
 	}
 	// NATS KV.
