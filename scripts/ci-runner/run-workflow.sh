@@ -109,25 +109,31 @@ mkdir -p "$q" /var/lib/ci/queue/running
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
 : > "$ticket"
 label="ownci.run=$(basename "$run")-$stem"
-sha8="$(printf '%.8s' "$HEAD_SHA")"
+
+# The machines of the local pack (containers, volumes, networks named catalyst-sov-*): the
+# host workflows run one at a time, so any that exist when one starts or after one was stopped
+# are leftovers. The additive plan of conformance-local names its machines after a fixed
+# fixture (catalyst-sov-example-test-01234567), not after the head: a stopped run left that
+# network behind and the next install failed on "network ... already exists" (pull request 9493).
+pack_leftovers() {
+  for kind in container volume network; do
+    all=""
+    [ "$kind" != container ] || all=-a
+    # shellcheck disable=SC2086 # $all is one flag or none
+    ids="$(docker "$kind" ls -q $all --filter "name=catalyst-sov-" 2> /dev/null || true)"
+    # shellcheck disable=SC2086 # a list of ids
+    [ -z "$ids" ] || docker "$kind" rm -f $ids > /dev/null 2>&1 || true
+  done
+}
 
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
-# of this run's jobs go, and on the machine (host) the machines of the local pack of this head.
+# of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
   rm -f "$ticket" "/var/lib/ci/queue/running/$$"
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
   [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
-  if [ "$mode" = host ] && [ "${stopped:-0}" = 1 ]; then
-    for kind in container volume network; do
-      all=""
-      [ "$kind" != container ] || all=-a
-      # shellcheck disable=SC2086 # $all is one flag or none
-      ids="$(docker "$kind" ls -q $all --filter "name=$sha8" 2> /dev/null || true)"
-      # shellcheck disable=SC2086 # a list of ids
-      [ -z "$ids" ] || docker "$kind" rm -f $ids > /dev/null 2>&1 || true
-    done
-  fi
+  if [ "$mode" = host ] && [ "${stopped:-0}" = 1 ]; then pack_leftovers; fi
 }
 trap 'stopped=1; cleanup; exit 143' TERM INT
 
@@ -139,14 +145,28 @@ room() {
     flock -n 6 || return 1
     return 0
   fi
+  # While an install check runs (it holds host.lock), the light workflows leave it room: on
+  # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
+  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (3)
+  # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (12).
+  max_load="${OWNCI_MAX_LOAD:-20}"
+  max_light="${OWNCI_MAX_LIGHT:-8}"
+  exec 4> /var/lib/ci/host.lock
+  if ! flock -n 4; then
+    max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-12}"
+    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-3}"
+  else
+    flock -u 4
+  fi
+  exec 4>&-
   load="$(awk '{print int($1)}' /proc/loadavg)"
-  [ "$load" -lt "${OWNCI_MAX_LOAD:-20}" ] || return 1
+  [ "$load" -lt "$max_load" ] || return 1
   running=0
   for f in /var/lib/ci/queue/running/*; do
     [ -e "$f" ] || continue
     if kill -0 "${f##*/}" 2> /dev/null; then running=$((running + 1)); else rm -f "$f"; fi
   done
-  [ "$running" -lt "${OWNCI_MAX_LIGHT:-8}" ] || return 1
+  [ "$running" -lt "$max_light" ] || return 1
   last=/var/lib/ci/queue/light.last
   [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge 20 ] || return 1
   touch "$last"
@@ -167,6 +187,7 @@ while :; do
 done
 rm -f "$ticket"
 : > "/var/lib/ci/queue/running/$$"
+if [ "$mode" = host ]; then pack_leftovers; fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"
 
 # One run of a workflow on the machine at a time. act names a job's container after the
