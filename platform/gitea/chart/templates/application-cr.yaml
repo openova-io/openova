@@ -14,7 +14,7 @@ never re-rendering — the install already belongs to the slot HR.
 
 This chart has NO _helpers.tpl, so the house labels are inlined here,
 matching the literal label blocks the chart's other resources hand-write
-(e.g. templates/admin-secret.yaml). NOTE: .Release.Namespace is the gitea
+(e.g. templates/cnpg-cluster.yaml). NOTE: .Release.Namespace is the gitea
 APP install namespace (the slot's targetNamespace: gitea), distinct from
 .Values.postgres.cluster.namespace (the CNPG namespace) the DB resources
 use — the CR anchors the app, so .Release.Namespace is correct.

@@ -36,8 +36,11 @@ trap 'rm -rf "${tmpdir}"' EXIT
 "$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works --api-versions "external-secrets.io/v1beta1" 2>/dev/null > "${tmpdir}/default.yaml"
 "$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works 2>/dev/null > "${tmpdir}/no-eso-crd.yaml"
 
+# Scoped to the SSO ExternalSecret: the admin credential's ExternalSecret of
+# platform/secrets-lib (SEC-233) renders without that check.
 echo "[g117-5-sso-tier1] Case 0 (#2988): ExternalSecret omitted when ESO CRD absent"
-if grep -q "kind: ExternalSecret" "${tmpdir}/no-eso-crd.yaml"; then
+grep -q "^kind: Deployment" "${tmpdir}/no-eso-crd.yaml" || { echo "FAIL: the render without the ESO CRD is empty" >&2; exit 1; }
+if awk '/^kind: ExternalSecret$/{k=1;next} k&&/^  name: gitea-oauth-source-credentials$/{print "x"} /^---$/{k=0}' "${tmpdir}/no-eso-crd.yaml" | grep -q x; then
   echo "FAIL: ExternalSecret rendered without external-secrets.io/v1beta1 — #2988 guard regressed" >&2; exit 1
 fi
 echo "  PASS"

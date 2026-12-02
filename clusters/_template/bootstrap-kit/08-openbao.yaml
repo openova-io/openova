@@ -343,9 +343,11 @@ spec:
       # the admin password (synced, seeded) of slot 09 are declared shared;
       # no Job of bp-keycloak logs in at a peer either (the library's
       # pushToPeers: the primary writes its own store, a PushSecret carries the
-      # admin password to the peers). The kit's other mounted value
+      # admin password to the peers). gitea (SEC-233): the admin credential
+      # (synced, seeded) of slot 10 is declared shared and passes pushToPeers
+      # the same way. The kit's other mounted value
       # (org-services jwt-refresh-secret) is not shared.
-      birthNamespaces: [chargeback, keycloak]
+      birthNamespaces: [chargeback, gitea, keycloak]
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its

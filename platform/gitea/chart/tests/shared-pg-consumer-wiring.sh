@@ -15,8 +15,9 @@
 #     point the password secretKeyRef + DB host at the shared engine.
 #
 # Cases:
-#   1. own-cluster (default): bundled CNPG Cluster present; sync Job present;
-#      PASSWD env reads gitea-pg-app; DB host is gitea-pg-rw.gitea.
+#   1. own-cluster (default): bundled CNPG Cluster present; no sync Job and no
+#      Secret gitea-database-secret (SEC-233: nothing in the namespace reads
+#      them); PASSWD env reads gitea-pg-app; DB host is gitea-pg-rw.gitea.
 #   2. SHARED (postgres.cluster.enabled=false + slot seams): NO bundled
 #      CNPG Cluster; NO sync Job; NO placeholder gitea-database-secret;
 #      PASSWD env reads the reflected gitea-database-secret; DB host is the
@@ -36,14 +37,17 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
 # ── Case 1: own-cluster (default) ───────────────────────────────────────
-echo "[shared-pg] Case 1: own-cluster default → bundled CNPG + sync Job + gitea-pg-app"
+echo "[shared-pg] Case 1: own-cluster default → bundled CNPG + gitea-pg-app, no sync Job, no gitea-database-secret"
 "$helm" template smoke "$chart_dir" --api-versions postgresql.cnpg.io/v1 \
   > "$tmp/own.yaml" 2> "$tmp/own.err" || { cat "$tmp/own.err" >&2; fail "own-cluster render errored"; }
 
 [ "$(grep -cE '^kind: Cluster$' "$tmp/own.yaml")" -eq 1 ] \
   || fail "own-cluster: expected 1 bundled CNPG Cluster"
 grep -q 'name: gitea-database-secret-sync$' "$tmp/own.yaml" \
-  || fail "own-cluster: sync Job missing"
+  && fail "own-cluster: the sync Job renders, but nothing reads gitea-database-secret (SEC-233)" || true
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: gitea-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/own.yaml" | grep -q x; then
+  fail "own-cluster: a Secret gitea-database-secret renders, but nothing reads it (SEC-233)"
+fi
 # PASSWD env reads gitea-pg-app
 grep -A4 'name: GITEA__database__PASSWD' "$tmp/own.yaml" | grep -q 'name: gitea-pg-app' \
   || fail "own-cluster: PASSWD env must read gitea-pg-app"
