@@ -10,7 +10,7 @@ import (
 // which listmonk ignores) and an initContainer that bootstraps the schema.
 func TestListmonkManifestShape(t *testing.T) {
 	g := &ManifestGenerator{BasePath: "clusters/contabo-mkt/tenants"}
-	files := g.GenerateAllWithPassword("e2etest", "flexi", []string{"listmonk"}, "deadbeef")
+	files := g.GenerateAll("e2etest", "flexi", []string{"listmonk"})
 
 	var manifest string
 	for path, content := range files {
@@ -33,7 +33,7 @@ func TestListmonkManifestShape(t *testing.T) {
 		"LISTMONK_db__ssl_mode",
 		`value: "postgres"`,       // host
 		`value: "db_listmonk"`,    // database
-		`value: "deadbeef"`,       // password
+		"LISTMONK_db__password=db-password", // password: from the mounted file (SEC-214)
 		"initContainers",          // schema bootstrap
 		"listmonk-init",           // init container name
 		"--install --yes",         // listmonk install flag

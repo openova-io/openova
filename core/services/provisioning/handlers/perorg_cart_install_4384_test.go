@@ -121,6 +121,11 @@ func TestApplyTenantChangePerOrg_CommitsToPerOrgRepo_4384(t *testing.T) {
 		if rq.Method == http.MethodGet && strings.HasSuffix(rq.Path, "/git/trees/") {
 			t.Errorf("regression: empty-SHA tree path hit (%s) — the live 404", rq.Path)
 		}
+		// SEC-214: the database password is never read back from Git (the
+		// tree no longer holds it); nothing reads a db-* file of the apps tree.
+		if rq.Method == http.MethodGet && strings.Contains(rq.Path, "/contents/"+gitops.PerOrgAppsDir+"/db-") {
+			t.Errorf("regression: read %s back from Git — the database password is a mounted file, never a value in the tree (SEC-214)", rq.Path)
+		}
 		// Any write to the GLOBAL openova/openova repo is the wrong target.
 		if strings.Contains(rq.Path, "/repos/openova/openova/contents") {
 			t.Errorf("regression: committed to GLOBAL openova/openova repo (#4384 wrong target): %s", rq.Path)
@@ -152,8 +157,24 @@ func TestApplyTenantChangePerOrg_CommitsToPerOrgRepo_4384(t *testing.T) {
 	if payload.Branch != "main" {
 		t.Errorf("batch branch = %q, want main", payload.Branch)
 	}
-	var sawWordpress, sawKust bool
+	var sawWordpress, sawKust, sawSecrets, sawHostKust bool
 	for _, f := range payload.Files {
+		// SEC-214: the birth Job and SecretProviderClass org-db of the
+		// database password land in host-apps, and its index lists them.
+		if f.Path == gitops.PerOrgHostAppsDir+"/"+gitops.OrgInjectionDoc {
+			sawSecrets = true
+			dec, _ := base64.StdEncoding.DecodeString(f.Content)
+			if !strings.Contains(string(dec), "kind: SecretProviderClass") || !strings.Contains(string(dec), "kind: Job") {
+				t.Errorf("%s lacks the birth Job or the SecretProviderClass:\n%s", f.Path, dec)
+			}
+		}
+		if f.Path == gitops.PerOrgHostAppsDir+"/kustomization.yaml" {
+			sawHostKust = true
+			dec, _ := base64.StdEncoding.DecodeString(f.Content)
+			if !strings.Contains(string(dec), "\n  - "+gitops.OrgInjectionDoc+"\n") {
+				t.Errorf("host-apps kustomization does not list %s, so the pods' SecretProviderClass is never applied:\n%s", gitops.OrgInjectionDoc, dec)
+			}
+		}
 		if f.Path == "vcluster/apps/app-wordpress.yaml" {
 			sawWordpress = true
 			dec, _ := base64.StdEncoding.DecodeString(f.Content)
@@ -184,6 +205,9 @@ func TestApplyTenantChangePerOrg_CommitsToPerOrgRepo_4384(t *testing.T) {
 	}
 	if !sawKust {
 		t.Errorf("batch did NOT carry the merged vcluster/apps/kustomization.yaml")
+	}
+	if !sawSecrets || !sawHostKust {
+		t.Errorf("batch carried %s: %v, the host-apps kustomization: %v — want both (SEC-214)", gitops.OrgInjectionDoc, sawSecrets, sawHostKust)
 	}
 }
 

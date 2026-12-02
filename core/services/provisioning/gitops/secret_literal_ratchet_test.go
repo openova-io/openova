@@ -14,15 +14,16 @@ import (
 // commits to Git. The count may only fall.
 //
 // The test renders every catalogue Application, one per cart, for every plan,
-// with the password argument set to ratchetSentinel. It renders two trees:
+// with the password argument of GenerateAllWithAppConfigs set to
+// ratchetSentinel. Its paths start with "legacy-tree/ratchet/". It renders:
 //
-//   - the per-Organization tree (GeneratePerOrgAppsTree). Its paths start
-//     with "vcluster/".
-//   - the legacy tree with the two-region database pair switched on
-//     (GenerateAllWithAppConfigs with the postgres options
+//   - the single-cluster databases (no app configuration), the renderers the
+//     per-Organization tree is cut from (GeneratePerOrgAppsTree takes no
+//     password since SEC-214: its apps and databases read the value as a
+//     mounted file, so the argument here must reach no file);
+//   - the two-region database pair switched on (the postgres options
 //     active_hot_standby, primary_region and replica_region), for every
-//     Application that needs PostgreSQL. Its paths start with
-//     "legacy-tree/ratchet/".
+//     Application that needs PostgreSQL.
 //
 // For each output file it counts the lines that hold the sentinel and keeps
 // the highest count seen over all renders. Files with no such line are not
@@ -133,7 +134,7 @@ func ratchetMeasure(t *testing.T) map[string]int {
 	rendered := 0
 	for _, plan := range ratchetPlans {
 		for _, app := range apps {
-			files, _ := g.GeneratePerOrgAppsTree("ratchet", plan, []string{app}, ratchetSentinel)
+			files := g.GenerateAllWithAppConfigs("ratchet", plan, []string{app}, ratchetSentinel, nil)
 			rendered += len(files)
 			record(files)
 			if GetAppSpec(app).NeedsDB != "postgres" {

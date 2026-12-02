@@ -101,7 +101,7 @@ func TestGeneratePerOrgHostAppRoutes_EveryPlan_EmitsRoute(t *testing.T) {
 	const routeFile = PerOrgHostAppsDir + "/app-wordpress-hostroute.yaml"
 	want := ""
 	for _, plan := range []string{"s", "free", "", "m"} {
-		if treeFiles, _ := g.GeneratePerOrgAppsTree("hostorg", plan, []string{"wordpress"}, "pw"); len(treeFiles) == 0 {
+		if treeFiles, _ := g.GeneratePerOrgAppsTree("hostorg", plan, []string{"wordpress"}); len(treeFiles) == 0 {
 			t.Fatalf("control failed: plan=%q rendered no per-Org tree, so the route assertion below would say nothing about that plan", plan)
 		}
 		files, docs := g.GeneratePerOrgHostAppRoutes("hostorg", []string{"wordpress"})

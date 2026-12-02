@@ -42,7 +42,7 @@ func TestPerOrgAppsTree_5423_VclusterTierKeepsFluxDocsOutOfTheKubeconfigTargeted
 
 	t.Run("plan m routes HR apps to host-apps", func(t *testing.T) {
 		g := NewManifestGenerator("clusters/sov/org-tenants")
-		files, appDocs := g.GeneratePerOrgAppsTree("acmex", "m", cart, "pw123")
+		files, appDocs := g.GeneratePerOrgAppsTree("acmex", "m", cart)
 
 		for path, content := range files {
 			if !strings.HasPrefix(path, PerOrgAppsDir+"/") {
@@ -87,7 +87,9 @@ func TestPerOrgAppsTree_5423_VclusterTierKeepsFluxDocsOutOfTheKubeconfigTargeted
 		// two lists against each other: it went red when the openclaw⇒newapi
 		// dependency closure (UAT row 225) legitimately added a third doc to
 		// BOTH sides, which is the drift this guard exists to permit.
-		hostDocs := PerOrgHostHelmReleaseAppDocs(cart)
+		// The index is what consumer.go unions: the HelmRelease docs and, since
+		// SEC-214, the secrets birth doc of a cart with a database app.
+		hostDocs := append(PerOrgHostHelmReleaseAppDocs(cart), PerOrgHostSecretDocs(cart)...)
 		want := []string{}
 		for path := range files {
 			if name, ok := strings.CutPrefix(path, PerOrgHostAppsDir+"/"); ok {
@@ -100,7 +102,7 @@ func TestPerOrgAppsTree_5423_VclusterTierKeepsFluxDocsOutOfTheKubeconfigTargeted
 			t.Fatalf("control failed: no files rendered under %s, so the index comparison below would pass on nothing", PerOrgHostAppsDir)
 		}
 		if strings.Join(hostDocs, ",") != strings.Join(want, ",") {
-			t.Errorf("PerOrgHostHelmReleaseAppDocs = %v, but host-apps holds %v — the file set and the index set must not drift", hostDocs, want)
+			t.Errorf("PerOrgHostHelmReleaseAppDocs + PerOrgHostSecretDocs = %v, but host-apps holds %v — the file set and the index set must not drift", hostDocs, want)
 		}
 	})
 
@@ -110,7 +112,7 @@ func TestPerOrgAppsTree_5423_VclusterTierKeepsFluxDocsOutOfTheKubeconfigTargeted
 	t.Run("plans s/free/empty re-root HR apps exactly like m", func(t *testing.T) {
 		for _, plan := range []string{"s", "free", ""} {
 			g := NewManifestGenerator("clusters/sov/org-tenants")
-			files, appDocs := g.GeneratePerOrgAppsTree("acmex", plan, cart, "pw123")
+			files, appDocs := g.GeneratePerOrgAppsTree("acmex", plan, cart)
 
 			for _, want := range []string{"app-openclaw.yaml", "app-stalwart-mail.yaml"} {
 				if _, ok := files[PerOrgHostAppsDir+"/"+want]; !ok {

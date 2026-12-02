@@ -136,7 +136,7 @@ func TestEveryPlanIsVclusterBacked_NoTierGate(t *testing.T) {
 
 			// 3. The per-Org tree re-roots the HR docs into host-apps and
 			//    keeps them out of the apps index (#5423, now for every plan).
-			files, appDocs := g.GeneratePerOrgAppsTree(slug, plan, cart, "pw")
+			files, appDocs := g.GeneratePerOrgAppsTree(slug, plan, cart)
 			for _, a := range hrApps {
 				name := "app-" + a + ".yaml"
 				if _, ok := files[PerOrgHostAppsDir+"/"+name]; !ok {
