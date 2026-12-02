@@ -238,7 +238,8 @@ Shared Secrets of a multi-region topology — the SAME bytes in every region:
                    WordPress DB owner, used by `bootstrap.{initdb,pg_basebackup}.secret`.
                    The role password lives in the replicated database, so every
                    region must hold the same password or WordPress cannot log in
-                   after a primary move.
+                   after a primary move. Since SEC-213 it is the store value of
+                   `bp-wordpress-tenant.dbOwner` in every mode, one region too.
 */}}
 {{- define "bp-wordpress-tenant.replicationCASecret" -}}
 {{- dig "topology" "sharedSecrets" "replicationCA" "" (.Values.database | toJson | fromJson) | default (printf "%s-replication-ca" (include "bp-wordpress-tenant.cnpgBase" .)) -}}
@@ -268,18 +269,46 @@ operator left `database.cluster.namespace` empty.
 {{- end -}}
 
 {{/*
-DB password Secret the runtime + hook Jobs read (key `password`).
-  - single-region: the CNPG-emitted `<cluster>-app` Secret (#4936 — bound
-    directly, no reflector mirror).
-  - multi-region:  the shared `appCredentials` Secret (identical in every
-    region; CNPG uses it as the owner password at bootstrap).
+The database owner password (SEC-213): one value of the secret store, through
+platform/secrets-lib (templates/generated-secrets.yaml). JSON {name, path,
+secrets}:
+  name     the value's name and the name of the Secret the database operator
+           reads (appCredentials): the PAIR identity, the same in every
+           region and one per Application, so two Applications in one
+           Organization namespace never share it;
+  path     where the CSI driver reads the copy the WordPress pods mount,
+           mounted/data/<ns>/sa/<service account>/<name>/e<epoch>;
+  secrets  the generatedSecrets map of the library: a synced value (class U
+           register entry wordpress-db-owner until SEC-290), seeded from the
+           Secret that holds it today (one region: CNPG's own <cluster>-app;
+           several: the shared appCredentials Secret), with the Secret type
+           and keys the database operator reads, and one mounted copy for the
+           service account of the WordPress pods and Jobs.
+The Secret must sit where the pods mount the copy: a database namespace other
+than the release's fails the render. A pair of several regions is first held
+to validatePromotion, which cnpg-cluster.yaml renders after this template, so
+a continuum pair still fails with the Continuum-visibility reason.
 */}}
-{{- define "bp-wordpress-tenant.cnpgAppSecret" -}}
-{{- if include "bp-wordpress-tenant.multiRegion" . -}}
-{{- include "bp-wordpress-tenant.appCredentialsSecret" . -}}
-{{- else -}}
-{{- printf "%s-app" (include "bp-wordpress-tenant.cnpgSelfName" .) -}}
+{{- define "bp-wordpress-tenant.dbOwner" -}}
+{{- $ns := include "bp-wordpress-tenant.cnpgNamespace" . -}}
+{{- if ne $ns .Release.Namespace -}}
+{{- if include "bp-wordpress-tenant.multiRegion" . }}{{ include "bp-wordpress-tenant.validatePromotion" . }}{{ end -}}
+{{- fail (printf "database.cluster.namespace=%q is not the release's namespace %q: the database owner password is a value of the release's namespace (SEC-213), which the WordPress pods mount and the database operator reads there" $ns .Release.Namespace) -}}
 {{- end -}}
+{{- $name := include "bp-wordpress-tenant.appCredentialsSecret" . -}}
+{{- $sa := include "bp-wordpress-tenant.serviceAccountName" . -}}
+{{- $o := .Values.database.ownerPassword | default dict -}}
+{{- $epoch := int ($o.epoch | default 1) -}}
+{{- $seed := printf "%s-app" (include "bp-wordpress-tenant.cnpgSelfName" .) -}}
+{{- if include "bp-wordpress-tenant.multiRegion" . }}{{ $seed = $name }}{{ end -}}
+{{- $tpl := dict "type" "kubernetes.io/basic-auth" "labels" (dict "cnpg.io/reload" "true") "data" (dict "username" (toString (.Values.database.cluster.owner | default "wordpress")) "password" "{{ .password }}") -}}
+{{- $value := dict "delivery" "synced" "registerId" "wordpress-db-owner" "epoch" $epoch "length" 32 "symbols" 0 "seedFrom" (dict "name" $seed "key" "password") "template" $tpl "mountedCopies" (list (dict "serviceAccount" $sa)) -}}
+{{- dict "name" $name "path" (printf "mounted/data/%s/sa/%s/%s/e%d" $ns $sa $name $epoch) "secrets" (dict $name $value) | toJson -}}
+{{- end -}}
+
+{{/* The mount of the database owner password in a WordPress pod or Job (SEC-213). */}}
+{{- define "bp-wordpress-tenant.dbPasswordFile" -}}
+/var/run/secrets/openova/db-password
 {{- end -}}
 
 {{/*

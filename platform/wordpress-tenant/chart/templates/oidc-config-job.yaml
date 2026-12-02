@@ -83,6 +83,9 @@ spec:
         catalyst.openova.io/blueprint: bp-wordpress-tenant
     spec:
       restartPolicy: OnFailure
+      # SEC-213: the service account of the WordPress pods, the one the mounted
+      # copy of the database owner password is written for.
+      serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
       # #6311: this Job's MAIN container runs the PUBLIC dockerhub
       # `wordpress:cli-*` image, but its `wp-artifacts` initContainer runs the
@@ -222,13 +225,6 @@ spec:
               value: {{ .Values.database.cluster.database | default "wordpress" | quote }}
             - name: WORDPRESS_DB_USER
               value: {{ .Values.database.cluster.owner | default "wordpress" | quote }}
-            - name: WORDPRESS_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  # #4936: read the password DIRECTLY from the CNPG-generated
-                  # `<cluster>-app` Secret (no reflector-mirror indirection).
-                  name: {{ include "bp-wordpress-tenant.cnpgAppSecret" . }}
-                  key: password
             - name: WP_SITE_URL
               value: "https://{{ include "bp-wordpress-tenant.ingressHost" . }}"
             - name: WP_DEFAULT_THEME
@@ -282,6 +278,16 @@ spec:
               # plugin settings + admin user persist in POSTGRES, not on the
               # PVC, so an ephemeral wp-content is correct; we only need the
               # pg4wp db.php drop-in for Postgres connectivity, seeded below.
+              # SEC-213, route 1: the database owner password is the mounted
+              # file, read here into this script's own environment (never
+              # an env value of the pod): wp-config.php and the probe of step 2
+              # read WORDPRESS_DB_PASSWORD as before.
+              WORDPRESS_DB_PASSWORD="$(cat {{ include "bp-wordpress-tenant.dbPasswordFile" . }})" || WORDPRESS_DB_PASSWORD=""
+              if [ -z "${WORDPRESS_DB_PASSWORD}" ]; then
+                echo "[oidc-config] FATAL: the database password file {{ include "bp-wordpress-tenant.dbPasswordFile" . }} is not mounted or empty" >&2
+                exit 1
+              fi
+              export WORDPRESS_DB_PASSWORD
               cd /var/www/html
 
               # 0. Verify the pg4wp Postgres adapter drop-in is present.
@@ -532,6 +538,9 @@ spec:
               mountPath: /var/www/html
             - name: wp-content
               mountPath: /var/www/html/wp-content
+            - name: db-password
+              mountPath: {{ dir (include "bp-wordpress-tenant.dbPasswordFile" .) }}
+              readOnly: true
           resources:
             requests:
               cpu: 50m
@@ -562,4 +571,11 @@ spec:
           emptyDir: {}
         - name: wp-content
           emptyDir: {}
+        # SEC-213: the database owner password (templates/generated-secrets.yaml).
+        - name: db-password
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ printf "%s-db-password" (include "bp-wordpress-tenant.fullname" .) }}
 {{- end }}
