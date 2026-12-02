@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T08:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T08:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
 | 2026-12-02T07:50 | [#9466](https://github.com/openova-io/openova/pull/9466) | #7087 | docs(ledger): plan update |
 | 2026-12-02T05:51 | [#9462](https://github.com/openova-io/openova/pull/9462) | #7087 | docs(ledger): plan update |
 | 2026-12-02T08:17 | [#9461](https://github.com/openova-io/openova/pull/9461) | #9432 | feat(commerce): catalyst-api commits and serves the offer (B |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
 | 2026-12-01T04:19 | [#9414](https://github.com/openova-io/openova/pull/9414) | ci: a failed chart dependency download is retried and no lon |  |
 | 2026-12-01T02:15 | [#9413](https://github.com/openova-io/openova/pull/9413) | #9411 | chore: remove kubectl and helm from the API image (CTL-032) |
-| 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
 
 ---
 
