@@ -19,10 +19,12 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -34,6 +36,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -97,6 +100,7 @@ func newOrgDeleteCascadeHarness(t *testing.T) (*Handler, *dynamicfake.FakeDynami
 	h.SetSovereignDepsFactory(func() (*sovereignDeps, error) {
 		return &sovereignDeps{core: nil, dyn: dyn}, nil
 	})
+	wireOrgFluxSim(t, h, dyn)
 	return h, dyn, &mu, &steps
 }
 
@@ -215,3 +219,119 @@ func TestDeleteOrganization_CRAlreadyGoneIsIdempotent(t *testing.T) {
 	}
 }
 
+
+// TestDeleteOrganization_DeletesTheFileAndAnswersItsChange is CTL-180: the
+// DELETE deletes the Organization's file of the fleet repository, Flux prunes
+// the Organization, and the 204 names the change in Catalyst-Change-Id.
+func TestDeleteOrganization_DeletesTheFileAndAnswersItsChange(t *testing.T) {
+	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
+	rec := seedOrgRecordAndCR(t, h, dyn, "fileprobe")
+	sim := orgSim(t, h)
+	if sim.orgFile(t, "fileprobe") == nil {
+		t.Fatal("precondition: the adoption wrote no file for the seeded Organization")
+	}
+
+	w := deleteOrgViaHandler(t, h, rec.OrganizationID)
+	ids := sim.changeIDs("Delete Organization fileprobe\n")
+	if w.Code != http.StatusNoContent || len(ids) != 1 || w.Header().Get("Catalyst-Change-Id") != ids[0] {
+		t.Fatalf("delete: %d, Catalyst-Change-Id %q, delete commits %v; want 204 naming the one delete commit", w.Code, w.Header().Get("Catalyst-Change-Id"), ids)
+	}
+	if sim.orgFile(t, "fileprobe") != nil {
+		t.Fatal("the file of the Organization survived the DELETE")
+	}
+	if _, err := dyn.Resource(organizationGVR()).Get(context.Background(), "fileprobe", metav1.GetOptions{}); !apierrors.IsNotFound(err) {
+		t.Fatalf("the Organization was not pruned: %v", err)
+	}
+	if got, _ := h.orgTenantDeps.Store.Get(rec.OrganizationID); got.State != store.STSDeleted {
+		t.Fatalf("record state %q; want deleted", got.State)
+	}
+}
+
+// The organization-controller's finalizers hold the pruned Organization
+// while it is torn down: marked for deletion within the sync wait is 204.
+// Not pruned within it is 202 with the change, the teardown done.
+func TestDeleteOrganization_AnswersOnceFluxMarksItAnd202Before(t *testing.T) {
+	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
+	held := seedOrgRecordAndCR(t, h, dyn, "heldprobe")
+	sim := orgSim(t, h)
+	sim.hold = true
+	if w := deleteOrgViaHandler(t, h, held.OrganizationID); w.Code != http.StatusNoContent {
+		t.Fatalf("delete held by the finalizers: want 204 got %d %s", w.Code, w.Body.String())
+	}
+	sim.hold, sim.off = false, true
+	late := seedOrgRecordAndCR(t, h, dyn, "lateprobe")
+	putOrgFile(t, sim, "lateprobe", dyn) // seeded after the adoption at start
+	w := deleteOrgViaHandler(t, h, late.OrganizationID)
+	var body struct {
+		ChangeID string `json:"changeId"`
+		State    string `json:"state"`
+		Repo     string `json:"repo"`
+		Targets  []struct {
+			Path string `json:"path"`
+			Op   string `json:"op"`
+		} `json:"targets"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	ids := sim.changeIDs("Delete Organization lateprobe\n")
+	if w.Code != http.StatusAccepted || len(ids) != 1 || body.ChangeID != ids[0] || w.Header().Get("Catalyst-Change-Id") != ids[0] ||
+		body.State != intent.StateCommitted || body.Repo != "openova/sovereign-regions" || len(body.Targets) != 1 ||
+		body.Targets[0].Path != intent.OrganizationPath(orgSimFQDN, "lateprobe") || body.Targets[0].Op != "delete" {
+		t.Fatalf("delete not pruned in time: %d %s (commits %v); want 202 with the change", w.Code, w.Body.String(), ids)
+	}
+}
+
+// putOrgFile writes the file of the live Organization slug of dyn without a
+// commit, as the adoption at start did for an Organization seeded before it.
+func putOrgFile(t *testing.T, sim *orgFluxSim, slug string, dyn *dynamicfake.FakeDynamicClient) {
+	t.Helper()
+	live, err := dyn.Resource(organizationGVR()).Get(context.Background(), slug, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := intent.Serialize(live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sim.Put(intent.OfferRepo, intent.OrganizationPath(orgSimFQDN, slug), b)
+}
+
+// TestOrganizationRoutes_Answer503UntilTheOrganizationsAreAdopted: until the
+// live Organizations have their files, create, delete and reconcile answer
+// 503 intent-not-ready and change nothing.
+func TestOrganizationRoutes_Answer503UntilTheOrganizationsAreAdopted(t *testing.T) {
+	h, dyn, mu, steps := newOrgDeleteCascadeHarness(t)
+	rec := seedOrgRecordAndCR(t, h, dyn, "waitprobe")
+	h.SetOrganizationIntent(func(context.Context) (intent.Deps, error) { return intent.Deps{}, intent.ErrOrganizationsNotReady })
+	notReady := func(what string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"intent-not-ready"`) {
+			t.Fatalf("%s before the adoption: want 503 intent-not-ready got %d %s", what, w.Code, w.Body.String())
+		}
+	}
+	notReady("DELETE", deleteOrgViaHandler(t, h, rec.OrganizationID))
+
+	create := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+		strings.NewReader(`{"subdomain":"newprobe","admin_email":"owner@newprobe.test","domain_mode":"free-subdomain"}`))
+	cw := httptest.NewRecorder()
+	h.HandleCreateOrganization(cw, create)
+	notReady("POST", cw)
+
+	reconcile := httptest.NewRequest(http.MethodPost, "/api/v1/organizations/"+rec.OrganizationID+"/reconcile", nil)
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", rec.OrganizationID)
+	rw := httptest.NewRecorder()
+	h.HandleReconcileOrganization(rw, reconcile.WithContext(context.WithValue(reconcile.Context(), chi.RouteCtxKey, rctx)))
+	notReady("reconcile", rw)
+
+	if recs := h.orgTenantDeps.Store.List(); len(recs) != 1 || recs[0].State != store.STSDone {
+		t.Fatalf("records %+v; want only the seeded one, unchanged", recs)
+	}
+	if _, err := dyn.Resource(organizationGVR()).Get(context.Background(), "waitprobe", metav1.GetOptions{}); err != nil {
+		t.Fatalf("the Organization is gone: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*steps) != 0 {
+		t.Fatalf("the routes ran %v before the adoption", *steps)
+	}
+}

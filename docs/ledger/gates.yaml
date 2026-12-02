@@ -1211,12 +1211,13 @@ checks:
 - id: CTL-G09
   title: Organization from Git
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Organization from Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_organization_from_git.go
   delivered_by: CTL-180
 - id: CTL-G10
   title: 'Region loss: recovery within the numbers of decision record 0027'
