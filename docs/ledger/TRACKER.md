@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T10:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-02T10:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-02T09:50 | [#9479](https://github.com/openova-io/openova/pull/9479) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
 | 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
+| 2026-12-02T10:27 | [#9470](https://github.com/openova-io/openova/pull/9470) | #9383 | refactor(flux): ten-minute safety interval with a one-minute |
 | 2026-12-02T07:50 | [#9466](https://github.com/openova-io/openova/pull/9466) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:35 | [#9465](https://github.com/openova-io/openova/pull/9465) | #9435 | fix(provisioning): marketplace Organization databases and ap |
 | 2026-12-02T09:36 | [#9464](https://github.com/openova-io/openova/pull/9464) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
 | 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
 | 2026-12-01T04:23 | [#9424](https://github.com/openova-io/openova/pull/9424) | #7087 | docs(ledger): plan update |
-| 2026-12-01T03:41 | [#9419](https://github.com/openova-io/openova/pull/9419) | #9400 | fix(release): the first-party image list takes a digest pin  |
 
 ---
 
