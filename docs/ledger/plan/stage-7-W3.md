@@ -206,7 +206,7 @@ Machine operations, exemplar agents, migration, managed Kubernetes, more native 
 |---|---|---|---|
 | **AIP-201**<br>fix, 3 days | **Node preparation for the sandbox class, exactly as the spike recorded**<br>Reference-class nodes can run the sandbox runtime class | AIP-030 | stated in its ticket |
 | **AIP-202**<br>fix, 3 days | **Host-side fence: every namespace of an Organization reaches the model gateway and the tool server; callers of an agent runtime**<br>Allow rules that let every namespace of an Organization reach the replicated gateway and tool-server Services, the callers rule for an agent runtime install, and the dial rows. | AIP-170, NET-170 | stated in its ticket |
-| **AIP-203**<br>new, 5 days | **Chart platform/kagent, Blueprint file, conformance agent and check**<br>As before; the Blueprint uses depends for PostgreSQL until SVC-320 has merged, then requires. | AIP-150, AIP-170, AIP-201, AIP-202, SEC-213, SVC-160, FND-011 | Makes AIP-G08 required. |
+| **AIP-203**<br>new, 5 days | **Chart platform/kagent, Blueprint file, conformance agent and check**<br>As before; the Blueprint uses depends for PostgreSQL until SVC-320 has merged, then requires. | AIP-150, AIP-170, AIP-201, AIP-202, SEC-213, SVC-160, FND-011 | Enters AIP-G08 as expected-fail; AIP-204 makes it required. |
 
 <details><summary>Files each task of this group changes</summary>
 
