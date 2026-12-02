@@ -43,3 +43,34 @@ func TestSent(t *testing.T) {
 	}
 	s.Forget("unknown", "k") // a cluster with no value
 }
+
+// A value counts as delivered for MaxAge only: the same value recorded
+// longer ago is a change again (a destination that lost it, or a KV bucket
+// whose entries expire, receives it again), and the keys recorded longer ago
+// are dropped, so a removed cluster leaves nothing behind.
+func TestSent_MaxAge(t *testing.T) {
+	now := time.Unix(1000, 0)
+	s := Sent{MaxAge: time.Minute, Now: func() time.Time { return now }}
+	if !s.Changed("a", "sovereign/a", 80) || s.Changed("a", "sovereign/a", 80) {
+		t.Fatal("a first value must be a change and the same value at once not")
+	}
+	s.Changed("gone", "resource/x", 1) // a cluster removed after this value
+	now = now.Add(59 * time.Second)
+	if s.Changed("a", "sovereign/a", 80) {
+		t.Fatal("the same value 59s later, MaxAge 1m: Changed = true, want false")
+	}
+	now = now.Add(time.Second)
+	if !s.Changed("a", "sovereign/a", 80) {
+		t.Fatal("the same value 1m later, MaxAge 1m: Changed = false, want true (sent again)")
+	}
+	if _, ok := s.last["gone"]; ok {
+		t.Fatalf("the values of a cluster recorded 1m ago are kept: %v", s.last["gone"])
+	}
+	if s.Changed("a", "sovereign/a", 80) {
+		t.Fatal("the value sent again counts as delivered for another MaxAge")
+	}
+	var zero Sent
+	if zero.Changed("a", "k", 1); zero.Changed("a", "k", 1) {
+		t.Fatalf("the zero Sent (MaxAge %v): an equal value at once is a change", DefaultSentMaxAge)
+	}
+}

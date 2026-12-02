@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -71,5 +74,40 @@ func TestCompliance_ScoreFrameOnlyForAChangedScore(t *testing.T) {
 		if changed[id] != 1 {
 			t.Fatalf("the changed row sent the score frames %v, want one of %s", changed, id)
 		}
+	}
+}
+
+// flakyNATS fails the first fail puts, then stores each put key.
+type flakyNATS struct {
+	mu   sync.Mutex
+	fail int
+	puts []string
+}
+
+func (f *flakyNATS) Put(_ context.Context, key string, _ []byte) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail > 0 {
+		f.fail--
+		return errors.New("nats: timeout")
+	}
+	f.puts = append(f.puts, key)
+	return nil
+}
+
+// A score whose KV put failed is not counted as sent: the next publish of
+// the same score puts it again, and only then is it suppressed. Before, the
+// score counted as sent before the put and KV kept the stale value until the
+// score changed.
+func TestCompliance_FailedPutIsSentAgain(t *testing.T) {
+	pub := &flakyNATS{fail: 1}
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil, pub)
+	v := 80
+	s := Score{Scope: "sovereign", ID: "acme", Total: &v, Score: &v}
+	for range 3 {
+		c.publishScore(context.Background(), "acme", s)
+	}
+	if strings.Join(pub.puts, ",") != "sovereign.acme" {
+		t.Fatalf("a put that failed, then the same score twice: puts %v, want sovereign.acme once (the retry), then none", pub.puts)
 	}
 }

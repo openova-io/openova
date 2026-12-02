@@ -11,7 +11,8 @@
 //     again when it fires. When it starts it evaluates once what the
 //     cache of every cluster already holds.
 //   - Each evaluator emits zero or more SyntheticReport rows; the engine
-//     publishes a row only when it is new or changed, and the
+//     publishes a row only when it is new or changed (or the fanout
+//     dropped events for the aggregator since, Factory.Dropped), and the
 //     Publisher sends each on the fanout as an event of kind
 //     compliance-evaluator whose object is the report's JSON, the shape
 //     the compliance read model's evaluator adapter reads. A row of a
@@ -37,6 +38,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache/evaluators"
 )
@@ -49,7 +51,9 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 		return fmt.Errorf("nil factory")
 	}
 
-	cfg := evaluators.Config{Logger: log}
+	// Dropped: a row the fanout dropped for the aggregator is sent again at
+	// its subject's next evaluation (the engine sends a row only when it changed).
+	cfg := evaluators.Config{Logger: log, Dropped: func() uint64 { return factory.Dropped(handler.ComplianceSubscriber) }}
 
 	evals := []evaluators.Evaluator{
 		evaluators.OnPods(evaluators.NewHPAEvaluator(cfg)),
