@@ -76,7 +76,8 @@
 # catalyst-build.yaml builds it; bash scripts/local-pack.sh charts names the source of the image
 # on its last line): then Up builds the image from this tree (about three minutes on the runner),
 # never pushes it, loads it into the containerd of k3s on every machine of the pack, gives the
-# console release its tag, and passes only when every pod of catalyst-api in the primary region
+# console release its tag and its chart from the tree (the chart of the same commit wires what the
+# image reads), and passes only when every pod of catalyst-api in the primary region
 # runs it, by digest. The summary of the job names the image the API ran and its digest. A change
 # of that path itself (scripts/local-pack.sh or this file) also lists the Containerfile, so its
 # own run builds and runs the catalyst-api image of the tree.
@@ -104,11 +105,20 @@ jobs:
       # The suite image of the run in self. It is built here and never pushed.
       SELF_IMAGE: ghcr.io/openova-io/openova/conformance:local
     steps:
+      # The commit under test, the one the pack installs (COMMIT of the step Up): the head of a
+      # pull request, not its merge with main, so that the charts and the catalyst-api image read
+      # from this tree are the commit Flux installs (scripts/local-pack.sh, tree_commit). On 2
+      # December the image of the merge ran under the charts of an older head and crash-looped
+      # (pull requests 9459 and 9461). The merge with main is tested by the merge group.
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       # The changed paths are listed the way policy-chart-tests.yaml lists them: the base commit
-      # is fetched and its tree compared with HEAD, here with --no-renames so that a file moved
+      # and the merge commit (github.sha: of a pull request its merge with the base, of a merge
+      # group the checked-out commit) are fetched and their trees compared, so that the list is the
+      # change itself even when the head is behind the base, here with --no-renames so that a file moved
       # into docs/ledger/plan/ also lists the path it left. scripts/check-plan-only-change.sh
       # decides (its self-test runs in tree-guards.yaml); any exit code but 0 runs the job in
       # full. Every later step holds steps.decide.outputs.run == 'true' in its if.
@@ -117,6 +127,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MERGE_SHA: ${{ github.sha }}
           TREE_PROBE: platform/kyverno-policies/chart/Chart.yaml
           API_PROBE: products/catalyst/bootstrap/api/Containerfile
         run: |
@@ -126,7 +137,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! changed="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"; then
+          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" "$MERGE_SHA" || ! changed="$(git diff --no-renames --name-only "$BASE_SHA" "$MERGE_SHA")"; then
             echo "The changed paths could not be listed: the job runs in full."
             echo "run=true" >> "$GITHUB_OUTPUT"
           elif reason="$(printf '%s\n' "$changed" | bash scripts/check-plan-only-change.sh)"; then

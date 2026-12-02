@@ -42,7 +42,9 @@
 #            changed path is a path the image is built from (api_sources: the Containerfile
 #            API_CONTAINERFILE and every source it copies from the build context, the root of the
 #            tree, as catalyst-build.yaml builds it); otherwise the image that the chart of the
-#            console release names (images.catalystApi.tag), the one main published.
+#            console release names (images.catalystApi.tag), the one main published. When it is
+#            TREE, the console release CONSOLE_RELEASE is marked TREE too (api_chart): the image of
+#            a commit runs under the chart of that commit, which wires the environment it reads.
 # up         Writes the module inputs from the contract fixture of 1 or 2 regions (one
 #            control-plane machine per region; one worker machine in the primary region, none
 #            elsewhere) and the machine image of image above (built there when it is not yet
@@ -91,6 +93,9 @@
 #            installed from the tree (Ready where the region's core needs it; one installed
 #            before the change of source gets one forced upgrade). The verdict of each, per
 #            region, is appended to kit-charts.txt. A file named that does not exist stops up.
+#            The plan and the image are read from this tree, and the pack installs <commit>: when
+#            anything comes from the tree, up stops before the apply unless this tree is checked
+#            out at <commit> (tree_commit).
 #            The catalyst-api image of the change: when api_plan says TREE, up builds the image
 #            from this tree with API_CONTAINERFILE before the apply (api_build), named
 #            API_REPO:tree-<the first 12 hex digits of the commit of the tree> and never pushed;
@@ -881,6 +886,33 @@ api_report() {
   fi
 }
 
+# api_chart <line of api_plan>: stdin has the lines of kit_plan; stdout the same lines, except that
+# when the image comes from the tree the console release CONSOLE_RELEASE takes its chart from the
+# tree too (origin tree, because: the path that took the image from the tree). The image of a
+# commit runs under the chart of the same commit, as main ships them: the chart wires the
+# environment the image reads, and the published chart the kit pins lags main until the release
+# bot bumps the pin. On 2 December the image of a tree that exits without GITEA_ADMIN_USERNAME
+# (CTL-801) ran under bp-catalyst-platform 1.4.2537, published before the change that wires it,
+# and crash-looped for the 2400s of up (pull request 9461).
+api_chart() {
+  local origin because
+  IFS=$'\t' read -r origin because <<< "$1"
+  awk -F'\t' -v OFS='\t' -v r="$CONSOLE_RELEASE" -v o="$origin" -v b="$because" '
+    o == "tree" && $1 == r && $8 == "published" && $9 != "-" { $8 = "tree"; $10 = b }
+    { print }'
+}
+
+# tree_commit <commit>: exit 0 when the tree ROOT is checked out at <commit>, the commit the pack
+# installs (pin_flux); else 1, saying both. A chart plan and an image of the tree are read from
+# ROOT, so they must be that commit: on 2 December a pull request whose head predates CTL-801
+# installed its head while the image was built from the merge of it with main, which exits without
+# the credential that head's chart does not wire (pull request 9459).
+tree_commit() {
+  local head
+  head=$(git -C "$ROOT" rev-parse HEAD 2> /dev/null) || { echo "tree_commit: the commit of the tree $ROOT cannot be read" >&2; return 1; }
+  [ "$head" = "$1" ] || { echo "tree_commit: the tree $ROOT is at $head, not at the commit under test $1" >&2; return 1; }
+}
+
 # api_judge <Deployment json> <pods json> <ref or -> <digest or -> <required: yes|no>: whether the
 # Deployment catalyst-system/catalyst-api of a region runs the image it must. The pods are those of
 # its ReplicaSets (owner catalyst-api-<hash>) that are not being deleted. Prints one line; exit
@@ -1135,6 +1167,7 @@ cmd_charts() {
   local plan api
   plan=$(kit_plan "$ROOT" "$changed") || die "charts: the kit chart plan could not be made"
   api=$(api_plan "$ROOT" "$changed") || die "charts: the catalyst-api image plan could not be made"
+  plan=$(api_chart "$api" <<< "$plan")
   plan_report "$changed" <<< "$plan"
   api_report "$api" "$changed"
 }
@@ -1316,11 +1349,6 @@ cmd_up() {
   fi
   command -v go > /dev/null || die "go is not on PATH: up builds the session minter of $SUITE"
   mkdir -p "$DIR/tree"
-  # The kit charts of this run: the ones the change touches come from the tree (charts above).
-  kit_plan "$ROOT" "$changed" > "$DIR/kit-plan.tsv" || die "the kit chart plan could not be made"
-  awk -F'\t' '$8 == "tree"' "$DIR/kit-plan.tsv" > "$DIR/tree-charts.tsv"
-  plan_report "$changed" < "$DIR/kit-plan.tsv" > "$DIR/kit-charts.txt"
-  cat "$DIR/kit-charts.txt"
   # The catalyst-api image of this run: from the tree when the change touches a path it is built
   # from (charts above), otherwise the pinned one.
   local api api_origin api_commit="" api_ref=- api_digest=- api_ns
@@ -1328,9 +1356,21 @@ cmd_up() {
   : > "$DIR/api-tag"
   api=$(api_plan "$ROOT" "$changed") || die "the catalyst-api image plan could not be made"
   IFS=$'\t' read -r api_origin _ <<< "$api"
+  # The kit charts of this run: the ones the change touches come from the tree (charts above), and
+  # the console release too when its image does (api_chart).
+  local plan
+  plan=$(kit_plan "$ROOT" "$changed") || die "the kit chart plan could not be made"
+  api_chart "$api" <<< "$plan" > "$DIR/kit-plan.tsv"
+  awk -F'\t' '$8 == "tree"' "$DIR/kit-plan.tsv" > "$DIR/tree-charts.tsv"
+  plan_report "$changed" < "$DIR/kit-plan.tsv" > "$DIR/kit-charts.txt"
+  cat "$DIR/kit-charts.txt"
+  # What comes from the tree is read from ROOT and installed from the commit under test: one commit.
+  if [ "$api_origin" = tree ] || [ -s "$DIR/tree-charts.tsv" ]; then
+    tree_commit "$commit" || die "the tree is not the commit under test: check out $commit, the commit the pack installs, so that the charts and the catalyst-api image of the tree are that commit"
+  fi
   api_report "$api" "$changed" > "$DIR/api-image.txt"
   if [ "$api_origin" = tree ]; then
-    api_commit=$(git -C "$ROOT" rev-parse HEAD) || die "the commit of the tree $ROOT cannot be read: the catalyst-api image of the tree has no name"
+    api_commit=$commit
     api_ref="$API_REPO:tree-${api_commit:0:12}"
     api_ns=$(awk -F'\t' -v r="$CONSOLE_RELEASE" '$1 == r {print $2}' "$DIR/kit-plan.tsv")
     [ -n "$api_ns" ] || die "the kit holds no release $CONSOLE_RELEASE: nothing would run the catalyst-api image of the tree"
@@ -2472,6 +2512,30 @@ SH
   printf '%s\n' docs/ledger/plan.yaml > "$t/charts-docs"
   expect 0 "charts: ... and otherwise that it runs the pinned image" test "$(bash "${BASH_SOURCE[0]}" charts --changed "$t/charts-docs" | tail -n 1)" \
     = "catalyst-api: pinned, the image the chart of $CONSOLE_RELEASE names (no changed path is a path the image is built from)"
+
+  # The image of a commit runs under the console chart of that commit and is built from the commit
+  # the pack installs (api_chart, tree_commit; pull requests 9461 and 9459 of 2 December).
+  # ac_tree: on the real plan, the image of the tree takes the console release, and only it, from the
+  # tree, naming the path that took the image; the pinned image changes no line.
+  ac_tree() { api_chart "tree${tab}x/y.go" < "$t/real-plan" > "$t/ac-plan" || return 1
+    [ "$(awk -F'\t' -v r="$CONSOLE_RELEASE" '$1 == r {print $8 "|" $9 "|" $10}' "$t/ac-plan")" = "tree|products/catalyst/chart|x/y.go" ] \
+      && [ "$(awk -F'\t' -v r="$CONSOLE_RELEASE" '$1 != r' "$t/ac-plan")" = "$(awk -F'\t' -v r="$CONSOLE_RELEASE" '$1 != r' "$t/real-plan")" ] \
+      && [ "$(api_chart "pinned${tab}-" < "$t/real-plan")" = "$(cat "$t/real-plan")" ]; }
+  expect 0 "api_chart: the image of the tree takes the console release from the tree too, naming why; the pinned image changes nothing" ac_tree
+  ac_charts() { bash "${BASH_SOURCE[0]}" charts --changed "$t/charts-api" > "$t/ac-charts" || return 1
+    grep -q -x -F "$(printf '%-22s %-38s %s' "$CONSOLE_RELEASE" "$CONSOLE_RELEASE" "TREE ./products/catalyst/chart at the commit under test (changed: products/catalyst/bootstrap/api/internal/handler/version.go)")" "$t/ac-charts" \
+      && [ "$(grep -c ' TREE \./' "$t/ac-charts")" = 1 ] \
+      && bash "${BASH_SOURCE[0]}" charts --changed "$t/charts-docs" > "$t/ac-charts-docs" \
+      && grep -q "^$CONSOLE_RELEASE .* published $PUBLISHED_URL/$CONSOLE_RELEASE:" "$t/ac-charts-docs"; }
+  expect 0 "charts: a change of the image's paths installs the console release from the tree, and nothing else; a change of none keeps it published" ac_charts
+  expect 0 "tree_commit: the commit the tree is checked out at" tree_commit "$(git -C "$ROOT" rev-parse HEAD)"
+  expect 1 "tree_commit: any other commit is refused" tree_commit "$(printf 'a%.0s' $(seq 40))"
+  # tc_up: up with an image of the tree, at a commit that is not the tree's, stops before it writes
+  # the image plan, and so before any build or apply.
+  tc_up() { ! GHCR_USER=x GHCR_TOKEN=x LOCAL_PACK_DIR="$t/pack-tc" bash "${BASH_SOURCE[0]}" up --regions 2 --branch b \
+      --commit "$(printf 'a%.0s' $(seq 40))" --changed "$t/charts-api" > "$t/tc-up.out" 2>&1 \
+      && grep -q -F "local-pack: the tree is not the commit under test" "$t/tc-up.out" && [ ! -e "$t/pack-tc/api-image.txt" ]; }
+  expect 0 "up: an image or a chart of the tree read from a tree that is not the commit under test stops up before any build" tc_up
 
   # tree_patch with the tag of the image of the tree, rendered as Flux applies it (real_chain).
   local atag=tree-0123456789ab
