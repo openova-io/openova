@@ -138,9 +138,9 @@ spec:
       # it, any promotion of this rejoined half while the pg_basebackup stanza
       # is still rendered would mint `<instance>-app` and re-key the owner to a
       # random password (the hw307 2026-09-13 region-B shape, see
-      # replica-cluster.yaml). On this side the Secret is PRESENT (role-
-      # secrets.yaml, resource-policy keep) and canonical, so CNPG asserts the
-      # value every consumer already holds.
+      # replica-cluster.yaml). On this side the Secret is PRESENT (the
+      # ExternalSecret of role-secrets.yaml writes it from the store) and
+      # canonical, so CNPG asserts the value every consumer already holds.
       secret:
         name: {{ include "bp-postgres.primaryAppSecretName" . | quote }}
   externalClusters:
@@ -197,11 +197,12 @@ spec:
       owner: {{ (default (dict) $first).owner | default "app" | quote }}
       {{- /*
       #6016 SIDE GATE — this reference may only render where the Secret it
-      names is ALSO rendered. `secret.name` below resolves to
-      bp-postgres.roleSecretName, and role-secrets.yaml (which is the ONLY
-      producer of that object) is gated `not isReplicaSide`. Naming it on the
-      replica side therefore points CNPG at an object this chart deliberately
-      never creates there — and unlike managed.roles (a controller-level
+      names is sure to exist. `secret.name` below resolves to
+      bp-postgres.roleSecretName, and role-secrets.yaml (the ONLY producer of
+      that object) writes it on the replica side only from the value the
+      primary pushes into this region's store, and not at all without a peer
+      (SEC-231). Naming it on the replica side therefore points CNPG at an
+      object that may not exist there — and unlike managed.roles (a controller-level
       reconcile that merely reports pending), bootstrap.initdb.secret is
       POD-FATAL: CNPG projects it into the initdb Job as
       `APP_USERNAME <- secretKeyRef{name: <roleSecret>, key: username}` with

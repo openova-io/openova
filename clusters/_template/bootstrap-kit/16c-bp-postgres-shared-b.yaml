@@ -64,6 +64,15 @@ spec:
       namespace: flux-system
     - name: bp-reflector
       namespace: flux-system
+    # SEC-231: the chart renders External Secrets objects of
+    # platform/secrets-lib (the SecretStore, the ExternalSecrets of the role
+    # and hub Secrets, and in the primary of several regions the PushSecrets
+    # into the peer stores of this release). Their kinds come from
+    # bp-external-secrets (slot 15); slot 15a waits for both. No cycle: 15a's
+    # chain (bp-external-secrets, bp-openbao, and theirs) never reaches
+    # bp-postgres.
+    - name: bp-external-secrets-stores
+      namespace: flux-system
   chart:
     spec:
       chart: bp-postgres
@@ -296,6 +305,25 @@ spec:
         # [hw228-me-east-b]. Only consumed in active-hot-standby; DEFAULT [] →
         # singleton renders NO CiliumNetworkPolicy (byte-identical default).
         crossRegionPeerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
+    # SEC-231: where the role passwords are born. The regions hold one
+    # database, so each role password is one value in every region: the
+    # primary births it in its own store and the library's PushSecret
+    # <role Secret>-e<epoch> writes it into each peer's store; a secondary
+    # reads it there and births nothing (bp-postgres.secretRegions, the
+    # library's pushToPeers). No Job logs in at a peer: its OpenBao is reached
+    # over the cluster mesh alone, which the parent connects after the
+    # primary's kit is Ready. The same registry inputs slot 15a gives
+    # bp-external-secrets-stores, which names the peer stores from them.
+    # MUST stay quoted: SOVEREIGN_REGIONS_JSON is a JSON array string.
+    secretRegions:
+      selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+      regions: '${SOVEREIGN_REGIONS_JSON:-}'
+    # SEC-231: slot 16a's release renders the reader of namespace shared-data
+    # (ServiceAccount eso-reader, SecretStore openbao), one per namespace:
+    # Helm refuses an object another release owns. This release's
+    # ExternalSecrets read that store.
+    rolePasswords:
+      namespaceStores: false
     databases:
       # grafana — FLIPPED (see header). The extraData keys are grafana's
       # native GF_DATABASE_* env contract; GF_DATABASE_HOST carries

@@ -864,6 +864,11 @@ dependencies:
   - name: topology-lib
     version: "0.1.0"
     repository: "file://../../topology-lib/chart"
+  # SEC-231: the role passwords are generatedSecrets of the library
+  # (templates/role-secrets.yaml).
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
 
 # No upstream Helm chart — every byte is Catalyst-authored on top of the
 # CNPG CRDs that bp-cnpg installs (bp-cnpg is a hard dependency declared

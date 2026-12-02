@@ -38,6 +38,22 @@ cd "$CHART_DIR"
 
 fail() { echo "FAIL: $1" >&2; exit 1; }
 
+# SEC-231: no document of kind Secret renders; every role and hub Secret is the
+# target of an ExternalSecret of platform/secrets-lib (templates/role-secrets.yaml,
+# its own cases in tests/role-passwords-store.sh). These read a render one
+# document at a time with the yq of the release (v4.44.3), plain selections only.
+# es_names <file>: the names of the ExternalSecrets, one per line.
+es_names() { yq e -N 'select(.kind == "ExternalSecret") | .metadata.name' "$1"; }
+# es_count <file>: how many ExternalSecrets the render holds.
+es_count() { local n; n="$(es_names "$1")" || return 1; printf '%s\n' "$n" | grep -c . || true; }
+# es_get <file> <name> <path>: one field of ExternalSecret <name> ("null" when absent).
+es_get() { N="$2" yq e -N "select(.kind == \"ExternalSecret\" and .metadata.name == strenv(N)) | $3" "$1"; }
+# es_types <file>: the target type of each ExternalSecret, one per line.
+es_types() { yq e -N 'select(.kind == "ExternalSecret") | .spec.target.template.type' "$1"; }
+# es_where <file> <path> <value>: how many ExternalSecrets have <path> equal to <value>.
+es_where() { local v; v="$(V="$3" yq e -N "select(.kind == \"ExternalSecret\" and $2 == strenv(V)) | .metadata.name" "$1")" || return 1; printf '%s\n' "$v" | grep -c . || true; }
+PW='{{ .password }}'
+
 # ── Case 1: cold install (no CRD) → zero resources ───────────────
 echo "[render] Case 1: no CNPG CRD → ZERO resources (Capabilities gate)"
 helm template smoke . > "$TMP/cold.yaml" 2> "$TMP/cold.err" || {
@@ -76,10 +92,14 @@ role_count=$(grep -cE '^      - name: "(harbor|gitea)"$' "$TMP/shared.yaml" || t
 
 [ "$cluster_count" -eq 1 ] || fail "expected 1 Cluster, got $cluster_count"
 [ "$db_count" -eq 2 ]      || fail "expected 2 Databases, got $db_count"
-# 0.1.3 (#3285): 2 hub connection Secrets + 2 chart-minted role-password
-# Secrets (CNPG never creates managed-role secrets — proven live hw130).
-[ "$secret_count" -eq 4 ]  || fail "expected 4 Secrets (2 hub + 2 role-password), got $secret_count"
-basic_auth_count=$(grep -cE '^type: kubernetes.io/basic-auth$' "$TMP/shared.yaml" || true)
+# 0.1.3 (#3285): 2 hub connection Secrets + 2 role-password Secrets (CNPG
+# never creates managed-role secrets — proven live hw130). SEC-231: each is
+# the target of an ExternalSecret; no Secret document renders.
+[ "$secret_count" -eq 0 ]  || fail "SEC-231: expected no Secret document (each is written by an ExternalSecret), got $secret_count"
+es_total=$(es_count "$TMP/shared.yaml")
+[ "$es_total" -eq 4 ]      || fail "expected 4 ExternalSecrets (2 hub + 2 role-password), got $es_total"
+types=$(es_types "$TMP/shared.yaml")
+basic_auth_count=$(printf '%s\n' "$types" | grep -cxF 'kubernetes.io/basic-auth' || true)
 [ "$basic_auth_count" -eq 2 ] || fail "expected 2 basic-auth role Secrets, got $basic_auth_count"
 [ "$role_count" -eq 2 ]    || fail "expected 2 managed roles, got $role_count"
 
@@ -98,27 +118,27 @@ grep -q 'owner: "gitea"'  "$TMP/shared.yaml" || fail "gitea owner missing"
 echo "[render] Case 3b: #3283 — every reflected Secret in shared-data (push-source), none in gitea/harbor"
 # Extract the namespace of every Secret. The shared.values namespace is
 # shared-data; assert all reflected connection Secrets carry it.
-# 0.1.4: namespaces render quoted; 4 Secrets live in shared-data (2 role-password + 2 hub).
-secret_ns_in_shared=$(awk '/^kind: Secret$/{s=1} s&&/^  namespace: "?shared-data"?$/{c++} /^---$/{s=0} END{print c+0}' "$TMP/shared.yaml")
+# 0.1.4: namespaces render quoted; 4 Secrets live in shared-data (2 role-password
+# + 2 hub). SEC-231: their ExternalSecrets, each writing its Secret in its own namespace.
+secret_ns_in_shared=$(es_where "$TMP/shared.yaml" '.metadata.namespace' shared-data)
 [ "$secret_ns_in_shared" -eq 4 ] || fail "#3283: expected 4 Secrets in shared-data (2 role + 2 hub), got $secret_ns_in_shared"
 # NO Secret may target the consumer namespaces directly — that is the bug.
 if grep -E '^  namespace: "?(gitea|harbor)"?$' "$TMP/shared.yaml" | grep -q .; then
   fail "#3283 REGRESSION: a Secret targets a consumer namespace (gitea/harbor) directly — re-introduces the deadlock"
 fi
 # Each hub Secret must carry the push-source annotations naming its
-# consumer namespace so reflector auto-copies it once the ns appears.
-grep -q 'reflector.v1.k8s.emberstack.com/reflection-allowed: "true"' "$TMP/shared.yaml" \
-  || fail "#3283: hub Secret missing reflection-allowed"
-grep -q 'reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"' "$TMP/shared.yaml" \
-  || fail "#3283: hub Secret missing reflection-auto-enabled"
-grep -q 'reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "harbor"' "$TMP/shared.yaml" \
-  || fail "#3283: harbor hub Secret missing reflection-auto-namespaces: harbor"
-grep -q 'reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "gitea"' "$TMP/shared.yaml" \
-  || fail "#3283: gitea hub Secret missing reflection-auto-namespaces: gitea"
-grep -q 'reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "harbor"' "$TMP/shared.yaml" \
-  || fail "#3283: harbor hub Secret missing reflection-allowed-namespaces: harbor"
-grep -q 'reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "gitea"' "$TMP/shared.yaml" \
-  || fail "#3283: gitea hub Secret missing reflection-allowed-namespaces: gitea"
+# consumer namespace so reflector auto-copies it once the ns appears
+# (SEC-231: on the Secret its ExternalSecret writes, target.template.metadata).
+for hub in harbor gitea; do
+  for k in reflection-allowed reflection-auto-enabled; do
+    v=$(es_get "$TMP/shared.yaml" "$hub-database-secret" ".spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/$k\"]")
+    [ "$v" = true ] || fail "#3283: $hub hub Secret $k is '$v', expected true"
+  done
+  for k in reflection-auto-namespaces reflection-allowed-namespaces; do
+    v=$(es_get "$TMP/shared.yaml" "$hub-database-secret" ".spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/$k\"]")
+    [ "$v" = "$hub" ] || fail "#3283: $hub hub Secret $k is '$v', expected $hub"
+  done
+done
 # And each still PULLS from the CNPG role Secret in shared-data (hop 1).
 # 0.1.4 (#3285): the `reflects:` PULL is gone (two reflector limitations
 # killed it live on hw130 — no retry for late sources; mirrors can't be
@@ -126,9 +146,17 @@ grep -q 'reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "gitea"'
 # password is present and matches the role Secret's contract instead.
 grep -q 'reflector.v1.k8s.emberstack.com/reflects:' "$TMP/shared.yaml" \
   && fail "#3285 REGRESSION: a reflects: pull annotation re-appeared — that pattern is dead (see role-secrets.yaml header)"
-hub_pw_count=$(grep -cE '^  password: ' "$TMP/shared.yaml" || true)
-[ "$hub_pw_count" -ge 4 ] || fail "#3285: expected password rendered in 2 role + 2 hub Secrets, got $hub_pw_count"
-hub_host_count=$(grep -cE '^  host: "shared-pg-rw.shared-data.svc.cluster.local"$' "$TMP/shared.yaml" || true)
+# SEC-231: the password is the owner's value from the store, the same in every
+# copy: each Secret's template writes it, and each hub reads its owner's key.
+hub_pw_count=$(es_where "$TMP/shared.yaml" '.spec.target.template.data.password' "$PW")
+[ "$hub_pw_count" -eq 4 ] || fail "#3285: expected password rendered in 2 role + 2 hub Secrets, got $hub_pw_count"
+for b in harbor:harbor-database-secret gitea:gitea-database-secret; do
+  role_key=$(es_get "$TMP/shared.yaml" "shared-pg-${b%%:*}" '.spec.data[0].remoteRef.key')
+  hub_key=$(es_get "$TMP/shared.yaml" "${b#*:}" '.spec.data[0].remoteRef.key')
+  [ "$role_key" = "openova/apps/shared-data/shared-pg-${b%%:*}/e1" ] && [ "$hub_key" = "$role_key" ] \
+    || fail "#3285: hub ${b#*:} reads '$hub_key', its role Secret shared-pg-${b%%:*} reads '$role_key': one value per owner"
+done
+hub_host_count=$(es_where "$TMP/shared.yaml" '.spec.target.template.data.host' shared-pg-rw.shared-data.svc.cluster.local)
 [ "$hub_host_count" -eq 2 ] || fail "#3285: expected 2 hub Secrets with the shared-pg-rw host, got $hub_host_count"
 
 # ── Case 4: active-hot-standby PRIMARY side → cnpg-pair primary shape ─────
@@ -189,9 +217,9 @@ grep -qE '^        - selectorType: rw$' "$TMP/ahs.yaml" || fail "#3629: ahs prim
 grep -q 'role: write-endpoint' "$TMP/ahs.yaml" || fail "#3629: ahs primary -mesh-rw missing write-endpoint role label"
 # #3629: the consumer hub host/uri must point at the -mesh-rw alias (NOT the
 # region-local -rw) under active-hot-standby so the replica region resolves it.
-grep -q 'host: "shared-pg-mesh-rw.shared-data.svc.cluster.local"' "$TMP/ahs.yaml" \
+[ "$(es_get "$TMP/ahs.yaml" harbor-database-secret '.spec.target.template.data.host')" = shared-pg-mesh-rw.shared-data.svc.cluster.local ] \
   || fail "#3629: ahs primary hub Secret host != shared-pg-mesh-rw (region-local -rw would NXDOMAIN in region-B)"
-grep -q '@shared-pg-mesh-rw.shared-data.svc.cluster.local:5432/' "$TMP/ahs.yaml" \
+grep -qF '@shared-pg-mesh-rw.shared-data.svc.cluster.local:5432/' <<<"$(es_get "$TMP/ahs.yaml" harbor-database-secret '.spec.target.template.data.uri')" \
   || fail "#3629: ahs primary hub Secret uri not on the -mesh-rw write alias"
 # Region node-affinity (NOT the old topologyKey antiAffinity).
 grep -q 'key: openova.io/region' "$TMP/ahs.yaml" || fail "ahs primary missing region node-affinity"
@@ -233,12 +261,16 @@ grep -q 'name: shared-pg-mesh' "$TMP/ahs-replica.yaml" || fail "ahs replica -mes
 # traffic crosses the mesh to the primary).
 grep -q 'name: shared-pg-mesh-rw' "$TMP/ahs-replica.yaml" || fail "#3629: ahs replica missing -mesh-rw WRITE stub"
 grep -q 'cnpg.io/instanceRole: primary' "$TMP/ahs-replica.yaml" || fail "#3629: ahs replica -mesh-rw stub missing primary-role selector"
-# NO Database CRs / role-password / hub Secrets on the replica side.
+# NO Database CRs / role-password / hub Secrets on the replica side. SEC-231:
+# without a peer region (no secretRegions here) not even the ExternalSecrets
+# that would read the primary's values; the primary render (Case 4) has them.
 if grep -qE '^kind: Database$' "$TMP/ahs-replica.yaml"; then
   fail "ahs replica side leaked a Database CR (primary-side only)"
 fi
-if grep -qE '^type: kubernetes.io/basic-auth$' "$TMP/ahs-replica.yaml"; then
-  fail "ahs replica side leaked a role-password Secret (primary-side only)"
+[ "$(es_count "$TMP/ahs.yaml")" -ge 2 ] || fail "SEC-231 control: the ahs primary renders no ExternalSecret of its role and hub Secrets"
+[ "$(es_count "$TMP/ahs-replica.yaml")" -eq 0 ] || fail "ahs replica side without a peer rendered the role or hub Secret's ExternalSecret (primary-side only)"
+if grep -qE '^kind: (Secret|PushSecret|Password|Job)$' "$TMP/ahs-replica.yaml"; then
+  fail "ahs replica side leaked a role-password Secret or what births one (primary-side only)"
 fi
 # Replica-side NetworkPolicy carve-out (own-cluster join + operator).
 grep -q 'allow-replication-to-replica' "$TMP/ahs-replica.yaml" || fail "ahs replica missing replication NetworkPolicy"
@@ -424,10 +456,12 @@ grep -q 'cnpg.io/instanceRole: primary' "$TMP/preflip-secondary.yaml" || fail "#
 # password, and CNPG cannot self-heal (drift is detected ONLY via the
 # passwordSecret resourceVersion). The gate is now the region ROLE alone
 # (isReplicaSide): a side=secondary/replica region NEVER mints role or hub
-# Secrets — pre-flip OR post-flip — and consumes region-A's authoritative
-# values via the catalyst-api cross-mesh hub-secret sync (#4915/#4918 class).
+# Secrets — pre-flip OR post-flip. SEC-231: it births no value either; with a
+# peer region its ExternalSecrets read the values the primary pushes into its
+# store (tests/role-passwords-store.sh), and without one (this fixture, no
+# secretRegions) it renders none of it.
 echo "[render] Case 4g: #5224 pre-flip SECONDARY (side=secondary, crossRegion=false) → ZERO Secrets (no divergent mint)"
-if grep -qE '^kind: Secret$' "$TMP/preflip-secondary.yaml"; then
+if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-secondary.yaml"; then
   fail "#5224: pre-flip SECONDARY minted a Secret — the divergent role/hub password mint is back (hw273 harbor 28P01 lockout shape)"
 fi
 # STRUCTURAL, not a bare substring (#6114). The assertion is "the secondary
@@ -454,16 +488,20 @@ if bad:
         "connection Secret (kinds: %s) — it must be primary-side only\n" % bad)
     sys.exit(1)
 PY
-# The pre-flip PRIMARY must still mint the full set (the authoritative source).
-grep -qE '^type: kubernetes.io/basic-auth$' "$TMP/preflip-primary.yaml" \
+# The pre-flip PRIMARY must still mint the full set (the authoritative source):
+# the ExternalSecrets of its role and hub Secrets, and the seed Job that births
+# the values (SEC-231).
+[ "$(es_get "$TMP/preflip-primary.yaml" shared-pg-harbor '.spec.target.template.type')" = kubernetes.io/basic-auth ] \
   || fail "#5224: pre-flip PRIMARY lost its role-password Secret (the gate must only exclude the replica side)"
-grep -q 'name: "harbor-database-secret"' "$TMP/preflip-primary.yaml" \
+[ "$(es_get "$TMP/preflip-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
   || fail "#5224: pre-flip PRIMARY lost its hub connection Secret"
+grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
+  || fail "#5224: pre-flip PRIMARY renders no seed Job: nothing births its role passwords"
 # And the replica-spelling alias must behave identically to `secondary`.
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
   --set topology.side=replica \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/preflip-replica-alias.yaml" 2>&1 || fail "#5224 pre-flip side=replica render errored"
-if grep -qE '^kind: Secret$' "$TMP/preflip-replica-alias.yaml"; then
+if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-replica-alias.yaml"; then
   fail "#5224: pre-flip side=replica minted a Secret (alias must match side=secondary)"
 fi
 
@@ -493,8 +531,9 @@ fi
 # keycloak-0 Init:0/1 and 8 non-Ready HelmReleases (65-8=57).
 #
 # The check is STRUCTURAL, not a token grep: it parses the rendered stream,
-# collects the Secret names the render DEFINES, collects the names it
-# REFERENCES from a pod-fatal position, and reports the difference.
+# collects the Secret names the render DEFINES (a Secret, or since SEC-231 the
+# target of an ExternalSecret), collects the names it REFERENCES from a
+# pod-fatal position, and reports the difference.
 echo "[render] Case 4h: #6016 pre-flip SECONDARY → no pod-fatal reference to an unrendered role Secret"
 
 # Emits "<clusters> <initdb_refs> <dangling>"; names the dangling pairs on stderr.
@@ -503,7 +542,7 @@ sharedpg_dangle_report() {
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict)]
 defined = {d.get("metadata", {}).get("name")
-           for d in docs if d.get("kind") == "Secret"}
+           for d in docs if d.get("kind") in ("Secret", "ExternalSecret")}
 clusters = [d for d in docs if d.get("kind") == "Cluster"]
 refs, dangling = 0, []
 for c in clusters:
@@ -670,7 +709,7 @@ fi
 if grep -qE '^  name: [a-z0-9-]+-mesh-rw$' "$TMP/shared.yaml"; then
   fail "#3629: singleton render leaked the -mesh-rw WRITE Service (active-hot-standby only)"
 fi
-grep -q 'host: "shared-pg-rw.shared-data.svc.cluster.local"' "$TMP/shared.yaml" \
+[ "$(es_where "$TMP/shared.yaml" '.spec.target.template.data.host' shared-pg-rw.shared-data.svc.cluster.local)" -eq 2 ] \
   || fail "#3629: singleton consumer host changed away from shared-pg-rw (must stay byte-identical)"
 if grep -q 'service.cilium.io/global' "$TMP/shared.yaml"; then
   fail "singleton render leaked the ClusterMesh global annotation (active-hot-standby only)"
@@ -797,10 +836,10 @@ helm template shared-pg . -f "$TMP/shared.values.yaml" --set enabled=true \
   cat "$TMP/on.err" >&2; fail "gated-on render errored"; }
 on_cluster=$(grep -cE '^kind: Cluster$' "$TMP/on.yaml" || true)
 on_db=$(grep -cE '^kind: Database$' "$TMP/on.yaml" || true)
-on_secret=$(grep -cE '^kind: Secret$' "$TMP/on.yaml" || true)
+on_secret=$(es_count "$TMP/on.yaml")
 [ "$on_cluster" -eq 1 ] || fail "enabled=true expected 1 Cluster, got $on_cluster"
 [ "$on_db" -eq 2 ]      || fail "enabled=true expected 2 Databases, got $on_db"
-[ "$on_secret" -eq 4 ]  || fail "enabled=true expected 4 Secrets (2 hub + 2 role), got $on_secret"
+[ "$on_secret" -eq 4 ]  || fail "enabled=true expected 4 Secrets (2 hub + 2 role ExternalSecrets), got $on_secret"
 
 # ── Case 8: instance-B shape (#3188 three-instance model) ────────────
 # grafana binding with extraData (static GF_DATABASE_* env keys) +
@@ -846,27 +885,31 @@ helm template shared-pg-b . -f "$TMP/shared-b.values.yaml" --namespace shared-da
   cat "$TMP/shared-b.err" >&2; fail "instance-B render errored"; }
 b_cluster=$(grep -cE '^kind: Cluster$' "$TMP/shared-b.yaml" || true)
 b_db=$(grep -cE '^kind: Database$' "$TMP/shared-b.yaml" || true)
-b_secret=$(grep -cE '^kind: Secret$' "$TMP/shared-b.yaml" || true)
+b_secret=$(es_count "$TMP/shared-b.yaml")
 [ "$b_cluster" -eq 1 ] || fail "instance-B expected 1 Cluster, got $b_cluster"
 [ "$b_db" -eq 3 ]      || fail "instance-B expected 3 Databases, got $b_db"
-[ "$b_secret" -eq 6 ]  || fail "instance-B expected 6 Secrets (3 role + 3 hub), got $b_secret"
-grep -q 'GF_DATABASE_TYPE: "postgres"' "$TMP/shared-b.yaml" \
+[ "$b_secret" -eq 6 ]  || fail "instance-B expected 6 Secrets (3 role + 3 hub ExternalSecrets), got $b_secret"
+gf() { es_get "$TMP/shared-b.yaml" grafana-database-env ".spec.target.template.data.$1"; }
+[ "$(gf GF_DATABASE_TYPE)" = postgres ] \
   || fail "instance-B grafana hub missing GF_DATABASE_TYPE extraData"
 # #3629: GF_DATABASE_HOST now comes from hostPortKeys (host:port). In singleton
 # it renders the region-local shared-pg-b-rw — byte-identical to the old
 # extraData literal. Under active-hot-standby it would render shared-pg-b-mesh-rw.
-grep -q 'GF_DATABASE_HOST: "shared-pg-b-rw.shared-data.svc.cluster.local:5432"' "$TMP/shared-b.yaml" \
+[ "$(gf GF_DATABASE_HOST)" = shared-pg-b-rw.shared-data.svc.cluster.local:5432 ] \
   || fail "instance-B grafana hub missing GF_DATABASE_HOST hostPortKey (singleton host:port)"
-grep -qE '^  GF_DATABASE_PASSWORD: ' "$TMP/shared-b.yaml" \
+[ "$(gf GF_DATABASE_PASSWORD)" = "$PW" ] \
   || fail "instance-B grafana hub missing GF_DATABASE_PASSWORD alias"
-# The alias must carry the SAME password as the grafana role Secret.
-grafana_role_pw=$(awk '/name: "shared-pg-b-grafana"/{s=1} s&&/^  password: /{print $2; exit}' "$TMP/shared-b.yaml")
-grafana_alias_pw=$(awk '/^  GF_DATABASE_PASSWORD: /{print $2; exit}' "$TMP/shared-b.yaml")
-[ -n "$grafana_role_pw" ] && [ "$grafana_role_pw" = "$grafana_alias_pw" ] \
+# The alias must carry the SAME password as the grafana role Secret: the
+# grafana hub and the role Secret read one store key (SEC-231).
+grafana_role_key=$(es_get "$TMP/shared-b.yaml" shared-pg-b-grafana '.spec.data[0].remoteRef.key')
+grafana_alias_key=$(es_get "$TMP/shared-b.yaml" grafana-database-env '.spec.data[0].remoteRef.key')
+[ "$grafana_role_key" = openova/apps/shared-data/shared-pg-b-grafana/e1 ] && [ "$grafana_role_key" = "$grafana_alias_key" ] \
+  && [ "$(es_get "$TMP/shared-b.yaml" shared-pg-b-grafana '.spec.target.template.data.password')" = "$PW" ] \
   || fail "instance-B GF_DATABASE_PASSWORD alias drifted from the grafana role password"
-uri_count=$(grep -cE '^  uri: "postgresql://' "$TMP/shared-b.yaml" || true)
+uris=$(yq e -N 'select(.kind == "ExternalSecret") | .spec.target.template.data.uri' "$TMP/shared-b.yaml")
+uri_count=$(printf '%s\n' "$uris" | grep -c '^postgresql://' || true)
 [ "$uri_count" -eq 3 ] || fail "instance-B expected 3 hub uri keys (#3189 A3 contract), got $uri_count"
-grep -q 'uri: "postgresql://pda:' "$TMP/shared-b.yaml" \
+grep -q '^postgresql://pda:' <<<"$uris" \
   || fail "instance-B pda hub uri missing/owner-mismatched"
 
 # ── Case 9: instance-C shape — same-owner bindings (SME mesh) ─────────
@@ -898,8 +941,9 @@ helm template shared-pg-c . -f "$TMP/shared-c.values.yaml" --namespace shared-da
   cat "$TMP/shared-c.err" >&2; fail "instance-C render errored"; }
 c_db=$(grep -cE '^kind: Database$' "$TMP/shared-c.yaml" || true)
 c_role=$(grep -cE '^      - name: "sme"$' "$TMP/shared-c.yaml" || true)
-c_basic=$(grep -cE '^type: kubernetes.io/basic-auth$' "$TMP/shared-c.yaml" || true)
-c_secret=$(grep -cE '^kind: Secret$' "$TMP/shared-c.yaml" || true)
+c_types=$(es_types "$TMP/shared-c.yaml")
+c_basic=$(printf '%s\n' "$c_types" | grep -cxF 'kubernetes.io/basic-auth' || true)
+c_secret=$(es_count "$TMP/shared-c.yaml")
 [ "$c_db" -eq 3 ]    || fail "instance-C expected 3 Databases, got $c_db"
 [ "$c_role" -eq 1 ]  || fail "instance-C expected EXACTLY 1 managed role sme (dedupe), got $c_role"
 [ "$c_basic" -eq 1 ] || fail "instance-C expected EXACTLY 1 role-password Secret (dedupe), got $c_basic"
@@ -1015,7 +1059,7 @@ fi
 # identifier (Postgres permits it; only the k8s OBJECT names are sanitized).
 grep -qE '^      - name: "openova_flow"$' "$TMP/uscore.yaml" \
   || fail "#3375: managed role name should keep the verbatim openova_flow identifier"
-grep -q 'username: "openova_flow"' "$TMP/uscore.yaml" \
+[ "$(es_get "$TMP/uscore.yaml" shared-pg-c-openova-flow '.spec.target.template.data.username')" = openova_flow ] \
   || fail "#3375: role Secret username should keep the verbatim openova_flow identifier"
 
 # ── Case 12: #3375 / #3768 — ONE canonical placement vocabulary on the wire ──
@@ -1097,14 +1141,20 @@ helm template shared-pg . -f "$TMP/mangled.values.yaml" --namespace shared-data 
 grep -qE '^  name: "keycloak-database-secret-x-keycloak-x-mgmt-vcluster"$' "$TMP/mangled.yaml" \
   || fail "#3878: keycloak mangled hub Secret 'keycloak-database-secret-x-keycloak-x-mgmt-vcluster' not rendered"
 # (b) the mangled copy auto-pushes into the vc-mgmt host ns 'mgmt'.
-awk '/name: "keycloak-database-secret-x-keycloak-x-mgmt-vcluster"/{f=1} f&&/reflection-auto-namespaces: "mgmt"/{print "OK"; exit}' "$TMP/mangled.yaml" | grep -q OK \
+[ "$(es_get "$TMP/mangled.yaml" keycloak-database-secret-x-keycloak-x-mgmt-vcluster '.spec.target.template.metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"]')" = mgmt ] \
   || fail "#3878: mangled keycloak Secret must reflection-auto-namespaces into 'mgmt'"
 # (c) data parity — the mangled copy carries the SAME password as the plain copy
 #     (so the in-vc pod gets a credential that matches the host CNPG role).
-plain_pw=$(awk '/^  name: "keycloak-database-secret"$/{f=1} f&&/^  password:/{print $2; exit}' "$TMP/mangled.yaml")
-mangled_pw=$(awk '/name: "keycloak-database-secret-x-keycloak-x-mgmt-vcluster"/{f=1} f&&/^  password:/{print $2; exit}' "$TMP/mangled.yaml")
-[ -n "$plain_pw" ] || fail "#3878: plain keycloak hub Secret password not found"
-[ "$plain_pw" = "$mangled_pw" ] || fail "#3878: mangled copy password ($mangled_pw) MUST equal the plain copy ($plain_pw) — a drift hands the pod a wrong credential"
+#     SEC-231: the whole data template of both copies is one $data, and both
+#     read the owner's one store key.
+plain_data=$(es_get "$TMP/mangled.yaml" keycloak-database-secret '.spec.target.template.data')
+mangled_data=$(es_get "$TMP/mangled.yaml" keycloak-database-secret-x-keycloak-x-mgmt-vcluster '.spec.target.template.data')
+plain_key=$(es_get "$TMP/mangled.yaml" keycloak-database-secret '.spec.data[0].remoteRef.key')
+mangled_key=$(es_get "$TMP/mangled.yaml" keycloak-database-secret-x-keycloak-x-mgmt-vcluster '.spec.data[0].remoteRef.key')
+[ "$(es_get "$TMP/mangled.yaml" keycloak-database-secret '.spec.target.template.data.password')" = "$PW" ] \
+  || fail "#3878: plain keycloak hub Secret password not found"
+[ "$plain_data" = "$mangled_data" ] && [ "$plain_key" = openova/apps/shared-data/shared-pg-keycloak/e1 ] && [ "$plain_key" = "$mangled_key" ] \
+  || fail "#3878: mangled copy ($mangled_key) MUST carry the plain copy's data and value ($plain_key) — a drift hands the pod a wrong credential"
 # (d) the no-mangle binding (gitea here) emits NO mangled copy — additive.
 if grep -qE 'gitea-database-secret-x-' "$TMP/mangled.yaml"; then
   fail "#3878 REGRESSION: a binding WITHOUT reflect.mangledTarget must NOT emit a mangled copy"
@@ -1552,9 +1602,10 @@ echo "  PASS (promoted:false -> replica.enabled:true; promoted:true -> replica.e
 
 # ── Case 21: #6114 — the replica-side hub sentinel (reap + loud absence) ──────
 #
-# TWO defects, one workload. role-secrets.yaml is gated `not isReplicaSide`
-# DELIBERATELY (#5224) — so the replica mints nothing and depends ENTIRELY on
-# catalyst-api's cross-mesh syncSharedPGConsumerHubSecrets. hw293 showed both
+# TWO defects, one workload. role-secrets.yaml births nothing on the replica
+# side DELIBERATELY (#5224) — so the replica depends ENTIRELY on another writer
+# (since SEC-231 its ExternalSecrets reading the values the primary pushes; before,
+# catalyst-api's cross-mesh syncSharedPGConsumerHubSecrets). hw293 showed both
 # ways that goes wrong silently:
 #
 #   (1) #6016 repaired cluster.yaml's dangling bootstrap.initdb.secret, and the
@@ -1630,7 +1681,9 @@ grep -q 'delete job' "$TMP/sentinel-replica.yaml" \
 
 # 21c — the loud half asserts on the VALUE, not the key (the #5639 lesson): the
 # watch-list must name BOTH the hub Secrets and the role Secrets, because
-# role-secrets.yaml renders neither on this side.
+# role-secrets.yaml births neither on this side (without a peer, as in this
+# fixture, it renders nothing; with one, ExternalSecrets that wait for the
+# primary's values).
 sentinel_expected="$(awk '/name: EXPECTED_SECRETS/{getline; sub(/^[[:space:]]*value: /,""); gsub(/"/,""); print; exit}' "$TMP/sentinel-replica.yaml")"
 for s in harbor-database-secret gitea-database-secret shared-pg-harbor shared-pg-gitea; do
   case " ${sentinel_expected} " in
@@ -1661,8 +1714,10 @@ if grep -q 'replica-hub-sentinel' "$TMP/sentinel-primary.yaml"; then
   fail "#6114 CONTROL FAILED: the sentinel rendered on the PRIMARY side, which mints its own Secrets — the side gate is not being applied"
 fi
 # ...and the control is non-vacuous: the primary render is a real render that
-# DOES mint the role Secrets whose absence the replica sentinel watches for.
-grep -q 'name: "harbor-database-secret"' "$TMP/sentinel-primary.yaml" \
+# DOES mint the role Secrets whose absence the replica sentinel watches for
+# (SEC-231: the ExternalSecrets that write them, and the seed Job).
+[ "$(es_get "$TMP/sentinel-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
+  && grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
   || fail "#6114 CONTROL VACUOUS: the primary fixture minted no hub Secret, so 'sentinel absent here' proves nothing"
 
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived
@@ -2005,8 +2060,8 @@ def load(p):
     return [d for d in yaml.safe_load_all(open(p)) if isinstance(d, dict)]
 
 def hub_secrets(docs):
-    return [d for d in docs if d.get("kind") == "Secret"
-            and "catalyst.openova.io/binding-secret" in ((d.get("metadata") or {}).get("labels") or {})]
+    return [d for d in docs if d.get("kind") == "ExternalSecret"
+            and "catalyst.openova.io/binding-secret" in ((((d.get("spec") or {}).get("target") or {}).get("template") or {}).get("metadata") or {}).get("labels", {})]
 
 def rendered_names(docs):
     """Every Service name this render emits: standalone kind: Service objects
@@ -2038,7 +2093,7 @@ for spec in sys.argv[1:]:
     other = "shared-pg-rw." if expected.endswith("-mesh-rw") else "shared-pg-mesh-rw."
     for s in hubs:
         nm = (s.get("metadata") or {}).get("name")
-        sd = s.get("stringData") or {}
+        sd = (((s.get("spec") or {}).get("target") or {}).get("template") or {}).get("data") or {}
         if sd.get("host") != fqdn:
             fails.append(f"{label}: hub Secret {nm} host={sd.get('host')!r}, expected {fqdn!r}")
         if f"@{fqdn}:5432/" not in (sd.get("uri") or ""):
@@ -2955,8 +3010,10 @@ echo "  PASS (signals publishes local-state · marker self-clears on replica.ena
 # the owner across both halves and every bootstrap shape: the replica follower
 # and the #6149 demoted rejoin shape name the PRIMARY's application Secret —
 # the same object cluster.yaml's initdb.secret and managed.roles[] name. Absent
-# on the replica side (#5224) it is a NotFound no-op, so the WAL-streamed hash
-# survives; present on the primary side it is the canonical value.
+# on the replica side (#5224; without a peer region) it is a NotFound no-op, so
+# the WAL-streamed hash survives; present on the primary side, and since SEC-231
+# on a replica side with a peer (written from the primary's pushed value), it
+# is the canonical value.
 #
 # Asserted on the PARSED objects (a grep for `secret:` would also match the
 # externalClusters TLS refs). Vacuity guards first.
@@ -3030,7 +3087,7 @@ assert npb.get('secret',{}).get('name')=='shared-pg-app', f"no-binding replica m
 # (5) the replica side still MINTS nothing (#5224) — the name is a reference,
 #     not a second credential.
 for p_ in (replica, promoted):
-    assert not [x for x in docs(p_) if x.get('kind')=='Secret' and x.get('type')=='kubernetes.io/basic-auth'], \
+    assert not [x for x in docs(p_) if x.get('kind') in ('Secret', 'ExternalSecret', 'PushSecret', 'Password')], \
         f"{p_}: the replica side must not mint a role Secret (#5224)"
 print("  PASS (replica / promoted / demoted / no-binding pg_basebackup.secret == %s == initdb.secret == managed.roles passwordSecret; replica side mints nothing)" % canon)
 PYEOF

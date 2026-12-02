@@ -189,6 +189,13 @@ components:
                                    # admin password and the sign-on client secrets at
                                    # openbao.openbao.svc:8200 (auth role secrets-birth); without
                                    # it no Keycloak pod mounts them, on one region too.
+      - shared-data                # SEC-231: the seed Job of kit slots 16a, 16c and 16d
+                                   # (bp-postgres) writes the role passwords at
+                                   # openbao.openbao.svc:8200 (auth role secrets-birth).
+                                   # Without this carve-out nothing is written, and on a
+                                   # fresh install no role Secret exists, so neither the
+                                   # database operator nor any consumer gets a login, on
+                                   # one region too.
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values
