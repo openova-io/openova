@@ -484,10 +484,10 @@ continuum:
 # databases:
 #   - name: registry        # the isolated database name
 #     owner: harbor         # the per-consumer login role (CNPG manages it)
-#     # The consumer app Secret CNPG reconciles the role password FROM.
-#     # Convention: CNPG auto-generates `<instance>-<owner>` when CNPG
-#     # bootstraps the role, OR point at an existing Secret with a
-#     # `password` key. When empty, the chart names it `<instance>-<owner>`.
+#     # The role Secret CNPG reconciles the role password FROM: the
+#     # ExternalSecret of templates/role-secrets.yaml writes it from the
+#     # owner's value in OpenBao, seeded from this Secret where it exists
+#     # (SEC-231). When empty, the chart names it `<instance>-<owner>`.
 #     passwordSecret: ""
 #     consumer:
 #       blueprint: bp-harbor   # for the Consumers (bindings) table
@@ -503,11 +503,43 @@ continuum:
 #       # native variable names. NEVER put credentials here (Principle
 #       # #10) — use passwordAliases for the minted password.
 #       extraData: {}
-#       # Optional extra key names carrying the chart-minted password
-#       # (e.g. [GF_DATABASE_PASSWORD]) — same render scope as the role
-#       # Secret so aliases never drift.
+#       # Optional extra key names carrying the owner's password
+#       # (e.g. [GF_DATABASE_PASSWORD]) — written from the same value as
+#       # the role Secret, so aliases never drift.
 #       passwordAliases: []
 databases: []
+
+# ── Role passwords (SEC-231) ────────────────────────────────────────────
+# The password of each binding owner is born in OpenBao through
+# platform/secrets-lib (templates/role-secrets.yaml): one value per owner,
+# seeded from the role Secret where it exists, written by ExternalSecrets into
+# the role Secret and the binding's hub connection Secrets. registerId names
+# the register entry of the role Secrets
+# (scripts/secret-guard-baselines/secret-object-register.yaml, class U,
+# removal SEC-290). epoch names the store paths (.../e<epoch>); raising it is
+# no rotation: while a role Secret exists the seed Job writes its value at
+# the new path (seedFrom), so every password stays the same.
+# namespaceStores renders the reader of the namespace (ServiceAccount
+# eso-reader, SecretStore openbao), one per namespace: set false on every
+# release but one that shares the namespace (kit slots 16c and 16d, beside
+# slot 16a in shared-data).
+rolePasswords:
+  registerId: shared-pg-role-passwords
+  epoch: 1
+  namespaceStores: true
+
+# ── Regions of the role passwords (SEC-231) ─────────────────────────────
+# bp-postgres.secretRegions: the primary side births each role password and
+# pushes it into the store of each peer region; a replica side reads it there.
+# Kit slots 16a, 16c and 16d give selfRegion (SOVEREIGN_REGION_CANONICAL_LABEL)
+# and regions (SOVEREIGN_REGIONS_JSON), the inputs bp-external-secrets-stores
+# names its peer stores from. Empty: one region (the primary births and keeps
+# its values; a replica side renders no role password); one region id is one
+# region too. Refused, never rendered as no peer: two or more ids of which
+# selfRegion is none, and ids with an empty selfRegion.
+secretRegions:
+  selfRegion: ""
+  regions: ""
 
 # ── Replica-side hub sentinel (0.2.20, #6114) ───────────────────────────
 # Renders ONLY where `topology.side` resolves to replica (templates/
@@ -519,11 +551,12 @@ databases: []
 #      the Cluster spec could not heal the generation-1 Pod it fixed — on
 #      hw293 that Pod sat in CreateContainerConfigError for 12h behind a
 #      correct spec. A COMPLETED initdb Job is never touched.
-#   2. REPORTS, loudly, when the cross-mesh consumer-hub sync has not
-#      delivered. role-secrets.yaml is gated `not isReplicaSide` by design
-#      (#5224), so this region mints nothing and depends entirely on
-#      catalyst-api's syncSharedPGConsumerHubSecrets. Absence used to be
-#      silent — 14 Secrets missing behind a green release.
+#   2. REPORTS, loudly, when the role and hub Secrets have not arrived. This
+#      region births none of them (#5224): its ExternalSecrets write them from
+#      the values the primary pushes into its store (SEC-231), or the
+#      catalyst-api's syncSharedPGConsumerHubSecrets copies the plain Secrets
+#      of a primary that runs an earlier release. Absence used to be silent —
+#      14 Secrets missing behind a green release.
 #
 # Readiness reports only that the loop is alive, never that the Secrets
 # arrived: slot 16a keeps Helm wait with `install.remediation.retries: -1`,

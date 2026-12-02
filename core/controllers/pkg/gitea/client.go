@@ -41,10 +41,16 @@
 //	GET    /api/v1/admin/hooks                   (EnsureSystemHook)
 //	POST   /api/v1/admin/hooks
 //	PATCH  /api/v1/admin/hooks/{id}
+//	GET    /api/v1/repos/search                            (followers.go)
+//	GET    /api/v1/repos/{owner}/{repo}/push_mirrors
+//	POST   /api/v1/repos/{owner}/{repo}/push_mirrors
+//	POST   /api/v1/repos/{owner}/{repo}/push_mirrors-sync
 //
 // Authentication: a static admin access-token (the catalyst-api
 // service-account token managed by Sovereign-admin) — passed via
-// `Authorization: token <hex>` header per Gitea convention.
+// `Authorization: token <hex>` header per Gitea convention. A follower
+// region's Git server is called with Basic auth and the admin credential
+// (followers.go).
 //
 // BaseURL semantics: the constructor takes the Gitea root WITHOUT
 // `/api/v1`. The client prepends `/api/v1` to every endpoint.
@@ -165,6 +171,19 @@ type Client struct {
 
 	// UserAgent is emitted on every request. Default: "openova-controllers/1.0".
 	UserAgent string
+
+	// Username and Password authenticate with Basic auth when Token is
+	// empty: the client of a follower region's Git server (followers.go).
+	Username string
+	Password string
+
+	// Followers are the follower regions' Git servers (decision record 0027
+	// R2): EnsureRepo creates each repository on every one of them and then
+	// the push mirror on this Git server, and EnsureSystemHook keeps the
+	// system webhook on them too. Empty on a Sovereign of one region.
+	Followers []Follower
+
+	memo *followerMemo
 }
 
 // New returns a Client with a 30s default timeout.
@@ -179,6 +198,7 @@ func NewWithHTTP(baseURL, token string, hc *http.Client) *Client {
 		Token:     token,
 		HTTP:      hc,
 		UserAgent: "openova-controllers/1.0",
+		memo:      newFollowerMemo(),
 	}
 }
 
@@ -186,6 +206,8 @@ func NewWithHTTP(baseURL, token string, hc *http.Client) *Client {
 func (c *Client) auth(r *http.Request) {
 	if c.Token != "" {
 		r.Header.Set("Authorization", "token "+c.Token)
+	} else if c.Username != "" {
+		r.SetBasicAuth(c.Username, c.Password)
 	}
 	r.Header.Set("Accept", "application/json")
 	if c.UserAgent != "" {
@@ -281,6 +303,9 @@ type Repo struct {
 	Description   string `json:"description,omitempty"`
 	Private       bool   `json:"private,omitempty"`
 	DefaultBranch string `json:"default_branch,omitempty"`
+	// Empty is true while the repository holds no commit (followers.go: a
+	// follower's copy the first push has not reached yet).
+	Empty bool `json:"empty,omitempty"`
 }
 
 // repoCreate is the request shape for POST /orgs/{org}/repos.
@@ -493,7 +518,20 @@ func (c *Client) CreateRepo(ctx context.Context, org, name, description string, 
 //
 // On a parallel-create race (409 on POST or "already exists" 422),
 // re-finds the repo and returns it.
+//
+// With Followers, the repository is then created on every follower region's
+// Git server and the push mirror toward it on this one (followers.go). A
+// follower that cannot be reached is logged, never returned: the writer's
+// work does not wait for a follower region.
 func (c *Client) EnsureRepo(ctx context.Context, org, name, description string, private bool) (Repo, error) {
+	repo, err := c.ensureRepo(ctx, org, name, description, private)
+	if err == nil && len(c.Followers) > 0 {
+		c.copyToFollowers(ctx, org, name, repo.Private)
+	}
+	return repo, err
+}
+
+func (c *Client) ensureRepo(ctx context.Context, org, name, description string, private bool) (Repo, error) {
 	existing, err := c.GetRepo(ctx, org, name)
 	if err == nil {
 		return existing, nil
@@ -578,10 +616,10 @@ func (f *File) Decoded() ([]byte, error) {
 
 // commitFilePayload — body for create / update / delete file ops.
 type commitFilePayload struct {
-	Message   string    `json:"message"`
-	Content   string    `json:"content,omitempty"`
-	SHA       string    `json:"sha,omitempty"`
-	Branch    string    `json:"branch,omitempty"`
+	Message   string     `json:"message"`
+	Content   string     `json:"content,omitempty"`
+	SHA       string     `json:"sha,omitempty"`
+	Branch    string     `json:"branch,omitempty"`
 	Author    *signature `json:"author,omitempty"`
 	Committer *signature `json:"committer,omitempty"`
 }
@@ -639,8 +677,8 @@ func (c *Client) GetFile(ctx context.Context, org, repo, branch, path string) (F
 //   - file:      the post-write File (or pre-existing File on no-op)
 //   - committed: true ONLY when the controller actually wrote bytes
 //   - err:       non-nil on transport / API errors. ErrRepoNotFound is
-//                surfaced as-is so callers can re-queue with a typed
-//                pending condition.
+//     surfaced as-is so callers can re-queue with a typed
+//     pending condition.
 //
 // Optional opts pass committer attribution (used by C2 environment-
 // controller for `author`/`committer` stamping).
@@ -925,7 +963,20 @@ type hookJSON struct {
 // stores a default webhook, which the list never shows and which fires only
 // for repositories created afterwards, so every call would add one more
 // (spike CTL-050 S1, docs/ledger/plan/spikes/CTL-050.md).
+//
+// With Followers, the same webhook is kept on every follower region's Git
+// server: each region's database holds its own (decision record 0027 R2).
+// A follower that fails returns an error after this Git server's webhook is
+// in place, so the caller retries.
 func (c *Client) EnsureSystemHook(ctx context.Context, hookURL, secret string) (SystemHook, error) {
+	hook, err := c.ensureSystemHook(ctx, hookURL, secret)
+	if err != nil || len(c.Followers) == 0 {
+		return hook, err
+	}
+	return hook, c.systemHookOnFollowers(ctx, hookURL, secret)
+}
+
+func (c *Client) ensureSystemHook(ctx context.Context, hookURL, secret string) (SystemHook, error) {
 	if strings.TrimSpace(hookURL) == "" || secret == "" {
 		return SystemHook{}, errors.New("gitea: EnsureSystemHook requires a non-empty url and secret")
 	}

@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# bp-wordpress-tenant — the database owner password reaches the WordPress pods
+# and Jobs as a mounted file, never through a Secret reference (SEC-213).
+#
+# The value is one synced value of platform/secrets-lib
+# (templates/generated-secrets.yaml, _helpers.tpl bp-wordpress-tenant.dbOwner).
+# Cases, each read from a `helm template` render:
+#
+#   D1  no pod template of the chart names the password: no env entry
+#       WORDPRESS_DB_PASSWORD or WP_DB_PASSWORD, and the only secretKeyRef
+#       left is the sign-on client secret of the oidc-config Job;
+#   D2  the Deployment, the oidc-config Job and the admin-user Job each mount
+#       volume db-password (CSI driver secrets-store.csi.k8s.io, read-only,
+#       SecretProviderClass <fullname>-db-password) at /var/run/secrets/openova
+#       in the container that reads it, and run as the service account the
+#       mounted copy is written for;
+#   D3  the SecretProviderClass (provider openbao, role workload, audience
+#       openbao, no secretObjects) reads object db-password at exactly the
+#       path the library's birth Job copies the value to;
+#   D4  the ExternalSecret of the value carries register id
+#       wordpress-db-owner and writes the kubernetes.io/basic-auth Secret
+#       (username the owner, password the value) that the CNPG Cluster names
+#       in bootstrap.initdb.secret;
+#   D5  one region: the seed Job seeds from CNPG's own <cluster>-app;
+#   D6  the WordPress container gets WORDPRESS_DB_PASSWORD_FILE from the
+#       ConfigMap it loads (envFrom), naming the mounted file; the Jobs'
+#       scripts read the same file;
+#   D7  two regions: the primary seeds from the shared Secret and pushes the
+#       value to the peer's store only (PushSecret <name>-e1, vault-<peer>);
+#       the replica renders no seed and no PushSecret, a birth Job that only
+#       copies, and reads the same store key as the primary;
+#   D8  two Applications in one namespace never share a value, a
+#       SecretProviderClass or a birth identity;
+#   D9  database.ownerPassword.epoch=2 moves the store key and the mounted
+#       path to e2 and changes the pod template (the pods roll).
+#
+# Every expected value is written here, not read from the render under test.
+#
+# Usage: bash tests/db-password-render.sh [CHART_DIR]
+set -euo pipefail
+
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+cd "$CHART_DIR"
+
+if [ ! -f charts/secrets-lib-0.1.0.tgz ] || [ ! -f charts/topology-lib-0.1.0.tgz ] || [ ! -f charts/common-0.1.3.tgz ]; then
+  helm dependency build >/dev/null
+fi
+
+A="hw-me-east-215-a-rtz-prod"
+B="hw-me-east-215-b-rtz-prod"
+COMMON=(--namespace acme --set adminUser.email=admin@acme.example.local --api-versions postgresql.cnpg.io/v1)
+TWO=(--set openova.topology.mode=active-hot-standby --set database.topology.promotion.mechanism=manual --set openova.application.name=blog)
+
+helm template wp . "${COMMON[@]}" > "$TMP/one.yaml"
+helm template wp . "${COMMON[@]}" --set database.ownerPassword.epoch=2 > "$TMP/one-e2.yaml"
+helm template blog-rtz-a . "${COMMON[@]}" "${TWO[@]}" --set "openova.topology.self=$A" --set "openova.topology.primary=$A" --set "openova.topology.peers={$B}" > "$TMP/a.yaml"
+helm template blog-rtz-b . "${COMMON[@]}" "${TWO[@]}" --set "openova.topology.self=$B" --set "openova.topology.primary=$A" --set "openova.topology.peers={$A}" > "$TMP/b.yaml"
+helm template blog-a . "${COMMON[@]}" --set openova.application.name=blog-a > "$TMP/pa.yaml"
+helm template blog-b . "${COMMON[@]}" --set openova.application.name=blog-b > "$TMP/pb.yaml"
+
+fails=0
+pass() { printf '  PASS  %s\n' "$1"; }
+fail() { printf '  FAIL  %s\n' "$1"; fails=$((fails + 1)); }
+# q <file> <expression>: one yq evaluation over every document of the file;
+# e <file> <expression>: one per document. A string built with + from fields
+# of several documents is read with e: under yq v4.44.3, q crosses the
+# fields of every collected document.
+q() { yq ea "$2" "$1"; }
+# A failed evaluation fails the caller (set -e): an empty answer is never read
+# as "none" when yq could not read the render.
+e() { local o; o="$(yq e "$2" "$1")" || return 1; printf '%s\n' "$o" | grep -v -x -e "---" -e "" || true; }
+# lines <file> <expression> <fixed text>: the lines of a q answer holding the text.
+lines() { local o; o="$(q "$1" "$2")" || return 1; printf '%s\n' "$o" | grep -F -e "$3" || true; }
+
+# The pod templates of the chart (the library's own Jobs excluded: they read
+# Secrets by design and are covered by platform/secrets-lib's tests).
+PODS='[select((.kind == "Deployment" or .kind == "Job") and .metadata.labels["secrets.openova.io/library"] != "secrets-lib")]'
+
+# D1 — no pod template names the password; one secretKeyRef is left.
+for f in one a b; do
+  envs="$(q "$TMP/$f.yaml" "$PODS"' | [.[].spec.template.spec | (.containers[], .initContainers[]?) | .env[]? | select(.name == "WORDPRESS_DB_PASSWORD" or .name == "WP_DB_PASSWORD")] | length')"
+  refs="$(q "$TMP/$f.yaml" "$PODS"' | [.[].spec.template.spec | (.containers[], .initContainers[]?) | .env[]? | select(.valueFrom.secretKeyRef != null) | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key] | join(",")')"
+  want=""
+  [ "$f" = b ] || want="wordpress-oidc-client-secret/client-secret"
+  if [ "$envs" = 0 ] && [ "$refs" = "$want" ]; then pass "D1 $f: no env entry carries the password; secretKeyRefs: ${refs:-none}"; else fail "D1 $f: $envs password env entries, secretKeyRefs '$refs' (want '$want')"; fi
+done
+
+# D2 — the volume, the mount and the service account, per pod template.
+check_pod() {  # $1 file $2 kind/name $3 container $4 fullname $5 label
+  local f="$1" kn="$2" c="$3" full="$4" sel
+  sel='[select(.kind + "/" + .metadata.name == "'"$kn"'")] | .[0].spec.template.spec'
+  local vol mnt sa
+  vol="$(q "$f" "$sel"' | .volumes[] | select(.name == "db-password") | .csi.driver + " " + (.csi.readOnly | tostring) + " " + .csi.volumeAttributes.secretProviderClass')"
+  mnt="$(q "$f" "$sel"' | .containers[] | select(.name == "'"$c"'") | .volumeMounts[] | select(.name == "db-password") | .mountPath + " " + (.readOnly | tostring)')"
+  sa="$(q "$f" "$sel"' | .serviceAccountName')"
+  if [ "$vol" = "secrets-store.csi.k8s.io true $full-db-password" ] && [ "$mnt" = "/var/run/secrets/openova true" ] && [ "$sa" = "$full" ]; then
+    pass "D2 $5 $kn: CSI volume db-password at /var/run/secrets/openova in $c, service account $sa"
+  else
+    fail "D2 $5 $kn: volume '$vol', mount in $c '$mnt', service account '$sa' (fullname $full)"
+  fi
+}
+check_pod "$TMP/one.yaml" Deployment/wp-bp-wordpress-tenant wordpress wp-bp-wordpress-tenant one
+check_pod "$TMP/one.yaml" Job/wp-bp-wordpress-tenant-oidc-config oidc-config wp-bp-wordpress-tenant one
+check_pod "$TMP/one.yaml" Job/wp-bp-wordpress-tenant-admin-user admin-user wp-bp-wordpress-tenant one
+check_pod "$TMP/a.yaml" Deployment/blog-bp-wordpress-tenant wordpress blog-bp-wordpress-tenant a
+check_pod "$TMP/b.yaml" Deployment/blog-bp-wordpress-tenant wordpress blog-bp-wordpress-tenant b
+
+# D3 — the SecretProviderClass reads where the birth Job copies.
+spc() {  # $1 file $2 name: provider role audience secretObjects
+  q "$1" '[select(.kind == "SecretProviderClass" and .metadata.name == "'"$2"'")] | .[0].spec | .provider + " " + .parameters.roleName + " " + .parameters.audience + " " + (has("secretObjects") | tostring)'
+}
+obj() {  # $1 file $2 name: the objects of the class, one line
+  q "$1" '[select(.kind == "SecretProviderClass" and .metadata.name == "'"$2"'")] | .[0].spec.parameters.objects' | yq -o=json -I=0 '.'
+}
+copyline() {  # $1 file: the plan lines of the birth Job that copy a Secret
+  lines "$1" '[select(.kind == "ConfigMap" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib" and (.data.plan | test("/etc/secrets-birth/")))] | .[].data.plan' /etc/secrets-birth/
+}
+d3() {  # $1 label $2 file $3 class $4 path under mounted/
+  local s o c
+  s="$(spc "$2" "$3")"
+  o="$(obj "$2" "$3")"
+  c="$(copyline "$2")"
+  if [ "$s" = "openbao workload openbao false" ] \
+    && [ "$o" = '[{"objectName":"db-password","secretPath":"mounted/data/'"$4"'","secretKey":"password"}]' ] \
+    && [ "$c" = "$4 0 0 /etc/secrets-birth/copy-0/password self" ]; then
+    pass "D3 $1: class $3 reads mounted/data/$4, the birth Job copies there"
+  else
+    fail "D3 $1: class '$s', objects $o, copy plan '$c' (want path $4)"
+  fi
+}
+d3 one "$TMP/one.yaml" wp-bp-wordpress-tenant-db-password acme/sa/wp-bp-wordpress-tenant/wordpress-db-app-credentials/e1
+d3 a "$TMP/a.yaml" blog-bp-wordpress-tenant-db-password acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1
+d3 b "$TMP/b.yaml" blog-bp-wordpress-tenant-db-password acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1
+
+# D4 — the register id, the operator's Secret and the Cluster's reference.
+es() {  # $1 file $2 name
+  q "$1" '[select(.kind == "ExternalSecret" and .metadata.name == "'"$2"'")] | .[0] | .metadata.annotations["secrets.openova.io/register-id"] + " " + .spec.secretStoreRef.kind + "/" + .spec.secretStoreRef.name + " " + .spec.target.name + " " + .spec.target.template.type + " " + .spec.target.template.data.username + " " + .spec.target.template.data.password + " " + .spec.data[0].remoteRef.key'
+}
+d4() {  # $1 label $2 file $3 value name $4 cluster
+  local e i
+  e="$(es "$2" "$3")"
+  i="$(q "$2" '[select(.kind == "Cluster" and .metadata.name == "'"$4"'")] | .[0].spec.bootstrap.initdb.secret.name')"
+  if [ "$e" = "wordpress-db-owner SecretStore/openbao $3 kubernetes.io/basic-auth wordpress {{ .password }} openova/apps/acme/$3/e1" ] && [ "$i" = "$3" ]; then
+    pass "D4 $1: ExternalSecret $3 (register id wordpress-db-owner) writes the Secret the Cluster's initdb names"
+  else
+    fail "D4 $1: ExternalSecret '$e', Cluster $4 initdb.secret '$i' (want $3)"
+  fi
+}
+d4 one "$TMP/one.yaml" wordpress-db-app-credentials wordpress-db
+d4 a "$TMP/a.yaml" blog-db-app-credentials "blog-db-$(printf '%s' "$A" | sha256sum | cut -c1-8)"
+
+# D5 / D7 — the seed lines and the push.
+seedline() {  # $1 file: the plan lines of the seed Job
+  lines "$1" '[select(.kind == "ConfigMap" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib" and (.data.plan | test("seed:")))] | .[].data.plan' seed:
+}
+push() {  # $1 file: name, stores and remote key of every PushSecret of the library
+  e "$1" 'select(.kind == "PushSecret" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib") | .metadata.name + " " + ([.spec.secretStoreRefs[] | .kind + "/" + .name] | join(",")) + " " + .spec.selector.secret.name + " " + .spec.data[0].match.remoteRef.remoteKey'
+}
+s1="$(seedline "$TMP/one.yaml")"; p1="$(push "$TMP/one.yaml")"
+if [ "$s1" = "openova/apps/acme/wordpress-db-app-credentials/e1 32 0 seed:wordpress-db-app/password self" ] && [ -z "$p1" ]; then
+  pass "D5 one region: seeded from CNPG's wordpress-db-app, no PushSecret"
+else
+  fail "D5 one region: seed '$s1', push '$p1'"
+fi
+sa="$(seedline "$TMP/a.yaml")"; pa="$(push "$TMP/a.yaml")"
+if [ "$sa" = "openova/apps/acme/blog-db-app-credentials/e1 32 0 seed:blog-db-app-credentials/password self" ] \
+  && [ "$pa" = "blog-db-app-credentials-e1 ClusterSecretStore/vault-$B blog-db-app-credentials openova/apps/acme/blog-db-app-credentials/e1" ]; then
+  pass "D7 primary: seeded from the shared Secret, pushed to vault-$B only"
+else
+  fail "D7 primary: seed '$sa', push '$pa'"
+fi
+sb="$(seedline "$TMP/b.yaml")"; pb="$(push "$TMP/b.yaml")"
+jb="$(q "$TMP/b.yaml" '[select(.kind == "Job" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib")] | length')"
+eb="$(es "$TMP/b.yaml" blog-db-app-credentials)"
+ea="$(es "$TMP/a.yaml" blog-db-app-credentials)"
+if [ -z "$sb" ] && [ -z "$pb" ] && [ "$jb" = 1 ] && [ "$eb" = "$ea" ]; then
+  pass "D7 replica: no seed, no PushSecret, one birth Job that copies, the same ExternalSecret as the primary"
+else
+  fail "D7 replica: seed '$sb', push '$pb', $jb library Jobs, ExternalSecret '$eb' vs the primary's '$ea'"
+fi
+
+# D6 — the file variable and the Jobs' scripts.
+cm="$(q "$TMP/one.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.spec.containers[] | select(.name == "wordpress") | [.envFrom[] | .configMapRef.name] | join(",")')"
+fv="$(q "$TMP/one.yaml" '[select(.kind == "ConfigMap" and .metadata.name == "wp-bp-wordpress-tenant-db-password-file")] | .[0].data | to_entries | .[] | .key + "=" + .value')"
+oc="$(q "$TMP/one.yaml" '[select(.kind == "Job" and .metadata.name == "wp-bp-wordpress-tenant-oidc-config")] | .[0].spec.template.spec.containers[0].command[2]' | grep -c -F 'WORDPRESS_DB_PASSWORD="$(cat /var/run/secrets/openova/db-password)"' || true)"
+au="$(q "$TMP/one.yaml" '[select(.kind == "Job" and .metadata.name == "wp-bp-wordpress-tenant-admin-user")] | .[0].spec.template.spec.containers[0].command[2]' | grep -c -F "file_get_contents('/var/run/secrets/openova/db-password')" || true)"
+if [ "$cm" = "wp-bp-wordpress-tenant-db-password-file" ] && [ "$fv" = "WORDPRESS_DB_PASSWORD_FILE=/var/run/secrets/openova/db-password" ] && [ "$oc" = 1 ] && [ "$au" = 1 ]; then
+  pass "D6 WORDPRESS_DB_PASSWORD_FILE from ConfigMap $cm; both Jobs read the mounted file"
+else
+  fail "D6 envFrom '$cm', ConfigMap data '$fv', oidc-config reads the file: $oc, admin-user reads the file: $au"
+fi
+
+# D8 — two Applications in one namespace.
+names() {  # $1 file: the value, class, seed Role and birth Jobs, sorted
+  e "$1" 'select((.kind == "ExternalSecret" or .kind == "SecretProviderClass" or .kind == "Role" or .kind == "Job") and (.metadata.name | test("app-credentials|db-password|secrets-"))) | .kind + "/" + .metadata.name' | sort
+}
+na="$(names "$TMP/pa.yaml")"; nb="$(names "$TMP/pb.yaml")"
+shared="$(comm -12 <(printf '%s\n' "$na") <(printf '%s\n' "$nb"))"
+if grep -qx 'ExternalSecret/blog-a-db-app-credentials' <<<"$na" && grep -qx 'ExternalSecret/blog-b-db-app-credentials' <<<"$nb" \
+  && [ "$(printf '%s\n' "$na" | grep -c .)" = 5 ] && [ "$(printf '%s\n' "$nb" | grep -c .)" = 5 ] && [ -z "$shared" ]; then
+  pass "D8 blog-a and blog-b share no value, class or birth identity ($(printf '%s\n' "$na" | grep -c .) objects each)"
+else
+  fail "D8 shared: '$shared'; blog-a: $(printf '%s ' $na)"
+fi
+
+# D9 — an epoch raise moves the key and the path and rolls the pods.
+e2="$(es "$TMP/one-e2.yaml" wordpress-db-app-credentials | awk '{print $NF}')"
+o2="$(obj "$TMP/one-e2.yaml" wp-bp-wordpress-tenant-db-password)"
+c1="$(q "$TMP/one.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
+c2="$(q "$TMP/one-e2.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
+if [ "$e2" = "openova/apps/acme/wordpress-db-app-credentials/e2" ] \
+  && [ "$o2" = '[{"objectName":"db-password","secretPath":"mounted/data/acme/sa/wp-bp-wordpress-tenant/wordpress-db-app-credentials/e2","secretKey":"password"}]' ] \
+  && [ -n "$c1" ] && [ "$c1" != null ] && [ "$c1" != "$c2" ]; then
+  pass "D9 epoch 2: store key and mounted path at e2, the pod template changes"
+else
+  fail "D9 epoch 2: key '$e2', objects $o2, checksum '$c1' -> '$c2'"
+fi
+
+if [ "$fails" -ne 0 ]; then echo "FAIL: bp-wordpress-tenant database password ($fails)"; exit 1; fi
+echo "PASS: bp-wordpress-tenant database password is a mounted store value, no secretKeyRef (yq $(yq --version | awk '{print $NF}'))"

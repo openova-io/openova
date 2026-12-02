@@ -1,0 +1,10 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gamma
+spec:
+  template:
+    spec:
+      containers:
+        - name: gamma
+          image: ghcr.io/fixture/gamma:0.3.0

@@ -84,6 +84,14 @@ data:
             value: {{ .Values.status.configMapName | quote }}
           - name: CUTOVER_NAMESPACE
             value: {{ .Release.Namespace | quote }}
+          - name: FOLLOWER_GITEA_ADMIN_NAMESPACE
+            value: {{ .Values.secondaryRegions.secondaryGiteaNamespace | quote }}
+          - name: FOLLOWER_GITEA_ADMIN_SECRET
+            value: {{ .Values.gitea.adminSecretRef.name | quote }}
+          - name: FOLLOWER_GITEA_ADMIN_USERNAME_KEY
+            value: {{ .Values.gitea.adminSecretRef.usernameKey | quote }}
+          - name: FOLLOWER_GITEA_ADMIN_PASSWORD_KEY
+            value: {{ .Values.gitea.adminSecretRef.passwordKey | quote }}
           {{- if or .Values.secondaryRegions.mirrorToSecondaryGitea .Values.secondaryRegions.replicaRegion }}
           {{- /*
            #6490 — with the secondary mirror on, each secondary now holds a
@@ -91,12 +99,9 @@ data:
            step-01/step-11). Pivot the secondary's GitRepository at that
            in-cluster gitea-http Service — the SAME URL region-A uses — instead of
            the cross-region external door that truncates the large ref
-           advertisement at pkt-line 3. #6754: the Flux secretRef carries the
-           SHARED catalyst-gitea-token PAT (the same basic-auth Secret region-A
-           built above) — both regions share ONE access_token table (bp-cnpg-pair
-           active-hot-standby), so that PAT authenticates the secondary's own
-           in-cluster Gitea too. The per-region gitea-admin-secret is NO longer
-           read: its password drifts across the single shared user row and 401s.
+           advertisement at pkt-line 3. CTL-801: that Gitea has its own
+           database, so the Flux secretRef carries the region's own admin
+           credential (FOLLOWER_GITEA_ADMIN_* above), not the writer's PAT.
           */}}
           - name: SECONDARY_INCLUSTER_GITEA_URL
             value: {{ printf "%s/%s/%s" .Values.sovereign.giteaInternalURL .Values.gitea.org .Values.gitea.repo | quote }}
@@ -280,17 +285,30 @@ data:
               echo "[flux-gitrepository-patch] #5359 secondary region ${region}: pivoting its GitRepository, candidates -> ${sec_url_chain}"
 
               {{- /*
-               1. #6754 — wire the Flux basic-auth Secret from the SHARED
-               catalyst-gitea-token PAT (the same /tmp/git-auth-secret.yaml
-               region-A built above), NOT the per-region gitea-admin-secret. Both
-               the in-cluster (#6490) and external-door (#5359) targets terminate
-               on a Gitea backed by ONE cross-region access_token table
-               (bp-cnpg-pair active-hot-standby), so that PAT authenticates the
-               secondary too — while the per-region admin password drifts across
-               the single shared user row and 401s. Same credential the region-A
-               leg + steps 10/11 use; one code path for both pivot targets.
+               1. CTL-801 — the Flux basic-auth Secret of THIS region is built
+               from this region's own gitea-admin-secret, read with its
+               kubeconfig. Every region's Gitea has its own database, which
+               holds no token of the writer's: the catalyst-gitea-token PAT of
+               region-A's Secret above would 401 here, and the GitRepository
+               would never converge. The admin credential is one value in every
+               region (the parent copies it to each follower), so it holds on
+               the in-cluster target and on the Sovereign's door alike. An empty
+               Secret fails loud; there is no fallback to the writer's PAT. The
+               manifest is written by printf, a builtin: no credential in argv.
               */}}
-              kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret.yaml
+              fol_user=$(kubectl --kubeconfig "${skc}" -n "${FOLLOWER_GITEA_ADMIN_NAMESPACE}" get secret "${FOLLOWER_GITEA_ADMIN_SECRET}" \
+                -o "jsonpath={.data.${FOLLOWER_GITEA_ADMIN_USERNAME_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
+              fol_pass=$(kubectl --kubeconfig "${skc}" -n "${FOLLOWER_GITEA_ADMIN_NAMESPACE}" get secret "${FOLLOWER_GITEA_ADMIN_SECRET}" \
+                -o "jsonpath={.data.${FOLLOWER_GITEA_ADMIN_PASSWORD_KEY}}" 2>/dev/null | base64 -d 2>/dev/null || true)
+              if [ -z "${fol_user}" ] || [ -z "${fol_pass}" ]; then
+                echo "[flux-gitrepository-patch] FATAL: secondary region ${region}: ${FOLLOWER_GITEA_ADMIN_NAMESPACE}/${FOLLOWER_GITEA_ADMIN_SECRET} has no ${FOLLOWER_GITEA_ADMIN_USERNAME_KEY} or ${FOLLOWER_GITEA_ADMIN_PASSWORD_KEY} — no credential of this region's own Gitea database for its GitRepository; refusing to pivot it (CTL-801)" >&2
+                kubectl -n "${CUTOVER_NAMESPACE}" patch configmap "${STATUS_CONFIGMAP}" --type=merge \
+                  -p "{\"data\":{\"step.flux-gitrepository-patch.region.${region}.result\":\"failed\",\"step.flux-gitrepository-patch.region.${region}.finishedAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\",\"step.flux-gitrepository-patch.region.${region}.lastError\":\"no admin credential of the region's Gitea\"}}" || true
+                exit 1
+              fi
+              printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: %s\n  namespace: %s\n  labels:\n    app.kubernetes.io/managed-by: self-sovereign-cutover\n    app.kubernetes.io/component: cutover-gitrepository-auth\n  annotations:\n    catalyst.openova.io/mirrored-from: %s\ntype: Opaque\nstringData:\n  username: %s\n  password: %s\n' \
+                "${GIT_AUTH_SECRET_NAME}" "${GITREPO_NAMESPACE}" "${FOLLOWER_GITEA_ADMIN_NAMESPACE}/${FOLLOWER_GITEA_ADMIN_SECRET}" "${fol_user}" "${fol_pass}" >/tmp/git-auth-secret-follower.yaml
+              kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret-follower.yaml
 
               {{- /*
                2. Same patch shape as region-A (URL from the candidate

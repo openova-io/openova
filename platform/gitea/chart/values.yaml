@@ -181,16 +181,27 @@ gitea:
     #     secretKeyRef shape, so only the Secret NAME changes).
     # The upstream subchart consumes `additionalConfigFromEnvs` with a plain
     # `toYaml` (not `tpl`), so the umbrella chart can NOT template this name.
-    # The bootstrap-kit slot 10 overlay overrides the whole single-element
-    # list via the `SOVEREIGN_GITEA_PG_SECRET` envsubst seam (default
-    # gitea-pg-app). This committed default keeps a standalone
-    # `helm template` (and every own-cluster prov) byte-identical.
+    # CTL-801 (decision record 0027 R2): every region's Gitea uses its own
+    # gitea-pg, so the bootstrap-kit slot 10 overlay no longer overrides
+    # this list; this default is what every Sovereign runs.
     additionalConfigFromEnvs:
       - name: GITEA__database__PASSWD
         valueFrom:
           secretKeyRef:
             name: gitea-pg-app
             key: password
+      # CTL-801 (decision record 0027 R2): the writer's push mirrors push to
+      # the follower regions' Git servers, which Gitea allows only to hosts
+      # of [migrations] ALLOWED_DOMAINS (ALLOW_LOCALNETWORKS stays off).
+      # templates/mirror-config.yaml computes the list from mirror.followers;
+      # empty (no restriction, Gitea's default) in a follower and on a
+      # Sovereign of one region.
+      - name: GITEA__migrations__ALLOWED_DOMAINS
+        valueFrom:
+          configMapKeyRef:
+            name: gitea-mirror
+            key: allowedDomains
+            optional: true
     # G91.gitea (#2653) — upstream chart's per-provider OAuth list.
     # Empty default; bp-gitea ships a Helm post-install hook Job
     # (templates/sso-configure-oauth-job.yaml) that calls
@@ -258,9 +269,14 @@ gitea:
   # Recreate strategy above makes the roll RWO-PVC / LevelDB-lock-safe. The
   # admin-secret always exists (chart-core), so the annotation is unconditional.
   # Refs #4885 #3379 #830.
+  # CTL-801: Gitea reads [migrations] ALLOWED_DOMAINS from ConfigMap gitea-mirror
+  # (templates/mirror-config.yaml) only at start, so a changed follower list
+  # restarts it the same way; until then it would refuse the push mirror to a
+  # new follower's stub host.
   deployment:
     annotations:
       secret.reloader.stakater.com/reload: "gitea-admin-secret"
+      configmap.reloader.stakater.com/reload: "gitea-mirror"
   # The upstream connection test Pod gitea-test-connection — OFF (CMP-067).
   # Kit slot 10 enables the release's tests, so helm-controller creates it
   # after each install and upgrade, and it pulls busybox:latest directly with
@@ -304,8 +320,43 @@ giteaAdmin:
   # that finds the source absent restores the password from the first
   # mirror that still holds one (never minting fresh bytes while any
   # copy survives).
+  # Not catalyst-system (CTL-801): the writer's controllers and API, which
+  # create each repository on every follower region's Git server with this
+  # credential, read it from the keys admin-username and admin-password of
+  # catalyst-system/catalyst-gitea-token, which bp-catalyst-platform fills with
+  # a Helm lookup (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml).
   mirrorNamespaces:
     - "catalyst"
+
+# ─── Push mirror to the follower regions (decision record 0027 R2, CTL-801) ─
+# Each region's Git server has its own database (gitea-pg). The writer's Git
+# server pushes every repository to each follower region's Git server with
+# Gitea's push mirror and sync on commit. Every creation of a repository by the
+# controllers and the API makes the repository on each follower and then the
+# push mirror (core/controllers/pkg/gitea/followers.go);
+# templates/mirror-backfill-job.yaml does both once for every repository the
+# writer holds, as soon as each follower answers (the follower is reached over
+# the mesh, which comes up after the install). followers: the follower region
+# ids, spaces between them (slot 10: SOVEREIGN_REPLICA_REGION; empty on a
+# Sovereign of one region). Nothing of it renders where platformRepos.follower
+# is true. A follower's Git server is reached through the stub Service
+# gitea-<region> of the region overlay
+# (clusters/_template/sovereign-region/multi-region/gitea-follower-stub.yaml).
+mirror:
+  followers: ""
+  image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
+  # The backfill waits for each Git server this many times, 30 seconds apart.
+  waitAttempts: 690
+  # Gitea pushes again at this interval what a sync on commit did not carry.
+  interval: "8h0m0s"
+  # The cutover copies these into each region itself and rewrites them there
+  # (step 01 and its follower leg, step 06's follower leg), each follower leg
+  # with a token of its own region's database that it mints from that region's
+  # gitea-admin-secret; a push mirror would overwrite those commits, so they are
+  # never mirrored (the controllers' follower copy skips the same list,
+  # core/controllers/pkg/gitea/followers.go).
+  skipRepos:
+    - openova/openova
 
 # ─── Platform repositories at install (SOV-160) ───────────────────────────
 # templates/platform-repos-job.yaml creates the organisation `org` and each

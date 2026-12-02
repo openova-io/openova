@@ -1,0 +1,8 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-alpha
+spec:
+  version: 1.0.0
+  manifests:
+    chart: bp-alpha

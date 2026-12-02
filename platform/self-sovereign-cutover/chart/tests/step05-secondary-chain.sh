@@ -131,9 +131,30 @@ else
   pass "vacuity: check_mesh_retired goes red when the global-annotate reappears"
 fi
 
-mkdir -p "${TMP}/skc"
+mkdir -p "${TMP}/skc" "${TMP}/w"
 : >"${TMP}/skc/me-east-215-b-1.yaml"
-sed -i "s#/secondary-kubeconfigs#${TMP}/skc#g" "${TMP}/chain.sh"
+sed -i -e "s#/tmp/#${TMP}/w/#g" -e "s#/secondary-kubeconfigs#${TMP}/skc#g" "${TMP}/chain.sh"
+
+# CTL-801 — a FOLLOWER render (secondaryRegions.replicaRegion set, the value
+# slot 06a writes on every two-region Sovereign): the leg pivots the region at
+# its own in-cluster Gitea, which has its own database. Its credential env is
+# read OUT OF THE RENDER, as the Job gets it; the stub below answers only the
+# region's own gitea/gitea-admin-secret keys username and password (and the
+# writer's catalyst-gitea-token key token, to model a leg that reads it).
+helm template ssc "${CHART_DIR}" --set sovereign.fqdn="${FQDN}" --set secondaryRegions.replicaRegion=me-east-215-b-1 \
+  >"${TMP}/render-follower.yaml" 2>"${TMP}/render.err" || { echo "helm template (follower) failed:"; cat "${TMP}/render.err"; exit 1; }
+awk '/#5359 CANDIDATE URL CHAIN/,/echo "\[flux-gitrepository-patch\] done"/' "${TMP}/render-follower.yaml" \
+  | sed -e 's/^            //' -e "s#/tmp/#${TMP}/w/#g" -e "s#/secondary-kubeconfigs#${TMP}/skc#g" >"${TMP}/chain-follower.sh"
+renv() { grep -A1 -x -F "          - name: $1" "${TMP}/render-follower.yaml" | grep -m1 'value:' | sed 's/.*value: *//' | tr -d '"'; }
+ADMIN_ENV="FOLLOWER_GITEA_ADMIN_NAMESPACE=$(renv FOLLOWER_GITEA_ADMIN_NAMESPACE)
+FOLLOWER_GITEA_ADMIN_SECRET=$(renv FOLLOWER_GITEA_ADMIN_SECRET)
+FOLLOWER_GITEA_ADMIN_USERNAME_KEY=$(renv FOLLOWER_GITEA_ADMIN_USERNAME_KEY)
+FOLLOWER_GITEA_ADMIN_PASSWORD_KEY=$(renv FOLLOWER_GITEA_ADMIN_PASSWORD_KEY)"
+WRITER_PAT="writer-pat-0123456789abcdef"
+CHAIN="${TMP}/chain.sh"
+# What region-A's part of the Job wrote before the leg: its own Secret, from
+# the writer's catalyst-gitea-token PAT (the leg before CTL-801 applied it).
+printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: cutover-gitea-git-auth\n  namespace: flux-system\nstringData:\n  username: gitea_admin\n  password: %s\n' "${WRITER_PAT}" >"${TMP}/w/git-auth-secret.yaml"
 
 # ── Harness ─────────────────────────────────────────────────────────────────
 # The stub kubectl answers the reads the leg makes. CONVERGE_ON names the URL
@@ -161,6 +182,11 @@ CONVERGE_ON="\$1"
 CUR=""
 STATUS_LOG="${TMP}/status.log"
 : > "\${STATUS_LOG}"
+SECONDARY_INCLUSTER_GITEA_URL="${MESH_URL}"
+${ADMIN_ENV}
+APPLY_LOG="${TMP}/apply.log"
+CALL_LOG="${TMP}/calls.log"
+: > "\${APPLY_LOG}"; : > "\${CALL_LOG}"
 # The leg re-checks every 10s inside each candidate window. This suite is
 # testing the DECISION, not the timing, so sleep is a no-op — otherwise the
 # non-converging cases would take minutes of real wall-clock and the suite
@@ -168,9 +194,25 @@ STATUS_LOG="${TMP}/status.log"
 # still honoured: SECONDARY_GITREPO_READY_SECONDS above closes it.
 sleep() { return 0; }
 kubectl() {
+  printf '%s\n' "\$*" >> "\${CALL_LOG}"
   case "\$*" in
+    "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml -n gitea get secret gitea-admin-secret -o jsonpath={.data.username}")
+      printf '%s' "\${FOL_USER_B64-Z2l0ZWFfYWRtaW4=}"; return 0 ;;
+    "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml -n gitea get secret gitea-admin-secret -o jsonpath={.data.password}")
+      printf '%s' "\${FOL_PASS_B64-Zm9sbG93ZXItYWRtaW4tcHc=}"; return 0 ;;
+    *"get secret catalyst-gitea-token -o jsonpath={.data.token}")
+      printf '%s' "$(printf '%s' "${WRITER_PAT}" | base64)"; return 0 ;;
+    *" apply "*)
+      _p=""; _f=""; _k=""
+      for _a in "\$@"; do
+        case "\${_p}" in -f) _f="\${_a}" ;; --kubeconfig) _k="\${_a}" ;; esac
+        _p="\${_a}"
+      done
+      echo "APPLY kubeconfig=\${_k}" >> "\${APPLY_LOG}"
+      if [ -n "\${_f}" ]; then cat "\${_f}" >> "\${APPLY_LOG}"; fi
+      return 0 ;;
     *"patch gitrepository"*)
-      CUR=\$(grep -m1 '^  url:' /tmp/patch-secondary.yaml | sed 's/^  url: //')
+      CUR=\$(grep -m1 '^  url:' ${TMP}/w/patch-secondary.yaml | sed 's/^  url: //')
       return 0 ;;
     *"patch configmap"*)
       printf '%s\n' "\$*" >> "\${STATUS_LOG}"; return 0 ;;
@@ -184,7 +226,7 @@ kubectl() {
   return 0
 }
 HDR
-  cat "${TMP}/hdr.sh" "${TMP}/chain.sh" >"${TMP}/run.sh"
+  cat "${TMP}/hdr.sh" "${CHAIN}" >"${TMP}/run.sh"
 }
 
 # Runs the leg under a given shell; echoes "<exit> <chosen-url-or-none>".
@@ -300,6 +342,55 @@ if grep -q 'result.*success' "${TMP}/status.log" && grep -qF "giteaURL" "${TMP}/
 else
   fail "a converged region did not stamp success + giteaURL"
   sed 's/^/        /' "${TMP}/status.log"
+fi
+
+# 9. CTL-801 — the credential the leg presents to the follower's Gitea. Every
+#    region's Gitea has its own database, which holds no token of the writer's.
+#    follower_secret passes when the one Secret applied through the follower's
+#    kubeconfig is flux-system/cutover-gitea-git-auth carrying the region's own
+#    gitea-admin-secret (username, password), read with that kubeconfig, and the
+#    writer's PAT appears in no applied Secret.
+follower_secret() {
+  [ "$(grep -c '^APPLY kubeconfig=' "${TMP}/apply.log")" = "1" ] || return 1
+  grep -qx "APPLY kubeconfig=${TMP}/skc/me-east-215-b-1.yaml" "${TMP}/apply.log" || return 1
+  grep -qx '  name: cutover-gitea-git-auth' "${TMP}/apply.log" && grep -qx '  namespace: flux-system' "${TMP}/apply.log" || return 1
+  grep -qx '  username: gitea_admin' "${TMP}/apply.log" && grep -qx '  password: follower-admin-pw' "${TMP}/apply.log" || return 1
+  grep -qF -- "${WRITER_PAT}" "${TMP}/apply.log" && return 1
+  grep -qx -- "--kubeconfig ${TMP}/skc/me-east-215-b-1.yaml -n gitea get secret gitea-admin-secret -o jsonpath={.data.password}" "${TMP}/calls.log"
+}
+CHAIN="${TMP}/chain-follower.sh"
+got=$(run_chain sh "${MESH_URL}")
+if [ "${got}" = "0 ${MESH_URL}" ] && follower_secret; then
+  pass "follower render: the region's GitRepository authenticates with its own gitea-admin-secret (username, password), never the writer's PAT (CTL-801)"
+else
+  fail "follower render: '${got}', or the Secret applied in the follower is not the region's own admin credential (CTL-801)"; sed 's/^/        /' "${TMP}/apply.log" "${TMP}/out.txt"
+fi
+CHAIN="${TMP}/chain.sh"
+got=$(run_chain sh "${DOOR_URL}")
+if [ "${got}" = "0 ${DOOR_URL}" ] && follower_secret; then
+  pass "door render: the same region-own admin credential on the Sovereign's door (CTL-801)"
+else
+  fail "door render: '${got}', or the Secret applied in the follower is not the region's own admin credential (CTL-801)"; sed 's/^/        /' "${TMP}/apply.log"
+fi
+# VACUITY — the leg before CTL-801 applied region-A's Secret, built from the
+# writer's catalyst-gitea-token PAT: follower_secret must go red on it.
+sed "s#-f ${TMP}/w/git-auth-secret-follower.yaml#-f ${TMP}/w/git-auth-secret.yaml#" "${TMP}/chain-follower.sh" >"${TMP}/chain-writer-pat.sh"
+CHAIN="${TMP}/chain-writer-pat.sh"
+run_chain sh "${MESH_URL}" >/dev/null
+if follower_secret; then
+  fail "vacuity: follower_secret passes on a leg that presents the writer's PAT — the check cannot fail (CTL-801)"
+else
+  pass "vacuity: a leg presenting the writer's catalyst-gitea-token PAT is refused (CTL-801)"
+fi
+# An empty admin credential of the region stops the leg before any write there.
+CHAIN="${TMP}/chain-follower.sh"
+got=$(FOL_PASS_B64="" run_chain sh "${MESH_URL}")
+if [ "${got}" = "1 none" ] && grep -qF 'gitea/gitea-admin-secret has no username or password' "${TMP}/out.txt" \
+   && [ ! -s "${TMP}/apply.log" ] && ! grep -q 'patch gitrepository' "${TMP}/calls.log" \
+   && grep -q 'result.*failed.*lastError.*no admin credential' "${TMP}/status.log"; then
+  pass "an empty gitea-admin-secret of the region fails loud, writes nothing there and stamps result=failed (CTL-801)"
+else
+  fail "empty admin credential: '${got}' (CTL-801)"; sed 's/^/        /' "${TMP}/out.txt" "${TMP}/apply.log"
 fi
 
 echo

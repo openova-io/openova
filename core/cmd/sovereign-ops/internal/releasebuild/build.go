@@ -1,0 +1,360 @@
+// Package releasebuild is the subcommand release-build of sovereign-ops, the
+// builder of a Catalyst release (contract 4.4 of the Sovereign lifecycle
+// design, SOV-225). The release train runs it through scripts/release-tool,
+// signs and publishes what it wrote; it never runs in a Sovereign.
+//
+// It reads the commit from the object store of the checkout (git archive
+// into a scratch folder), so it writes no file of the source tree, and it
+// writes into --out, which must be absent or empty: release.yaml (package
+// core/controllers/pkg/release); kit/, the kit of the commit plus the
+// generated bootstrap-kit/sovereign-release.yaml; and oci/, an OCI image
+// layout with the kit artifact <REGISTRY_PATH_RELEASE>/catalyst-kit:<V> and
+// one provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack.
+//
+// release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
+// pins; every image of each chart rendered with helm template once per value
+// set with the slot's values (a chart that is no slot, with its defaults),
+// of its Chart.yaml annotation artifacthub.io/images, of the kit's plain
+// manifests and of its image overrides; every Crossplane package of the kit;
+// every line of each pack's tofu-providers.txt; and the provider packs. Each
+// reference is resolved to a digest at the registry it names: one that cannot
+// be fails the build, and all such are named. The value sets are KEY=VALUE
+// files of the commit; the first gives the registry keys and K3S_VERSION.
+// Two runs on one commit write the same bytes.
+package releasebuild
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/openova-io/openova/core/controllers/pkg/release"
+	"sigs.k8s.io/yaml"
+)
+
+// defaultValueSets render the kit for one region and for the secondary
+// region of two (the sets of scripts/check-mothership-proxy-image-path.sh).
+var defaultValueSets = []string{"tests/fixtures/variables/today.env",
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env"}
+
+// registryKeys are the keys of the first value set a build needs.
+var registryKeys = []string{"REGISTRY_PROXY_PROJECTS_JSON", "REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",
+	"REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "K3S_VERSION"}
+
+// deps are the outside world of a build.
+type deps struct {
+	resolve func(ctx context.Context, r ref) (string, error)
+	fetch   func(ctx context.Context, r ref, dst string) (string, error)
+	render  func(ctx context.Context, dir, release, namespace, values string) ([]byte, error)
+}
+
+type input struct {
+	tree, commit, created, version, channel, out string
+	valueSets, upgradeFrom                       []string
+}
+
+type multiFlag []string
+
+func (m *multiFlag) String() string     { return strings.Join(*m, " ") }
+func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
+
+const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable)"
+
+// Main runs release-build with the registries, helm and git of this machine.
+func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+	return mainWith(ctx, args, stderr, deps{resolve: newResolver().Resolve, fetch: helmPull("helm"), render: helmTemplate("helm")})
+}
+
+// mainWith parses the flags, extracts the commit and runs the build with d.
+func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]string, error) {
+	fs := flag.NewFlagSet("release-build", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	in := input{}
+	commit := fs.String("commit", "", "the commit to build (required)")
+	fs.StringVar(&in.version, "version", "", "the release version, a semantic version (required)")
+	fs.StringVar(&in.channel, "channel", "stable", "the channel of the release")
+	fs.StringVar(&in.out, "out", "", "the folder to write, absent or empty (default <temp>/catalyst-release-<version>)")
+	repo := fs.String("repo", ".", "the git checkout that holds the commit")
+	var sets, upgrade multiFlag
+	fs.Var(&sets, "values", "a value set: files of the commit joined by + (repeatable)")
+	fs.Var(&upgrade, "upgrade-from", "a version range that may upgrade to this one (repeatable; default >=<major>.0.0 <version>)")
+	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 {
+		return nil, errors.New(usage)
+	}
+	in.valueSets, in.upgradeFrom = sets, upgrade
+	if len(in.valueSets) == 0 {
+		in.valueSets = defaultValueSets
+	}
+	if len(in.upgradeFrom) == 0 {
+		in.upgradeFrom = []string{">=" + strings.SplitN(in.version, ".", 2)[0] + ".0.0 <" + in.version}
+	}
+	if in.out == "" {
+		in.out = filepath.Join(os.TempDir(), "catalyst-release-"+in.version)
+	}
+	named := map[string]bool{}
+	for _, s := range in.valueSets {
+		for _, f := range strings.Split(s, "+") {
+			named[f] = true
+		}
+	}
+	keep := func(p string) bool {
+		return strings.HasPrefix(p, kitDir+"/") || strings.HasPrefix(p, "infra/providers/") || inCatalog(p) || named[p]
+	}
+	tree, err := os.MkdirTemp("", "release-build-src-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tree) }()
+	if in.commit, in.created, err = extract(ctx, "git", *repo, *commit, tree, keep); err != nil {
+		return nil, err
+	}
+	in.tree = tree
+	return build(ctx, in, d)
+}
+
+// chartJob is one chart to resolve, fetch and render, and the slots that
+// install it.
+type chartJob struct {
+	r     ref
+	where string
+	slots []*slot
+}
+
+func build(ctx context.Context, in input, d deps) ([]string, error) {
+	var sets []map[string]string
+	for _, s := range in.valueSets {
+		vars := map[string]string{}
+		for _, f := range strings.Split(s, "+") {
+			b, err := os.ReadFile(filepath.Join(in.tree, filepath.FromSlash(f))) // #nosec G304 -- a value file of the commit
+			if err == nil {
+				err = parseVars(f, b, vars)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("the value set %s: %w", s, err)
+			}
+		}
+		sets = append(sets, vars)
+	}
+	v := sets[0]
+	for _, k := range registryKeys {
+		if v[k] == "" {
+			return nil, fmt.Errorf("the value set %s does not set %s", in.valueSets[0], k)
+		}
+	}
+	k8sMin := strings.SplitN(v["K3S_VERSION"], "+", 2)[0]
+	k8sMax := k8sMin
+	if p := strings.Split(k8sMin, "."); len(p) == 3 {
+		k8sMax = p[0] + "." + p[1] + ".99"
+	}
+	m, err := newMapper(v["REGISTRY_PROXY_PROJECTS_JSON"])
+	if err != nil {
+		return nil, err
+	}
+	if entries, err := os.ReadDir(in.out); err == nil && len(entries) > 0 {
+		return nil, fmt.Errorf("the output folder %s is not empty", in.out)
+	}
+	work, err := os.MkdirTemp("", "release-build-work-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(work) }()
+	kit, err := readKit(in.tree, sets)
+	if err != nil {
+		return nil, err
+	}
+	bps, err := blueprintCharts(in.tree, v["REGISTRY_HOST"], v["REGISTRY_PATH_CHARTS"])
+	if err != nil {
+		return nil, err
+	}
+	jobs := map[string]*chartJob{}
+	for _, s := range kit.slots {
+		if jobs[s.chart.String()] == nil {
+			jobs[s.chart.String()] = &chartJob{r: s.chart, where: s.where}
+		}
+		jobs[s.chart.String()].slots = append(jobs[s.chart.String()].slots, s)
+	}
+	problems := append([]string(nil), kit.problems...)
+	for _, f := range bps {
+		if r, err := parseRef(f.value); err != nil {
+			problems = append(problems, f.where+": "+err.Error())
+		} else if jobs[r.String()] == nil {
+			jobs[r.String()] = &chartJob{r: r, where: f.where}
+		}
+	}
+	keys := make([]string, 0, len(jobs))
+	for key := range jobs {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	var arts []release.Artifact
+	images := append([]found(nil), kit.images...)
+	for n, key := range keys {
+		j := jobs[key]
+		digest, err := d.resolve(ctx, j.r)
+		if err != nil {
+			problems = append(problems, j.where+": the chart "+err.Error())
+			continue
+		}
+		arts = append(arts, release.Artifact{Path: v["REGISTRY_PATH_CHARTS"] + "/" + path.Base(j.r.Repo), Digest: digest, Kind: release.KindChart, Tags: []string{j.r.Tag}})
+		found, err := chartImages(ctx, d, j, filepath.Join(work, strconv.Itoa(n)))
+		if err != nil {
+			problems = append(problems, j.where+": "+err.Error())
+		}
+		images = append(images, found...)
+	}
+	xpkgPath := func(r ref) (string, error) {
+		return v["REGISTRY_PATH_XPKG"] + "/" + strings.TrimPrefix(r.Repo, v["REGISTRY_PATH_XPKG"]+"/"), nil
+	}
+	arts, problems = resolveAll(ctx, d, images, m.path, release.KindImage, arts, problems)
+	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPath, release.KindXpkg, arts, problems)
+	if len(problems) > 0 {
+		sort.Strings(problems)
+		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
+	}
+	lay := &layout{dir: filepath.Join(in.out, "oci")}
+	note := map[string]string{"org.opencontainers.image.created": in.created, "org.opencontainers.image.revision": in.version + "@sha1:" + in.commit}
+	packs, err := providerPacks(in.tree, v, in.version, lay, note)
+	if err != nil {
+		return nil, err
+	}
+	kitDigest, err := writeKit(in, lay, v["REGISTRY_PATH_RELEASE"], note)
+	if err != nil {
+		return nil, err
+	}
+	rel := release.Release{SchemaVersion: release.SchemaVersion, Version: in.version, Channel: in.channel, UpgradeFrom: in.upgradeFrom,
+		Kubernetes: release.Kubernetes{Minimum: k8sMin, Maximum: k8sMax},
+		Kit:        release.Kit{Path: v["REGISTRY_PATH_RELEASE"] + "/catalyst-kit", Digest: kitDigest}, Artifacts: dedupe(append(arts, packs...))}
+	b, err := release.Marshal(rel)
+	if err == nil {
+		err = os.WriteFile(filepath.Join(in.out, "release.yaml"), b, 0o600)
+	}
+	if err == nil {
+		err = lay.close()
+	}
+	if err != nil {
+		return nil, err
+	}
+	count := map[string]int{}
+	for _, a := range rel.Artifacts {
+		count[a.Kind]++
+	}
+	return []string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
+		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack", len(rel.Artifacts),
+			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack]),
+		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, nil
+}
+
+// chartImages fetches the chart of j and returns the images of its
+// annotation and of each rendering.
+func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found, error) {
+	if err := os.MkdirAll(dst, 0o750); err != nil {
+		return nil, err
+	}
+	dir, err := d.fetch(ctx, j.r, dst)
+	if err != nil {
+		return nil, err
+	}
+	chartYAML, err := os.ReadFile(filepath.Join(dir, "Chart.yaml")) // #nosec G304 -- the chart just fetched
+	if err != nil {
+		return nil, err
+	}
+	annotated, err := annotatedImages(chartYAML)
+	if err != nil {
+		return nil, err
+	}
+	var out []found
+	for _, im := range annotated {
+		out = append(out, found{im, j.where + ": " + j.r.String() + " Chart.yaml"})
+	}
+	type rendering struct {
+		release, namespace, where string
+		values                    map[string]interface{}
+	}
+	var todo []rendering
+	for _, s := range j.slots {
+		for si, values := range s.values {
+			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), values})
+		}
+	}
+	if len(j.slots) == 0 {
+		todo = append(todo, rendering{path.Base(j.r.Repo), "default", j.where + " rendered with its defaults", nil})
+	}
+	for i, t := range todo {
+		file := ""
+		if t.values != nil {
+			file = filepath.Join(dst, fmt.Sprintf("values-%d.yaml", i))
+			b, err := yaml.Marshal(t.values)
+			if err == nil {
+				err = os.WriteFile(file, b, 0o600)
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		text, err := d.render(ctx, dir, t.release, t.namespace, file)
+		var ims []string
+		if err == nil {
+			ims, err = imagesIn(text)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", t.where, err)
+		}
+		for _, im := range ims {
+			out = append(out, found{im, t.where})
+		}
+	}
+	return out, nil
+}
+
+// resolveAll parses, maps and resolves each reference of list once, and
+// appends one artifact to arts for each, or one problem to problems.
+func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (string, error), kind string, arts []release.Artifact, problems []string) ([]release.Artifact, []string) {
+	seen := map[string]bool{}
+	for _, f := range list {
+		if seen[f.value] {
+			continue
+		}
+		seen[f.value] = true
+		r, err := parseRef(f.value)
+		var p, digest string
+		if err == nil {
+			p, err = pathOf(r)
+		}
+		if err == nil {
+			digest, err = d.resolve(ctx, r)
+		}
+		if err != nil {
+			problems = append(problems, f.where+": "+err.Error())
+			continue
+		}
+		a := release.Artifact{Path: p, Digest: digest, Kind: kind}
+		if r.Tag != "" {
+			a.Tags = []string{r.Tag}
+		}
+		arts = append(arts, a)
+	}
+	return arts, problems
+}
+
+// dedupe merges the artifacts with one path and digest; their tags join.
+func dedupe(in []release.Artifact) []release.Artifact {
+	by := map[string]int{}
+	var out []release.Artifact
+	for _, a := range in {
+		if i, ok := by[a.Path+"@"+a.Digest]; ok {
+			out[i].Tags = append(out[i].Tags, a.Tags...)
+			continue
+		}
+		by[a.Path+"@"+a.Digest] = len(out)
+		out = append(out, a)
+	}
+	return out
+}

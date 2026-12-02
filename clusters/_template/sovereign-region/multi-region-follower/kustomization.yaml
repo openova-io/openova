@@ -1,39 +1,36 @@
-# ADR-0015 D1 — how the writer region's commits reach THIS region's Gitea.
+# ADR-0015 D1 — the follower region's layer.
 #
 # Extra substitute (cloud-init): SOVEREIGN_WRITER_REGION_ID — the region the
 # Catalyst controllers run in (the primary).
 #
-# WHY NOT GITEA'S NATIVE PUSH/PULL MIRROR. On a multi-region Sovereign the
-# regions' Giteas share ONE database (region B's gitea dials
-# shared-pg-mesh-rw → region A's primary) while each keeps its own repository
-# disk. A native mirror is therefore unsafe here:
-#   - a pull-mirror is a separate read-only repo row, so it cannot be the repo
-#     the per-region Flux objects point at, and its single next_update row in
-#     the shared table is claimed by whichever region's cron fires first — the
-#     other region's disk is skipped nondeterministically;
-#   - a push-mirror run by the follower's cron pushes the FOLLOWER's (stale)
-#     disk copy, and push-mirror credentials are encrypted with each region's
-#     own SECRET_KEY.
-# Instead this region PULLS: a CronJob reads the repo list from the shared
-# database (every repo the writer created is visible here), fetches each repo
-# from the writer's Gitea through the region-addressable ClusterMesh Service
-# gitea-<writer-id>, and force-pushes it into this region's own Gitea (same
-# repo row, this region's disk). A repo whose directory is missing on this
-# disk is re-initialised first (Gitea admin task reinit_missing_repos).
+# HOW THE WRITER REGION'S COMMITS REACH THIS REGION'S GITEA (CTL-801, decision
+# record 0027 R2). This region's Gitea has its own database (gitea-pg), so it
+# keeps its repositories and its database when the writer region is lost. The
+# writer's Gitea pushes every repository here with Gitea's push mirror and
+# sync on commit, through its stub of this region's gitea-<region-id> Service
+# (../multi-region/gitea-follower-stub.yaml). The repository is created here
+# first, then the mirror on the writer: by every creation of a repository
+# (core/controllers/pkg/gitea, followers.go) and once for the existing ones by
+# the mirror backfill Job of bp-gitea. The writer's Git server, controllers and
+# API log in here with the admin credential, one value in every region (the
+# parent copies gitea/gitea-admin-secret to every follower).
 #
-# REGION LOSS. If the writer is unreachable the fetch fails, the push is
-# skipped, and this region's Gitea keeps its last state — so this region's
-# Flux keeps reconciling exactly what it last received.
+# REGION LOSS. If the writer is unreachable nothing is pushed, and this region's
+# Gitea keeps its last state — so this region's Flux keeps reconciling exactly
+# what it last received.
+#
+# gitea-writer-stub.yaml is this region's way to the writer's Gitea, which every
+# region's Continuum reads and commits through (ADR-0015 D8).
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - ../multi-region
   - gitea-writer-stub.yaml
-  - git-sync-egress.yaml
-  - git-sync-script.yaml
-  - git-sync-cronjob.yaml
   - catalog-helmrepository.yaml
-# CTL-120 — the fleet intent path is applied in the writer region only: the
-# base's Kustomization sovereign-intent is removed here.
 patches:
+  # CTL-120 — the fleet intent path is applied in the writer region only: the
+  # base's Kustomization sovereign-intent is removed here.
   - patch: '{$patch: delete, apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: sovereign-intent, namespace: flux-system}}'
+  # CTL-801 — the writer's stub of a follower's Gitea: not in a follower (here the
+  # stub's name is this region's own gitea-region-service).
+  - patch: '{$patch: delete, apiVersion: v1, kind: Service, metadata: {name: "gitea-${SOVEREIGN_REPLICA_REGION}", namespace: gitea}}'

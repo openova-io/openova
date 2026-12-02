@@ -5460,21 +5460,20 @@ fi
 if ! grep -qF 'push_url="${GITEA_INTERNAL_URL}/${GITEA_ORG}/${GITEA_REPO}.git"' "$F"; then
   echo "FAIL: secondary-mirror push_url is not the credential-free remote URL (#6490)" >&2; c96_fail=1
 fi
-# #6754 anti-regression (non-vacuous — TRUE on the #6645 template, FALSE now):
-# the secondary MUST NOT mint a region-local PAT — the mint needs admin BasicAuth,
-# which drifts across the shared cross-region DB.
-if grep -qF 'users/${GITEA_USERNAME}/tokens' "$F"; then
-  echo "FAIL: secondary-mirror still mints a region-local PAT via /api/v1/users/.../tokens — the mint needs admin BasicAuth, which 401s against the shared cross-region gitea DB (#6754)" >&2; c96_fail=1
+# CTL-801 — each region's Gitea has its own database, so the secondary mints its
+# token of THIS region's database from this region's admin credential.
+if ! grep -qF 'users/${GITEA_ADMIN_USERNAME}/tokens' "$F"; then
+  echo "FAIL: secondary-mirror does not mint a token of its own region's Gitea database from the admin credential (CTL-801)" >&2; c96_fail=1
 fi
 # #6754 anti-regression (non-vacuous — TRUE on the #6490/#6645 templates):
 # no admin-password BasicAuth (basic_auth) may survive anywhere in the script.
 if grep -qF 'basic_auth' "$F"; then
   echo "FAIL: secondary-mirror still references the admin-password BasicAuth (basic_auth) — the admin password drifts across the shared cross-region DB and 401s (#6754)" >&2; c96_fail=1
 fi
-# #6754 — the shared PAT arrives via secretKeyRef from the Secret region-A copies
-# in (secondaryGiteaPatSecretName), NOT a gitea-admin-secret read.
-if ! grep -qF 'cutover-secondary-gitea-pat' "$F"; then
-  echo "FAIL: secondary-mirror Job does not secretKeyRef the distributed catalyst-gitea-token PAT (secondaryGiteaPatSecretName) (#6754)" >&2; c96_fail=1
+# CTL-801 — the Job reads this region's own gitea-admin-secret, never a copied
+# token of the writer's database (the former secondaryGiteaPatSecretName copy).
+if grep -qF 'cutover-secondary-gitea-pat' "$F" || [ "$(grep -c -F 'name: "gitea-admin-secret"' "$F")" != "2" ]; then
+  echo "FAIL: secondary-mirror Job does not read this region's gitea-admin-secret, or still reads a copied token of the writer's database (CTL-801)" >&2; c96_fail=1
 fi
 # anti-regression (non-vacuous — TRUE on the pre-#6490 URL-injection script, FALSE now):
 # no credential-in-URL injection may survive anywhere in the script.

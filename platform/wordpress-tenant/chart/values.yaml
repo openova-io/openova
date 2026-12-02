@@ -184,8 +184,9 @@ database:
   cluster:
     enabled: true
     # CNPG namespace defaults to .Release.Namespace (tenant ns) so the
-    # Cluster lives next to WordPress. Operator may move it to a
-    # shared `cnpg-tenants` namespace via overlay.
+    # Cluster lives next to WordPress. It must stay the release's namespace
+    # (SEC-213): the owner password is a value of that namespace, mounted by
+    # the WordPress pods there; any other value fails the render.
     namespace: ""
     instances: 1
     # CNPG postgres image. Defaults to the mothership Harbor proxy cache
@@ -206,11 +207,20 @@ database:
         memory: 256Mi
       limits:
         memory: 512Mi
-        # #4936: `database.secretName` is REMOVED. WordPress + the hook Jobs now
-        # read WORDPRESS_DB_PASSWORD straight from the CNPG-generated
-        # `<cluster>-app` Secret (name derived from `cnpgClusterName`, resolved by
-        # _helpers.tpl `cnpgAppSecret`). There is no separate reflector-mirrored
-        # wrapper Secret to name.
+        # #4936: `database.secretName` is REMOVED. Since SEC-213 WordPress and the
+        # hook Jobs read the owner password as a mounted file of the store value
+        # `database.ownerPassword` describes (templates/generated-secrets.yaml);
+        # no pod names a Secret for it.
+  # ─── The owner password (SEC-213) ─────────────────────────────────────
+  # One value of the secret store through platform/secrets-lib, named after
+  # the database (`<cnpgClusterName>-app-credentials`, or
+  # topology.sharedSecrets.appCredentials): its ExternalSecret writes the
+  # Secret the CNPG Cluster reads, and the WordPress pods and Jobs mount a
+  # copy as /var/run/secrets/openova/db-password. Raising the epoch writes a
+  # new value at a new path and rolls the pods; rotating the password of an
+  # installed Application is not part of SEC-213.
+  ownerPassword:
+    epoch: 1
   # ─── Multi-region DB knobs (ADR-0015 D2) ─────────────────────────────
   # Read ONLY when `openova.topology.mode` is active-passive or
   # active-hot-standby. Placement itself (mode/self/primary/peers) is NOT

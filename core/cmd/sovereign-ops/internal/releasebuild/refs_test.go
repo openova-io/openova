@@ -1,0 +1,90 @@
+package releasebuild
+
+import (
+	"os"
+	"regexp"
+	"testing"
+)
+
+// TestParseRefAndPath: a reference is read as containerd names it and maps
+// to the path of the node registry rule (contract 4.2).
+func TestParseRefAndPath(t *testing.T) {
+	m, err := newMapper(`{"docker.io":"proxy-dockerhub","ghcr.io":"proxy-ghcr","quay.io":"proxy-quay","xpkg.upbound.io":""}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for in, want := range map[string][2]string{
+		"busybox":                                {"docker.io/library/busybox:latest", "proxy-dockerhub/library/busybox"},
+		"bitnami/redis:7.2@" + dg("1"):           {"docker.io/bitnami/redis:7.2@" + dg("1"), "proxy-dockerhub/bitnami/redis"},
+		"quay.io/cilium/cilium:v1.19.3":          {"quay.io/cilium/cilium:v1.19.3", "proxy-quay/cilium/cilium"},
+		"ghcr.io/openova-io/openova/api:abc":     {"ghcr.io/openova-io/openova/api:abc", "openova-io/openova/api"},
+		"ghcr.io/openova-io/other:1":             {"ghcr.io/openova-io/other:1", "proxy-ghcr/openova-io/other"},
+		"ghcr.io/openova-io/openova-ui:1":        {"ghcr.io/openova-io/openova-ui:1", "proxy-ghcr/openova-io/openova-ui"},
+		"ghcr.io/cloudnative-pg/cnpg:1.25":       {"ghcr.io/cloudnative-pg/cnpg:1.25", "proxy-ghcr/cloudnative-pg/cnpg"},
+		"xpkg.upbound.io/upbound/p:v1":           {"xpkg.upbound.io/upbound/p:v1", "upbound/p"},
+		"harbor.openova.io/proxy-quay/x/y:2":     {"harbor.openova.io/proxy-quay/x/y:2", "proxy-quay/x/y"},
+		"localhost/a:1":                          {"localhost/a:1", "a"},
+		"registry.example.org:5000/team/app:1.0": {"registry.example.org:5000/team/app:1.0", "team/app"},
+	} {
+		r, err := parseRef(in)
+		if err != nil {
+			t.Errorf("%s: %v", in, err)
+			continue
+		}
+		p, err := m.path(r)
+		if r.String() != want[0] || p != want[1] || err != nil {
+			t.Errorf("%s: %s -> %s (%v), want %s -> %s", in, r, p, err, want[0], want[1])
+		}
+	}
+	for _, bad := range []string{"", "${REGISTRY_HOST}/x:1", "{{ .Values.image }}", "ghcr.io/Upper/x:1", "x:1@sha256:abc", "a b"} {
+		if r, err := parseRef(bad); err == nil {
+			t.Errorf("%q parses as %s", bad, r)
+		}
+	}
+	if _, err := newMapper(`{}`); err == nil {
+		t.Error("an empty proxy map is accepted")
+	}
+}
+
+// TestHostedRewritesAreTheModuleRules: the hosted rewrites of the builder
+// are the rules the provider module renders.
+func TestHostedRewritesAreTheModuleRules(t *testing.T) {
+	b, err := os.ReadFile("../../../../../infra/providers/huawei/main.tf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block := regexp.MustCompile(`(?s)node_registry_hosted_rewrites = \{\n    "ghcr.io" = \{\n(.*?)\n    \}`).FindSubmatch(b)
+	if block == nil {
+		t.Fatal("main.tf holds no node_registry_hosted_rewrites block for ghcr.io")
+	}
+	rules := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^ +"(.+)" += "(.+)"$`).FindAllSubmatch(block[1], -1) {
+		rules[string(m[1])] = string(m[2])
+	}
+	if len(rules) != len(hostedRewrites["ghcr.io"]) || len(hostedRewrites) != 1 {
+		t.Fatalf("main.tf has %d rules for ghcr.io, the builder %d (and %d hosts)", len(rules), len(hostedRewrites["ghcr.io"]), len(hostedRewrites))
+	}
+	for p, to := range hostedRewrites["ghcr.io"] {
+		if rules[p] != to {
+			t.Errorf("the rule %s is %q in the builder and %q in main.tf", p, to, rules[p])
+		}
+	}
+}
+
+// TestSubstitute: the forms of Flux's substitution the kit uses.
+func TestSubstitute(t *testing.T) {
+	vars := map[string]string{"A": "a", "E": ""}
+	for in, want := range map[string]string{
+		"${A}": "a", "${U}": "", "${A:=d}": "a", "${E:=d}": "d", "${E=d}": "", "${U-d}": "d",
+		"${U:-${A}x}": "ax", "$$A": "$A", "$A": "$A", "x${A}y": "xay",
+	} {
+		if got, err := substitute(in, vars); err != nil || got != want {
+			t.Errorf("%s: %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"${A", "${1A}", "${A/x/y}"} {
+		if _, err := substitute(bad, vars); err == nil {
+			t.Errorf("%s substitutes", bad)
+		}
+	}
+}

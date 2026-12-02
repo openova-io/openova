@@ -340,12 +340,12 @@ rc=$(run_leg)
 [ "${rc}" = "0" ] && pass "the leg exits 0 with one follower region" || { fail "the leg exit ${rc}"; sed 's/^/      /' "${TMP}/leg.out" | tail -20; }
 got="$(copies | sort | tr '\n' ' ')"
 if grep -qxF "${TOK_NS}/${TOK_NAME}" <(copies); then pass "H3: ${TOK_NS}/${TOK_NAME} carrying the shared PAT is applied in the follower (copies: ${got})"; else fail "H3: no Secret ${TOK_NS:-catalyst-system}/${TOK_NAME:-catalyst-gitea-token} carrying the shared PAT was applied in the follower (copies: ${got:-none})"; fi
-if grep -qxF "gitea/cutover-secondary-gitea-pat" <(copies); then pass "the existing copy gitea/cutover-secondary-gitea-pat is still applied"; else fail "the existing copy gitea/cutover-secondary-gitea-pat is gone (copies: ${got:-none})"; fi
+if [ "${got}" = "${TOK_NS}/${TOK_NAME} " ]; then pass "CTL-801: the PAT reaches no gitea namespace of the follower, whose own database refuses it (copies: ${got})"; else fail "CTL-801: the PAT is copied somewhere besides ${TOK_NS}/${TOK_NAME} (copies: ${got:-none})"; fi
 grep -qF -- "${PAT}" "${TMP}/calls.log" && fail "the PAT appears on a kubectl command line" || pass "the PAT never appears on a kubectl command line"
 rc=$(OVERRIDE_TOKEN= run_leg)
 got="$(copies | sort | tr '\n' ' ')"
-if [ "${rc}" = "0" ] && [ "${got}" = "gitea/cutover-secondary-gitea-pat " ]; then
-  pass "followerGitTokenSecret empty: only the gitea copy is written (${got})"
+if [ "${rc}" = "0" ] && [ -z "${got}" ] && ! grep -qF 'sec-gitea-pat.yaml' "${TMP}/calls.log"; then
+  pass "followerGitTokenSecret empty: no copy is written (CTL-801)"
 else
   fail "followerGitTokenSecret empty: exit ${rc}, copies ${got:-none}"; sed 's/^/      /' "${TMP}/leg.out" | tail -8
 fi

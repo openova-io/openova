@@ -126,7 +126,7 @@ metadata:
     # hw278 signature across harbor/openbao/guacamole/pdns-admin/hubble. Reloader
     # rolls the Pod when the Secret is reflected, so the routes wire on the restart.
     configmap.reloader.stakater.com/reload: "sovereign-fqdn"
-    secret.reloader.stakater.com/reload: "handover-jwt-public,provisioning-github-token,catalyst-pin-broker-credentials"
+    secret.reloader.stakater.com/reload: "handover-jwt-public,provisioning-github-token,catalyst-pin-broker-credentials,catalyst-gitea-token"
 spec:
   replicas: 1
   # Recreate strategy is required because the deployments PVC is RWO
@@ -313,7 +313,7 @@ spec:
             # field so dashboards can correlate api-version <-> chart-
             # version on a single probe.
             - name: CATALYST_BUILD_SHA
-              value: "72b4393"
+              value: "944aaf8"
             - name: CATALYST_CHART_VERSION
               value: "1.4.95"
             # #2940 (2026-06-03): was hardcoded "https://console.openova.io".
@@ -930,6 +930,25 @@ spec:
                 secretKeyRef:
                   name: catalyst-gitea-token
                   key: token
+                  optional: true
+            # CTL-801 (decision record 0027 R2): the follower regions' Git servers.
+            # Every repository this process creates is created on each of them
+            # too, then the push mirror (core/controllers/pkg/gitea, followers.go).
+            # A follower refuses a token of this region's database, so the
+            # client logs in there with the admin credential, one value in every
+            # region (keys admin-username and admin-password of catalyst-gitea-token, which bp-catalyst-platform copies
+            # from gitea/gitea-admin-secret). Unset on a Sovereign of one region: no follower.
+            - name: GITEA_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-gitea-token
+                  key: admin-username
+                  optional: true
+            - name: GITEA_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-gitea-token
+                  key: admin-password
                   optional: true
             # CATALYST_ORG_JWT_SECRET — bridge secret for /api/v1/org/*
             # proxies (PR #1625 follow-up). The Organization microservice mesh

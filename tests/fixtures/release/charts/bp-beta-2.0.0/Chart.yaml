@@ -1,0 +1,7 @@
+apiVersion: v2
+name: bp-beta
+version: 2.0.0
+annotations:
+  artifacthub.io/images: |
+    - name: worker
+      image: ghcr.io/openova-io/openova/beta-worker:0.4.0

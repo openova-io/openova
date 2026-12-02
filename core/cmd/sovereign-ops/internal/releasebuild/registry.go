@@ -1,0 +1,174 @@
+package releasebuild
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+)
+
+// manifestTypes are the manifest media types a registry may answer with.
+var manifestTypes = strings.Join([]string{
+	"application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json",
+}, ", ")
+
+// resolver asks a registry for the digest of a manifest, with the
+// distribution API: HEAD of /v2/<repository>/manifests/<tag or digest>. A
+// registry that answers 401 with a Bearer challenge is asked for a token,
+// with the login of the Docker client configuration for that host when there
+// is one, anonymously otherwise. A reference with a digest must be found by
+// that digest.
+type resolver struct {
+	client *http.Client
+	base   func(host string) string // "https://<host>"; docker.io is registry-1.docker.io
+	logins map[string]string        // host -> base64 user:password
+	mu     sync.Mutex
+	tokens map[string]string // host, realm, service and scope -> token
+}
+
+func newResolver() *resolver {
+	return &resolver{client: &http.Client{Timeout: 60 * time.Second}, logins: dockerLogins(), tokens: map[string]string{},
+		base: func(host string) string {
+			if host == "docker.io" {
+				host = "registry-1.docker.io"
+			}
+			return "https://" + host
+		}}
+}
+
+// dockerLogins reads the logins of config.json in DOCKER_CONFIG, else in
+// ~/.docker; no file gives none.
+func dockerLogins() map[string]string {
+	dir := os.Getenv("DOCKER_CONFIG")
+	if dir == "" {
+		home, _ := os.UserHomeDir()
+		dir = filepath.Join(home, ".docker")
+	}
+	var cfg struct {
+		Auths map[string]struct {
+			Auth string `json:"auth"`
+		} `json:"auths"`
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "config.json")) // #nosec G304 -- the Docker client configuration
+	out := map[string]string{}
+	if err != nil || json.Unmarshal(b, &cfg) != nil {
+		return out
+	}
+	for k, v := range cfg.Auths {
+		host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(k, "https://"), "http://"), "/")
+		if host == "index.docker.io/v1" {
+			host = "docker.io"
+		}
+		out[host] = v.Auth
+	}
+	return out
+}
+
+var challengeRe = regexp.MustCompile(`([a-z]+)="([^"]*)"`)
+
+func (rs *resolver) Resolve(ctx context.Context, r ref) (string, error) {
+	want := r.Tag
+	if r.Digest != "" {
+		want = r.Digest
+	}
+	u := rs.base(r.Host) + "/v2/" + r.Repo + "/manifests/" + want
+	token := ""
+	resp, err := rs.ask(ctx, http.MethodHead, u, r.Host, token)
+	if err == nil && resp.StatusCode == http.StatusUnauthorized {
+		_ = resp.Body.Close()
+		if token, err = rs.token(ctx, r.Host, resp.Header.Get("Www-Authenticate")); err == nil {
+			resp, err = rs.ask(ctx, http.MethodHead, u, r.Host, token)
+		}
+	}
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", r, err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s: the registry answered %s", r, resp.Status)
+	}
+	d := resp.Header.Get("Docker-Content-Digest")
+	if !digestRe.MatchString(d) || (r.Digest != "" && d != r.Digest) {
+		return "", fmt.Errorf("%s: the registry answered the digest %q", r, d)
+	}
+	return d, nil
+}
+
+func (rs *resolver) ask(ctx context.Context, method, u, host, token string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", manifestTypes)
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	} else if login := rs.logins[host]; login != "" {
+		req.Header.Set("Authorization", "Basic "+login)
+	}
+	return rs.client.Do(req) // #nosec G107 -- the registry a reference of the release names
+}
+
+func (rs *resolver) token(ctx context.Context, host, challenge string) (string, error) {
+	scheme, params, _ := strings.Cut(challenge, " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return "", fmt.Errorf("the registry asks for a login %q that is not a Bearer challenge", challenge)
+	}
+	p := map[string]string{}
+	for _, m := range challengeRe.FindAllStringSubmatch(params, -1) {
+		p[m[1]] = m[2]
+	}
+	if p["realm"] == "" {
+		return "", fmt.Errorf("the Bearer challenge %q names no realm", challenge)
+	}
+	q := url.Values{}
+	for _, k := range []string{"service", "scope"} {
+		if p[k] != "" {
+			q.Set(k, p[k])
+		}
+	}
+	u := p["realm"] + "?" + q.Encode()
+	rs.mu.Lock()
+	t, ok := rs.tokens[host+" "+u]
+	rs.mu.Unlock()
+	if ok {
+		return t, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", err
+	}
+	if login := rs.logins[host]; login != "" {
+		req.Header.Set("Authorization", "Basic "+login)
+	}
+	resp, err := rs.client.Do(req) // #nosec G107 -- the realm the registry names
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var body struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if resp.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&body) != nil {
+		return "", fmt.Errorf("the token service %s answered %s", p["realm"], resp.Status)
+	}
+	if t = body.Token; t == "" {
+		t = body.AccessToken
+	}
+	if t == "" {
+		return "", fmt.Errorf("the token service %s answered no token", p["realm"])
+	}
+	rs.mu.Lock()
+	rs.tokens[host+" "+u] = t
+	rs.mu.Unlock()
+	return t, nil
+}

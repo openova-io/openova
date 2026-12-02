@@ -1,4 +1,3 @@
-G2	clusters/_template/sovereign-region/multi-region-follower/git-sync-egress.yaml	1
 G2	clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml	1
 G2	platform/bge/chart/templates/networkpolicy.yaml	1
 G2	platform/cilium-policies/chart/templates/00-placeholder.yaml	1

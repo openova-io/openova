@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Render test of the push mirror to the follower regions (CTL-801, decision
+# record 0027 R2): templates/mirror-config.yaml, templates/mirror-backfill-job.yaml
+# and the GITEA__migrations__ALLOWED_DOMAINS entry of values.yaml. CI runs every
+# chart/tests/*.sh as `bash <script> <chart dir>`. It needs helm and yq; yq
+# expressions use plain index access only (chart tests run under yq v4.44.3,
+# .github/workflows/chart-tests-pr.yaml lines 5-34).
+#
+# Cases:
+#   1. one region: allowedDomains is empty and no backfill Job renders
+#   2. the writer of two regions: allowedDomains names the follower's stub
+#      Service, and one backfill Job renders in the shape below
+#   3. three regions: one host per follower, comma separated
+#   4. a follower (platformRepos.follower true): empty, no Job
+#   5. a region that is not the writer (writerRegionId names another): no Job
+#   6. the Gitea container reads ALLOWED_DOMAINS from the ConfigMap, optional
+#   7. the admin credential is not reflected into catalyst-system: the
+#      controllers and the API read the copy bp-catalyst-platform writes there
+#      (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml, keys admin-username and admin-password)
+#   8. the Gitea Deployment restarts when ConfigMap gitea-mirror changes, so a
+#      changed follower list reaches ALLOWED_DOMAINS, which Gitea reads at start
+set -euo pipefail
+
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+fail() { echo "FAIL: $1" >&2; exit 1; }
+
+cd "$CHART_DIR"
+if ! ls charts/*.tgz >/dev/null 2>&1; then
+  helm dependency build >/dev/null
+fi
+
+render() {
+  local out="$1"
+  shift
+  helm template gitea . --namespace gitea "$@" > "$out"
+}
+domains() { yq 'select(.kind == "ConfigMap" and .metadata.name == "gitea-mirror") | .data.allowedDomains' "$1"; }
+jobs() { yq 'select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "gitea-mirror-backfill") | .metadata.name' "$1" | grep -c . || true; }
+
+echo "[mirror] Case 1: one region"
+render "$TMP/one.yaml"
+[ "$(domains "$TMP/one.yaml")" = "" ] || fail "one region: allowedDomains is '$(domains "$TMP/one.yaml")', want empty"
+[ "$(jobs "$TMP/one.yaml")" = "0" ] || fail "one region: a backfill Job renders"
+
+echo "[mirror] Case 2: the writer of two regions"
+render "$TMP/two.yaml" --set mirror.followers=hw-b-rtz-prod --set platformRepos.regionId=hw-a-rtz-prod --set platformRepos.writerRegionId=hw-a-rtz-prod
+[ "$(domains "$TMP/two.yaml")" = "gitea-hw-b-rtz-prod.gitea.svc.cluster.local" ] || fail "two regions: allowedDomains is '$(domains "$TMP/two.yaml")'"
+[ "$(jobs "$TMP/two.yaml")" = "1" ] || fail "two regions: want one backfill Job, have $(jobs "$TMP/two.yaml")"
+yq 'select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "gitea-mirror-backfill")' "$TMP/two.yaml" > "$TMP/job.yaml"
+case "$(yq '.metadata.name' "$TMP/job.yaml")" in gitea-mirror-backfill-*) ;; *) fail "the Job is named $(yq '.metadata.name' "$TMP/job.yaml")" ;; esac
+[ "$(yq '.metadata.annotations["helm.sh/hook"]' "$TMP/job.yaml")" = "null" ] || fail "the Job must not be a Helm hook (slot 10 installs with disableWait)"
+[ "$(yq '.spec.template.spec.restartPolicy' "$TMP/job.yaml")" = "Never" ] || fail "restartPolicy is not Never"
+[ "$(yq '.spec.template.metadata.labels["app.kubernetes.io/name"]' "$TMP/job.yaml")" = "gitea-mirror-backfill" ] || fail "the Pod lacks the name the egress to the followers selects"
+[ "$(yq '.spec.template.spec.securityContext.runAsNonRoot' "$TMP/job.yaml")" = "true" ] || fail "the Pod may run as root"
+[ "$(yq '.spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem' "$TMP/job.yaml")" = "true" ] || fail "the root filesystem is writable"
+case "$(yq '.spec.template.spec.containers[0].image' "$TMP/job.yaml")" in */proxy-*) ;; *) fail "the image does not come through a proxy project" ;; esac
+[ "$(yq '.spec.template.spec.containers[0].resources.requests.cpu' "$TMP/job.yaml")" != "null" ] || fail "no cpu request"
+[ "$(yq '.spec.template.spec.containers[0].resources.requests.memory' "$TMP/job.yaml")" != "null" ] || fail "no memory request"
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "FOLLOWERS") | .value' "$TMP/job.yaml")" = "hw-b-rtz-prod" ] || fail "FOLLOWERS is not the follower"
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "INTERVAL") | .value' "$TMP/job.yaml")" = "8h0m0s" ] || fail "INTERVAL is not 8h0m0s"
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "SKIP_REPOS") | .value' "$TMP/job.yaml")" = "openova/openova" ] || fail "SKIP_REPOS is not openova/openova"
+[ "$(yq '.spec.template.spec.volumes[] | select(.name == "gitea-admin") | .secret.secretName' "$TMP/job.yaml")" = "gitea-admin-secret" ] || fail "the Job does not mount gitea-admin-secret"
+yq '.spec.template.spec.containers[0].args[0]' "$TMP/job.yaml" > "$TMP/script.sh"
+for text in \
+  'http://gitea-%s.gitea.svc.cluster.local:3000' \
+  'auto_init: false' \
+  '/repos/${full}/push_mirrors' \
+  '/repos/${full}/push_mirrors-sync' \
+  'sync_on_commit: true' \
+  'remote_username: $u, remote_password: $p' \
+  '/repos/${full}/branches/${branch}'; do
+  grep -q -F -- "$text" "$TMP/script.sh" || fail "the backfill script lacks: $text"
+done
+# The order: the repository on the follower before the mirror on the writer.
+created=$(grep -n -F 'call "${fu}" POST "/orgs/${owner}/repos"' "$TMP/script.sh" | cut -d: -f1)
+mirrored=$(grep -n -F 'call "${GITEA_URL}" POST "/repos/${full}/push_mirrors" /tmp/body' "$TMP/script.sh" | cut -d: -f1)
+[ -n "$created" ] && [ -n "$mirrored" ] && [ "$created" -lt "$mirrored" ] || fail "the script must create the follower's repository before the writer's push mirror"
+grep -q -E 'while (true|:)' "$TMP/script.sh" && fail "the backfill script holds an endless loop"
+grep -q -E 'DELETE|PATCH' "$TMP/script.sh" && fail "the backfill must never change or delete a repository"
+sh -n "$TMP/script.sh" || fail "the backfill script is not valid sh"
+
+echo "[mirror] Case 3: three regions"
+render "$TMP/three.yaml" --set 'mirror.followers=b c'
+[ "$(domains "$TMP/three.yaml")" = "gitea-b.gitea.svc.cluster.local,gitea-c.gitea.svc.cluster.local" ] || fail "three regions: allowedDomains is '$(domains "$TMP/three.yaml")'"
+[ "$(yq 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "FOLLOWERS") | .value' "$TMP/three.yaml" | grep -c -x 'b c')" = "1" ] || fail "three regions: FOLLOWERS is not 'b c'"
+
+echo "[mirror] Case 4: a follower"
+render "$TMP/follower.yaml" --set mirror.followers=hw-b-rtz-prod --set platformRepos.follower=true
+[ "$(domains "$TMP/follower.yaml")" = "" ] || fail "a follower: allowedDomains is '$(domains "$TMP/follower.yaml")', want empty"
+[ "$(jobs "$TMP/follower.yaml")" = "0" ] || fail "a follower renders a backfill Job"
+
+echo "[mirror] Case 5: not the writer"
+render "$TMP/other.yaml" --set mirror.followers=hw-b-rtz-prod --set platformRepos.regionId=hw-b-rtz-prod --set platformRepos.writerRegionId=hw-a-rtz-prod
+[ "$(jobs "$TMP/other.yaml")" = "0" ] || fail "a region that is not the writer renders a backfill Job"
+
+echo "[mirror] Case 6: Gitea reads ALLOWED_DOMAINS from the ConfigMap"
+yq 'select(.kind == "Deployment" or .kind == "StatefulSet") | (.spec.template.spec.initContainers[], .spec.template.spec.containers[]) | (.env // [])[] | select(.name == "GITEA__migrations__ALLOWED_DOMAINS") | .valueFrom.configMapKeyRef | .name + "/" + .key + "/" + (.optional | tostring)' "$TMP/two.yaml" | sort -u > "$TMP/ref.txt"
+[ "$(cat "$TMP/ref.txt")" = "gitea-mirror/allowedDomains/true" ] || fail "the Gitea pod does not read GITEA__migrations__ALLOWED_DOMAINS from gitea-mirror/allowedDomains (optional): $(cat "$TMP/ref.txt")"
+
+echo "[mirror] Case 7: no reflection of the admin credential into catalyst-system"
+render "$TMP/admin.yaml" --show-only templates/admin-secret.yaml
+ns=$(yq '.metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"]' "$TMP/admin.yaml")
+[ "$ns" = "catalyst" ] || fail "gitea-admin-secret is auto-reflected into $ns, want catalyst only (catalyst-system reads the copy of bp-catalyst-platform)"
+
+echo "[mirror] Case 8: Gitea restarts when the follower list changes"
+cm=$(yq 'select(.kind == "Deployment" and .metadata.name == "gitea") | .metadata.annotations["configmap.reloader.stakater.com/reload"]' "$TMP/two.yaml")
+case ",$cm," in *,gitea-mirror,*) ;; *) fail "the Gitea Deployment does not restart on a change of ConfigMap gitea-mirror: '$cm'" ;; esac
+sec=$(yq 'select(.kind == "Deployment" and .metadata.name == "gitea") | .metadata.annotations["secret.reloader.stakater.com/reload"]' "$TMP/two.yaml")
+[ "$sec" = "gitea-admin-secret" ] || fail "the Gitea Deployment no longer restarts on gitea-admin-secret: '$sec'"
+
+echo "PASS: the push mirror renders for the writer of two or more regions only"

@@ -467,3 +467,49 @@ tofu_local_digest() {
 }
 # tofu-providers-list END
 {{- end -}}
+
+{{- /*
+followerGiteaToken — the credential of a follower leg (CTL-801, decision record
+0027 R2). Each region's Gitea has its own database, so a token of the writer's
+database is refused by a follower's Gitea. The in-region Jobs of steps 01, 06
+and 11 (secondary-mirror-script-configmap.yaml, secondary-pivot-script-
+configmap.yaml) therefore mint, at their start, a token of THIS region's
+database from this region's own admin credential (gitea-admin-secret of the
+gitea namespace the Job runs in; the parent copies the one value to every
+region), the way step 09 mints: Basic auth for the mint only, bounded tries,
+a unique name, the token never printed. The rest of each script keeps its
+contract: every /api/v1 call sends `Authorization: token`, every git call
+presents user:token. The token is revoked when the script ends. The Jobs never
+set GITEA_PAT; a set value (the chart tests that run a script against a stub)
+skips the mint. Argument: dict "tag" <log prefix>.
+*/ -}}
+{{- define "bp-self-sovereign-cutover.followerGiteaToken" -}}
+if [ -z "${GITEA_PAT:-}" ]; then
+  if [ -z "${GITEA_ADMIN_USERNAME:-}" ] || [ -z "${GITEA_ADMIN_PASSWORD:-}" ]; then
+    echo "[{{ .tag }}] FATAL: gitea-admin-secret of this region's gitea namespace is empty — no credential of this region's own Gitea database to mint a token with (CTL-801)" >&2
+    exit 1
+  fi
+  mint_url="${GITEA_INTERNAL_URL}/api/v1/users/${GITEA_ADMIN_USERNAME}/tokens"
+  mint_name="cutover-follower-$(date +%s)"
+  GITEA_PAT=""
+  for mint_attempt in 1 2 3 4 5 6; do
+    mint_resp=$(curl -fsS --max-time 40 -u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X POST \
+      -H "Content-Type: application/json" -H "Accept: application/json" \
+      -d "{\"name\":\"${mint_name}\",\"scopes\":[\"all\"]}" "${mint_url}" 2>/dev/null || true)
+    GITEA_PAT=$(printf '%s' "${mint_resp}" | grep -o '"sha1":"[^"]*"' | sed -E 's/"sha1":"([^"]*)"/\1/' || true)
+    [ -n "${GITEA_PAT}" ] && break
+    echo "[{{ .tag }}] mint attempt ${mint_attempt}/6 of a token of this region's Gitea failed (Basic auth can stall in the cutover window, #3584); retrying in 15s" >&2
+    sleep 15
+  done
+  if [ -z "${GITEA_PAT}" ]; then
+    echo "[{{ .tag }}] FATAL: no token of this region's Gitea could be minted with its admin credential after 6 attempts (CTL-801)" >&2
+    exit 1
+  fi
+  revoke_follower_token() {
+    curl -fsS -o /dev/null --max-time 40 -u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X DELETE "${mint_url}/${mint_name}" 2>/dev/null \
+      || echo "[{{ .tag }}] WARN: could not revoke the token ${mint_name} of this region's Gitea" >&2
+  }
+  trap revoke_follower_token EXIT
+  echo "[{{ .tag }}] minted token ${mint_name} of this region's own Gitea database from its admin credential: set (len=${#GITEA_PAT})"
+fi
+{{- end -}}

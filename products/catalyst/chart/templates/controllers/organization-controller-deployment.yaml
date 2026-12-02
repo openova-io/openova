@@ -22,6 +22,14 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "controllers.labels" (dict "name" "organization" "root" .) | nindent 4 }}
+  annotations:
+    # CTL-801: restart when the admin credential of the follower copy changes
+    # (GITEA_ADMIN_USERNAME and GITEA_ADMIN_PASSWORD below are read at start).
+    # A Pod that started before the copy existed does not run
+    # without it: the program exits while a follower is named and the
+    # credential is empty (gitea.MustNewWithFollowers), so it restarts until
+    # the Secret is there.
+    secret.reloader.stakater.com/reload: "catalyst-gitea-token"
 spec:
   replicas: {{ .Values.controllers.organization.replicas | default 1 }}
   selector:
@@ -131,6 +139,36 @@ spec:
                   name: catalyst-gitea-token
                   key: token
                   optional: true
+            # CTL-801 (decision record 0027 R2): the follower regions' Git servers.
+            # Every repository this process creates is created on each of them
+            # too, then the push mirror (core/controllers/pkg/gitea, followers.go).
+            # A follower refuses a token of this region's database, so the
+            # client logs in there with the admin credential, one value in every
+            # region (keys admin-username and admin-password of catalyst-gitea-token, which bp-catalyst-platform copies
+            # from gitea/gitea-admin-secret). Unset on a Sovereign of one region: no follower.
+            - name: SOVEREIGN_REPLICA_REGION
+              valueFrom:
+                configMapKeyRef:
+                  name: sovereign-fqdn
+                  key: replicaRegion
+                  optional: true
+            - name: GITEA_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-gitea-token
+                  key: admin-username
+                  optional: true
+            - name: GITEA_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-gitea-token
+                  key: admin-password
+                  optional: true
+            # CTL-801: the interval of the follower reconcile, the safety net
+            # of that copy (every repository of the writer on every follower
+            # with its push mirror, a Go duration; ten minutes by default).
+            - name: GITEA_FOLLOWER_RECONCILE_INTERVAL
+              value: {{ .Values.controllers.organization.giteaFollowerReconcileInterval | default "10m" | quote }}
             # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux
             # loop. The in-cluster Gitea URL the per-Org Flux GitRepository
             # clones from (same Service the application-controller's

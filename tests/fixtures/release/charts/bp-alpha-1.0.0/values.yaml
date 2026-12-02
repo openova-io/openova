@@ -1,0 +1,4 @@
+image:
+  repository: docker.io/fixture/alpha
+  tag: latest
+role: primary
