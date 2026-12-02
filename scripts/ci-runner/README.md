@@ -84,9 +84,13 @@ creates no Kubernetes Service of type NodePort.
   the missing `PARTNER_REDACT_REGEX`.
 - **The token.** The jobs get the statuses token as `GITHUB_TOKEN`. It can write to the
   repository, unlike GitHub's read-only token of a pull request, and it lacks `read:packages`,
-  which GitHub's job token has with `packages: read` (the GHCR listing of
-  `check-catalog-seed-lockstep.yaml` fails without it). Only heads of branches of this
-  repository run (`run-pr.sh` refuses a fork).
+  which GitHub's job token has with `packages: read`. The packages of `ghcr.io/openova-io`
+  are private (an anonymous pull is refused), so without that scope `conformance-local`
+  stops at Up (every chart pull of the kit answers 403) and the GHCR listing of
+  `check-catalog-seed-lockstep.yaml` fails. Only heads of branches of this repository run
+  (`run-pr.sh` refuses a fork).
+- **GitHub does not enforce the statuses.** The live `main` has no branch protection and no
+  active ruleset (`GET rules/branches/main` is empty), so whatever merges must read them.
 - **`concurrency:`** is not applied by act; a new head of the same pull request does not cancel
   the run of the old one.
 - **Artifacts and step summaries** stay on the machine (`run-*/artifacts/`); nothing is
