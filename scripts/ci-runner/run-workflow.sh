@@ -32,6 +32,7 @@ fi
 # and never sits on a command line. GITHUB_TOKEN is the default job token unless the workflow
 # has its own line; "-" gives the job no token.
 secret_flags=""
+leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:-/root/.config/ownci/token}"
 while read -r w name src; do
   case "$w" in "" | "#"*) continue ;; esac
@@ -44,11 +45,13 @@ while read -r w name src; do
   [ -s "$src" ] || { echo "run-workflow: the secret $name of $wf: $src is missing"; exit 2; }
   eval "$name=\$(cat \"\$src\"); export $name"
   secret_flags="$secret_flags -s $name"
+  leak_pairs="$leak_pairs $name=$src"
 done < "$here/job-secrets.txt"
 if [ "$token_src" != - ]; then
   GITHUB_TOKEN="$(cat "$token_src")"
   export GITHUB_TOKEN
   secret_flags="$secret_flags -s GITHUB_TOKEN"
+  leak_pairs="$leak_pairs GITHUB_TOKEN=$token_src"
 fi
 
 play() {
@@ -89,20 +92,26 @@ mkdir -p /var/lib/ci/locks
 exec 7> "/var/lib/ci/locks/$stem.lock"
 flock 7
 
-if ! grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then
-  play
-  exit $?
+uses_kind=false
+if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
+if [ "$uses_kind" = true ]; then
+  exec 8> /var/lib/ci/kind.lock
+  flock 8
+  before="$(kind get clusters 2> /dev/null || true)"
 fi
-
-exec 8> /var/lib/ci/kind.lock
-flock 8
-before="$(kind get clusters 2> /dev/null || true)"
 rc=0
 play || rc=$?
-for c in $(kind get clusters 2> /dev/null || true); do
-  if ! printf '%s\n' "$before" | grep -q -x -F -- "$c"; then
-    echo "run-workflow: deleting the kind cluster $c that $wf left"
-    kind delete cluster --name "$c" > /dev/null 2>&1 || echo "run-workflow: could not delete the kind cluster $c"
-  fi
-done
+if [ "$uses_kind" = true ]; then
+  for c in $(kind get clusters 2> /dev/null || true); do
+    if ! printf '%s\n' "$before" | grep -q -x -F -- "$c"; then
+      echo "run-workflow: deleting the kind cluster $c that $wf left"
+      kind delete cluster --name "$c" > /dev/null 2>&1 || echo "run-workflow: could not delete the kind cluster $c"
+    fi
+  done
+fi
+# No secret value may stay in what the run keeps.
+if [ -n "$leak_pairs" ]; then
+  # shellcheck disable=SC2086 # a list of NAME=file words
+  sh "$here/leak-check.sh" "$run" "$wf" $leak_pairs || rc=1
+fi
 exit "$rc"

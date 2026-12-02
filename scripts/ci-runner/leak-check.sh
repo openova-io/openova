@@ -1,0 +1,55 @@
+#!/bin/sh
+# leak-check.sh <run dir> <workflow file> <name>=<source file> ...
+# After a workflow ran with secrets, looks for each secret's value in what the run keeps: the
+# job logs of the workflow (results.tsv of the run), act's raw log, the run's output and the
+# artifacts (zip files read entry by entry). A token is looked for by its first 8 characters,
+# any other secret by its whole value. The value is read here from its file and handed to grep
+# as a pattern file, never on a command line, and never printed. A hit is reported by the
+# secret's NAME and the file, loudly, and as a failure status "ownci secret-leak".
+set -u
+run="$1"
+wf="$2"
+shift 2
+work="$(dirname "$run")"
+stem="${wf%.y*ml}"
+. "$run/head.env"
+tmp="$(mktemp -d)"
+chmod 700 "$tmp"
+trap 'rm -rf "$tmp"' EXIT
+
+# The files to read.
+: > "$tmp/files"
+awk -F'\t' -v wf="$wf" '$1 == wf {print $5}' "$run/results.tsv" 2> /dev/null >> "$tmp/files"
+for f in "$work/act-$stem.jsonl" "$run/out-$stem.txt"; do [ -f "$f" ] && echo "$f" >> "$tmp/files"; done
+[ -d "$run/artifacts/$stem" ] && find "$run/artifacts/$stem" -type f >> "$tmp/files"
+
+hits=0
+for pair in "$@"; do
+  name="${pair%%=*}"
+  src="${pair#*=}"
+  [ -s "$src" ] || continue
+  case "$name" in
+    *TOKEN*) head -c 8 "$src" > "$tmp/pat" ;;
+    *) cat "$src" > "$tmp/pat" ;;
+  esac
+  printf '\n' >> "$tmp/pat"
+  while read -r f; do
+    [ -f "$f" ] || continue
+    case "$f" in
+      *.zip) unzip -p "$f" 2> /dev/null | grep -a -q -F -f "$tmp/pat" ;;
+      *.gz) gzip -dc "$f" 2> /dev/null | grep -a -q -F -f "$tmp/pat" ;;
+      *) grep -a -q -F -f "$tmp/pat" "$f" ;;
+    esac
+    if [ $? -eq 0 ]; then
+      echo "LEAK-CHECK FAILED: the value of the secret $name of $wf is in $f"
+      hits=$((hits + 1))
+    fi
+  done < "$tmp/files"
+done
+n="$(wc -l < "$tmp/files")"
+if [ "$hits" -gt 0 ]; then
+  ownci status -repo "$REPO" -sha "$HEAD_SHA" -context "ownci secret-leak" -state failure \
+    -description "a secret value of $wf is in $hits file(s) on the runner; see out-$stem.txt"
+  exit 1
+fi
+echo "leak-check: no secret value of $wf in its $n files"
