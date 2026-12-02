@@ -143,7 +143,9 @@ if [ "${OWNCI_TOOLS_ONLY:-}" != 1 ]; then
 fi
 
 install -d -m 0755 /var/lib/ci
-install -d -m 0700 /root/.config/ownci
+install -d -m 0700 /root/.config/ownci /etc/ownci
+# The registry pull credential, when it is there: docker and helm of the host log in with it.
+if [ -s /etc/ownci/ghcr-pull.token ]; then sh "$here/registry-login.sh"; fi
 # act asks for a default image on its first start when ~/.actrc is missing.
 [ -f /root/.actrc ] || printf -- '-P ubuntu-latest=%s\n' "$RUNNER_IMAGE" > /root/.actrc
 

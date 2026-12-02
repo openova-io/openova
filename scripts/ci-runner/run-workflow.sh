@@ -27,12 +27,36 @@ else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"
 fi
 
+# The secrets of this workflow (job-secrets.txt): act reads each one named by -s NAME from its
+# own environment, so a value never passes through a dotenv file (a regex would be mangled)
+# and never sits on a command line. GITHUB_TOKEN is the default job token unless the workflow
+# has its own line; "-" gives the job no token.
+secret_flags=""
+token_src="${OWNCI_DEFAULT_JOB_TOKEN:-/root/.config/ownci/token}"
+while read -r w name src; do
+  case "$w" in "" | "#"*) continue ;; esac
+  [ "$w" = "$wf" ] || continue
+  case "$name" in *[!A-Z0-9_]* | "") echo "run-workflow: bad secret name '$name' in job-secrets.txt"; exit 2 ;; esac
+  if [ "$name" = GITHUB_TOKEN ]; then
+    token_src="$src"
+    continue
+  fi
+  [ -s "$src" ] || { echo "run-workflow: the secret $name of $wf: $src is missing"; exit 2; }
+  eval "$name=\$(cat \"\$src\"); export $name"
+  secret_flags="$secret_flags -s $name"
+done < "$here/job-secrets.txt"
+if [ "$token_src" != - ]; then
+  GITHUB_TOKEN="$(cat "$token_src")"
+  export GITHUB_TOKEN
+  secret_flags="$secret_flags -s GITHUB_TOKEN"
+fi
+
 play() {
   mkdir -p "$run/artifacts/$stem"
   cd "$run"
   # The files act reads from its working folder (.env, .secrets, .vars, .input, .actrc) are
   # named explicitly, so that a pull request cannot hand act its own.
-  # shellcheck disable=SC2086 # $platforms is a list of flags
+  # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -- \
     act pull_request \
@@ -43,8 +67,8 @@ play() {
     --pull=false \
     --rm \
     $platforms \
-    --secret-file /root/.config/ownci/act.secrets \
-    --env-file /dev/null --var-file /dev/null --input-file /dev/null \
+    $secret_flags \
+    --secret-file /dev/null --env-file /dev/null --var-file /dev/null --input-file /dev/null \
     --actor "$PR_AUTHOR" \
     --defaultbranch main \
     --concurrent-jobs "${OWNCI_CONCURRENT_JOBS:-4}" \
