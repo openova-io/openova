@@ -30,7 +30,9 @@ mirror repository. The checks are the workflows of `.github/workflows`, not a re
    (`OWNCI_PARALLEL`, default 4); the jobs of `host-jobs.txt` on the machine itself
    (`-P ubuntu-latest=-self-hosted`), one at a time (`/var/lib/ci/host.lock`). A workflow that
    uses kind runs alone among those (`/var/lib/ci/kind.lock`) and the clusters it leaves are
-   deleted after it.
+   deleted after it. A workflow runs once at a time on the machine
+   (`/var/lib/ci/locks/<workflow>.lock`): act names a job's container after the workflow's and
+   the job's names only, so two runs of one workflow would remove each other's container.
 5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job —
    `pending` when the job starts, `success` or `failure` when it ends. The context is the check
    name GitHub gives the job (its `name:` with the matrix values in it, or its id). The

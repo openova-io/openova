@@ -57,12 +57,13 @@ play() {
     --use-new-action-cache
 }
 
-# One run of a workflow per head at a time: two would write the same job logs and statuses.
-exec 7> "$work/.lock-$stem"
-if ! flock -n 7; then
-  echo "run-workflow: $wf already runs for this head; not started again"
-  exit 1
-fi
+# One run of a workflow on the machine at a time. act names a job's container after the
+# workflow's and the job's names only, so a second run of the same workflow (another head, or
+# the same head again) removes the container of the first: on pull request 9475 two runs of
+# check-release-lockstep-writer.yaml killed each other's job (exit code 137). The second waits.
+mkdir -p /var/lib/ci/locks
+exec 7> "/var/lib/ci/locks/$stem.lock"
+flock 7
 
 if ! grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then
   play
