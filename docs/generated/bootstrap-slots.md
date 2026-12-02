@@ -47,10 +47,10 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 15b | 15b-storage-ready.yaml | storage-ready | storage-ready | flux-system | bp-storage-ready | bp-flux | - | same |
 | 15b | 15b-bp-secrets-store-csi.yaml | bp-secrets-store-csi | secrets-store-csi | kube-system | bp-secrets-store-csi | bp-openbao | - | same |
 | 16 | 16-cnpg.yaml | bp-cnpg | cnpg | cnpg-system | bp-cnpg | bp-flux, storage-ready | - | same |
-| 16a | 16a-bp-postgres-shared.yaml | bp-postgres-shared | shared-pg | shared-data | bp-postgres | bp-cnpg, bp-reflector | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
+| 16a | 16a-bp-postgres-shared.yaml | bp-postgres-shared | shared-pg | shared-data | bp-postgres | bp-cnpg, bp-reflector, bp-external-secrets-stores | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
 | 16b | 16b-bp-cnpg-pair.yaml | bp-cnpg-pair | cnpg-pair | cnpg | bp-cnpg-pair | bp-cnpg | `values.cnpgPair.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:-false}` | same |
-| 16c | 16c-bp-postgres-shared-b.yaml | bp-postgres-shared-b | shared-pg-b | shared-data | bp-postgres | bp-cnpg, bp-reflector | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
-| 16d | 16d-bp-postgres-shared-c.yaml | bp-postgres-shared-c | shared-pg-c | shared-data | bp-postgres | bp-cnpg, bp-reflector | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
+| 16c | 16c-bp-postgres-shared-b.yaml | bp-postgres-shared-b | shared-pg-b | shared-data | bp-postgres | bp-cnpg, bp-reflector, bp-external-secrets-stores | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
+| 16d | 16d-bp-postgres-shared-c.yaml | bp-postgres-shared-c | shared-pg-c | shared-data | bp-postgres | bp-cnpg, bp-reflector, bp-external-secrets-stores | `values.enabled=${SOVEREIGN_ENABLE_SHARED_PG:=false}` | same |
 | 17 | 17-valkey.yaml | bp-valkey | valkey | valkey | bp-valkey | bp-flux, storage-ready | - | same |
 | 18 | 18-seaweedfs.yaml | bp-seaweedfs | seaweedfs | seaweedfs | bp-seaweedfs | bp-flux, bp-cert-manager | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:-false}` | same |
 | 19 | 19-harbor.yaml | bp-harbor | harbor | harbor | bp-harbor | bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared | `values.crossRegion.enabled=${SOVEREIGN_ENABLE_CNPG_PAIR:=false}` | same |

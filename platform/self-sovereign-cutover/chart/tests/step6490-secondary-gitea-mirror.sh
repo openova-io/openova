@@ -51,7 +51,7 @@ for tok in \
   'SECONDARY_GITEA_NAMESPACE' \
   'secondary-gitea-mirror' \
   'sec-gitea-pat.yaml' \
-  'cutover-secondary-gitea-pat'; do
+  'cutover-follower-'; do
   if grep -qF "${tok}" "${TMP}/off.yaml"; then
     fail "OFF render contains '${tok}' — the leg is not fully gated (single-region NOT a no-op)"
   else
@@ -369,6 +369,24 @@ if [ -n "${BASE_TREE}" ]; then
     # the owner= field, the step-08 document is left out of BOTH trees;
     # tests/step08-pivot-names-owner.sh executes the change. The axis switches
     # itself off once origin/main holds it.
+    # And one more: CTL-801, step 05's secondary leg builds the region's Flux Secret from
+    # that region's own gitea-admin-secret instead of applying region-A's Secret of the
+    # writer's PAT; the leg renders in EVERY topology (it does nothing without a secondary
+    # kubeconfig). While origin/main lacks FOLLOWER_GITEA_ADMIN_SECRET, its four env pairs
+    # are left out of BOTH trees and the Secret's build and apply collapse to one line;
+    # tests/step05-secondary-chain.sh executes the change. The axis switches itself off
+    # once origin/main holds it.
+    if ! grep -q 'name: FOLLOWER_GITEA_ADMIN_SECRET$' "${TMP}/main.yaml"; then
+      for t in main off; do
+        awk '/^ *- name: FOLLOWER_GITEA_ADMIN_/ {getline; next}
+          /^ *fol_user=\$\(kubectl --kubeconfig "\$\{skc\}"/ {f=1}
+          f==1 && /-f \/tmp\/git-auth-secret-follower\.yaml$/ {print "STEP05_FOLLOWER_SECRET"; f=0; next}
+          f==1 {next}
+          /kubectl --kubeconfig "\$\{skc\}" apply .*-f \/tmp\/git-auth-secret\.yaml$/ {print "STEP05_FOLLOWER_SECRET"; next}
+          {print}' "${TMP}/${t}.yaml" >"${TMP}/${t}.no801"
+        mv "${TMP}/${t}.no801" "${TMP}/${t}.yaml"
+      done
+    fi
     if ! grep -qF '{.spec.url} owner={.metadata.labels.kustomize' "${TMP}/main.yaml"; then
       for t in main off; do
         awk '/^# Source: / {d = ($0 ~ /\/templates\/08-egress-block-test-job\.yaml$/)} d != 1 {print}' "${TMP}/${t}.yaml" >"${TMP}/${t}.no08"
@@ -493,22 +511,18 @@ if grep -qF 'sec_url_chain="${SECONDARY_INCLUSTER_GITEA_URL:-}"' "${TMP}/step05.
 else
   fail "step-05 secondary chain does not use SECONDARY_INCLUSTER_GITEA_URL"
 fi
-# #6754 — step-05's SECONDARY leg wires the SHARED catalyst-gitea-token PAT (the
-# same /tmp/git-auth-secret.yaml region-A built) into the secondary's Flux
-# secretRef, NOT the per-region gitea-admin-secret (whose password drifts across
-# the one shared cross-region gitea DB). This assertion FAILS on the old template
-# (which read gitea-admin-secret) and PASSES on the PAT-unified one.
-# #7901 — applied server-side: a client-side apply keeps the PAT in the
-# Secret's last-applied annotation.
-if grep -qF 'kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret.yaml' "${TMP}/step05.sh"; then
-  pass "step-05 wires the SHARED catalyst-gitea-token PAT into the secondary Flux secretRef (#6754)"
+# CTL-801 — each region's Gitea has its own database, which holds no token of
+# the writer's: step-05's SECONDARY leg builds the secondary's Flux Secret from
+# that region's own gitea-admin-secret (read with its kubeconfig) and never
+# applies region-A's /tmp/git-auth-secret.yaml (the writer's PAT) there.
+# #7901 — applied server-side: a client-side apply keeps the credential in the
+# Secret's last-applied annotation. tests/step05-secondary-chain.sh executes it.
+if grep -qF 'fol_pass=$(kubectl --kubeconfig "${skc}" -n "${FOLLOWER_GITEA_ADMIN_NAMESPACE}" get secret "${FOLLOWER_GITEA_ADMIN_SECRET}"' "${TMP}/step05.sh" \
+   && grep -qF 'kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/git-auth-secret-follower.yaml' "${TMP}/step05.sh" \
+   && ! grep -qF -- '-f /tmp/git-auth-secret.yaml' <(grep -F 'kubeconfig "${skc}"' "${TMP}/step05.sh"); then
+  pass "step-05 wires the secondary's own gitea-admin-secret into its Flux secretRef, never the writer's PAT (CTL-801)"
 else
-  fail "step-05 does not apply the PAT basic-auth Secret (/tmp/git-auth-secret.yaml) to the secondary (#6754)"
-fi
-if grep -qF 'git-auth-secondary' "${TMP}/step05.sh" || grep -qF 'GITEA_ADMIN_SECRET_NAME' "${TMP}/step05.sh"; then
-  fail "step-05 still reads the secondary's own gitea-admin-secret — its password drifts across the shared cross-region DB and 401s (#6754 regression)"
-else
-  pass "step-05 no longer reads the per-region gitea-admin-secret for the secondary pivot credential (#6754)"
+  fail "step-05 does not build the secondary's Flux Secret from the region's own gitea-admin-secret, or applies region-A's PAT Secret there (CTL-801)"
 fi
 bash -n "${TMP}/step05.sh" && pass "step-05 script parses (bash -n)" || fail "step-05 script has a syntax error"
 
@@ -546,13 +560,12 @@ if grep -qF 'app.kubernetes.io/managed-by: flux' "${TMP}/secjob.yaml"; then
 else
   fail "secondary mirror Job lacks app.kubernetes.io/managed-by: flux — ns gitea's kyverno flux-managed ClusterPolicy DENIES step-01's set -e apply and the cutover halts (#6493)"
 fi
-# #6754 BUG 1 — the secondary authenticates ALL gitea calls with the SHARED
-# catalyst-gitea-token PAT: /api/v1 via Authorization: token, git-over-HTTP via a
-# user:PAT token_auth header. The PAT arrives via secretKeyRef (GITEA_PAT) from
-# the Secret region-A copies in; there is NO admin-BasicAuth and NO in-region mint
-# (the two regions share ONE gitea DB, so the admin password drifts and the mint —
-# which itself needs admin BasicAuth — cannot run). hw305 region-B (dep
-# b2b00ce4c833badf) proved both admin-password paths 401 on a 2-region Sovereign.
+# CTL-801 — each region's Gitea has its OWN database, so the writer's PAT is
+# refused in a follower. The secondary mints a token of its own region's
+# database from that region's gitea-admin-secret (the parent copies the one
+# value to every region) and authenticates every later gitea call with it, the
+# #6754 contract: /api/v1 via Authorization: token, git-over-HTTP via a
+# user:token token_auth header. No token of the writer's database is read.
 if grep -qF 'Authorization: token ${GITEA_PAT}' "${TMP}/secmirror.sh"; then
   pass "secondary-mirror.sh /api/v1 calls authenticate with the shared catalyst-gitea-token PAT (Authorization: token) (#6754)"
 else
@@ -564,26 +577,65 @@ if grep -qF 'token_auth=$(printf' "${TMP}/secmirror.sh" \
 else
   fail "secondary-mirror.sh does not build a user:PAT git-HTTP header (#6754)"
 fi
-# the Job reads GITEA_PAT via secretKeyRef from the distributed PAT Secret, and
-# GITEA_USERNAME is the plain gitRepositorySecretRef.username (no admin-secret).
-if grep -qF 'cutover-secondary-gitea-pat' "${TMP}/secjob.yaml" \
-   && grep -qF 'key: token' "${TMP}/secjob.yaml"; then
-  pass "secondary mirror Job secretKeyRef's the distributed catalyst-gitea-token PAT (#6754)"
+# CTL-801: the Job reads this region's own admin credential by secretKeyRef from
+# gitea-admin-secret and no token Secret (GITEA_PAT is never set by the Job).
+if [ "$(grep -c -F 'name: "gitea-admin-secret"' "${TMP}/secjob.yaml")" = "2" ] \
+   && grep -qF 'name: GITEA_ADMIN_USERNAME' "${TMP}/secjob.yaml" \
+   && grep -qF 'name: GITEA_ADMIN_PASSWORD' "${TMP}/secjob.yaml" \
+   && ! grep -qF -e 'name: GITEA_PAT' -e 'cutover-secondary-gitea-pat' "${TMP}/secjob.yaml"; then
+  pass "secondary mirror Job reads this region's gitea-admin-secret and no token of the writer's database (CTL-801)"
 else
-  fail "secondary mirror Job does not secretKeyRef the distributed PAT (#6754)"
+  fail "secondary mirror Job does not read this region's gitea-admin-secret, or still reads a copied token (CTL-801)"
 fi
 if grep -qF 'value: "gitea_admin"' "${TMP}/secjob.yaml" \
    && ! grep -qF 'GITEA_PASSWORD' "${TMP}/secjob.yaml"; then
-  pass "secondary mirror Job sets a plain GITEA_USERNAME and reads NO gitea-admin password (#6754)"
+  pass "secondary mirror Job sets a plain GITEA_USERNAME for git (#6754)"
 else
-  fail "secondary mirror Job still reads a gitea-admin password or lacks the plain username (#6754)"
+  fail "secondary mirror Job lacks the plain username (#6754)"
 fi
-# #6754 anti-regression (non-vacuous — TRUE on the #6645 template, FALSE now):
-# the secondary MUST NOT mint a region-local PAT, and MUST NOT reference basic_auth.
-if grep -qF 'users/${GITEA_USERNAME}/tokens' "${TMP}/secmirror.sh"; then
-  fail "secondary-mirror.sh still mints a region-local PAT — the mint needs admin BasicAuth, which 401s against the shared cross-region DB (#6754 regression)"
+# CTL-801: the secondary mints its token of THIS region's database with the admin
+# credential and revokes it at exit; it MUST NOT reference basic_auth for git.
+if grep -qF 'users/${GITEA_ADMIN_USERNAME}/tokens' "${TMP}/secmirror.sh" \
+   && grep -qF -- '-u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X POST' "${TMP}/secmirror.sh" \
+   && grep -qF 'trap revoke_follower_token EXIT' "${TMP}/secmirror.sh"; then
+  pass "secondary-mirror.sh mints a token of its own region's database from the admin credential and revokes it (CTL-801)"
 else
-  pass "secondary-mirror.sh does not mint a region-local PAT (#6754)"
+  fail "secondary-mirror.sh does not mint a token of its own region's database from the admin credential (CTL-801)"
+fi
+# CTL-801: the follower leg of step 06 (secondary-pivot.sh) carries the same mint.
+if [ "$(grep -c -F 'trap revoke_follower_token EXIT' "${TMP}/on.yaml")" = "2" ]; then
+  pass "both in-region scripts (mirror and pivot) mint their token of the region's own database (CTL-801)"
+else
+  fail "the mirror and pivot scripts do not both mint a token of the region's own database (CTL-801)"
+fi
+# CTL-801: EXECUTE the mint against a stub curl: the token is minted with the admin
+# credential, revoked at exit and never printed; an empty credential stops at once.
+awk '/^if \[ -z "\$\{GITEA_PAT:-\}" \]; then$/{f=1} f{print} f&&/^fi$/{exit}' "${TMP}/secmirror.sh" >"${TMP}/mint.body"
+mkdir -p "${TMP}/mintbin"
+cat >"${TMP}/mintbin/curl" <<STUB
+#!/bin/sh
+echo "\$*" >>"${TMP}/mint-calls.log"
+case "\$*" in *"-X POST"*) printf '{"id":7,"name":"x","sha1":"0123456789abcdef0123456789abcdef01234567"}';; esac
+exit 0
+STUB
+chmod +x "${TMP}/mintbin/curl"
+{ echo 'set -eu'; echo 'GITEA_INTERNAL_URL=http://gitea-http.gitea.svc.cluster.local:3000'; cat "${TMP}/mint.body"; echo 'echo "PAT=${GITEA_PAT}"'; } >"${TMP}/mint.sh"
+: >"${TMP}/mint-calls.log"
+mint_out=$(PATH="${TMP}/mintbin:${PATH}" GITEA_ADMIN_USERNAME=gitea_admin GITEA_ADMIN_PASSWORD=s3cret sh "${TMP}/mint.sh" 2>&1); mint_rc=$?
+if [ "${mint_rc}" = "0" ] && grep -qx 'PAT=0123456789abcdef0123456789abcdef01234567' <<<"${mint_out}" \
+   && grep -q -- '-u gitea_admin:s3cret -X POST .* http://gitea-http.gitea.svc.cluster.local:3000/api/v1/users/gitea_admin/tokens$' "${TMP}/mint-calls.log" \
+   && grep -q -- '-u gitea_admin:s3cret -X DELETE http://gitea-http.gitea.svc.cluster.local:3000/api/v1/users/gitea_admin/tokens/cutover-follower-[0-9]*$' "${TMP}/mint-calls.log" \
+   && ! grep -qF '0123456789abcdef' <<<"$(grep -v '^PAT=' <<<"${mint_out}")"; then
+  pass "EXECUTED: the mint POSTs with the admin credential, sets GITEA_PAT, revokes the token at exit and never prints it (CTL-801)"
+else
+  fail "EXECUTED: the mint did not mint with the admin credential, revoke at exit, or keep the token out of the log (rc=${mint_rc})"; printf '%s\n' "${mint_out}" | sed 's/^/       /'; sed 's/^/       /' "${TMP}/mint-calls.log"
+fi
+: >"${TMP}/mint-calls.log"
+mint_out=$(PATH="${TMP}/mintbin:${PATH}" GITEA_ADMIN_USERNAME=gitea_admin GITEA_ADMIN_PASSWORD= sh "${TMP}/mint.sh" 2>&1); mint_rc=$?
+if [ "${mint_rc}" = "1" ] && grep -qF 'FATAL: gitea-admin-secret of this region' <<<"${mint_out}" && [ ! -s "${TMP}/mint-calls.log" ]; then
+  pass "EXECUTED: an empty admin credential stops the Job at once, naming the Secret, with no call (CTL-801)"
+else
+  fail "EXECUTED: an empty admin credential did not stop the Job at once (rc=${mint_rc})"
 fi
 if grep -qF 'basic_auth' "${TMP}/secmirror.sh"; then
   fail "secondary-mirror.sh still references the admin-password BasicAuth (basic_auth) — it drifts across the shared cross-region DB (#6754 regression)"
@@ -672,9 +724,8 @@ awk '/#6490 secondary-region mirror leg/,/secondary mirror is a no-op/' "${TMP}/
   echo 'SECONDARY_GITEA_NAMESPACE=gitea'
   echo 'MIRROR_JOB_WAIT_SECONDS=5'
   echo 'MIRROR_JOB_POLL_SECONDS=1'
-  # #6754 — the leg now distributes the shared PAT into each secondary before
-  # stamping the Job; the harness must set the same env the render env-block does.
-  echo 'SECONDARY_GITEA_PAT_SECRET=cutover-secondary-gitea-pat'
+  # #7834 — the leg copies the PAT into followerGitTokenSecret (unset here: no
+  # copy); the harness sets the same env the render env-block does.
   echo 'PAT_SOURCE_NAMESPACE=catalyst-system'
   echo 'PAT_SOURCE_SECRET_NAME=catalyst-gitea-token'
   echo 'GITEA_PAT=testpat'
@@ -726,6 +777,39 @@ if PATH="${TMP}:${PATH}" sh "${TMP}/leg.sh" >"${TMP}/act.out" 2>&1 \
   pass "EXECUTED: one secondary -> stamps an in-cluster-targeted mirror Job and waits for Succeeded"
 else
   fail "one-secondary execution did not stamp the in-cluster mirror Job:"; sed 's/^/       /' "${TMP}/act.out"
+fi
+
+echo "[step6490] CTL-801 — the credential of each follower leg, from a FOLLOWER render (replicaRegion set)"
+# Each region's Gitea has its own database: a leg must read the region's own
+# gitea-admin-secret, keys username and password, and no Secret of the writer
+# region. Steps 01 and 11 stamp secondary-mirror-job.yaml; step 06 and the
+# release's follower Job stamp secondary-pivot-job.yaml (step 05:
+# tests/step05-secondary-chain.sh).
+render "--set secondaryRegions.replicaRegion=hw-b --set mirrorResync.enabled=true" "${TMP}/follower.yaml"
+cm_key() { awk -v k="  $1: |" '$0==k{f=1;next} f&&/^[^ ]|^  [^ ]/{exit} f{print substr($0,5)}' "$2"; }
+leg_refs() { # every secretKeyRef of a Job manifest: <env>=<secret>/<key>, one line, sorted
+  awk '/^ *- name: /{n=$3} /secretKeyRef:/{s=1;next} s&&/^ *name:/{m=$2} s&&/^ *key:/{print n"="m"/"$2; s=0}' "$1" | tr -d '"' | sort | tr '\n' ' '
+}
+want_refs="GITEA_ADMIN_PASSWORD=gitea-admin-secret/password GITEA_ADMIN_USERNAME=gitea-admin-secret/username "
+cm_key secondary-mirror-job.yaml "${TMP}/follower.yaml" >"${TMP}/leg-mirror.yaml"
+cm_key secondary-pivot-job.yaml "${TMP}/follower.yaml" >"${TMP}/leg-pivot.yaml"
+sed 's/key: "password"/key: "token"/; s/name: "gitea-admin-secret"/name: "catalyst-gitea-token"/' "${TMP}/leg-mirror.yaml" >"${TMP}/leg-mutant.yaml"
+for leg in "mirror:steps 01 and 11" "pivot:step 06 and the release follower Job" "mutant:VACUITY, a leg reading the writer's catalyst-gitea-token/token"; do
+  got="$(leg_refs "${TMP}/leg-${leg%%:*}.yaml")"
+  case "${leg%%:*}:${got}" in
+    mutant:"${want_refs}") fail "vacuity: leg_refs cannot tell a leg reading the writer's token (CTL-801)" ;;
+    mutant:*) pass "vacuity: a leg reading the writer's token is refused: ${got} (CTL-801)" ;;
+    *:"${want_refs}") pass "${leg#*:}: the in-region Job reads ${got}(CTL-801)" ;;
+    *) fail "${leg#*:}: the in-region Job reads '${got}', want '${want_refs}' (CTL-801)" ;;
+  esac
+done
+# Step 11 stamps that same Job from the ConfigMap and applies no Secret of its own in the follower.
+awk '/^# Source: .*\/templates\/11-mirror-resync-cronjob\.yaml$/{f=1;next} /^# Source: /{f=0} f' "${TMP}/follower.yaml" >"${TMP}/leg-11.yaml"
+if grep -qF -- '-f /tmp/secjob.yaml' "${TMP}/leg-11.yaml" && grep -qF '/secondary-mirror/secondary-mirror-job.yaml' "${TMP}/leg-11.yaml" \
+   && ! grep -qE 'kubeconfig "\$\{skc\}" apply --server-side|stringData:' "${TMP}/leg-11.yaml"; then
+  pass "step 11: the follower leg stamps secondary-mirror-job.yaml and applies no Secret in the follower (CTL-801)"
+else
+  fail "step 11: the follower leg does not stamp secondary-mirror-job.yaml, or applies a Secret in the follower (CTL-801)"
 fi
 
 echo

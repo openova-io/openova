@@ -111,10 +111,10 @@ spec:
     initdb:
       database: {{ .Values.database.cluster.database | quote }}
       owner: {{ .Values.database.cluster.owner | quote }}
-      {{- if $multi }}
+      # SEC-213: in every mode the owner password is the store value of
+      # templates/generated-secrets.yaml, whose ExternalSecret writes this Secret.
       secret:
         name: {{ include "bp-wordpress-tenant.appCredentialsSecret" . | quote }}
-      {{- end }}
   {{- else }}
   bootstrap:
     pg_basebackup:

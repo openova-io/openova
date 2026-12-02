@@ -3,8 +3,9 @@ SOV-160: the platform repositories of this Sovereign, created at install. The
 Job makes sure the organisation platformRepos.org exists (visibility public)
 and each repository of platformRepos.repos in it: private, created with
 auto_init; one without a commit gets a README on main; one with commits is
-left as it is. The regions share one Gitea database with a disk each, so it is
-rendered only in the region that takes the writes (SOV-163): not where
+left as it is. It is rendered only in the region that takes the writes
+(SOV-163), whose push mirrors carry the repositories to the follower regions
+(CTL-801, templates/mirror-backfill-job.yaml): not where
 follower is true (slot 10 passes SECONDARY_HR_SUSPEND, which cloud-init writes
 on every control plane), and only where writerRegionId is empty or equals
 regionId (slot 10; cloud-init writes those two only with the region
@@ -82,7 +83,7 @@ spec:
               code=000
               refused() {
                 echo "[platform-repos] FATAL: Gitea refused user ${user} (401 on $1) with the password of Secret ${ADMIN_SECRET} of this region." >&2
-                echo "[platform-repos] Each Gitea start sets the password of ${user} in the Gitea database from its own region's Secret, and the regions share that database: the region whose Gitea started last holds it. Not retried." >&2
+                echo "[platform-repos] Each Gitea start sets the password of ${user} in this region's Gitea database from this Secret (passwordMode keepUpdated), and every region holds the Sovereign's one admin credential (CTL-801): a refusal means the Secret changed after this Gitea started. Not retried." >&2
                 cat /tmp/out >&2 || true
                 exit 3
               }

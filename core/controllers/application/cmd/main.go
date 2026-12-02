@@ -137,7 +137,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	giteaClient := gitea.New(env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"), os.Getenv("GITEA_TOKEN"))
+	// Decision record 0027 R2: every repository is created on each follower region too.
+	giteaClient := gitea.MustNewWithFollowers(env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"), os.Getenv("GITEA_TOKEN"), os.Getenv)
 
 	r := controller.New(dyn, giteaClient, giteaClassifier{}, cfg, logger)
 

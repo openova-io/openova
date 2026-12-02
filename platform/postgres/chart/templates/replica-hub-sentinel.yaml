@@ -6,21 +6,23 @@ TWO failure modes that both end in silence. This one workload closes both.
 WHY THIS EXISTS — the hw293 chain, in order
 ────────────────────────────────────────────────────────────────────────────
 
-role-secrets.yaml is gated `not isReplicaSide` — DELIBERATELY (#5224, the hw273
-harbor 28P01 lockout: a replica region that mints its own role passwords creates
-a permanently DIVERGENT credential set that `helm.sh/resource-policy: keep`
-then preserves forever, and any DR promote actor asserting those local values
-clobbers the primary's canonical password). That gate is correct and this file
-does not touch it.
+role-secrets.yaml never BIRTHS a role password on the replica side — DELIBERATELY
+(#5224, the hw273 harbor 28P01 lockout: a replica region that mints its own role
+passwords creates a permanently DIVERGENT credential set, and any DR promote
+actor asserting those local values clobbers the primary's canonical password).
+That rule is correct and this file does not touch it.
 
-Its CONSEQUENCE is what was never handled: the replica region mints NOTHING and
-depends ENTIRELY on catalyst-api's cross-mesh `syncSharedPGConsumerHubSecrets`
-to deliver every role + hub Secret. When that sync does not run, region-B's
-shared-data holds ZERO of region-A's consumer hub Secrets — and nothing anywhere
-says so. On hw293 that was 14 absent Secrets behind a green bp-postgres release.
+Its CONSEQUENCE is what was never handled: the replica region births NOTHING and
+depends ENTIRELY on another writer to deliver every role + hub Secret — since
+SEC-231 its own ExternalSecrets, which read the values the primary pushes into
+this region's store over the cluster mesh; before, and for a primary that runs
+an earlier release, catalyst-api's cross-mesh `syncSharedPGConsumerHubSecrets`.
+When that delivery does not happen, region-B's shared-data holds ZERO of
+region-A's consumer hub Secrets — and nothing anywhere says so. On hw293 that
+was 14 absent Secrets behind a green bp-postgres release.
 
   1. Chart 0.2.18 named a role Secret in `bootstrap.initdb.secret` on the
-     replica side — an object role-secrets.yaml deliberately never renders
+     replica side — an object role-secrets.yaml then never rendered
      there. CNPG projects it into the initdb Job as
      `APP_USERNAME <- secretKeyRef{shared-pg-harbor, optional: false}`, which is
      POD-FATAL: the container cannot be configured at all.
@@ -108,8 +110,10 @@ Cluster, which is exactly the render `renderReplicaHalf` does NOT cover.
 {{- $interval := $sentinel.intervalSeconds | default 30 }}
 {{- $minAge := $sentinel.minWedgeAgeSeconds | default 180 }}
 {{- /* Expected Secret names: every role Secret + every consumer hub Secret this
-       chart would have rendered on the PRIMARY side. On the replica these can
-       only arrive via the cross-mesh sync, so their absence is the signal. */ -}}
+       chart would have rendered on the PRIMARY side. On the replica these
+       arrive only from the primary's values (the ExternalSecrets of
+       role-secrets.yaml, or the cross-mesh sync), so their absence is the
+       signal. */ -}}
 {{- $ctx := . }}
 {{- $expected := dict }}
 {{- range .Values.databases }}
@@ -317,7 +321,7 @@ spec:
               # and a slow API server can never look like a dead reconciler.
               touch /tmp/alive
               echo "[sentinel] bp-postgres replica hub sentinel — ns=${NS} instance=${INSTANCE} interval=${INTERVAL}s"
-              echo "[sentinel] expected (cross-mesh-synced) Secrets: ${EXPECTED_SECRETS}"
+              echo "[sentinel] expected Secrets (from the primary's values): ${EXPECTED_SECRETS}"
               KC="kubectl --request-timeout=20s"
 
               reap_wedged_initdb_jobs() {
@@ -393,7 +397,7 @@ spec:
                   state="MISSING"
                   echo "[sentinel] HUB SYNC INCOMPLETE — ${present}/${total} present; ABSENT: ${missing}" >&2
                   if [ "${present}" -eq 0 ] && [ "${total}" -gt 0 ]; then
-                    echo "[sentinel]   ZERO of ${total} expected Secrets are present. role-secrets.yaml is gated 'not isReplicaSide' BY DESIGN (#5224), so this region mints none of its own and depends entirely on catalyst-api's cross-mesh syncSharedPGConsumerHubSecrets. Zero present means that sync has not run for this namespace." >&2
+                    echo "[sentinel]   ZERO of ${total} expected Secrets are present. this region births none of its own BY DESIGN (#5224): its ExternalSecrets read the values the primary pushes into this region's store (SEC-231), or catalyst-api's cross-mesh syncSharedPGConsumerHubSecrets copies a primary that runs an earlier release. Zero present means neither has delivered for this namespace (is the cluster mesh up?)." >&2
                   fi
                 fi
 

@@ -361,7 +361,8 @@ checks:
   needs: []
   proof: running
   asserts: An agent calls a platform tool
-  delivered_by: AIP-203
+  implemented_by: AIP-203
+  delivered_by: AIP-204
 - id: AIP-G09
   title: A usage record lands with its Organization
   owner: AIP
@@ -2246,12 +2247,13 @@ checks:
 - id: SEC-G12
   title: The proof Application runs with no secretKeyRef and no Secret holding its credentials
   owner: SEC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The proof Application runs with no secretKeyRef and no Secret holding its credentials
+  implementation: tests/acceptance/sovereign/internal/suite/check_sec_app.go
   delivered_by: SEC-213
 - id: SEC-G13
   title: A static-role database password and a dynamic database user work, are scoped and expire
@@ -2296,12 +2298,13 @@ checks:
 - id: SOV-G00
   title: Origin serves the release
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Origin serves the release
+  implementation: tests/acceptance/sovereign/internal/suite/check_origin_serves_release.go
   implemented_by: SOV-225
   delivered_by: FND-144
 - id: SOV-G01

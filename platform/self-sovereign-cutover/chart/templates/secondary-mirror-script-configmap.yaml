@@ -20,27 +20,26 @@ closing `git ls-remote` self-verify — the #6490 ordering gate: this region's
 Gitea must serve a COMPLETE ref advertisement before step-05 pivots its Flux
 GitRepository at it.
 
-Auth (#6754 BUG 1). ALL gitea auth here now rides the SHARED
-`catalyst-gitea-token` PAT, exactly as the PRIMARY leg (#3584) and steps 10/11
-(#5262) already do. The two regions share ONE gitea database (region-B's gitea
-dials `shared-pg-mesh-rw` → region-A's primary, bp-cnpg-pair active-hot-standby),
-so there is exactly one `access_token` table across both regions: the PAT minted
-in region-A at bootstrap is present there and authenticates this region's OWN
-in-cluster Gitea too — a token is a direct sha1 lookup, immune to which region's
-gitea restarted last. Region-A copies that PAT into this region's gitea namespace
-as ${secondaryRegions.secondaryGiteaPatSecretName} (same distribution shape as the
-#6764 secondary-ghcr copy); the Job reads it via secretKeyRef into GITEA_PAT. The
-/api/v1 calls send `Authorization: token ${GITEA_PAT}`; the git-over-HTTP
-push/ls-remote present `${GITEA_USERNAME}:${GITEA_PAT}` (a PAT is accepted as the
-git-HTTP password under any username) against a credential-free remote URL.
+Auth (CTL-801, decision record 0027 R2). Each region's Gitea has its OWN
+database, so the writer's `catalyst-gitea-token` PAT does not exist in this
+region's database and is refused here. The script mints, at its start, a token of
+THIS region's database from this region's own admin credential
+(`gitea-admin-secret` of the gitea namespace the Job runs in, read by
+secretKeyRef; the parent copies the one value to every region, and bp-gitea's
+init writes it into this region's database): the shared helper
+`bp-self-sovereign-cutover.followerGiteaToken`, the way step 09 mints. It
+revokes that token when it ends. The rest keeps the #6754 contract: the /api/v1
+calls send `Authorization: token ${GITEA_PAT}`; the git-over-HTTP push/ls-remote
+present `${GITEA_USERNAME}:${GITEA_PAT}` (a token is accepted as the git-HTTP
+password under any username) against a credential-free remote URL. The mint is
+the only Basic-auth call.
 
-This REPLACES the #6490/#6645 per-region admin-BasicAuth + in-region PAT-mint.
-That path could not survive the shared cross-region DB: `gitea-admin-secret` is
-generated per region (randAlphaNum), each region's init seeds the single shared
-`gitea_admin` row from its OWN secret, so the live password is whichever region
-restarted last and necessarily diverges from at least the other region's secret —
-region-B's admin BasicAuth then 401s against the shared DB and the in-region mint
-(which itself needs admin BasicAuth) cannot even run (hw305 dep b2b00ce4c833badf).
+History: #6754 replaced the #6490/#6645 per-region admin Basic auth and
+in-region mint with the writer's PAT because both regions then shared ONE
+database, whose single admin row each region's init seeded from its own random
+secret (hw305 dep b2b00ce4c833badf). With one database per region and one admin
+value in every region, the in-region mint is sound again and the writer's PAT is
+not.
 
 Push (#6754 BUG 2, #7922). A single git-receive-pack of all ~2,436 upstream
 branch refs plus the ~511 MiB pack dies after the ref advertisement (the
@@ -82,16 +81,11 @@ data:
       fi
     fi
 
-    # #6754 BUG 1 — the shared catalyst-gitea-token PAT (copied into this region's
-    # gitea namespace by region-A, read via secretKeyRef into GITEA_PAT). It lives
-    # in the SHARED cross-region access_token table, so it authenticates this
-    # region's own in-cluster Gitea; the admin password does NOT (it drifts across
-    # the shared DB). All /api/v1 calls send Authorization: token; the push
-    # presents user:PAT. --max-time bounds every dial so nothing hangs the step.
-    if [ -z "${GITEA_PAT}" ]; then
-      echo "[secondary-mirror] FATAL: catalyst-gitea-token PAT is empty in this region — region-A's copy into the gitea namespace did not land; refusing to mirror with no usable credential (the per-region admin password 401s against the shared cross-region DB, #6754)" >&2
-      exit 1
-    fi
+    # CTL-801 — a token of THIS region's own Gitea database, minted from this
+    # region's admin credential (the header above). All /api/v1 calls send
+    # Authorization: token; the push presents user:token. --max-time bounds every
+    # dial so nothing hangs the step.
+    {{- include "bp-self-sovereign-cutover.followerGiteaToken" (dict "tag" "secondary-mirror") | nindent 4 }}
     api_url="${GITEA_INTERNAL_URL}/api/v1"
 
     # 1. ensure the org exists (idempotent).
@@ -147,8 +141,8 @@ data:
     # 3. #6754 — token BasicAuth header (user:PAT) for git-over-HTTP. The push URL
     #    still carries NO credentials (the #6490 URL-special-char safety). A PAT is
     #    accepted as the git-HTTP password under any username; the admin password
-    #    is not (Gitea git-over-HTTP refuses an account password under an external
-    #    login source, and it drifts across the shared cross-region DB anyway).
+    #    is not used for git (Gitea git-over-HTTP can refuse an account password
+    #    under an external login source).
     token_auth=$(printf '%s' "${GITEA_USERNAME}:${GITEA_PAT}" | base64 -w0 2>/dev/null || printf '%s' "${GITEA_USERNAME}:${GITEA_PAT}" | base64 | tr -d '\n')
 
     # 4. bare-clone upstream and force-push explicit refspecs (never mirror mode
@@ -231,12 +225,12 @@ data:
    copy both steps reuse.
 
    It runs in secondaryRegions.secondaryGiteaNamespace with the `default` SA (no
-   Kubernetes API calls). #6754: GITEA_PAT is read via secretKeyRef from the
-   shared catalyst-gitea-token PAT region-A copied into this namespace
-   (secondaryRegions.secondaryGiteaPatSecretName); GITEA_USERNAME is the plain
-   gitRepositorySecretRef.username (any username is accepted with a PAT). No
-   gitea-admin-secret is read here any more — its password drifts across the
-   shared cross-region DB.
+   Kubernetes API calls). CTL-801: GITEA_ADMIN_USERNAME and GITEA_ADMIN_PASSWORD
+   are read via secretKeyRef from this namespace's own gitea-admin-secret
+   (gitea.adminSecretRef), the credential the script mints its token of this
+   region's database with; GITEA_USERNAME is the plain
+   gitRepositorySecretRef.username (any username is accepted with a token). No
+   token of the writer's database is read.
   */}}
   secondary-mirror-job.yaml: |
     apiVersion: batch/v1
@@ -302,16 +296,21 @@ data:
                 - name: GITEA_USERNAME
                   value: {{ .Values.gitRepositorySecretRef.username | quote }}
                 {{- /*
-                 #6754 — the shared catalyst-gitea-token PAT region-A copied into
-                 this region's gitea namespace. secretKeyRef resolves natively in
-                 the Job's own namespace (= secondaryGiteaNamespace = where the
-                 copy lands). No cross-namespace admin-BasicAuth, no in-region mint.
+                 CTL-801 — this region's own admin credential: bp-gitea's
+                 gitea-admin-secret in the Job's own namespace
+                 (= secondaryGiteaNamespace). The script mints its token of this
+                 region's database with it; nothing copies a token in.
                 */}}
-                - name: GITEA_PAT
+                - name: GITEA_ADMIN_USERNAME
                   valueFrom:
                     secretKeyRef:
-                      name: {{ .Values.secondaryRegions.secondaryGiteaPatSecretName | quote }}
-                      key: token
+                      name: {{ .Values.gitea.adminSecretRef.name | quote }}
+                      key: {{ .Values.gitea.adminSecretRef.usernameKey | quote }}
+                - name: GITEA_ADMIN_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.gitea.adminSecretRef.name | quote }}
+                      key: {{ .Values.gitea.adminSecretRef.passwordKey | quote }}
               volumeMounts:
                 - name: secondary-mirror
                   mountPath: /secondary-mirror

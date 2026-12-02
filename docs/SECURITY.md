@@ -252,77 +252,68 @@ If any of (1)/(2)/(3) becomes a hard requirement, the re-introduction roadmap li
 
 ---
 
-## 3. Secrets: OpenBao + ESO
+## 3. Secrets: OpenBao, injection and the exception register
 
-Static secrets (API tokens, passwords, signing keys, OAuth client secrets) live in OpenBao. They reach Pods via External Secrets Operator (ESO).
+> State: built. Evidence: SEC-G07, SEC-G08, SEC-G11, SEC-G12, platform/secrets-store-csi, platform/secrets-lib, scripts/secret-guard-baselines/secret-object-register.yaml
 
-```
-       OpenBao (Raft cluster, region-local)
-              │
-              │  ┌──────────────────────────────────────────────┐
-              │  │  ExternalSecret CR in Git, in the Application │
-              │  │  Gitea repo. References path in OpenBao.     │
-              │  └──────────────────────────────────────────────┘
-              │                          │
-              │                          ▼
-              │  ┌──────────────────────────────────────────────┐
-              │  │  ESO (in vcluster) reads ExternalSecret CR   │
-              │  │  Authenticates to OpenBao via the `kubernetes`│
-              │  │  auth method (projected SA bound-token →     │
-              │  │  TokenReview); transport secured by Cilium WG│
-              │  └──────────────────────────────────────────────┘
-              │                          │
-              │                          ▼
-              │  ┌──────────────────────────────────────────────┐
-              │  │  K8s Secret (rendered, versioned)             │
-              │  │  Reloader watches hash → rolling deploy      │
-              │  └──────────────────────────────────────────────┘
-              │                          │
-              ▼                          ▼
-   (audit log + telemetry)         Pod mounts the secret
-```
+The rule ([ADR-0018](adr/0018-secrets-and-trust.md)): a credential that a workload of an Application uses is delivered from OpenBao into the running workload and never becomes a Kubernetes Secret object. A Secret object is allowed only as an entry of the exception register. Every value sits in one tier:
 
-*The same flow as a graph. In this flow a value exists in OpenBao and in the rendered K8s Secret, not in Git. The list "What must never be in Git" below says where Git still holds values today:*
+| Tier | Where the value rests | How it reaches the workload | Built today |
+|---|---|---|---|
+| 0 | The k3s tokens, the etcd key and the OpenBao seal key, as files on the nodes (§5.1) | Never through the Kubernetes API | Yes |
+| B, the default | OpenBao mount `mounted/` | A CSI volume: a memory-backed file in the pod | Yes |
+| A, register entries only | OpenBao mount `secret/`, and one Secret object | External Secrets writes the Secret | Yes |
+| C | Made by OpenBao: certificates, SSH certificates, database users | cert-manager, SSH signing, the database engine | Certificates of the primary region and SSH certificates; no database engine (§4, §5.6) |
+
+*The two paths of a value, injected (the default) and synced (a register entry):*
 
 ```mermaid
 graph TB
-  BAO["OpenBao<br/>Raft cluster, region-local"]
-  ES["ExternalSecret CR<br/>in the Application Gitea repo (Git)"]
-  SS["SecretStore CR<br/>→ OpenBao endpoint"]
-  ESO["ESO in vcluster<br/>auth: kubernetes (SA bound-token → TokenReview)"]
-  K8S["K8s Secret<br/>rendered, versioned, base64"]
-  REL["Reloader<br/>watches hash → rolling deploy"]
-  POD["Pod mounts the secret (env / file)"]
-  AUD["Catalyst audit log + telemetry"]
-  ES --> ESO
-  SS --> ESO
-  BAO -->|"read over Cilium WireGuard transport"| ESO
-  ESO --> K8S --> REL --> POD
-  BAO -.-> AUD
+  BIRTH["Birth Job of platform/secrets-lib<br/>or Password generator + PushSecret"]
+  MNT["OpenBao mounted/ (tier B)"]
+  KV["OpenBao secret/ (tier A)"]
+  SPC["SecretProviderClass<br/>role workload, no secretObjects"]
+  CSI["Secrets Store CSI driver<br/>no right on Secret objects"]
+  FILE["Pod: file under /var/run/secrets/openova/"]
+  ES["ExternalSecret<br/>namespaced SecretStore, role eso-ns"]
+  SEC["Secret object<br/>register entry, secretbox ciphertext in etcd"]
+  POD["Pod or controller that takes only a Secret reference"]
+  BIRTH -->|"create only"| MNT
+  BIRTH -->|"IfNotExists"| KV
+  MNT --> CSI
+  SPC --> CSI
+  CSI -->|"pod's own service-account token"| FILE
+  KV --> ES --> SEC --> POD
 ```
 
-**What's in Git** (always):
+**Injection (tier B).** A chart declares the value under `generatedSecrets` of the library chart `platform/secrets-lib` with `delivery: mounted`. The library's birth Job makes a random value and writes it once, with create-only rights, at `mounted/<namespace>/sa/<service account>/<name>/e<epoch>` (or `mounted/<namespace>/shared/<name>/e<epoch>`). No Secret, ExternalSecret or PushSecret is rendered for it. The pod declares a CSI volume of driver `secrets-store.csi.k8s.io` with a `SecretProviderClass` of provider `openbao`, role `workload` and audience `openbao`, and with no `secretObjects`. The kubelet hands the driver the pod's own service-account token. OpenBao answers only for the paths of that service account and the shared paths of its namespace, and the value lands as a file under `/var/run/secrets/openova/`. The driver of kit slot 15b (`platform/secrets-store-csi`) has no right on Secret objects (`syncSecret.enabled: false`) and re-reads every mounted object once an hour. While OpenBao is unreachable, a running pod keeps its file and a new pod waits in `ContainerCreating`; there is no fallback to a Secret object.
 
-- `ExternalSecret` CR pointing at an OpenBao path
-- `SecretStore` CR pointing at the OpenBao endpoint
-- `SecretPolicy` CR (rotation rules)
-- Public keys, root CA certs (CRDs)
+A workload reads the file in one of three ways: the program reads the path; the image's own file variable points at it (WordPress: `WORDPRESS_DB_PASSWORD_FILE`); or the library's entrypoint shim `openova.envFromFiles` exports the files as variables and then starts the original command (no chart uses the shim yet). First-party Go services read the file through a small package `internal/secretfile` (`core/services/auth`, `products/chargeback`). Gate check SEC-G08 proves that a mounted value is in no Secret object and that no other service account can read it. Gate check SEC-G12 proves that the proof Application, WordPress (`platform/wordpress-tenant`), runs with no `secretKeyRef` in its pods. Its database owner password still rests in one Secret, which the database operator reads (register entry `wordpress-db-owner`, class U).
 
-**What must never be in Git, and what is true today:**
+**Synced (tier A).** For a consumer that takes only a Secret reference, the chart declares `delivery: synced`. The library renders a Password generator and a PushSecret (`updatePolicy: IfNotExists`, `deletionPolicy: None`) into the namespace's own SecretStore `openbao`, which logs in as role `eso-ns` and reads only below `openova/apps/<namespace>/`. An ExternalSecret then writes the Secret object and names its register entry in the annotation `secrets.openova.io/register-id`. The value never passes through Helm or Git. The older cluster-wide store `vault-region1` still serves the legacy keys that `legacyKeyMap` of `platform/external-secrets-stores` lists; the admission rule `external-secret-remote-key-scope` refuses every other key from a platform namespace (gate check SEC-G07).
 
-- Secret values (passwords, tokens, private keys). Today Git still holds some. The provisioning service writes each Organization's database password, as a literal value, into the manifests it commits to the Organization's Git repository (`core/services/provisioning/gitops/gitops.go`). The Keycloak client secrets are the SHA-256 of the release name, the namespace and a fixed word, with a salt that is empty by default, so anyone who reads the chart can compute them (`platform/keycloak/chart/templates/_helpers.tpl`).
-- OpenBao root tokens and unseal keys. Today the unseal key is kept in a Kubernetes Secret, and the first root token is written into one during the bootstrap. OpenBao is initialised with one unseal key (one key share, threshold one). The init Job keeps that key in the Secret `openbao-unseal-keys` and writes the first root token into the Secret `openbao-root-token`, both in the namespace `openbao` (`platform/openbao/chart/templates/init-job.yaml`). The auth-bootstrap Job revokes that root token at the end of its run and then tries to delete the Secret `openbao-root-token`; when the delete fails it logs a warning and the Secret stays (`platform/openbao/chart/templates/auth-bootstrap-job.yaml`). Whoever can read `openbao-unseal-keys` can generate a root token.
-- Static API credentials.
+**The exception register.** `scripts/secret-guard-baselines/secret-object-register.yaml` lists every Secret object that the platform allows. Each entry names its class, its consumer, the reason and its removal package. Class K: a Kubernetes or controller interface accepts only a Secret reference. Class U: an upstream chart's pod can consume nothing else today. Class T: a transitional stop-gap. An Application credential is never class K. Guard G10 (`scripts/check-secret-object-register.sh`) checks the file and the chart sources on every pull request. Gate check SEC-G11 counts the Secret objects of the platform namespaces on the gate Sovereign that match no entry; the limit `allowedUnmatched` in the file may only fall.
+
+**What a chart puts in Git:** `SecretProviderClass`, `SecretStore`, `ExternalSecret`, `PushSecret` and generator manifests, the path and epoch of each value, public keys and root CA certificates. Never a value; §3.1 lists the values that Git still holds today.
 
 **Where a rendered Secret rests today.** etcd holds every Kubernetes Secret as `secretbox` ciphertext: the k3s server of a new Sovereign is started with `--secrets-encryption --secrets-encryption-provider=secretbox` (`infra/providers/_shared/cloudinit-control-plane.tftpl`). The key rests in `/var/lib/rancher/k3s/server/cred/encryption-config.json` on each server node, and in etcd under the k3s server token. A cluster installed before these flags were added keeps its Secrets in the clear until its servers are migrated.
 
-**OpenBao today.** Each region runs one OpenBao member (`replicas: 1` in `clusters/_template/bootstrap-kit/08-openbao.yaml`). Inside the cluster it is reached over plain HTTP, at `http://openbao.openbao.svc.cluster.local:8200`. It has no audit device: nothing in `platform/openbao` enables one.
+### 3.1 Not built: what Git and Secret objects still hold
+
+> State: target. Decision: ADR-0018
+
+Target, not built. These are true today and are removed by the packages of ADR-0018:
+
+- The provisioning service writes each Organization's database password, as a literal value, into the manifests it commits to the Organization's Git repository (`core/services/provisioning/gitops/gitops.go`).
+- Three Keycloak client secrets, of the pin broker, the `catalyst-api-server` service account and the per-Organization broker, are still derived from the release name, the namespace and a salt (`platform/keycloak/chart/templates/_helpers.tpl`); the pre-declared sign-on clients get values generated in the store. The first boot of a new Sovereign writes a random salt into Secret `flux-system/bootstrap-seed`; a release first installed before the salt existed keeps values that anyone who reads the chart can compute.
+- Many platform charts still sync their values into Secret objects or render them with a Helm random function. The guards `scripts/check-no-plain-secret-manifests.sh` and `scripts/check-no-chart-random-secrets.sh` hold those sites to allow-lists that may only shrink, and each Secret is a register entry or one of the unmatched objects that SEC-G11 counts.
+- The cluster-wide store `vault-region1` is not yet fenced to its legacy keys inside the namespaces of an Organization, which the admission rule does not judge.
 
 ---
 
 ## 4. Dynamic credentials
 
-Target, not built. No sidecar, no `dynamicSecrets` field and no OpenBao database engine exists today. The only secrets engine that OpenBao mounts is the key-value engine at `secret/`.
+Target, not built. No sidecar, no `dynamicSecrets` field and no OpenBao database engine exists today. OpenBao mounts no `db/` engine; §5.2 lists the mounts that exist.
 
 For databases, S3, and other systems supporting short-lived credentials, OpenBao mints them on demand:
 
@@ -352,68 +343,64 @@ The sidecar is automatic for any Pod whose Blueprint declares `dynamicSecrets: t
 
 ---
 
-## 5. Multi-region OpenBao — INDEPENDENT, NOT STRETCHED
+## 5. OpenBao: one independent store per region, never stretched
 
-Target, not built. The design below, three Raft members per region and one-way replication between regions, is not what runs. Today each region runs one OpenBao member with its own storage and its own unseal key. Between regions peer push is wired: the primary region writes the shared material of a multi-region Application into the OpenBao of every region (`peerTrust` in `platform/openbao/chart/values.yaml`). OpenBao does not replicate.
+> State: built. Evidence: SEC-G03, SEC-G04, SEC-G05, SEC-G10, platform/openbao/chart/values.yaml, clusters/_template/bootstrap-kit/08-openbao.yaml, docs/contracts/c8-seal-provider.md
 
-Critical: each region runs its **own** Raft cluster. There is no cross-region Raft quorum. Region failures are independent failure domains.
+Each region of a Sovereign runs its own OpenBao (`bp-openbao`, kit slot 08) with its own Raft storage, its own seal key and its own tokens. No Raft quorum and no replication cross a region boundary, so the loss of one region never blocks the store of another.
 
-```
-   Region A (Muscat)              Region B (Salalah)              Region C (Frankfurt DR)
-   ┌──────────────────┐           ┌──────────────────┐            ┌──────────────────┐
-   │ OpenBao cluster  │           │ OpenBao cluster  │            │ OpenBao cluster  │
-   │ 3 Raft nodes     │           │ 3 Raft nodes     │            │ 3 Raft nodes     │
-   │ INDEPENDENT      │           │ INDEPENDENT      │            │ INDEPENDENT      │
-   │ Raft quorum      │           │ Raft quorum      │            │ Raft quorum      │
-   └──────┬───────────┘           └──────────────────┘            └──────────────────┘
-          │                                ▲                                ▲
-          │ async log shipping             │ async log shipping             │
-          │ (async replication)            │                                │
-          └────────────────────────────────┴────────────────────────────────┘
-                  one-way: primary → secondaries; no cross-region quorum
-```
+### 5.1 Seal and start
 
-*Independent, never stretched — one-way async replication, quorum stays intra-region:*
+- **Seal kind `static-node-file`** (contract C8, [`docs/contracts/c8-seal-provider.md`](contracts/c8-seal-provider.md)). The seal hook of the provider pack (`infra/providers/<pack>/seal/main.tf`) makes a random 32-byte key per region in OpenTofu. Cloud-init writes it to `/var/lib/catalyst/seal/openbao-seal-<id>.key` (mode `0400`) on every control-plane node and applies the seal block as ConfigMap `flux-system/sovereign-seal-profile`. The block names the key file and holds no key bytes. The key never enters the Kubernetes API, but it rests in two places besides the node file: the OpenTofu state of the pack (`random_bytes.seal`) and the node's cloud-init user data (§5.6).
+- **Seal volume.** A pack whose hook names a seal volume (output `volume_device`) gets a separate data disk, formatted once, labelled `catalyst-seal` and mounted at `/var/lib/catalyst/seal`, so the key file is not written to the system disk. Today one of the three packs names a seal volume; the other two keep the key file on the system disk. On every pack a copy of the system disk still carries the seal key today: the key bytes reach the node in its cloud-init user data, which cloud-init keeps under `/var/lib/cloud/` on the system disk, and nothing clears that copy.
+- **Start.** The server pod runs only on control-plane nodes (`nodeSelector catalyst.openova.io/role: control-plane`), mounts the seal directory read-only at `/openbao/seal` and unseals itself at every start. Without a seal block, ConfigMap `openbao-seal-config` is not rendered and the server does not start: it never falls back to a Shamir seal.
+- **Self-initialisation.** On the first start of an empty store, the `initialize` block of the server configuration enables Kubernetes auth, writes policy `openbao-config-admin` and binds it to the service account of the configuration reconciler. OpenBao revokes the root token it used at once and makes no recovery key. There is no init Job, no unseal-key Secret and no root-token Secret (gate check SEC-G03).
+- **Audit.** The file audit device `stdout/` is declared in the server configuration, so it exists before the first request. Every request is logged to the server's standard output (gate check SEC-G05).
 
-```mermaid
-graph LR
-  subgraph A["Region A (Muscat) — primary"]
-    RA["OpenBao<br/>3 Raft nodes<br/>independent quorum (2-of-3)"]
-  end
-  subgraph B["Region B (Salalah)"]
-    RB["OpenBao<br/>3 Raft nodes<br/>independent quorum (2-of-3)"]
-  end
-  subgraph C["Region C (Frankfurt DR)"]
-    RC["OpenBao<br/>3 Raft nodes<br/>independent quorum (2-of-3)"]
-  end
-  RA -->|"async log shipping"| RB
-  RA -->|"async log shipping"| RC
-  NOTE["one-way: primary → secondaries<br/>NO cross-region quorum; writes → primary, reads → local replica"]
-```
+### 5.2 Configuration, mounts and identities
 
-### 5.1 Fault domain semantics
+The configuration reconciler (Deployment `openbao-config`) applies every policy, role and mount of ConfigMap `openbao-config-desired` once a minute. It logs in with its own service-account token. No component holds a long-lived OpenBao token: the token of OpenTofu's state key is minted every 15 minutes by External Secrets and lives at most one hour.
 
-- **Each region has its own self-contained 3-node Raft cluster.** Quorum is **intra-region only** (need 2-of-3 in the same region).
-- **A total Region A failure does NOT require any other region to do anything.** Region B and C continue serving reads from their local replicated data.
-- **Network partition between regions:** each region keeps operating independently. Writes pause on standby regions (since they're read-only by design).
-- **DR promotion is explicit.** Either `sovereign-admin`-approved or automated by failover-controller with strict criteria. Not automatic on every blip.
+| Mount | Holds |
+|---|---|
+| `secret/` | Tier A values that External Secrets syncs, at `openova/apps/<namespace>/`, and the legacy keys of the cluster-wide store |
+| `mounted/` | Tier B values, read by the pod's own identity (§3) |
+| `transit/` | Key `tofu-state`, which encrypts the infrastructure state; its offline backup: [`RUNBOOKS.md`](RUNBOOKS.md) §2.17 |
+| `ssh/` | The SSH certificate authority of the region; the key never leaves OpenBao |
+| `pki-root/`, `pki/` | The internal root (primary region only) and the region's intermediate; the cert-manager issuers `openbao-internal` and `sovereign-mesh-ca` sign at `pki/` |
 
-### 5.2 Read/write semantics
+Workloads log in with projected service-account tokens: Kubernetes auth inside the cluster, JWT auth between regions. The policies are templated on the caller's namespace and service account, so one role serves every namespace: `workload` reads the caller's own subtree of `mounted/`, `eso-ns` is the External Secrets identity of a namespace, and the birth Jobs may only create. A producer identity (value `producers`) may write into another namespace's path on a listed pattern and never reads a value. People sign in through Keycloak (OIDC); the administrator groups of the realm get policy `sovereign-admin`, which reads metadata, mounts, policies and leases, may revoke a lease, and reads no value. Break-glass is cluster administration, never an OIDC sign-in.
 
-- **Writes** (rotations, new secrets) → primary OpenBao only.
-- **Reads** → local OpenBao replica (sub-10ms latency in same continent).
-- **Replication lag** <1s typical. Apps in B and C read post-rotation values without any cross-region call.
-- **Region failure** → DR replica promoted by the failover-controller. New writes are blocked briefly during promotion (~30s). After promotion, the DR region accepts writes.
+### 5.3 Public route
 
-### 5.3 Why NOT a stretched cluster
+The user interface is routed at `bao.<domain>`. 15 system path prefixes, among them root generation, unseal, seal, init and rekey, are answered by the gateway with a redirect to `/ui/` and reach no backend (`platform/openbao/chart/templates/httproute.yaml`, gate check SEC-G04).
 
-A stretched Raft cluster (5 nodes across 3 regions, single quorum) seems superficially appealing but is fragile:
+### 5.4 Backup and restore
 
-- A single region's network blip can cause loss of quorum if 3 of 5 nodes are in the affected region.
-- Cross-region latency degrades all writes (every write needs cross-region majority ack).
+CronJob `openbao-backup` puts one Raft snapshot every six hours into the object-storage bucket, under the region's own prefix, and deletes the region's snapshots older than 30 days. CronJob `openbao-restore-drill` writes a canary value, restores the next snapshot into a scratch OpenBao in its own pod and reads the canary back (gate check SEC-G10). Restoring a store: [`RUNBOOKS.md`](RUNBOOKS.md) §2.18.
+
+### 5.5 Several regions: peer push
+
+Shared material is written by the primary region into the store of every region. A Job or a store of the primary logs in to a peer with a one-hour identity token of its own OpenBao; the peer verifies the token against the primary's issuer (its mount `jwt-peer-<primary region>`) and lets it write only below a fixed prefix, never delete. Each region reads only its own store, so a region that takes over already holds the shared values. There is no promotion step. Leases and tokens belong to one region and are never copied.
+
+A stretched Raft cluster (one quorum across regions) is rejected:
+
+- A single region's network blip can cause loss of quorum if the majority of nodes are in the affected region.
+- Cross-region latency degrades all writes (every write needs a cross-region majority ack).
 - An entire region failure can leave the cluster without quorum.
 
-We deliberately reject this pattern. Each region is its own failure domain.
+### 5.6 Not built
+
+> State: target. Decision: ADR-0018
+
+Target, not built. These parts of [ADR-0018](adr/0018-secrets-and-trust.md) do not run today:
+
+- **Three members per region.** The kit runs one member per region (`replicas: 1` in `clusters/_template/bootstrap-kit/08-openbao.yaml`). While it restarts, a new pod that mounts a value waits until the store has unsealed itself.
+- **TLS on the listener.** Inside the cluster OpenBao is reached over plain HTTP at `http://openbao.openbao.svc.cluster.local:8200` (gate check SEC-G16, not built).
+- **Seal kind `cloud-key-service`.** The test of the reference cloud's key service answered NO ([`docs/ledger/plan/spikes/SEC-135.md`](ledger/plan/spikes/SEC-135.md)), so every pack ships `static-node-file`. The seal key of a region is obtained by root on one of its control-plane nodes, by a copy of that node's system disk (the cached user data), by a pod on that node that reads the user data from the metadata address while the cluster-wide default-deny policy is installed switched off, and by a reader of the infrastructure state (`random_bytes.seal`) (§10.1).
+- **Database engine.** No `db/` mount exists: no dynamic database users and no static roles (§4; gate checks SEC-G13 and SEC-G15, not built).
+- **PKI of a secondary region.** Its intermediate is not signed by the root, so its `pki/` refuses every request (gate check SEC-G09, not built).
+- **Clusters installed before these changes.** The in-place migration of the seal, the k3s tokens and the etcd encryption of a kept cluster is not built.
 
 ---
 
@@ -553,45 +540,59 @@ A `security-officer` sees a **RotationDashboard** view: every credential class, 
 
 ## 8. The path of a secret value (no leakage)
 
+> State: built. Evidence: SEC-G01, SEC-G05, SEC-G08, SEC-G12, platform/secrets-lib
+
+The path of a value that a chart declares through `platform/secrets-lib` (§3):
+
 ```
-1. Generated:   Crossplane composition or OpenBao auto-generator creates value.
-                Never printed. Never echoed. Written directly to OpenBao via API.
+1. Born:        In OpenBao. The birth Job (tier B) or a Password generator with a
+                PushSecret, IfNotExists (tier A), makes the value and writes it
+                straight into OpenBao. No Helm random function, no manifest
+                value, no value in Git. A second run writes nothing.
 
-2. Referenced:  ExternalSecret CR in Git names the OpenBao path. No value in Git.
+2. Referenced:  Git holds the path and its epoch: a SecretProviderClass, or an
+                ExternalSecret that names its register entry. No value.
 
-3. Materialized: ESO reads OpenBao path (auth via projected SA bound-token + TokenReview; transport encrypted by Cilium WireGuard), renders K8s Secret.
-                The K8s Secret is base64-encoded; never logged.
+3. Delivered:   Tier B: the CSI driver mounts the value as a memory-backed file,
+                with the pod's own service-account token. No Secret object.
+                Tier A: External Secrets writes one Secret object, a register
+                entry, held in etcd as secretbox ciphertext.
 
-4. Consumed:    Pod mounts as env or file. Reloader watches hash; rolls deploy
-                on change. Application sees plaintext only via mount or env.
+4. Consumed:    The workload reads the file directly, through the image's file
+                variable, or through the entrypoint shim.
 
-5. Rotated:     SecretPolicy controller invokes rotation API on OpenBao.
-                New value generated, replication propagates, ESO re-reads,
-                Reloader rolls. Old value retained for grace window (24h),
-                then revoked.
+5. Rotated:     A Git commit raises the epoch. The new value is born at the new
+                path and the SecretProviderClass or ExternalSecret points at it.
+                A chart whose pod template carries the path rolls its pods (WordPress
+                does). The old value stays in the store. Nothing rotates on a schedule.
 
-6. Audited:     Every step logged to Catalyst audit log. No plaintext.
+6. Audited:     OpenBao's declared audit device logs every request to the
+                server's standard output; it sets no log_raw, so values are HMAC hashes.
 ```
 
-*The same six steps as a lifecycle — the value is generated straight into OpenBao and audited at every hop:*
+*The same six steps as a lifecycle:*
 
 ```mermaid
 stateDiagram-v2
-  [*] --> Generated: OpenBao / Crossplane creates value (never printed)
-  Generated --> Referenced: ExternalSecret CR names the path (no value in Git)
-  Referenced --> Materialized: ESO reads path (SA bound-token + TokenReview, WG transport)
-  Materialized --> Consumed: Pod mounts env/file; Reloader rolls on hash change
-  Consumed --> Rotated: SecretPolicy → new value → replicate → ESO re-read → roll
-  Rotated --> Materialized: old value revoked after 24h grace
-  Consumed --> Audited: every step logged, no plaintext
+  [*] --> Born: birth Job or generator writes into OpenBao (never printed)
+  Born --> Referenced: SecretProviderClass or ExternalSecret names path and epoch
+  Referenced --> Delivered: CSI file (tier B) or registered Secret (tier A)
+  Delivered --> Consumed: file, file variable or entrypoint shim
+  Consumed --> Rotated: epoch raised in Git, new value at the new path
+  Rotated --> Delivered: a chart whose pod template carries the path rolls its pods
+  Consumed --> Audited: every OpenBao request in the audit log
   Audited --> [*]
 ```
 
-**What never happens:**
-- Plaintext secrets in Git.
+A value that a chart does not declare through the library takes the older paths that §3.1 lists. Gate check SEC-G01 proves that etcd holds Secrets as ciphertext; SEC-G08 that a mounted value is in no Secret object; SEC-G12 that the proof Application names no `secretKeyRef`; SEC-G05 that the audit device logs.
+
+**Not built.** Rotation by OpenBao itself, of dynamic database users and static-role passwords, is target ([ADR-0018](adr/0018-secrets-and-trust.md), §4, §5.6). No controller rotates values on a schedule and no dashboard shows their age (§7).
+
+**What never happens, by rule:**
 - Plaintext secrets in shell command output.
 - Plaintext secrets in issues, PRs, comments, or chat.
 - Plaintext secrets in commit messages, branch names, tag names.
+- A new Secret value under `clusters/` in Git: guard G1 (`scripts/check-no-secret-values-in-git.sh`) refuses it, and the workflow `security-scan` fails a pull request on a new finding of its secret scanner.
 
 If a secret is ever leaked via terminal output (a misconfigured `kubectl describe`, a debug log), the leak is treated as a P1 incident: rotate immediately, audit history, communicate.
 

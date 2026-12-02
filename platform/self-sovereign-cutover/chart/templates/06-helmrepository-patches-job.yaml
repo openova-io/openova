@@ -1440,14 +1440,6 @@ data:
           {{- /* #5596 — inputs for the in-region durable rewrite (durable_rewrite_secondary in args). */}}
           - name: SECONDARY_GITEA_NAMESPACE
             value: {{ .Values.secondaryRegions.secondaryGiteaNamespace | quote }}
-          - name: SECONDARY_GITEA_PAT_SECRET
-            value: {{ .Values.secondaryRegions.secondaryGiteaPatSecretName | quote }}
-          - name: PAT_SOURCE_NAMESPACE
-            value: {{ .Values.gitRepositorySecretRef.patSourceNamespace | quote }}
-          - name: PAT_SOURCE_SECRET_NAME
-            value: {{ .Values.gitRepositorySecretRef.patSourceSecretName | quote }}
-          - name: PAT_SOURCE_KEY
-            value: {{ .Values.gitRepositorySecretRef.patSourceKey | quote }}
           - name: PIVOT_JOB_WAIT_SECONDS
             value: {{ .Values.secondaryRegions.pivotJobWaitSeconds | quote }}
           - name: PIVOT_JOB_POLL_SECONDS
@@ -2698,7 +2690,9 @@ data:
              upstream GitHub; the Phase-2 push above reaches region-A's Gitea
              only, so the secondary's kit Kustomization re-applied 63/65 ghcr
              URLs on every hw305 attempt for 10 days. This stamps an in-region
-             Job (default SA, ns gitea, shared PAT via secretKeyRef — #6754)
+             Job (default SA, ns gitea, a token it mints from that region's own
+             gitea-admin-secret — CTL-801: each region's Gitea has its own
+             database, which refuses the writer's PAT; no token is copied in)
              that applies kit-rewrite.sh to that region's OWN clone and pushes,
              then forces the region's GitRepository onto that exact sha —
              BEFORE the live patch loop and the durable assert, so the actor
@@ -2711,33 +2705,6 @@ data:
               dr_kc="$1"; dr_region="$2"
               dr_job=$(printf 'cutover-helmrepo-pivot-secondary-%s' "${dr_region}" | cut -c1-63)
               echo "[helmrepository-patches] #5596 secondary ${dr_region}: durable rewrite — stamping in-region Job ${dr_job} (ns ${SECONDARY_GITEA_NAMESPACE}) against its OWN Gitea"
-              dr_pat=$(kubectl -n "${PAT_SOURCE_NAMESPACE}" get secret "${PAT_SOURCE_SECRET_NAME}" -o json 2>/dev/null \
-                | jq -r --arg k "${PAT_SOURCE_KEY}" '.data[$k] // empty' | base64 -d 2>/dev/null || true)
-              if [ -z "${dr_pat}" ]; then
-                echo "[helmrepository-patches] FATAL: #5596 secondary ${dr_region}: ${PAT_SOURCE_NAMESPACE}/${PAT_SOURCE_SECRET_NAME}.${PAT_SOURCE_KEY} is empty — no credential can push the pivot into this region's Gitea (#6754)" >&2
-                return 1
-              fi
-              cat >/tmp/sec-gitea-pat.yaml <<EOF
-            apiVersion: v1
-            kind: Secret
-            metadata:
-              name: ${SECONDARY_GITEA_PAT_SECRET}
-              namespace: ${SECONDARY_GITEA_NAMESPACE}
-              labels:
-                app.kubernetes.io/managed-by: self-sovereign-cutover
-                app.kubernetes.io/component: secondary-gitea-mirror-pat
-              annotations:
-                catalyst.openova.io/mirrored-from: ${PAT_SOURCE_NAMESPACE}/${PAT_SOURCE_SECRET_NAME}
-            type: Opaque
-            stringData:
-              token: ${dr_pat}
-            EOF
-              if ! kubectl --kubeconfig "${dr_kc}" -n "${SECONDARY_GITEA_NAMESPACE}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/sec-gitea-pat.yaml >/dev/null; then
-                echo "[helmrepository-patches] FATAL: #5596 secondary ${dr_region}: could not copy the shared PAT into ${SECONDARY_GITEA_NAMESPACE}/${SECONDARY_GITEA_PAT_SECRET}" >&2
-                rm -f /tmp/sec-gitea-pat.yaml
-                return 1
-              fi
-              rm -f /tmp/sec-gitea-pat.yaml
               if ! kubectl --kubeconfig "${dr_kc}" -n "${SECONDARY_GITEA_NAMESPACE}" create configmap cutover-secondary-pivot-script \
                   --from-file=secondary-pivot.sh=/secondary-pivot/secondary-pivot.sh \
                   --from-file=kit-rewrite.sh=/kit-rewrite/kit-rewrite.sh \

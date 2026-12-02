@@ -1,0 +1,12 @@
+apiVersion: catalyst.openova.io/v1alpha1
+kind: ProviderPack
+metadata:
+  name: example
+spec:
+  contractVersion: "1"
+  module: infra/providers/example
+  overlay: clusters/_template/providers/example
+  adapter: products/catalyst/bootstrap/api/internal/providers/example
+  tofuProviders:
+    - source: registry.opentofu.org/hashicorp/random
+  leakTokens: [example]

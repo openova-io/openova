@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T00:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T06:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,12 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9085](https://github.com/openova-io/openova/issues/9085) | CMP-043 CMP-G03 is required in the conformance pack | Other |
-| [#9089](https://github.com/openova-io/openova/issues/9089) | SEC-226 A library value is seeded from the Secret that holds it today | Other |
-| [#9092](https://github.com/openova-io/openova/issues/9092) | SEC-232 Roll-out: platform/valkey | Other |
-| [#9095](https://github.com/openova-io/openova/issues/9095) | SEC-239 powerdns-api-credentials carries helm.sh/resource-policy keep one releas | Other |
-| [#9097](https://github.com/openova-io/openova/issues/9097) | SEC-253 The metrics chart's object-store password is generated and read from an  | Other |
-| [#9100](https://github.com/openova-io/openova/issues/9100) | NET-187 The Sovereign's DNS addresses answer on port 53 (NET-G19) | Other |
 | [#9102](https://github.com/openova-io/openova/issues/9102) | ACC-114 Gate check ACC-G15: session images start hardened | Other |
 | [#9107](https://github.com/openova-io/openova/issues/9107) | CMP-024 The API's cache holds the namespaced policy kinds, and its fan-out never | Other |
 | [#9111](https://github.com/openova-io/openova/issues/9111) | BSS-071 Deleting an Organization from the storefront removes it and its namespac | Other |
@@ -300,6 +294,12 @@ flowchart LR
 | [#9430](https://github.com/openova-io/openova/issues/9430) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
 | [#9432](https://github.com/openova-io/openova/issues/9432) | BSS-102 catalyst-api commits and serves the offer | Other |
 | [#9433](https://github.com/openova-io/openova/issues/9433) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
+| [#9446](https://github.com/openova-io/openova/issues/9446) | CMP-092 Configuration audit, secrets in images, risky roles, benchmark | Other |
+| [#9447](https://github.com/openova-io/openova/issues/9447) | SOV-225 The release builder, and the root origin check | Other |
+| [#9451](https://github.com/openova-io/openova/issues/9451) | SEC-214 Marketplace Organization path, single-cluster databases: credentials inj | Other |
+| [#9453](https://github.com/openova-io/openova/issues/9453) | CTL-620 Flux upgrade to the 2.10 line | Other |
+| [#9455](https://github.com/openova-io/openova/issues/9455) | SEC-115 SECURITY.md section 5 rewritten to the built state | Other |
+| [#9463](https://github.com/openova-io/openova/issues/9463) | CTL-132 Ten-minute safety interval | Other |
 
 ---
 
@@ -307,8 +307,21 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-02T05:51 | [#9462](https://github.com/openova-io/openova/pull/9462) | #7087 | docs(ledger): plan update |
+| 2026-12-02T06:06 | [#9460](https://github.com/openova-io/openova/pull/9460) | #9455 | docs(security): SECURITY.md sections 3, 5 and 8 describe the |
+| 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
+| 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
+| 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
+| 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
+| 2026-12-02T02:55 | [#9449](https://github.com/openova-io/openova/pull/9449) | #9447 | feat(sovereign-ops): the release builder, and the root origi |
+| 2026-12-02T02:25 | [#9448](https://github.com/openova-io/openova/pull/9448) | #7087 | docs(ledger): plan update |
+| 2026-12-02T02:09 | [#9445](https://github.com/openova-io/openova/pull/9445) | #7087 | docs(ledger): plan update |
+| 2026-12-02T04:16 | [#9442](https://github.com/openova-io/openova/pull/9442) | #5224 | refactor(postgres): the role passwords are born in OpenBao a |
+| 2026-12-02T01:29 | [#9441](https://github.com/openova-io/openova/pull/9441) | #7087 | docs(ledger): plan update |
+| 2026-12-02T00:32 | [#9440](https://github.com/openova-io/openova/pull/9440) | #7087 | docs(ledger): plan update |
 | 2026-12-01T13:30 | [#9438](https://github.com/openova-io/openova/pull/9438) | #7087 | docs(ledger): plan update |
 | 2026-12-01T07:19 | [#9437](https://github.com/openova-io/openova/pull/9437) | #7087 | docs(ledger): plan update |
+| 2026-12-02T04:32 | [#9435](https://github.com/openova-io/openova/pull/9435) | #9430 | feat(wordpress-tenant): WordPress runs with its database pas |
 | 2026-12-01T06:50 | [#9434](https://github.com/openova-io/openova/pull/9434) | #9427 | refactor(api): the legacy credential aliases are gone; the w |
 | 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
 | 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
@@ -324,19 +337,6 @@ flowchart LR
 | 2026-12-01T01:34 | [#9409](https://github.com/openova-io/openova/pull/9409) | #9408 | feat(controllers): add the Organization intent path, its Kus |
 | 2026-12-01T00:54 | [#9407](https://github.com/openova-io/openova/pull/9407) | #7087 | docs(ledger): plan update |
 | 2026-12-01T03:19 | [#9406](https://github.com/openova-io/openova/pull/9406) | fix(secrets-lib): two releases that use the library install  |  |
-| 2026-12-01T00:41 | [#9405](https://github.com/openova-io/openova/pull/9405) | #7087 | docs(ledger): plan update |
-| 2026-12-01T00:56 | [#9404](https://github.com/openova-io/openova/pull/9404) | #9392 | fix(api): the cross-region hub copy leaves a Secret that Ext |
-| 2026-12-01T00:26 | [#9403](https://github.com/openova-io/openova/pull/9403) | #7087 | docs(ledger): plan update |
-| 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
-| 2026-12-01T00:33 | [#9401](https://github.com/openova-io/openova/pull/9401) | #9399 | chore: retire the hand-walk tooling of the ledger and print  |
-| 2026-12-01T00:00 | [#9400](https://github.com/openova-io/openova/pull/9400) | #9396 | feat(model-gateway): the back end upstream, model access thr |
-| 2026-11-30T23:20 | [#9398](https://github.com/openova-io/openova/pull/9398) | #7087 | docs(ledger): plan update |
-| 2026-11-30T23:40 | [#9397](https://github.com/openova-io/openova/pull/9397) | #9394 | chore: retire the shell verifier and point the documents at  |
-| 2026-11-30T23:02 | [#9395](https://github.com/openova-io/openova/pull/9395) | #7087 | docs(ledger): plan update |
-| 2026-11-30T22:51 | [#9393](https://github.com/openova-io/openova/pull/9393) | #7087 | docs(ledger): plan update |
-| 2026-11-30T22:35 | [#9391](https://github.com/openova-io/openova/pull/9391) | #7087 | docs(ledger): plan update |
-| 2026-12-01T03:44 | [#9390](https://github.com/openova-io/openova/pull/9390) | #9382 | feat(compliance): derived checks on events and deadlines; ba |
-| 2026-11-30T22:07 | [#9389](https://github.com/openova-io/openova/pull/9389) | #7087 | docs(ledger): plan update |
 
 ---
 

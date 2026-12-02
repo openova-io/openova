@@ -21,9 +21,10 @@ import (
 
 // Follower-region inputs (#7902 defects 3, 4, 5).
 //
-// A follower region runs its own Keycloak, Gitea and Harbor against the
-// PRIMARY region's database (one shared database per engine, reached over
-// the mesh). Whatever the primary seeded in that database, or minted for a
+// A follower region runs its own Keycloak and Harbor against the PRIMARY
+// region's database (one shared database per engine, reached over the
+// mesh), and its own Gitea with its own database (CTL-801), whose admin
+// credential must be the primary's. Whatever the primary seeded in that database, or minted for a
 // repository both regions serve, the follower must hold the same value of.
 // Nothing inside a cluster can carry a Secret to another cluster, and the
 // charts that write these Secrets either mint a different value per region
@@ -44,7 +45,23 @@ import (
 type CopiedSecret struct {
 	Namespace string
 	Name      string
+	// From, when set, names the primary's Secret whose data the follower's
+	// Secret Namespace/Name holds. The copy then carries that data only: no
+	// label and no annotation of the source (they describe the source).
+	From *CopiedSecret
 }
+
+// source is the primary's Secret that cs is copied from.
+func (cs CopiedSecret) source() CopiedSecret {
+	if cs.From != nil {
+		return *cs.From
+	}
+	return cs
+}
+
+// giteaAdmin is the Git server's admin credential (bp-gitea
+// templates/admin-secret.yaml, keys username and password).
+var giteaAdmin = CopiedSecret{Namespace: "gitea", Name: "gitea-admin-secret"}
 
 // CopiedSecrets lists them. Each entry says why the follower cannot make
 // the value itself.
@@ -57,23 +74,36 @@ var CopiedSecrets = []CopiedSecret{
 	// derived master-realm credential the SSO bridge logs in with.
 	{Namespace: "keycloak", Name: "keycloak-admin"},
 	{Namespace: "keycloak", Name: "catalyst-kc-master-admin-credentials"},
+	// CTL-801 (decision record 0027 R2). Each region's Git server has its own
+	// database, and each is installed with this one admin credential, so it
+	// is valid against every region's database: the writer's controllers
+	// and API create each repository on a follower's Git server with it, and
+	// the writer's push mirrors push with it. bp-gitea mints a value per
+	// region and then keeps the value it finds (lookup), so the copy is
+	// stable; bp-reloader rolls the follower's Gitea on the change, and the
+	// upstream chart (passwordMode keepUpdated) writes it into the admin user
+	// of the follower's database at that start. Copied before the mesh
+	// exists, at the start of every pass.
+	giteaAdmin,
 	// Defect 4. clusters/_template/sovereign-region/base/gitrepository.yaml:
-	// every region's `sovereign-region` source reads its own region's Gitea
-	// with this basic-auth Secret (Gitea requires sign-in). It is written by
-	// the platform chart
+	// every region's `sovereign-region` source, and every per-Organization
+	// source of the region, reads its own region's Gitea with this
+	// basic-auth Secret (Gitea requires sign-in). In the primary it is
+	// written by the platform chart
 	// (products/catalyst/chart/templates/org-services/org-repo-gitrepo-auth-secret.yaml),
 	// which is suspended in a follower, so the follower's source failed with
-	// `failed to get secret 'flux-system/openova-org-tenants-git-auth'` and
-	// no per-region object of any Organization reached that region. Both
-	// regions' Gitea share one database, so the primary's token is valid in
-	// the follower.
-	{Namespace: helmwatch.FluxNamespace, Name: "openova-org-tenants-git-auth"},
+	// `failed to get secret 'flux-system/openova-org-tenants-git-auth'`.
+	// The primary's holds a token of the primary's database, which a
+	// follower's Git server refuses (CTL-801), so the follower's holds the
+	// admin credential instead: username and password, the shape Flux reads.
+	{Namespace: helmwatch.FluxNamespace, Name: "openova-org-tenants-git-auth", From: &giteaAdmin},
 	// CTL-130. The token of the Flux Receiver sovereign-gitea
-	// (clusters/_template/sovereign-region/base/receiver.yaml). The one
-	// system webhook lives in the shared database, so both regions' Gitea
-	// post it, each to the Receiver of its own cluster, with the secret and
-	// the webhook path (a digest of the token) of the primary's token. The
-	// platform chart that births it is suspended in a follower.
+	// (clusters/_template/sovereign-region/base/receiver.yaml). Each
+	// region's Git server holds the system webhook in its own database
+	// (the organization-controller keeps it on every region's Git server,
+	// CTL-801) and posts it to the Receiver of its own cluster, with the
+	// secret and the webhook path (a digest of the token) of the primary's
+	// token. The platform chart that births it is suspended in a follower.
 	{Namespace: helmwatch.FluxNamespace, Name: "gitea-webhook-token"},
 	// Defect 5. platform/harbor/chart/templates/admin-secret.yaml mints a
 	// random admin password per cluster. Harbor's `admin` row lives in the
@@ -196,13 +226,22 @@ func (s InputSync) Run(ctx context.Context) {
 	startedAt := s.now()
 
 	for _, cs := range CopiedSecrets {
+		from := cs.source()
 		getCtx, cancel := context.WithTimeout(ctx, s.CallTimeout)
-		src, err := s.Primary.CoreV1().Secrets(cs.Namespace).Get(getCtx, cs.Name, metav1.GetOptions{})
+		src, err := s.Primary.CoreV1().Secrets(from.Namespace).Get(getCtx, from.Name, metav1.GetOptions{})
 		cancel()
 		if err != nil {
 			s.Log.Info("crossregion: follower input: source Secret not present on the primary region yet — skipping (best-effort, re-run converges)",
-				"id", s.DeploymentID, "namespace", cs.Namespace, "secret", cs.Name)
+				"id", s.DeploymentID, "namespace", from.Namespace, "secret", from.Name)
 			continue
+		}
+		if cs.From != nil {
+			src = &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: cs.Name, Namespace: cs.Namespace,
+					Labels: map[string]string{"catalyst.openova.io/copied-from": from.Namespace + "." + from.Name}},
+				Type: corev1.SecretTypeOpaque,
+				Data: src.Data,
+			}
 		}
 		changed := make([]string, 0, len(s.Followers))
 		for _, f := range s.Followers {
@@ -223,7 +262,7 @@ func (s InputSync) Run(ctx context.Context) {
 		if len(changed) > 0 {
 			s.Log.Info("crossregion: follower input Secret copied primary → follower region(s)",
 				"id", s.DeploymentID, "namespace", cs.Namespace, "secret", cs.Name, "regions", changed)
-			s.emit("info", fmt.Sprintf("ClusterMesh: copied Secret %s/%s from the primary region to %s — the follower shares the primary's database and cannot make this value itself",
+			s.emit("info", fmt.Sprintf("ClusterMesh: copied Secret %s/%s from the primary region to %s — the follower cannot make this value itself",
 				cs.Namespace, cs.Name, strings.Join(changed, ", ")))
 		}
 	}

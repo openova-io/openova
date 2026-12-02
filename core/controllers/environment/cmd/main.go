@@ -76,9 +76,10 @@ func main() {
 
 	// CC2 SUPERSET client: BaseURL is the Gitea root WITHOUT /api/v1;
 	// the client appends /api/v1 internally.
-	giteaClient := gitea.New(
+	giteaClient := gitea.MustNewWithFollowers(
 		getEnvDefault("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"),
 		os.Getenv("GITEA_TOKEN"),
+		os.Getenv, // decision record 0027 R2: every repository on each follower region too
 	)
 
 	if err := (&controller.EnvironmentReconciler{

@@ -334,3 +334,6 @@ scripts/sso-flip-pathmatch.py
 platform/kyverno-policies/chart/templates/baseline/20-backup-configured.yaml
 platform/kyverno-policies/chart/tests/backup-configured
 platform/kyverno-policies/chart/tests/fixtures/backup-configured
+clusters/_template/sovereign-region/multi-region-follower/git-sync-cronjob.yaml
+clusters/_template/sovereign-region/multi-region-follower/git-sync-script.yaml
+clusters/_template/sovereign-region/multi-region-follower/git-sync-egress.yaml

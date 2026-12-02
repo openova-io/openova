@@ -1,0 +1,6 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - 01-bp-alpha.yaml
+  - 02-bp-beta.yaml
+  - 03-sovereign-object.yaml

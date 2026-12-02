@@ -17,12 +17,13 @@ pins anything in another region:
      implicit local-cluster scoping — so no Cilium cluster-name registry is
      needed (those names are yet another region spelling, ADR-0015 D3).
 
-  3. Shared Secrets (OPTIONAL ExternalSecrets) — the replication client CA
-     and the DB owner credentials must be the SAME bytes in every region
-     (see _helpers.tpl). With `database.topology.sharedSecrets.externalSecret
-     .storeRef.name` set, both are pulled from that (Cluster)SecretStore;
-     otherwise they must pre-exist in the namespace (the CNPG Cluster waits
-     for them).
+  3. Shared Secret (OPTIONAL ExternalSecret) — the replication client CA
+     must be the SAME bytes in every region (see _helpers.tpl). With
+     `database.topology.sharedSecrets.externalSecret.storeRef.name` set, it
+     is pulled from that (Cluster)SecretStore; otherwise it must pre-exist in
+     the namespace (the CNPG Cluster waits for it). The DB owner credentials,
+     the same in every region too, are the store value of
+     templates/generated-secrets.yaml since SEC-213.
 */ -}}
 {{- if and .Values.wordpress.enabled .Values.database.cluster.enabled (include "bp-wordpress-tenant.multiRegion" .) }}
 {{- $topo := .Values.database.topology | default dict -}}
@@ -115,35 +116,5 @@ spec:
       remoteRef:
         key: {{ printf "%s/replication-ca" $prefix | quote }}
         property: ca.key
----
-apiVersion: external-secrets.io/v1beta1
-kind: ExternalSecret
-metadata:
-  name: {{ include "bp-wordpress-tenant.appCredentialsSecret" . | quote }}
-  namespace: {{ $ns | quote }}
-  labels:
-    {{- include "bp-wordpress-tenant.labels" . | nindent 4 }}
-spec:
-  refreshInterval: {{ $es.refreshInterval | default "1h" | quote }}
-  secretStoreRef:
-    kind: {{ $store.kind | default "ClusterSecretStore" | quote }}
-    name: {{ $store.name | quote }}
-  target:
-    name: {{ include "bp-wordpress-tenant.appCredentialsSecret" . | quote }}
-    creationPolicy: Owner
-    template:
-      type: kubernetes.io/basic-auth
-      metadata:
-        labels:
-          cnpg.io/reload: "true"
-  data:
-    - secretKey: username
-      remoteRef:
-        key: {{ printf "%s/db-owner" $prefix | quote }}
-        property: username
-    - secretKey: password
-      remoteRef:
-        key: {{ printf "%s/db-owner" $prefix | quote }}
-        property: password
 {{- end }}
 {{- end }}

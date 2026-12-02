@@ -451,7 +451,7 @@ func TestReleaseFollowerJobIsTheCutoverFollowerPivotJob(t *testing.T) {
 			t.Fatalf("follower Job: ns %s name %s labels %v command %v", j.Namespace, j.Name, j.Labels, c.Command)
 		}
 		if env(c, "LOCAL_PREFIX") != nil || env(c, "TRUST_SECRET") != nil || env(c, "PHASE").Value != "__PHASE__" ||
-			env(c, "CANDIDATE").Value != testCandidate || env(c, "GITEA_PAT").ValueFrom.SecretKeyRef.Name != "cutover-secondary-gitea-pat" ||
+			env(c, "CANDIDATE").Value != testCandidate || env(c, "GITEA_PAT") != nil || env(c, "GITEA_ADMIN_PASSWORD").ValueFrom.SecretKeyRef.Name != "gitea-admin-secret" ||
 			env(c, "UPSTREAM_REPO_URL").Value != "https://github.com/openova-io/openova" || env(c, "GITEA_INTERNAL_URL") == nil {
 			t.Fatalf("follower env: %v", c.Env)
 		}

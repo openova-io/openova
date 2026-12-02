@@ -51,6 +51,9 @@ spec:
         catalyst.openova.io/blueprint: bp-wordpress-tenant
     spec:
       restartPolicy: OnFailure
+      # SEC-213: the service account of the WordPress pods, the one the mounted
+      # copy of the database owner password is written for.
+      serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
       # #4152 (Refs #3858): this Job runs the PRIVATE custom WordPress image
       # (`bp-wordpress-tenant.wordpressImage` = wordpress-tenant-pg) — same
@@ -75,13 +78,6 @@ spec:
               value: {{ .Values.database.cluster.database | default "wordpress" | quote }}
             - name: WP_DB_USER
               value: {{ .Values.database.cluster.owner | default "wordpress" | quote }}
-            - name: WP_DB_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  # #4936: read the password DIRECTLY from the CNPG-generated
-                  # `<cluster>-app` Secret (no reflector-mirror indirection).
-                  name: {{ include "bp-wordpress-tenant.cnpgAppSecret" . }}
-                  key: password
             - name: ADMIN_EMAIL
               value: {{ .Values.adminUser.email | quote }}
             - name: ADMIN_DISPLAY_NAME
@@ -108,7 +104,12 @@ spec:
               $host  = getenv('WP_DB_HOST');
               $db    = getenv('WP_DB_NAME');
               $user  = getenv('WP_DB_USER');
-              $pass  = getenv('WP_DB_PASSWORD');
+              // SEC-213, route 1: the password is the mounted file, never an env value.
+              $pass  = rtrim((string) @file_get_contents('{{ include "bp-wordpress-tenant.dbPasswordFile" . }}'), "\r\n");
+              if ($pass === '') {
+                fprintf(STDERR, "[admin-user] FATAL: the database password file {{ include "bp-wordpress-tenant.dbPasswordFile" . }} is not mounted or empty\n");
+                exit(1);
+              }
               $email = getenv('ADMIN_EMAIL');
               $disp  = getenv('ADMIN_DISPLAY_NAME');
               $login = strtolower(strtok($email, '@'));
@@ -196,4 +197,15 @@ spec:
               # row — a 250m ceiling is ample and fits the quota headroom.
               cpu: 250m
               memory: 256Mi
+          volumeMounts:
+            - name: db-password
+              mountPath: {{ dir (include "bp-wordpress-tenant.dbPasswordFile" .) }}
+              readOnly: true
+      volumes:
+        - name: db-password
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ printf "%s-db-password" (include "bp-wordpress-tenant.fullname" .) }}
 {{- end }}

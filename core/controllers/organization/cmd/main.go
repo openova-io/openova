@@ -278,7 +278,23 @@ func main() {
 		os.Exit(1)
 	}
 
-	giteaClient := gitea.New(giteaURL, giteaToken)
+	// Decision record 0027 R2: every repository, and the system webhook, on each follower region too.
+	giteaClient := gitea.MustNewWithFollowers(giteaURL, giteaToken, os.Getenv)
+	// The follower reconcile, the safety net of that copy: every repository of
+	// the writer on every follower with its push mirror, once per interval (the
+	// chart sets GITEA_FOLLOWER_RECONCILE_INTERVAL), on the leader only.
+	followerInterval, err := gitea.FollowerReconcileIntervalFromEnv(os.Getenv)
+	if err != nil {
+		log.Error(err, "follower reconcile interval")
+		os.Exit(2)
+	}
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		giteaClient.RunFollowerReconcile(ctx, followerInterval)
+		return nil
+	})); err != nil {
+		log.Error(err, "follower reconcile")
+		os.Exit(1)
+	}
 
 	// IaC bootstrap deps: reuse the same Gitea client (it already
 	// surfaces the admin-user / collaborator / branch-protection

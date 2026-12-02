@@ -1,0 +1,31 @@
+# bp-alpha: its values carry a substitution with a default and one that only
+# the secondary value set sets, which adds an image to the rendering.
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-alpha
+  namespace: flux-system
+spec:
+  type: oci
+  url: oci://ghcr.io/openova-io
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-alpha
+  namespace: flux-system
+spec:
+  releaseName: alpha
+  targetNamespace: alpha-system
+  chart:
+    spec:
+      chart: bp-alpha
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-alpha
+  values:
+    image:
+      repository: docker.io/fixture/alpha
+      tag: "${ALPHA_TAG:=1.2.3}"
+    role: ${SOVEREIGN_REGION_ROLE:=primary}
