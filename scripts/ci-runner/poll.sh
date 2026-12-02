@@ -12,6 +12,7 @@
 #     pull request first. The order goes on inside the runs: each workflow waits in the
 #     machine's queue (run-workflow.sh) for its turn and for room (load, memory).
 # A head counts as having a run once /var/lib/ci/<pr>/<sha>/.started exists.
+# OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 REPO="${OWNCI_REPO:-openova-io/openova}"
@@ -63,6 +64,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ _; do
     u="$(unit_of "$pr" "$old")"
     systemctl is-active --quiet "$u" || continue
     log "pull request $pr: the head $sha supersedes $old: stopping $u"
+    [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
     systemctl stop "$u" || true
     ownci supersede -repo "$REPO" -sha "$old" -by "$sha" || log "pull request $pr: the statuses of $old could not be marked"
   done
@@ -79,9 +81,15 @@ while IFS="$(printf '\t')" read -r prio created pr sha ref; do
     waiting=$((waiting + 1))
     continue
   fi
+  u="$(unit_of "$pr" "$sha")"
+  if [ "${OWNCI_POLL_DRY:-}" = 1 ]; then
+    log "would start $u (priority $prio.$created, $ref)"
+    active=$((active + 1))
+    started=$((started + 1))
+    continue
+  fi
   mkdir -p "$CI/$pr/$sha"
   : > "$CI/$pr/$sha/.started"
-  u="$(unit_of "$pr" "$sha")"
   systemd-run --quiet --unit="$u" --collect \
     --property=TimeoutStopSec=180 --property=KillMode=control-group \
     --property=StandardOutput="append:$CI/$pr/$sha/run-pr.out" --property=StandardError="append:$CI/$pr/$sha/run-pr.out" \
