@@ -2297,12 +2297,13 @@ checks:
 - id: SOV-G00
   title: Origin serves the release
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Origin serves the release
+  implementation: tests/acceptance/sovereign/internal/suite/check_origin_serves_release.go
   implemented_by: SOV-225
   delivered_by: FND-144
 - id: SOV-G01
