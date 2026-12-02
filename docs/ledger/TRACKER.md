@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T03:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-02T04:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
 | 2026-12-02T02:55 | [#9449](https://github.com/openova-io/openova/pull/9449) | #9447 | feat(sovereign-ops): the release builder, and the root origi |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T00:26 | [#9403](https://github.com/openova-io/openova/pull/9403) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:33 | [#9401](https://github.com/openova-io/openova/pull/9401) | #9399 | chore: retire the hand-walk tooling of the ledger and print  |
-| 2026-12-01T00:00 | [#9400](https://github.com/openova-io/openova/pull/9400) | #9396 | feat(model-gateway): the back end upstream, model access thr |
 
 ---
 
