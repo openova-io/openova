@@ -54,7 +54,7 @@ func (p *poster) post(context, state, description, targetURL string) error {
 		resp, err := p.client.Do(req)
 		if err == nil {
 			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode == http.StatusCreated {
 				fmt.Fprintln(os.Stderr, line)
 				return nil

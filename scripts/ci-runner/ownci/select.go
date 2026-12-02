@@ -102,10 +102,10 @@ func runSelect(args []string) error {
 		return err
 	}
 	w := bufio.NewWriter(os.Stdout)
-	defer w.Flush()
+	defer func() { _ = w.Flush() }()
 	for _, e := range entries {
 		n := e.Name()
-		if e.IsDir() || !(strings.HasSuffix(n, ".yml") || strings.HasSuffix(n, ".yaml")) {
+		if e.IsDir() || (!strings.HasSuffix(n, ".yml") && !strings.HasSuffix(n, ".yaml")) {
 			continue
 		}
 		raw, err := yqJSON(filepath.Join(dir, n))
@@ -123,7 +123,9 @@ func runSelect(args []string) error {
 			if s.Decision != "run" && !*all {
 				continue
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Decision, s.File, s.JobID, s.Mode, s.Name, s.MatrixKeys, s.Needs, s.Reason)
+			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", s.Decision, s.File, s.JobID, s.Mode, s.Name, s.MatrixKeys, s.Needs, s.Reason); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -133,7 +135,7 @@ func readLines(path string) ([]string, error) {
 	if path == "" {
 		return nil, nil
 	}
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(path) //nolint:gosec // G304: a file the caller names on the command line
 	if err != nil {
 		return nil, err
 	}

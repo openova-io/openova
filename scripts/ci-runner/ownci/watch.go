@@ -156,7 +156,7 @@ func runWatch(args []string) error {
 	}
 	cmdArgs := fs.Args()
 	if len(cmdArgs) == 0 || *selPath == "" || *wfFile == "" || *logdir == "" || *sha == "" {
-		return fmt.Errorf("usage: ownci watch -select F -workflow W -logdir D -sha S -- act ...")
+		return fmt.Errorf("usage: ownci watch -select F -workflow W -logdir D -sha S -- <act command>")
 	}
 	all, err := readSelection(*selPath)
 	if err != nil {
@@ -183,17 +183,17 @@ func runWatch(args []string) error {
 	if len(w.jobs) == 0 {
 		return fmt.Errorf("no selected job of %s in %s", *wfFile, *selPath)
 	}
-	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
 	rawPath := filepath.Join(*logdir, "act-"+stem(*wfFile)+".jsonl")
-	raw, err := os.Create(rawPath)
+	raw, err := os.Create(rawPath) //nolint:gosec // G304: the log folder is the caller's, the name is made here
 	if err != nil {
 		return err
 	}
-	defer raw.Close()
+	defer func() { _ = raw.Close() }()
 
-	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // G204: the command is the caller's (run-workflow.sh runs act)
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return err
@@ -203,13 +203,13 @@ func runWatch(args []string) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	pw.Close()
+	_ = pw.Close()
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
 		line := sc.Bytes()
-		raw.Write(line)
-		raw.Write([]byte("\n"))
+		_, _ = raw.Write(line)
+		_, _ = raw.Write([]byte("\n"))
 		w.handle(line)
 	}
 	waitErr := cmd.Wait()
@@ -265,14 +265,14 @@ func (w *watcher) handle(b []byte) {
 		if !strings.HasSuffix(msg, "\n") {
 			msg += "\n"
 		}
-		e.log.WriteString(msg)
+		_, _ = e.log.WriteString(msg)
 	}
 	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.failedStep == "" {
 		s := strings.TrimSpace(l.Msg[strings.Index(l.Msg, "❌  Failure - ")+len("❌  Failure - "):])
 		if i := strings.LastIndex(s, " ["); i > 0 {
 			s = s[:i]
 		}
-		e.failedStep = s
+		e.failedStep = strings.TrimPrefix(s, "Main ")
 	}
 	if l.JobResult != "" && e.result == "" {
 		res := l.JobResult
@@ -289,8 +289,8 @@ func (w *watcher) complete(e *entry, res, note string) {
 	e.result = res
 	e.seconds = int(time.Since(e.start).Seconds())
 	if e.log != nil {
-		fmt.Fprintf(e.log, "[ownci] result %s after %ds%s\n", res, e.seconds, note)
-		e.log.Close()
+		_, _ = fmt.Fprintf(e.log, "[ownci] result %s after %ds%s\n", res, e.seconds, note)
+		_ = e.log.Close()
 		e.log = nil
 	}
 	state := "failure"
@@ -378,20 +378,22 @@ func (w *watcher) report(e *entry, state, desc string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	dir := filepath.Join(w.logdir, "state")
-	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // G304: the lock of this head's own log folder
 	if err == nil {
-		syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
-		defer func() { syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); lock.Close() }()
+		_ = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
 	}
 	base := fileName(e.context)
-	os.WriteFile(filepath.Join(dir, base+"@"+fileName(stem(w.workflow))), []byte(state+"\t"+desc+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(dir, base+"@"+fileName(stem(w.workflow))), []byte(state+"\t"+desc+"\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "ownci:", err)
+	}
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
 	if len(matches) > 1 {
 		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 		agg = "success"
 		for _, m := range matches {
-			b, _ := os.ReadFile(m)
+			b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
 			s := strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
 			if rank[s] > rank[agg] {
 				agg = s
@@ -424,7 +426,7 @@ func runQueue(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
@@ -440,12 +442,14 @@ func runQueue(args []string) error {
 }
 
 func (w *watcher) result(ctx, state string, secs int, logPath string) {
-	f, err := os.OpenFile(filepath.Join(w.logdir, "results.tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	f, err := os.OpenFile(filepath.Join(w.logdir, "results.tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return
 	}
-	defer f.Close()
-	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath)
-	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	defer func() { _ = f.Close() }()
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath); err != nil {
+		fmt.Fprintln(os.Stderr, "ownci:", err)
+	}
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }

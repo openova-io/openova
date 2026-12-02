@@ -114,6 +114,7 @@ jq -n --slurpfile pr "$work/pr.json" --slurpfile repo "$work/repo.json" --arg ba
   organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$work/event.json"
 
 # 4. Pending for every job, then the runs.
+rm -rf "$work/state"
 ownci queue -select "$work/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
 : > "$work/results.tsv"
 awk -F'\t' '$4 == "host" {print $2}' "$work/selection.tsv" | sort -u > "$work/host-workflows.txt"
@@ -132,6 +133,8 @@ awk -F'\t' '$4 == "light" {print $2}' "$work/selection.tsv" | sort -u | grep -v 
 host_pid=$!
 
 n=0
+# Each light workflow gets its own port for act's artifact server.
+# shellcheck disable=SC2016 # the script of sh -c expands its own arguments
 while read -r wf; do
   n=$((n + 1))
   printf '%s %s\n' "$wf" $((34700 + n))

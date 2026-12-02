@@ -114,7 +114,7 @@ if [ "${OWNCI_TOOLS_ONLY:-}" != 1 ]; then
   log "image of the light jobs: $RUNNER_IMAGE"
   docker pull -q "$ACT_BASE_IMAGE" > /dev/null
   docker build -q -t "$RUNNER_IMAGE" \
-    --build-arg BASE="$ACT_BASE_IMAGE" --build-arg YQ_VERSION="$YQ_VERSION" --build-arg YQ_SHA256="$YQ_SHA256" \
+    --build-arg YQ_VERSION="$YQ_VERSION" --build-arg YQ_SHA256="$YQ_SHA256" \
     --build-arg KUBECTL_VERSION="$KUBECTL_VERSION" --build-arg KUBECTL_SHA256="$KUBECTL_SHA256" \
     --build-arg HELM_VERSION="$HELM_VERSION" --build-arg HELM_SHA256="$HELM_SHA256" \
     --build-arg KIND_VERSION="$KIND_VERSION" --build-arg KIND_SHA256="$KIND_SHA256" \
