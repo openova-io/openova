@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T01:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-02T02:00:02Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9085](https://github.com/openova-io/openova/issues/9085) | CMP-043 CMP-G03 is required in the conformance pack | Other |
-| [#9089](https://github.com/openova-io/openova/issues/9089) | SEC-226 A library value is seeded from the Secret that holds it today | Other |
 | [#9092](https://github.com/openova-io/openova/issues/9092) | SEC-232 Roll-out: platform/valkey | Other |
 | [#9095](https://github.com/openova-io/openova/issues/9095) | SEC-239 powerdns-api-credentials carries helm.sh/resource-policy keep one releas | Other |
 | [#9097](https://github.com/openova-io/openova/issues/9097) | SEC-253 The metrics chart's object-store password is generated and read from an  | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9430](https://github.com/openova-io/openova/issues/9430) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
 | [#9432](https://github.com/openova-io/openova/issues/9432) | BSS-102 catalyst-api commits and serves the offer | Other |
 | [#9433](https://github.com/openova-io/openova/issues/9433) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
+| [#9446](https://github.com/openova-io/openova/issues/9446) | CMP-092 Configuration audit, secrets in images, risky roles, benchmark | Other |
+| [#9447](https://github.com/openova-io/openova/issues/9447) | SOV-225 The release builder, and the root origin check | Other |
 
 ---
 
