@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T07:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-02T08:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9111](https://github.com/openova-io/openova/issues/9111) | BSS-071 Deleting an Organization from the storefront removes it and its namespac | Other |
 | [#9114](https://github.com/openova-io/openova/issues/9114) | SEC-228 A library value given from outside: source external, no generator, no Pu | Other |
 | [#9118](https://github.com/openova-io/openova/issues/9118) | SEC-237 Slot 08 names the namespaces of shared mounted values in peerTrust.birth | Other |
 | [#9127](https://github.com/openova-io/openova/issues/9127) | SVC-280 The dialog offers the implementation; capabilities routes | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9463](https://github.com/openova-io/openova/issues/9463) | CTL-132 Ten-minute safety interval | Other |
 | [#9467](https://github.com/openova-io/openova/issues/9467) | CTL-132 Ten-minute safety interval | Other |
 | [#9468](https://github.com/openova-io/openova/issues/9468) | CTL-162 Batch A: Application intent from Git | Other |
+| [#9472](https://github.com/openova-io/openova/issues/9472) | SEC-233 Roll-out: platform/gitea | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-02T07:50 | [#9466](https://github.com/openova-io/openova/pull/9466) | #7087 | docs(ledger): plan update |
 | 2026-12-02T05:51 | [#9462](https://github.com/openova-io/openova/pull/9462) | #7087 | docs(ledger): plan update |
 | 2026-12-02T06:06 | [#9460](https://github.com/openova-io/openova/pull/9460) | #9455 | docs(security): SECURITY.md sections 3, 5 and 8 describe the |
 | 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T01:23 | [#9412](https://github.com/openova-io/openova/pull/9412) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:10 | [#9410](https://github.com/openova-io/openova/pull/9410) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:34 | [#9409](https://github.com/openova-io/openova/pull/9409) | #9408 | feat(controllers): add the Organization intent path, its Kus |
-| 2026-12-01T00:54 | [#9407](https://github.com/openova-io/openova/pull/9407) | #7087 | docs(ledger): plan update |
 
 ---
 
