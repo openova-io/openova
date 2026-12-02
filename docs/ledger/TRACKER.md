@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T07:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T07:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -316,6 +316,7 @@ flowchart LR
 | 2026-12-02T02:55 | [#9449](https://github.com/openova-io/openova/pull/9449) | #9447 | feat(sovereign-ops): the release builder, and the root origi |
 | 2026-12-02T02:25 | [#9448](https://github.com/openova-io/openova/pull/9448) | #7087 | docs(ledger): plan update |
 | 2026-12-02T02:09 | [#9445](https://github.com/openova-io/openova/pull/9445) | #7087 | docs(ledger): plan update |
+| 2026-12-02T07:08 | [#9444](https://github.com/openova-io/openova/pull/9444) | #9390 | fix(compliance): the engine publishes a verdict only when it |
 | 2026-12-02T04:16 | [#9442](https://github.com/openova-io/openova/pull/9442) | #5224 | refactor(postgres): the role passwords are born in OpenBao a |
 | 2026-12-02T01:29 | [#9441](https://github.com/openova-io/openova/pull/9441) | #7087 | docs(ledger): plan update |
 | 2026-12-02T00:32 | [#9440](https://github.com/openova-io/openova/pull/9440) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T01:10 | [#9410](https://github.com/openova-io/openova/pull/9410) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:34 | [#9409](https://github.com/openova-io/openova/pull/9409) | #9408 | feat(controllers): add the Organization intent path, its Kus |
 | 2026-12-01T00:54 | [#9407](https://github.com/openova-io/openova/pull/9407) | #7087 | docs(ledger): plan update |
-| 2026-12-01T03:19 | [#9406](https://github.com/openova-io/openova/pull/9406) | fix(secrets-lib): two releases that use the library install  |  |
 
 ---
 
