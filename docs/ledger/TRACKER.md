@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T04:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-02T04:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,12 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
 | 2026-12-02T02:55 | [#9449](https://github.com/openova-io/openova/pull/9449) | #9447 | feat(sovereign-ops): the release builder, and the root origi |
 | 2026-12-02T02:25 | [#9448](https://github.com/openova-io/openova/pull/9448) | #7087 | docs(ledger): plan update |
 | 2026-12-02T02:09 | [#9445](https://github.com/openova-io/openova/pull/9445) | #7087 | docs(ledger): plan update |
+| 2026-12-02T04:16 | [#9442](https://github.com/openova-io/openova/pull/9442) | #5224 | refactor(postgres): the role passwords are born in OpenBao a |
 | 2026-12-02T01:29 | [#9441](https://github.com/openova-io/openova/pull/9441) | #7087 | docs(ledger): plan update |
 | 2026-12-02T00:32 | [#9440](https://github.com/openova-io/openova/pull/9440) | #7087 | docs(ledger): plan update |
 | 2026-12-01T13:30 | [#9438](https://github.com/openova-io/openova/pull/9438) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-01T00:41 | [#9405](https://github.com/openova-io/openova/pull/9405) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:56 | [#9404](https://github.com/openova-io/openova/pull/9404) | #9392 | fix(api): the cross-region hub copy leaves a Secret that Ext |
 | 2026-12-01T00:26 | [#9403](https://github.com/openova-io/openova/pull/9403) | #7087 | docs(ledger): plan update |
-| 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
-| 2026-12-01T00:33 | [#9401](https://github.com/openova-io/openova/pull/9401) | #9399 | chore: retire the hand-walk tooling of the ledger and print  |
 
 ---
 
