@@ -46,6 +46,12 @@ systemctl enable --now docker
 # The user runner (GitHub's runner user) may use Docker, as on GitHub's machines.
 if id runner > /dev/null 2>&1; then usermod -aG docker runner; fi
 
+# DNS: the subnet hands out 8.8.8.8 and 114.114.114.114; a job's lookup of sum.golang.org
+# timed out once under load (pull request 9475). Three public resolvers, tried in turn.
+mkdir -p /etc/systemd/resolved.conf.d
+printf '[Resolve]\nDNS=8.8.4.4 1.1.1.1 8.8.8.8\nFallbackDNS=1.0.0.1 9.9.9.9\nCache=yes\n' > /etc/systemd/resolved.conf.d/ownci.conf
+systemctl restart systemd-resolved
+
 # Kernel settings the local pack and kind need for many machines on one host.
 cat > /etc/sysctl.d/90-ownci.conf << 'EOF'
 fs.inotify.max_user_watches = 1048576

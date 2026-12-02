@@ -14,26 +14,34 @@ mirror repository. The checks are the workflows of `.github/workflows`, not a re
 1. Fetches every branch and the pull request's head into `/var/lib/ci/repo.git`, clones it and
    checks out the merge of the head into the base (`HEAD^1` = base, `HEAD^2` = head), as
    GitHub's checkout of a pull request does; `origin` is the GitHub repository and every
-   branch is there as `origin/<branch>` (as `fetch-depth: 0`).
+   branch is there as `origin/<branch>` (as `fetch-depth: 0`). A head that does not merge
+   gets one status `ownci` = failure and nothing runs.
 2. Lists the changed paths (merge base to head, renames as delete + add) and selects the
    workflows with `ownci select`: a `pull_request` trigger, its `branches` and `types`
    filters, its `paths` / `paths-ignore` filters (GitHub's pattern rules: `*`, `**`, `?`, `+`,
    `[]`, `!`), and **no `write` permission of any kind** at workflow or job level (image
    builds, releases, bots, PR comments never run). `not-run.txt` lists the workflows that
-   apply but are not run here, with the reason.
+   apply but are not run here, with the reason. `selection-all.tsv` gives the decision and its
+   reason for every workflow.
 3. Writes the `pull_request` event (`synchronize`) from the pull request object of the API;
    its `base.sha` is the commit the merge was made on.
 4. Posts `pending` for every selected job (`ownci queue`), then runs each workflow under act:
    light workflows in a job container (`ownci/ubuntu:24.04`), several at once
    (`OWNCI_PARALLEL`, default 4); the jobs of `host-jobs.txt` on the machine itself
-   (`-P ubuntu-latest=-self-hosted`), one at a time (`/var/lib/ci/host.lock`).
-5. `ownci watch` reads act's JSON log: one log per job, a status per job — `pending` when the
-   job starts, `success` or `failure` when it ends. The context is the check name GitHub gives
-   the job (its `name:` with the matrix values in it, or its id). The description names the
-   result, the duration, the first failed step and the log path on the runner.
+   (`-P ubuntu-latest=-self-hosted`), one at a time (`/var/lib/ci/host.lock`). A workflow that
+   uses kind runs alone among those (`/var/lib/ci/kind.lock`) and the clusters it leaves are
+   deleted after it.
+5. `ownci watch` runs act and reads its JSON log: one log per job, a status per job —
+   `pending` when the job starts, `success` or `failure` when it ends. The context is the check
+   name GitHub gives the job (its `name:` with the matrix values in it, or its id). The
+   description names the result, the duration, the first failed step and the log path on the
+   runner. A job whose `if:` is false gets `success` "skipped"; a job whose needed job failed
+   gets `failure` "not run" (GitHub shows it as skipped). When two workflows have a job of the
+   same name, their statuses share the context and it shows the worse of them.
 
-Logs: `/var/lib/ci/<pr>/<head sha>/<check name>.log`, act's raw JSON log per workflow
-(`act-<workflow>.jsonl`), `results.tsv`, the selection (`selection-all.tsv`), the event.
+Files: `/var/lib/ci/<pr>/<head sha>/<check name>.log` (one per job), `act-<workflow>.jsonl`
+(act's raw log), and per run `run-<time>-<pid>/` with the checkout, the event,
+`selection-all.tsv`, `results.tsv` and the output of each workflow.
 
 ## Install on a fresh machine (Ubuntu 24.04)
 
@@ -48,31 +56,36 @@ printf 'GITHUB_TOKEN=%s\n' "<token>" > /root/.config/ownci/act.secrets
 sh scripts/ci-runner/run-pr.sh 9475
 ```
 
-`install.sh` installs Docker (docker-ce), act, Go, Helm, yq, kubectl, OpenTofu and kind at the
-versions of `versions.env` (each checked against its published checksum), builds `ownci`
-(`ownci/`, Go, standard library only) and the image of the light jobs
-(`image/Containerfile`: catthehacker's `act-24.04` plus yq, kubectl, Helm, kind, PyYAML).
-The tools a workflow pins (setup-go, setup-helm, setup-opentofu, ...) are still installed by
-the workflow itself, as on GitHub.
+`install.sh` installs Docker (docker-ce), act, Go, Helm, yq, kubectl, OpenTofu, kind, Node at
+the versions of `versions.env` (each checked against its published checksum), sets the DNS
+resolvers and pip's system install, builds `ownci` (`ownci/`, Go, standard library only) and
+the image of the light jobs (`image/Containerfile`: catthehacker's `act-24.04` by digest, plus
+Go, yq, kubectl, Helm, kind, gh, PyYAML and the command-line tools of GitHub's machine that
+steps call). The tools a workflow pins (setup-go, setup-helm, setup-opentofu, ...) are still
+installed by the workflow itself, as on GitHub.
 
-No port is opened: act's artifact and cache servers listen on 127.0.0.1, and no Kubernetes
-Service of type NodePort is created by the runner.
+No port is opened: act's artifact and cache servers listen on 127.0.0.1, and the runner
+creates no Kubernetes Service of type NodePort.
 
 ## What it does not cover
 
 - **Triggering.** A run starts by hand (`run-pr.sh <n>`); nothing watches pull requests for new
   heads yet.
-- **Statuses are not check runs.** `ci-gate` (`ci-gate.yaml`) judges the check runs and
-  workflow runs of the Actions API and so cannot judge statuses: it is in `not-run.txt`.
-- **Writing workflows.** Every workflow with a `write` permission is left out (27 of the 124
-  pull-request workflows with `contents`/`packages`/`id-token` write, and
-  `cluster-template-drift.yaml` with `pull-requests: write`), so their read-only jobs (for
-  example the `test` jobs of the controller builds) do not run either.
-- **merge_group, push, workflow_dispatch, schedule.** Only the `pull_request` event is played.
-- **The token.** The token handed to the jobs as `GITHUB_TOKEN` is the one of the statuses: it
-  can write to the repository, unlike GitHub's read-only token of a pull request. Only heads
-  of branches of this repository run (`run-pr.sh` refuses a fork).
-- **Repository secrets** other than `GITHUB_TOKEN` are not there (for example
-  `PARTNER_REDACT_REGEX` of `redact-guard.yml`).
+- **Statuses are not check runs.** `ci-gate.yaml` judges the check runs and workflow runs of the
+  Actions API and so cannot judge statuses: it is in `not-run.txt`.
+- **Writing workflows.** Every workflow with a `write` permission is left out, so their
+  read-only jobs (for example the `test` jobs of the controller builds) do not run either, and
+  `cluster-template-drift.yaml` (`pull-requests: write`, a sticky comment) does not run.
+- **merge_group, push, workflow_dispatch, schedule.** Only the `pull_request` event is played;
+  the merge queue's own checks are not.
+- **Repository secrets** other than `GITHUB_TOKEN` are not there: `redact-guard.yml` stops on
+  the missing `PARTNER_REDACT_REGEX`.
+- **The token.** The jobs get the statuses token as `GITHUB_TOKEN`. It can write to the
+  repository, unlike GitHub's read-only token of a pull request, and it lacks `read:packages`,
+  which GitHub's job token has with `packages: read` (the GHCR listing of
+  `check-catalog-seed-lockstep.yaml` fails without it). Only heads of branches of this
+  repository run (`run-pr.sh` refuses a fork).
 - **`concurrency:`** is not applied by act; a new head of the same pull request does not cancel
   the run of the old one.
+- **Artifacts and step summaries** stay on the machine (`run-*/artifacts/`); nothing is
+  uploaded to GitHub.

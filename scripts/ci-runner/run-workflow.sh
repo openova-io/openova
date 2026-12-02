@@ -57,6 +57,13 @@ play() {
     --use-new-action-cache
 }
 
+# One run of a workflow per head at a time: two would write the same job logs and statuses.
+exec 7> "$work/.lock-$stem"
+if ! flock -n 7; then
+  echo "run-workflow: $wf already runs for this head; not started again"
+  exit 1
+fi
+
 if ! grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then
   play
   exit $?
