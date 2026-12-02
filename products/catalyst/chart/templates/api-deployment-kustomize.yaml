@@ -100,7 +100,8 @@ metadata:
     # otech62, 2026-05-03). Reloader rolls the Deployment when those resources
     # land, fixing the race without requiring strict Flux dependsOn ordering.
     configmap.reloader.stakater.com/reload: "sovereign-fqdn"
-    secret.reloader.stakater.com/reload: "handover-jwt-public"
+    # catalyst-gitea-token (CTL-801): it also holds the admin credential of the follower copy.
+    secret.reloader.stakater.com/reload: "handover-jwt-public,catalyst-gitea-token"
 spec:
   replicas: 1
   # Recreate strategy is required because the deployments PVC is RWO
@@ -669,6 +670,25 @@ spec:
                 secretKeyRef:
                   name: catalyst-gitea-token
                   key: token
+                  optional: true
+            # CTL-801 (decision record 0027 R2): the follower regions' Git servers.
+            # Every repository this process creates is created on each of them
+            # too, then the push mirror (core/controllers/pkg/gitea, followers.go).
+            # A follower refuses a token of this region's database, so the
+            # client logs in there with the admin credential, one value in every
+            # region (keys admin-username and admin-password of catalyst-gitea-token, which bp-catalyst-platform copies
+            # from gitea/gitea-admin-secret). Unset on a Sovereign of one region: no follower.
+            - name: GITEA_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-gitea-token
+                  key: admin-username
+                  optional: true
+            - name: GITEA_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: catalyst-gitea-token
+                  key: admin-password
                   optional: true
             # CATALYST_ORG_JWT_SECRET — bridge secret for /api/v1/sme/*
             # proxies (PR #1625 follow-up). The Organization microservice mesh

@@ -87,25 +87,13 @@ spec:
     # values.yaml).
     - name: bp-cnpg
       namespace: flux-system
-    # ADR-0010 reuse proof: gitea dependsOn bp-postgres-shared (slot 16a)
-    # UNCONDITIONALLY. This edge is ALWAYS safe because slot 16a installs
-    # an EMPTY (but Ready) release by default (SOVEREIGN_ENABLE_SHARED_PG=
-    # false) — so the dependency just waits for that empty HR to be Ready
-    # whether or not gitea is actually sharing. (#3191 regression: slot
-    # 16a was authored but never registered in kustomization.yaml → the HR
-    # was never created → THIS edge dangled forever → bp-gitea Ready=False
-    # → bp-catalyst-platform wedged. Fixed by registering 16a; this guard
-    # comment documents WHY the edge is unconditional + how the empty-Ready
-    # default keeps it safe.)
-    #
-    # TWO-FLAG CONTRACT to actually SHARE: flip BOTH
-    # SOVEREIGN_GITEA_PG_OWN_CLUSTER=false (gitea skips its OWN gitea-pg
-    # Cluster + points its DB host at shared-pg's -rw Service) AND
-    # SOVEREIGN_ENABLE_SHARED_PG=true (slot 16a renders the shared engine +
-    # provisions gitea's Database + role + reflected gitea-database-secret).
-    # Flipping only ONE is a misconfig: own-cluster=false + shared-pg=false
-    # leaves gitea with no DB at all. The defaults (own-cluster=true,
-    # shared-pg=false) are the byte-identical 1:1 legacy path.
+    # ADR-0010: gitea dependsOn bp-postgres-shared (slot 16a)
+    # UNCONDITIONALLY. The edge is always safe: slot 16a installs an EMPTY
+    # (but Ready) release by default (SOVEREIGN_ENABLE_SHARED_PG=false). Gitea
+    # no longer uses the shared engine: since CTL-801 (decision record 0027
+    # R2) every region's Gitea has its own database cluster gitea-pg, so a
+    # follower region keeps its Git database when the writer region is lost.
+    # The edge stays so the kit order of the slots is unchanged.
     - name: bp-postgres-shared
       namespace: flux-system
   chart:
@@ -235,6 +223,7 @@ spec:
     global:
       sovereignFQDN: ${SOVEREIGN_FQDN}
     # SOV-160: the platform repositories Job runs in the writer region only.
+    # CTL-801: so do the push mirrors and their backfill Job.
     # SOV-163: follower is SECONDARY_HR_SUSPEND, which cloud-init writes on
     # every control plane; it writes the two region ids only with the region
     # Kustomization, so an install born without them leaves both empty.
@@ -242,6 +231,10 @@ spec:
       follower: ${SECONDARY_HR_SUSPEND:=false}
       regionId: "${SOVEREIGN_REGION_ID:=}"
       writerRegionId: "${SOVEREIGN_WRITER_REGION_ID:=}"
+    # CTL-801 (decision record 0027 R2): the follower regions, whose Git
+    # servers the writer's push mirrors fill (empty on one region).
+    mirror:
+      followers: "${SOVEREIGN_REPLICA_REGION:=}"
     # G91.gitea (#2653) — wire bp-sso-bridge framework. The chart-side
     # post-install Job needs sovereignFqdn to compute the OIDC
     # autoDiscoverUrl at chart-template time. Empty default in the
@@ -273,19 +266,14 @@ spec:
         # Hetzner, evs-ssd on Huawei). Empty default keeps non-Sovereign
         # `helm template` renders (CI) on the legacy omit-when-empty path.
         storageClass: ${SOVEREIGN_CNPG_STORAGE_CLASS:=}
-        # ADR-0010 SHARING gate. Default true → gitea ships its own
-        # gitea-pg Cluster (the 1:1 legacy shape; every existing prov is
-        # byte-identical). Set SOVEREIGN_GITEA_PG_OWN_CLUSTER=false on a
-        # Sovereign (e.g. hw124) to make gitea SHARE the bp-postgres
-        # `shared-pg` instance — its own embedded Cluster is then skipped
-        # and its DB host points at the shared cluster's -rw Service. The
-        # `gitea` Database + role + reflected gitea-database-secret are
-        # provisioned by the shared bp-postgres instance (slot 16a).
-        # #4291 DE-VCLUSTER — restore the env-templated own-cluster default
-        # (the #3642 host-bridge had hardcoded false because it rendered the
-        # gitea-pg Cluster host-side; native host-ns render owns its CNPG now).
-        # The cloud-init var flips false only when enable_shared_pg=true.
-        enabled: ${SOVEREIGN_GITEA_PG_OWN_CLUSTER:=true}
+        # CTL-801 (decision record 0027 R2): the chart's own cluster gitea-pg
+        # (postgres.cluster.enabled, default true) in every region. The
+        # former seams SOVEREIGN_GITEA_PG_OWN_CLUSTER, SOVEREIGN_GITEA_PG_HOST
+        # and SOVEREIGN_GITEA_PG_SECRET put a Sovereign with the shared engine
+        # on shared-pg, which a follower reached through the mesh and lost
+        # with the writer region; the chart defaults (host
+        # gitea-pg-rw.gitea.svc.cluster.local, password Secret gitea-pg-app)
+        # are what every region runs now.
     # Per-Sovereign overrides — issue #387:
     # Cilium Gateway HTTPRoute exposes Gitea at gitea.${SOVEREIGN_FQDN}.
     # Upstream chart's own Ingress is disabled (gitea.ingress.enabled=false
@@ -309,34 +297,3 @@ spec:
           server:
             DOMAIN: gitea.${SOVEREIGN_FQDN}
             ROOT_URL: https://gitea.${SOVEREIGN_FQDN}
-          # ADR-0010: when gitea SHARES the bp-postgres `shared-pg`
-          # instance, its DB host points at the shared cluster's -rw
-          # Service (in the shared-data namespace). Default points at
-          # gitea's OWN cluster (gitea-pg-rw.gitea) so the 1:1 path is
-          # byte-identical. gitea consumes the reflected
-          # gitea-database-secret (provisioned by the shared instance when
-          # sharing, by gitea's own cluster otherwise) either way.
-          database:
-            HOST: ${SOVEREIGN_GITEA_PG_HOST:=gitea-pg-rw.gitea.svc.cluster.local}:5432
-        # ADR-0010 SHARED-PG consumer wiring (#3285). The upstream subchart
-        # reads GITEA__database__PASSWD from a single secretKeyRef whose
-        # NAME flips between modes (the `password` key is identical in both
-        # sources). Default `gitea-pg-app` = CNPG's own basic-auth Secret on
-        # gitea's OWN gitea-pg Cluster (byte-identical 1:1 path). Set
-        # SOVEREIGN_GITEA_PG_SECRET=gitea-database-secret in SHARED mode so
-        # gitea reads the reflected Secret bp-postgres-shared pushes into the
-        # gitea namespace from the shared engine's `shared-pg-gitea` role
-        # Secret (#3284 source-side reflector). This overrides the whole
-        # single-element list in platform/gitea/chart/values.yaml — the
-        # umbrella chart can NOT template a subchart value (upstream uses
-        # `toYaml`, not `tpl`), so the seam lives here. TWO-FLAG CONTRACT:
-        # to actually SHARE, pair this with SOVEREIGN_GITEA_PG_OWN_CLUSTER=
-        # false (skips gitea's own Cluster) + SOVEREIGN_GITEA_PG_HOST=
-        # shared-pg-rw.shared-data.svc.cluster.local (points DB host at the
-        # shared engine) + SOVEREIGN_ENABLE_SHARED_PG=true (slot 16a).
-        additionalConfigFromEnvs:
-          - name: GITEA__database__PASSWD
-            valueFrom:
-              secretKeyRef:
-                name: ${SOVEREIGN_GITEA_PG_SECRET:=gitea-pg-app}
-                key: password

@@ -35,14 +35,16 @@ func newSync(primary kubernetes.Interface, follower kubernetes.Interface, dyn dy
 // the follower with the primary's value, a missing source is skipped, the
 // primary is never written, and a pass that changes nothing records no
 // delivery. These are the #4158/#4915 cases of the Keycloak admin copy,
-// which moved here, plus the two Secrets #7902 adds and the Receiver token
-// of CTL-130.
+// which moved here, plus the two Secrets #7902 adds, the Receiver token
+// of CTL-130 and the Git server's admin credential of CTL-801.
 func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	ctx := context.Background()
 	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
 	seedSecret(t, primary, "keycloak", "keycloak-admin", map[string]string{"admin-password": "primary"})
 	seedSecret(t, primary, "keycloak", "catalyst-kc-master-admin-credentials", map[string]string{"master-realm-admin-password": "primary"})
-	seedSecret(t, primary, helmwatch.FluxNamespace, "openova-org-tenants-git-auth", map[string]string{"username": "gitea_admin", "password": "primary"})
+	seedSecret(t, primary, helmwatch.FluxNamespace, "openova-org-tenants-git-auth", map[string]string{"username": "gitea_admin", "password": "primary-token"})
+	seedSecret(t, primary, "gitea", "gitea-admin-secret", map[string]string{"username": "gitea_admin", "password": "primary"})
+	seedSecret(t, follower, "gitea", "gitea-admin-secret", map[string]string{"username": "gitea_admin", "password": "follower-own"})
 	seedSecret(t, primary, helmwatch.FluxNamespace, "gitea-webhook-token", map[string]string{"token": "primary"})
 	// harbor-admin is not made on the primary yet: skipped, not an error.
 	seedSecret(t, follower, "keycloak", "keycloak-admin", map[string]string{"admin-password": "follower-own"})
@@ -57,7 +59,11 @@ func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 	for _, c := range []struct{ ns, name, key, want string }{
 		{"keycloak", "keycloak-admin", "admin-password", "primary"},
 		{"keycloak", "catalyst-kc-master-admin-credentials", "master-realm-admin-password", "primary"},
+		{"gitea", "gitea-admin-secret", "password", "primary"},
+		// CTL-801: the follower's source Secret holds the admin credential,
+		// not the primary's token (a row of the primary's database).
 		{helmwatch.FluxNamespace, "openova-org-tenants-git-auth", "password", "primary"},
+		{helmwatch.FluxNamespace, "openova-org-tenants-git-auth", "username", "gitea_admin"},
 		{helmwatch.FluxNamespace, "gitea-webhook-token", "token", "primary"},
 		{"harbor", "harbor-admin", "HARBOR_ADMIN_PASSWORD", "follower-own"},
 	} {
@@ -85,6 +91,48 @@ func TestInputSync_CopiesEveryFollowerInput(t *testing.T) {
 
 	// One region: nothing to do, no panic.
 	InputSync{DeploymentID: "one", Primary: primary, Copy: plainCopy, Deliveries: d, CallTimeout: testTimeout, Log: quietLog()}.Run(ctx)
+}
+
+// TestInputSync_FollowerGitCredentialIsTheAdminCredential_CTL801: each
+// region's Git server has its own database (decision record 0027 R2). The
+// follower gets the primary's admin credential, one value valid in every
+// region, and its Flux source Secret is made of that credential's data only:
+// none of the source's labels or annotations, and never the primary's token.
+func TestInputSync_FollowerGitCredentialIsTheAdminCredential_CTL801(t *testing.T) {
+	ctx := context.Background()
+	primary, follower := kfake.NewSimpleClientset(), kfake.NewSimpleClientset()
+	seedSecret(t, primary, helmwatch.FluxNamespace, "openova-org-tenants-git-auth", map[string]string{"username": "gitea_admin", "password": "primary-token"})
+	seedSecret(t, primary, "gitea", "gitea-admin-secret", map[string]string{"username": "gitea_admin", "password": "the-admin-password"})
+	_, _ = follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: helmwatch.FluxNamespace}}, metav1.CreateOptions{})
+	_, _ = follower.CoreV1().Namespaces().Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "gitea"}}, metav1.CreateOptions{})
+	var copied []*corev1.Secret
+	sync := newSync(primary, follower, fakeRegion(t), &Deliveries{})
+	sync.Copy = func(ctx context.Context, src *corev1.Secret, dst kubernetes.Interface, namespace string) (bool, error) {
+		copied = append(copied, src)
+		return plainCopy(ctx, src, dst, namespace)
+	}
+	sync.Run(ctx)
+
+	for _, key := range []string{"username", "password"} {
+		admin, _ := secretValue(t, follower, "gitea", "gitea-admin-secret", key)
+		source, _ := secretValue(t, follower, helmwatch.FluxNamespace, "openova-org-tenants-git-auth", key)
+		if admin == "" || source != admin {
+			t.Errorf("follower %s: gitea-admin-secret %q, openova-org-tenants-git-auth %q: the source Secret must hold the admin credential", key, admin, source)
+		}
+	}
+	found := false
+	for _, s := range copied {
+		if s.Name != "openova-org-tenants-git-auth" {
+			continue
+		}
+		found = true
+		if s.Namespace != helmwatch.FluxNamespace || len(s.Annotations) != 0 || len(s.Labels) != 1 || s.Labels["catalyst.openova.io/copied-from"] != "gitea.gitea-admin-secret" || s.Type != corev1.SecretTypeOpaque {
+			t.Errorf("the derived copy carries %s/%s labels %v annotations %v type %q", s.Namespace, s.Name, s.Labels, s.Annotations, s.Type)
+		}
+	}
+	if !found {
+		t.Fatalf("openova-org-tenants-git-auth was not copied")
+	}
 }
 
 func failedJob(name string, began time.Time, mutate func(*batchv1.Job)) *batchv1.Job {

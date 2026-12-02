@@ -1,6 +1,6 @@
-# The gitea namespace runs default-deny (bp-gitea gitea-default-deny); Cilium
-# evaluates its namespace selectors cluster-locally. Admit the peer regions'
-# region-git-sync Jobs (any ClusterMesh cluster) to Gitea HTTP only.
+# The gitea namespace runs default-deny (bp-plane-isolation gitea-default-deny);
+# Cilium evaluates its namespace selectors cluster-locally, so a peer region's
+# pods need these rules to reach this region's Gitea HTTP port.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
@@ -13,11 +13,40 @@ spec:
     matchLabels:
       app.kubernetes.io/name: gitea
   ingress:
+    # CTL-801 (decision record 0027 R2): the writer region's Gitea pushes the
+    # push mirrors into this region's Gitea, and the mirror backfill Job of
+    # bp-gitea creates the repositories here first: those two components of the
+    # gitea namespace only, the selector of their egress
+    # (gitea-follower-egress.yaml of the writer).
     - fromEndpoints:
         - matchLabels:
             k8s:io.kubernetes.pod.namespace: gitea
-            k8s:app.kubernetes.io/component: region-git-sync
           matchExpressions:
+            - key: k8s:app.kubernetes.io/name
+              operator: In
+              values:
+                - gitea
+                - gitea-mirror-backfill
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP
+    # CTL-801: the writer region's controllers and API create each repository
+    # on this region's Gitea before the push mirror (core/controllers/pkg/gitea,
+    # followers.go), and the organization-controller keeps the system webhook here.
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: catalyst-system
+          matchExpressions:
+            - key: k8s:app.kubernetes.io/name
+              operator: In
+              values:
+                - catalyst-api
+                - organization-controller
+                - application-controller
+                - environment-controller
             - key: io.cilium.k8s.policy.cluster
               operator: Exists
       toPorts:

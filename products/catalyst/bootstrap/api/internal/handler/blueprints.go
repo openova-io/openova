@@ -85,7 +85,7 @@ func NewGiteaClientFromEnv() GiteaBlueprintClient {
 	if base == "" || tok == "" {
 		return nil
 	}
-	gc := gitea.New(base, tok)
+	gc := gitea.MustNewWithFollowers(base, tok, os.Getenv) // decision record 0027 R2: each follower region too
 	if fqdn := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")); fqdn != "" {
 		w, err := gitwrite.New(gitwrite.Config{BaseURL: base, Tokens: gitwrite.SharedTokenSource(tok), RobotDomain: "robots." + fqdn})
 		if err == nil {

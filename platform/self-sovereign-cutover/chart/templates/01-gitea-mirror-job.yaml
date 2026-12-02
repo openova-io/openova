@@ -99,13 +99,12 @@ data:
           - name: MIRROR_JOB_POLL_SECONDS
             value: {{ .Values.secondaryRegions.mirrorJobPollSeconds | quote }}
           {{- /*
-           #6754 BUG 1 — the Secret name region-A copies the shared
-           catalyst-gitea-token PAT (${GITEA_PAT}, read above) into, in each
-           secondary's gitea namespace, so the in-region mirror Job can
-           secretKeyRef it locally. #7834: also into followerGitTokenSecret.
+           #7834 — the Secret region-A copies the catalyst-gitea-token PAT
+           (${GITEA_PAT}, read above) into, in each follower region, for that
+           region's Continuum, which calls the WRITER's Gitea (where the PAT is
+           valid). CTL-801: no token is copied for the in-region mirror Job any
+           more; it mints one of its own region's database (followerGiteaToken).
           */}}
-          - name: SECONDARY_GITEA_PAT_SECRET
-            value: {{ .Values.secondaryRegions.secondaryGiteaPatSecretName | quote }}
           - { name: FOLLOWER_GIT_TOKEN_SECRET, value: {{ .Values.secondaryRegions.followerGitTokenSecret | default "" | quote }} }
           {{- end }}
         command: ["/bin/sh", "-c"]
@@ -376,8 +375,9 @@ data:
              mirror IN each secondary: distribute the shared cutover-secondary-
              mirror-script ConfigMap into the region's gitea namespace, then stamp
              the Helm-rendered mirror Job (__REGION__, __SOURCE_REF__ sed-substituted). The
-             Job clones upstream + force-pushes to the region-local Gitea using
-             THAT region's OWN gitea-admin-secret + ls-remote self-verifies. It
+             Job clones upstream + force-pushes to the region-local Gitea with a
+             token it mints from THAT region's OWN gitea-admin-secret (CTL-801:
+             each region's Gitea has its own database) + ls-remote self-verifies. It
              lands in the gitea namespace with the default SA because the cutover
              chart is SECONDARY_HR_SUSPEND'd on a secondary (no runner SA there)
              and the mirror makes no Kubernetes API calls. /secondary-kubeconfigs
@@ -402,16 +402,16 @@ data:
                 --from-file=secondary-mirror.sh=/secondary-mirror/secondary-mirror.sh \
                 --dry-run=client -o yaml | kubectl --kubeconfig "${skc}" -n "${SECONDARY_GITEA_NAMESPACE}" apply -f -
               {{- /*
-               #6754 BUG 1 — copy the shared catalyst-gitea-token PAT (read into
-               ${GITEA_PAT} above) into this secondary's gitea namespace so the
-               in-region mirror Job can secretKeyRef it (cross-region secretKeyRef
-               is impossible). Same /tmp-file + kubectl apply hygiene the step-05
-               / step-06 secondary secret copies use — the PAT rides stringData in
-               an ephemeral file, never argv. The PAT is valid in this region
-               because both regions share ONE access_token table (bp-cnpg-pair).
-               #7834: also written as followerGitTokenSecret (see values.yaml).
+               #7834 — copy the catalyst-gitea-token PAT (read into ${GITEA_PAT}
+               above) into followerGitTokenSecret of this follower region, for its
+               Continuum, which calls the WRITER's Gitea with it (values.yaml).
+               The PAT rides stringData in an ephemeral file, never argv. CTL-801:
+               the PAT is no longer copied into the gitea namespace: this region's
+               Gitea has its own database, which refuses it, so the in-region
+               mirror Job mints a token of its own region's database instead.
               */}}
-              for pat_dst in "${SECONDARY_GITEA_NAMESPACE}/${SECONDARY_GITEA_PAT_SECRET}" ${FOLLOWER_GIT_TOKEN_SECRET:-}; do cat <<EOF
+              if [ -n "${FOLLOWER_GIT_TOKEN_SECRET:-}" ]; then
+              for pat_dst in ${FOLLOWER_GIT_TOKEN_SECRET}; do cat <<EOF
             ---
             apiVersion: v1
             kind: Secret
@@ -429,6 +429,7 @@ data:
             EOF
               done >/tmp/sec-gitea-pat.yaml
               kubectl --kubeconfig "${skc}" apply --server-side --force-conflicts --field-manager=self-sovereign-cutover -f /tmp/sec-gitea-pat.yaml
+              fi
               kubectl --kubeconfig "${skc}" -n "${SECONDARY_GITEA_NAMESPACE}" delete job "${jobname}" --ignore-not-found=true >/dev/null 2>&1 || true
               sed -e "s/__REGION__/${region}/g" -e "s#__SOURCE_REF__#${src_ref:-}#g" /secondary-mirror/secondary-mirror-job.yaml >/tmp/secjob.yaml
               kubectl --kubeconfig "${skc}" apply -f /tmp/secjob.yaml

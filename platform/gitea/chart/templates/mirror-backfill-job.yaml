@@ -1,0 +1,221 @@
+{{- /*
+CTL-801 (decision record 0027 R2): the one-time backfill of the push mirrors.
+Each region's Git server has its own database; the writer's pushes every
+repository to each follower region's Git server with a push mirror and sync
+on commit. Every creation of a repository by the controllers and the API makes
+the repository on each follower and then the push mirror
+(core/controllers/pkg/gitea/followers.go); this Job does both once for every
+repository the writer holds when it runs: those made before a follower could be
+reached (the platform repositories of platform-repos-job.yaml, the first
+Organizations), and those of a Sovereign whose followers had no copy.
+
+It waits for this region's Git server and then for each follower's, reached
+through the stub Service gitea-<region> of the region overlay over the mesh,
+which comes up after the install: up to mirror.waitAttempts times, 30 seconds
+apart. For each repository, except those of mirror.skipRepos and those owned by
+a user, and for each follower: the organisation (the writer's visibility) and
+the repository (empty, the writer's private flag) are made on the follower when
+missing, then the push mirror on the writer (the admin credential, which is one
+value in every region, sync on commit, mirror.interval) when none has its
+address, and a push is started. At the end it prints, per repository and
+follower, whether the default branch heads of writer and follower are equal:
+the health of the copy.
+
+Rendered only in the writer region (the gates of platform-repos-job.yaml) and
+only with followers. A plain Job, not a hook: slot 10 installs with
+disableWait. The name hash runs it again when an input or the chart version
+changes.
+*/ -}}
+{{- $pr := .Values.platformRepos }}
+{{- $m := .Values.mirror }}
+{{- $follower := eq (toString $pr.follower) "true" }}
+{{- $writer := or (not $pr.writerRegionId) (eq (toString $pr.regionId) (toString $pr.writerRegionId)) }}
+{{- $followers := list }}
+{{- range splitList " " (toString $m.followers) }}{{ if . }}{{ $followers = append $followers . }}{{ end }}{{ end }}
+{{- if and (not $follower) $writer $followers }}
+{{- $svc := printf "%s-http" (ternary .Release.Name (printf "%s-gitea" .Release.Name) (contains "gitea" .Release.Name)) }}
+{{- $hash := printf "%s|%s|%s|%s|%s" (join " " $followers) $m.image $m.interval (join " " $m.skipRepos) .Chart.Version | sha256sum | trunc 8 }}
+{{- $secret := .Values.giteaAdmin.secretName | default "gitea-admin-secret" }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Release.Name }}-mirror-backfill-{{ $hash }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-gitea
+    catalyst.openova.io/component: gitea-mirror-backfill
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: {{ add (mul (int $m.waitAttempts) 30) 3600 }}
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/blueprint: bp-gitea
+        catalyst.openova.io/component: gitea-mirror-backfill
+        # The egress to the followers selects this name
+        # (clusters/_template/sovereign-region/multi-region/gitea-follower-egress.yaml).
+        app.kubernetes.io/name: gitea-mirror-backfill
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backfill
+          image: {{ $m.image | quote }}
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: GITEA_URL
+              value: "http://{{ $svc }}.{{ .Release.Namespace }}.svc.cluster.local:3000"
+            - name: FOLLOWERS
+              value: {{ join " " $followers | quote }}
+            - name: WAIT_ATTEMPTS
+              value: {{ $m.waitAttempts | quote }}
+            - name: INTERVAL
+              value: {{ $m.interval | quote }}
+            - name: SKIP_REPOS
+              value: {{ join " " $m.skipRepos | quote }}
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              user="$(cat /etc/gitea-admin/username)"
+              pw="$(cat /etc/gitea-admin/password)"
+              code=000
+              # call <server> <method> <path> [<body file>]
+              call() {
+                if [ $# -ge 4 ]; then
+                  code=$(curl -sS -o /tmp/out -w '%{http_code}' --max-time 40 -u "${user}:${pw}" \
+                    -H 'Content-Type: application/json' -X "$2" "$1/api/v1$3" --data "@$4") || code=000
+                else
+                  code=$(curl -sS -o /tmp/out -w '%{http_code}' --max-time 40 -u "${user}:${pw}" \
+                    -X "$2" "$1/api/v1$3") || code=000
+                fi
+              }
+              fatal() { echo "[mirror-backfill] FATAL: $1 answered ${code}" >&2; cat /tmp/out >&2 || true; exit 1; }
+              follower_url() { printf 'http://gitea-%s.gitea.svc.cluster.local:3000' "$1"; }
+              wait_for() {
+                for i in $(seq 1 "${WAIT_ATTEMPTS}"); do
+                  call "$2" GET /user
+                  if [ "${code}" = 200 ]; then return 0; fi
+                  echo "[mirror-backfill] waiting for the Git server of $1 (${i}/${WAIT_ATTEMPTS}, /user answered ${code})"
+                  sleep 30
+                done
+                fatal "GET $2/api/v1/user"
+              }
+              wait_for "this region" "${GITEA_URL}"
+              for f in ${FOLLOWERS}; do wait_for "follower region ${f}" "$(follower_url "${f}")"; done
+
+              : > /tmp/repos
+              for page in $(seq 1 1000); do
+                call "${GITEA_URL}" GET "/repos/search?limit=50&page=${page}"
+                [ "${code}" = 200 ] || fatal "GET /repos/search page ${page}"
+                n=$(jq '.data | length' /tmp/out)
+                [ "${n}" -gt 0 ] || break
+                jq -r '.data[] | "\(.full_name) \(.private) \(.owner.login)"' /tmp/out >> /tmp/repos
+              done
+              echo "[mirror-backfill] the writer holds $(wc -l < /tmp/repos) repositories"
+
+              made=0; kept=0; skipped=0
+              exec 3< /tmp/repos
+              while read -r full private owner <&3; do
+                case " ${SKIP_REPOS} " in *" ${full} "*) skipped=$((skipped + 1)); continue ;; esac
+                call "${GITEA_URL}" GET "/orgs/${owner}"
+                if [ "${code}" = 404 ]; then
+                  echo "[mirror-backfill] ${full}: owned by a user, not an organisation; not mirrored"
+                  skipped=$((skipped + 1)); continue
+                fi
+                [ "${code}" = 200 ] || fatal "GET /orgs/${owner}"
+                visibility=$(jq -r '.visibility // "private"' /tmp/out)
+                name=${full#*/}
+                for f in ${FOLLOWERS}; do
+                  fu=$(follower_url "${f}")
+                  call "${fu}" GET "/orgs/${owner}"
+                  if [ "${code}" = 404 ]; then
+                    jq -cn --arg o "${owner}" --arg v "${visibility}" '{username: $o, visibility: $v}' > /tmp/body
+                    call "${fu}" POST /orgs /tmp/body
+                    case "${code}" in 201|422) ;; *) fatal "POST ${fu}/api/v1/orgs ${owner}" ;; esac
+                  elif [ "${code}" != 200 ]; then fatal "GET ${fu}/api/v1/orgs/${owner}"; fi
+                  call "${fu}" GET "/repos/${full}"
+                  if [ "${code}" = 404 ]; then
+                    jq -cn --arg n "${name}" --argjson p "${private}" '{name: $n, private: $p, auto_init: false}' > /tmp/body
+                    call "${fu}" POST "/orgs/${owner}/repos" /tmp/body
+                    case "${code}" in 201|409) ;; *) fatal "POST ${fu}/api/v1/orgs/${owner}/repos ${name}" ;; esac
+                  elif [ "${code}" != 200 ]; then fatal "GET ${fu}/api/v1/repos/${full}"; fi
+                  want="${fu}/${full}.git"
+                  call "${GITEA_URL}" GET "/repos/${full}/push_mirrors"
+                  [ "${code}" = 200 ] || fatal "GET /repos/${full}/push_mirrors"
+                  if jq -e --arg w "${want}" 'any(.[]; .remote_address == $w)' /tmp/out > /dev/null; then
+                    kept=$((kept + 1))
+                  else
+                    jq -cn --arg a "${want}" --arg u "${user}" --arg p "${pw}" --arg i "${INTERVAL}" \
+                      '{remote_address: $a, remote_username: $u, remote_password: $p, interval: $i, sync_on_commit: true}' > /tmp/body
+                    call "${GITEA_URL}" POST "/repos/${full}/push_mirrors" /tmp/body
+                    rm -f /tmp/body
+                    case "${code}" in 200|201) ;; *) fatal "POST /repos/${full}/push_mirrors" ;; esac
+                    made=$((made + 1))
+                  fi
+                  call "${GITEA_URL}" POST "/repos/${full}/push_mirrors-sync"
+                  [ "${code}" = 200 ] || fatal "POST /repos/${full}/push_mirrors-sync"
+                done
+              done
+              exec 3<&-
+              echo "[mirror-backfill] push mirrors made ${made}, already in place ${kept}, repositories not mirrored ${skipped}"
+
+              # The health of the copy: the default branch heads of writer and follower.
+              sleep 30
+              behind=0
+              exec 3< /tmp/repos
+              while read -r full private owner <&3; do
+                case " ${SKIP_REPOS} " in *" ${full} "*) continue ;; esac
+                call "${GITEA_URL}" GET "/repos/${full}"
+                [ "${code}" = 200 ] || continue
+                branch=$(jq -r '.default_branch // "main"' /tmp/out)
+                call "${GITEA_URL}" GET "/repos/${full}/branches/${branch}"
+                [ "${code}" = 200 ] || continue
+                head=$(jq -r '.commit.id' /tmp/out)
+                for f in ${FOLLOWERS}; do
+                  call "$(follower_url "${f}")" GET "/repos/${full}/branches/${branch}"
+                  theirs=none
+                  [ "${code}" != 200 ] || theirs=$(jq -r '.commit.id' /tmp/out)
+                  if [ "${theirs}" = "${head}" ]; then
+                    echo "[mirror-backfill] ${full} ${branch}: ${f} in step at ${head}"
+                  else
+                    echo "[mirror-backfill] ${full} ${branch}: ${f} at ${theirs}, the writer at ${head}"
+                    behind=$((behind + 1))
+                  fi
+                done
+              done
+              exec 3<&-
+              echo "[mirror-backfill] done: ${behind} default branches not yet equal (a push runs on; Gitea pushes again every ${INTERVAL})"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: gitea-admin
+              mountPath: /etc/gitea-admin
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: gitea-admin
+          secret:
+            secretName: {{ $secret }}
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+{{- end }}

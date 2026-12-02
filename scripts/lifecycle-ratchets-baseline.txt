@@ -1,5 +1,5 @@
-chart_lines=20315
-chart_mutations=191
+chart_lines=20304
+chart_mutations=188
 chart_git_push=32
 sequencer_lines=6207
 child_client_sites=12

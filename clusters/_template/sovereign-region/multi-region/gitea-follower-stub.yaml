@@ -1,0 +1,27 @@
+# CTL-801 (decision record 0027 R2) — the writer region's way to the follower
+# region's Gitea: a selector-less stub of the follower's gitea-<follower-id>
+# Service (gitea-region-service.yaml there), so ClusterMesh routes it to the
+# follower's Gitea pods only. The writer's Gitea pushes its push mirrors here,
+# and the writer's controllers, API and mirror backfill Job create each
+# repository here first. SOVEREIGN_REPLICA_REGION is the follower of a Sovereign
+# of two regions. Writer region only: the follower overlay deletes it (there the
+# name is its own gitea-region-service). No nodePort: ClusterIP only.
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitea-${SOVEREIGN_REPLICA_REGION}
+  namespace: gitea
+  labels:
+    catalyst.openova.io/component: gitea-region-service-stub
+    openova.io/region: ${SOVEREIGN_REPLICA_REGION}
+  annotations:
+    # single-region backend: the follower's Gitea pods only (no local backend).
+    service.cilium.io/global: "true"
+    service.cilium.io/shared: "false"
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 3000
+      targetPort: 3000
+      protocol: TCP
