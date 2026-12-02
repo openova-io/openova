@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T08:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-02T09:00:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9114](https://github.com/openova-io/openova/issues/9114) | SEC-228 A library value given from outside: source external, no generator, no Pu | Other |
-| [#9118](https://github.com/openova-io/openova/issues/9118) | SEC-237 Slot 08 names the namespaces of shared mounted values in peerTrust.birth | Other |
 | [#9127](https://github.com/openova-io/openova/issues/9127) | SVC-280 The dialog offers the implementation; capabilities routes | Other |
 | [#9130](https://github.com/openova-io/openova/issues/9130) | AIP-116 Kit slot 82 and the catalog seed pin bp-axon | Other |
 | [#9132](https://github.com/openova-io/openova/issues/9132) | FND-038 Suite helper: a test Organization and a Blueprint install | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9467](https://github.com/openova-io/openova/issues/9467) | CTL-132 Ten-minute safety interval | Other |
 | [#9468](https://github.com/openova-io/openova/issues/9468) | CTL-162 Batch A: Application intent from Git | Other |
 | [#9472](https://github.com/openova-io/openova/issues/9472) | SEC-233 Roll-out: platform/gitea | Other |
+| [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
+| [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
 
 ---
 
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-02T05:51 | [#9462](https://github.com/openova-io/openova/pull/9462) | #7087 | docs(ledger): plan update |
 | 2026-12-02T08:17 | [#9461](https://github.com/openova-io/openova/pull/9461) | #9432 | feat(commerce): catalyst-api commits and serves the offer (B |
 | 2026-12-02T06:06 | [#9460](https://github.com/openova-io/openova/pull/9460) | #9455 | docs(security): SECURITY.md sections 3, 5 and 8 describe the |
+| 2026-12-02T08:46 | [#9459](https://github.com/openova-io/openova/pull/9459) | #9442 | fix(hetzner): the region ids of the list are the region labe |
 | 2026-12-02T08:21 | [#9458](https://github.com/openova-io/openova/pull/9458) | #9446 | feat(compliance): configuration audit, secrets in images, ri |
 | 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T03:32 | [#9417](https://github.com/openova-io/openova/pull/9417) | #7087 | docs(ledger): plan update |
 | 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
 | 2026-12-01T04:19 | [#9414](https://github.com/openova-io/openova/pull/9414) | ci: a failed chart dependency download is retried and no lon |  |
-| 2026-12-01T02:15 | [#9413](https://github.com/openova-io/openova/pull/9413) | #9411 | chore: remove kubectl and helm from the API image (CTL-032) |
 
 ---
 
