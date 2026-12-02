@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T04:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T04:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -319,6 +319,7 @@ flowchart LR
 | 2026-12-02T00:32 | [#9440](https://github.com/openova-io/openova/pull/9440) | #7087 | docs(ledger): plan update |
 | 2026-12-01T13:30 | [#9438](https://github.com/openova-io/openova/pull/9438) | #7087 | docs(ledger): plan update |
 | 2026-12-01T07:19 | [#9437](https://github.com/openova-io/openova/pull/9437) | #7087 | docs(ledger): plan update |
+| 2026-12-02T04:32 | [#9435](https://github.com/openova-io/openova/pull/9435) | #9430 | feat(wordpress-tenant): WordPress runs with its database pas |
 | 2026-12-01T06:50 | [#9434](https://github.com/openova-io/openova/pull/9434) | #9427 | refactor(api): the legacy credential aliases are gone; the w |
 | 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
 | 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T03:19 | [#9406](https://github.com/openova-io/openova/pull/9406) | fix(secrets-lib): two releases that use the library install  |  |
 | 2026-12-01T00:41 | [#9405](https://github.com/openova-io/openova/pull/9405) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:56 | [#9404](https://github.com/openova-io/openova/pull/9404) | #9392 | fix(api): the cross-region hub copy leaves a Secret that Ext |
-| 2026-12-01T00:26 | [#9403](https://github.com/openova-io/openova/pull/9403) | #7087 | docs(ledger): plan update |
 
 ---
 
