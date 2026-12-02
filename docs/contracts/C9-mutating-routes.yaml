@@ -78,9 +78,9 @@ routes:
   - {component: catalyst-api, method: POST, path: "/api/v1/internal/organizations/{id}/resume", today: C, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-190, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/internal/organizations/{id}/suspend", today: C, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-190, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/ops/incidents/{id}/actions", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: POST, path: "/api/v1/org/applications", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
-  - {component: catalyst-api, method: DELETE, path: "/api/v1/org/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
-  - {component: catalyst-api, method: PUT, path: "/api/v1/org/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
+  - {component: catalyst-api, method: POST, path: "/api/v1/org/applications", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
+  - {component: catalyst-api, method: DELETE, path: "/api/v1/org/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
+  - {component: catalyst-api, method: PUT, path: "/api/v1/org/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/applications/{name}/topology/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/applications/{name}/upgrade/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/billing/purchase", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -111,10 +111,10 @@ routes:
   - {component: catalyst-api, method: PUT, path: "/api/v1/sovereign/release", today: K, writeClass: git, operation: "", disposition: migrate, batch: "-", package: SOV-520, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereign/secondary-kubeconfig", today: K, writeClass: external, operation: "", disposition: keep, batch: "-", package: SOV, done: false}
   - {component: catalyst-api, method: PUT, path: "/api/v1/sovereign/simulation-credential", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/applications", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
+  - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/applications", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/applications/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: DELETE, path: "/api/v1/sovereigns/{id}/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
-  - {component: catalyst-api, method: PUT, path: "/api/v1/sovereigns/{id}/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
+  - {component: catalyst-api, method: DELETE, path: "/api/v1/sovereigns/{id}/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
+  - {component: catalyst-api, method: PUT, path: "/api/v1/sovereigns/{id}/applications/{name}", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/applications/{name}/topology/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/applications/{name}/upgrade/preview", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/blueprints/curate", today: G, writeClass: git, operation: "", disposition: migrate, batch: G, package: CTL-240, done: true}
@@ -147,7 +147,7 @@ routes:
   - {component: catalyst-api, method: PATCH, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/sshkey/generate", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/subdomains/check", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: POST, path: "/catalyst/v1/apps/instances", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
+  - {component: catalyst-api, method: POST, path: "/catalyst/v1/apps/instances", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: catalyst-api, method: POST, path: "/oidc/token", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: POST, path: "/api/v1/access/bindings", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: chargeback, method: DELETE, path: "/api/v1/access/bindings/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
@@ -300,7 +300,7 @@ routes:
   - {component: domain, method: POST, path: "/domain/subdomains", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/verify/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/notification/send", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: false}
+  - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: provisioning, method: POST, path: "/provisioning/apps/install", today: G, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-205, done: false}
   - {component: provisioning, method: POST, path: "/provisioning/apps/uninstall", today: G, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-205, done: false}
   - {component: provisioning, method: POST, path: "/provisioning/start", today: G, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-205, done: false}

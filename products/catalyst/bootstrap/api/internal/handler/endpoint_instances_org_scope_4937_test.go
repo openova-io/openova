@@ -174,15 +174,15 @@ func TestListBlueprintInstances_Operator_Unchanged(t *testing.T) {
 // host-anchored own-Org binding IS the authz boundary, and the target is
 // FORCED to the caller's own Org namespace regardless of the body's `org`.
 func TestCreateInstance_OrgScoped_AllowsOwnOrgSkipsTierGate(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
 	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
-	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-wordpress",
 		[]map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}))
 	r := newTestRouter(h)
 
 	// The body claims a DIFFERENT Org (an attacker hint) — it must be ignored
 	// and the CR forced into the caller's own Org namespace ("acme").
-	body := []byte(`{"blueprint":"wordpress","org":"bigcorp","name":"wp-self","topology":"singleton"}`)
+	body := []byte(`{"blueprint":"bp-wordpress","org":"bigcorp","name":"wp-self","topology":"singleton"}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withOrgConsole(req, orgConsoleHost4937, "acme")

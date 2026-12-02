@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -707,6 +708,9 @@ type Handler struct {
 	// internal/handler/endpoint_handler.go for the per-handler contract.
 	endpointDeps EndpointPrecheckDeps
 
+	// appIntent: the intent dependencies of an adopted Organization (CTL-162).
+	appIntent intent.DepsFunc
+
 	// ── Mimir-backed Pod sparkline (issue #1753, slice G3b) ────────
 	// mimirURL — base URL of the bp-mimir (slot 23) query-frontend
 	// HTTP API. The Pod metrics endpoint
@@ -922,6 +926,9 @@ func NewWithStoreAndKubeconfigsDir(log *slog.Logger, client pdmClient, st *store
 	}
 	return h
 }
+
+// SetApplicationIntent wires the Application routes to Git (CTL-162).
+func (h *Handler) SetApplicationIntent(f intent.DepsFunc) { h.appIntent = f }
 
 // SetK8sCache wires a started k8scache.Factory + a SAR cache into the
 // Handler. The catalyst-api `main.go` calls this once at startup,

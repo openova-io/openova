@@ -23,6 +23,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // ── Test helpers ───────────────────────────────────────────────────
@@ -135,6 +136,7 @@ func newTestHandlerWithEndpoint(t *testing.T, seed ...runtime.Object) (*Handler,
 		DynamicClient: dynFactory,
 		SovereignFQDN: "t01.omani.works",
 	})
+	wireFluxSim(t, h, func() dynamic.Interface { return dyn }) // CTL-162: the routes commit, the tests' Flux applies
 	return h, dyn
 }
 
@@ -336,12 +338,12 @@ func TestGetLaunchURL_SSOShimReturnsShimURL(t *testing.T) {
 }
 
 func TestCreateInstance_HappyPath(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
-	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-wordpress",
 		[]map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}))
 	r := newTestRouter(h)
 
-	body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wp-prod","topology":"singleton"}`)
+	body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wp-prod","topology":"singleton"}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
@@ -359,8 +361,8 @@ func TestCreateInstance_HappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("expected CR landed; got %v", err)
 	}
-	if got.GetName() != "wp-prod" {
-		t.Fatalf("got %q", got.GetName())
+	if got.GetName() != "wp-prod" || got.GetAnnotations()[intent.ChangeIDAnnotation] != changeOf(t, h, "acme", intent.ApplicationPath("wp-prod")) {
+		t.Fatalf("got %q with annotations %v; want wp-prod carrying the change of its commit", got.GetName(), got.GetAnnotations())
 	}
 }
 
@@ -369,12 +371,12 @@ func TestCreateInstance_HappyPath(t *testing.T) {
 // post-create Topology tab reflects it. Asserts the OBJECT form of
 // spec.placement + spec.regions land verbatim.
 func TestCreateInstance_PlacementStampedOnCR(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
-	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-wordpress",
 		[]map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}))
 	r := newTestRouter(h)
 
-	body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wp-ha",` +
+	body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wp-ha",` +
 		`"topology":"active-hot-standby",` +
 		`"placement":{"vcluster":"host","regions":["rgn-a","rgn-b"]}}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
@@ -697,14 +699,14 @@ func TestCreateInstance_BackingReuse(t *testing.T) {
 	target := seedApp("uid-pg-demo", "demo-pg", "acme", "postgres")
 	_ = unstructured.SetNestedMap(target.Object, map[string]interface{}{}, "spec", "parameters")
 
-	h, dyn := newTestHandlerWithEndpoint(t, target)
+	h, dyn := newTestHandlerWithEndpoint(t, target, refTestBlueprint("bp-wordpress"))
 	h.SetCatalogClient(newFakeCatalog(
 		shareablePostgresCatalog().byKey["bp-postgres@0.1.6"],
-		fakeBlueprintInCatalog("wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["wordpress@1.0.0"],
+		fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress@1.0.0"],
 	))
 	r := newTestRouter(h)
 
-	body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wiki","topology":"singleton",` +
+	body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wiki","topology":"singleton",` +
 		`"backing":[{"blueprint":"bp-postgres","mode":"reuse","instance":"demo-pg"}]}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -755,14 +757,14 @@ func TestCreateInstance_BackingReuse(t *testing.T) {
 // with a Context for the consumer; the consumer carries the dependsOn
 // edge. The operator sees TWO new cards.
 func TestCreateInstance_BackingCreate(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
 	h.SetCatalogClient(newFakeCatalog(
 		shareablePostgresCatalog().byKey["bp-postgres@0.1.6"],
-		fakeBlueprintInCatalog("wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["wordpress@1.0.0"],
+		fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress@1.0.0"],
 	))
 	r := newTestRouter(h)
 
-	body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wiki","topology":"singleton",` +
+	body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wiki","topology":"singleton",` +
 		`"backing":[{"blueprint":"bp-postgres"}]}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
@@ -959,15 +961,15 @@ func TestChooseTopology_CanonicalisesEditorDialect(t *testing.T) {
 // multiInstance.enabled=true. Each instance lands with a distinct
 // metadata.uid AND a distinct spec.instanceId.
 func TestCreateInstance_MultiInstanceEnabled_3Instances(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
-	h.SetCatalogClient(fakeBlueprintInCatalogWithCap("grafana", nil, true, 5, []string{"singleton"}))
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-grafana"))
+	h.SetCatalogClient(fakeBlueprintInCatalogWithCap("bp-grafana", nil, true, 5, []string{"singleton"}))
 	r := newTestRouter(h)
 
 	instanceIDs := map[string]bool{}
 	names := []string{"obs-1", "obs-2", "obs-3"}
 
 	for _, name := range names {
-		body := []byte(`{"blueprint":"grafana","org":"acme","name":"` + name + `"}`)
+		body := []byte(`{"blueprint":"bp-grafana","org":"acme","name":"` + name + `"}`)
 		req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -1120,11 +1122,11 @@ func TestCreateInstance_IsolationLevelInvalid(t *testing.T) {
 // TestCreateInstance_VClusterIsolation verifies the vCluster
 // isolation flow stamps the AppName-only namingTemplate.
 func TestCreateInstance_VClusterIsolation_NamingTemplateDefault(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
-	h.SetCatalogClient(fakeBlueprintInCatalogWithCap("grafana", nil, true, 5, []string{"singleton"}))
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-grafana"))
+	h.SetCatalogClient(fakeBlueprintInCatalogWithCap("bp-grafana", nil, true, 5, []string{"singleton"}))
 	r := newTestRouter(h)
 
-	body := []byte(`{"blueprint":"grafana","org":"acme","name":"obs-1","isolationLevel":"vcluster"}`)
+	body := []byte(`{"blueprint":"bp-grafana","org":"acme","name":"obs-1","isolationLevel":"vcluster"}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()

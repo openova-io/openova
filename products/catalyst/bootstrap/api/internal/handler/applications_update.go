@@ -38,12 +38,15 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 )
 
@@ -457,7 +460,6 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	// singleton scale-down, so the `?force=true` confirmation silently never
 	// fired for exactly the CRs most likely to need it.
 	curMode := placementFromSpec(cur)
-	curPlacementRaw, _, _ := unstructured.NestedFieldNoCopy(cur.Object, "spec", "placement")
 	curRegionsRaw, _, _ := unstructured.NestedSlice(cur.Object, "spec", "regions")
 	curRegions := stringsFromAnySlice(curRegionsRaw)
 
@@ -574,10 +576,39 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// CTL-162 — the edit is committed to the Application's file (a live one with
+	// no file is adopted first); Flux applies it. The platform's own (chart-seeded
+	// or spine, intent.PlatformOwned) are edited in the cluster until CTL-174.
+	if !intent.PlatformOwned(cur) {
+		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
+		var out intent.Outcome
+		if err == nil {
+			out, err = intent.UpdateApplication(r.Context(), d, cur.GetNamespace(), cur.GetName(), strings.Trim(r.Header.Get("If-Match"), `" `),
+				func(f *unstructured.Unstructured) error { applicationUpdatePatch(f, body); return nil }, intentAuthor(r.Context()), gitwrite.ViaAPI)
+		}
+		if err != nil {
+			h.log.Warn("application update: commit failed", "depId", depID, "name", name, "err", err)
+			intent.WriteRefusal(w, err)
+			return
+		}
+		var answer any // nil: not applied yet, 202
+		if updated := intent.Object(d, out); updated != nil {
+			answer = applicationUpdateAnswer(updated)
+		}
+		intent.Answer(w, out, intent.TenantRepo(cur.GetNamespace()), http.StatusOK, answer)
+		return
+	}
 	// Build the patched object. Per controller-runtime convention we Get
 	// → mutate → Update; controller-runtime's optimistic concurrency
 	// surfaces 409 on conflict which we propagate to the caller.
 	patched := cur.DeepCopy()
+	applicationUpdatePatch(patched, body)
+	updateApplicationInCluster(h, w, r, client, patched, depID, name)
+}
+
+// applicationUpdatePatch makes the edit of body on patched.
+func applicationUpdatePatch(patched *unstructured.Unstructured, body applicationUpdateRequest) {
+	curPlacementRaw, _, _ := unstructured.NestedFieldCopy(patched.Object, "spec", "placement")
 	if body.BlueprintRef != nil && strings.TrimSpace(body.BlueprintRef.Version) != "" {
 		_ = unstructured.SetNestedField(patched.Object, body.BlueprintRef.Version, "spec", "blueprintRef", "version")
 	}
@@ -627,7 +658,10 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	if dn := strings.TrimSpace(body.DisplayName); dn != "" {
 		_ = unstructured.SetNestedField(patched.Object, dn, "spec", "displayName")
 	}
+}
 
+// updateApplicationInCluster writes a chart-seeded Application (CTL-174 moves it).
+func updateApplicationInCluster(h *Handler, w http.ResponseWriter, r *http.Request, client dynamic.Interface, patched *unstructured.Unstructured, depID, name string) {
 	updated, updErr := client.Resource(ApplicationGVR()).Namespace(patched.GetNamespace()).Update(
 		r.Context(), patched, metav1.UpdateOptions{})
 	if updErr != nil {
@@ -647,21 +681,11 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// #3687 (fold #3694) — the Application CR's authoring home is Git.
-	// A placement/topology/parameter change (e.g. single → active-active)
-	// commits the patched desired-state CR to the per-Org `iac` repo at
-	// `applications/<name>.yaml` so the fan-out is driven from Git, not an
-	// etcd-only Update. Best-effort: a missing Gitea backend / write
-	// failure does not fail the update (the etcd projection succeeded).
-	if committed, gErr := h.commitApplicationCRToGit(r.Context(), patched.GetNamespace(), patched); gErr != nil {
-		h.log.Warn("application IaC git commit failed on update (etcd projection still applied)",
-			"org", patched.GetNamespace(), "application", patched.GetName(), "error", gErr)
-	} else if committed {
-		h.log.Info("application IaC update committed to Gitea",
-			"org", patched.GetNamespace(), "application", patched.GetName(),
-			"path", applicationManifestPath(patched.GetName()))
-	}
+	writeJSON(w, http.StatusOK, applicationUpdateAnswer(updated))
+}
 
+// applicationUpdateAnswer is the 200 body of an update, read from updated.
+func applicationUpdateAnswer(updated *unstructured.Unstructured) applicationUpdateResponse {
 	resp := applicationUpdateResponse{
 		Kind:       "Application",
 		Name:       updated.GetName(),
@@ -697,7 +721,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		"HTTP 200 OK — Application %q updated in namespace %q (controller reconciles within ~60s)",
 		updated.GetName(), updated.GetNamespace(),
 	)
-	writeJSON(w, http.StatusOK, resp)
+	return resp
 }
 
 // writeApplicationUpdateSoftError was removed in #5542: it emitted HTTP
@@ -763,6 +787,28 @@ func (h *Handler) HandleApplicationDelete(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	// CTL-162 — the file is deleted (a live one without is adopted first), Flux
+	// prunes the object; the platform's own are deleted in the cluster as before.
+	if !intent.PlatformOwned(cur) {
+		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
+		var out intent.Outcome
+		if err == nil {
+			out, err = intent.DeleteApplication(r.Context(), d, cur.GetNamespace(), name, intentAuthor(r.Context()), gitwrite.ViaAPI)
+		}
+		if err != nil {
+			h.log.Warn("application delete: commit failed", "depId", depID, "name", name, "err", err)
+			intent.WriteRefusal(w, err)
+			return
+		}
+		// Applied once gone (200) or marked for deletion and held by the
+		// controller's finalizer while it uninstalls (202 uninstalling).
+		code, answer := 0, any(nil)
+		if out.State == "" {
+			code, answer = appmanage.DeleteOutcome(name, cur.GetNamespace(), d.Cache.Get(d.ClusterID, "application", cur.GetNamespace(), name), nil)
+		}
+		intent.Answer(w, out, intent.TenantRepo(cur.GetNamespace()), code, answer)
+		return
+	}
 	if delErr := client.Resource(ApplicationGVR()).Namespace(cur.GetNamespace()).Delete(
 		r.Context(), name, metav1.DeleteOptions{}); delErr != nil {
 		if apierrors.IsNotFound(delErr) {

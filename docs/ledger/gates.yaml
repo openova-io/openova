@@ -1136,22 +1136,24 @@ checks:
 - id: CTL-G02
   title: Intent from Git
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Intent from Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_intent_from_git.go
   delivered_by: CTL-162
 - id: CTL-G03
   title: Git wins
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Git wins
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_git_wins.go
   delivered_by: CTL-162
 - id: CTL-G04
   title: The lock holds

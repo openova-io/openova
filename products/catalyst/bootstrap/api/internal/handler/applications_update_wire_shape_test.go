@@ -84,7 +84,9 @@ func TestApplicationsUpdateWireShape_TC071_PlacementRegionsEchoed(t *testing.T) 
 func TestApplicationsUpdateWireShape_TC071_RegionsFromEnvFallback(t *testing.T) {
 	t.Setenv("CATALYST_CONFIGURED_REGIONS", "fsn1,hel1")
 
-	cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", []string{})
+	// CTL-162: the route commits the CR, so it passes the CRD (at least one
+	// region); fsn1 and hel1 are not persisted, they come from the environment.
+	cr := makeAppCR("qa-omantel", "qa-wp", "1.2.3", "single-region", []string{"nbg1"})
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, _ := fakeApplicationDynamicFactory(cr)
 	h.dynamicFactory = factory
