@@ -18786,17 +18786,22 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-213, SEC-231, SEC-280]
-  after: [FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-180, SEC-181, SEC-192, SEC-196, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-250, SEC-253, SEC-310, SEC-341, SEC-344, SEC-345, SVC-040, SVC-041, SVC-270, CTL-130, CTL-172, AIP-270, INF-160, INF-410, ACC-105]
+  after: [FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SEC-010, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-250, SEC-253, SEC-310, SEC-341, SEC-344, SEC-345, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-130, CTL-172, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
-  - platform/cnpg-pair/chart/templates/openbao-db-bind-job.yaml
+  - platform/openbao/chart/tests/
+  - platform/secrets-lib/README.md
+  - platform/secrets-lib/chart/templates/*.tpl
+  - platform/secrets-lib/chart/tests/
   - platform/postgres/chart/templates/openbao-db-bind-job.yaml
-  - platform/cnpg-pair/chart/values.yaml
   - platform/postgres/chart/values.yaml
   - platform/wordpress-tenant/chart/**
   - scripts/secret-guard-baselines/secret-object-register.yaml
-  - tests/acceptance/sovereign/internal/suite/sec_db.go
+  - tests/acceptance/sovereign/internal/suite/check_sec_db.go
+  - tests/acceptance/sovereign/internal/suite/check_sec_db_test.go
+  - tests/acceptance/sovereign/internal/suite/check_sec_app.go
+  - tests/acceptance/sovereign/internal/suite/check_sec_app_test.go
   - docs/ledger/gates.yaml
   resources: []
   flips: [SEC-G13]
@@ -18811,7 +18816,50 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Database mount, binder Job, static role for the proof Application and removal of its class U Secret, dynamic role contract with the ttl field, ConfigMap <cluster>-openbao-db-roles, and the assertion that the management role is not a superuser.
+  delivers: 'The database engine by variant C of spike SEC-280: a setup step run as the database superuser creates the management role outside managed.roles, with only the ADMIN OPTION (no INHERIT, no SET) on the group roles and on each static role; the creation statement of a dynamic role carries ALTER ROLE ... SET role TO its group role, and revocation ends the role''s sessions and then runs DROP ROLE IF EXISTS only (no REASSIGN OWNED, no DROP OWNED); the binder generates the management password and writes it only into the engine''s connection configuration, in no Secret object. One binder, a library template of platform/secrets-lib included by bp-postgres and bp-wordpress-tenant, reads the roles from ConfigMap <cluster>-openbao-db-roles; in the dynamic role contract the field ttl is at most 24h. The proof Application, in a single region, logs in as the new static role <owner>_app (in managed.roles with inRoles [owner] and no passwordSecret), reads its password from the engine''s static-creds path through the mounted file, and the binder gives it SET role to the owner, so the objects it creates belong to the owner; the owner stays the initdb owner with its Secret, which the database operator needs, and is declared login false in managed.roles: that Secret stays (register entry wordpress-db-owner, class U) and opens no session. Gate check SEC-G13 asserts, among its lines, that the management role is not a superuser and cannot read a table of the Application. The register entries wordpress-db-owner and shared-pg-role-passwords name the new story SEC-291 as their removal. The database pair (platform/cnpg-pair), static roles across a region switch and the consumers of the shared database are SEC-291.'
+- id: SEC-291
+  title: Database engine across regions and for the shared database
+  area: SEC
+  epic: null
+  type: refactor
+  wave: W1a
+  size: M
+  lane: CHARTS
+  depends_on: [SEC-290]
+  after: [FND-011, FND-095, FND-183, FND-184, FND-193, CLD-023, CLD-030, SOV-138, SOV-143, SOV-151, SOV-155, SOV-161, SOV-162, SOV-163, SOV-183, SOV-310, SOV-322, SOV-323, SOV-336, SEC-060, SEC-061, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-344, SEC-345, NET-081, NET-133, NET-187, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-090, SVC-130, SVC-135, SVC-136, SVC-220, CTL-041, CTL-130, CTL-172, CTL-333, CTL-801, CMP-067, BSS-124, AIP-040, AIP-109]
+  touches:
+  - platform/cnpg-pair/chart/Chart.yaml
+  - platform/cnpg-pair/chart/values.yaml
+  - platform/cnpg-pair/chart/templates/
+  - platform/secrets-lib/chart/templates/*.tpl
+  - platform/postgres/chart/values.yaml
+  - platform/postgres/chart/templates/
+  - clusters/_template/bootstrap-kit/16a-bp-postgres-shared.yaml
+  - clusters/_template/bootstrap-kit/16c-bp-postgres-shared-b.yaml
+  - clusters/_template/bootstrap-kit/16d-bp-postgres-shared-c.yaml
+  - platform/harbor/chart/**
+  - platform/gitea/chart/**
+  - platform/keycloak/chart/**
+  - platform/grafana/chart/**
+  - platform/powerdns/chart/**
+  - platform/powerdns-admin/chart/**
+  - platform/newapi/chart/**
+  - products/catalyst/chart/templates/org-services/**
+  - scripts/secret-guard-baselines/secret-object-register.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: 'The regions and the shared database of the engine of SEC-290 (spike SEC-280, points 6 and 7): bp-cnpg-pair includes the library binder, and one OpenBao owns each static role at a time, so after a region switch the new primary region''s OpenBao takes the role over and the pods read that region''s OpenBao, and the users that a region issued and can no longer renew or revoke after a switch have an owner that ends them. The consumers of the shared database (Harbor, Gitea, Keycloak, Grafana, PowerDNS, PowerDNS-Admin, the Organization services, newapi and openova-flow) log in with static or dynamic credentials of the engine, read from a mounted file, so the managed roles of bp-postgres name no passwordSecret and the class U register entry shared-pg-role-passwords and the hub connection copies (entries binding-*) end. The register names it as the removal of its entries shared-pg-role-passwords and wordpress-db-owner.'
 - id: SEC-300
   title: Dynamic database users for one first-party service
   area: SEC
