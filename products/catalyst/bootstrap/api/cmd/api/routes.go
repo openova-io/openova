@@ -98,6 +98,7 @@ func buildRouter(d routeDeps) chi.Router {
 	registerPublicInternal(r, d)
 	registerPublicHandover(r, d)
 	registerPublicCatalyst(r, d)
+	registerPublicCommerce(r, d)
 
 	// Auth-gated wizard endpoints — RequireSession validates the
 	// HMAC-signed catalyst_session cookie on every request. When

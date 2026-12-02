@@ -2005,11 +2005,12 @@ spec:
       # picks active-hotstandby on every fresh marketplace install
       # (Pillar 3 zero-tx-loss zero-touch).
       bcpTopology: '${SOVEREIGN_BCP_TOPOLOGY:-}'
-      # configuredRegions — YAML list of region keys this Sovereign was
-      # provisioned with (e.g. ["fsn1", "hel1"]). Threaded from cloud-init's
+      # configuredRegions — YAML list of the region ids this Sovereign was
+      # provisioned with (e.g. ["hw-me-east-215-a-rtz-prod",
+      # "hw-me-east-215-b-rtz-prod"], ADR-0015 D3). Threaded from cloud-init's
       # SOVEREIGN_CONFIGURED_REGIONS_YAML Kustomization postBuild substitute
-      # which the tofu module renders as a YAML inline list literal from
-      # var.regions[*].cloudRegion. The chart's sovereign-fqdn ConfigMap
+      # which the tofu module renders as a YAML inline list literal of the
+      # region labels of var.regions. The chart's sovereign-fqdn ConfigMap
       # joins this list into a comma-separated `configuredRegions` key for
       # the catalyst-ui Dashboard SovereignCard + Networking → ClusterMesh
       # tab to render configured-but-not-active chips. Defaults to empty
