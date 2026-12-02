@@ -448,7 +448,7 @@ jobs:
 
       - name: Switching a ring off removes exactly its releases (SVC-220)
         # Every ring of the kit except foundation and provider, rendered with
-        # kustomize v5.8.1 (the api of the pinned Flux); stops when the pinned
+        # kustomize v5.4.3 (the api of the pinned Flux); stops when the pinned
         # Flux is not the one spike SVC-210 tested. Proves it can fail first.
         working-directory: .
         run: |
@@ -486,11 +486,6 @@ jobs:
 
       - name: Install Flux CLI
         uses: fluxcd/flux2/action@3fa784edd773d56630bb9f62645e08f70c2cff0a # v2.10.0
-        # The Flux release cloud-init installs (CTL-620); without it the action
-        # installs the newest release. platform/flux/chart/tests/
-        # version-pin-replay.sh Case 5b fails when the two differ.
-        with:
-          version: 2.8.8
 
       - name: Run kind-reconciliation test
         env:

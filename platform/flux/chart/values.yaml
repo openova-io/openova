@@ -10,8 +10,8 @@
 
 global:
   # ⚠️ #3735 (2026-06-17): this `global.imageRegistry` key is INERT for the
-  # upstream flux2 chart (2.14.1 then, 2.18.4 now) — it has NO `imageRegistry`
-  # knob and NO top-level `global:` block, and (unlike most charts) it does NOT use a nested
+  # upstream flux2 2.14.1 chart — that chart has NO `imageRegistry` knob and NO
+  # top-level `global:` block, and (unlike most charts) it does NOT use a nested
   # `<controller>.image.{registry,repository,tag}` structure. Each controller's
   # image is a FLAT scalar: `<controller>.image: <full-registry/repo/path>` with
   # a sibling `<controller>.tag`. So a chart-wide registry value moves NOTHING.
@@ -21,13 +21,13 @@ global:
   imageRegistry: ""
 
 catalystBlueprint:
-  # Pinned to flux2 2.18.4 (= upstream Flux appVersion 2.8.8). MUST match
-  # `infra/providers/_shared/cloudinit-control-plane.tftpl`'s install.yaml URL
-  # (currently v2.8.8). See Chart.yaml comment block "CRITICAL VERSION-PIN
+  # Pinned to flux2 2.14.1 (= upstream Flux appVersion 2.4.0). MUST match
+  # `infra/hetzner/cloudinit-control-plane.tftpl`'s install.yaml URL
+  # (currently v2.4.0). See Chart.yaml comment block "CRITICAL VERSION-PIN
   # INVARIANT" for the full incident replay (omantel.omani.works,
   # 2026-04-29 — Flux controllers deleted by Helm rollback after a
   # double-install version-mismatch).
-  upstream: { chart: flux2, version: "2.18.4", repo: "https://fluxcd-community.github.io/helm-charts" }
+  upstream: { chart: flux2, version: "2.14.1", repo: "https://fluxcd-community.github.io/helm-charts" }
 
 # ─── Catalyst overlay values ──────────────────────────────────────────────
 catalyst:
@@ -108,7 +108,7 @@ catalyst:
 flux2:
   installCRDs: true
   # G20 (Refs #2566, 2026-05-28): disable flux2's bundled NetworkPolicies.
-  # Upstream flux2 chart 2.14.1 rendered `flux-system/allow-egress` with
+  # Upstream flux2 chart 2.14.1 renders `flux-system/allow-egress` with
   # `egress: [{}]` (intended "allow all egress"). On Cilium 1.16 in
   # `enable-policy: default` mode, the empty rule object is interpreted
   # as denying world egress from selected pods — source-controller
@@ -125,7 +125,7 @@ flux2:
     create: false
   sourceController:
     # #3735 (2026-06-17): proxy the source-controller image off ghcr.io onto the
-    # Harbor proxy-ghcr/fluxcd cache. The flux2 chart's image is a FLAT
+    # Harbor proxy-ghcr/fluxcd cache. The flux2 2.14.1 chart's image is a FLAT
     # scalar (`image: <full-path>`) + sibling `tag:` — NOT a nested image block.
     # WHY this matters even though the node containerd ghcr.io→proxy-ghcr mirror
     # already rewrites the pull: when bp-flux rolls source-controller (it applies
@@ -143,7 +143,7 @@ flux2:
     # kustomize patch (which runs INSIDE helm-controller's render → it can't be
     # reverted by a subsequent reconcile, unlike a raw `kubectl patch`).
     image: harbor.openova.io/proxy-ghcr/fluxcd/source-controller
-    tag: v1.8.5
+    tag: v1.4.1
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 384Mi }
@@ -155,7 +155,7 @@ flux2:
   kustomizeController:
     # #3735: proxy off ghcr.io — see sourceController.image comment.
     image: harbor.openova.io/proxy-ghcr/fluxcd/kustomize-controller
-    tag: v1.8.5
+    tag: v1.4.0
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 384Mi }
@@ -167,7 +167,7 @@ flux2:
   helmController:
     # #3735: proxy off ghcr.io — see sourceController.image comment.
     image: harbor.openova.io/proxy-ghcr/fluxcd/helm-controller
-    tag: v1.5.5
+    tag: v1.1.0
     resources:
       requests: { cpu: 50m, memory: 64Mi }
       limits: { memory: 512Mi }
@@ -183,7 +183,7 @@ flux2:
   # leader-election stretch), so this block only repoints the image scalar.
   notificationController:
     image: harbor.openova.io/proxy-ghcr/fluxcd/notification-controller
-    tag: v1.8.4
+    tag: v1.4.0
   # #3735: the flux2 chart renders image-automation-controller +
   # image-reflector-controller Deployments by DEFAULT (confirmed via render) —
   # both pulled ghcr.io direct. Proxy them too. (Catalyst doesn't use the image
@@ -191,25 +191,14 @@ flux2:
   # are on the live pull path + the Enforce glob.)
   imageAutomationController:
     image: harbor.openova.io/proxy-ghcr/fluxcd/image-automation-controller
-    tag: v1.1.4
+    tag: v0.39.0
   imageReflectionController:
     image: harbor.openova.io/proxy-ghcr/fluxcd/image-reflector-controller
-    tag: v1.1.2
-  # CTL-620: source-watcher (the ArtifactGenerator controller) is OFF because no
-  # Blueprint, kit slot or planned story uses it, and the platform runs no
-  # controller it does not use. The Flux 2.8.8 install.yaml installs it, so
-  # cloud-init deletes it after the apply; tests/version-pin-replay.sh Case 5c
-  # fails when bp-flux renders it.
-  sourceWatcher:
-    create: false
+    tag: v0.33.0
   # #3735: the flux-cli image backs the chart's pre-install hook Job. Proxy it.
-  # CTL-620: every `tag:` of a controller or of the CLI in this block is the
-  # default tag of the pinned flux2 subchart (the components of the Flux release
-  # cloud-init installs); tests/version-pin-replay.sh Case 5a fails on a tag that
-  # differs, so a subchart bump cannot leave the controllers on older images.
   cli:
     image: harbor.openova.io/proxy-ghcr/fluxcd/flux-cli
-    tag: v2.8.8
+    tag: v2.4.0
   # Prometheus PodMonitor — DEFAULT OFF.
   #
   # Per docs/INVIOLABLE-PRINCIPLES.md #4 and docs/BLUEPRINT-AUTHORING.md

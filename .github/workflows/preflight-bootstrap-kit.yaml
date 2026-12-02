@@ -87,11 +87,6 @@ jobs:
 
       - name: Install Flux CLI
         uses: fluxcd/flux2/action@3fa784edd773d56630bb9f62645e08f70c2cff0a # v2.10.0
-        # The Flux release cloud-init installs (CTL-620); without it the action
-        # installs the newest release. platform/flux/chart/tests/
-        # version-pin-replay.sh Case 5b fails when the two differ.
-        with:
-          version: 2.8.8
 
       - name: Install Flux controllers
         run: |
