@@ -132,6 +132,7 @@ if [ "${OWNCI_TOOLS_ONLY:-}" != 1 ]; then
     --build-arg HELM_VERSION="$HELM_VERSION" --build-arg HELM_SHA256="$HELM_SHA256" \
     --build-arg KIND_VERSION="$KIND_VERSION" --build-arg KIND_SHA256="$KIND_SHA256" \
     --build-arg GO_VERSION="$GO_VERSION" --build-arg GO_SHA256="$GO_SHA256" \
+    --build-arg GH_VERSION="$GH_VERSION" --build-arg GH_SHA256="$GH_SHA256" \
     -f "$here/image/Containerfile" "$here/image" > /dev/null
 fi
 

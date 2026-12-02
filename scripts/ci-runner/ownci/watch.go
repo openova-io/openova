@@ -73,6 +73,7 @@ type entry struct {
 type watcher struct {
 	p        *poster
 	logdir   string
+	results  string // file the result line of every job is appended to
 	workflow string // file name of the workflow
 	runner   string
 	jobs     map[string]*selJob
@@ -146,6 +147,7 @@ func runWatch(args []string) error {
 	selPath := fs.String("select", "", "output of ownci select")
 	wfFile := fs.String("workflow", "", "file name of the workflow under .github/workflows")
 	logdir := fs.String("logdir", "", "folder of the logs of this head")
+	results := fs.String("results", "", "file to append one line per job result to (default <logdir>/results.tsv)")
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
 	sha := fs.String("sha", "", "head commit of the pull request")
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
@@ -162,7 +164,10 @@ func runWatch(args []string) error {
 	if err != nil {
 		return err
 	}
-	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, workflow: *wfFile, runner: *runner,
+	if *results == "" {
+		*results = filepath.Join(*logdir, "results.tsv")
+	}
+	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
 		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}}
 	files := map[string]map[string]bool{}
 	for i := range all {
@@ -442,7 +447,7 @@ func runQueue(args []string) error {
 }
 
 func (w *watcher) result(ctx, state string, secs int, logPath string) {
-	f, err := os.OpenFile(filepath.Join(w.logdir, "results.tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {
 		return
 	}

@@ -6,15 +6,19 @@
 # job as a commit status on the head commit (context = the name GitHub gives the job's check).
 # With workflow files after the number, only those of the selected ones run.
 #
-#   1. fetches main and the head into /var/lib/ci/repo.git and checks out the merge of the
-#      head into main (HEAD^1 = main, HEAD^2 = the head), as GitHub's checkout of a pull request;
+#   1. fetches every branch and the head into /var/lib/ci/repo.git and checks out the merge of
+#      the head into the base (HEAD^1 = base, HEAD^2 = head), as GitHub's checkout of a pull
+#      request does;
 #   2. lists the changed paths (merge base to head) and selects the workflows (ownci select):
-#      a pull_request trigger, its branch and type filters, its path filters, and no
-#      permission to write contents or packages;
+#      a pull_request trigger, its branch and type filters, its path filters, and no write
+#      permission of any kind; not-run.txt names those that apply and are not run here;
 #   3. writes the pull_request event from the pull request itself (the API's own object);
 #   4. posts pending for every selected job, then runs the light workflows in job containers,
 #      several at once, and the host workflows (host-jobs.txt) on the machine, one at a time;
-#   5. keeps every log under /var/lib/ci/<pr>/<head sha>/.
+#   5. keeps every log under /var/lib/ci/<pr>/<head sha>/ (the logs of the jobs, results.tsv)
+#      and the checkout, event and selection of this run under .../run-<time>/.
+# Two runs of the same head may overlap (for example the install of host-jobs.txt and a
+# second run of a light workflow): each has its own run folder.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
@@ -49,10 +53,13 @@ author="$(jq -r .user.login "$tmp/pr.json")"
 [ "$head_repo" = "$REPO" ] || { log "head is in $head_repo, not $REPO: not run"; exit 1; }
 
 work="$CI/$pr/$head_sha"
-mkdir -p "$work"
-cp "$tmp/pr.json" "$work/pr.json"
-api "repos/$REPO" > "$work/repo.json"
-log "head $head_sha ($(jq -r .head.ref "$work/pr.json")), base $base_ref, work $work"
+run="$work/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+mkdir -p "$run"
+cp "$tmp/pr.json" "$run/pr.json"
+api "repos/$REPO" > "$run/repo.json"
+log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), base $base_ref, run $run"
+# The checkouts of runs of this head older than a day go; the logs stay.
+find "$work" -mindepth 2 -maxdepth 2 -name src -path "$work/run-*" -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
 
 # 1. The mirror (every branch, as checkout with fetch-depth 0 has them) and the merge.
 (
@@ -64,89 +71,89 @@ log "head $head_sha ($(jq -r .head.ref "$work/pr.json")), base $base_ref, work $
   git -C "$CI/repo.git" symbolic-ref HEAD "refs/heads/$base_ref"
   git -C "$CI/repo.git" fetch -q --prune origin '+refs/heads/*:refs/heads/*' "+refs/pull/$pr/head:refs/pull/$pr/head"
 ) 9> "$CI/repo.lock"
-rm -rf "$work/src"
-git clone -q "$CI/repo.git" "$work/src"
-git -C "$work/src" remote set-url origin "https://github.com/$REPO.git"
-git -C "$work/src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
-[ "$(git -C "$work/src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
-git -C "$work/src" checkout -q --detach "origin/$base_ref"
-base_sha="$(git -C "$work/src" rev-parse HEAD)"
-if ! git -C "$work/src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
-  merge -q --no-ff -m "Merge $head_sha into $base_sha" "$head_sha" > "$work/merge.log" 2>&1; then
+src="$run/src"
+git clone -q "$CI/repo.git" "$src"
+git -C "$src" remote set-url origin "https://github.com/$REPO.git"
+git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
+[ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
+git -C "$src" checkout -q --detach "origin/$base_ref"
+base_sha="$(git -C "$src" rev-parse HEAD)"
+if ! git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
+  merge -q --no-ff -m "Merge $head_sha into $base_sha" "$head_sha" > "$run/merge.log" 2>&1; then
   log "the head does not merge into $base_ref"
   ownci status -repo "$REPO" -sha "$head_sha" -context ownci -state failure \
     -description "the head does not merge into $base_ref at ${base_sha%"${base_sha#????????????}"}: no workflow ran"
   exit 1
 fi
-merge_sha="$(git -C "$work/src" rev-parse HEAD)"
 {
   echo "REPO=$REPO"
   echo "PR=$pr"
   echo "HEAD_SHA=$head_sha"
   echo "BASE_SHA=$base_sha"
-  echo "MERGE_SHA=$merge_sha"
+  echo "MERGE_SHA=$(git -C "$src" rev-parse HEAD)"
   echo "PR_AUTHOR=$author"
-} > "$work/head.env"
+} > "$run/head.env"
 
 # 2. Changed paths and the selection.
-mb="$(git -C "$work/src" merge-base "$base_sha" "$head_sha")"
-git -C "$work/src" diff --name-only --no-renames "$mb" "$head_sha" > "$work/changed.txt"
-ownci select -repo "$work/src" -changed "$work/changed.txt" -base-ref "$base_ref" -action synchronize \
-  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$work/selection-all.tsv"
+mb="$(git -C "$src" merge-base "$base_sha" "$head_sha")"
+git -C "$src" diff --name-only --no-renames "$mb" "$head_sha" > "$run/changed.txt"
+ownci select -repo "$src" -changed "$run/changed.txt" -base-ref "$base_ref" -action synchronize \
+  -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
 if [ -n "$only" ]; then
-  : > "$work/selection.tsv"
+  : > "$run/selection.tsv"
   for wf in $only; do
-    awk -F'\t' -v wf="$wf" '$1 == "run" && $2 == wf' "$work/selection-all.tsv" >> "$work/selection.tsv"
+    awk -F'\t' -v wf="$wf" '$1 == "run" && $2 == wf' "$run/selection-all.tsv" >> "$run/selection.tsv"
   done
 else
-  awk -F'\t' '$1 == "run"' "$work/selection-all.tsv" > "$work/selection.tsv"
+  awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
 fi
-log "$(wc -l < "$work/changed.txt") changed paths; $(cut -f2 "$work/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$work/selection.tsv") jobs selected"
+log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
 if [ "${OWNCI_SELECT_ONLY:-}" = 1 ]; then
-  cat "$work/selection.tsv"
+  cat "$run/selection.tsv"
   exit 0
 fi
 
 # 3. The event: the pull request as the API gives it; its base is the commit the merge was made on.
-jq -n --slurpfile pr "$work/pr.json" --slurpfile repo "$work/repo.json" --arg base "$base_sha" '{
+jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base "$base_sha" '{
   action: "synchronize", number: $pr[0].number, after: $pr[0].head.sha,
   pull_request: ($pr[0] | .base.sha = $base), repository: $repo[0],
-  organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$work/event.json"
+  organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$run/event.json"
 
 # 4. Pending for every job, then the runs.
-rm -rf "$work/state"
-ownci queue -select "$work/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
-: > "$work/results.tsv"
-awk -F'\t' '$4 == "host" {print $2}' "$work/selection.tsv" | sort -u > "$work/host-workflows.txt"
-awk -F'\t' '$4 == "light" {print $2}' "$work/selection.tsv" | sort -u | grep -v -x -F -f "$work/host-workflows.txt" > "$work/light-workflows.txt" || true
+ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
+awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
+awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -x -F -f "$run/host-workflows.txt" > "$run/light-workflows.txt" || true
 
 (
   n=0
   while read -r wf; do
     n=$((n + 1))
     log "host workflow $wf waits for the machine"
-    flock "$CI/host.lock" sh "$here/run-workflow.sh" "$work" "$wf" host $((34600 + n)) > "$work/run-${wf%.y*ml}.out" 2>&1 \
+    flock "$CI/host.lock" sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 \
       || log "host workflow $wf failed"
     log "host workflow $wf ended"
-  done < "$work/host-workflows.txt"
+  done < "$run/host-workflows.txt"
 ) &
 host_pid=$!
 
+# Each light workflow gets its own port for act's artifact server: 34700 + its number in this
+# run, + 100 for every run of the machine that is running (the pid keeps runs apart).
+base_port=$((34700 + ($$ % 50) * 100))
 n=0
-# Each light workflow gets its own port for act's artifact server.
 # shellcheck disable=SC2016 # the script of sh -c expands its own arguments
 while read -r wf; do
   n=$((n + 1))
-  printf '%s %s\n' "$wf" $((34700 + n))
-done < "$work/light-workflows.txt" | xargs -P "$PARALLEL" -L 1 sh -c '
-  work="$1"; here="$2"; wf="$3"; port="$4"
+  printf '%s %s\n' "$wf" $((base_port + n))
+done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
+  run="$1"; here="$2"; wf="$3"; port="$4"
   printf "%s start %s\n" "$(date -u +%H:%M:%S)" "$wf"
-  if sh "$here/run-workflow.sh" "$work" "$wf" light "$port" > "$work/run-${wf%.y*ml}.out" 2>&1; then r=ok; else r=failed; fi
+  if sh "$here/run-workflow.sh" "$run" "$wf" light "$port" > "$run/out-${wf%.y*ml}.txt" 2>&1; then r=ok; else r=failed; fi
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
-' sh "$work" "$here" || true
+' sh "$run" "$here" || true
 wait "$host_pid" || true
 
-# 5. The results.
+# 5. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"
-sort "$work/results.tsv"
-if grep -q -P '\tfailure\t' "$work/results.tsv"; then exit 1; fi
+touch "$run/results.tsv"
+sort "$run/results.tsv"
+if grep -q -P '\tfailure\t' "$run/results.tsv"; then exit 1; fi
