@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T11:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T12:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -321,6 +321,7 @@ flowchart LR
 | 2026-12-02T08:46 | [#9459](https://github.com/openova-io/openova/pull/9459) | #9442 | fix(hetzner): the region ids of the list are the region labe |
 | 2026-12-02T08:21 | [#9458](https://github.com/openova-io/openova/pull/9458) | #9446 | feat(compliance): configuration audit, secrets in images, ri |
 | 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
+| 2026-12-02T11:45 | [#9456](https://github.com/openova-io/openova/pull/9456) | #9453 | feat(flux): Flux 2.8.8 on a fresh install and in place throu |
 | 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T04:32 | [#9435](https://github.com/openova-io/openova/pull/9435) | #9430 | feat(wordpress-tenant): WordPress runs with its database pas |
 | 2026-12-01T06:50 | [#9434](https://github.com/openova-io/openova/pull/9434) | #9427 | refactor(api): the legacy credential aliases are gone; the w |
 | 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
-| 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
 
 ---
 
