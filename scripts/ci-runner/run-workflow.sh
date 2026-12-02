@@ -86,7 +86,7 @@ play() {
     --secret-file /dev/null --env-file /dev/null --var-file /dev/null --input-file /dev/null \
     --actor "$PR_AUTHOR" \
     --defaultbranch main \
-    --concurrent-jobs "${OWNCI_CONCURRENT_JOBS:-4}" \
+    --concurrent-jobs "${OWNCI_CONCURRENT_JOBS:-2}" \
     --artifact-server-path "$run/artifacts/$stem" \
     --artifact-server-addr 127.0.0.1 \
     --artifact-server-port "$port" \
@@ -101,7 +101,7 @@ play() {
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
 # Light: the 1-minute load under OWNCI_MAX_LOAD (20), more than OWNCI_MIN_FREE_GB (16) GB of
-# memory available, at most OWNCI_MAX_LIGHT (12) light workflows running, and 20 seconds since
+# memory available, at most OWNCI_MAX_LIGHT (8) light workflows running, and 20 seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
 q="/var/lib/ci/queue/$mode"
@@ -146,7 +146,7 @@ room() {
     [ -e "$f" ] || continue
     if kill -0 "${f##*/}" 2> /dev/null; then running=$((running + 1)); else rm -f "$f"; fi
   done
-  [ "$running" -lt "${OWNCI_MAX_LIGHT:-12}" ] || return 1
+  [ "$running" -lt "${OWNCI_MAX_LIGHT:-8}" ] || return 1
   last=/var/lib/ci/queue/light.last
   [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge 20 ] || return 1
   touch "$last"
@@ -176,6 +176,15 @@ echo "run-workflow: $wf starts after ${waited}s in the queue"
 mkdir -p /var/lib/ci/locks
 exec 7> "/var/lib/ci/locks/$stem.lock"
 flock 7
+
+# A service container (postgres, gitea) publishes its fixed port on the machine (5432:5432):
+# two such jobs at once collide ("port is already allocated", pull request 9492). A workflow
+# with services runs alone among those, and its jobs one after another.
+if grep -q -E '^[[:space:]]+services:' "$file"; then
+  exec 5> /var/lib/ci/services.lock
+  flock 5
+  OWNCI_CONCURRENT_JOBS=1
+fi
 
 uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi

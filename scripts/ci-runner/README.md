@@ -19,7 +19,7 @@ status is ever written on a head from another head's run.
 
 Inside the runs, every workflow waits in the machine's queue (`/var/lib/ci/queue/`, same
 order) and starts when the 1-minute load is under `OWNCI_MAX_LOAD` (20), more than
-`OWNCI_MIN_FREE_GB` (16) GB of memory are available, fewer than `OWNCI_MAX_LIGHT` (12) light
+`OWNCI_MIN_FREE_GB` (16) GB of memory are available, fewer than `OWNCI_MAX_LIGHT` (8) light
 workflows run, and 20 seconds have passed since the last start. The jobs of `host-jobs.txt`
 (the install check `conformance-local` and `test-mesh-hermetic`, which bring two regions of
 the local pack up) run on the machine itself, one at a time.
