@@ -44,6 +44,9 @@ by `dependency-graph-audit`).
 | `topology.instances` | `1` | Instance count (≥2 for cross-region spread). |
 | `topology.replication.mode` | `sync` | `sync` (Pillar-3) / `async` (forensic). |
 | `databases[]` | `[]` | The bindings — one entry per consumer. |
+| `rolePasswords.{registerId,epoch}` | `shared-pg-role-passwords`, `1` | The role passwords born in OpenBao (SEC-231); `epoch` names their store paths, and raising it keeps every password (the seed copies the role Secret): no rotation. |
+| `rolePasswords.namespaceStores` | `true` | Render the namespace's External Secrets reader; `false` on every other release in the same namespace (kit slots 16c, 16d). |
+| `secretRegions.{selfRegion,regions}` | `""` | The regions of the role passwords: the primary births and pushes them, a replica reads them. Two or more ids without `selfRegion`, or ids with an empty `selfRegion`, fail the render. |
 
 Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
 `passwordSecret` (Secret CNPG reconciles the role password from; empty →
@@ -60,7 +63,8 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.
 - **No data loss on prune.** `Database` CRs use `databaseReclaimPolicy: retain`;
-  reflected Secrets carry `helm.sh/resource-policy: keep`. Destructive teardown
+  the role and hub Secrets are written by ExternalSecrets from the owners'
+  passwords in OpenBao, which outlive the release (SEC-231). Destructive teardown
   is an explicit operator action.
 - **Cold-install ordering.** The Cluster + Database templates are gated on the
   `postgresql.cnpg.io/v1` Capabilities check, so a misordered overlay surfaces

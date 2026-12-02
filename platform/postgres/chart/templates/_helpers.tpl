@@ -602,6 +602,62 @@ yields the valid `…-openova-flow` instead of an underscore'd invalid name.
 {{- end -}}
 
 {{/*
+bp-postgres.secretRegions (SEC-231) — the regions of the role passwords of
+templates/role-secrets.yaml, as JSON {self, peers, primary}; the form of
+bp-keycloak.secretRegions. The regions hold one database (the pair streams
+its catalog), so each role password is ONE value in every region: the
+primary side births it and pushes it into each peer's store. Inputs, from
+kit slots 16a, 16c and 16d (.Values.secretRegions): selfRegion
+(SOVEREIGN_REGION_CANONICAL_LABEL) and regions (SOVEREIGN_REGIONS_JSON, a
+JSON array of region ids or of objects with cloudRegion, the form
+bp-external-secrets-stores reads to name ClusterSecretStore vault-<peer>).
+The peers are the region ids other than self. No silent empty: the render
+fails, naming both values, when regions holds two or more ids and self is
+none of them (a region label against ids that are the cloud's own region
+names, until those ids are the labels, ADR-0015 D3), and when regions is
+not empty and self is empty. Such a release would render no
+peer, a replica side then nothing, and the catalyst API's cross-region copy
+skips ExternalSecret-owned Secrets since CLD-168, so nothing else brings
+the values there. One region id (self that id or another label: one region
+has no peer) and an empty regions keep the one-region shape, no peer.
+primary is the side this release renders (bp-postgres.side), the role the
+rest of the chart already follows.
+*/}}
+{{- define "bp-postgres.secretRegions" -}}
+{{- $sr := .Values.secretRegions | default dict -}}
+{{- $self := $sr.selfRegion | default "" | toString | trim -}}
+{{- $raw := $sr.regions | default "" -}}
+{{- $items := list -}}
+{{- if kindIs "string" $raw -}}
+{{- if ne (trim $raw) "" -}}{{- $items = fromJsonArray $raw -}}{{- end -}}
+{{- else if kindIs "slice" $raw -}}
+{{- $items = $raw -}}
+{{- end -}}
+{{- $ids := list -}}
+{{- range $items -}}
+{{- $id := "" -}}
+{{- if kindIs "map" . -}}{{- $id = .cloudRegion | default "" | toString | trim -}}{{- else -}}{{- $id = . | toString | trim -}}{{- end -}}
+{{- if and (ne $id "") (not (has $id $ids)) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $id) -}}
+{{- fail (printf "bp-postgres: secretRegions.regions: region id %q is not a DNS label" $id) -}}
+{{- end -}}
+{{- $ids = append $ids $id -}}
+{{- end -}}
+{{- end -}}
+{{- if and (ne (len $ids) 0) (eq $self "") -}}
+{{- fail (printf "bp-postgres: secretRegions.selfRegion %q is empty while secretRegions.regions holds the region ids %s: the own id of this region must be one of them (SEC-231)" $self (join ", " $ids)) -}}
+{{- end -}}
+{{- if and (ge (len $ids) 2) (not (has $self $ids)) -}}
+{{- fail (printf "bp-postgres: secretRegions.selfRegion %q is none of the region ids %s of secretRegions.regions: no peer region would receive a role password (SEC-231)" $self (join ", " $ids)) -}}
+{{- end -}}
+{{- $peers := list -}}
+{{- if and (ne $self "") (has $self $ids) -}}
+{{- range $ids -}}{{- if ne . $self -}}{{- $peers = append $peers . -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- dict "self" $self "peers" $peers "primary" (not (include "bp-postgres.isReplicaSide" .)) | toJson -}}
+{{- end -}}
+
+{{/*
 The PRIMARY half's application-owner Secret name — the ONE credential object
 the bootstrap owner is keyed from in every shape (hw307 2026-09-13, the
 replica-side twin of #5504):

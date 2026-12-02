@@ -325,7 +325,13 @@ slots:
     # Database CRs + two roles. Pure declarative YAML — no controller, no
     # Crossplane. dependsOn bp-cnpg (the operator + CRDs) + bp-reflector
     # (mirrors the role Secrets into the harbor + gitea namespaces).
-    depends_on: [bp-cnpg, bp-reflector]
+    # bp-external-secrets-stores dep (SEC-231): the role passwords are
+    # generatedSecrets of platform/secrets-lib (the SecretStore, the
+    # ExternalSecrets of the role and hub Secrets, the PushSecrets into the
+    # peer stores). No cycle: bp-external-secrets-stores ←
+    # {bp-external-secrets ← bp-cert-manager, bp-openbao ← bp-gateway-api,
+    # bp-cnpg}; none of those reaches bp-postgres-shared.
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
     wave: W2.K1
   # bp-cnpg-pair (slot 16b) — Pillar-3 cross-region DR primitive (#3195,
   # Refs #3189). Depends on bp-cnpg (slot 16) which provides the
@@ -344,14 +350,15 @@ slots:
   # ${SOVEREIGN_ENABLE_SHARED_PG}. B (shared-pg-b) carries grafana
   # (flipped, slot 25) + powerdns/powerdns-admin (ready-to-adopt); C
   # (shared-pg-c) carries the Organization mesh (ready-to-adopt). Same edges as
-  # 16a: bp-cnpg (operator + CRDs), bp-reflector (hub-Secret push).
+  # 16a: bp-cnpg (operator + CRDs), bp-reflector (hub-Secret push),
+  # bp-external-secrets-stores (the role passwords, SEC-231).
   - slot: 16c
     name: bp-postgres-shared-b
-    depends_on: [bp-cnpg, bp-reflector]
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
     wave: W2.K1
   - slot: 16d
     name: bp-postgres-shared-c
-    depends_on: [bp-cnpg, bp-reflector]
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
     wave: W2.K1
   - slot: 17
     name: bp-valkey

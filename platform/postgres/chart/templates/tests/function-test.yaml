@@ -12,12 +12,14 @@ pg_isready. The script is POSIX sh: tests/postgres-render.sh refuses the string
 Three cases, decided at render time:
   - databases[] is empty: nothing to log in to; it passes with the reason
     "no databases declared".
-  - this is a replica side (bp-postgres.isReplicaSide): this region holds no
-    role Secret (templates/role-secrets.yaml does not render here), so the test
+  - this is a replica side (bp-postgres.isReplicaSide): this region births no
+    role password, and its role Secret exists only once the primary's value has
+    reached its store (templates/role-secrets.yaml, SEC-231), so the test
     reads no credential. pg_isready must report that the Cluster accepts
     connections.
   - otherwise it mounts the role Secret of the first declared database (the
-    Secret templates/role-secrets.yaml renders) and logs in as that database's
+    Secret the ExternalSecret of templates/role-secrets.yaml writes) and logs
+    in as that database's
     owner. When the server answers that it is in recovery (a demoted or standby
     copy), it passes with that reason. Otherwise it creates a table, inserts a
     row, reads it back and drops the table.
