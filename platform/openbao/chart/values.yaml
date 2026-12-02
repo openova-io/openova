@@ -272,7 +272,19 @@ kubernetesAuth:
 #             write the roles of ssh/, never the authority. Its public key is
 #             read without a token at GET /v1/ssh/public_key. Rendered with
 #             kubernetesAuth.enabled.
+#   db/       the database engine (SEC-290): one connection per CloudNativePG
+#             cluster, db/config/<ns>.<cluster>, and its static roles
+#             db/static-roles/<ns>.<sa>.<database> and dynamic roles
+#             db/roles/<ns>.<sa>.<database>.<mode>, all written by the binder
+#             Job of that cluster (platform/secrets-lib, openova.dbBinder),
+#             logged in as role db-binder (policy db-binder: its own
+#             namespace's names only). A pod reads its own service account's
+#             credentials at db/static-creds/<ns>.<sa>.* and
+#             db/creds/<ns>.<sa>.* (policy workload). With the key absent no
+#             mount, policy or role of the engine renders.
 engines:
+  db:
+    type: database
   mounted:
     type: kv
     options:

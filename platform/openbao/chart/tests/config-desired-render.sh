@@ -109,7 +109,7 @@ def check_scope(hcl):
     pc = caps(hcl)
     if not pc: out.append("C3 config-admin policy is empty / unparsable")
     for p, c in pc.items():
-        if p == "*" or (p.startswith(("secret", "sys/raw", "sys/seal", "sys/unseal", "sys/generate-root", "sys/rekey", "sys/storage", "auth/token", "sys/leases", "sys/mounts/")) and p not in ("sys/mounts/secret", "sys/mounts/mounted", "sys/mounts/transit", "sys/mounts/ssh", "auth/token/roles/*")):
+        if p == "*" or (p.startswith(("secret", "sys/raw", "sys/seal", "sys/unseal", "sys/generate-root", "sys/rekey", "sys/storage", "auth/token", "sys/leases", "sys/mounts/")) and p not in ("sys/mounts/secret", "sys/mounts/db", "sys/mounts/mounted", "sys/mounts/transit", "sys/mounts/ssh", "auth/token/roles/*")):
             out.append(f"C3 config-admin reaches forbidden path {p}")
         if "delete" in c: out.append(f"C3 config-admin may delete {p}")
         if not p.startswith(("sys/policies/acl/", "sys/policy/", "sys/auth", "sys/mounts", "auth/+/", "identity/oidc/", "transit/keys/", "auth/token/roles/", "ssh/roles/")):

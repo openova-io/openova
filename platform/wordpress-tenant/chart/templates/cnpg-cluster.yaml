@@ -112,7 +112,9 @@ spec:
       database: {{ .Values.database.cluster.database | quote }}
       owner: {{ .Values.database.cluster.owner | quote }}
       # SEC-213: in every mode the owner password is the store value of
-      # templates/generated-secrets.yaml, whose ExternalSecret writes this Secret.
+      # templates/generated-secrets.yaml, whose ExternalSecret writes this
+      # Secret. In one region the owner is declared login false (SEC-290,
+      # managed.roles below), so the Secret opens no session.
       secret:
         name: {{ include "bp-wordpress-tenant.appCredentialsSecret" . | quote }}
   {{- else }}
@@ -198,6 +200,29 @@ spec:
     storageClass: {{ . | quote }}
     {{- end }}
 
+  {{- if include "bp-wordpress-tenant.staticLogin" . }}
+  {{- $login := include "bp-wordpress-tenant.dbLogin" . | fromJson }}
+  # ── The roles of the database engine (SEC-290, one region) ──────────
+  # The owner stays the initdb owner with its Secret, which the operator
+  # needs (it sets the owner's password from it at every instance start),
+  # and is declared login false, so that Secret opens no session. WordPress
+  # logs in as <owner>_app: declared with login, member of the owner and NO
+  # passwordSecret, so the operator leaves its password alone and OpenBao
+  # sets and rotates it (db/static-creds, templates/db-credentials.yaml).
+  # The management role openbao_dbadmin is NOT here: the binder makes it as
+  # the superuser, outside managed.roles (variant C of spike SEC-280).
+  managed:
+    roles:
+      - name: {{ $login.owner | quote }}
+        ensure: present
+        login: false
+      - name: {{ $login.user | quote }}
+        ensure: present
+        login: true
+        inRoles:
+          - {{ $login.owner | quote }}
+  {{- end }}
+
   {{- if and $multi (ne ($mesh.enabled | toString) "false") }}
   # THIS member's own ClusterMesh global alias `<self>-mesh` (CNPG-managed,
   # selectorType rw). Peers stream from / to it; the zero-backend stubs for
@@ -208,7 +233,15 @@ spec:
         {{- include "openova.topology.cnpg.managedMeshService" (dict "name" $n.self "affinity" ($mesh.affinity | default "local") "labels" (printf "catalyst.openova.io/cnpg-pair: %s\ncatalyst.openova.io/role: replication-source" ((include "bp-wordpress-tenant.cnpgBase" .) | quote))) | nindent 8 }}
   {{- end }}
 
+  {{- if include "bp-wordpress-tenant.staticLogin" . }}
+  # SEC-290: no superuser login over the network, so no Secret of the
+  # namespace holds the password of a role that can log in. The binder runs
+  # as the superuser inside the primary instance (local socket); the operator
+  # removes the <cluster>-superuser Secret it generated.
+  enableSuperuserAccess: false
+  {{- else }}
   enableSuperuserAccess: true
+  {{- end }}
 
   monitoring:
     # Default false per docs/BLUEPRINT-AUTHORING.md §11.2 — operator

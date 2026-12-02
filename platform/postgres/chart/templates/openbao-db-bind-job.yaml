@@ -1,0 +1,23 @@
+{{- /*
+The database engine of OpenBao for this instance (SEC-290): the one binder of
+platform/secrets-lib (openova.dbBinder, templates/_db-binder.tpl) for the
+Cluster of this release, from `databaseCredentials` (values.yaml). It renders
+ConfigMap <instance>-openbao-db-roles, the binder's identity
+<release>-openbao-db-binder and Job openbao-db-bind-<hash>; with no entry it
+renders nothing, which is the default and every kit slot today.
+
+One region only: the static roles of a pair across regions need one owner at a
+time and the users a region issued need an owner after a switch (spike
+SEC-280, points 6 and 7), which is SEC-291, so an entry on an install of
+several regions fails the render instead of binding one half. Each static role
+must be declared in this Cluster's managed.roles with login and no
+passwordSecret, and the instance's namespace must admit the OpenBao server
+pods on port 5432 (neither is rendered here: SEC-291 wires the consumers).
+*/ -}}
+{{- $dc := .Values.databaseCredentials | default dict -}}
+{{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (or $dc.static $dc.dynamic) }}
+{{- if include "bp-postgres.activeHotStandby" . }}
+{{- fail "bp-postgres: databaseCredentials binds one region only (SEC-290); the engine of an instance across regions is SEC-291, so leave the list empty on a multi-region install" }}
+{{- end }}
+{{- include "openova.dbBinder" (dict "ctx" . "cluster" (include "bp-postgres.instanceName" .) "namespace" (include "bp-postgres.namespace" .) "static" ($dc.static | default list) "dynamic" ($dc.dynamic | default list)) }}
+{{- end }}

@@ -15,8 +15,11 @@
 #       in the container that reads it, and run as the service account the
 #       mounted copy is written for;
 #   D3  the SecretProviderClass (provider openbao, role workload, audience
-#       openbao, no secretObjects) reads object db-password at exactly the
-#       path the library's birth Job copies the value to;
+#       openbao, no secretObjects) reads object db-password: in one region
+#       (SEC-290) at db/static-creds/<ns>.<service account>.<database>, the
+#       static role of the database engine, and no birth Job copies the
+#       owner's password; in two regions at exactly the path the library's
+#       birth Job copies the value to;
 #   D4  the ExternalSecret of the value carries register id
 #       wordpress-db-owner and writes the kubernetes.io/basic-auth Secret
 #       (username the owner, password the value) that the CNPG Cluster names
@@ -30,9 +33,11 @@
 #       the replica renders no seed and no PushSecret, a birth Job that only
 #       copies, and reads the same store key as the primary;
 #   D8  two Applications in one namespace never share a value, a
-#       SecretProviderClass or a birth identity;
-#   D9  database.ownerPassword.epoch=2 moves the store key and the mounted
-#       path to e2 and changes the pod template (the pods roll).
+#       SecretProviderClass, a birth identity or a database binder (SEC-290);
+#   D9  database.ownerPassword.epoch=2 moves the store key to e2; in one
+#       region the class and the pod template stay (no pod reads the owner's
+#       password, SEC-290), in two regions the mounted path moves to e2 and
+#       the pod template changes (the pods roll).
 #
 # Every expected value is written here, not read from the render under test.
 #
@@ -56,6 +61,7 @@ TWO=(--set openova.topology.mode=active-hot-standby --set database.topology.prom
 helm template wp . "${COMMON[@]}" > "$TMP/one.yaml"
 helm template wp . "${COMMON[@]}" --set database.ownerPassword.epoch=2 > "$TMP/one-e2.yaml"
 helm template blog-rtz-a . "${COMMON[@]}" "${TWO[@]}" --set "openova.topology.self=$A" --set "openova.topology.primary=$A" --set "openova.topology.peers={$B}" > "$TMP/a.yaml"
+helm template blog-rtz-a . "${COMMON[@]}" "${TWO[@]}" --set "openova.topology.self=$A" --set "openova.topology.primary=$A" --set "openova.topology.peers={$B}" --set database.ownerPassword.epoch=2 > "$TMP/a-e2.yaml"
 helm template blog-rtz-b . "${COMMON[@]}" "${TWO[@]}" --set "openova.topology.self=$B" --set "openova.topology.primary=$A" --set "openova.topology.peers={$A}" > "$TMP/b.yaml"
 helm template blog-a . "${COMMON[@]}" --set openova.application.name=blog-a > "$TMP/pa.yaml"
 helm template blog-b . "${COMMON[@]}" --set openova.application.name=blog-b > "$TMP/pb.yaml"
@@ -117,22 +123,26 @@ obj() {  # $1 file $2 name: the objects of the class, one line
 copyline() {  # $1 file: the plan lines of the birth Job that copy a Secret
   lines "$1" '[select(.kind == "ConfigMap" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib" and (.data.plan | test("/etc/secrets-birth/")))] | .[].data.plan' /etc/secrets-birth/
 }
-d3() {  # $1 label $2 file $3 class $4 path under mounted/
+d3() {  # $1 label $2 file $3 class $4 secret path $5 the birth Job's copy line, or empty for none
   local s o c
   s="$(spc "$2" "$3")"
   o="$(obj "$2" "$3")"
   c="$(copyline "$2")"
   if [ "$s" = "openbao workload openbao false" ] \
-    && [ "$o" = '[{"objectName":"db-password","secretPath":"mounted/data/'"$4"'","secretKey":"password"}]' ] \
-    && [ "$c" = "$4 0 0 /etc/secrets-birth/copy-0/password self" ]; then
-    pass "D3 $1: class $3 reads mounted/data/$4, the birth Job copies there"
+    && [ "$o" = '[{"objectName":"db-password","secretPath":"'"$4"'","secretKey":"password"}]' ] \
+    && [ "$c" = "$5" ]; then
+    pass "D3 $1: class $3 reads $4; the birth Job's copy: ${5:-none}"
   else
-    fail "D3 $1: class '$s', objects $o, copy plan '$c' (want path $4)"
+    fail "D3 $1: class '$s', objects $o, copy plan '$c' (want path $4, copy '$5')"
   fi
 }
-d3 one "$TMP/one.yaml" wp-bp-wordpress-tenant-db-password acme/sa/wp-bp-wordpress-tenant/wordpress-db-app-credentials/e1
-d3 a "$TMP/a.yaml" blog-bp-wordpress-tenant-db-password acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1
-d3 b "$TMP/b.yaml" blog-bp-wordpress-tenant-db-password acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1
+# One region (SEC-290): the static role's password of the database engine; no
+# copy of the owner's password is written for the pods.
+d3 one "$TMP/one.yaml" wp-bp-wordpress-tenant-db-password db/static-creds/acme.wp-bp-wordpress-tenant.wordpress ""
+d3 a "$TMP/a.yaml" blog-bp-wordpress-tenant-db-password mounted/data/acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1 \
+  "acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1 0 0 /etc/secrets-birth/copy-0/password self"
+d3 b "$TMP/b.yaml" blog-bp-wordpress-tenant-db-password mounted/data/acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1 \
+  "acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e1 0 0 /etc/secrets-birth/copy-0/password self"
 
 # D4 — the register id, the operator's Secret and the Cluster's reference.
 es() {  # $1 file $2 name
@@ -192,30 +202,57 @@ else
   fail "D6 envFrom '$cm', ConfigMap data '$fv', oidc-config reads the file: $oc, admin-user reads the file: $au"
 fi
 
-# D8 — two Applications in one namespace.
-names() {  # $1 file: the value, class, seed Role and birth Jobs, sorted
-  e "$1" 'select((.kind == "ExternalSecret" or .kind == "SecretProviderClass" or .kind == "Role" or .kind == "Job") and (.metadata.name | test("app-credentials|db-password|secrets-"))) | .kind + "/" + .metadata.name' | sort
+# D8 — two Applications in one namespace: the value, class, birth and seed
+# identity and Jobs, and the database engine's binder (SEC-290), by name.
+names() {  # $1 file: kind/name, sorted
+  e "$1" 'select((.kind == "ExternalSecret" or .kind == "SecretProviderClass" or .kind == "Role" or .kind == "RoleBinding" or .kind == "ServiceAccount" or .kind == "Job" or .kind == "ConfigMap" or .kind == "NetworkPolicy") and (.metadata.name | test("app-credentials|db-password|secrets-|openbao-db"))) | .kind + "/" + .metadata.name' | LC_ALL=C sort
 }
 na="$(names "$TMP/pa.yaml")"; nb="$(names "$TMP/pb.yaml")"
-shared="$(comm -12 <(printf '%s\n' "$na") <(printf '%s\n' "$nb"))"
-if grep -qx 'ExternalSecret/blog-a-db-app-credentials' <<<"$na" && grep -qx 'ExternalSecret/blog-b-db-app-credentials' <<<"$nb" \
-  && [ "$(printf '%s\n' "$na" | grep -c .)" = 5 ] && [ "$(printf '%s\n' "$nb" | grep -c .)" = 5 ] && [ -z "$shared" ]; then
-  pass "D8 blog-a and blog-b share no value, class or birth identity ($(printf '%s\n' "$na" | grep -c .) objects each)"
+shared="$(LC_ALL=C comm -12 <(printf '%s\n' "$na") <(printf '%s\n' "$nb"))"
+want_na='ConfigMap/blog-a-bp-wordpress-tenant-db-password-file
+ConfigMap/blog-a-db-openbao-db-roles
+ConfigMap/openbao-db-bind-<hash>
+ConfigMap/secrets-seed-<hash>
+ExternalSecret/blog-a-db-app-credentials
+Job/openbao-db-bind-<hash>
+Job/secrets-seed-<hash>
+NetworkPolicy/blog-a-db-allow-openbao-db-engine
+Role/blog-a-openbao-db-binder
+Role/blog-a-secrets-birth-seed
+RoleBinding/blog-a-openbao-db-binder
+RoleBinding/blog-a-secrets-birth-seed
+SecretProviderClass/blog-a-bp-wordpress-tenant-db-password
+ServiceAccount/blog-a-openbao-db-binder
+ServiceAccount/blog-a-secrets-birth'
+got_na="$(printf '%s\n' "$na" | sed 's/-[0-9a-f]\{10\}$/-<hash>/' | LC_ALL=C sort)"
+if [ "$got_na" = "$want_na" ] && grep -qx 'ExternalSecret/blog-b-db-app-credentials' <<<"$nb" \
+  && [ "$(printf '%s\n' "$nb" | grep -c .)" = 15 ] && [ -z "$shared" ]; then
+  pass "D8 blog-a and blog-b share no value, class, birth identity or database binder (15 objects each)"
 else
-  fail "D8 shared: '$shared'; blog-a: $(printf '%s ' $na)"
+  fail "D8 shared: '$shared'; blog-a: $(printf '%s ' $got_na)"
 fi
 
-# D9 — an epoch raise moves the key and the path and rolls the pods.
+# D9 — an epoch raise moves the owner's key. In one region (SEC-290) no pod
+# reads the owner's password: the class and the pod template stay. In
+# several regions the mounted copy moves to e2 and the pods roll.
 e2="$(es "$TMP/one-e2.yaml" wordpress-db-app-credentials | awk '{print $NF}')"
+o1="$(obj "$TMP/one.yaml" wp-bp-wordpress-tenant-db-password)"
 o2="$(obj "$TMP/one-e2.yaml" wp-bp-wordpress-tenant-db-password)"
 c1="$(q "$TMP/one.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
 c2="$(q "$TMP/one-e2.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
-if [ "$e2" = "openova/apps/acme/wordpress-db-app-credentials/e2" ] \
-  && [ "$o2" = '[{"objectName":"db-password","secretPath":"mounted/data/acme/sa/wp-bp-wordpress-tenant/wordpress-db-app-credentials/e2","secretKey":"password"}]' ] \
-  && [ -n "$c1" ] && [ "$c1" != null ] && [ "$c1" != "$c2" ]; then
-  pass "D9 epoch 2: store key and mounted path at e2, the pod template changes"
+ea2="$(es "$TMP/a-e2.yaml" blog-db-app-credentials | awk '{print $NF}')"
+oa2="$(obj "$TMP/a-e2.yaml" blog-bp-wordpress-tenant-db-password)"
+ca1="$(q "$TMP/a.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
+ca2="$(q "$TMP/a-e2.yaml" '[select(.kind == "Deployment")] | .[0].spec.template.metadata.annotations["checksum/db-password"]')"
+if [ "$e2" = "openova/apps/acme/wordpress-db-app-credentials/e2" ] && [ "$o2" = "$o1" ] \
+  && [ "$o2" = '[{"objectName":"db-password","secretPath":"db/static-creds/acme.wp-bp-wordpress-tenant.wordpress","secretKey":"password"}]' ] \
+  && [ -n "$c1" ] && [ "$c1" != null ] && [ "$c1" = "$c2" ] \
+  && [ "$ea2" = "openova/apps/acme/blog-db-app-credentials/e2" ] \
+  && [ "$oa2" = '[{"objectName":"db-password","secretPath":"mounted/data/acme/sa/blog-bp-wordpress-tenant/blog-db-app-credentials/e2","secretKey":"password"}]' ] \
+  && [ -n "$ca1" ] && [ "$ca1" != null ] && [ "$ca1" != "$ca2" ]; then
+  pass "D9 epoch 2: the owner's key at e2; one region keeps class and pods, two regions move the copy to e2 and roll"
 else
-  fail "D9 epoch 2: key '$e2', objects $o2, checksum '$c1' -> '$c2'"
+  fail "D9 epoch 2: one region key '$e2', objects $o2, checksum '$c1' -> '$c2'; region a key '$ea2', objects $oa2, checksum '$ca1' -> '$ca2'"
 fi
 
 if [ "$fails" -ne 0 ]; then echo "FAIL: bp-wordpress-tenant database password ($fails)"; exit 1; fi

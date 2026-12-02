@@ -7,7 +7,8 @@
 # desired state (region A of a two-region registry):
 #
 #   I1  tick 1 applies EVERY manifest op; the jwt mount and the secrets mounts
-#       secret, mounted and transit (SEC-190) and ssh (SEC-310) are enabled once;
+#       secret, mounted and transit (SEC-190), ssh (SEC-310) and db (SEC-290)
+#       are enabled once;
 #   I2  tick 2 is idempotent: no auth or secrets mount is re-enabled, the
 #       stored state is byte-identical to tick 1, the login token is reused
 #       (one login);
@@ -146,11 +147,11 @@ smounts = [o[1] for o in man if o[0] == "secrets-mount"]
 assert set(s["state"]) == writes, (sorted(writes - set(s["state"])), sorted(set(s["state"]) - writes))
 assert mounts <= set(s["mounts"]), s["mounts"]
 assert [l for l in s["log"] if l[0] == "mount"] == [["mount", "sys/auth/" + m[:-1]] for m in sorted(mounts)], s["log"]
-assert smounts == ["sys/mounts/secret", "sys/mounts/mounted", "sys/mounts/ssh", "sys/mounts/transit"], smounts
+assert smounts == ["sys/mounts/secret", "sys/mounts/db", "sys/mounts/mounted", "sys/mounts/ssh", "sys/mounts/transit"], smounts
 assert "secret/" in s["smounts"], s["smounts"]
 assert [l for l in s["log"] if l[0] == "smount"] == [["smount", m] for m in smounts], s["log"]
 PYEOF
-  then pass "I1 tick 1 applies all ${OPS} ops (auth mount and the four secrets mounts enabled once)"; else bad "I1 tick 1 did not apply the full desired state"; fi
+  then pass "I1 tick 1 applies all ${OPS} ops (auth mount and the five secrets mounts enabled once)"; else bad "I1 tick 1 did not apply the full desired state"; fi
 else bad "I1 tick 1 did not converge"; fi
 ctl '{}'
 if run "$TMP/desired-up" 2; then
@@ -162,7 +163,7 @@ assert s1["state"] == s2["state"], "state differs after a second tick"
 assert s1["mounts"] == s2["mounts"]
 assert sum(1 for l in s2["log"] if l[0] == "mount") == sum(1 for l in s1["log"] if l[0] == "mount"), "a mount was re-enabled"
 assert s1["smounts"] == s2["smounts"]
-assert sum(1 for l in s2["log"] if l[0] == "smount") == sum(1 for l in s1["log"] if l[0] == "smount") == 4, "a secrets mount was re-enabled"
+assert sum(1 for l in s2["log"] if l[0] == "smount") == sum(1 for l in s1["log"] if l[0] == "smount") == 5, "a secrets mount was re-enabled"
 assert sum(1 for l in s2["log"] if l[0] == "login") == 1, "token not reused across ticks"
 assert sum(1 for l in s2["log"] if l[0] == "write") == 2 * sum(1 for l in s1["log"] if l[0] == "write")
 PYEOF

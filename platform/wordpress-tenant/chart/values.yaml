@@ -215,10 +215,13 @@ database:
   # One value of the secret store through platform/secrets-lib, named after
   # the database (`<cnpgClusterName>-app-credentials`, or
   # topology.sharedSecrets.appCredentials): its ExternalSecret writes the
-  # Secret the CNPG Cluster reads, and the WordPress pods and Jobs mount a
-  # copy as /var/run/secrets/openova/db-password. Raising the epoch writes a
-  # new value at a new path and rolls the pods; rotating the password of an
-  # installed Application is not part of SEC-213.
+  # Secret the CNPG Cluster reads. In one region (SEC-290) the owner is
+  # declared login false and the WordPress pods and Jobs log in as the static
+  # role <owner>_app of the database engine, whose password OpenBao sets and
+  # rotates every 720h and they mount as /var/run/secrets/openova/db-password
+  # (templates/db-credentials.yaml); in several regions they mount a copy of
+  # the owner's password there (SEC-213). Raising the epoch writes a new
+  # owner value at a new path (and, in several regions, rolls the pods).
   ownerPassword:
     epoch: 1
   # ─── Multi-region DB knobs (ADR-0015 D2) ─────────────────────────────
@@ -610,6 +613,20 @@ ingress:
 # on :443 so WordPress can fetch the `openid-connect-generic` plugin
 # zip + theme from wordpress.org during initContainer boot; the
 # cluster's egress-gateway enforces destination policy globally.
+# ─── Database credentials from OpenBao (SEC-290) ───────────────────────
+# One region renders the binder of the database engine for this release's
+# CNPG Cluster (platform/secrets-lib openova.dbBinder,
+# templates/db-credentials.yaml): the static role <owner>_app the WordPress
+# pods and Jobs log in as, and the dynamic roles listed here, each
+# {serviceAccount, database, mode (ro|rw), ttl (default 1h, at most 24h)}: a
+# pod of serviceAccount in this namespace reads a user at
+# db/creds/<namespace>.<serviceAccount>.<database>.<mode>, a member of group
+# role <database>_<mode> (read, or read and write, on schema public). Several
+# regions take no entry (SEC-291 owns the engine across regions); a list
+# there fails the render.
+databaseCredentials:
+  dynamic: []
+
 networkPolicy:
   enabled: true
   ingress:

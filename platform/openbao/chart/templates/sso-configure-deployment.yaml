@@ -58,8 +58,10 @@ worked. (#3150)
 {{- /* SEC-190: the baseline of every OIDC login (sso-operator-read) reads and
 lists, but no value: no secret of the kv mount or of mounted/, nothing of
 transit/ (the state key is exportable). Denies add up across policies, and an
-exact path of another policy (tofu-state-backup) still wins over the glob. */ -}}
-{{- $readPolicySSO := dict "policy" (printf "path \"*\" { capabilities = [\"read\",\"list\"] }\npath \"%s/data/*\" { capabilities = [\"deny\"] }\npath \"mounted/data/*\" { capabilities = [\"deny\"] }\npath \"transit/*\" { capabilities = [\"deny\"] }\n" $kvSSO) | toJson -}}
+exact path of another policy (tofu-state-backup) still wins over the glob.
+SEC-290: nothing of db/ either, where a read of db/creds/ makes a database
+user and a read of db/static-creds/ returns a role's password. */ -}}
+{{- $readPolicySSO := dict "policy" (printf "path \"*\" { capabilities = [\"read\",\"list\"] }\npath \"%s/data/*\" { capabilities = [\"deny\"] }\npath \"mounted/data/*\" { capabilities = [\"deny\"] }\npath \"transit/*\" { capabilities = [\"deny\"] }\npath \"db/*\" { capabilities = [\"deny\"] }\n" $kvSSO) | toJson -}}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

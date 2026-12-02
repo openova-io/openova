@@ -33,18 +33,21 @@ import (
 //  3. each such pod mounts the password as the file db-password of a CSI
 //     volume (driver secrets-store.csi.k8s.io) in its wordpress container:
 //     the volume's SecretProviderClass has provider openbao, role workload,
-//     no secretObjects, and the object db-password at a path below
-//     mounted/data/<namespace>/sa/<the pod's service account>/;
+//     no secretObjects, and the object db-password at the path of a static
+//     role of OpenBao's database engine for the pod's own service account,
+//     db/static-creds/<namespace>.<the pod's service account>.<database>
+//     (SEC-290; whether that password works and rotates is SEC-G13's);
 //  4. a Ready pod serves the page: its readiness path, with the Host header
 //     of its probe, answers HTTP 200 with a WordPress page, read inside the
 //     container (the page comes from the database, so the mounted password
 //     opened it);
-//  5. one Secret of the namespace holds the password, the one the CNPG
-//     Cluster of the release names as its owner password, and the register
-//     at RepoRoot matches it with entry wordpress-db-owner of class U and
-//     removal SEC-290 (namespace <organization>). The password is the content
-//     of the mounted file; it is compared inside the check and never written
-//     to the evidence.
+//  5. one Secret of the namespace holds the database owner's password: the
+//     Secret the CNPG Cluster of the release names as its owner password
+//     holds the Cluster's owner as username and a password that no other
+//     Secret of the namespace holds, and the register at RepoRoot matches it
+//     with entry wordpress-db-owner of class U and removal SEC-291 (namespace
+//     <organization>). The password is compared inside the check and never
+//     written to the evidence.
 //
 // Then it removes the Organization, also when a step failed. The Organization
 // controller deletes its namespace with every object of the Application.
@@ -60,7 +63,7 @@ const (
 	secAppWP        = "wordpress"
 	secAppObject    = "db-password"
 	secAppEntry     = "wordpress-db-owner"
-	secAppRemoval   = "SEC-290"
+	secAppRemoval   = "SEC-291"
 	secAppCSIDriver = "secrets-store.csi.k8s.io"
 	secAppRegister  = "scripts/secret-guard-baselines/secret-object-register.yaml"
 	secAppAppLabel  = "catalyst.openova.io/app"
@@ -119,6 +122,7 @@ type secAppCtr struct {
 	Name string `json:"name"`
 	Env  []struct {
 		Name      string `json:"name"`
+		Value     string `json:"value"`
 		ValueFrom *struct {
 			SecretKeyRef *struct {
 				Name string `json:"name"`
@@ -174,6 +178,7 @@ type secAppState struct {
 	rels     []string
 	pods     []secAppPod
 	files    map[string]string // pod name -> path of the mounted file db-password
+	paths    map[string]string // pod name -> the secretPath of object db-password
 	clusters []string
 }
 
@@ -190,7 +195,7 @@ func (c secAppCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		n++
 		return checkStep(rec, secAppID, n, name, fn)
 	}
-	st := &secAppState{files: map[string]string{}}
+	st := &secAppState{files: map[string]string{}, paths: map[string]string{}}
 	tried := false
 	ready := step("an Application "+secAppName+" of "+secAppBlueprint+" is Ready in Organization "+secAppOrg+", singleton in region "+region.ID, func(ev Evidence) error {
 		ev["organization"], ev["application"], ev["blueprint"], ev["region"] = secAppOrg, secAppName, secAppBlueprint, region.ID
@@ -201,12 +206,12 @@ func (c secAppCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		return c.install(ctx, cc, secAppOrg, secAppBlueprint, secAppName, nil)
 	})
 	found := ready && step("the WordPress pods of "+secAppName+" take no value from a Secret (no secretKeyRef, no envFrom secretRef) in region "+region.ID, func(ev Evidence) error {
-		if err := c.findPods(ctx, region, st, ev); err != nil {
+		if err := c.findPods(ctx, region, secAppOrg, secAppName, st, ev); err != nil {
 			return err
 		}
 		return secAppNoSecretRefs(st.pods, ev)
 	})
-	mounted := found && step("each WordPress pod reads the database password as the file "+secAppObject+" of a CSI volume of provider openbao with no secretObjects, below its own service account's path", func(ev Evidence) error {
+	mounted := found && step("each WordPress pod reads the database password as the file "+secAppObject+" of a CSI volume of provider openbao with no secretObjects, at the static role path of its own service account", func(ev Evidence) error {
 		return c.mounts(ctx, region, st, ev)
 	})
 	if found {
@@ -215,7 +220,7 @@ func (c secAppCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		})
 	}
 	if mounted {
-		step("one Secret of the namespace holds the database password, the one the database operator reads, and register entry "+secAppEntry+" (class U, removal "+secAppRemoval+") matches it", func(ev Evidence) error {
+		step("one Secret of the namespace holds the database owner's password, the one the database operator reads, and register entry "+secAppEntry+" (class U, removal "+secAppRemoval+") matches it", func(ev Evidence) error {
 			return c.oneSecret(ctx, region, cc.RepoRoot, st, ev)
 		})
 	}
@@ -232,8 +237,8 @@ func (c secAppCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 
 // findPods reads the Application's HelmReleases and the running pods of
 // their releases that have a WordPress container.
-func (c secAppCheck) findPods(ctx context.Context, region kube.Region, st *secAppState, ev Evidence) error {
-	out, err := c.kubectl(region, ctx, nil, "-n", secAppOrg, "get", "helmreleases.helm.toolkit.fluxcd.io", "-l", secAppAppLabel+"="+secAppName, "-o", "json")
+func (c secAppCheck) findPods(ctx context.Context, region kube.Region, org, app string, st *secAppState, ev Evidence) error {
+	out, err := c.kubectl(region, ctx, nil, "-n", org, "get", "helmreleases.helm.toolkit.fluxcd.io", "-l", secAppAppLabel+"="+app, "-o", "json")
 	if err != nil {
 		return err
 	}
@@ -247,15 +252,15 @@ func (c secAppCheck) findPods(ctx context.Context, region kube.Region, st *secAp
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(out, &hrs); err != nil {
-		return fmt.Errorf("the HelmReleases of %s are not JSON: %v", secAppName, err)
+		return fmt.Errorf("the HelmReleases of %s are not JSON: %v", app, err)
 	}
 	if len(hrs.Items) == 0 {
-		return fmt.Errorf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, secAppName, secAppOrg)
+		return fmt.Errorf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, app, org)
 	}
 	for _, h := range hrs.Items {
 		ns, rel := nonEmpty(h.Spec.TargetNamespace, h.Metadata.Namespace), nonEmpty(h.Spec.ReleaseName, h.Metadata.Name)
 		if st.ns != "" && ns != st.ns {
-			return fmt.Errorf("the HelmReleases of %s install into %s and %s", secAppName, st.ns, ns)
+			return fmt.Errorf("the HelmReleases of %s install into %s and %s", app, st.ns, ns)
 		}
 		st.ns = ns
 		st.rels = append(st.rels, rel)
@@ -348,17 +353,20 @@ func (c secAppCheck) mounts(ctx context.Context, region kube.Region, st *secAppS
 			return fmt.Errorf("the SecretProviderClass %s is not JSON: %v", spc, err)
 		}
 		path := secAppObjectPath(class.Spec.Parameters["objects"], secAppObject)
-		want := "mounted/data/" + st.ns + "/sa/" + p.Spec.ServiceAccountName + "/"
+		// SEC-290: the static role of the pod's own service account,
+		// db/static-creds/<namespace>.<service account>.<database>.
+		want := "db/static-creds/" + st.ns + "." + p.Spec.ServiceAccountName + "."
 		seen = append(seen, p.Metadata.Name+" "+spc+" "+path)
 		switch {
 		case class.Spec.Provider != "openbao" || class.Spec.Parameters["roleName"] != "workload":
 			return fmt.Errorf("the SecretProviderClass %s has provider %q and role %q, not openbao and workload", spc, class.Spec.Provider, class.Spec.Parameters["roleName"])
 		case len(class.Spec.SecretObjects) > 0:
 			return fmt.Errorf("the SecretProviderClass %s sets secretObjects: the driver would make a Secret of the value", spc)
-		case p.Spec.ServiceAccountName == "" || !strings.HasPrefix(path, want) || len(path) == len(want):
-			return fmt.Errorf("the SecretProviderClass %s reads object %s at %q, not below %s", spc, secAppObject, path, want)
+		case p.Spec.ServiceAccountName == "" || !strings.HasPrefix(path, want) || !secDBName.MatchString(strings.TrimPrefix(path, want)):
+			return fmt.Errorf("the SecretProviderClass %s reads object %s at %q, not %s<database>", spc, secAppObject, path, want)
 		}
 		st.files[p.Metadata.Name] = strings.TrimSuffix(mount, "/") + "/" + secAppObject
+		st.paths[p.Metadata.Name] = path
 	}
 	ev["classes"] = seen
 	return nil
@@ -442,24 +450,15 @@ func (c secAppCheck) page(ctx context.Context, region kube.Region, st *secAppSta
 	return errors.New("no WordPress pod of the Application is Ready")
 }
 
-// oneSecret compares the mounted password with every Secret of the namespace
-// and the owner Secret of the release's CNPG Cluster with the register.
+// oneSecret reads the owner Secret of the release's CNPG Cluster: it holds the
+// Cluster's owner as username and a password that no other Secret of the
+// namespace holds, and the register matches it.
 func (c secAppCheck) oneSecret(ctx context.Context, region kube.Region, root string, st *secAppState, ev Evidence) error {
-	p := st.pods[0]
-	out, err := c.kubectl(region, ctx, nil, "-n", st.ns, "exec", p.Metadata.Name, "-c", secAppWP, "--", "cat", st.files[p.Metadata.Name])
+	owner, role, err := c.ownerSecret(ctx, region, st, ev)
 	if err != nil {
 		return err
 	}
-	password := strings.TrimRight(string(out), "\r\n")
-	ev["file"], ev["file_bytes"] = st.files[p.Metadata.Name], len(password)
-	if password == "" {
-		return fmt.Errorf("the mounted file %s of pod %s is empty: nothing was measured", st.files[p.Metadata.Name], p.Metadata.Name)
-	}
-	owner, err := c.ownerSecret(ctx, region, st, ev)
-	if err != nil {
-		return err
-	}
-	out, err = c.kubectl(region, ctx, nil, "-n", st.ns, "get", "secrets", "-o", "json")
+	out, err := c.kubectl(region, ctx, nil, "-n", st.ns, "get", "secrets", "-o", "json")
 	if err != nil {
 		return err
 	}
@@ -472,33 +471,52 @@ func (c secAppCheck) oneSecret(ctx context.Context, region kube.Region, root str
 	if err := json.Unmarshal(out, &list); err != nil {
 		return fmt.Errorf("the Secrets of namespace %s are not JSON: %v", st.ns, err)
 	}
-	holders := []string{}
+	decoded := map[string]map[string]string{}
 	for _, s := range list.Items {
+		decoded[s.Metadata.Name] = map[string]string{}
 		for k, v := range s.Data {
 			raw, err := base64.StdEncoding.DecodeString(v)
 			if err != nil {
 				return fmt.Errorf("the Secret %s key %s is not base64: %v", s.Metadata.Name, k, err)
 			}
-			if strings.Contains(string(raw), password) {
-				holders = append(holders, s.Metadata.Name)
+			decoded[s.Metadata.Name][k] = string(raw)
+		}
+	}
+	ev["secrets_read"], ev["owner_secret"], ev["owner"] = len(list.Items), owner, role
+	data, ok := decoded[owner]
+	switch {
+	case !ok:
+		return fmt.Errorf("the owner Secret %s of the database operator is not in namespace %s", owner, st.ns)
+	case data["username"] != role || data["password"] == "":
+		return fmt.Errorf("the owner Secret %s holds username %q and a password of %d characters; want the owner %s and a password", owner, data["username"], len(data["password"]), role)
+	}
+	holders := []string{}
+	for name, keys := range decoded {
+		for _, v := range keys {
+			if strings.Contains(v, data["password"]) {
+				holders = append(holders, name)
 				break
 			}
 		}
 	}
 	sort.Strings(holders)
-	ev["secrets_read"], ev["holders"], ev["owner_secret"] = len(list.Items), holders, owner
+	ev["holders"] = holders
 	if len(holders) != 1 || holders[0] != owner {
-		return fmt.Errorf("the database password is in the Secrets %v; want exactly the owner Secret %s of the database operator", holders, owner)
+		return fmt.Errorf("the owner's password is in the Secrets %v; want exactly the owner Secret %s of the database operator", holders, owner)
 	}
 	return secAppRegistered(root, owner, ev)
 }
 
 // ownerSecret is the Secret that the CNPG Cluster of the release names in
-// spec.bootstrap (initdb or pg_basebackup).
-func (c secAppCheck) ownerSecret(ctx context.Context, region kube.Region, st *secAppState, ev Evidence) (string, error) {
+// spec.bootstrap (initdb or pg_basebackup), and the owner role named there.
+func (c secAppCheck) ownerSecret(ctx context.Context, region kube.Region, st *secAppState, ev Evidence) (string, string, error) {
 	out, err := c.kubectl(region, ctx, nil, "-n", st.ns, "get", "clusters.postgresql.cnpg.io", "-o", "json")
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	type boot struct {
+		Owner  string                 `json:"owner"`
+		Secret *struct{ Name string } `json:"secret"`
 	}
 	var list struct {
 		Items []struct {
@@ -508,20 +526,16 @@ func (c secAppCheck) ownerSecret(ctx context.Context, region kube.Region, st *se
 			} `json:"metadata"`
 			Spec struct {
 				Bootstrap struct {
-					InitDB *struct {
-						Secret *struct{ Name string } `json:"secret"`
-					} `json:"initdb"`
-					PGBaseBackup *struct {
-						Secret *struct{ Name string } `json:"secret"`
-					} `json:"pg_basebackup"`
+					InitDB       *boot `json:"initdb"`
+					PGBaseBackup *boot `json:"pg_basebackup"`
 				} `json:"bootstrap"`
 			} `json:"spec"`
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
-		return "", fmt.Errorf("the CNPG Clusters of namespace %s are not JSON: %v", st.ns, err)
+		return "", "", fmt.Errorf("the CNPG Clusters of namespace %s are not JSON: %v", st.ns, err)
 	}
-	names := []string{}
+	names, owners := []string{}, []string{}
 	for _, cl := range list.Items {
 		if rel := cl.Metadata.Labels["app.kubernetes.io/instance"]; rel == "" || !slices.Contains(st.rels, rel) {
 			continue
@@ -529,19 +543,19 @@ func (c secAppCheck) ownerSecret(ctx context.Context, region kube.Region, st *se
 		b := cl.Spec.Bootstrap
 		switch {
 		case b.InitDB != nil && b.InitDB.Secret != nil && b.InitDB.Secret.Name != "":
-			names = append(names, b.InitDB.Secret.Name)
+			names, owners = append(names, b.InitDB.Secret.Name), append(owners, b.InitDB.Owner)
 		case b.PGBaseBackup != nil && b.PGBaseBackup.Secret != nil && b.PGBaseBackup.Secret.Name != "":
-			names = append(names, b.PGBaseBackup.Secret.Name)
+			names, owners = append(names, b.PGBaseBackup.Secret.Name), append(owners, b.PGBaseBackup.Owner)
 		default:
-			return "", fmt.Errorf("the CNPG Cluster %s names no owner Secret in spec.bootstrap", cl.Metadata.Name)
+			return "", "", fmt.Errorf("the CNPG Cluster %s names no owner Secret in spec.bootstrap", cl.Metadata.Name)
 		}
 		st.clusters = append(st.clusters, cl.Metadata.Name)
 	}
 	ev["clusters"] = st.clusters
 	if len(names) != 1 {
-		return "", fmt.Errorf("the releases %v have %d CNPG Cluster(s) with an owner Secret (%v), want 1", st.rels, len(names), names)
+		return "", "", fmt.Errorf("the releases %v have %d CNPG Cluster(s) with an owner Secret (%v), want 1", st.rels, len(names), names)
 	}
-	return names[0], nil
+	return names[0], owners[0], nil
 }
 
 // secAppRegistered reads entry wordpress-db-owner of the register at root
