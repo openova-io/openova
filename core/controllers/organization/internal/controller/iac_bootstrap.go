@@ -1,5 +1,6 @@
-// iac_bootstrap.go — organization-controller hook that codifies the
-// ADR-0009 per-Org IaC repo bootstrap (G117.3 / W2.C3).
+// iac_bootstrap.go — organization-controller hook that runs the per-Org
+// Gitea Org + robot bootstrap (G117.3 / W2.C3). Since ADR-0021 (CTL-250)
+// it creates no `iac` repository; status.iacBootstrap.repoURL stays empty.
 //
 // The controller's Reconcile loop calls reconcileIacBootstrap immediately
 // after the Gitea Org + repo ensure steps and before the vCluster manifest
@@ -9,7 +10,7 @@
 //
 // Failure semantics:
 //
-//   - Hard failure (Gitea unreachable, branch-protection rejected) ->
+//   - Hard failure (Gitea unreachable, robot or token rejected) ->
 //     Reconcile returns a 30s requeue with the IacBootstrap status
 //     phase=Failed and the lastError populated. The Organization's
 //     Ready=True condition is NOT downgraded — vCluster + Keycloak
@@ -83,20 +84,17 @@ func (r *Reconciler) reconcileIacBootstrap(ctx context.Context, org *orgapi.Orga
 
 	result, err := iacbootstrap.Bootstrap(ctx, r.IacBootstrapGitea, r.IacBootstrapTokens, in)
 	if err != nil {
-		// Failure: keep any prior repoURL on the CR (let operators
-		// follow the link even when the controller is mid-flight) but
-		// flip state=Failed + populate lastError.
+		// Failure: keep any prior robot name on the CR but flip
+		// state=Failed + populate lastError.
 		prior := org.Status.IacBootstrap
 		return orgapi.IacBootstrapStatus{
 			State:         "Failed",
-			RepoURL:       prior.RepoURL,
 			RobotUsername: prior.RobotUsername,
 			LastError:     truncate(err.Error(), 1024),
 		}
 	}
 	return orgapi.IacBootstrapStatus{
 		State:         "Ready",
-		RepoURL:       result.RepoURL,
 		RobotUsername: result.RobotUsername,
 	}
 }
@@ -188,7 +186,7 @@ func iacBootstrapCondition(s orgapi.IacBootstrapStatus) orgapi.Condition {
 			Type:               "IacRepoBootstrapped",
 			Status:             "True",
 			Reason:             "BootstrapDone",
-			Message:            "per-Org IaC repo bootstrapped at " + s.RepoURL,
+			Message:            "per-Org Gitea Org and robot " + s.RobotUsername + " bootstrapped",
 			LastTransitionTime: now,
 		}
 	case "Failed":

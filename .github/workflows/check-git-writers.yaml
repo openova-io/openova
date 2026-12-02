@@ -1,0 +1,58 @@
+name: check — Git writers only become fewer (guard G3)
+
+# Guard G3 of the control plane (work package CTL-250, ADR-0021 decision C4):
+# Git is written through one commit library, core/controllers/pkg/gitwrite, on
+# the Gitea client core/controllers/pkg/gitea. The guard
+# tools/guards/cmd/check-git-writers counts, per file, the Gitea write calls in
+# non-test Go outside those two folders (gitea_calls), the Go programs outside
+# tools/ that run git (git_exec), and the chart templates that run git push
+# (git_push_templates), against scripts/baselines/git-writers.json. A count may
+# only fall, and a fall lowers the baseline in the same change.
+#
+# Its own workflow, not a step of tree-guards.yaml (the precedent of SOV-342):
+# the path filter keeps it off a pull request that changes none of the files it
+# reads, so the jobs a pull request starts stay within the limit of
+# scripts/check-pr-jobs.py. Merge groups run it always.
+#
+# It reads source only: it deploys nothing and reads no cluster.
+
+on:
+  pull_request:
+    paths:
+      - '**/*.go'
+      - '**/templates/**'
+      - '**/Chart.yaml'
+      - 'scripts/baselines/git-writers.json'
+      - 'tools/guards/go.mod'
+      - '.github/workflows/check-git-writers.yaml'
+  merge_group:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.go'
+      - '**/templates/**'
+      - '**/Chart.yaml'
+      - 'scripts/baselines/git-writers.json'
+      - 'tools/guards/go.mod'
+      - '.github/workflows/check-git-writers.yaml'
+
+permissions:
+  contents: read
+
+jobs:
+  check-git-writers:
+    name: Git writers only become fewer (G3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up the Go of tools/guards
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Tests of the guard (every rule can fail)
+        run: cd tools/guards && go test -count=1 ./cmd/check-git-writers
+      - name: Run the guard (prints gitea_calls, git_exec and git_push_templates)
+        if: ${{ !cancelled() }}
+        run: cd tools/guards && go run ./cmd/check-git-writers
