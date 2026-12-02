@@ -298,8 +298,8 @@ type ScorecardResponse struct {
 type ComplianceConfig struct {
 	// SubscribeKinds — kinds the aggregator subscribes to on the
 	// k8scache.Factory fanout. Default:
-	//   policyreport, clusterpolicyreport, compliance-evaluator, the model,
-	//   the decisions, vulnerabilityreport + the policy kinds
+	//   policyreport, clusterpolicyreport, compliance-evaluator, the model, the decisions,
+	//   the scanner's report kinds (CMP-091, CMP-092) + the policy kinds
 	SubscribeKinds []string
 
 	// WorkloadEnrichKinds — kinds whose labels and controller owner
@@ -331,7 +331,7 @@ func (c *ComplianceConfig) defaults() {
 			"policyreport",
 			"clusterpolicyreport",
 			k8scache.KindComplianceEvaluator, k8scache.KindComplianceModel, k8scache.KindComplianceDecision, // the score model and the waivers of each cluster (CMP-042, CMP-081)
-			k8scache.KindVulnerabilityReport, // the scanner's reports, rule V (CMP-091)
+			k8scache.KindVulnerabilityReport, "configauditreport", k8scache.KindExposedSecretReport, "rbacassessmentreport", "clusterrbacassessmentreport", // the scanner's reports: rule V (CMP-091), the configuration audit, exposed secrets and role assessments (CMP-092)
 		}
 		// The policy kinds: their events give the policy metadata of a
 		// cluster the Factory does not hold (policyMetaOf).
@@ -465,7 +465,7 @@ func NewComplianceHandler(
 		lister = k8sCache
 	}
 	resolver := compliance.NewCacheResolver(lister)
-	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister))
+	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister))
 	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
 	return &ComplianceHandler{
 		cfg:              cfg,

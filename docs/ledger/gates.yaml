@@ -941,12 +941,13 @@ checks:
 - id: CMP-G14
   title: A privileged container fails configuration audit; no secret text in any response
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A privileged container fails configuration audit; no secret text in any response
+  implementation: tests/acceptance/sovereign/internal/suite/check_config_audit.go
   delivered_by: CMP-092
 - id: CMP-G15
   title: The Security tab lists workloads; not scanned shows n/a (browser)

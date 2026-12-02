@@ -401,3 +401,59 @@ checks:
     remediation: >-
       Make the schedule's runs succeed again: read the newest run's logs and
       the state of its storage location, then let the next run complete.
+  # configuration audit, secrets in images, risky roles (security; CMP-092:
+  # one finding per workload or role, from the scanner's configuration audit,
+  # exposed-secret and role assessment reports)
+  - id: config-audit-critical
+    title: No critical check of the configuration audit fails
+    source: trivy-configaudit
+    axis: hardening
+    severity: critical
+    ownerSide: organization
+    description: >-
+      The scanner's configuration audit of the workload lists no failed check
+      of severity critical: pod security controls and other settings of its
+      Pod template.
+    remediation: >-
+      Change the Pod template as each failed critical check of the workload's
+      configuration audit report says, then let the scanner audit it again.
+  - id: config-audit-high
+    title: No high check of the configuration audit fails
+    source: trivy-configaudit
+    axis: hardening
+    severity: high
+    ownerSide: organization
+    description: >-
+      The scanner's configuration audit of the workload lists no failed check
+      of severity high, such as a privileged container or a writable root file
+      system.
+    remediation: >-
+      Change the Pod template as each failed high check of the workload's
+      configuration audit report says, then let the scanner audit it again.
+  - id: exposed-secret-none
+    title: No secret is found in a container image
+    source: trivy-exposedsecret
+    axis: secrets
+    severity: critical
+    ownerSide: organization
+    description: >-
+      The scanner finds no secret in the image of any container of the
+      workload. A workload with a container the scanner has not reported is not
+      measured. Only the rule, category, severity and file of a secret are read;
+      its text is never copied.
+    remediation: >-
+      Remove the secret from the image, rotate it, and supply it at run time
+      from a Secret instead.
+  - id: rbac-no-critical
+    title: Roles grant no critical or high risk permission
+    source: trivy-rbac
+    axis: hardening
+    severity: high
+    ownerSide: organization
+    description: >-
+      The scanner's assessment of a Role or ClusterRole lists no failed check of
+      severity critical or high. A ClusterRole is the Sovereign's to fix; its
+      findings say so.
+    remediation: >-
+      Narrow the role's rules to the verbs and resources the workload needs, as
+      each failed check of the role assessment report says.

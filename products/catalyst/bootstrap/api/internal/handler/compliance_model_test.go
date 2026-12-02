@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -210,5 +211,24 @@ func TestCompliance_GoldenScorecard_CMP041(t *testing.T) {
 	before, err := os.ReadFile("testdata/golden/cmp-032-after.json")
 	if err != nil || string(before) == string(want) {
 		t.Fatalf("the weights of severity must change the scorecard of the CMP-032 golden (%v)", err)
+	}
+}
+
+// TestComplianceReadModelTakesTheScannerReports: the read model consumes the
+// configuration audit, exposed-secret and role assessment reports (CMP-092)
+// and the default subscription asks the Factory for them; the benchmark
+// reports give no finding.
+func TestComplianceReadModelTakesTheScannerReports(t *testing.T) {
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil, nil)
+	for kind, want := range map[string]bool{"configauditreport": true, "exposedsecretreport": true, "rbacassessmentreport": true,
+		"clusterrbacassessmentreport": true, "vulnerabilityreport": true, "clustercompliancereport": false} {
+		if got := c.model.Handles(kind); got != want {
+			t.Errorf("the read model handles %s: %v, want %v", kind, got, want)
+		}
+		// The Factory delivers only the kinds the handler subscribes to:
+		// a kind the model handles but the defaults omit never reaches it.
+		if got := slices.Contains(c.cfg.SubscribeKinds, kind); got != want {
+			t.Errorf("the aggregator subscribes to %s: %v, want %v (%v)", kind, got, want, c.cfg.SubscribeKinds)
+		}
 	}
 }
