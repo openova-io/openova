@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T09:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T09:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9127](https://github.com/openova-io/openova/issues/9127) | SVC-280 The dialog offers the implementation; capabilities routes | Other |
 | [#9130](https://github.com/openova-io/openova/issues/9130) | AIP-116 Kit slot 82 and the catalog seed pin bp-axon | Other |
 | [#9132](https://github.com/openova-io/openova/issues/9132) | FND-038 Suite helper: a test Organization and a Blueprint install | Other |
 | [#9133](https://github.com/openova-io/openova/issues/9133) | FND-141 Flight workflow: one fresh installation with pre-flight and leftover swe | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9472](https://github.com/openova-io/openova/issues/9472) | SEC-233 Roll-out: platform/gitea | Other |
 | [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
 | [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
+| [#9480](https://github.com/openova-io/openova/issues/9480) | SEC-234 Roll-out: platform/harbor | Other |
 
 ---
 
@@ -310,6 +310,8 @@ flowchart LR
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
 | 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
 | 2026-12-02T07:50 | [#9466](https://github.com/openova-io/openova/pull/9466) | #7087 | docs(ledger): plan update |
+| 2026-12-02T09:35 | [#9465](https://github.com/openova-io/openova/pull/9465) | #9435 | fix(provisioning): marketplace Organization databases and ap |
+| 2026-12-02T09:36 | [#9464](https://github.com/openova-io/openova/pull/9464) | #7087 | docs(ledger): plan update |
 | 2026-12-02T05:51 | [#9462](https://github.com/openova-io/openova/pull/9462) | #7087 | docs(ledger): plan update |
 | 2026-12-02T08:17 | [#9461](https://github.com/openova-io/openova/pull/9461) | #9432 | feat(commerce): catalyst-api commits and serves the offer (B |
 | 2026-12-02T06:06 | [#9460](https://github.com/openova-io/openova/pull/9460) | #9455 | docs(security): SECURITY.md sections 3, 5 and 8 describe the |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-01T04:23 | [#9424](https://github.com/openova-io/openova/pull/9424) | #7087 | docs(ledger): plan update |
 | 2026-12-01T03:41 | [#9419](https://github.com/openova-io/openova/pull/9419) | #9400 | fix(release): the first-party image list takes a digest pin  |
 | 2026-12-01T03:32 | [#9418](https://github.com/openova-io/openova/pull/9418) | #7087 | docs(ledger): plan update |
-| 2026-12-01T03:32 | [#9417](https://github.com/openova-io/openova/pull/9417) | #7087 | docs(ledger): plan update |
-| 2026-12-01T01:42 | [#9415](https://github.com/openova-io/openova/pull/9415) | #7087 | docs(ledger): plan update |
 
 ---
 
