@@ -1,0 +1,5 @@
+# Pull-request workflows this machine does not run under act although they apply, and why.
+# ownci select marks them "applies, not run here". Each one is a decision of the owner of
+# the runner; README.md lists them with the choices.
+# <workflow file> <reason>
+ci-gate.yaml judges the check runs and workflow runs of the Actions API; this machine writes commit statuses, which that API does not list, so the gate would always find nothing measured

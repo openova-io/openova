@@ -1,0 +1,34 @@
+# The image the light jobs run in under act: GitHub's ubuntu-24.04 runner as act packs it
+# (catthehacker/ubuntu:act-24.04, which has git, jq, yq, Node, Python, the Docker client and
+# sudo), plus the tools GitHub's machine has and that pack leaves out, at the versions the
+# workflows pin: yq, kubectl (with its kustomize), Helm and kind, a Go on PATH (a step may run
+# go before any setup-go, as tree-guards' secret guards do), and PyYAML for the system Python.
+# A workflow that sets up its own version (setup-helm, setup-go, ...) still does.
+ARG BASE=ghcr.io/catthehacker/ubuntu:act-24.04@sha256:ec71379920ae661882910d95c58388fb595c0601291d7923a7da9269af9f1677
+FROM ${BASE}
+ARG YQ_VERSION
+ARG YQ_SHA256
+ARG KUBECTL_VERSION
+ARG KUBECTL_SHA256
+ARG HELM_VERSION
+ARG HELM_SHA256
+ARG KIND_VERSION
+ARG KIND_SHA256
+ARG GO_VERSION
+ARG GO_SHA256
+RUN set -eu; t="$(mktemp -d)"; \
+    curl -fsSL --retry 5 -o "$t/go.tgz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    echo "${GO_SHA256}  $t/go.tgz" | sha256sum -c -; tar -xzf "$t/go.tgz" -C /usr/local; \
+    ln -s /usr/local/go/bin/go /usr/local/bin/go; ln -s /usr/local/go/bin/gofmt /usr/local/bin/gofmt; \
+    curl -fsSL --retry 5 -o "$t/yq" "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"; \
+    echo "${YQ_SHA256}  $t/yq" | sha256sum -c -; install -m 0755 "$t/yq" /usr/bin/yq; \
+    curl -fsSL --retry 5 -o "$t/kubectl" "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    echo "${KUBECTL_SHA256}  $t/kubectl" | sha256sum -c -; install -m 0755 "$t/kubectl" /usr/local/bin/kubectl; \
+    curl -fsSL --retry 5 -o "$t/helm.tgz" "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"; \
+    echo "${HELM_SHA256}  $t/helm.tgz" | sha256sum -c -; tar -xzf "$t/helm.tgz" -C "$t" linux-amd64/helm; \
+    install -m 0755 "$t/linux-amd64/helm" /usr/local/bin/helm; \
+    curl -fsSL --retry 5 -o "$t/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"; \
+    echo "${KIND_SHA256}  $t/kind" | sha256sum -c -; install -m 0755 "$t/kind" /usr/local/bin/kind; \
+    rm -rf "$t"; \
+    apt-get update -q; DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3-yaml shellcheck; \
+    rm -rf /var/lib/apt/lists/*

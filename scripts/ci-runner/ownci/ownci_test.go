@@ -1,0 +1,103 @@
+package main
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestGlobMatch(t *testing.T) {
+	cases := []struct {
+		pattern, path string
+		want          bool
+	}{
+		{"platform/**", "platform/gitea/chart/values.yaml", true},
+		{"platform/*", "platform/gitea/chart/values.yaml", false},
+		{"platform/*/chart/**", "platform/gitea/chart/values.yaml", true},
+		{"**/go.mod", "go.mod", true},
+		{"**/go.mod", "core/controllers/go.mod", true},
+		{"**/go.mod", "core/controllers/go.sum", false},
+		{"*.md", "README.md", true},
+		{"*.md", "docs/README.md", false},
+		{"docs/**/*.md", "docs/a/b/c.md", true},
+		{"docs/**/*.md", "docs/c.md", true},
+		{".github/workflows/x.yaml", ".github/workflows/x.yaml", true},
+		{".github/workflows/x.yaml", ".github/workflows/xxyaml", false},
+		{"scripts/check-[a-c]*.sh", "scripts/check-b.sh", true},
+		{"scripts/check-[a-c]*.sh", "scripts/check-z.sh", false},
+		{"a?b", "ab", true},
+		{"a?b", "b", true},
+		{"a?b", "aab", false},
+		{"a+b", "aaab", true},
+		{"a+b", "b", false},
+	}
+	for _, c := range cases {
+		if got := globMatch(c.pattern, c.path); got != c.want {
+			t.Errorf("globMatch(%q, %q) = %v, want %v (regexp %s)", c.pattern, c.path, got, c.want, globRegexp(c.pattern))
+		}
+	}
+}
+
+func TestMatchListNegation(t *testing.T) {
+	pats := []string{"docs/**", "!docs/ledger/**", "docs/ledger/keep.md"}
+	for path, want := range map[string]bool{
+		"docs/a.md":           true,
+		"docs/ledger/x.md":    false,
+		"docs/ledger/keep.md": true,
+		"core/x.go":           false,
+	} {
+		if got := matchList(pats, path); got != want {
+			t.Errorf("matchList(%q) = %v, want %v", path, got, want)
+		}
+	}
+}
+
+func TestContextName(t *testing.T) {
+	m := map[string]any{"module": "core/services/auth", "n": float64(1)}
+	if got := contextName("go test — ${{ matrix.module }}", []string{"module", "n"}, m); got != "go test — core/services/auth" {
+		t.Errorf("got %q", got)
+	}
+	if got := contextName("u", []string{"n", "module"}, m); got != "u (1, core/services/auth)" {
+		t.Errorf("got %q", got)
+	}
+	if got := contextName("scope", nil, nil); got != "scope" {
+		t.Errorf("got %q", got)
+	}
+}
+
+const wfPaths = `{"name":"x","on":{"pull_request":{"paths":["platform/**","!platform/x/**"]},"push":{"branches":["main"]}},
+"permissions":{"contents":"read"},
+"jobs":{"b":{"runs-on":"ubuntu-latest","needs":"a"},"a":{"name":"job ${{ matrix.p }}","runs-on":"ubuntu-latest","strategy":{"matrix":{"p":[1],"include":[]}}}}}`
+
+func TestSelectWorkflow(t *testing.T) {
+	got, err := selectWorkflow("x.yaml", []byte(wfPaths), []string{"platform/gitea/a"}, "main", "synchronize", map[string]bool{"x.yaml a": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].JobID != "b" || got[1].JobID != "a" {
+		t.Fatalf("jobs in file order b, a: %+v", got)
+	}
+	if got[0].Needs != "a" || got[1].Mode != "host" || got[1].MatrixKeys != "p" || got[0].Mode != "light" {
+		t.Errorf("fields: %+v", got)
+	}
+	got, _ = selectWorkflow("x.yaml", []byte(wfPaths), []string{"platform/x/a", "docs/a"}, "main", "synchronize", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("a negated path must not select: %+v", got)
+	}
+	write := strings.Replace(wfPaths, `"contents":"read"`, `"packages":"write"`, 1)
+	got, _ = selectWorkflow("x.yaml", []byte(write), []string{"platform/gitea/a"}, "main", "synchronize", nil)
+	if len(got) != 1 || got[0].Decision != "skip" || !strings.Contains(got[0].Reason, "packages") {
+		t.Errorf("a writing workflow must not run: %+v", got)
+	}
+	got, _ = selectWorkflow("p.yaml", []byte(`{"on":{"push":null},"jobs":{"a":{}}}`), nil, "main", "synchronize", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("no pull_request trigger must not run: %+v", got)
+	}
+	got, _ = selectWorkflow("t.yaml", []byte(`{"on":{"pull_request":{"types":["opened"]}},"jobs":{"a":{}}}`), nil, "main", "synchronize", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("a type filter must apply: %+v", got)
+	}
+	got, _ = selectWorkflow("i.yaml", []byte(`{"on":{"pull_request":{"paths-ignore":["docs/**"]}},"jobs":{"a":{}}}`), []string{"docs/a.md"}, "main", "synchronize", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("paths-ignore of every path must skip: %+v", got)
+	}
+}

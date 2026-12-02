@@ -1,0 +1,5 @@
+# Jobs that run on the machine itself (act -P ubuntu-latest=-self-hosted), one at a time,
+# because they need what a job container does not give: sudo on the machine, kernel modules,
+# privileged machines on the machine's own Docker, two regions of the local pack.
+# <workflow file> <job id>
+conformance-local.yaml conformance-local

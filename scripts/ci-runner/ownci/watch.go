@@ -1,0 +1,451 @@
+package main
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// selJob is one selected job, read back from the output of `ownci select`.
+type selJob struct {
+	File, ID, Mode, Name string
+	MatrixKeys           []string
+	Needs                []string
+}
+
+func readSelection(path string) ([]selJob, error) {
+	lines, err := readLines(path)
+	if err != nil {
+		return nil, err
+	}
+	var out []selJob
+	for _, l := range lines {
+		f := strings.Split(l, "\t")
+		if len(f) < 8 || f[0] != "run" {
+			continue
+		}
+		j := selJob{File: f[1], ID: f[2], Mode: f[3], Name: f[4]}
+		if f[5] != "-" {
+			j.MatrixKeys = strings.Split(f[5], ",")
+		}
+		if f[6] != "-" {
+			j.Needs = strings.Split(f[6], ",")
+		}
+		out = append(out, j)
+	}
+	return out, nil
+}
+
+// actLine is one line of `act --json`.
+type actLine struct {
+	JobID     string         `json:"jobID"`
+	Matrix    map[string]any `json:"matrix"`
+	Msg       string         `json:"msg"`
+	Raw       bool           `json:"raw_output"`
+	JobResult string         `json:"jobResult"`
+	Stage     string         `json:"stage"`
+	Step      string         `json:"step"`
+}
+
+// entry is one run of a job: the job, or one combination of its matrix.
+type entry struct {
+	job        *selJob
+	context    string
+	log        *os.File
+	logPath    string
+	start      time.Time
+	result     string // success, failure, cancelled, skipped; "" while it runs
+	failedStep string
+	seconds    int
+}
+
+type watcher struct {
+	p        *poster
+	logdir   string
+	workflow string // file name of the workflow
+	runner   string
+	jobs     map[string]*selJob
+	dupNames map[string]bool
+	entries  map[string]*entry
+	order    []string
+	mu       sync.Mutex
+}
+
+var matrixExpr = regexp.MustCompile(`\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}`)
+
+// contextName is the name GitHub gives the check of a job: its name with the matrix values
+// in it, or, when the name holds no matrix value, the name followed by the values in brackets.
+func contextName(template string, keys []string, matrix map[string]any) string {
+	if len(matrix) == 0 {
+		return template
+	}
+	if matrixExpr.MatchString(template) {
+		return matrixExpr.ReplaceAllStringFunc(template, func(m string) string {
+			k := matrixExpr.FindStringSubmatch(m)[1]
+			return fmtValue(matrix[k])
+		})
+	}
+	if len(keys) == 0 {
+		keys = sortedKeys(matrix)
+	}
+	var vals []string
+	for _, k := range keys {
+		if v, ok := matrix[k]; ok {
+			vals = append(vals, fmtValue(v))
+		}
+	}
+	return template + " (" + strings.Join(vals, ", ") + ")"
+}
+
+func fmtValue(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%f", x), "0"), ".")
+	case bool:
+		return fmt.Sprint(x)
+	default:
+		b, _ := json.Marshal(x)
+		return string(b)
+	}
+}
+
+var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+func fileName(s string) string {
+	s = strings.Trim(unsafeChars.ReplaceAllString(s, "_"), "_")
+	if len(s) > 120 {
+		s = s[:120]
+	}
+	if s == "" {
+		s = "job"
+	}
+	return s
+}
+
+func stem(file string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(file, ".yaml"), ".yml")
+}
+
+func runWatch(args []string) error {
+	fs := flag.NewFlagSet("watch", flag.ContinueOnError)
+	selPath := fs.String("select", "", "output of ownci select")
+	wfFile := fs.String("workflow", "", "file name of the workflow under .github/workflows")
+	logdir := fs.String("logdir", "", "folder of the logs of this head")
+	repo := fs.String("repo", "openova-io/openova", "owner/name")
+	sha := fs.String("sha", "", "head commit of the pull request")
+	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
+	runner := fs.String("runner", "ci-runner-1", "name of this machine in the descriptions")
+	dry := fs.Bool("dry", false, "print the statuses, do not post them")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	cmdArgs := fs.Args()
+	if len(cmdArgs) == 0 || *selPath == "" || *wfFile == "" || *logdir == "" || *sha == "" {
+		return fmt.Errorf("usage: ownci watch -select F -workflow W -logdir D -sha S -- act ...")
+	}
+	all, err := readSelection(*selPath)
+	if err != nil {
+		return err
+	}
+	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, workflow: *wfFile, runner: *runner,
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}}
+	files := map[string]map[string]bool{}
+	for i := range all {
+		j := &all[i]
+		if files[j.Name] == nil {
+			files[j.Name] = map[string]bool{}
+		}
+		files[j.Name][j.File] = true
+		if j.File == *wfFile {
+			w.jobs[j.ID] = j
+		}
+	}
+	for n, fs := range files {
+		if len(fs) > 1 {
+			w.dupNames[n] = true
+		}
+	}
+	if len(w.jobs) == 0 {
+		return fmt.Errorf("no selected job of %s in %s", *wfFile, *selPath)
+	}
+	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o755); err != nil {
+		return err
+	}
+	rawPath := filepath.Join(*logdir, "act-"+stem(*wfFile)+".jsonl")
+	raw, err := os.Create(rawPath)
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+
+	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stdout, cmd.Stderr = pw, pw
+	t0 := time.Now()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	pw.Close()
+	sc := bufio.NewScanner(pr)
+	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		raw.Write(line)
+		raw.Write([]byte("\n"))
+		w.handle(line)
+	}
+	waitErr := cmd.Wait()
+	code := 0
+	if waitErr != nil {
+		var ee *exec.ExitError
+		if errors.As(waitErr, &ee) {
+			code = ee.ExitCode()
+		} else {
+			code = -1
+		}
+	}
+	fmt.Fprintf(os.Stderr, "act ended for %s with exit code %d after %s\n", *wfFile, code, time.Since(t0).Round(time.Second))
+	return w.finish(code, rawPath)
+}
+
+func (w *watcher) handle(b []byte) {
+	var l actLine
+	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &l) != nil || l.JobID == "" {
+		return
+	}
+	j := w.jobs[l.JobID]
+	if j == nil {
+		return
+	}
+	key := l.JobID
+	if len(l.Matrix) > 0 {
+		mb, _ := json.Marshal(l.Matrix) // keys sorted by encoding/json
+		key += " " + string(mb)
+	}
+	e := w.entries[key]
+	if e == nil {
+		ctx := contextName(j.Name, j.MatrixKeys, l.Matrix)
+		e = &entry{job: j, context: ctx, start: time.Now()}
+		name := fileName(ctx)
+		if w.dupNames[j.Name] {
+			name += "--" + fileName(stem(w.workflow))
+		}
+		e.logPath = filepath.Join(w.logdir, name+".log")
+		f, err := os.Create(e.logPath)
+		if err == nil {
+			e.log = f
+		}
+		w.entries[key] = e
+		w.order = append(w.order, key)
+		w.report(e, "pending", fmt.Sprintf("running on %s since %s UTC (act, %s)", w.runner, time.Now().UTC().Format("15:04"), j.Mode))
+	}
+	if e.log != nil {
+		msg := l.Msg
+		if !l.Raw {
+			msg = "[act] " + msg
+		}
+		if !strings.HasSuffix(msg, "\n") {
+			msg += "\n"
+		}
+		e.log.WriteString(msg)
+	}
+	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.failedStep == "" {
+		s := strings.TrimSpace(l.Msg[strings.Index(l.Msg, "❌  Failure - ")+len("❌  Failure - "):])
+		if i := strings.LastIndex(s, " ["); i > 0 {
+			s = s[:i]
+		}
+		e.failedStep = s
+	}
+	if l.JobResult != "" && e.result == "" {
+		res := l.JobResult
+		// act keeps one result for all combinations of a matrix: a combination whose own
+		// steps did not fail reports the failure of another. Its own steps decide.
+		if len(l.Matrix) > 0 && res == "failure" && e.failedStep == "" {
+			res = "success"
+		}
+		w.complete(e, res, "")
+	}
+}
+
+func (w *watcher) complete(e *entry, res, note string) {
+	e.result = res
+	e.seconds = int(time.Since(e.start).Seconds())
+	if e.log != nil {
+		fmt.Fprintf(e.log, "[ownci] result %s after %ds%s\n", res, e.seconds, note)
+		e.log.Close()
+		e.log = nil
+	}
+	state := "failure"
+	if res == "success" || res == "skipped" {
+		state = "success"
+	}
+	d := fmt.Sprintf("%s in %s", res, (time.Duration(e.seconds) * time.Second).String())
+	if e.failedStep != "" && state == "failure" {
+		fs := e.failedStep
+		if r := []rune(fs); len(r) > 48 {
+			fs = string(r[:47]) + "…"
+		}
+		d += ": " + fs
+	}
+	if note != "" {
+		d += note
+	}
+	d += "; log " + e.logPath
+	w.report(e, state, d)
+	w.result(e.context, state, e.seconds, e.logPath)
+}
+
+// finish decides the jobs act never started and the runs it never ended.
+func (w *watcher) finish(code int, rawPath string) error {
+	seen := map[string]bool{}
+	for _, k := range w.order {
+		e := w.entries[k]
+		seen[e.job.ID] = true
+		if e.result == "" {
+			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d before the job ended)", code))
+		}
+	}
+	// A job succeeded when every run of it (each combination of its matrix) succeeded.
+	done := map[string]string{}
+	failed := false
+	for _, k := range w.order {
+		e := w.entries[k]
+		if e.result == "success" || e.result == "skipped" {
+			if done[e.job.ID] == "" {
+				done[e.job.ID] = "success"
+			}
+		} else {
+			done[e.job.ID] = "failure"
+			failed = true
+		}
+	}
+	ids := make([]string, 0, len(w.jobs))
+	for id := range w.jobs {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	for _, id := range ids {
+		if seen[id] {
+			continue
+		}
+		j := w.jobs[id]
+		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
+		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
+		var bad []string
+		for _, n := range j.Needs {
+			if done[n] != "success" {
+				bad = append(bad, n)
+			}
+		}
+		switch {
+		case len(w.order) == 0 && code != 0:
+			failed = true
+			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d and ran no job)", code))
+		case len(bad) > 0:
+			failed = true
+			w.complete(e, "failure", " (not run: the job it needs, "+strings.Join(bad, ", ")+", did not succeed)")
+		default:
+			w.complete(e, "skipped", " (its if is false for this event)")
+		}
+	}
+	if failed || code != 0 {
+		return fmt.Errorf("%s: a job failed (act exit code %d)", w.workflow, code)
+	}
+	return nil
+}
+
+// report posts the status of a context. Two workflows can have a job of the same name; their
+// statuses share the context, so it is the worst of both: failure, then pending, then success.
+func (w *watcher) report(e *entry, state, desc string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	dir := filepath.Join(w.logdir, "state")
+	lock, err := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o644)
+	if err == nil {
+		syscall.Flock(int(lock.Fd()), syscall.LOCK_EX)
+		defer func() { syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); lock.Close() }()
+	}
+	base := fileName(e.context)
+	os.WriteFile(filepath.Join(dir, base+"@"+fileName(stem(w.workflow))), []byte(state+"\t"+desc+"\n"), 0o644)
+	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
+	agg, others := state, []string{}
+	if len(matches) > 1 {
+		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
+		agg = "success"
+		for _, m := range matches {
+			b, _ := os.ReadFile(m)
+			s := strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
+			if rank[s] > rank[agg] {
+				agg = s
+			}
+			others = append(others, strings.SplitN(filepath.Base(m), "@", 2)[1]+" "+s)
+		}
+		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
+	}
+	if err := w.p.post(e.context, agg, desc, ""); err != nil {
+		fmt.Fprintln(os.Stderr, "ownci:", err)
+	}
+}
+
+// runQueue posts pending for every selected job whose name is known before it runs (a matrix
+// job's name is known only when act expands its matrix), so that no check of the head looks
+// green or absent while it waits for a free slot of the machine.
+func runQueue(args []string) error {
+	fs := flag.NewFlagSet("queue", flag.ContinueOnError)
+	selPath := fs.String("select", "", "output of ownci select")
+	logdir := fs.String("logdir", "", "folder of the logs of this head")
+	repo := fs.String("repo", "openova-io/openova", "owner/name")
+	sha := fs.String("sha", "", "head commit of the pull request")
+	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
+	runner := fs.String("runner", "ci-runner-1", "name of this machine in the descriptions")
+	dry := fs.Bool("dry", false, "print the statuses, do not post them")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	all, err := readSelection(*selPath)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o755); err != nil {
+		return err
+	}
+	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	for i := range all {
+		j := &all[i]
+		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
+			continue
+		}
+		w := &watcher{p: p, logdir: *logdir, workflow: j.File, runner: *runner}
+		w.report(&entry{job: j, context: j.Name}, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", *runner, time.Now().UTC().Format("15:04"), j.File))
+	}
+	return nil
+}
+
+func (w *watcher) result(ctx, state string, secs int, logPath string) {
+	f, err := os.OpenFile(filepath.Join(w.logdir, "results.tsv"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath)
+	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}
