@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T03:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-02T03:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9097](https://github.com/openova-io/openova/issues/9097) | SEC-253 The metrics chart's object-store password is generated and read from an  | Other |
 | [#9100](https://github.com/openova-io/openova/issues/9100) | NET-187 The Sovereign's DNS addresses answer on port 53 (NET-G19) | Other |
 | [#9102](https://github.com/openova-io/openova/issues/9102) | ACC-114 Gate check ACC-G15: session images start hardened | Other |
 | [#9107](https://github.com/openova-io/openova/issues/9107) | CMP-024 The API's cache holds the namespaced policy kinds, and its fan-out never | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9447](https://github.com/openova-io/openova/issues/9447) | SOV-225 The release builder, and the root origin check | Other |
 | [#9451](https://github.com/openova-io/openova/issues/9451) | SEC-214 Marketplace Organization path, single-cluster databases: credentials inj | Other |
 | [#9453](https://github.com/openova-io/openova/issues/9453) | CTL-620 Flux upgrade to the 2.10 line | Other |
+| [#9455](https://github.com/openova-io/openova/issues/9455) | SEC-115 SECURITY.md section 5 rewritten to the built state | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
 | 2026-12-02T02:55 | [#9449](https://github.com/openova-io/openova/pull/9449) | #9447 | feat(sovereign-ops): the release builder, and the root origi |
 | 2026-12-02T02:25 | [#9448](https://github.com/openova-io/openova/pull/9448) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-01T00:06 | [#9402](https://github.com/openova-io/openova/pull/9402) | #7087 | docs(ledger): plan update |
 | 2026-12-01T00:33 | [#9401](https://github.com/openova-io/openova/pull/9401) | #9399 | chore: retire the hand-walk tooling of the ledger and print  |
 | 2026-12-01T00:00 | [#9400](https://github.com/openova-io/openova/pull/9400) | #9396 | feat(model-gateway): the back end upstream, model access thr |
-| 2026-11-30T23:20 | [#9398](https://github.com/openova-io/openova/pull/9398) | #7087 | docs(ledger): plan update |
 
 ---
 
