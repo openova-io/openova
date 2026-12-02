@@ -24,6 +24,7 @@ GET /api/v1/catalog/capabilities/{name} capabilityapi.(*Routes).Get-fm 2
 GET /api/v1/catalog/{name} handler.(*Handler).HandleCatalogGet-fm 2
 GET /api/v1/catalog/{name}/iac handler.(*Handler).HandleGetCatalogBlueprintIaC-fm 2
 GET /api/v1/catalog/{name}/versions/{version} handler.(*Handler).HandleCatalogGetVersion-fm 2
+GET /api/v1/commerce/offer commerce.(*OfferRoute).ServeHTTP-fm 1
 GET /api/v1/dashboard/treemap handler.(*Handler).GetDashboardTreemap-fm 2
 GET /api/v1/deployments handler.(*Handler).ListDeployments-fm 2
 GET /api/v1/deployments/in-flight-count handler.(*Handler).InFlightCount-fm 1
