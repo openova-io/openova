@@ -86,6 +86,8 @@ on:
   pull_request:
   merge_group:
   workflow_dispatch:
+  push:
+    branches: [proof/SOV-210]
 
 permissions:
   contents: read
@@ -98,6 +100,7 @@ concurrency:
 jobs:
   conformance-local:
     name: conformance-local
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
