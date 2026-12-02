@@ -18,7 +18,9 @@ metadata:
     catalyst.openova.io/component: sovereign-region-reconciler
     openova.io/region: ${SOVEREIGN_REGION_ID}
 spec:
-  interval: 1m
+  # CTL-132: a push reaches the source at once (receiver.yaml), so the
+  # interval is only the safety net; a failed apply is retried every minute.
+  interval: 10m
   retryInterval: 1m
   timeout: 5m
   path: ./clusters/${SOVEREIGN_FQDN}/regions/${SOVEREIGN_REGION_ID}

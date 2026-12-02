@@ -34,6 +34,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
 	"github.com/openova-io/openova/core/controllers/organization/internal/intentroot"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
@@ -122,7 +123,7 @@ func main() {
 	// ensures a fresh prov wires it automatically with zero operator action.
 	giteaInClusterURL := envOr("CATALYST_GITEA_INCLUSTER_URL", "http://gitea-http.gitea.svc.cluster.local:3000")
 	fluxNamespace := envOr("CATALYST_FLUX_NAMESPACE", "flux-system")
-	fluxIntervalSeconds := envIntOr("CATALYST_FLUX_INTERVAL_SECONDS", 60)
+	fluxIntervalSeconds := envIntOr("CATALYST_FLUX_INTERVAL_SECONDS", fluxsource.DefaultIntervalSeconds)
 	// Flux basic-auth Secret (in fluxNamespace) holding the Gitea PAT the
 	// per-Org GitRepository uses to clone (bp-gitea REQUIRE_SIGNIN_VIEW=true
 	// → anonymous clone 401s). Empty == anonymous, matching the

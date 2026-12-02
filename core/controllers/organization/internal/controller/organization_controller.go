@@ -216,7 +216,9 @@ type Reconciler struct {
 	FluxNamespace string
 
 	// FluxIntervalSeconds is the reconcile interval stamped on the per-Org
-	// Flux GitRepository + Kustomization. Defaults to 60. Per Inviolable
+	// Flux GitRepository + Kustomization. Defaults to 600
+	// (fluxsource.DefaultIntervalSeconds); the Kustomizations retry a failed
+	// apply after fluxsource.DefaultRetryIntervalSeconds. Per Inviolable
 	// Principle #4 it is operator-overridable (env).
 	FluxIntervalSeconds int
 
