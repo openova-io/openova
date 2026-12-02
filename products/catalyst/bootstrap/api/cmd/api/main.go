@@ -411,7 +411,7 @@ func main() {
 			// PolicyReports so the scorecard aggregator treats them
 			// uniformly. Engine subscribes to Factory SSE for trigger
 			// re-evaluations + ticks for full sweeps.
-			if err := wireEvaluatorEngine(ctx, log, k8sFactory); err != nil {
+			if err := wireEvaluatorEngine(ctx, log, k8sFactory, compliance.WaitReady); err != nil {
 				log.Warn("evaluators: engine wire-up failed; custom evaluators disabled",
 					"err", err,
 				)
