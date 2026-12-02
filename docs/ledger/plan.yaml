@@ -227,7 +227,7 @@ epics:
 - id: SOV-700
   title: 'EPIC: Day-2 with the parent switched off'
   wave: W1b
-  packages: [SOV-725, SOV-726, SOV-750, SOV-760, SOV-761, SOV-765, SOV-720, SOV-740, SOV-710, SOV-730]
+  packages: [SOV-725, SOV-726, SOV-750, SOV-760, SOV-761, SOV-723, SOV-765, SOV-724, SOV-720, SOV-740, SOV-710, SOV-730]
 - id: SOV-800
   title: 'EPIC: Mothership mode and the child walk'
   wave: W1b
@@ -383,7 +383,7 @@ epics:
 - id: AIP-200
   title: 'EPIC: bp-kagent'
   wave: W3
-  packages: [AIP-201, AIP-202, AIP-203]
+  packages: [AIP-201, AIP-202, AIP-203, AIP-204]
 - id: AIP-220
   title: 'EPIC: ops-records'
   wave: W3
@@ -13736,6 +13736,101 @@ packages:
   ticket_rev: 1
   dropped: false
   delivers: The repository holds the result of the lab test that searched the k3s releases after v1.31.14+k3s1 for one on which the registry-drain cases shared and silent-peer both pass, with the verdict fail as shipped, the one release (v1.33.13+k3s2) that passes both once the silent-peer witness counts data packets, and the runs that show it.
+- id: SOV-723
+  title: Kubernetes 1.34 on every cloud and in the local pack
+  area: SOV
+  epic: SOV-700
+  type: refactor
+  wave: W1b
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-185, NET-210, NET-323, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-815, AIP-201, INF-054, INF-135]
+  touches:
+  - infra/providers/huawei/variables.tf
+  - infra/providers/hetzner/variables.tf
+  - infra/providers/local/variables.tf
+  - infra/providers/_shared/k3s-images/**
+  - infra/providers/_contract/fixtures/single-region.tfvars.json
+  - infra/providers/_contract/fixtures/two-region.tfvars.json
+  - infra/providers/huawei/tests/multi_region.tftest.hcl
+  - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - infra/providers/hetzner/README.md
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-hetzner.golden.json
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
+  - scripts/cloudinit-size-check.py
+  - .github/workflows/intent-lock-apiserver.yaml
+  - .github/workflows/test-k3s-bootstrap-flags.yaml
+  - tests/e2e/k3s-bootstrap-flags.sh
+  - .github/workflows/build-conformance.yaml
+  - tests/acceptance/sovereign/Containerfile
+  - .github/workflows/preflight-bootstrap-kit.yaml
+  - .github/workflows/test-bootstrap-kit.yaml
+  - docs/RUNBOOKS.md
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: Fresh installs on both clouds and the local pack run k3s on the 1.34 line, at the newest patch whose registry-drain cases pass, with its image list; the provisioner, the contract fixtures, the module tests, the workflows that start a k3s server, the suite image's kubectl and the kind node image of the kit's chart tests move to the same minor. The runbook raises a running Sovereign in place from 1.33 to 1.34, one minor and never more, servers first; the pre-merge install is green on 1.34.
+- id: SOV-724
+  title: Kubernetes 1.35 with the feature gates of the agent substrate
+  area: SOV
+  epic: SOV-700
+  type: refactor
+  wave: W1b
+  size: M
+  lane: SUBSTRATE
+  depends_on: [SOV-723]
+  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-185, NET-210, NET-323, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
+  touches:
+  - infra/providers/huawei/variables.tf
+  - infra/providers/hetzner/variables.tf
+  - infra/providers/local/variables.tf
+  - infra/providers/local/cloudinit-worker.tftpl
+  - infra/providers/_shared/k3s-images/**
+  - infra/providers/_contract/fixtures/single-region.tfvars.json
+  - infra/providers/_contract/fixtures/two-region.tfvars.json
+  - infra/providers/huawei/tests/multi_region.tftest.hcl
+  - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - infra/providers/hetzner/README.md
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-hetzner.golden.json
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
+  - scripts/cloudinit-size-check.py
+  - .github/workflows/intent-lock-apiserver.yaml
+  - .github/workflows/test-k3s-bootstrap-flags.yaml
+  - tests/e2e/k3s-bootstrap-flags.sh
+  - .github/workflows/build-conformance.yaml
+  - tests/acceptance/sovereign/Containerfile
+  - .github/workflows/preflight-bootstrap-kit.yaml
+  - .github/workflows/test-bootstrap-kit.yaml
+  - docs/RUNBOOKS.md
+  - docs/ledger/plan/spikes/AIP-030.md
+  - docs/ledger/plan/spikes/AIP-030.yaml
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: Fresh installs on both clouds and the local pack run k3s on the 1.35 line, v1.35.10 or later, and every node starts with the feature gates ClusterTrustBundle, ClusterTrustBundleProjection and PodCertificateRequest, with certificates.k8s.io/v1beta1 served; the image list, the provisioner, the contract fixtures, the module tests, the workflows that start a k3s server, the suite image's kubectl and the kind node image of the kit's chart tests move to the same minor. The runbook raises a running Sovereign in place from 1.34 to 1.35; the pre-merge install is green on 1.35; spike AIP-030 runs again on the kit's 1.35 release and its record states the verdict.
 - id: SOV-725
   title: k3s default moves to the 1.32 line
   area: SOV
@@ -29186,6 +29281,7 @@ packages:
   - platform/gitea/chart/values.yaml
   - platform/self-sovereign-cutover/chart/files/release/release-region.sh
   - platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/05-flux-gitrepository-patch-job.yaml
   - platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml
   - platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml
   - platform/self-sovereign-cutover/chart/templates/_helpers.tpl
@@ -29193,6 +29289,7 @@ packages:
   - platform/self-sovereign-cutover/chart/templates/secondary-pivot-script-configmap.yaml
   - platform/self-sovereign-cutover/chart/tests/cutover-contract.sh
   - platform/self-sovereign-cutover/chart/tests/follower-region-pivots.sh
+  - platform/self-sovereign-cutover/chart/tests/step05-secondary-chain.sh
   - platform/self-sovereign-cutover/chart/tests/step5596-secondary-durable-rewrite.sh
   - platform/self-sovereign-cutover/chart/tests/step6490-secondary-gitea-mirror.sh
   - platform/self-sovereign-cutover/chart/values.yaml
@@ -29225,7 +29322,7 @@ packages:
     expect: "1 1 0"
   acceptance:
   - id: A1
-    run: "set -o pipefail; cd core/controllers && go build ./... && go vet ./pkg/gitea/ ./application/cmd/ ./environment/cmd/ ./organization/cmd/ && go test -count=1 ./pkg/gitea/ ./organization/... > /dev/null && out=\"$(NO_COLOR=1 go test -count=1 -v -run '_CTL801$' ./pkg/gitea/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(EnsureRepo_CopiesToEveryFollowerThenMirrors|EnsureRepo_ALostFollowerNeverFailsTheWriter|EnsureRepo_AnExistingMirrorIsPushedNotDuplicated|EnsureRepo_NoFollowerNoCopy|EnsureSystemHook_KeptOnEveryFollower|FollowersFromEnv|MustNewWithFollowers_AMissingCredentialStopsThePod|FollowerReconcile_ARepositoryMissedWhileTheFollowerWasDownIsCopiedAtTheNextInterval)_CTL801 ')\" && test \"$n\" = 8 && a=\"$(grep -c -F 'giteaClient := gitea.MustNewWithFollowers(' application/cmd/main.go)\" && e=\"$(grep -c -F 'giteaClient := gitea.MustNewWithFollowers(' environment/cmd/main.go)\" && o=\"$(grep -c -F 'giteaClient := gitea.MustNewWithFollowers(' organization/cmd/main.go)\" && r=\"$(grep -c -F 'giteaClient.RunFollowerReconcile(ctx, followerInterval)' organization/cmd/main.go)\" && test \"$a$e$o$r\" = 1111"
+    run: "set -o pipefail; cd core/controllers && go build ./... && go vet ./pkg/gitea/ ./application/cmd/ ./environment/cmd/ ./organization/cmd/ && go test -count=1 ./pkg/gitea/ ./organization/... > /dev/null && out=\"$(NO_COLOR=1 go test -count=1 -v -run '_CTL801$' ./pkg/gitea/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(EnsureRepo_CopiesToEveryFollowerThenMirrors|EnsureRepo_ALostFollowerNeverFailsTheWriter|EnsureRepo_AnExistingMirrorIsPushedNotDuplicated|EnsureRepo_NoFollowerNoCopy|EnsureSystemHook_KeptOnEveryFollower|FollowersFromEnv|MustNewWithFollowers_AMissingCredentialStopsThePod|FollowerReconcile_ARepositoryMissedWhileTheFollowerWasDownIsCopiedAtTheNextInterval|FollowerReconcile_ARepositoryTheFollowerRefusesDoesNotStopTheOthers)_CTL801 ')\" && test \"$n\" = 9 && a=\"$(grep -c -F 'giteaClient := gitea.MustNewWithFollowers(' application/cmd/main.go)\" && e=\"$(grep -c -F 'giteaClient := gitea.MustNewWithFollowers(' environment/cmd/main.go)\" && o=\"$(grep -c -F 'giteaClient := gitea.MustNewWithFollowers(' organization/cmd/main.go)\" && r=\"$(grep -c -F 'giteaClient.RunFollowerReconcile(ctx, followerInterval)' organization/cmd/main.go)\" && test \"$a$e$o$r\" = 1111"
   - id: A2
     run: "set -o pipefail; cd products/catalyst/bootstrap/api && go build ./... && go vet ./internal/crossregion/ && out=\"$(NO_COLOR=1 go test -count=1 -v ./internal/crossregion/)\" && hout=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestAutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair$' ./internal/handler/)\" && n=\"$(printf '%s\\n%s\\n' \"$out\" \"$hout\" | grep -c -E '^--- PASS: Test(InputSync_CopiesEveryFollowerInput|InputSync_FollowerGitCredentialIsTheAdminCredential_CTL801|AutoEstablishClusterMesh_FollowerInputsCopiedBeforeMeshAndPair) ')\" && test \"$n\" = 3 && g=\"$(grep -c -F 'gc := gitea.MustNewWithFollowers(base, tok, os.Getenv)' internal/handler/blueprints.go)\" && test \"$g\" = 1 && h=\"$(grep -c -F '\"password\": \"primary-gitea-admin\"' internal/handler/clustermesh_follower_inputs_test.go)\" && test \"$h\" = 1"
   - id: A3
@@ -29235,15 +29332,15 @@ packages:
   - id: A5
     run: "set -o pipefail; s=clusters/_template/bootstrap-kit/10-gitea.yaml && seams=\"$(grep -c -F '${SOVEREIGN_GITEA_PG_' \"$s\" || true)\" && m=\"$(grep -A1 -x -F '    mirror:' \"$s\" | tr -d ' \\n')\" && test \"$seams $m\" = '0 mirror:followers:\"${SOVEREIGN_REPLICA_REGION:=}\"' && gone=\"$(git ls-files -- clusters/_template/sovereign-region/multi-region-follower/git-sync-cronjob.yaml clusters/_template/sovereign-region/multi-region-follower/git-sync-script.yaml clusters/_template/sovereign-region/multi-region-follower/git-sync-egress.yaml | wc -l)\" && test \"$gone\" = 0 && w=\"$(grep -c -x -E '  - gitea-follower-(stub|egress)\\.yaml' clusters/_template/sovereign-region/multi-region/kustomization.yaml)\" && del=\"$(grep -c -x -F \"  - patch: '{\\$patch: delete, apiVersion: v1, kind: Service, metadata: {name: \\\"gitea-\\${SOVEREIGN_REPLICA_REGION}\\\", namespace: gitea}}'\" clusters/_template/sovereign-region/multi-region-follower/kustomization.yaml)\" && test \"$w $del\" = \"2 1\" && stub=\"$(grep -v -E '^[[:space:]]*(#|$)' clusters/_template/sovereign-region/multi-region/gitea-follower-stub.yaml | tr '\\n' '|')\" && test \"$stub\" = 'apiVersion: v1|kind: Service|metadata:|  name: gitea-${SOVEREIGN_REPLICA_REGION}|  namespace: gitea|  labels:|    catalyst.openova.io/component: gitea-region-service-stub|    openova.io/region: ${SOVEREIGN_REPLICA_REGION}|  annotations:|    service.cilium.io/global: \"true\"|    service.cilium.io/shared: \"false\"|spec:|  type: ClusterIP|  ports:|    - name: http|      port: 3000|      targetPort: 3000|      protocol: TCP|' && eg=\"$(grep -v -E '^[[:space:]]*(#|$)' clusters/_template/sovereign-region/multi-region/gitea-follower-egress.yaml | tr '\\n' '|')\" && test \"$eg\" = 'apiVersion: cilium.io/v2|kind: CiliumNetworkPolicy|metadata:|  name: gitea-follower-egress|  namespace: gitea|  labels:|    catalyst.openova.io/component: gitea-mirror|spec:|  endpointSelector:|    matchExpressions:|      - key: app.kubernetes.io/name|        operator: In|        values:|          - gitea|          - gitea-mirror-backfill|  egress:|    - toEndpoints:|        - matchLabels:|            k8s:io.kubernetes.pod.namespace: gitea|            k8s:app.kubernetes.io/name: gitea|          matchExpressions:|            - key: io.cilium.k8s.policy.cluster|              operator: Exists|      toPorts:|        - ports:|            - port: \"3000\"|              protocol: TCP|' && lp=\"$(grep -A12 -x -F '  name: local-pack-allow-ingress' clusters/_template/providers/local/kit/no-plane-isolation.yaml | tr -d ' \\n')\" && test \"$lp\" = 'name:local-pack-allow-ingressnamespace:giteaspec:podSelector:{}policyTypes:-Ingress-Egressingress:-{}egress:-{}' && p1=\"$(grep -c -F 'multi-region-follower/git-sync' scripts/baselines/polling.json || true)\" && p2=\"$(grep -c -F 'multi-region-follower/git-sync' scripts/network-guards-baseline.tsv || true)\" && test \"$p1 $p2\" = \"0 0\" && dp=\"$(grep -c -x -E 'clusters/_template/sovereign-region/multi-region-follower/git-sync-(cronjob|script|egress)\\.yaml' docs/ledger/deleted-paths.txt)\" && test \"$dp\" = 3 && python3 scripts/check-network-guards.py check > /dev/null && python3 scripts/check-no-new-polling.py > /dev/null && python3 scripts/check-repo-hygiene.py paths > /dev/null && ing=\"$(grep -c -x -F '                - gitea-mirror-backfill' clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml)\" && test \"$ing\" = 1"
   - id: A6
-    run: "set -o pipefail; t=platform/self-sovereign-cutover/chart/tests && o1=\"$(NO_COLOR=1 bash \"$t/step6490-secondary-gitea-mirror.sh\")\" && o2=\"$(NO_COLOR=1 bash \"$t/step5596-secondary-durable-rewrite.sh\")\" && o3=\"$(NO_COLOR=1 bash \"$t/follower-region-pivots.sh\")\" && lo=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^(TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801|TestReleaseFollowerJobIsTheCutoverFollowerPivotJob|TestReleaseScriptsAreTheCutoverChartsOwn)$' ./internal/lifecycle/)\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok   .*\\(CTL-801\\)$')\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^  ok   .*gitea-admin-secret, no token of the writer.s database is copied in \\(CTL-801\\)$')\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok   .*CTL-801')\" && n4=\"$(printf '%s\\n' \"$lo\" | grep -c -E '^--- PASS: TestRelease(FollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801|FollowerJobIsTheCutoverFollowerPivotJob|ScriptsAreTheCutoverChartsOwn) ')\" && test \"$n1 $n2 $n3 $n4\" = \"5 1 2 3\" && left=\"$(grep -r -l -F -e cutover-secondary-gitea-pat -e secondaryGiteaPatSecretName platform/self-sovereign-cutover/chart/templates products/catalyst/bootstrap/api/internal/lifecycle || true)\" && test -z \"$left\""
+    run: "set -o pipefail; t=platform/self-sovereign-cutover/chart/tests && o1=\"$(NO_COLOR=1 bash \"$t/step6490-secondary-gitea-mirror.sh\")\" && o2=\"$(NO_COLOR=1 bash \"$t/step5596-secondary-durable-rewrite.sh\")\" && o3=\"$(NO_COLOR=1 bash \"$t/follower-region-pivots.sh\")\" && o5=\"$(NO_COLOR=1 bash \"$t/step05-secondary-chain.sh\")\" && lo=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^(TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801|TestReleaseFollowerJobIsTheCutoverFollowerPivotJob|TestReleaseScriptsAreTheCutoverChartsOwn)$' ./internal/lifecycle/)\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok   .*\\(CTL-801\\)$')\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^  ok   .*gitea-admin-secret, no token of the writer.s database is copied in \\(CTL-801\\)$')\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok   .*CTL-801')\" && n4=\"$(printf '%s\\n' \"$lo\" | grep -c -E '^--- PASS: TestRelease(FollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801|FollowerJobIsTheCutoverFollowerPivotJob|ScriptsAreTheCutoverChartsOwn) ')\" && n5=\"$(printf '%s\\n' \"$o5\" | grep -c -E '^  ok   .*\\(CTL-801\\)$')\" && test \"$n1 $n2 $n3 $n4 $n5\" = \"10 1 2 3 4\" && left=\"$(grep -r -l -F -e cutover-secondary-gitea-pat -e secondaryGiteaPatSecretName platform/self-sovereign-cutover/chart/templates products/catalyst/bootstrap/api/internal/lifecycle || true)\" && test -z \"$left\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 4
+  ticket_rev: 5
   dropped: false
-  delivers: 'Every region''s Git server runs on its own database cluster gitea-pg; the Git server''s admin credential is one value in every region, copied by the parent to every follower before the mesh exists, and every cross-region Git access uses it or a token minted from it in the region it reaches: every creation of a repository by the controllers and the API makes the repository on each follower region''s Git server and then a push mirror with sync on commit on the writer''s, a follower named without that credential stops the creator''s Pod with an error until the credential is there, the organization-controller keeps the system webhook on every region''s Git server and reconciles every repository of the writer onto every follower every ten minutes, a one-time backfill Job of bp-gitea does the copy and the mirror for the repositories the writer holds, and the cutover''s follower legs of steps 01, 06 and 11 mint a token of the follower''s own database from that credential; the writer reaches a follower''s Git server through a stub Service and the cross-region rules of both regions; the follower''s one-minute pull job, its egress and its polling entry are deleted.'
+  delivers: 'Every region''s Git server runs on its own database cluster gitea-pg; the Git server''s admin credential is one value in every region, copied by the parent to every follower before the mesh exists, and every cross-region Git access uses it or a token minted from it in the region it reaches: every creation of a repository by the controllers and the API makes the repository on each follower region''s Git server and then a push mirror with sync on commit on the writer''s, a follower named without that credential stops the creator''s Pod with an error until the credential is there, the organization-controller keeps the system webhook on every region''s Git server and reconciles every repository of the writer onto every follower every ten minutes, a one-time backfill Job of bp-gitea does the copy and the mirror for the repositories the writer holds, the cutover''s follower legs of steps 01, 06 and 11 mint a token of the follower''s own database from that credential, and step 05 builds the follower''s Flux Secret from the follower''s own copy of it; the writer reaches a follower''s Git server through a stub Service and the cross-region rules of both regions; the follower''s one-minute pull job, its egress and its polling entry are deleted.'
 - id: CTL-802
   title: 'Promotion: a writer lease on the witness and a one-commit writer value'
   area: CTL
@@ -36047,14 +36144,57 @@ packages:
   wave: W3
   size: M
   lane: CHARTS
-  depends_on: [AIP-170, AIP-201, AIP-202, SEC-213, SVC-160, AIP-151]
-  after: [FND-011, AIP-070, AIP-155, AIP-156, AIP-157, AIP-158]
+  depends_on: [AIP-170, AIP-201, AIP-202, SVC-160, AIP-151, SOV-724]
+  after: [FND-011, FND-096, FND-193, FND-203, SOV-322, SEC-103, SEC-104, SEC-105, NET-040, NET-221, NET-222, NET-227, NET-322, SVC-060, SVC-162, SVC-164, SVC-166, SVC-170, SVC-220, SVC-230, SVC-270, SVC-275, SVC-360, CTL-346, CTL-347, AIP-070, AIP-141, AIP-155, AIP-156, AIP-157, AIP-158, AIP-221, INF-050, INF-110, INF-120, INF-160, ACC-050, PRD-201, PRD-304]
   touches:
   - platform/kagent/**
   - .github/workflows/build-bp-kagent.yaml
   - tests/acceptance/sovereign/internal/suite/check_aip_g08.go
   - docs/ledger/gates.yaml
   - scripts/agent-plane-baseline.yaml
+  - products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+  - products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+  - products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+  - products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts
+  - docs/generated/components.md
+  resources: []
+  flips: []
+  implements: [AIP-G08]
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: 'The chart bp-kagent in two modes, like bp-model-gateway: with cluster true it renders the kagent CRDs and the agent substrate charts with the values of spike AIP-031 (one bootstrap owner, no Organization entry); with cluster false, for one Organization, it renders the kagent controller from its own templates, its database URLs in a ConfigMap and Pod Certificates as the credential, watchNamespaces set to the Organization, the Harness and WorkerPool, one ModelConfig per alias and the RemoteMCPServer of the platform''s tool server with token pass-through, the agent conformance-probe, and the callers and egress policies; it renders no Secret, ExternalSecret, secretKeyRef or apiKeySecret; its Blueprint file and the catalogue name it; gate check AIP-G08 is entered as expected-fail.'
+- id: AIP-204
+  title: The agent platform's cluster mode in the kit, and the writer of an Organization's space
+  area: AIP
+  epic: AIP-200
+  type: new
+  wave: W3
+  size: M
+  lane: SUBSTRATE
+  depends_on: [AIP-203, SOV-724, AIP-141]
+  after: [FND-011, FND-193, FND-203, FND-204, CLD-114, SOV-151, SOV-175, SOV-310, SOV-322, SEC-104, SEC-212, SEC-218, SEC-221, SEC-231, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-341, NET-030, NET-040, NET-096, NET-135, SVC-270, SVC-275, CTL-041, CTL-130, CTL-346, CTL-420, CTL-801, INF-050, INF-160, ACC-103]
+  touches:
+  - clusters/_template/bootstrap-kit/86-bp-kagent.yaml
+  - clusters/_template/bootstrap-kit/kustomization.yaml
+  - clusters/_template/bootstrap-kit/placement.yaml
+  - scripts/expected-bootstrap-deps.yaml
+  - docs/generated/bootstrap-slots.md
+  - platform/kagent/chart/tests/kit/86-bp-kagent.yaml
+  - platform/plane-isolation/chart/values.yaml
+  - core/controllers/organization/internal/controller/agent_space.go
+  - core/controllers/organization/internal/controller/agent_space_test.go
+  - core/controllers/organization/internal/controller/organization_controller.go
+  - products/catalyst/chart/templates/controllers/organization-controller-deployment.yaml
+  - tests/acceptance/sovereign/internal/suite/check_aip_g08.go
+  - docs/ledger/gates.yaml
   resources: []
   flips: [AIP-G08]
   implements: []
@@ -36068,7 +36208,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: As before; the Blueprint uses depends for PostgreSQL until SVC-320 has merged, then requires.
+  delivers: 'Kit slot 86 installs bp-kagent in cluster mode once in every region: the kagent definitions and the agent substrate with the values of spike AIP-031, the platform''s principal its one bootstrap owner; the kit''s post-render step adds the router rule that lets each Organization''s controller reach only its own space and gives the substrate its database URL; the pod-certificate CA pools are mounted with no Secret object; each Organization has its entry in the router''s caller list and the namespace policies. The Organization controller creates an Organization''s space and the editor grant of that Organization''s agent controller before the Organization''s install, deletes both when the Organization is removed and never reuses a space name. Gate check AIP-G08 passes and is required.'
 - id: AIP-221
   title: Service skeleton, schema with migrations, outbox table, health
   area: AIP
@@ -36449,7 +36589,7 @@ packages:
   wave: W3
   size: S
   lane: CHARTS
-  depends_on: [AIP-242, SVC-160]
+  depends_on: [AIP-242, SVC-160, AIP-204]
   after: [FND-011]
   touches:
   - products/agents-service-management/**

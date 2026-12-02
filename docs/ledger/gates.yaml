@@ -361,7 +361,8 @@ checks:
   needs: []
   proof: running
   asserts: An agent calls a platform tool
-  delivered_by: AIP-203
+  implemented_by: AIP-203
+  delivered_by: AIP-204
 - id: AIP-G09
   title: A usage record lands with its Organization
   owner: AIP
