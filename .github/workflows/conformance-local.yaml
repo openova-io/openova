@@ -109,7 +109,13 @@ jobs:
       # pull request, not its merge with main, so that the charts and the catalyst-api image read
       # from this tree are the commit Flux installs (scripts/local-pack.sh, tree_commit). On 2
       # December the image of the merge ran under the charts of an older head and crash-looped
-      # (pull requests 9459 and 9461). The merge with main is tested by the merge group.
+      # (pull requests 9459 and 9461). The cost: a head behind main is installed and judged on its
+      # own base, and nothing runs it together with main before it lands (no merge queue runs
+      # here: main has no ruleset or branch protection that asks for one, and the merge_group
+      # trigger has no run). The step decide names that gap on every pull request. The merge
+      # cannot be installed instead: Flux v2.4 (fluxcd/pkg git/gogit v0.21, cloneCommit) clones
+      # refs/heads/* only, and refs/pull/<n>/merge is on no branch. A head brought up to main is
+      # tested with main.
       - name: Checkout
         uses: actions/checkout@v4
         with:
@@ -157,6 +163,15 @@ jobs:
             if grep -q -x -F -e scripts/local-pack.sh -e .github/workflows/conformance-local.yaml <<< "$changed"; then
               echo "$API_PROBE" >> "$RUNNER_TEMP/changed-paths.txt"
               echo "::notice title=conformance-local::This change touches the API image path of the local pack: the list of changed paths also names $API_PROBE, so catalyst-api runs the image built from the tree."
+            fi
+            # The head is installed and judged on its own base (step Checkout): name the paths where
+            # its merge with main differs from it, and the tree path of the pack among them, since
+            # GitHub runs this file from the merge while the scripts come from the head.
+            if [ "$EVENT_NAME" = pull_request ] && behind="$(git diff --no-renames --name-only HEAD "$MERGE_SHA")" && [ -n "$behind" ]; then
+              echo "::notice title=conformance-local::The merge with main differs from this head in $(wc -l <<< "$behind") path(s): the pack installs the head and judges it on its own base, not with main. Bring the branch up to main to test it with main."
+              if grep -q -x -F -e scripts/local-pack.sh -e .github/workflows/conformance-local.yaml <<< "$behind"; then
+                echo "::warning title=conformance-local::main changed the tree path of the local pack (scripts/local-pack.sh or this workflow) since this head: this run takes the workflow from the merge and the scripts from the head. Bring the branch up to main for the pack of main."
+              fi
             fi
           fi
 
