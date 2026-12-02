@@ -1,0 +1,11 @@
+[Unit]
+Description=ownci: poll the open pull requests every 2 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=2min
+AccuracySec=10s
+Unit=ownci-poll.service
+
+[Install]
+WantedBy=timers.target

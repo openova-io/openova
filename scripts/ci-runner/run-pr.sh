@@ -42,6 +42,8 @@ api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.githu
 mkdir -p "$CI"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+OWNCI_PRIORITY="${OWNCI_PRIORITY:-1.9999999999}"
+export OWNCI_PRIORITY
 api "repos/$REPO/pulls/$pr" > "$tmp/pr.json"
 state="$(jq -r .state "$tmp/pr.json")"
 head_sha="$(jq -r .head.sha "$tmp/pr.json")"
@@ -49,12 +51,21 @@ head_repo="$(jq -r .head.repo.full_name "$tmp/pr.json")"
 base_ref="$(jq -r .base.ref "$tmp/pr.json")"
 author="$(jq -r .user.login "$tmp/pr.json")"
 [ "$state" = open ] || { log "pull request is $state"; exit 1; }
+# poll.sh names the head it queued; a newer head is the next poll's.
+if [ -n "${OWNCI_EXPECT_SHA:-}" ] && [ "$OWNCI_EXPECT_SHA" != "$head_sha" ]; then
+  log "the head is now $head_sha, not $OWNCI_EXPECT_SHA: not run"
+  exit 0
+fi
 # A head from another repository would run code of someone else with this machine's token.
 [ "$head_repo" = "$REPO" ] || { log "head is in $head_repo, not $REPO: not run"; exit 1; }
 
 work="$CI/$pr/$head_sha"
 run="$work/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$run"
+# The pid of this run (poll.sh stops a run whose head was superseded, by its process group).
+echo "$$" > "$work/run-pr.pid"
+trap 'rm -rf "$tmp"; [ "$(cat "$work/run-pr.pid" 2> /dev/null)" != "$$" ] || rm -f "$work/run-pr.pid"' EXIT
+trap 'log "stopped"; : > "$run/stopped"; exit 143' TERM INT
 cp "$tmp/pr.json" "$run/pr.json"
 api "repos/$REPO" > "$run/repo.json"
 log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), base $base_ref, run $run"
@@ -121,6 +132,8 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base
 
 # 4. Pending for every job, then the runs.
 ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
+ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
+  -description "waits until every selected job of this head has ended (ci-runner-1)"
 awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
 awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -x -F -f "$run/host-workflows.txt" > "$run/light-workflows.txt" || true
 
@@ -129,7 +142,7 @@ awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -
   while read -r wf; do
     n=$((n + 1))
     log "host workflow $wf waits for the machine"
-    flock "$CI/host.lock" sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 \
+    sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 \
       || log "host workflow $wf failed"
     log "host workflow $wf ended"
   done < "$run/host-workflows.txt"
@@ -152,7 +165,11 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
 ' sh "$run" "$here" || true
 wait "$host_pid" || true
 
-# 5. The results of this run's workflows.
+# 5. ci-gate: success only when every other status of the head is success (ownci gate).
+[ ! -e "$run/stopped" ] || exit 143
+ownci gate -repo "$REPO" -sha "$head_sha" || log "ci-gate could not be posted"
+
+# 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"
 touch "$run/results.tsv"
 sort "$run/results.tsv"

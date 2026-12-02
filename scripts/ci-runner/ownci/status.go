@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -17,6 +18,9 @@ type poster struct {
 	repo, sha, tokenFile string
 	dry                  bool
 	client               *http.Client
+	// cancelled is set when the run was told to stop (a new head superseded it): from then on
+	// nothing is posted, and the statuses that have not ended are marked by ownci supersede.
+	cancelled atomic.Bool
 }
 
 func newPoster(repo, sha, tokenFile string, dry bool) *poster {
@@ -26,6 +30,10 @@ func newPoster(repo, sha, tokenFile string, dry bool) *poster {
 // post writes one status: state is pending, success, failure or error. GitHub keeps the
 // description to 140 characters, so a longer one is cut.
 func (p *poster) post(context, state, description, targetURL string) error {
+	if p.cancelled.Load() {
+		fmt.Fprintf(os.Stderr, "(cancelled, not posted) status %s %s\n", context, state)
+		return nil
+	}
 	if r := []rune(description); len(r) > 140 {
 		description = string(r[:139]) + "…"
 	}

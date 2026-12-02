@@ -230,18 +230,11 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 	default:
 		pathReason = "no path filter"
 	}
-	// The filters say the workflow applies; one that writes still never runs here.
+	// A workflow that asks to write runs as GitHub ran it on a pull request: its publishing
+	// steps are conditioned on another event or on a ref (not-run.txt names those that are not),
+	// and the token its jobs get here cannot write (job-secrets.txt). The reason names the writes.
 	if w := writes(wf.Permissions); len(w) > 0 {
-		return skip("applies (" + pathReason + "), not run: writes " + strings.Join(w, ",")), nil
-	}
-	for _, id := range wf.JobOrder {
-		var j job
-		if err := json.Unmarshal(wf.Jobs[id], &j); err != nil {
-			return nil, fmt.Errorf("job %s: %w", id, err)
-		}
-		if w := writes(j.Permissions); len(w) > 0 {
-			return skip("applies (" + pathReason + "), not run: job " + id + " writes " + strings.Join(w, ",")), nil
-		}
+		pathReason += "; asks to write " + strings.Join(w, ",")
 	}
 	var out []selection
 	for _, id := range wf.JobOrder {
@@ -264,6 +257,9 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 		}
 		if j.Uses != "" {
 			s.Reason += "; reusable workflow " + j.Uses
+		}
+		if w := writes(j.Permissions); len(w) > 0 {
+			s.Reason += "; job asks to write " + strings.Join(w, ",")
 		}
 		if host[file+" "+id] {
 			s.Mode = "host"

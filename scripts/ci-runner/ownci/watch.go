@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -204,6 +205,16 @@ func runWatch(args []string) error {
 		return err
 	}
 	cmd.Stdout, cmd.Stderr = pw, pw
+	// A stop (SIGTERM, SIGINT) reaches act too, from the process group: act ends its jobs and
+	// removes their containers. This program keeps reading act's output until act ends, so that
+	// act is never cut off by a closed pipe, and posts nothing more.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGTERM, syscall.SIGINT)
+	go func() {
+		<-sigs
+		w.p.cancelled.Store(true)
+		fmt.Fprintln(os.Stderr, "ownci: stopped; nothing more is posted for "+*wfFile)
+	}()
 	t0 := time.Now()
 	if err := cmd.Start(); err != nil {
 		return err

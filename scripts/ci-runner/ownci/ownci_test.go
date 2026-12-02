@@ -85,8 +85,8 @@ func TestSelectWorkflow(t *testing.T) {
 	}
 	write := strings.Replace(wfPaths, `"contents":"read"`, `"packages":"write"`, 1)
 	got, _ = selectWorkflow("x.yaml", []byte(write), []string{"platform/gitea/a"}, "main", "synchronize", nil)
-	if len(got) != 1 || got[0].Decision != "skip" || !strings.Contains(got[0].Reason, "packages") {
-		t.Errorf("a writing workflow must not run: %+v", got)
+	if len(got) != 2 || got[0].Decision != "run" || !strings.Contains(got[0].Reason, "asks to write packages") {
+		t.Errorf("a writing workflow runs, as on a pull request, and its reason names the writes: %+v", got)
 	}
 	got, _ = selectWorkflow("p.yaml", []byte(`{"on":{"push":null},"jobs":{"a":{}}}`), nil, "main", "synchronize", nil)
 	if len(got) != 1 || got[0].Decision != "skip" {
@@ -99,5 +99,28 @@ func TestSelectWorkflow(t *testing.T) {
 	got, _ = selectWorkflow("i.yaml", []byte(`{"on":{"pull_request":{"paths-ignore":["docs/**"]}},"jobs":{"a":{}}}`), []string{"docs/a.md"}, "main", "synchronize", nil)
 	if len(got) != 1 || got[0].Decision != "skip" {
 		t.Errorf("paths-ignore of every path must skip: %+v", got)
+	}
+}
+
+func TestGateVerdict(t *testing.T) {
+	ok := commitStatus{Context: "a", State: "success"}
+	cases := []struct {
+		all  []commitStatus
+		want string
+	}{
+		{nil, "failure"},
+		{[]commitStatus{{Context: "ci-gate", State: "success"}}, "failure"},
+		{[]commitStatus{ok, {Context: "ci-gate", State: "failure"}}, "success"},
+		{[]commitStatus{ok, {Context: "b", State: "pending"}}, "pending"},
+		{[]commitStatus{ok, {Context: "b", State: "pending"}, {Context: "c", State: "error"}}, "failure"},
+		{[]commitStatus{ok, {Context: "c", State: "failure"}}, "failure"},
+	}
+	for i, c := range cases {
+		if got, desc := gateVerdict("ci-gate", c.all); got != c.want {
+			t.Errorf("case %d: %s (%s), want %s", i, got, desc, c.want)
+		}
+	}
+	if _, desc := gateVerdict("ci-gate", []commitStatus{ok, {Context: "red one", State: "failure"}}); !strings.Contains(desc, "red one") {
+		t.Errorf("the description names the red status: %s", desc)
 	}
 }
