@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T14:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-02T14:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9130](https://github.com/openova-io/openova/issues/9130) | AIP-116 Kit slot 82 and the catalog seed pin bp-axon | Other |
-| [#9132](https://github.com/openova-io/openova/issues/9132) | FND-038 Suite helper: a test Organization and a Blueprint install | Other |
 | [#9133](https://github.com/openova-io/openova/issues/9133) | FND-141 Flight workflow: one fresh installation with pre-flight and leftover swe | Other |
 | [#9136](https://github.com/openova-io/openova/issues/9136) | SVC-185 Conditional: a Blueprint declaration that pins an Application to its reg | Other |
 | [#9138](https://github.com/openova-io/openova/issues/9138) | CTL-242 Catalogue edits are stored as the edited card fields only | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
 | [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
 | [#9480](https://github.com/openova-io/openova/issues/9480) | SEC-234 Roll-out: platform/harbor | Other |
+| [#9488](https://github.com/openova-io/openova/issues/9488) | CMP-114 Stability, certificate and delivery checks | Other |
+| [#9489](https://github.com/openova-io/openova/issues/9489) | SOV-723 Kubernetes 1.34 on every cloud and in the local pack | Other |
 
 ---
 
