@@ -17,6 +17,10 @@ mode="$3"
 port="$4"
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
+# act refuses to run without HOME ("$HOME is not defined"), and a unit started by hand has none
+# (the install of main at 12:31 ended so in 0 s).
+HOME="${HOME:-/root}"
+export HOME
 # This machine's own limits (for example the light machine: OWNCI_MAX_LIGHT=14).
 if [ -f /etc/ownci/machine.env ]; then . /etc/ownci/machine.env; fi
 . "$run/head.env"
