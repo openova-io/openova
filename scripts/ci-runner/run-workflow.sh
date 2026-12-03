@@ -153,7 +153,7 @@ play() {
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -- \
+    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -- \
     act "$EVENT" \
     -C "$run/src" \
     -W "$file" \
@@ -342,7 +342,22 @@ if [ "$uses_kind" = true ]; then
   before="$(kind get clusters 2> /dev/null || true)"
 fi
 rc=0
+attempt=1
 play || rc=$?
+# A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
+# pull, a download) wrote no failure: the workflow runs once more, and only that run's
+# failures are written ("failed twice in <step>").
+if [ "$rc" -eq 75 ]; then
+  echo "run-workflow: a job of $wf failed in a setup step: the workflow runs once more"
+  attempt=2
+  rc=0
+  if [ "$uses_kind" = true ]; then
+    for c in $(kind get clusters 2> /dev/null || true); do
+      printf '%s\n' "$before" | grep -q -x -F -- "$c" || kind delete cluster --name "$c" > /dev/null 2>&1 || true
+    done
+  fi
+  play || rc=$?
+fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true
 if [ "$uses_kind" = true ]; then
   for c in $(kind get clusters 2> /dev/null || true); do

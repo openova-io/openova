@@ -193,3 +193,16 @@ func TestOutcomeOfSkippedNeeds(t *testing.T) {
 		t.Errorf("a job whose needed job failed is a failure, got %s", o)
 	}
 }
+
+func TestSetupStep(t *testing.T) {
+	for _, st := range []string{"actions/checkout@v4", "Post Set up kind", "Set up Node", "Install OpenTofu", "azure/setup-helm@v4"} {
+		if !setupStep(st) {
+			t.Errorf("%q is a setup step", st)
+		}
+	}
+	for _, st := range []string{"", "Run chart integration tests", "go test ./...", "Guard: no NodePort"} {
+		if setupStep(st) {
+			t.Errorf("%q is not a setup step", st)
+		}
+	}
+}

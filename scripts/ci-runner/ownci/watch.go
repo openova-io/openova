@@ -89,6 +89,24 @@ type watcher struct {
 	limits   map[string]time.Duration
 	timedOut string // the context of the job that ran past its limit; "" while none did
 	stopAct  func()
+	// attempt is 1 for the first run of the workflow, 2 for the run again after a job failed
+	// in a setup or teardown step (retry lists those jobs; finish asks for the run again).
+	attempt int
+	retry   []string
+}
+
+// exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
+// once more: a job failed in a step of the runner's making (setupStep), no failure was written.
+const exitRunAgain = 75
+
+var setupStepRe = regexp.MustCompile(`(?i)^(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
+
+// setupStep is true for a step of the runner's making rather than the check itself: a
+// checkout, a setup-* action, a "Set up ..." or "Install ..." step, a "Post ..." step, an image
+// pull or a download. Under load these fail on the machine, not on the code (pull request
+// 9482: actions/checkout@v4 twice; 9474: Post Set up kind).
+func setupStep(step string) bool {
+	return step != "" && setupStepRe.MatchString(step)
 }
 
 // defaultLimit is the time a job may run on this machine when its workflow sets no
@@ -166,6 +184,7 @@ func runWatch(args []string) error {
 	runner := fs.String("runner", machineName(), "name of this machine in the descriptions")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	timeouts := fs.String("timeouts", "", "file of lines '<job id> <timeout-minutes>' (missing or not a number: 90)")
+	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -181,7 +200,7 @@ func runWatch(args []string) error {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
-		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts)}
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt}
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -387,6 +406,20 @@ func (w *watcher) handle(b []byte) {
 func (w *watcher) complete(e *entry, res, note string) {
 	e.result = res
 	e.seconds = int(time.Since(e.start).Seconds())
+	if res == "failure" && setupStep(e.failedStep) {
+		if w.attempt < 2 {
+			// No failure is written: the workflow runs once more (exitRunAgain).
+			if e.log != nil {
+				_, _ = fmt.Fprintf(e.log, "[ownci] failed in the setup step %q after %ds: the workflow runs once more\n", e.failedStep, e.seconds)
+				_ = e.log.Close()
+				e.log = nil
+			}
+			w.retry = append(w.retry, e.context)
+			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
+			return
+		}
+		note = " (failed twice in " + e.failedStep + ")" + note
+	}
 	if e.log != nil {
 		_, _ = fmt.Fprintf(e.log, "[ownci] result %s after %ds%s\n", res, e.seconds, note)
 		_ = e.log.Close()
@@ -424,6 +457,11 @@ func (w *watcher) complete(e *entry, res, note string) {
 func (w *watcher) finish(code int, rawPath string) error {
 	w.em.Lock()
 	defer w.em.Unlock()
+	if w.attempt < 2 && len(w.retry) > 0 {
+		// The jobs that did not end, or never ran, are judged by the run again.
+		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
+		return errRunAgain
+	}
 	seen := map[string]bool{}
 	for _, k := range w.order {
 		e := w.entries[k]
@@ -603,3 +641,6 @@ func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[
 	}
 	return "skipped"
 }
+
+// errRunAgain makes ownci watch exit with exitRunAgain.
+var errRunAgain = errors.New("a job failed in a setup step: run the workflow once more")

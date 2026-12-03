@@ -12,6 +12,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 )
@@ -39,6 +40,9 @@ func main() {
 		err = runMatch(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
+	}
+	if errors.Is(err, errRunAgain) {
+		os.Exit(exitRunAgain)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
