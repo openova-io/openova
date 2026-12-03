@@ -44,15 +44,15 @@ nothing() {
   ! grep -q -x -F "$MARK" "$out"
 }
 
-# Checks the four objects of one render, writes the Job's script to $2 and prints
+# Checks the five objects of one render, writes the Job's script to $2 and prints
 # "<job name> | <robot> | <host> | <secret namespace>/<secret name>".
 inspect() {
   python3 - "$1" "$2" <<'PY'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
 kinds = [d["kind"] for d in docs]
-assert kinds == ["ServiceAccount", "Role", "RoleBinding", "Job"], kinds
-sa, role, binding, job = docs
+assert kinds == ["ServiceAccount", "Role", "RoleBinding", "Job", "SecretProviderClass"], kinds
+sa, role, binding, job, spc = docs
 assert sa["metadata"] == {"name": "harbor-pull-robot", "namespace": "harbor", "labels": sa["metadata"]["labels"]}, sa["metadata"]
 pod = job["spec"]["template"]["spec"]
 (c,) = pod["containers"]
@@ -78,7 +78,7 @@ for e in c["env"]:
         assert word not in e["name"].upper(), "env name %s is refused by the policy secret-not-in-env" % e["name"]
 assert env["HARBOR_CORE_URL"] == "http://harbor-core.harbor.svc.cluster.local", env["HARBOR_CORE_URL"]
 vols = {v["name"]: v for v in pod["volumes"]}
-assert vols["harbor-admin"]["secret"]["secretName"] == "harbor-admin"
+assert vols["harbor-admin"]["csi"]["volumeAttributes"]["secretProviderClass"] == spc["metadata"]["name"] == "harbor-pull-robot-admin", vols["harbor-admin"]
 open(sys.argv[2], "w").write(c["args"][0])
 print("%s | %s | %s | %s/%s" % (job["metadata"]["name"], env["ROBOT_NAME"], env["LOCAL_REGISTRY_HOST"], ns, name))
 PY

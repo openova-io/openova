@@ -2,12 +2,11 @@
 # bp-harbor — G117.5 #2744 Tier-1 silent-SSO defense-in-depth wiring.
 #
 # Verifies:
-#   1. sso-oauth-source-externalsecret.yaml renders an ExternalSecret
-#      with the harbor-sso-oidc-credentials target name (Harbor consumes
-#      it via the continuous configure reconciler — sso-configure-
-#      deployment.yaml — NOT via existingSecret). The ExternalSecret is
-#      #3098-Capabilities-gated, so this render passes
-#      --api-versions external-secrets.io/v1beta1.
+#   1. SEC-343: the configure reconciler (sso-configure-deployment.yaml)
+#      mounts client_id and client_secret as files from OpenBao path
+#      mounted/data/<namespace>/shared/sso-oidc/e1 (SecretProviderClass
+#      <release>-sso), which bp-sso-bridge writes; nothing names the Secret
+#      harbor-sso-oidc-credentials any more.
 #   2. The configure reconciler has OIDC_EXTRA_REDIRECT_PARMS env
 #      defaulting to {"kc_idp_hint":"catalyst-pin"} — Harbor's
 #      `oidc_extra_redirect_parms` config field carries query params
@@ -28,14 +27,18 @@ trap 'rm -rf "${tmpdir}"' EXIT
 
 "$helm" dependency build "$chart_dir" >/dev/null 2>&1 || true
 
-# --api-versions external-secrets.io/v1beta1 so the #3098-Capabilities-
-# gated ExternalSecret (sso-oauth-source-externalsecret.yaml) renders.
+# --api-versions external-secrets.io/v1beta1: the render of a Sovereign, where
+# the External Secrets CRDs exist.
 "$helm" template smoke "$chart_dir" --set sso.sovereignFqdn=smoke.omani.works \
   --api-versions external-secrets.io/v1beta1 2>/dev/null > "${tmpdir}/default.yaml"
 
-echo "[g117-5-sso-tier1] Case 1: ExternalSecret 'harbor-sso-oidc-credentials' renders"
-grep -q 'name: harbor-sso-oidc-credentials' "${tmpdir}/default.yaml" || {
-  echo "FAIL: ExternalSecret harbor-sso-oidc-credentials not rendered" >&2; exit 1; }
+echo "[g117-5-sso-tier1] Case 1: the OIDC client bundle is mounted from OpenBao, no Secret names it"
+n_secret="$(grep -c -F harbor-sso-oidc-credentials "${tmpdir}/default.yaml" || true)"
+n_path="$(grep -c -x -F '        secretPath: mounted/data/default/shared/sso-oidc/e1' "${tmpdir}/default.yaml" || true)"
+n_vol="$(grep -c -x -F '              secretProviderClass: smoke-sso' "${tmpdir}/default.yaml" || true)"
+if [ "${n_secret} ${n_path} ${n_vol}" != "0 2 1" ]; then
+  echo "FAIL: Secret references, bundle paths, sso-creds volumes: ${n_secret} ${n_path} ${n_vol}, want 0 2 1" >&2; exit 1
+fi
 echo "  PASS"
 
 echo "[g117-5-sso-tier1] Case 2: configure reconciler has OIDC_EXTRA_REDIRECT_PARMS env"

@@ -160,6 +160,12 @@ spec:
     # login fails and Secret harbor-admin is never written on a fresh install.
     - name: bp-external-secrets-stores
       namespace: flux-system
+    # bp-secrets-store-csi (SEC-343): the chart renders SecretProviderClass
+    # objects (the sign-on configurer, the pull-robot and projects Jobs and the
+    # proxy-cache check mount their inputs as files from OpenBao); their CRD
+    # and the driver come from slot 15b.
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-harbor
@@ -430,8 +436,16 @@ spec:
     # post-install Job PUTs /api/v2.0/configurations with
     # auth_mode=oidc_auth + oidc_endpoint computed from sovereignFqdn.
     sso:
-      externalSecret:
-        enabled: true  # #4291 DE-VCLUSTER — harbor renders its OWN SSO ExternalSecret natively in host ns `harbor` (host ESO reconciles it; was suppressed by the #3642 host-bridge)
+      # SEC-343: the sso-configure pod mounts client_id and client_secret as
+      # files from mounted/data/harbor/shared/sso-oidc/e1 (SecretProviderClass
+      # harbor-sso). mountedCopy tells bp-sso-bridge to write the client bundle
+      # there as well as to OpenBao `sso/harbor`, with its write-only producer
+      # identity of bp-openbao. skipExternalSecret keeps bp-sso-bridge from
+      # applying its raw-key ExternalSecret, whose Secret
+      # harbor-sso-oidc-credentials would hold the client secret in this
+      # namespace again.
+      mountedCopy: true
+      skipExternalSecret: true
       # sso.enabled STAYS true so the sso-configure Deployment PUTs
       # auth_mode=oidc_auth to harbor-core /api/v2.0/configurations.
       enabled: true
