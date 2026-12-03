@@ -21,6 +21,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/application/admission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -158,9 +160,16 @@ func (h *Handler) installFunnelApplications(ctx context.Context, rec store.Organ
 		if shapeErr := body.ValidateShape(); shapeErr != nil {
 			return false, fmt.Errorf("funnel application %s: %s", app.Name, shapeErr.Message)
 		}
-		_, _, cerr := h.createApplicationInstance(ctx, client, &body, "")
+		_, _, err := h.createApplicationInstance(ctx, client, &body, "", new(intent.Outcome))
+		var cerr *refError
+		if err != nil && !errors.As(err, &cerr) {
+			// CTL-162 — the commit failed, or the routes are not adopted
+			// yet: hold on its status; the next pass commits again.
+			status, refusal := intent.Refusal(err)
+			cerr = &refError{Status: status, Code: fmt.Sprint(refusal["error"]), Message: err.Error()}
+		}
 		switch {
-		case cerr == nil:
+		case err == nil:
 			h.log.Info("org-tenant: funnel Application created (ADR-0015 D5)",
 				"org", org, "application", app.Name, "blueprint", app.Blueprint)
 		case cerr.Status == http.StatusConflict && (cerr.Code == string(admission.CodeNameCollision) ||

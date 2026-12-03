@@ -16,6 +16,18 @@
 #                                  hour); severity critical
 #   SLOErrorBudgetBurnSlow         6 times too fast over 6h and 30m (5 % in
 #                                  six hours); severity warning
+#   SLOIndicatorAbsent             one alert per node (label node) whose
+#                                  kubelet scrape reached the store within the
+#                                  last day and not for 10 minutes (5 minutes
+#                                  of look-back and for 5m); severity critical.
+#                                  A node without its collector has no series
+#                                  in the ratios above, so no burn alert sees
+#                                  it. It resolves a day after the node's last
+#                                  scrape, also while the outage lasts, and a
+#                                  node that leaves the cluster fires it until
+#                                  then.
+# The rules reach the ruler through the rule loader of bp-mimir
+# (core/services/rule-loader; FND-209).
 # An alert names the entity it is about with entity_kind and entity_name
 # (ADR-0035 O7) and reaches the bus through the Alertmanager and the alert
 # relay (O6 to O8).
@@ -95,6 +107,21 @@
             },
             "annotations": {
               "summary": "The collector burns its error budget for reading the nodes 6 times too fast: more than 6 % of its kubelet scrapes failed over the last 6 hours and the last 30 minutes."
+            }
+          },
+          {
+            "alert": "SLOIndicatorAbsent",
+            "expr": "count by (node) (last_over_time(up{job='kubelet-cadvisor'}[1d])) unless count by (node) (up{job='kubelet-cadvisor'})",
+            "for": "5m",
+            "labels": {
+              "slo": "telemetry-node-scrape",
+              "severity": "critical",
+              "namespace": "opentelemetry",
+              "entity_kind": "DaemonSet",
+              "entity_name": "opentelemetry-opentelemetry-collector"
+            },
+            "annotations": {
+              "summary": "No scrape of the kubelet of node {{ $labels.node }} has reached the metric store for 10 minutes, although the collector of that node wrote within the last day: the node's collector is gone or cannot write."
             }
           }
         ]

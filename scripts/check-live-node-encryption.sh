@@ -40,8 +40,10 @@
 #      and explained in docs/SECURITY.md §2.1 (EXPECTED_OPT_OUT_SELECTOR
 #      below). An upstream default that drifts — or a hand-widened selector —
 #      is a violation even though every node would still "agree" with it.
-#   3. Every agent reports a NodeEncryption state that is exactly `Enabled` or
-#      `OptedOut`. Unreadable, absent, not-Running, or any other token is a
+#   3. Every agent's NodeEncryption state, read from its node's CiliumNode (see
+#      WHERE THE STATE IS READ), is exactly `Enabled` or `OptedOut`. A missing
+#      CiliumNode or key, a not-Running agent, an agent pod whose cilium-agent
+#      container is not running and ready, or any other token is a
 #      violation, never a skip.
 #   4. Each agent's state is the one its node's LABELS predict: a node matching
 #      the declared selector must report OptedOut, every other node must report
@@ -54,6 +56,33 @@
 #        - a selector nobody can parse (parse failure is a violation)
 #   5. An empty fleet is a setup error, not a pass. A guard that reports clean
 #      on zero rows is the vacuity trap this repo has paid for before.
+#
+# WHERE THE STATE IS READ (no command runs inside an agent pod)
+#
+# The script only reads objects: the ConfigMap kube-system/cilium-config, the
+# Nodes, the cilium agent Pods and the CiliumNodes. The account that runs it
+# needs get and list on those, and no pods/exec. Each agent writes its own
+# decision into the CiliumNode of its node before it publishes that node
+# (Cilium v1.19.3, pkg/wireguard/agent/agent.go, initLocalNodeFromWireGuard):
+#
+#   metadata.annotations["network.cilium.io/wg-pub-key"]
+#       the node's WireGuard public key; the agent sets it on every node,
+#       opted out or not
+#   spec.encryption.key
+#       255, the WireGuard key index, when the node encrypts node-to-node
+#       traffic; 0, which the object omits, when the node opted out (the
+#       value that tells every other node not to encrypt towards it)
+#
+# node_state turns these into the token `cilium-dbg status` prints on its
+# NodeEncryption line, by the agent's own rule (agent.go, Status): Disabled
+# when encrypt-node is not true, else Enabled for key 255 and OptedOut for
+# key 0. A node without a CiliumNode, a CiliumNode without the public key and
+# any other key value each get a token of their own, which the evaluator
+# counts as a violation. A CiliumNode is only the decision of an agent that
+# is in force: an agent pod that is not Running gets NOT-RUNNING(<phase>), and
+# a Running pod whose cilium-agent container is not running and ready (a
+# CrashLoopBackOff keeps the pod Running) gets AGENT-NOT-READY(<status>), its
+# CiliumNode being the stale decision of an earlier start.
 #
 # WHY IT DOES NOT DEMAND ONE UNIFORM STATE ACROSS THE WHOLE FLEET
 #
@@ -291,6 +320,26 @@ sys.exit(0)
 '
 }
 
+# ── the state of one agent, from its CiliumNode ─────────────────────────
+#
+# node_state <encrypt_node> <ciliumnode> <key> <wg_pub_key>
+#   encrypt_node  the region's cilium-config encrypt-node value
+#   ciliumnode    "found" when the agent's node has a CiliumNode
+#   key           its spec.encryption.key, empty when the object omits it
+#   wg_pub_key    its network.cilium.io/wg-pub-key annotation, empty if absent
+# Prints the NodeEncryption token (see WHERE THE STATE IS READ). Pure, so the
+# self-test runs the same function the live sweep runs.
+node_state() {
+  if [ "$2" != "found" ]; then echo "NO-CILIUMNODE"; return 0; fi
+  if [ -z "$4" ]; then echo "NO-WIREGUARD-KEY"; return 0; fi
+  if [ "$1" != "true" ]; then echo "Disabled"; return 0; fi
+  case "$3" in
+    255)  echo "Enabled" ;;
+    ""|0) echo "OptedOut" ;;
+    *)    echo "KEY-$3" ;;
+  esac
+}
+
 # ── Phase 0 — detector self-test (vacuity guard) ────────────────────────
 #
 # Runs before ANY live sweep. Both directions are proven: the golden fixture
@@ -369,12 +418,36 @@ self_test() {
   # SETUP-ERROR — a malformed snapshot must never read clean either.
   st_case "malformed snapshot row" 2 "region-a	cilium-x	node-x	labels	Enabled"
 
+  # The state the live sweep derives from a CiliumNode: node_state, as above.
+  st_state() {
+    local name="$1" want="$2" got
+    shift 2
+    got="$(node_state "$@")"
+    if [ "$got" != "$want" ]; then
+      echo "SELF-TEST FAIL: $name — state $got, expected $want" >&2
+      failures=$((failures + 1))
+    else
+      echo "  ok  [state $got] $name"
+    fi
+  }
+
+  echo ""
+  echo "── Phase 0b: the state read from a CiliumNode ──────────────────"
+  local pub="hTZxV0SC3gTqvP3vM5d6hZ3l1rFtK0Ue2WTFJ/i1g3Q="
+  st_state "key 255 with a public key"           Enabled          true  found   255 "$pub"
+  st_state "key omitted (opted out)"             OptedOut         true  found   ""  "$pub"
+  st_state "key 0 (opted out)"                   OptedOut         true  found   0   "$pub"
+  st_state "encrypt-node not true"               Disabled         false found   255 "$pub"
+  st_state "no CiliumNode for the agent's node"  NO-CILIUMNODE    true  missing 255 "$pub"
+  st_state "CiliumNode without a public key"     NO-WIREGUARD-KEY true  found   255 ""
+  st_state "another key index"                   KEY-3            true  found   3   "$pub"
+
   echo ""
   if [ "$failures" -ne 0 ]; then
     echo "❌ detector self-test FAILED ($failures case(s)) — refusing to report on a real fleet." >&2
     return 2
   fi
-  echo "✅ detector self-test passed (11 cases, both directions)."
+  echo "✅ detector self-test passed (11 cases, both directions; 7 state cases)."
   return 0
 }
 
@@ -407,12 +480,23 @@ command -v kubectl >/dev/null 2>&1 || { echo "ERROR: kubectl not found" >&2; exi
 KC_TIMEOUT="${KC_TIMEOUT:-25}"
 K_REQ_TIMEOUT="${K_REQ_TIMEOUT:-20s}"
 
+# One line per CiliumNode, fields separated by '|' (a separator `read` never
+# merges, unlike a tab): name|spec.encryption.key|wg-pub-key annotation. A key
+# the object omits and an absent annotation print as empty fields.
+CILIUMNODE_TEMPLATE='{{range .items}}{{.metadata.name}}|{{with .spec}}{{with .encryption}}{{with .key}}{{.}}{{end}}{{end}}{{end}}|{{with .metadata.annotations}}{{with index . "network.cilium.io/wg-pub-key"}}{{.}}{{end}}{{end}}{{"\n"}}{{end}}'
+
+# One line per cilium agent Pod, fields separated by '|': pod|node|phase|the
+# status of its cilium-agent container, `ready/running` when the agent is in
+# force, else e.g. `not-ready/waiting:CrashLoopBackOff`, and empty when the pod
+# has no status for that container.
+AGENT_TEMPLATE='{{range .items}}{{.metadata.name}}|{{with .spec}}{{with .nodeName}}{{.}}{{end}}{{end}}|{{with .status}}{{with .phase}}{{.}}{{end}}{{end}}|{{with .status}}{{range .containerStatuses}}{{if eq .name "cilium-agent"}}{{if .ready}}ready{{else}}not-ready{{end}}{{range $s, $v := .state}}/{{$s}}{{with $v}}{{with .reason}}:{{.}}{{end}}{{end}}{{end}}{{end}}{{end}}{{end}}{{"\n"}}{{end}}'
+
 # Read one region into snapshot rows on stdout. $1 = region tag, rest = the
 # kubectl selector args for that region.
 snapshot_region() {
   local region="$1"; shift
   local kargs=("$@")
-  local cm nodes pods
+  local cm nodes agents
 
   cm="$(timeout "$KC_TIMEOUT" kubectl "${kargs[@]}" --request-timeout="$K_REQ_TIMEOUT" \
         -n kube-system get cm cilium-config -o json 2>/dev/null)"
@@ -422,10 +506,22 @@ snapshot_region() {
   fi
   nodes="$(timeout "$KC_TIMEOUT" kubectl "${kargs[@]}" --request-timeout="$K_REQ_TIMEOUT" \
            get nodes -o json 2>/dev/null)"
-  pods="$(timeout "$KC_TIMEOUT" kubectl "${kargs[@]}" --request-timeout="$K_REQ_TIMEOUT" \
-          -n kube-system get pods -l k8s-app=cilium -o json 2>/dev/null)"
-  if [ -z "$nodes" ] || [ -z "$pods" ]; then
+  # A failed agent list is a region that could not be read, even when it
+  # printed some of the agents.
+  if ! agents="$(timeout "$KC_TIMEOUT" kubectl "${kargs[@]}" --request-timeout="$K_REQ_TIMEOUT" \
+                 -n kube-system get pods -l k8s-app=cilium -o go-template="$AGENT_TEMPLATE" 2>/dev/null)" \
+     || [ -z "$nodes" ]; then
     echo "ERROR: $region: cannot list nodes / cilium agents" >&2
+    return 2
+  fi
+  [ -n "$agents" ] || { echo "ERROR: $region: zero cilium agents found" >&2; return 2; }
+  # Every agent's own decision, as it published it (WHERE THE STATE IS READ).
+  # A failed list is a region that could not be read; an empty list leaves
+  # every agent without a CiliumNode, which the evaluator counts as violations.
+  local cnodes
+  if ! cnodes="$(timeout "$KC_TIMEOUT" kubectl "${kargs[@]}" --request-timeout="$K_REQ_TIMEOUT" \
+                 get ciliumnodes.cilium.io -o go-template="$CILIUMNODE_TEMPLATE" 2>/dev/null)"; then
+    echo "ERROR: $region: cannot list the CiliumNodes" >&2
     return 2
   fi
 
@@ -440,17 +536,6 @@ snapshot_region() {
     selector="default:${EXPECTED_OPT_OUT_SELECTOR}"
   fi
 
-  # pod<TAB>node for every cilium agent, plus its phase.
-  local agents
-  agents="$(printf '%s' "$pods" | python3 -c '
-import json,sys
-d=json.load(sys.stdin)
-for p in d.get("items",[]):
-    m=p.get("metadata",{}); s=p.get("status",{}); sp=p.get("spec",{})
-    print("%s\t%s\t%s" % (m.get("name","?"), sp.get("nodeName","?"), s.get("phase","?")))
-')"
-  [ -n "$agents" ] || { echo "ERROR: $region: zero cilium agents found" >&2; return 2; }
-
   local labels_json
   labels_json="$(printf '%s' "$nodes" | python3 -c '
 import json,sys
@@ -462,7 +547,7 @@ for n in d.get("items",[]):
 print(json.dumps(out))
 ')"
 
-  while IFS=$'\t' read -r pod node phase; do
+  while IFS='|' read -r pod node phase agent; do
     [ -n "$pod" ] || continue
     local state labels
     labels="$(printf '%s' "$labels_json" | NODE="$node" python3 -c '
@@ -472,14 +557,19 @@ print(",".join("%s=%s" % (k,v) if v != "" else k
                for k,v in sorted(d.get(os.environ["NODE"],{}).items())))
 ')"
     if [ "$phase" != "Running" ]; then
-      # Not a skip: an agent we cannot interrogate is an agent whose encryption
-      # state we cannot claim. Re-run once the DaemonSet roll settles.
+      # Not a skip: the CiliumNode of an agent that is not running holds the
+      # decision of an earlier start, not one that is in force. Re-run once
+      # the DaemonSet roll settles.
       state="NOT-RUNNING(${phase})"
+    elif [ "$agent" != "ready/running" ]; then
+      # A CrashLoopBackOff or a failing probe keeps the pod Running: the
+      # CiliumNode then holds the decision of an earlier start, not one in force.
+      state="AGENT-NOT-READY(${agent:-no-status})"
     else
-      state="$(timeout "$KC_TIMEOUT" kubectl "${kargs[@]}" --request-timeout="$K_REQ_TIMEOUT" \
-               -n kube-system exec "$pod" -c cilium-agent -- cilium-dbg status 2>/dev/null \
-               | sed -n 's/.*NodeEncryption: \([A-Za-z]*\).*/\1/p' | head -1)"
-      [ -n "$state" ] || state="UNREADABLE"
+      local cn_name="" cn_key="" cn_pub="" cn_found="missing"
+      IFS='|' read -r cn_name cn_key cn_pub <<< "$(awk -F'|' -v n="$node" '$1 == n {print; exit}' <<< "$cnodes")"
+      [ -n "$cn_name" ] && cn_found="found"
+      state="$(node_state "$encrypt_node" "$cn_found" "$cn_key" "$cn_pub")"
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$region" "$pod" "$node" "${labels:-none}" "$state" \

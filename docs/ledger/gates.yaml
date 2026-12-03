@@ -1004,12 +1004,13 @@ checks:
 - id: CMP-G20
   title: Framework statuses and scores equal their recomputation
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Framework statuses and scores equal their recomputation
+  implementation: tests/acceptance/sovereign/internal/suite/check_frameworks.go
   delivered_by: CMP-121
 - id: CMP-G21
   title: The Frameworks tab shows what the route returns (browser)
@@ -1136,22 +1137,24 @@ checks:
 - id: CTL-G02
   title: Intent from Git
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Intent from Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_intent_from_git.go
   delivered_by: CTL-162
 - id: CTL-G03
   title: Git wins
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Git wins
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_git_wins.go
   delivered_by: CTL-162
 - id: CTL-G04
   title: The lock holds
@@ -1178,12 +1181,13 @@ checks:
 - id: CTL-G06
   title: A database decision reaches the cluster by commit
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A database decision reaches the cluster by commit
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_decision_by_commit.go
   delivered_by: CTL-190
 - id: CTL-G07
   title: Audit survives a restart
@@ -1209,12 +1213,13 @@ checks:
 - id: CTL-G09
   title: Organization from Git
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Organization from Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_organization_from_git.go
   delivered_by: CTL-180
 - id: CTL-G10
   title: 'Region loss: recovery within the numbers of decision record 0027'

@@ -239,6 +239,8 @@ metadata:
     catalyst.openova.io/blueprint: bp-harbor
     catalyst.openova.io/component: proxy-cache-integrity
 ---
+{{ include "bp-harbor.adminPasswordClass" (dict "ctx" . "serviceAccount" $name) }}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -382,9 +384,7 @@ spec:
             - name: script
               configMap:
                 name: {{ $name }}
-            - name: harbor-admin
-              secret:
-                secretName: {{ .Values.harborAdmin.secretName }}
+            {{- include "bp-harbor.adminPasswordVolume" $name | nindent 12 }}
             - name: tmp
               emptyDir:
                 sizeLimit: 64Mi

@@ -21,8 +21,8 @@
 //     conditions + observedGeneration.
 //
 // The reconciler is idempotent: running on a steady-state CR is a
-// no-op (every "ensure" is a find-or-create with byte-equal short-
-// circuit on PutFile).
+// no-op (every "ensure" is a find-or-create, and the commit library makes
+// no commit when every file is byte-equal).
 
 package controller
 
@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -49,6 +50,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
@@ -145,6 +147,10 @@ type Reconciler struct {
 
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
+
+	// GitWriter is the commit library every Git write of the reconciler
+	// goes through (production: gitwrite.Client with the shared token).
+	GitWriter gitwrite.Writer
 
 	// HostCluster is the canonical host-cluster name (e.g.
 	// hz-fsn-rtz-prod) — drives the openova.io/host-cluster label and
@@ -243,7 +249,8 @@ type Reconciler struct {
 	SovereignRegionRepoOwner string
 	SovereignRegionRepo      string
 
-	// RegionGit overrides GiteaClient for the per-region writer (tests).
+	// RegionGit overrides GiteaClient and GitWriter for the per-region
+	// writer (tests).
 	RegionGit RegionGit
 
 	// FederationSecretNamespace is the K8s namespace where the
@@ -768,7 +775,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if branch == "" {
 		branch = "main"
 	}
-	for path, data := range manifests {
+	// The manifests are committed in one commit per scope: the intent
+	// placeholder with org-intent, every other file with org-rendered.
+	var renderedFiles, intentFiles []gitwrite.FileChange
+	paths := make([]string, 0, len(manifests))
+	for path := range manifests {
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	for _, path := range paths {
+		data := manifests[path]
+		var ifMatch string
 		// #4384 — the funnel/day-2 cart install commits the customer's
 		// purchased Applications into THIS repo's `vcluster/apps/` tree and
 		// read-modify-writes `vcluster/apps/kustomization.yaml` to enumerate
@@ -800,9 +817,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// already-wedged Orgs self-heal on their next reconcile.
 		if path == "vcluster/apps/kustomization.yaml" ||
 			path == "vcluster/host-apps/kustomization.yaml" {
+			// The merge is computed from this read, so the write is
+			// compare-and-swapped on it (#5305).
 			existing, gerr := r.GiteaClient.GetFile(ctx, gOrg.Username, repoName, branch, path)
 			switch {
 			case gerr == nil:
+				ifMatch = existing.SHA
 				existingBytes, derr := existing.Decoded()
 				if derr != nil {
 					return r.fail(ctx, &org, "GitopsWriteFailed",
@@ -821,21 +841,47 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				data = []byte(merged)
 			case errors.Is(gerr, gitea.ErrFileNotFound):
 				// Genuinely absent → fall through to seed the rendered index.
+				ifMatch = gitwrite.AbsentSHA
 			default:
 				return r.fail(ctx, &org, "GitopsWriteFailed",
 					fmt.Sprintf("probe %s: %s", path, gerr))
 			}
 		}
-		if _, _, err := r.GiteaClient.PutFile(ctx,
-			gOrg.Username, repoName, branch, path, data,
-			fmt.Sprintf("organization-controller: reconcile %s for %s", path, org.Spec.Slug)); err != nil {
+		f := gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: data, IfMatch: ifMatch}
+		if strings.HasPrefix(path, gitops.IntentDir+"/") {
+			intentFiles = append(intentFiles, f)
+		} else {
+			renderedFiles = append(renderedFiles, f)
+		}
+	}
+	if r.GitWriter == nil {
+		return r.fail(ctx, &org, "GitopsWriteFailed", "no commit library configured (GitWriter)")
+	}
+	for _, c := range []struct {
+		scope gitwrite.Scope
+		files []gitwrite.FileChange
+	}{
+		{gitwrite.OrgRendered(), renderedFiles},
+		{gitwrite.OrgIntent(org.Spec.Slug), intentFiles},
+	} {
+		if len(c.files) == 0 {
+			continue
+		}
+		if _, err := r.GitWriter.Commit(ctx, gitwrite.Change{
+			Scope:    c.scope,
+			Repo:     gitwrite.Repo{Owner: gOrg.Username, Name: repoName, Branch: branch},
+			Files:    c.files,
+			Summary:  gitwrite.Summary("organization-controller: reconcile the tenant repository of " + org.Spec.Slug),
+			ChangeID: gitwrite.NewChangeID(),
+			Via:      gitwrite.ViaController,
+		}); err != nil {
 			// #5305 — a concurrent writer (the funnel cart-install, the
 			// authoritative read-modify-write owner of the shared
 			// `vcluster/apps/kustomization.yaml` index) landed a commit on the
-			// SAME branch HEAD between our read and our write, so this PutFile lost
+			// SAME branch HEAD between our read and our write, so this commit lost
 			// the compare-and-swap. That is the funnel CONVERGING — the desired end
 			// state — not a controller error. Failing the whole reconcile here
-			// re-ran the ENTIRE PutFile burst on the requeue, re-perturbing the
+			// re-ran the ENTIRE write burst on the requeue, re-perturbing the
 			// branch HEAD and starving the funnel's finite compare-and-swap budget
 			// (the purchased app never landed — hw282). Soft-skip the lost CAS: the
 			// next reconcile re-verifies (by which point the funnel's index is
@@ -843,11 +889,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// (auth, malformed manifest, repo gone) still fails the reconcile.
 			if isConcurrentWriterCASLoss(err) {
 				log.Info("per-Org repo write lost the compare-and-swap to a concurrent funnel commit — soft-skipping so the funnel (the shared-index owner) converges instead of being re-bursted over (#5305)",
-					"organization", org.Spec.Slug, "path", path)
+					"organization", org.Spec.Slug, "scope", c.scope.Name)
 				continue
 			}
 			return r.fail(ctx, &org, "GitopsWriteFailed",
-				fmt.Sprintf("write %s: %s", path, err))
+				fmt.Sprintf("commit %s files: %s", c.scope.Name, err))
 		}
 	}
 
@@ -893,10 +939,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// customer can always sign in; a transient failure is folded into the
 	// end-of-Reconcile requeue via consoleServingDegraded.
 
-	// 5c. Per-Org IaC repo bootstrap (G117.3 / W2.C3 — ADR-0009).
-	// Provisions the canonical `<slug>/iac` repo, the `<slug>-iac-bot`
-	// robot user, branch protection on main, and the OpenBao-backed
-	// robot token. Idempotent: a steady-state Org produces zero Gitea
+	// 5c. Per-Org robot bootstrap (G117.3 / W2.C3). Ensures the Gitea
+	// Org, the `<slug>-iac-bot` robot user and the OpenBao-backed robot
+	// token; no `iac` repository since ADR-0021 (CTL-250).
+	// Idempotent: a steady-state Org produces zero Gitea
 	// writes. Failure is non-fatal for the Org's other outputs — we
 	// surface the lastError on status.iacBootstrap and rely on the
 	// 30s requeue (Ready failure path) to retry.
@@ -1423,15 +1469,20 @@ func carryForwardConditionTimestamps(live, desired []orgapi.Condition) []orgapi.
 	return out
 }
 
-// isConcurrentWriterCASLoss reports whether a per-Org repo PutFile error is a
+// isConcurrentWriterCASLoss reports whether a per-Org repo write error is a
 // transient compare-and-swap loss to a concurrent writer on the same branch
 // HEAD (the funnel cart-install racing the controller's #5104 index merge-write)
-// rather than a permanent failure. Gitea surfaces the loss as a 409 (git
-// ref-lock / CAS) or a 422 whose body names the file-level precondition failure
-// ("sha does not match" on an update, "already exists" on a create). #5305.
+// rather than a permanent failure. The commit library reports it as a
+// *gitwrite.ConflictError when a file moved after its read; Gitea surfaces it
+// as a 409 (git ref-lock / CAS) or a 422 whose body names the file-level
+// precondition failure ("sha does not match" on an update, "already exists" on
+// a create). #5305.
 func isConcurrentWriterCASLoss(err error) bool {
 	if err == nil {
 		return false
+	}
+	if gitwrite.IsConflict(err) {
+		return true
 	}
 	var he *gitea.HTTPError
 	if errors.As(err, &he) {

@@ -1,9 +1,9 @@
 // org_tenant_org_cr_delete_denial_test.go — #5426 second half.
 //
 // The sibling file org_tenant_org_cr_delete_test.go proves the handler
-// CALLS Delete. That is not the property that failed live on hw293: the
-// call was made, the apiserver REFUSED it, and the handler returned 204
-// anyway. Measured on hw293 2026-08-10:
+// deletes the Organization. That is not the property that failed live on
+// hw293: the delete was asked for, it was REFUSED, and the handler returned
+// 204 anyway. Measured on hw293 2026-08-10:
 //
 //	DELETE /api/v1/organizations/{id}  ->  204 No Content
 //	catalyst-api log: organizations.orgs.openova.io is forbidden:
@@ -17,18 +17,17 @@
 //
 // A permission error reported as success is a lie the caller cannot
 // detect — the console, a script and a User all read 204 as "deleted".
-// That is what let the defect sit undiscovered. These guards assert the
-// property the previous suite could not fail on: WHEN THE APISERVER
-// DENIES THE DELETE, DOES THE CALLER LEARN.
-//
-// The fake dynamic client in the sibling harness has no RBAC, so its
-// Delete can never be refused — these tests install a reactor that
-// returns the real apierrors.NewForbidden the apiserver returns.
+// Since CTL-180 the route deletes the Organization's file in Git and Flux
+// prunes the object, so a delete can be refused at two places: the commit
+// (the Git server refuses the robot) and Flux's prune (the API server
+// refuses Flux). These guards assert, for both: WHEN THE DELETE IS
+// REFUSED, DOES THE CALLER LEARN.
 package handler
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -45,8 +44,7 @@ import (
 
 // forbidOrganizationDelete makes the fake apiserver refuse `delete
 // organizations` exactly the way the live one did — same GroupResource,
-// same verb, so err is apierrors.IsForbidden and the message names the
-// resource and the ServiceAccount.
+// same verb, so err is apierrors.IsForbidden — here to Flux's prune.
 func forbidOrganizationDelete(dyn *dynamicfake.FakeDynamicClient) {
 	dyn.PrependReactor("delete", "organizations", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		name := ""
@@ -72,25 +70,35 @@ func (e *forbiddenDetail) Error() string {
 		`at the cluster scope`
 }
 
-// TestDeleteOrganization_ApiserverDenialIsNotReportedAsSuccess is the
-// decisive guard. A 403 from the apiserver MUST NOT become a 204.
-func TestDeleteOrganization_ApiserverDenialIsNotReportedAsSuccess(t *testing.T) {
+// errCommitRefused is the Git server refusing the commit of the robot, as a
+// Gitea answers a token without write access to the fleet repository.
+var errCommitRefused = errors.New(`gitwrite: commit to openova/sovereign-regions: HTTP 403: user does not have permission to write to the repository`)
+
+// TestDeleteOrganization_RefusedDeleteIsNotReportedAsSuccess is the decisive
+// guard. A refused commit MUST NOT become a 204, and neither may a prune
+// that Flux could not make: the route then answers 202, the change not
+// applied, never 204.
+func TestDeleteOrganization_RefusedDeleteIsNotReportedAsSuccess(t *testing.T) {
 	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
 	rec := seedOrgRecordAndCR(t, h, dyn, "denyprobe")
-	forbidOrganizationDelete(dyn)
+	orgSim(t, h).fail = errCommitRefused
 
 	w := deleteOrgViaHandler(t, h, rec.OrganizationID)
 
 	if w.Code == http.StatusNoContent {
-		t.Fatalf("apiserver DENIED the Organization CR delete and the handler still answered "+
+		t.Fatalf("the Git server REFUSED the commit of the delete and the handler still answered "+
 			"204 No Content — the caller is told the Organization was deleted when nothing was "+
 			"deleted (#5426, measured live on hw293). body=%q", w.Body.String())
 	}
-	if w.Code < 500 || w.Code > 599 {
-		t.Fatalf("want a 5xx on an upstream apiserver denial, got %d body=%q", w.Code, w.Body.String())
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("want 500 intent-failed on a refused commit, got %d body=%q", w.Code, w.Body.String())
 	}
-	if w.Code != http.StatusBadGateway {
-		t.Fatalf("want 502 Bad Gateway (the upstream apiserver refused), got %d body=%q", w.Code, w.Body.String())
+
+	h2, dyn2, _, _ := newOrgDeleteCascadeHarness(t)
+	rec2 := seedOrgRecordAndCR(t, h2, dyn2, "pruneprobe")
+	forbidOrganizationDelete(dyn2)
+	if w := deleteOrgViaHandler(t, h2, rec2.OrganizationID); w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"state":"committed"`) {
+		t.Fatalf("Flux's prune refused: want 202 committed (not applied), got %d body=%q", w.Code, w.Body.String())
 	}
 }
 
@@ -100,12 +108,10 @@ func TestDeleteOrganization_ApiserverDenialIsNotReportedAsSuccess(t *testing.T) 
 func TestDeleteOrganization_DenialBodyNamesWhatWasDenied(t *testing.T) {
 	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
 	rec := seedOrgRecordAndCR(t, h, dyn, "denybody")
-	forbidOrganizationDelete(dyn)
+	orgSim(t, h).fail = errCommitRefused
 
 	w := deleteOrgViaHandler(t, h, rec.OrganizationID)
 
-	// map[string]any, not map[string]string: writeJSON also stamps a
-	// NUMERIC `status` alongside the string fields.
 	var body map[string]any
 	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 		t.Fatalf("denial response body is not JSON: %v (raw=%q)", err, w.Body.String())
@@ -117,25 +123,25 @@ func TestDeleteOrganization_DenialBodyNamesWhatWasDenied(t *testing.T) {
 	if str("error") == "" {
 		t.Fatalf("denial response carries no `error` key: %v", body)
 	}
-	// The detail must name the resource the apiserver refused, so an
-	// operator can go straight to the ClusterRole.
-	joined := strings.ToLower(str("error") + " " + str("detail"))
-	if !strings.Contains(joined, "organization") {
-		t.Fatalf("denial body never names the denied resource: %v", body)
+	// The message must name the Organization and the refusal, so an
+	// operator can go straight to the robot's access.
+	joined := strings.ToLower(str("error") + " " + str("message"))
+	if !strings.Contains(joined, "organization denybody") {
+		t.Fatalf("denial body never names the Organization: %v", body)
 	}
-	if !strings.Contains(joined, "forbidden") && !strings.Contains(joined, "cannot delete") {
+	if !strings.Contains(joined, "permission") {
 		t.Fatalf("denial body never says the delete was refused: %v", body)
 	}
 }
 
 // TestDeleteOrganization_DenialLeavesRecordUndeleted — the store must not
-// be stamped STSDeleted when the CR survives. A "deleted" audit row on a
-// live Organization is the same lie one layer down: the console list drops
-// the Org while its namespace, vCluster and Keycloak realm keep running.
+// be stamped STSDeleted when the delete was refused. A "deleted" audit row
+// on a live Organization is the same lie one layer down: the console list
+// drops the Org while its namespace, vCluster and Keycloak realm keep running.
 func TestDeleteOrganization_DenialLeavesRecordUndeleted(t *testing.T) {
 	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
 	rec := seedOrgRecordAndCR(t, h, dyn, "denystate")
-	forbidOrganizationDelete(dyn)
+	orgSim(t, h).fail = errCommitRefused
 
 	_ = deleteOrgViaHandler(t, h, rec.OrganizationID)
 
@@ -143,21 +149,20 @@ func TestDeleteOrganization_DenialLeavesRecordUndeleted(t *testing.T) {
 	if !ok {
 		t.Fatalf("record vanished from the store after a FAILED delete")
 	}
-	if got.State == store.STSDeleted {
-		t.Fatalf("record stamped STSDeleted while the Organization CR is still live — "+
-			"the console will hide an Organization whose namespace/vCluster/realm keep running "+
-			"(state=%s)", got.State)
+	if got.State == store.STSDeleted || !strings.HasPrefix(got.LastError, "organization_cr_delete:") {
+		t.Fatalf("record stamped %s (lastError %q) while the Organization CR is still live — "+
+			"the console will hide an Organization whose namespace/vCluster/realm keep running", got.State, got.LastError)
 	}
 
 	// And the CR really is still there — the control on this assertion.
 	if _, err := dyn.Resource(organizationGVR()).Get(context.Background(), "denystate", metav1.GetOptions{}); err != nil {
-		t.Fatalf("precondition broken: the reactor should have BLOCKED the delete, CR get: %v", err)
+		t.Fatalf("precondition broken: the refused commit should have BLOCKED the delete, CR get: %v", err)
 	}
 }
 
 // TestDeleteOrganization_SuccessStillReturns204 is the control: with the
 // apiserver allowing the delete (no reactor), the honest path is unchanged.
-// Without this a "fix" that always 502s would pass the three guards above.
+// Without this a "fix" that always refuses would pass the three guards above.
 func TestDeleteOrganization_SuccessStillReturns204(t *testing.T) {
 	h, dyn, _, _ := newOrgDeleteCascadeHarness(t)
 	rec := seedOrgRecordAndCR(t, h, dyn, "allowprobe")

@@ -576,9 +576,9 @@ images:
     # new chart emits only the new name, so handoverSigner never
     # initialises and /api/v1/auth/pin/issue returns 503 "handover
     # signer unavailable". ff778a36 reads both names with fallback.
-    tag: "5e8d67c"
+    tag: "abde120"
   catalystUi:
-    tag: "5e8d67c"
+    tag: "abde120"
   # 2026-08-11 (#5451): marketplaceApi / console / admin were ALL frozen at
   # "3c2f7e4" (2026-04-28) for three and a half months. Their build workflows
   # sed-ed the `image:` line of their chart template; 83ec889f0 (PR #580,
@@ -638,7 +638,7 @@ images:
   # (verified live on g8mail). 903eed4 is the image built from main AFTER
   # #4390 merged — it carries #4387 (per-Org <slug>/catalyst-tenant commit) for
   # the HR-app path too. Pin it so the cart HR apps land in the per-Org repo.
-  orgTag: "9b46710"
+  orgTag: "bc83a3b"
   # Marketplace storefront image tag (the `marketplace` frontend, distinct from
   # the `marketplaceApi` backend). Bumped by .github/workflows/marketplace-build.yaml
   # on every push to core/marketplace/**. Kept as a flat, uniquely-named field
@@ -1493,6 +1493,13 @@ catalystApi:
   # host collision — proven live hw225). MUST equal cilium.clustermeshProxy.
   # hostPort + infra clustermesh_proxy_port. A NodePort value is forbidden.
   clusterMeshDialPort: ""
+  # NET-131 — the mode of catalyst-api's mesh step, CATALYST_CLUSTERMESH_MODE
+  # (internal/meshstatus): "observe" only reads the mesh; "establish" writes
+  # the mesh trust material itself. The mesh comes from Git (the mesh layer,
+  # clusters/_template/sovereign-tls/cilium-mesh-values.yaml), so the API
+  # observes. Any other value stops catalyst-api at start-up.
+  clustermesh:
+    mode: observe
   # Whether the child catalyst-api auto-fires the self-sovereignty cutover
   # engine the instant the mothership completes handover (#4061). Wires
   # CATALYST_FIRE_CUTOVER_ON_HANDOVER on Sovereign installs only (gated on

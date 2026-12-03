@@ -170,7 +170,9 @@ slots:
     # G92.3 #2662 (2026-06-01): MGMT vCluster placement added
     # bp-mgmt-vcluster — REVERTED by G105-followup (see slot 8 note).
     # #3373 (2026-06-13): restored (placement-as-data; see slot 09 note).
-    depends_on: [bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared]
+    # bp-secrets-store-csi dep (SEC-342): SecretProviderClass gitea-sso. No
+    # cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared, bp-secrets-store-csi]
     wave: present
   - slot: 11
     name: bp-powerdns
@@ -397,7 +399,15 @@ slots:
     # shared-pg data-instance (SOVEREIGN_HARBOR_PG_OWN_CLUSTER=false), gate
     # on the shared instance so its registry Database + role + reflected
     # secret exist first. Harmless in the default 1:1 path.
-    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared]
+    # bp-external-secrets-stores dep (SEC-234): the chart renders the admin
+    # password as External Secrets objects and a seed Job that writes into
+    # bp-openbao. No cycle: bp-external-secrets-stores ← {bp-external-secrets
+    # ← bp-cert-manager, bp-openbao ← bp-gateway-api, bp-cnpg}; none of those
+    # reaches bp-harbor.
+    # bp-secrets-store-csi dep (SEC-343): the chart renders SecretProviderClass
+    # objects for the pods that mount their inputs as files from OpenBao. No
+    # cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
   - slot: 6a
     name: bp-self-sovereign-cutover
@@ -883,6 +893,24 @@ slots:
   - slot: 80
     name: bp-newapi
     depends_on: [bp-openbao, bp-keycloak, bp-cnpg]
+    wave: present
+
+  # ---- Slots 81 and 81a — bp-model-gateway, the front door of the model plane
+  # (AIP-141): one chart, two releases. 81a renders the agentgateway CRDs and
+  # controller: bp-gateway-api serves the Gateway kinds, bp-cilium the network.
+  # 81 renders the objects of those kinds, so it waits for 81a; bp-cilium
+  # enforces its CiliumNetworkPolicies and publishes the global Service,
+  # bp-nats-jetstream is the bus of the meter, bp-axon the simulation back end,
+  # bp-secrets-store-csi the driver that mounts the parent's key when the back
+  # end upstream is on. Not bp-catalyst-platform: it is suspended outside the
+  # primary region.
+  - slot: 81
+    name: bp-model-gateway
+    depends_on: [bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi]
+    wave: present
+  - slot: 81a
+    name: bp-model-gateway-controller
+    depends_on: [bp-gateway-api, bp-cilium]
     wave: present
 
   # ---- Slot 82 — bp-axon, the simulation back end of the model plane

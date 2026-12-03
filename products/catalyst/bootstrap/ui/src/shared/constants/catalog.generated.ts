@@ -148,7 +148,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.5.41",
+    "version": "0.5.42",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -351,7 +351,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.2550",
+    "version": "1.4.2560",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -581,7 +581,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.26",
+    "version": "1.4.27",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1175,7 +1175,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.61",
+    "version": "1.2.62",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1369,7 +1369,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.62",
+    "version": "1.2.63",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1897,7 +1897,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.82",
+    "version": "1.0.83",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2355,7 +2355,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.23",
+    "version": "1.0.25",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2404,6 +2404,36 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
           }
         }
       }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-model-gateway",
+    "slug": "model-gateway",
+    "title": "Model Gateway",
+    "summary": "The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "model-plane",
+      "gateway",
+      "metering"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.13",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
     },
     "hasUserUIEndpoint": false
   },
@@ -2956,7 +2986,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.14",
+    "version": "0.1.15",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3075,7 +3105,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.33",
+    "version": "0.1.34",
     "depends": [
       "bp-cilium"
     ],
@@ -4079,7 +4109,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.10",
+    "version": "1.0.11",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4583,6 +4613,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/machine-operations/blueprint.yaml",
   "platform/matrix/blueprint.yaml",
   "platform/mimir/blueprint.yaml",
+  "platform/model-gateway/blueprint.yaml",
   "platform/nats-jetstream/blueprint.yaml",
   "platform/nemo-guardrails/blueprint.yaml",
   "platform/netbird/blueprint.yaml",
@@ -4982,6 +5013,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "newapi",
     "file": "80-newapi.yaml",
     "order": 80,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-model-gateway",
+    "slug": "model-gateway",
+    "label": "model-gateway",
+    "file": "81-bp-model-gateway.yaml",
+    "order": 81,
     "ring": "ai"
   },
   {

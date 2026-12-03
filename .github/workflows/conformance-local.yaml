@@ -79,7 +79,8 @@
 # catalyst-build.yaml builds it; bash scripts/local-pack.sh charts names the source of the image
 # on its last line): then Up builds the image from this tree (about three minutes on the runner),
 # never pushes it, loads it into the containerd of k3s on every machine of the pack, gives the
-# console release its tag, and passes only when every pod of catalyst-api in the primary region
+# console release its tag and its chart from the tree (the chart of the same commit wires what the
+# image reads), and passes only when every pod of catalyst-api in the primary region
 # runs it, by digest. The summary of the job names the image the API ran and its digest. A change
 # of that path itself (scripts/local-pack.sh or this file) also lists the Containerfile, so its
 # own run builds and runs the catalyst-api image of the tree.
@@ -107,11 +108,28 @@ jobs:
       # The suite image of the run in self. It is built here and never pushed.
       SELF_IMAGE: ghcr.io/openova-io/openova/conformance:local
     steps:
+      # The commit under test, the one the pack installs (COMMIT of the step Up): the head of a
+      # pull request, not its merge with main, so that the charts and the catalyst-api image read
+      # from this tree are the commit Flux installs (scripts/local-pack.sh, tree_commit). On 2
+      # December the image of the merge ran under the charts of an older head and crash-looped
+      # (pull requests 9459 and 9461). Decided (ruling 268): the pre-merge install tests the head of
+      # a pull request, its image, kit and console chart from one commit, not its merge with main,
+      # because the half-merged state it replaces tested no real state at all and the merge tools
+      # bring a branch up to main before they merge whenever main moved in a path the change
+      # touches. What stays untested, two changes that conflict without sharing a path, is left to
+      # the fresh installation of the deploy phase. The step decide names the gap on every pull
+      # request. The merge cannot be installed instead: Flux v2.4 (fluxcd/pkg git/gogit v0.21,
+      # cloneCommit) clones refs/heads/* only, and refs/pull/<n>/merge is on no branch. A head
+      # brought up to main is tested with main.
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       # The changed paths are listed the way policy-chart-tests.yaml lists them: the base commit
-      # is fetched and its tree compared with HEAD, here with --no-renames so that a file moved
+      # and the merge commit (github.sha: of a pull request its merge with the base, of a merge
+      # group the checked-out commit) are fetched and their trees compared, so that the list is the
+      # change itself even when the head is behind the base, here with --no-renames so that a file moved
       # into docs/ledger/plan/ also lists the path it left. scripts/check-plan-only-change.sh
       # decides (its self-test runs in tree-guards.yaml); any exit code but 0 runs the job in
       # full. Every later step holds steps.decide.outputs.run == 'true' in its if.
@@ -120,6 +138,7 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          MERGE_SHA: ${{ github.sha }}
           TREE_PROBE: platform/kyverno-policies/chart/Chart.yaml
           API_PROBE: products/catalyst/bootstrap/api/Containerfile
         run: |
@@ -129,7 +148,7 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" || ! changed="$(git diff --no-renames --name-only "$BASE_SHA" HEAD)"; then
+          if [ -z "$BASE_SHA" ] || ! git fetch --no-tags --depth=1 origin "$BASE_SHA" "$MERGE_SHA" || ! changed="$(git diff --no-renames --name-only "$BASE_SHA" "$MERGE_SHA")"; then
             echo "The changed paths could not be listed: the job runs in full."
             echo "run=true" >> "$GITHUB_OUTPUT"
           elif reason="$(printf '%s\n' "$changed" | bash scripts/check-plan-only-change.sh)"; then
@@ -149,6 +168,15 @@ jobs:
             if grep -q -x -F -e scripts/local-pack.sh -e .github/workflows/conformance-local.yaml <<< "$changed"; then
               echo "$API_PROBE" >> "$RUNNER_TEMP/changed-paths.txt"
               echo "::notice title=conformance-local::This change touches the API image path of the local pack: the list of changed paths also names $API_PROBE, so catalyst-api runs the image built from the tree."
+            fi
+            # The head is installed and judged on its own base (step Checkout): name the paths where
+            # its merge with main differs from it, and the tree path of the pack among them, since
+            # GitHub runs this file from the merge while the scripts come from the head.
+            if [ "$EVENT_NAME" = pull_request ] && behind="$(git diff --no-renames --name-only HEAD "$MERGE_SHA")" && [ -n "$behind" ]; then
+              echo "::notice title=conformance-local::The merge with main differs from this head in $(wc -l <<< "$behind") path(s): the pack installs the head and judges it on its own base, not with main. Bring the branch up to main to test it with main."
+              if grep -q -x -F -e scripts/local-pack.sh -e .github/workflows/conformance-local.yaml <<< "$behind"; then
+                echo "::warning title=conformance-local::main changed the tree path of the local pack (scripts/local-pack.sh or this workflow) since this head: this run takes the workflow from the merge and the scripts from the head. Bring the branch up to main for the pack of main."
+              fi
             fi
           fi
 
@@ -344,6 +372,10 @@ jobs:
           # in the primary region, which is region A. The id of a region in its cluster is
           # local-<region code>-rtz-prod (infra/providers/local/main.tf).
           nodes="local-$REGION_A-rtz-prod=2,local-$REGION_B-rtz-prod=1"
+          # The suite's commit is the commit checked out (step Checkout), as in the run in self: of
+          # a pull request GITHUB_SHA is the merge, which this job neither builds nor installs.
+          SUITE_GIT_SHA="$(git rev-parse HEAD)"
+          export SUITE_GIT_SHA
           python3 scripts/acceptance-gate.py export > "$RUNNER_TEMP/gates.json" || exit 1
           mkdir -p "$RUNNER_TEMP/acceptance"
           bash scripts/acceptance-sovereign.sh local-pack --record --record-dir "$RUNNER_TEMP/acceptance" \
@@ -362,6 +394,9 @@ jobs:
           if [ "$n" != 1 ]; then echo "::error::The suite wrote $n records, not 1."; exit 1; fi
           rec="$(find "$RUNNER_TEMP/acceptance" -maxdepth 1 -name '*.json')"
           python3 scripts/acceptance-gate.py validate-record "$rec"
+          # One commit: the record names the commit checked out as suite_git_sha and candidate.commit.
+          head="$(git rev-parse HEAD)" sha="$(jq -r '.suite_git_sha' "$rec")" cand="$(jq -r '.candidate.commit' "$rec")"
+          if [ "$sha" != "$head" ] || [ "$cand" != "$head" ]; then echo "::error::The record names suite_git_sha $sha and candidate.commit $cand, not the commit $head this job checked out."; exit 1; fi
           result="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("result", "FAIL"))' "$rec")"
           echo "record $(basename "$rec"): result $result"
           if [ "$result" != PASS ]; then echo "::error::The record's result is $result, not PASS."; exit 1; fi

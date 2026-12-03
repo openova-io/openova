@@ -34,6 +34,7 @@ type Model struct {
 	Checks          []Check
 	Exemptions      []Exemption
 	Vulnerability   *VulnerabilityRules // spec.vulnerability (CMP-091); nil when the object has none
+	Frameworks      []Framework         // spec.frameworks (CMP-121), in the object's order; none when the object has none
 }
 
 // Level is one band of scores. A score at or above Min and below the Min
@@ -102,6 +103,7 @@ type rawModel struct {
 	Checks          *[]rawCheck         `json:"checks"`
 	Exemptions      *[]rawExemption     `json:"exemptions"`
 	Vulnerability   *rawVulnerability   `json:"vulnerability"`
+	Frameworks      []rawFramework      `json:"frameworks"`
 }
 
 type rawLevel struct {
@@ -196,7 +198,7 @@ func LoadModel(obj *unstructured.Unstructured) (*Model, error) {
 	m := &Model{}
 	for _, step := range []func(*rawModel, *Model) error{
 		loadVersion, loadLevels, loadMandatoryCap, loadSeverityWeights,
-		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability,
+		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability, loadFrameworks,
 	} {
 		if err := step(&raw, m); err != nil {
 			return nil, fmt.Errorf("compliance model: %w", err)

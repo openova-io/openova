@@ -42,13 +42,7 @@ type current struct {
 // from the read, at most MaxRetries times. A change in ModePullRequest
 // goes to commitPullRequest after the Secret scan.
 func (c *Client) Commit(ctx context.Context, ch Change) (Result, error) {
-	if err := checkFields(ch); err != nil {
-		return Result{}, err
-	}
-	if err := checkPaths(ch); err != nil {
-		return Result{}, err
-	}
-	if err := checkSecrets(ch); err != nil {
+	if err := Check(ch); err != nil {
 		return Result{}, err
 	}
 	gc, err := c.gitea(ctx, ch.Scope.Robot)
@@ -123,6 +117,19 @@ func (c *Client) Commit(ctx context.Context, ch Change) (Result, error) {
 			return Result{}, moved
 		}
 	}
+}
+
+// Check returns the error Commit returns for ch before any network call:
+// the field checks, the path policy and the Secret refusal, in that
+// order. A test double of Writer calls it to refuse what Commit refuses.
+func Check(ch Change) error {
+	if err := checkFields(ch); err != nil {
+		return err
+	}
+	if err := checkPaths(ch); err != nil {
+		return err
+	}
+	return checkSecrets(ch)
 }
 
 // Read returns the file at path and its blob SHA. The scope selects the
@@ -323,8 +330,11 @@ func checkSecrets(ch Change) error {
 }
 
 // holdsSecret splits content into YAML documents (JSON is YAML) and
-// reports whether one of them has apiVersion v1 and kind Secret. A
-// document that does not parse is skipped; it holds no Secret object.
+// reports whether one of them is a Secret with a value: apiVersion v1,
+// kind Secret, and a data or stringData that is not empty. A Secret with
+// neither holds no value; it is a shell another writer fills (the
+// kubeconfig shells of the organization-controller). A document that does
+// not parse is skipped; it holds no Secret object.
 func holdsSecret(content []byte) bool {
 	reader := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(content)))
 	for {
@@ -336,10 +346,22 @@ func holdsSecret(content []byte) bool {
 		if yaml.Unmarshal(doc, &obj) != nil {
 			continue
 		}
-		if obj["apiVersion"] == "v1" && obj["kind"] == "Secret" {
+		if obj["apiVersion"] == "v1" && obj["kind"] == "Secret" && (hasValue(obj["data"]) || hasValue(obj["stringData"])) {
 			return true
 		}
 	}
+}
+
+// hasValue reports whether a data or stringData field holds anything:
+// absent, null and an empty map hold nothing; any other value does.
+func hasValue(v any) bool {
+	if v == nil {
+		return false
+	}
+	if m, ok := v.(map[string]any); ok {
+		return len(m) > 0
+	}
+	return true
 }
 
 // commitMessage is semantics 7 of the contract. The lines are joined by

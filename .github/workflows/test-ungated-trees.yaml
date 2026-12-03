@@ -57,6 +57,7 @@ on:
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
       - 'products/catalyst/bootstrap/ui/**'
@@ -81,6 +82,7 @@ on:
       - 'core/services/gateway/**'
       - 'core/services/model-meter/**'
       - 'core/services/notification/**'
+      - 'core/services/rule-loader/**'
       - 'core/services/shared/**'
       - 'core/services/tenant/**'
       - 'products/catalyst/bootstrap/ui/**'
@@ -132,6 +134,7 @@ jobs:
           - core/services/gateway
           - core/services/model-meter
           - core/services/notification
+          - core/services/rule-loader
           - core/services/shared
           - core/services/tenant
           # The program of the repository's own CI runner (scripts/ci-runner).

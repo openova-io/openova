@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openova.io/schemas/compliance-model/framework.schema.json",
+  "title": "model/frameworks/<id>.yaml of the policy chart: one item of ComplianceModel.spec.frameworks",
+  "description": "A mapped framework names, per control of the publisher, the checks of the model that measure it; a native framework reads one benchmark report of the scanner. A file is reviewed only when a named reviewer signed it on a date.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["id", "title", "type", "status", "source", "reviewedBy", "reviewedOn"],
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"},
+    "title": {"type": "string", "minLength": 1, "maxLength": 120},
+    "type": {"enum": ["mapped", "native"]},
+    "status": {"enum": ["draft", "reviewed"]},
+    "source": {"type": "string", "minLength": 1},
+    "reviewedBy": {"type": "string"},
+    "reviewedOn": {"type": "string"},
+    "nativeReport": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*$"},
+    "controlCount": {"type": "integer", "minimum": 1, "maximum": 5000},
+    "notAssessed": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["prefix", "reason"],
+        "properties": {
+          "prefix": {"type": "string", "minLength": 1},
+          "reason": {"type": "string", "minLength": 20}
+        }
+      }
+    },
+    "controls": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "title", "checks"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "title": {"type": "string", "minLength": 1, "maxLength": 120},
+          "checks": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "string", "pattern": "^[a-z][a-z0-9-]*$"}}
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {"required": ["type"], "properties": {"type": {"const": "native"}}},
+      "then": {"required": ["nativeReport"], "allOf": [{"not": {"required": ["controls"]}}, {"not": {"required": ["controlCount"]}}]},
+      "else": {"required": ["controls", "controlCount"], "allOf": [{"not": {"required": ["nativeReport"]}}, {"not": {"required": ["notAssessed"]}}]}
+    },
+    {
+      "if": {"required": ["status"], "properties": {"status": {"const": "reviewed"}}},
+      "then": {"properties": {"reviewedBy": {"minLength": 1}, "reviewedOn": {"pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}}}
+    }
+  ]
+}

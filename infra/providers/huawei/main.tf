@@ -1342,6 +1342,9 @@ locals {
         clustermesh_proxy_port = var.clustermesh_proxy_port
         pdns_api_host          = var.pdns_api_host
       })
+      # NET-131 — this region's mesh peers for the mesh layer, from the
+      # network registry; "" with one region (no mesh key is set).
+      mesh_peers_json = local.mesh_peers_json_by_region[r.code]
       # node PRIVATE IP — HCS DHCP is non-deterministic (Wave 5.29 #2163:
       # cidrhost(subnet,2) is wrong), so detect the real eth0 address at
       # runtime. Used for k3s --node-ip + cilium k8sServiceHost substitution.
@@ -2126,6 +2129,24 @@ locals {
         },
       )
     ]
+  }
+
+  # NET-131 — the peers of each region in the mesh layer
+  # (clusters/_template/sovereign-tls/cilium-mesh-values.yaml): one item per
+  # OTHER region, with the expressions of that region's clusterName and
+  # meshEndpoint in the registry above (the control-plane EIP and the mesh dial
+  # port, both known before any instance exists); tests/multi_region.tftest.hcl
+  # holds the two equal. The shared template writes it as
+  # CILIUM_MESH_PEERS_JSON. "" with one region: the registry has no
+  # meshEndpoint, the template sets no mesh key and the mesh stays off.
+  mesh_peers_json_by_region = {
+    for c in local.region_keys : c => length(var.regions) > 1 ? jsonencode([
+      for p in local.region_keys : {
+        name = local.cluster_mesh_name_by_region[p]
+        port = var.clustermesh_proxy_port
+        ips  = [huaweicloud_vpc_eip.cp[p].address]
+      } if p != c
+    ]) : ""
   }
 }
 

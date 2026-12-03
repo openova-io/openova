@@ -18,18 +18,21 @@ import (
 
 	envv1 "github.com/openova-io/openova/core/controllers/environment/api/v1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // fakeGitea is a deterministic test double for the GiteaClient
-// interface. It records every PutFile call so tests can assert
+// interface and the reconciler's gitwrite.Writer. It records every
+// commit, and every file of it as an upsertCall, so tests can assert
 // idempotency, multi-region fan-out, and drift handling.
 type fakeGitea struct {
 	orgs            map[string]*gitea.Org
 	orgErrors       map[string]error
 	files           map[string][]byte // key = org|repo|branch|path
-	upsertErrorPath string             // when set, return upsertError on this path
+	upsertErrorPath string            // when set, return upsertError on this path
 	upsertError     error
 	upsertCalls     []upsertCall
+	commits         []gitwrite.Change
 
 	// repos tracks {org/repo → struct{}} so EnsureRepo idempotency is
 	// observable. ensureRepoCalls counts mutating calls; ensureRepoErr
@@ -81,7 +84,7 @@ func (f *fakeGitea) EnsureRepo(_ context.Context, org, repo, _ string, _ bool) (
 }
 
 // EnsureBranch is a no-op stub for the in-memory fake — the fake's
-// PutFile path doesn't gate on branch existence, so EnsureBranch is
+// Commit path doesn't gate on branch existence, so EnsureBranch is
 // purely a contract-compliance method here. ensureBranchCalls counts
 // invocations so tests can assert the production call site fires.
 // ensureBranchErrFor (org/repo/branch → err) lets tests inject errors.
@@ -104,32 +107,50 @@ func (f *fakeGitea) GetOrg(_ context.Context, org string) (gitea.Org, error) {
 	return gitea.Org{}, gitea.ErrOrgNotFound
 }
 
-func (f *fakeGitea) PutFile(
-	_ context.Context,
-	org, repo, branch, path string,
-	content []byte,
-	_ string,
-	_ ...gitea.PutFileOpts,
-) (gitea.File, bool, error) {
-	if f.upsertErrorPath != "" && path == f.upsertErrorPath {
-		f.upsertCalls = append(f.upsertCalls, upsertCall{Org: org, Repo: repo, Branch: branch, Path: path, Content: content, Committed: false})
-		return gitea.File{}, false, f.upsertError
+// Commit is the fake's gitwrite.Writer: the library's own checks first
+// (gitwrite.Check: fields, scope paths, Secret content). A change that
+// holds upsertErrorPath returns upsertError and writes nothing; otherwise
+// every file is written and recorded as one upsertCall, Committed when
+// its content changed.
+func (f *fakeGitea) Commit(_ context.Context, ch gitwrite.Change) (gitwrite.Result, error) {
+	if err := gitwrite.Check(ch); err != nil {
+		return gitwrite.Result{}, err
 	}
-	key := org + "|" + repo + "|" + branch + "|" + path
-	committed := true
-	if existing, ok := f.files[key]; ok && string(existing) == string(content) {
-		committed = false
+	for _, fc := range ch.Files {
+		if f.upsertErrorPath != "" && fc.Path == f.upsertErrorPath {
+			return gitwrite.Result{}, f.upsertError
+		}
 	}
-	f.files[key] = append([]byte(nil), content...)
-	f.upsertCalls = append(f.upsertCalls, upsertCall{
-		Org:       org,
-		Repo:      repo,
-		Branch:    branch,
-		Path:      path,
-		Content:   append([]byte(nil), content...),
-		Committed: committed,
-	})
-	return gitea.File{Path: path}, committed, nil
+	f.commits = append(f.commits, ch)
+	changed := false
+	for _, fc := range ch.Files {
+		key := ch.Repo.Owner + "|" + ch.Repo.Name + "|" + ch.Repo.Branch + "|" + fc.Path
+		committed := true
+		if existing, ok := f.files[key]; ok && string(existing) == string(fc.Content) {
+			committed = false
+		}
+		changed = changed || committed
+		f.files[key] = append([]byte(nil), fc.Content...)
+		f.upsertCalls = append(f.upsertCalls, upsertCall{
+			Org:       ch.Repo.Owner,
+			Repo:      ch.Repo.Name,
+			Branch:    ch.Repo.Branch,
+			Path:      fc.Path,
+			Content:   append([]byte(nil), fc.Content...),
+			Committed: committed,
+		})
+	}
+	return gitwrite.Result{Committed: changed}, nil
+}
+
+// Read is the fake's gitwrite.Writer read; the reconciler reads nothing.
+func (f *fakeGitea) Read(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]byte, string, error) {
+	return nil, "", errors.New("fake gitea: Read is not modelled")
+}
+
+// List is the fake's gitwrite.Writer listing; the reconciler lists nothing.
+func (f *fakeGitea) List(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]gitwrite.Entry, error) {
+	return nil, errors.New("fake gitea: List is not modelled")
 }
 
 func newScheme(t *testing.T) *runtime.Scheme {
@@ -151,6 +172,7 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...client.Object) (*Environ
 		Client: c,
 		Scheme: scheme,
 		Gitea:  fg,
+		Git:    fg,
 		Cfg: Config{
 			FluxNamespace:       "flux-system",
 			FluxIntervalSeconds: 60,
@@ -570,7 +592,7 @@ func TestReconcile_PartialFailureOneRegionMarksDegraded(t *testing.T) {
 	assert.Equal(t, int32(2), got.Status.RegionCount)
 	require.Len(t, got.Status.VClusters, 2)
 
-	// The first region committed; the second should be Failed.
+	// One commit holds both regions' files, so the failing one is Failed.
 	var failedFound bool
 	for _, vc := range got.Status.VClusters {
 		if vc.Host == "hetzner-hel-rtz-prod" {
@@ -621,4 +643,49 @@ func getCondition(env *envv1.Environment, condType string) *envv1.EnvironmentCon
 		}
 	}
 	return nil
+}
+
+// T12: a multi-region Environment's manifests land in ONE commit of the
+// commit library: the scope admits exactly the per-host folders of this
+// Environment, the configured identity is the author, and the commit is
+// requested by the controller.
+func TestReconcile_MultiRegionIsOneCommit(t *testing.T) {
+	fg := newFakeGitea()
+	fg.orgs["acme"] = &gitea.Org{Username: "acme"}
+	env := &envv1.Environment{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme-prod", UID: "acme-prod-uid", Generation: 1},
+		Spec: envv1.EnvironmentSpec{
+			OrganizationRef: "acme",
+			EnvType:         "prod",
+			Placement:       "multi-region",
+			Regions: []envv1.EnvironmentRegion{
+				{Provider: "hetzner", Region: "fsn", BuildingBlock: "rtz"},
+				{Provider: "hetzner", Region: "hel", BuildingBlock: "rtz"},
+			},
+		},
+	}
+	r, c := newReconciler(t, fg, env)
+	_, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme-prod"}})
+	require.NoError(t, err)
+	assert.Equal(t, envv1.PhaseReady, mustGet(t, c, "acme-prod").Status.Phase)
+
+	require.Len(t, fg.commits, 1, "both regions' manifests must be one commit")
+	ch := fg.commits[0]
+	paths := []string{}
+	for _, f := range ch.Files {
+		paths = append(paths, f.Path)
+	}
+	assert.Equal(t, []string{
+		"clusters/hetzner-fsn-rtz-prod/environments/acme-prod/gitrepository.yaml",
+		"clusters/hetzner-hel-rtz-prod/environments/acme-prod/gitrepository.yaml",
+	}, paths)
+	assert.Equal(t, []string{
+		"clusters/hetzner-fsn-rtz-prod/environments/acme-prod/",
+		"clusters/hetzner-hel-rtz-prod/environments/acme-prod/",
+	}, ch.Scope.Prefixes)
+	assert.Equal(t, gitwrite.SharedRobot, ch.Scope.Robot)
+	assert.Equal(t, gitwrite.Repo{Owner: "acme", Name: "acme-environment", Branch: "main"}, ch.Repo)
+	assert.Equal(t, gitwrite.Identity{Name: "test-bot", Email: "test-bot@openova.io"}, ch.Author)
+	assert.Equal(t, gitwrite.ViaController, ch.Via)
+	assert.Equal(t, "environment-controller: reconcile acme-prod", ch.Summary)
 }

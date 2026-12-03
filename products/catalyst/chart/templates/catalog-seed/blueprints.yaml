@@ -20,7 +20,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.5.41
+  version: 0.5.42
   consoleUI:
     sidebarEntry: true
     sidebarLabel: Agenity
@@ -50,7 +50,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-agenity
-    version: 0.5.41
+    version: 0.5.42
   topology:
     supported: [singleton]
     defaults:
@@ -557,7 +557,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.4.26
+  version: 1.4.27
   card:
     title: Cilium
     summary: Unified CNI + Service Mesh (eBPF). mTLS via WireGuard, Hubble observability, Gateway API.
@@ -575,7 +575,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cilium
-    version: 1.4.26
+    version: 1.4.27
   topology:
     supported: [singleton]
     defaults:
@@ -1214,7 +1214,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.61
+  version: 1.2.62
   card:
     title: Gitea
     summary: Gitea — per-Sovereign Git server. Hosts catalog (public Blueprint mirror), catalog-sovereign (curated private Blueprints), one Gitea Org per Catalyst Organization, and system scope.
@@ -1233,7 +1233,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-gitea
-    version: 1.2.61
+    version: 1.2.62
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -1456,7 +1456,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.62
+  version: 1.2.63
   card:
     title: Harbor
     summary: Per-Sovereign OCI registry. Keycloak SSO via OIDC. One Harbor per Catalyst control plane.
@@ -1476,7 +1476,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-harbor
-    version: 1.2.62
+    version: 1.2.63
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -1848,7 +1848,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.82
+  version: 1.0.83
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -1879,7 +1879,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-kyverno-policies
-    version: 1.0.82
+    version: 1.0.83
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -2262,7 +2262,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.23
+  version: 1.0.25
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -2314,7 +2314,47 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-mimir
-    version: 1.0.23
+    version: 1.0.25
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-model-gateway
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.13
+  card:
+    title: Model Gateway
+    summary: The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.
+    description: One model gateway per Sovereign (agentgateway), in its primary region, serves the model contract on port 8080 to every Pod of the mesh at one address, model-gateway.model-gateway.svc. It verifies the caller's agent token against the signer key set of catalyst-api or a virtual key, sets the identity headers and sends each request through the meter, which publishes one usage event per answered request on the bus. ClusterIP only; the chart renders no Secret object.
+    license: Apache-2.0
+    tags: [ai, model-plane, gateway, metering]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-model-gateway
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-model-gateway
+    version: 0.1.13
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+  multiInstance:
+    enabled: false
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -2715,7 +2755,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.14
+  version: 0.1.15
   card:
     title: OpenOva MCP
     summary: The RBAC-scoped OpenOva MCP server — exposes Applications, Environments and Organizations as MCP tools whose surface is exactly what the calling User can do in the console.
@@ -2737,7 +2777,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-openova-mcp
-    version: 0.1.14
+    version: 0.1.15
   topology:
     supported: [singleton]
     defaults:
@@ -3849,7 +3889,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.10
+  version: 1.0.11
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -3879,7 +3919,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-trivy
-    version: 1.0.10
+    version: 1.0.11
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1

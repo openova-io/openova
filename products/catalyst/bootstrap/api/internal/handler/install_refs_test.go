@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -120,9 +121,9 @@ func TestCreateInstance_OrgWithoutNamespace_409NotReady_NothingCreated(t *testin
 }
 
 func TestCreateInstance_ValidReferences_ApplicationCarriesExactRefs(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t, refTestEnvironment("acme-dev", "acme", "dev"))
-	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress", nil, true, []string{"singleton", "active-hot-standby"}))
-	rec := postInstance(t, h, `{"blueprint":"wordpress","org":"acme","environment":"acme-dev","name":"wp-ha",`+
+	h, dyn := newTestHandlerWithEndpoint(t, refTestEnvironment("acme-dev", "acme", "dev"), refTestBlueprint("bp-wordpress"))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-wordpress", nil, true, []string{"singleton", "active-hot-standby"}))
+	rec := postInstance(t, h, `{"blueprint":"bp-wordpress","org":"acme","environment":"acme-dev","name":"wp-ha",`+
 		`"topology":"active-hot-standby","placement":{"regions":["rgn-b","rgn-a"]}}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201; body=%s", rec.Code, rec.Body.String())
@@ -133,7 +134,7 @@ func TestCreateInstance_ValidReferences_ApplicationCarriesExactRefs(t *testing.T
 	}
 	str := func(path ...string) string { v, _, _ := unstructured.NestedString(got.Object, path...); return v }
 	if str("spec", "organizationRef") != "acme" || str("spec", "environmentRef") != "acme-dev" ||
-		str("spec", "blueprintRef", "name") != "wordpress" || str("spec", "blueprintRef", "version") != "1.0.0" {
+		str("spec", "blueprintRef", "name") != "bp-wordpress" || str("spec", "blueprintRef", "version") != "1.0.0" {
 		t.Fatalf("refs = org %q env %q bp %q@%q", str("spec", "organizationRef"), str("spec", "environmentRef"),
 			str("spec", "blueprintRef", "name"), str("spec", "blueprintRef", "version"))
 	}
@@ -144,9 +145,9 @@ func TestCreateInstance_ValidReferences_ApplicationCarriesExactRefs(t *testing.T
 }
 
 func TestCreateInstance_OmittedEnvAndRegions_ResolvedFromObjects(t *testing.T) {
-	h, dyn := newTestHandlerWithEndpoint(t)
-	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress", nil, true, []string{"singleton"}))
-	rec := postInstance(t, h, `{"blueprint":"wordpress","org":"acme","name":"wp-1"}`)
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-wordpress", nil, true, []string{"singleton"}))
+	rec := postInstance(t, h, `{"blueprint":"bp-wordpress","org":"acme","name":"wp-1"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -304,8 +305,8 @@ func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *
 	for _, a := range list.Items {
 		env, _, _ := unstructured.NestedString(a.Object, "spec", "environmentRef")
 		org, _, _ := unstructured.NestedString(a.Object, "spec", "organizationRef")
-		if env != "acme-prod" || org != "acme" {
-			t.Fatalf("%s refs = %s/%s", a.GetName(), org, env)
+		if env != "acme-prod" || org != "acme" || a.GetAnnotations()[intent.ChangeIDAnnotation] != changeOf(t, h, "acme", intent.ApplicationPath(a.GetName())) {
+			t.Fatalf("%s refs = %s/%s, annotations %v; want the change of its commit", a.GetName(), org, env, a.GetAnnotations())
 		}
 	}
 	// Idempotent re-run.

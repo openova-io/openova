@@ -16,10 +16,10 @@ import (
 // deprecated Blueprint for everyone (409 blueprint-deprecated), before any
 // object is written.
 
-// classLifecycleCatalog is the catalogue of one Blueprint "wordpress" whose
+// classLifecycleCatalog is the catalogue of one Blueprint "bp-wordpress" whose
 // object says the given class and lifecycle.
 func classLifecycleCatalog(class, lifecycle string) *fakeCatalogClient {
-	c := fakeBlueprintInCatalog("wordpress", []map[string]interface{}{}, true, []string{"singleton"})
+	c := fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton"})
 	for _, bp := range c.byKey {
 		spec := bp.Raw["spec"].(map[string]interface{})
 		spec["class"], spec["lifecycle"] = class, lifecycle
@@ -31,10 +31,10 @@ func classLifecycleCatalog(class, lifecycle string) *fakeCatalogClient {
 // the Organization acme (tier org-admin, not a sovereign-admin).
 func createWordpress(t *testing.T, class, lifecycle string, claims *testClaimsSpec) (*httptest.ResponseRecorder, bool) {
 	t.Helper()
-	h, dyn := newTestHandlerWithEndpoint(t)
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
 	h.tenantRegistry = orgRegistry(t, orgConsoleHost4937, "acme")
 	h.SetCatalogClient(classLifecycleCatalog(class, lifecycle))
-	body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wp-c1","topology":"singleton"}`)
+	body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wp-c1","topology":"singleton"}`)
 	req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	if claims == nil {

@@ -2,8 +2,15 @@
 compliance-model.yaml - the one ComplianceModel object of the cluster
 (ADR-0029, CMP-041). The kind is defined by crds/compliancemodel.yaml.
 
-spec is model/model.yaml verbatim, plus `checks` and `exemptions`, which
-this template builds.
+spec is model/model.yaml verbatim, plus `checks`, `exemptions` and
+`frameworks`, which this template builds.
+
+`frameworks` (CMP-121) is one item per file model/frameworks/*.yaml, in file
+name order, each verbatim, less every check of a control that `checks` leaves
+out, and less a control left with no check: the loader of catalyst-api
+refuses a model whose framework names a check the model does not have, so a
+kit that turns a policy off keeps a model that loads, and the control is
+then one the platform does not assess.
 
 `checks` is the list of model/checks.yaml, each entry verbatim and in its
 order, less every check whose policy this render does not install: a check
@@ -85,9 +92,37 @@ only which checks the object names, through the switches of the policies.
 {{- $r := get $reasons $ns -}}
 {{- $exemptions = append $exemptions (dict "namespace" $ns "checks" (get $byNamespace $ns) "reason" (get $r "reason") "owner" (get $r "owner")) -}}
 {{- end -}}
+{{- $inModel := dict -}}
+{{- range $c := $checks -}}
+{{- $_ := set $inModel (get $c "id" | toString) true -}}
+{{- end -}}
+{{- $frameworks := list -}}
+{{- range $path, $_ := .Files.Glob "model/frameworks/*.yaml" -}}
+{{- $f := $.Files.Get $path | fromYaml -}}
+{{- if or (not $f) (hasKey $f "Error") -}}
+{{- fail (printf "compliance model: %s does not parse: %v" $path (get $f "Error")) -}}
+{{- end -}}
+{{- if hasKey $f "controls" -}}
+{{- $controls := list -}}
+{{- range $ctl := get $f "controls" -}}
+{{- $kept := list -}}
+{{- range $id := get $ctl "checks" -}}
+{{- if hasKey $inModel ($id | toString) -}}
+{{- $kept = append $kept $id -}}
+{{- end -}}
+{{- end -}}
+{{- if $kept -}}
+{{- $controls = append $controls (merge (dict "checks" $kept) (omit $ctl "checks")) -}}
+{{- end -}}
+{{- end -}}
+{{- $f = merge (dict "controls" $controls) (omit $f "controls") -}}
+{{- end -}}
+{{- $frameworks = append $frameworks $f -}}
+{{- end -}}
 {{- $spec := deepCopy $model -}}
 {{- $_ := set $spec "checks" $checks -}}
 {{- $_ := set $spec "exemptions" $exemptions -}}
+{{- $_ := set $spec "frameworks" $frameworks -}}
 apiVersion: compliance.openova.io/v1alpha1
 kind: ComplianceModel
 metadata:

@@ -495,7 +495,43 @@ alertRelay:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-alert-relay
-    digest: sha256:86f0d2068971dbe5563909221b4d3bd8abfb270c9f48a27a25c8117b5a0d29b5
+    digest: sha256:41d64a1619343adeb9c075784be858ba7843392bee3137f0c1e2d4e7dd672c1b
+  # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
+  # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
+  imagePullSecrets:
+    - name: ghcr-pull
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi
+
+# ─── Rule loader (ADR-0035 O6 and O9, FND-209) ───────────────────────────
+#
+# core/services/rule-loader, rendered by templates/rule-loader.yaml: writes
+# every PrometheusRule object of the region's cluster (the platform's
+# objectives of clusters/_template/sovereign-region/observability/, the rule
+# of templates/prometheusrule-compliance.yaml and any other) into the rule API
+# of this release's ruler, and removes what it wrote when the object goes. One
+# replica; it reads the objects through its ServiceAccount (a ClusterRole with
+# get and list on prometheusrules) and receives no credential as a Secret.
+ruleLoader:
+  # The tenant of the metric store whose rules it writes: the tenant the
+  # collector writes to and Grafana reads (ADR-0035 O3), whose Alertmanager
+  # configuration is the fallback above (O6).
+  tenant: anonymous
+  # The time between two passes, and the longest pass.
+  syncInterval: 30s
+  requestTimeout: 20s
+  # The image services-build.yaml builds from core/services/rule-loader, by
+  # digest. Its job pin-rule-loader writes the digest of each build of main
+  # here, the only line it changes. Until that job has run once the digest is
+  # the zero digest, which names no image.
+  image:
+    repository: ghcr.io/openova-io/openova/services-rule-loader
+    digest: sha256:0b99e7507975c102ace8a28d689c84eaaf087869c9416157f24072bf7696ec13
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:

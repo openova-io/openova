@@ -466,7 +466,7 @@ func NewComplianceHandler(
 		lister = k8sCache
 	}
 	resolver := compliance.NewCacheResolver(lister)
-	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister))
+	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports)
 	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
 	return &ComplianceHandler{
 		cfg:              cfg,

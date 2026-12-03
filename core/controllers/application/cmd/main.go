@@ -72,6 +72,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/application/internal/controller"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
@@ -141,6 +142,17 @@ func main() {
 	giteaClient := gitea.MustNewWithFollowers(env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"), os.Getenv("GITEA_TOKEN"), os.Getenv)
 
 	r := controller.New(dyn, giteaClient, giteaClassifier{}, cfg, logger)
+	// Every Git write of the reconciler goes through the commit library, with
+	// the same token (the shared robot).
+	r.Git, err = gitwrite.New(gitwrite.Config{
+		BaseURL:     env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"),
+		Tokens:      gitwrite.SharedTokenSource(os.Getenv("GITEA_TOKEN")),
+		RobotDomain: "robots." + cfg.SovereignFQDN,
+	})
+	if err != nil {
+		logger.Error("commit library", "err", err)
+		os.Exit(1)
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()

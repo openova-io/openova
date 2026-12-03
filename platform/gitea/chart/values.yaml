@@ -53,7 +53,7 @@ gitea:
       username: gitea_admin
       email: gitea-admin@catalyst.local
       # existingSecret — point the upstream chart at the Catalyst-curated
-      # `gitea-admin-secret` (templates/admin-secret.yaml). The upstream
+      # `gitea-admin-secret` (generatedSecrets below). The upstream
       # chart reads `username` + `password` keys from this Secret to seed
       # the admin user (init.yaml's `gitea admin user create`).
       #
@@ -165,9 +165,8 @@ gitea:
     # next attempt. Observed identically on install attempts 4, 5 and 6
     # on hw91 (the first prov ever to reach this slot's first-install
     # path). Pointing at the CNPG-owned Secret removes the race class
-    # entirely; gitea-database-secret + its sync Job remain for the
-    # OTHER consumers documented in database-secret-sync-job.yaml
-    # (harbor's env binding shape).
+    # entirely. SEC-233 deleted gitea-database-secret and its sync Job:
+    # nothing in the gitea namespace read them any more.
     #
     # ADR-0010 SHARING gate (#3285): the secretKeyRef NAME below is the
     # ONLY thing that flips between modes (the `password` key is identical
@@ -203,20 +202,19 @@ gitea:
             key: allowedDomains
             optional: true
     # G91.gitea (#2653) — upstream chart's per-provider OAuth list.
-    # Empty default; bp-gitea ships a Helm post-install hook Job
-    # (templates/sso-configure-oauth-job.yaml) that calls
-    # `gitea admin auth add-oauth` from inside the gitea Pod using the
-    # gitea-oauth-source-credentials Secret. The hook is preferred over
-    # the upstream chart's gitea.oauth path because it lets the chart
-    # compute autoDiscoverUrl from .Values.sso.sovereignFqdn at template
-    # time without requiring a per-Sovereign cluster overlay for every
-    # new app.
+    # Empty: bp-gitea's sign-on reconciler (templates/sso-configure-
+    # deployment.yaml) calls `gitea admin auth add-oauth` inside the gitea
+    # Pod with the client id and secret it reads as files mounted from
+    # OpenBao (SEC-342). It is preferred over the upstream chart's
+    # gitea.oauth path because it computes autoDiscoverUrl from
+    # .Values.sso.sovereignFqdn at template time without a per-Sovereign
+    # cluster overlay for every new app.
     oauth: []
   # Bitnami postgresql subchart DISABLED — bitnami/* and bitnamilegacy/*
   # images are unavailable via the Harbor proxy_cache (DockerHub returns
   # text/html for these namespaces — image pull fails with "unexpected media
   # type text/html"). Replaced by bp-cnpg-managed Cluster
-  # (templates/cnpg-cluster.yaml + templates/database-secret.yaml), the
+  # (templates/cnpg-cluster.yaml), the
   # same pattern used by bp-harbor. Fixes ImagePullBackOff on otech22.
   postgresql-ha:
     enabled: false
@@ -255,8 +253,8 @@ gitea:
   # the NEW one — every admin-API auth (including bp-self-sovereign-cutover
   # step-06 demirror) then 401s `user's password is invalid [uid:1 gitea_admin]`.
   #
-  # templates/admin-secret.yaml's Helm `lookup` guard already pins the password
-  # so it does NOT regenerate on normal reconciles (issue #830 Bug 2). This
+  # The store holds the password (generatedSecrets below), so a reconcile
+  # never generates it again (issue #830 Bug 2, SEC-233). This
   # annotation is the belt-and-braces companion the #4885 root-cause calls for:
   # bp-reloader (bootstrap-kit slot 28, --reload-strategy=annotations) watches
   # `gitea-admin-secret` and triggers a rolling restart of THIS Deployment on
@@ -266,8 +264,8 @@ gitea:
   # `deployment.annotations` → templates/gitea/deployment.yaml metadata.annotations)
   # which is exactly where Reloader reads (same idiom as bp-powerdns-admin's
   # `secret.reloader.stakater.com/reload: pda-sso-oidc-credentials`). The
-  # Recreate strategy above makes the roll RWO-PVC / LevelDB-lock-safe. The
-  # admin-secret always exists (chart-core), so the annotation is unconditional.
+  # Recreate strategy above makes the roll RWO-PVC / LevelDB-lock-safe. Every
+  # render declares the admin Secret, so the annotation is unconditional.
   # Refs #4885 #3379 #830.
   # CTL-801: Gitea reads [migrations] ALLOWED_DOMAINS from ConfigMap gitea-mirror
   # (templates/mirror-config.yaml) only at start, so a changed follower list
@@ -290,43 +288,71 @@ gitea:
   ingress:
     enabled: false
 
-# ─── Catalyst-curated admin Secret (issue #830 Bug 2) ────────────────────
-# Templated `gitea-admin-secret` lives in templates/admin-secret.yaml.
-# Created on first install with a randAlphaNum 32-char password; preserved
-# across reconciles via Helm `lookup` — and, when the source Secret has
-# VANISHED mid-life (#5214 class), restored from the reflector mirror(s)
-# in `mirrorNamespaces` below instead of minting a fresh password that
-# would drift from Gitea's DB (#5262, live hw277: a mid-cutover chart
-# re-render rotated the Secret while the DB kept the install-time
-# password → cutover step-10 git clone 401 / exit 128). Consumed by:
-#   - upstream gitea subchart via gitea.gitea.admin.existingSecret above
-#     (init container reads GITEA_ADMIN_USERNAME / GITEA_ADMIN_PASSWORD
-#     from this Secret to seed the Gitea admin user).
-#   - bp-self-sovereign-cutover Step 1 (gitea-mirror) via the per-step
-#     PodSpec ConfigMap (cutover-step-01-gitea-mirror) — the Job pushes
-#     the upstream openova/openova mirror into the local Gitea using
-#     these credentials.
-#
-# Per-Sovereign overrides are operationally meaningful only when the
-# operator has a documented reason to fork the username (default
-# gitea_admin matches the upstream chart's expected admin login).
+# ─── The admin credential (issue #830 Bug 2; SEC-233) ────────────────────
+# Secret `gitea-admin-secret`, keys username and password, is written by the
+# ExternalSecret of that name from the store value
+# openova/apps/gitea/gitea-admin-secret/e<epoch> (platform/secrets-lib,
+# templates/generated-secrets.yaml); the chart generates and reads back
+# nothing. The seed Job writes that value where the path is absent: the
+# password of the Secret every earlier release wrote (it carries
+# helm.sh/resource-policy keep, so Helm leaves it at this upgrade and the
+# ExternalSecret takes it over with the same bytes), and a new random value
+# of 32 letters and digits only where that Secret does not exist (a fresh
+# install). Read by:
+#   - the upstream gitea subchart via gitea.gitea.admin.existingSecret above
+#     (its init container's GITEA_ADMIN_USERNAME / GITEA_ADMIN_PASSWORD take
+#     a Secret only: register entry gitea-admin, class U);
+#   - this chart's Jobs mirror-backfill, platform-repos and git-bundle (a
+#     secret volume of giteaAdmin.secretName);
+#   - bp-self-sovereign-cutover in namespace catalyst (the reflector's copy,
+#     the annotations below) and bp-catalyst-platform
+#     (catalyst-system/catalyst-gitea-token, filled by a Helm lookup of this
+#     Secret: products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml).
+# One value in every region: each region's Git server has its own database,
+# installed with the Sovereign's one admin credential, which the writer's
+# controllers and push mirrors use on every follower (CTL-801). The primary
+# seeds it in its own store and the library's PushSecret
+# gitea-admin-secret-e<epoch> writes it into each peer's store; a secondary
+# region reads it there and seeds nothing (pushToPeers, secretRegions below).
+# No Job logs in at a peer: a peer's OpenBao is reached over the cluster
+# mesh alone, which the parent connects after the primary's kit is Ready.
 giteaAdmin:
+  # The Secret the three Jobs mount: a key of generatedSecrets (the render
+  # fails otherwise).
   secretName: "gitea-admin-secret"
-  username: "gitea_admin"
-  # #5262 — single source of truth for BOTH the reflector
-  # reflection-*-namespaces annotations on the admin Secret AND the
-  # re-render vanish-fallback lookup order in admin-secret.yaml. Every
-  # namespace here receives a live mirror of the Secret, and a re-render
-  # that finds the source absent restores the password from the first
-  # mirror that still holds one (never minting fresh bytes while any
-  # copy survives).
-  # Not catalyst-system (CTL-801): the writer's controllers and API, which
-  # create each repository on every follower region's Git server with this
-  # credential, read it from the keys admin-username and admin-password of
-  # catalyst-system/catalyst-gitea-token, which bp-catalyst-platform fills with
-  # a Helm lookup (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml).
-  mirrorNamespaces:
-    - "catalyst"
+
+generatedSecrets:
+  gitea-admin-secret:
+    delivery: synced
+    registerId: gitea-admin
+    epoch: 1
+    seedFrom: {name: gitea-admin-secret, key: password}
+    template:
+      labels:
+        catalyst.openova.io/blueprint: bp-gitea
+        catalyst.openova.io/component: gitea-admin
+        app.kubernetes.io/name: gitea
+        app.kubernetes.io/component: admin-credentials
+      # The reflector copies the Secret into namespace catalyst, where
+      # bp-self-sovereign-cutover mounts it, until that reader takes the
+      # value from the store. Not catalyst-system: there the writer's
+      # controllers read catalyst-gitea-token (above).
+      annotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "catalyst"
+        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst"
+      data:
+        username: gitea_admin
+        password: "{{ .password }}"
+
+# secretRegions (SEC-233) — where generatedSecrets are born
+# (templates/generated-secrets.yaml). Kit slot 10 sets the three from the
+# region registry. Empty: one region, every value born here.
+secretRegions:
+  selfRegion: ""
+  regions: ""
+  regionRole: primary
 
 # ─── Push mirror to the follower regions (decision record 0027 R2, CTL-801) ─
 # Each region's Git server has its own database (gitea-pg). The writer's Git
@@ -379,9 +405,8 @@ platformRepos:
 # ─── CNPG-managed Postgres cluster for Gitea ──────────────────────────────
 # Per the Harbor pattern (templates/cnpg-cluster.yaml in bp-harbor), Gitea's
 # postgres is provisioned by CNPG rather than the Bitnami subchart. The
-# CNPG Cluster creates a `gitea-pg-app` Secret; database-secret.yaml uses
-# reflector to mirror it into `gitea-database-secret`, which the Gitea
-# deployment reads via a secretKeyRef for GITEA__database__PASSWD.
+# CNPG Cluster creates a `gitea-pg-app` Secret, which the Gitea deployment
+# reads via a secretKeyRef for GITEA__database__PASSWD (gitea.additionalConfigFromEnvs).
 postgres:
   cluster:
     name: gitea-pg
@@ -433,27 +458,18 @@ gateway:
 # ─── G91.gitea (#2653) SSO opt-in ─────────────────────────────────────────
 # Per SECURITY.md §6.3 every Application Blueprint declares SSO support
 # with a single value. bp-sso-bridge (G91.1 #2652) watches every HR with
-# `sso.enabled: true` and reconciles a Keycloak Client + OpenBao
-# `secret/sso/<clientId>` + ExternalSecret in this namespace.
+# `sso.enabled: true` and reconciles a Keycloak Client `gitea` + OpenBao
+# `secret/sso/gitea`. SEC-342: with `sso.mountedCopy: true` in the HelmRelease
+# (kit slot 10) it also writes that bundle to
+# mounted/data/<namespace>/shared/sso-oidc/e1, from which the sign-on
+# reconciler mounts the client id and secret as files
+# (templates/sso-configure-deployment.yaml); no Secret holds them.
 #
 # bp-gitea opts in by default — Sovereign-operator SSO is mandatory; per-
 # user logins flow through the Sovereign realm only. The local Gitea admin
 # (`gitea_admin`) still exists as a break-glass account for cutover step 1.
 sso:
   enabled: true
-  # #3934 (Refs #3642): split-gate for the host-bridge (mgmt-vCluster)
-  # placement. When gitea is host-bridged, the HOST renders the
-  # gitea-oauth-source-credentials ExternalSecret (external-secrets-operator
-  # + the OpenBao ClusterSecretStore are host resources) and placement.yaml's
-  # hostBridge.suppress sets `externalSecret.enabled: false` so the chart does
-  # NOT also render an in-vCluster copy (avoids two owners of one Secret name).
-  # `sso.enabled` STAYS true so the sso-configure Deployment still renders IN
-  # the vCluster — it kubectl-exec's the live gitea Pod (belongs alongside it)
-  # and mounts the host-bridged creds crossed in by bp-mgmt-vcluster's
-  # sync.fromHost mapping `gitea/gitea-oauth-source-credentials`. Default true
-  # → on a non-host-bridged prov the render is byte-identical to before.
-  externalSecret:
-    enabled: true
   # Keycloak realm. Defaults to the shared-sovereign realm shipped by
   # platform/keycloak/chart/templates/configmap-sovereign-realm.yaml.
   realm: sovereign
@@ -471,18 +487,6 @@ sso:
   # a clear "missing required flag --auto-discover-url" message rather
   # than installing a half-configured auth source.
   sovereignFqdn: ""
-  # OIDC client ID — defaults to "gitea" (matches bp-sso-bridge convention
-  # of stripping "bp-" from the HR name).
-  clientId: gitea
-  # ESO ClusterSecretStore that mirrors OpenBao `secret/sso/<clientId>`
-  # into the gitea-oauth-source-credentials Secret in this namespace.
-  # Default matches bp-external-secrets-stores values.yaml
-  # `clusterSecretStore.name`.
-  externalSecretStoreName: vault-region1
-  # Refresh interval for the rendered Secret. Per-app key rotation cadence
-  # is controlled at the OpenBao policy layer (SECURITY.md §7); shorter
-  # intervals here just amplify Pod restart churn.
-  refreshInterval: 1h
   # Auto-register Keycloak users as Gitea local users on first OIDC login.
   # Per SECURITY.md §6.3 every Org user gets one-click SSO across all Apps
   # without seeing OAuth config.
@@ -495,14 +499,6 @@ sso:
   # import; users in this group land as Gitea site admins.
   adminGroup: sovereign-admins
   restrictedGroup: ""
-  # G117.5 #2744 — Identity Provider hint appended to the authorize_url
-  # written into gitea-oauth-source-credentials Secret by the
-  # ExternalSecret template. Combined with the bp-keycloak 1.4.9+ realm-
-  # config IDR `defaultProvider=catalyst-pin` binding, this delivers
-  # silent SSO without the KC username/password form. Per-Sovereign
-  # overlay may override (empty string disables defense-in-depth and
-  # falls back to --auto-discover-url at OAuth-source configure time).
-  idpHint: catalyst-pin
   # #3850 — the sso-configure reconciler (templates/sso-configure-
   # deployment.yaml) re-asserts the `openova-sso` OAuth login source on this
   # cadence so it survives a CNPG DB re-init. 60s balances convergence speed
@@ -588,7 +584,7 @@ objectStorage:
   # ─── Source Secret reflection ──────────────────────────────────────────
   # K8s forbids cross-namespace secretKeyRef, so the gitea Pod can't read
   # seaweedfs-s3-secret directly from the seaweedfs namespace. bp-reflector
-  # (the same mirror used for gitea-database-secret) copies it into this
+  # copies it into this
   # namespace. objectstorage-secret.yaml creates the reflected placeholder.
   sourceSecret:
     # Namespace + name of the SeaweedFS-generated S3 admin Secret (keys
@@ -741,7 +737,7 @@ gitDataMigration:
   # `harbor-proxy-pull` Enforce policy (admits `*/proxy-*/*` or `*/openova-io/*`)
   # ADMITS the pre-upgrade hook Job. A bare docker.io ref is DENIED at admission,
   # which fails the pre-upgrade gate and rollback-loops the whole gitea HR.
-  # Identical proxy ref to sso-configure-deployment.yaml / database-secret-sync-job.yaml.
+  # Identical proxy ref to sso-configure-deployment.yaml.
   image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
 
 # ─── Scheduled Git bundles (decision record 0036, B1 Git row; FND-184) ────

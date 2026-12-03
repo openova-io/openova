@@ -46,7 +46,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -55,11 +54,13 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/application/admission"
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability/binding"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // ── Wire shapes (mirror docs/api/catalyst-api-openapi.yaml) ─────────
@@ -602,9 +603,17 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, chosen, cerr := h.createApplicationInstance(r.Context(), client, &body, applicationSessionToken(r))
-	if cerr != nil {
-		writeJSON(w, cerr.Status, cerr.body())
+	var out intent.Outcome
+	created, chosen, cerr := h.createApplicationInstance(r.Context(), client, &body, applicationSessionToken(r), &out)
+	if re := (*refError)(nil); errors.As(cerr, &re) {
+		writeJSON(w, re.Status, re.body())
+		return
+	} else if cerr != nil {
+		intent.WriteRefusal(w, cerr)
+		return
+	}
+	if created == nil {
+		intent.Answer(w, out, intent.TenantRepo(out.Targets[0].Namespace), 0, nil)
 		return
 	}
 
@@ -624,7 +633,7 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 		// resolved effective value after the first reconcile).
 		Placement: placementInfoFromCR(created),
 	}
-	writeJSON(w, http.StatusCreated, resp)
+	intent.Answer(w, out, intent.TenantRepo(created.GetNamespace()), http.StatusCreated, resp)
 }
 
 // createApplicationInstance is THE Application-create function (ADR-0015
@@ -635,9 +644,11 @@ func (h *Handler) HandleCreateInstance(w http.ResponseWriter, r *http.Request) {
 //
 // Order: Blueprint metadata → topology → reference validation (Org,
 // Environment, Blueprint, mode, regions, Org namespace) → admission gates →
-// backing services → Application CR create → IaC Git commit. A failure
-// before the create writes nothing; in particular no namespace is created.
-func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.Interface, body *instances.CreateInstanceRequest, sessionToken string) (*unstructured.Unstructured, string, *refError) {
+// backing services → one commit of the Application and the backing
+// Applications it creates (CTL-162; Flux applies it). A failure before the
+// commit writes nothing; in particular no namespace is created. out is set to
+// the commit's outcome; the Application is nil until applied.
+func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.Interface, body *instances.CreateInstanceRequest, sessionToken string, out *intent.Outcome) (*unstructured.Unstructured, string, error) {
 	bpDoc, bpErr := h.resolveBlueprintMeta(ctx, body.Blueprint, sessionToken)
 	if bpErr != nil {
 		return nil, "", &refError{Status: http.StatusServiceUnavailable, Code: "blueprint-unavailable", Field: "blueprint", Message: bpErr.Error()}
@@ -717,7 +728,13 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// OWN instance-application or append a Context to the named existing
 	// instance's IaC. Both return the spec.dependsOn entries the consumer
 	// CR is created with, and the bindings of the capabilities it requires.
-	dependsOnEntries, bindings, backingErr := h.wireBackingServices(ctx, client, body, refs, bpDoc.Requires)
+	// CTL-162 — every write below is a commit to Git that Flux applies.
+	d, err := intent.Ready(ctx, h.appIntent, refs.Namespace)
+	if err != nil {
+		return nil, "", err
+	}
+	backing, edits := []*unstructured.Unstructured{}, []intent.ApplicationEdit{}
+	dependsOnEntries, bindings, backingErr := h.wireBackingServices(ctx, client, body, refs, bpDoc.Requires, &backing, &edits)
 	if backingErr != nil {
 		return nil, "", &refError{Status: backingErr.status, Code: backingErr.code, Message: backingErr.message}
 	}
@@ -739,27 +756,18 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	if len(dependsOnEntries) > 0 {
 		_ = unstructured.SetNestedSlice(obj.Object, dependsOnEntries, "spec", "dependsOn")
 	}
-	created, err := client.Resource(ApplicationGVR()).Namespace(refs.Namespace).Create(
-		ctx, obj, metav1.CreateOptions{})
+	// One commit of the consumer, its new backing Applications and the Context
+	// of each reused instance (CTL-162); ErrExists answers as AlreadyExists did.
+	o, err := intent.CreateApplications(ctx, d, refs.Namespace, append([]*unstructured.Unstructured{obj}, backing...), intentAuthor(ctx), gitwrite.ViaAPI, edits...)
+	if conflict := (*gitwrite.ConflictError)(nil); (errors.As(err, &conflict) && conflict.Path == intent.ApplicationPath(obj.GetName())) || errors.Is(err, intent.ErrExists) {
+		return nil, "", &refError{Status: http.StatusConflict, Code: string(admission.CodeNameCollision),
+			Message: fmt.Sprintf("Application %q already exists in Org %s", body.Name, body.Org)}
+	}
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			return nil, "", &refError{Status: http.StatusConflict, Code: string(admission.CodeNameCollision),
-				Message: fmt.Sprintf("Application %q already exists in Org %s", body.Name, body.Org)}
-		}
-		return nil, "", &refError{Status: http.StatusInternalServerError, Code: "create-failed", Message: err.Error()}
+		return nil, "", err
 	}
-
-	// #3687 (fold #3694) — the Application CR's authoring home is Git.
-	// Best-effort: a missing Gitea backend does NOT fail the create.
-	if committed, gErr := h.commitApplicationCRToGit(ctx, body.Org, obj); gErr != nil {
-		h.log.Warn("application IaC git commit failed (etcd projection still created)",
-			"org", body.Org, "application", body.Name, "error", gErr)
-	} else if committed {
-		h.log.Info("application IaC committed to Gitea",
-			"org", body.Org, "application", body.Name,
-			"path", applicationManifestPath(body.Name))
-	}
-	return created, chosen, nil
+	*out = o
+	return intent.Object(d, o), chosen, nil
 }
 
 // backingError is the structured error wireBackingServices maps to the
@@ -796,7 +804,7 @@ type backingError struct {
 // of the consumer's requires is resolved first (package binding). Every
 // element is judged before the first write (binding.Plan): a refused
 // element, or two that reuse one instance, leaves nothing written.
-func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interface, body *instances.CreateInstanceRequest, refs resolvedRefs, requires []capability.Requirement) ([]interface{}, map[string]interface{}, *backingError) {
+func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interface, body *instances.CreateInstanceRequest, refs resolvedRefs, requires []capability.Requirement, creates *[]*unstructured.Unstructured, edits *[]intent.ApplicationEdit) ([]interface{}, map[string]interface{}, *backingError) {
 	resolved, refusal := binding.Resolve(ctx, client, h.endpointDeps.CapabilityIndex, body.Blueprint, requires, body.Backing)
 	if refusal != nil {
 		return nil, nil, &backingError{status: refusal.Status, code: refusal.Code, message: refusal.Message}
@@ -914,11 +922,24 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 					message: fmt.Sprintf("instance %q is bootstrap-owned — its Contexts are declared in the bootstrap-kit slot values in Git; add the Context there", sel.Instance),
 				}
 			}
+			// CTL-162 — one commit holds one Organization's repository.
+			if target.GetNamespace() != orgNS {
+				return nil, nil, &backingError{status: http.StatusConflict, code: "backing-instance-other-organization",
+					message: fmt.Sprintf("instance %q is in namespace %s, not in the consumer's Organization %s: its file is in another repository", sel.Instance, target.GetNamespace(), orgNS)}
+			}
 			// Append the Context entry to the instance's declared IaC; refused
 			// when the instance or an earlier element already holds it.
 			if r := plan.Reuse(i, target, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
 				return nil, nil, &backingError{status: r.Status, code: r.Code, message: r.Message}
 			}
+			// The same entry goes on the instance's file as Git holds it, not on
+			// the live object, so an edit committed but not applied yet stays.
+			*edits = append(*edits, intent.ApplicationEdit{Name: target.GetName(), Mutate: func(f *unstructured.Unstructured) error {
+				if r := new(binding.Plan).Reuse(i, f, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
+					return &refError{Status: r.Status, Code: r.Code, Message: r.Message}
+				}
+				return nil
+			}})
 			dependsOn = append(dependsOn, map[string]interface{}{
 				"name":      target.GetName(),
 				"namespace": target.GetNamespace(),
@@ -926,27 +947,11 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			})
 		}
 	}
-	// The whole list is judged: write it in order. A create keeps an
-	// Application that already exists.
+	// The whole list is judged (CTL-162): the created ones are committed with
+	// the consumer, which keeps an Application that already exists.
 	for _, w := range plan.Writes() {
-		var err error
-		code, apps := "context-write-failed", client.Resource(ApplicationGVR()).Namespace(w.Namespace)
 		if w.Create {
-			if _, err = apps.Create(ctx, w.Obj, metav1.CreateOptions{}); apierrors.IsAlreadyExists(err) {
-				err = nil
-			}
-			code = "backing-create-failed"
-		} else {
-			_, err = apps.Update(ctx, w.Obj, metav1.UpdateOptions{})
-		}
-		if err != nil {
-			return nil, nil, &backingError{status: http.StatusInternalServerError, code: code, message: err.Error()}
-		}
-		// #3687 (fold #3694) — each written Application (a created backing
-		// instance, a reused one carrying the new Context) is committed to its
-		// per-Org `iac` repo so its IaC is Git-resident, not only in etcd.
-		if _, gErr := h.commitApplicationCRToGit(ctx, w.Org, w.Obj); gErr != nil {
-			h.log.Warn("backing Application IaC git commit failed (etcd projection still written)", "org", w.Org, "application", w.Obj.GetName(), "error", gErr)
+			*creates = append(*creates, w.Obj)
 		}
 	}
 	return dependsOn, bindings, nil

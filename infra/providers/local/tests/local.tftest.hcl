@@ -218,3 +218,51 @@ run "a_given_machine_image_is_used_and_nothing_is_built" {
     error_message = "every machine must run the given machine_image."
   }
 }
+
+# NET-131 — the mesh layer of this pack. The pack does not run the issuer
+# sovereign-mesh-ca of the shared mesh layer, so with two regions the root
+# Kustomization patches its child sovereign-tls: the ConfigMap
+# cilium-mesh-values runs the mesh API server with the chart's own
+# certificates (method helm, authMode legacy) behind a ClusterIP Service and
+# names no peer; scripts/local-pack.sh up connects the regions. The shared
+# template sets no key of the shared layer for this pack. The patch is decoded
+# through every quoting level, down to the Helm values it gives.
+run "mesh_layer_of_the_pack_net131" {
+  command = plan
+
+  assert {
+    condition = alltrue([for code, doc in local.control_plane_flux_bootstrap :
+      length(regexall("(?m)^    - patch: '\\{apiVersion: kustomize\\.toolkit\\.fluxcd\\.io/v1, kind: Kustomization, metadata: \\{name: sovereign-tls, namespace: flux-system\\}, spec: \\{patches: ", nonsensitive(doc))) == 1 &&
+      !strcontains(nonsensitive(doc), "CILIUM_MESH_")
+    ])
+    error_message = "NET-131: with two regions each root Kustomization must patch its child sovereign-tls once, and the shared template must set no key of the shared mesh layer."
+  }
+
+  assert {
+    condition = alltrue([for code, doc in local.control_plane_flux_bootstrap :
+      yamldecode(yamldecode(yamldecode(yamldecode(regex("(?m)^    - patch: ('\\{apiVersion: kustomize\\.toolkit\\.fluxcd\\.io/v1, kind: Kustomization, metadata: \\{name: sovereign-tls, .*)$", nonsensitive(doc))[0])).spec.patches[0].patch).data["values.yaml"]).cilium.clustermesh == {
+        useAPIServer = true
+        config       = { enabled = false }
+        apiserver = {
+          kvstoremesh = { enabled = true }
+          tls         = { authMode = "legacy", auto = { enabled = true, method = "helm" } }
+          service     = { type = "ClusterIP", externalTrafficPolicy = null }
+        }
+      }
+    ])
+    error_message = "NET-131: the pack's mesh layer must decode to useAPIServer true, config.enabled false, KVStoreMesh on, tls authMode legacy with method helm, and a ClusterIP Service without externalTrafficPolicy."
+  }
+}
+
+run "mesh_layer_of_the_pack_absent_with_one_region_net131" {
+  command = plan
+
+  variables {
+    regions = jsondecode(file("../_contract/fixtures/single-region.tfvars.json")).regions
+  }
+
+  assert {
+    condition     = !strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "name: sovereign-tls, namespace: flux-system}, spec: {patches:") && !strcontains(nonsensitive(one(values(local.control_plane_flux_bootstrap))), "CILIUM_MESH_")
+    error_message = "NET-131: one region must get neither the pack's mesh layer patch nor a key of the shared mesh layer."
+  }
+}

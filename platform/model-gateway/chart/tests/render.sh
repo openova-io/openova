@@ -4,10 +4,8 @@
 # value the chart refuses fails the render with its name. The expected values
 # are read from the slot files (Flux's substitutions applied), not from a render.
 #
-# The chart has never been published, so its slots follow its first release
-# (a slot pins only a published version). Until they move to clusters/_template/bootstrap-kit/,
-# the two slot files are kept, as they will be there, in tests/kit/ of this
-# chart; the move changes the line KIT below and nothing else here.
+# The two slot files are those of the kit, clusters/_template/bootstrap-kit/
+# (AIP-141), which lists and places both.
 #
 #   R1  the kinds of each part and region; no Secret, route or node port; the
 #       CRDs only in the release of 81a, objects of their kinds only in 81
@@ -31,7 +29,9 @@
 #   R9  the timeouts
 #   R10 the CiliumNetworkPolicies, and the render the DNS guard makes of them
 #   R11 the controller part and the two slots: each slot waits only for
-#       releases of the kit that are Ready in every region
+#       releases of the kit that are Ready in every region; the kit lists and
+#       places both; slot 81 waits for the secrets-store driver and sets
+#       nothing of the back end upstream
 #   R12 the ServiceMonitor only where its kind is served
 #   R13 every image by digest, through the Harbor proxy or from openova-io
 #   R14 the task routes (AIP-145): the back ends embedding, rerank and
@@ -54,9 +54,8 @@ CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 REPO="$(cd "$CHART_DIR/../../.." && pwd)"
 # The kit the slots join: R11 reads every HelmRelease of it.
 KIT_DIR="$REPO/clusters/_template/bootstrap-kit"
-KIT="$CHART_DIR/tests/kit"
-SLOT="$KIT/81-bp-model-gateway.yaml"
-SLOT_A="$KIT/81a-bp-model-gateway-controller.yaml"
+SLOT="$KIT_DIR/81-bp-model-gateway.yaml"
+SLOT_A="$KIT_DIR/81a-bp-model-gateway-controller.yaml"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 FAIL=0
@@ -432,7 +431,7 @@ unready() {
     queue="$queue $(echo "$row" | awk '{ gsub(",", " ", $3); print $3 }')"
   done
 }
-releases "$KIT_DIR"/*.yaml "$SLOT" "$SLOT_A" > "$TMP/releases.txt"
+releases "$KIT_DIR"/*.yaml > "$TMP/releases.txt"
 is "the kit names its releases suspended in some region, bp-catalyst-platform among them" \
   "$(awk '$1 == "bp-catalyst-platform" { print $2 }' "$TMP/releases.txt")" "true"
 for s in "$SLOT" "$SLOT_A"; do
@@ -441,7 +440,9 @@ for s in "$SLOT" "$SLOT_A"; do
 done
 # The check sees the trap of 13d-bp-openova-mcp.yaml: slot 81 waiting for bp-catalyst-platform.
 yq '(select(.kind == "HelmRelease") | .spec.dependsOn) += [{"name": "bp-catalyst-platform", "namespace": "flux-system"}]' "$SLOT" > "$TMP/slot-trap.yaml"
-releases "$KIT_DIR"/*.yaml "$TMP/slot-trap.yaml" "$SLOT_A" > "$TMP/releases-trap.txt"
+kit_trap=()
+for f in "$KIT_DIR"/*.yaml; do [ "$f" = "$SLOT" ] || kit_trap+=("$f"); done
+releases "${kit_trap[@]}" "$TMP/slot-trap.yaml" > "$TMP/releases-trap.txt"
 is "a slot 81 that waits for bp-catalyst-platform is refused" \
   "$(unready bp-model-gateway "$TMP/releases-trap.txt" | grep -c -x -F 'bp-catalyst-platform (suspended in some region)' || true)" "1"
 chart_name="$(yq '.name' "$CHART_DIR/Chart.yaml")"
@@ -453,6 +454,15 @@ is "slot 81a installs the controller part, slot 81 the gateway part" \
 is "slot 81 carries the three aliases of the contract, simulation and stub enabled, selfhosted disabled" \
   "$(yq '[.aliases[].name] | join(",")' "$V") $(yq '.backends.simulation.enabled' "$V") $(yq '.backends.stub.enabled' "$V") $(yq '.backends.selfhosted.enabled' "$V")" \
   "agent-default,agent-fast,conformance-echo true true false"
+is "the kit lists both slots" \
+  "$(yq '.resources[]' "$KIT_DIR/kustomization.yaml" | grep -x -E '81a?-bp-model-gateway(-controller)?\.yaml' | LC_ALL=C sort | tr '\n' ' ' || true)" \
+  "81-bp-model-gateway.yaml 81a-bp-model-gateway-controller.yaml "
+is "the placement puts both on the host, into namespace model-gateway" \
+  "$(yq '.spec.slots[] | select(.file == "81-bp-model-gateway.yaml" or .file == "81a-bp-model-gateway-controller.yaml") | .hr + " " + .vcluster + " " + .namespace' "$KIT_DIR/placement.yaml" | LC_ALL=C sort | tr '\n' ';')" \
+  "bp-model-gateway host model-gateway;bp-model-gateway-controller host model-gateway;"
+is "slot 81 waits for the secrets-store driver (slot 15b), which mounts the key of the back end upstream" \
+  "$(yq ea 'select(.kind == "HelmRelease") | .spec.dependsOn[] | select(.name == "bp-secrets-store-csi") | .namespace' "$SLOT")" "flux-system"
+is "slot 81 sets nothing of the back end upstream, which stays off" "$(yq '.backends.upstream' "$V")" "null"
 
 echo "[bp-model-gateway] R12: the ServiceMonitor only where its kind is served"
 is "no ServiceMonitor without the kind" "$(count "$G" ServiceMonitor)" "0"

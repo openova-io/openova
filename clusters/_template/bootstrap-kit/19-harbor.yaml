@@ -153,6 +153,19 @@ spec:
     # false) are the byte-identical 1:1 legacy path.
     - name: bp-postgres-shared
       namespace: flux-system
+    # bp-external-secrets-stores (SEC-234): the chart renders SecretStore
+    # openbao, ExternalSecret harbor-admin, in the primary of several regions
+    # a PushSecret to the peer stores of 15a, and a seed Job that writes into
+    # bp-openbao; this release waits for them. Before them the seed Job's
+    # login fails and Secret harbor-admin is never written on a fresh install.
+    - name: bp-external-secrets-stores
+      namespace: flux-system
+    # bp-secrets-store-csi (SEC-343): the chart renders SecretProviderClass
+    # objects (the sign-on configurer, the pull-robot and projects Jobs and the
+    # proxy-cache check mount their inputs as files from OpenBao); their CRD
+    # and the driver come from slot 15b.
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-harbor
@@ -243,7 +256,7 @@ spec:
       # single-zone Sovereigns; Org-pool Sovereigns name it https-<zone-dashed>).
       # It parents the wildcard listener by hostname like every other route.
       # hw305 live: harbor.<fqdn> 404 (Accepted=False NoMatchingParent) → fixed.
-      version: 1.2.62
+      version: 1.2.63
       sourceRef:
         kind: HelmRepository
         name: bp-harbor
@@ -338,6 +351,12 @@ spec:
       name: object-storage
       valuesKey: s3-secret-key
       targetPath: objectStorage.s3.secretKey
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-harbor.yaml
+      optional: true
   # Per-Sovereign overrides — issue #387 + #383:
   # - gateway.host wires the per-Sovereign hostname into the HTTPRoute.
   # - objectStorage.enabled: true engages the cloud-direct S3 backend
@@ -380,6 +399,19 @@ spec:
       # 16d) + bp-cnpg-pair (16b) consume for their cross-region DR CNP. EMPTY
       # (single-region) → no CiliumNetworkPolicy rendered.
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
+    # SEC-234: where the admin password is born. The regions share Harbor's
+    # database, so it is one value in every region: the primary
+    # (crossRegion.role above) births it in its own store and the library's
+    # PushSecret harbor-admin-e<epoch> writes it into each peer's store; a
+    # secondary reads it there and births nothing (bp-harbor.secretRegions,
+    # the library's pushToPeers). No Job logs in at a peer: its OpenBao is
+    # reached over the cluster mesh alone, which the parent connects after the
+    # primary's kit is Ready. The same registry inputs slot 15a gives
+    # bp-external-secrets-stores, which names the peer stores from them.
+    # MUST stay quoted: SOVEREIGN_REGIONS_JSON is a JSON array string.
+    secretRegions:
+      selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+      regions: '${SOVEREIGN_REGIONS_JSON:-}'
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for harbor (the canonical
     # instance representation every console surface reads), marked
@@ -404,8 +436,16 @@ spec:
     # post-install Job PUTs /api/v2.0/configurations with
     # auth_mode=oidc_auth + oidc_endpoint computed from sovereignFqdn.
     sso:
-      externalSecret:
-        enabled: true  # #4291 DE-VCLUSTER — harbor renders its OWN SSO ExternalSecret natively in host ns `harbor` (host ESO reconciles it; was suppressed by the #3642 host-bridge)
+      # SEC-343: the sso-configure pod mounts client_id and client_secret as
+      # files from mounted/data/harbor/shared/sso-oidc/e1 (SecretProviderClass
+      # harbor-sso). mountedCopy tells bp-sso-bridge to write the client bundle
+      # there as well as to OpenBao `sso/harbor`, with its write-only producer
+      # identity of bp-openbao. skipExternalSecret keeps bp-sso-bridge from
+      # applying its raw-key ExternalSecret, whose Secret
+      # harbor-sso-oidc-credentials would hold the client secret in this
+      # namespace again.
+      mountedCopy: true
+      skipExternalSecret: true
       # sso.enabled STAYS true so the sso-configure Deployment PUTs
       # auth_mode=oidc_auth to harbor-core /api/v2.0/configurations.
       enabled: true

@@ -249,16 +249,19 @@ func TestCommitForbiddenPath(t *testing.T) {
 	}
 }
 
-// TestCommitRefusesSecrets: a document with apiVersion v1 and kind Secret
-// in a YAML or JSON file is refused, whatever else the file holds.
+// TestCommitRefusesSecrets: a document with apiVersion v1, kind Secret
+// and a value (a data or stringData entry) in a YAML or JSON file is
+// refused, whatever else the file holds. A Secret with no value is a shell
+// that another writer fills, and is committed.
 func TestCommitRefusesSecrets(t *testing.T) {
 	d, c := setup(t, robotTokens{}, 0)
 	refused := map[string]string{
-		"multi.yaml":  "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: b\n",
-		"after.yml":   "- not a map\n---\nkind: Secret\napiVersion: v1\n",
-		"plain.json":  `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "c"}}`,
-		"upper.YAML":  "apiVersion: v1\nkind: Secret\n",
-		"nodata.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: d\n",
+		"multi.yaml":      "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: b\ndata:\n  k: dg==\n",
+		"after.yml":       "- not a map\n---\nkind: Secret\napiVersion: v1\nstringData:\n  k: v\n",
+		"plain.json":      `{"apiVersion": "v1", "kind": "Secret", "metadata": {"name": "c"}, "data": {"k": "dg=="}}`,
+		"upper.YAML":      "apiVersion: v1\nkind: Secret\ndata:\n  k: dg==\n",
+		"stringdata.yaml": "apiVersion: v1\nkind: Secret\nmetadata:\n  name: d\nstringData:\n  token: x\n",
+		"scalar.yaml":     "apiVersion: v1\nkind: Secret\ndata: dg==\n",
 	}
 	for name, content := range refused {
 		if _, err := c.Commit(context.Background(), change(upsert(p(name), content))); !errors.Is(err, gitwrite.ErrSecretContent) {
@@ -269,10 +272,12 @@ func TestCommitRefusesSecrets(t *testing.T) {
 		t.Fatalf("a refused change made %d network calls", d.Calls(""))
 	}
 	allowed := map[string]string{
-		"other-group.yaml": "apiVersion: example.org/v1\nkind: Secret\n",
+		"other-group.yaml": "apiVersion: example.org/v1\nkind: Secret\ndata:\n  k: dg==\n",
 		"configmap.yaml":   "apiVersion: v1\nkind: ConfigMap\ndata:\n  kind: Secret\n",
 		"broken.yaml":      "apiVersion: v1\nkind: Secret\n  bad: [indent\n",
-		"notes.txt":        "apiVersion: v1\nkind: Secret\n",
+		"notes.txt":        "apiVersion: v1\nkind: Secret\ndata:\n  k: dg==\n",
+		"nodata.yaml":      "apiVersion: v1\nkind: Secret\nmetadata:\n  name: d\ntype: Opaque\n",
+		"emptydata.yaml":   "apiVersion: v1\nkind: Secret\nmetadata:\n  name: e\ndata: {}\nstringData: {}\n",
 	}
 	for name, content := range allowed {
 		if _, err := c.Commit(context.Background(), change(upsert(p(name), content))); err != nil {
@@ -474,7 +479,7 @@ func TestNewChangeID(t *testing.T) {
 	}
 }
 
-// TestScopes: the five constructors give the robots and prefixes of the contract.
+// TestScopes: the constructors give the robots and prefixes of the contract.
 func TestScopes(t *testing.T) {
 	cases := []struct {
 		got   gitwrite.Scope
@@ -485,12 +490,33 @@ func TestScopes(t *testing.T) {
 		{gitwrite.FleetIntent("a.example.org"), "fleet-intent", "catalyst-fleet-bot", "clusters/a.example.org/intent/"},
 		{gitwrite.OrgIntent("acme"), "org-intent", "acme-iac-bot", "intent/"},
 		{gitwrite.Catalog(), "catalog", "catalyst-fleet-bot", ""},
-		{gitwrite.FleetRendered("a.example.org"), "fleet-rendered", "catalyst-shared", "clusters/a.example.org/regions/"},
+		{gitwrite.FleetRendered("a.example.org"), "fleet-rendered", "catalyst-shared", "clusters/a.example.org/regions/,clusters/a.example.org/continuum/"},
+		{gitwrite.FleetRendered("a/b"), "fleet-rendered", "catalyst-shared", ""},
 		{gitwrite.OrgRendered(), "org-rendered", "catalyst-shared", "regions/,vcluster/,continuum/"},
+		{gitwrite.ClusterRendered("environments", "acme-prod", []string{"hz-hel-rtz-prod", "..", "hz-fsn-rtz-prod"}), "cluster-rendered", "catalyst-shared",
+			"clusters/hz-fsn-rtz-prod/environments/acme-prod/,clusters/hz-hel-rtz-prod/environments/acme-prod/"},
+		{gitwrite.ClusterRendered("applications", "a/b", []string{"hz-fsn-rtz-prod"}), "cluster-rendered", "catalyst-shared", ""},
 	}
 	for _, tc := range cases {
 		if tc.got.Name != tc.name || tc.got.Robot != tc.robot || strings.Join(tc.got.Prefixes, ",") != tc.pre {
 			t.Errorf("%s: got %+v", tc.name, tc.got)
+		}
+	}
+}
+
+// TestSummary: the first line, cut to 72 characters, counted in runes.
+func TestSummary(t *testing.T) {
+	long := strings.Repeat("é", 80)
+	for in, want := range map[string]string{
+		"short":                     "short",
+		"first line\nsecond line":   "first line",
+		"first line\r\nsecond line": "first line",
+		long:                        strings.Repeat("é", 72),
+		strings.Repeat("a", 72):     strings.Repeat("a", 72),
+		strings.Repeat("a", 73):     strings.Repeat("a", 72),
+	} {
+		if got := gitwrite.Summary(in); got != want {
+			t.Errorf("Summary(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -522,5 +548,28 @@ func TestConflictError(t *testing.T) {
 	}
 	if !gitwrite.IsConflict(errors.Join(errors.New("x"), err)) || gitwrite.IsConflict(gitwrite.ErrInvalid) {
 		t.Fatal("IsConflict")
+	}
+}
+
+// TestCheck: Check refuses, before any network call, what Commit refuses
+// for the fields, the paths and Secret content, and passes a valid change.
+func TestCheck(t *testing.T) {
+	if err := gitwrite.Check(change(upsert(p("a.yaml"), "kind: ConfigMap\n"))); err != nil {
+		t.Fatalf("valid change: %v", err)
+	}
+	long := change(upsert(p("a.yaml"), "x"))
+	long.Summary = strings.Repeat("s", 73)
+	for name, tc := range map[string]struct {
+		ch   gitwrite.Change
+		want error
+	}{
+		"summary over 72": {long, gitwrite.ErrInvalid},
+		"no files":        {change(), gitwrite.ErrInvalid},
+		"outside scope":   {change(upsert("clusters/"+fqdn+"/regions/r1/a.yaml", "x")), gitwrite.ErrForbiddenPath},
+		"secret":          {change(upsert(p("s.yaml"), "apiVersion: v1\nkind: Secret\nstringData:\n  k: v\n")), gitwrite.ErrSecretContent},
+	} {
+		if err := gitwrite.Check(tc.ch); !errors.Is(err, tc.want) {
+			t.Errorf("%s: got %v, want %v", name, err, tc.want)
+		}
 	}
 }

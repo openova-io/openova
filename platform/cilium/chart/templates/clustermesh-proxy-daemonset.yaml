@@ -1,53 +1,58 @@
 {{/*
-#4784 — clustermesh-proxy: a hostNetwork TCP-passthrough shim that makes the
-Cilium clustermesh-apiserver etcd reachable by cross-region peers on a
-DEDICATED non-2379 host port on the no-CCM Huawei 1:1-NAT'd EIP.
+clustermesh-proxy (#4784): a hostNetwork TCP-passthrough shim that makes the
+Cilium clustermesh-apiserver of this region reachable by its peer regions on
+a dedicated host port: the port of the region's meshEndpoint in the provider
+module's network registry (default 12379).
 
-ROOT CAUSE this template fixes (proven LIVE on hw225, dep 26df2f30b065e857):
-  #4765 gave the clustermesh-apiserver Service a real VIP on the shared
-  Sovereign EIP (the CP-node public IPv4) and had peers dial <EIP>:2379. But
-  on no-CCM Huawei that EIP is a Huawei-fabric 1:1 NAT to the CP node's
-  PRIVATE IP, AND the CP node runs k3s' OWN embedded etcd bound on the host
-  :2379. So an off-cluster peer dialing <EIP>:2379 is DNAT'd to
-  <CP-private>:2379 and is answered by K3S ETCD (a dst-IP-agnostic host
-  socket; server cert CN=etcd-server, k3s CA) — NEVER by Cilium's LB-VIP
-  datapath (keyed on the public EIP, which never sees the post-NAT packet).
-  The peer's etcd client presents a Cilium-CA client cert that k3s etcd
-  rejects and receives a k3s server cert the peer does not trust → the etcd
-  session never establishes → "context canceled" / heartbeat-watcher timeout
-  → 0 remote clusters ready → cross-region global-service backend sync dead
-  → CNPG shared-pg replicas cannot bootstrap.
+Why a host port and not :2379 on the endpoint address: where the mesh
+endpoint is the control-plane node's public address, translated one to one
+to its private address, the node's own Kubernetes etcd answers on host
+:2379, so a peer dialling <endpoint>:2379 reaches that etcd and never the
+mesh API server (measured live, #4784). This shim binds the node's hostPort
+and forwards at L4 (the mesh's own mTLS stays end to end) to Service
+clustermesh-apiserver port 2379, which is ClusterIP. It is a hostNetwork
+bind, the mechanism the gateway uses for node:443/:80: NOT a NodePort, and
+the port lies outside 30000-32767.
 
-  openssl from region-B (issue #4784): <EIP>:2379 → CN=etcd-server (Verify
-  19); the SAME mesh certs against a host-socket on a NON-2379 port →
-  CN=clustermesh-apiserver.cilium.io (Cilium CA, Verify 0).
+The mesh layer (clusters/_template/sovereign-tls/cilium-mesh-values.yaml,
+NET-131) names every peer by its mesh endpoint: name, port (the peer's
+hostPort) and ips (the addresses of the host alias <name>.mesh.cilium.io
+that the upstream chart writes into the pod of the mesh API server, whose
+KVStoreMesh dials the peers). A peer item without a name or without ips
+cannot be dialled: the render fails below, whether or not this shim runs.
+The upstream chart already refuses an item with neither ips nor address, or
+without a name; this guard also refuses an item that names only an address.
 
-THE FIX (mirrors the gateway's proven no-CCM-Huawei host-socket model):
-  Bind a hostNetwork socket on a dedicated non-2379 port and TCP-passthrough
-  (L4, TLS/mTLS preserved end-to-end) to the in-cluster clustermesh-apiserver
-  Service. Off-cluster <EIP>:<proxyPort> → post-NAT <CP-private>:<proxyPort>
-  → this host socket → clustermesh-apiserver etcd (real Cilium cert). k3s
-  etcd on :2379 is untouched. catalyst-api points peers at <proxyPort> via
-  CLUSTERMESH_APISERVER_DIAL_PORT (clustermesh.go). This is NOT a NodePort —
-  it is a hostNetwork bind, the same §854-clean mechanism the Sovereign
-  gateway uses (cilium-envoy hostNetwork node:443/:80).
-
-OPERATOR GATE (per docs/PRINCIPLES.md #4 — the chart never auto-enables):
-  Enabled per-provider via the HelmRelease overlay substitute
-  CILIUM_CLUSTERMESH_PROXY_ENABLED (true on no-CCM Huawei, unset/false on
-  Hetzner where hcloud-ccm materialises a real cloud LB whose IP has NO
-  k3s-etcd host collision, so the canonical :2379 dial stays correct).
-
-  The proxy hostPort MUST equal CLUSTERMESH_APISERVER_DIAL_PORT (catalyst-api)
-  AND be opened in the Sovereign security group (infra/providers/huawei
-  ingress_clustermesh_proxy). Default 12379 (proven free of k3s' etcd
-  2379/2380/2382 + the kubelet/supervisor ports on hw225 kom4dc CP nodes;
-  well outside the forbidden 30000-32767 NodePort range).
+Values, cilium.clustermeshProxy of the chart's values.yaml:
+  enabled   a provider pack whose mesh endpoint is this host port turns it
+            on through the slot substitute CILIUM_CLUSTERMESH_PROXY_ENABLED;
+  hostPort  the meshEndpoint port, which the provider module also opens in
+            the region's security group;
+  image     pulled through the platform registry mirror, never a bare
+            public name; the render fails when it is empty.
 */}}
+{{- $mesh := dig "clustermesh" (dict) (.Values.cilium | default dict) }}
+{{- $meshConfig := dig "config" (dict) ($mesh | default dict) }}
+{{- if $meshConfig.enabled }}
+{{- $peers := $meshConfig.clusters | default list }}
+{{- if kindIs "map" $peers }}
+{{- range $name, $peer := $peers }}
+{{- if not (and (kindIs "map" $peer) (kindIs "slice" $peer.ips) (gt (len $peer.ips) 0)) }}
+{{- fail (printf "bp-cilium: cilium.clustermesh.config.clusters peer %q has no ips. Every peer of the mesh layer (CILIUM_MESH_PEERS_JSON) names the addresses of the peer's mesh endpoint." $name) }}
+{{- end }}
+{{- end }}
+{{- else }}
+{{- range $i, $peer := $peers }}
+{{- if not (and (kindIs "map" $peer) $peer.name (kindIs "slice" $peer.ips) (gt (len $peer.ips) 0)) }}
+{{- fail (printf "bp-cilium: cilium.clustermesh.config.clusters item %d has no name or no ips. Every peer of the mesh layer (CILIUM_MESH_PEERS_JSON) names the peer's cluster name and the addresses of its mesh endpoint." $i) }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $cm := dig "clustermeshProxy" (dict) (.Values.cilium | default dict) }}
 {{- if $cm.enabled }}
 {{- $port := (int (default 12379 $cm.hostPort)) }}
-{{- $image := (default "alpine/socat:1.8.0.0" $cm.image) }}
+{{- $image := required "bp-cilium: cilium.clustermeshProxy.image is not set. The image comes from the chart values, through the platform registry mirror." $cm.image }}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

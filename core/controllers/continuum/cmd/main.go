@@ -61,7 +61,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/continuum/internal/observe"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/reboot"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
-	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
@@ -180,9 +180,21 @@ func main() {
 		URLFor: func(r string) string { return strings.ReplaceAll(tmpl, "{region}", r) },
 	}
 	obs.Standbys = peers.Standbys(region, reg.IDs())
+	// The commit library writes the leases and the region files. The chart
+	// gives this process no Sovereign FQDN, so the e-mail domain of its
+	// committer names the region instead.
+	writer, err := gitwrite.New(gitwrite.Config{
+		BaseURL:     env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"),
+		Tokens:      gitwrite.SharedTokenSource(os.Getenv("GITEA_TOKEN")),
+		RobotDomain: "robots." + region,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "commit library: %v\n", err)
+		os.Exit(1)
+	}
 	c := &controller.Controller{
 		Dyn:      dyn,
-		Store:    controller.GiteaStore{Client: gitea.New(env("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"), os.Getenv("GITEA_TOKEN"))},
+		Store:    controller.GiteaStore{Writer: writer},
 		Local:    obs,
 		Peers:    peers,
 		Region:   region,

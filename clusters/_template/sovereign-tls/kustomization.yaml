@@ -10,6 +10,11 @@ resources:
   # console. Listeners inlined from ConfigMap key CONSOLE_LISTENERS_YAML via the
   # same Flux postBuild.substituteFrom that feeds the shared gateway.
   - cilium-gateway-console.yaml
+  # NET-131 — the mesh layer: ConfigMap flux-system/cilium-mesh-values, read by
+  # the HelmRelease bp-cilium (slot 01) through valuesFrom. It is here because
+  # this Kustomization's one dry-run holds a cert-manager Certificate, so the
+  # mesh is not switched on before cert-manager's kinds exist.
+  - cilium-mesh-values.yaml
   # NET-331 — node:80 answers for console.<fqdn>: a 301 to https on the shared
   # Gateway's port-80 listener, which holds node:80 where Gateways bind host
   # ports (the console Gateway sits on the console ports there).

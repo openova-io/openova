@@ -1,0 +1,14 @@
+# A native framework (CMP-121): its results are the scanner's own benchmark
+# report k8s-pss-restricted-0.1, one of the specifications
+# platform/trivy/chart/values.yaml lists under trivy-operator.compliance.specs.
+# Every control of the restricted profile is a workload check the scanner
+# assesses (spike CMP-S3); the restricted profile holds every control of the
+# baseline profile.
+id: pod-security-standards
+title: Kubernetes Pod Security Standards, restricted profile, as the scanner assesses it
+type: native
+status: reviewed
+source: Kubernetes Pod Security Standards, restricted profile; results of the scanner's built-in specification k8s-pss-restricted-0.1
+reviewedBy: OpenOva platform team
+reviewedOn: "2026-12-02"
+nativeReport: k8s-pss-restricted-0.1

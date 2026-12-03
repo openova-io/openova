@@ -20,7 +20,7 @@ Why a Deployment instead of a Helm post-install hook (the durability fix):
 
   A single-replica Deployment running a {{ .Values.sso.reconcileIntervalSeconds | default 60 }}s
   loop re-asserts the source idempotently on every tick: it tolerates the
-  Secret / gitea Pod being absent on early ticks (continue), and converges
+  gitea Pod being absent on early ticks (continue), and converges
   the source within one tick of any DB re-init. The add/update logic +
   every hard-won fix (pod-selector lookup #2818, TAB-stripping AUTH_ID
   #2816, public-first discovery URL #3150) is carried verbatim from the
@@ -42,8 +42,40 @@ image version here. The Pod is discovered by label selector
 rather than the hard-coded `gitea-0` index — upstream gitea 10.5.0
 renders a Deployment (ReplicaSet → `gitea-<hash>-<id>`), not a
 StatefulSet (#2818).
+
+The OAuth client (SEC-342): bp-sso-bridge writes the client bundle of this
+release's namespace to mounted/data/<namespace>/shared/sso-oidc/e1 (HelmRelease
+value sso.mountedCopy, kit slot 10; producer sso-bridge of bp-openbao). The
+SecretProviderClass below lets the Secrets Store CSI driver mount its client_id
+and client_secret as the files client-id and client-secret under
+/var/run/secrets/openova; spec.secretObjects is never set, so no Secret holds
+them. The mount, and so the Pod, waits until bp-sso-bridge has written the
+bundle. The value is one in every region: it is the secret of the client
+`gitea` of the one realm the regions share, and each region's bp-sso-bridge
+writes it into its own store.
 */ -}}
 {{- if and .Values.sso.enabled .Values.sso.sovereignFqdn }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: gitea-sso
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-gitea
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: client-id
+        secretPath: mounted/data/{{ .Release.Namespace }}/shared/sso-oidc/e1
+        secretKey: client_id
+      - objectName: client-secret
+        secretPath: mounted/data/{{ .Release.Namespace }}/shared/sso-oidc/e1
+        secretKey: client_secret
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -67,10 +99,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames: ["gitea-oauth-source-credentials"]
-    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -172,19 +200,14 @@ data:
       touch "${HEARTBEAT_FILE}"
       sleep "${INTERVAL_SECONDS}"
 
-      # Read the OAuth client creds from the MOUNTED Secret each tick (not
-      # baked-once env) so a late ESO population OR a key rotation is picked
-      # up without a Pod roll — the openbao-sso-configure file-read posture.
-      # The Secret volume is optional:true, so the files are simply absent on
-      # early ticks before bp-sso-bridge has written it (#3850).
-      if [ ! -f /etc/sso-creds/key ] || [ ! -f /etc/sso-creds/secret ]; then
-        log "gitea-oauth-source-credentials key/secret not yet present (bp-sso-bridge may not have run yet) — waiting"
-        continue
-      fi
-      OAUTH_KEY="$(cat /etc/sso-creds/key 2>/dev/null)"
-      OAUTH_SECRET="$(cat /etc/sso-creds/secret 2>/dev/null)"
+      # Read the OAuth client id and secret from the files the CSI driver
+      # mounts from OpenBao (SEC-342) on every tick, not once into the
+      # environment, so a value the driver refreshes is used without a Pod
+      # roll.
+      OAUTH_KEY="$(cat /var/run/secrets/openova/client-id 2>/dev/null)"
+      OAUTH_SECRET="$(cat /var/run/secrets/openova/client-secret 2>/dev/null)"
       if [ -z "${OAUTH_KEY}" ] || [ -z "${OAUTH_SECRET}" ]; then
-        log "ESO Secret present but key/secret empty — waiting"
+        log "client id or client secret under /var/run/secrets/openova missing or empty — waiting"
         continue
       fi
 
@@ -329,9 +352,8 @@ spec:
             - name: POD_SELECTOR
               value: {{ printf "app.kubernetes.io/name=gitea,app.kubernetes.io/instance=%s" .Release.Name | quote }}
             # OAUTH_KEY / OAUTH_SECRET are NOT injected as env — the loop
-            # reads them from the optional /etc/sso-creds mount each tick so a
-            # late ESO population or key rotation is picked up without a Pod
-            # roll (openbao-sso-configure file-read posture, #3850).
+            # reads them each tick from the files of the CSI mount at
+            # /var/run/secrets/openova (SEC-342).
             - name: INTERVAL_SECONDS
               value: {{ .Values.sso.reconcileIntervalSeconds | default 60 | quote }}
           resources:
@@ -380,8 +402,8 @@ spec:
             - name: script
               mountPath: /etc/gitea-sso
               readOnly: true
-            - name: sso-creds
-              mountPath: /etc/sso-creds
+            - name: openova-secrets
+              mountPath: /var/run/secrets/openova
               readOnly: true
             - name: tmp
               mountPath: /tmp
@@ -390,13 +412,14 @@ spec:
           configMap:
             name: {{ .Release.Name }}-sso-configure
             defaultMode: 0555
-        # optional:true so the Pod renders + starts before bp-sso-bridge's
-        # ExternalSecret has populated gitea-oauth-source-credentials; the
-        # reconcile loop tolerates the absent files on early ticks (#3850).
-        - name: sso-creds
-          secret:
-            secretName: gitea-oauth-source-credentials
-            optional: true
+        # SEC-342: the client id and secret from OpenBao, mounted by the
+        # Secrets Store CSI driver through SecretProviderClass gitea-sso.
+        - name: openova-secrets
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: gitea-sso
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

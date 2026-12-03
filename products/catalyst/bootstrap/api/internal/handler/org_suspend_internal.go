@@ -1,8 +1,8 @@
 // org_suspend_internal.go — the ServiceAccount-authenticated door for billing
 // enforcement (products/chargeback DESIGN.md §9, EPIC #6867).
 //
-//	POST /api/v1/internal/organizations/{id}/suspend   {"reason": "..."}
-//	POST /api/v1/internal/organizations/{id}/resume
+//	POST /api/v1/internal/organizations/{id}/suspend   {"reason": "...", "decisionId": "...", "sequence": 7}
+//	POST /api/v1/internal/organizations/{id}/resume    {"decisionId": "...", "sequence": 8}
 //
 // Why a second pair of routes
 // ───────────────────────────
@@ -26,28 +26,33 @@
 // rotated token is picked up without a restart.
 //
 // What happens next is the operator route's own body
-// (stampOrganizationSuspended): spec.suspended + spec.suspendReason are
-// merge-patched onto the Organization CR, the ServiceAccount username is
-// recorded as the actor, and the org-controller parks the per-Org Flux
-// Kustomizations and surfaces the Suspended condition. Responses are the
-// apiserver's truth — 404 for an Organization that does not exist, 502 with
-// the verbatim detail when the patch is refused — never a 200 over an
-// unchanged CR.
+// (applyOrganizationDecision): the decision is committed to the Organization's
+// file (intent.ApplyEntitlementDecision), Via event, with the ServiceAccount
+// username as the actor and the caller's decisionId and sequence when it
+// sends them; the billing engine's decision keeps its identifier, and a
+// redelivered or older decision commits nothing. Until the billing area
+// publishes its decisions as events, these routes are its transport.
 package handler
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+)
 
 // HandleInternalSuspendOrganization — POST /api/v1/internal/organizations/{id}/suspend.
 func (h *Handler) HandleInternalSuspendOrganization(w http.ResponseWriter, r *http.Request) {
-	h.internalSetOrganizationSuspended(w, r, true)
+	h.internalOrganizationDecision(w, r, intent.DecisionSuspend)
 }
 
 // HandleInternalResumeOrganization — POST /api/v1/internal/organizations/{id}/resume.
 func (h *Handler) HandleInternalResumeOrganization(w http.ResponseWriter, r *http.Request) {
-	h.internalSetOrganizationSuspended(w, r, false)
+	h.internalOrganizationDecision(w, r, intent.DecisionResume)
 }
 
-func (h *Handler) internalSetOrganizationSuspended(w http.ResponseWriter, r *http.Request, suspended bool) {
+// internalOrganizationDecision is the door of the four internal routes:
+// POST only, a ServiceAccount of orgSuspendCallers, then the shared body.
+func (h *Handler) internalOrganizationDecision(w http.ResponseWriter, r *http.Request, decision string) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{
@@ -56,14 +61,13 @@ func (h *Handler) internalSetOrganizationSuspended(w http.ResponseWriter, r *htt
 		})
 		return
 	}
-	// The cluster client is needed twice — for the TokenReview and for the
-	// CR patch — so it is resolved before the bearer is looked at: without
-	// it nothing could be verified, and 503 says so.
+	// The TokenReview needs the cluster client: without it nothing could be
+	// verified, and 503 says so.
 	deps, err := h.sovereignDepsFor()
-	if err != nil || deps == nil || deps.core == nil || deps.dyn == nil {
+	if err != nil || deps == nil || deps.core == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "sovereign-dynamic-client-unavailable",
-			"detail": "no in-cluster client; the caller's token cannot be reviewed and the Organization CR cannot be reached from here",
+			"detail": "no in-cluster client; the caller's token cannot be reviewed from here",
 		})
 		return
 	}
@@ -71,5 +75,5 @@ func (h *Handler) internalSetOrganizationSuspended(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	h.stampOrganizationSuspended(w, r, deps, suspended, actor)
+	h.applyOrganizationDecision(w, r, decision, actor, true)
 }

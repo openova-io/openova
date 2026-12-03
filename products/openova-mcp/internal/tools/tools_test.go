@@ -521,6 +521,26 @@ func TestCreateApplicationSovereignAnyOrg(t *testing.T) {
 	}
 }
 
+// TestCreateApplicationCommittedNotYetApplied — CTL-162: the catalyst-api
+// commits the Application to Git; when Flux has not applied it within the
+// API's wait the route answers 202 with the change, and the tool says so.
+func TestCreateApplicationCommittedNotYetApplied(t *testing.T) {
+	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return jsonResp(202, `{"changeId":"01JCDZ7K9M3Q4T5V6W7X8Y9Z0A","commit":"5f3c9e0b7a1d4c2e8f6a9b0c1d2e3f4a5b6c7d8e","state":"committed","repo":"acme/catalyst-tenant",`+
+			`"targets":[{"apiVersion":"apps.openova.io/v1","kind":"Application","namespace":"acme","name":"shop","path":"intent/applications/shop.yaml","op":"upsert"}]}`), nil
+	})
+	api := catalystapi.New("https://console.acme.omani.homes").WithTenantHost("console.acme.omani.homes").WithHTTPClient(&http.Client{Transport: rt})
+	args, _ := json.Marshal(map[string]any{"blueprint": "bp-wordpress", "version": "1.2.3", "name": "shop"})
+	out, err := NewRegistry(api).Call(context.Background(), orgIdentity("acme", "7bb723da8da06047", identity.TierAdmin), "create_application", args)
+	if err != nil {
+		t.Fatalf("a committed create is a result, not an error: %v", err)
+	}
+	m := out.(map[string]any)
+	if m["changeId"] != "01JCDZ7K9M3Q4T5V6W7X8Y9Z0A" || m["commit"] != "5f3c9e0b7a1d4c2e8f6a9b0c1d2e3f4a5b6c7d8e" || m["result"] != "committed; not yet applied" || m["state"] != "committed" {
+		t.Fatalf("tool result %+v; want the change identifier and \"committed; not yet applied\"", m)
+	}
+}
+
 // TestCreateApplicationSovereignNeedsExplicitOrg — a sovereign-admin has no
 // implicit Org scope, so omitting the target organization is an error
 // (rather than silently creating in some default Org).

@@ -201,6 +201,23 @@ spec:
     timeout: 15m
     remediation:
       retries: 3
+  # The wait does not wait on what only the peer region can make ready: the
+  # PushSecrets into a peer's store and a secondary's ExternalSecrets, which
+  # succeed only over the mesh the parent connects after the primary's kit is
+  # Ready (Flux 2.8 waits on them with kstatus). Why, in full: slot 16a. The
+  # side is topology.side's below; the contract of valuesFrom names the same
+  # side until a switchover, and by then every store holds every value.
+  healthCheckExprs:
+    - apiVersion: external-secrets.io/v1alpha1
+      kind: PushSecret
+      current: >-
+        spec.secretStoreRefs.all(r, r.kind == 'ClusterSecretStore' && r.name.startsWith('vault-'))
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: external-secrets.io/v1beta1
+      kind: ExternalSecret
+      current: >-
+        '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 — the ONE per-region delta, delivered from Git. The
   # application-controller writes the openova.topology contract
   # ({mode,self,primary,peers} + database.topology.promotionToken) for THIS
@@ -216,6 +233,12 @@ spec:
     - kind: ConfigMap
       name: bp-postgres-shared-b-topology
       valuesKey: values.yaml
+      optional: true
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-postgres-shared-b.yaml
       optional: true
   values:
     # Same master gate as 16a — one switch for all three instances.

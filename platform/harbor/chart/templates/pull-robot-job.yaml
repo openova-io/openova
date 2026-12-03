@@ -14,7 +14,9 @@ Rendered only when pullRobot.host is set and differs from pullRobot.originHost
 originHost, secretName and regionKey from the Sovereign's variables (the keys
 of docs/contracts/c5-upstream-variables.schema.json and one kit key). A plain
 Job, not a hook: slot 19 installs with disableWait. The name hash re-runs it
-when an input or the chart version changes.
+when an input or the chart version changes. It reads the admin password as a
+file mounted from OpenBao, the copy of its own account (SEC-343,
+bp-harbor.adminPasswordClass), not from Secret harbor-admin.
 */ -}}
 {{- $pr := .Values.pullRobot }}
 {{- $host := toString ($pr.host | default "") | trim }}
@@ -37,6 +39,8 @@ metadata:
   labels:
     catalyst.openova.io/blueprint: bp-harbor
     catalyst.openova.io/component: pull-robot
+---
+{{ include "bp-harbor.adminPasswordClass" (dict "ctx" . "serviceAccount" $sa) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -194,9 +198,7 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
-        - name: harbor-admin
-          secret:
-            secretName: {{ .Values.harborAdmin.secretName | default "harbor-admin" }}
+        {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 8 }}
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

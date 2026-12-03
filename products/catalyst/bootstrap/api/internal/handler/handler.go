@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -27,6 +28,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/startgate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -127,19 +129,19 @@ type Handler struct {
 	// responds there.
 	secondaryEndpointProbe func(host string) bool
 
-	// orphanReleaseWG tracks the releaseOrphanedReservation goroutines that
-	// restoreFromStore fires (#489). Those goroutines outlive the call that
-	// spawned them: after pdm.Release returns they clear the dep's PDM
-	// pointers and call persistDeployment, i.e. they WRITE to the store
-	// directory. Without a join point nothing can observe when that write
-	// has landed — which is #5765: the test asserted on the recorded
-	// Release call, returned, and t.TempDir()'s RemoveAll then raced the
-	// still-pending persist ("directory not empty").
+	// restored carries the background work restoreFromStore starts for the
+	// restored deployments: New holds it and StartRestored (main, once every
+	// option is applied) opens it, so no restored work reads a field main is
+	// still setting. It also joins the releaseOrphanedReservation goroutines
+	// (#489): after pdm.Release returns they clear the dep's PDM pointers and
+	// call persistDeployment, i.e. they WRITE to the store directory. Without a
+	// join point nothing can observe when that write has landed — which is
+	// #5765: the test asserted on the recorded Release call, returned, and
+	// t.TempDir()'s RemoveAll then raced the still-pending persist.
 	//
 	// Waiting on the release alone is not sufficient and never was; the
-	// observable side effect the caller cares about is the persist. Use
-	// waitOrphanReleases to join.
-	orphanReleaseWG sync.WaitGroup
+	// observable side effect is the persist. Join with WaitOrphanReleases.
+	restored startgate.Gate
 
 	// pdm — pool-domain-manager client. Required in production; tests can
 	// inject a fake via NewWithPDM. The default URL points at the in-cluster
@@ -444,6 +446,8 @@ type Handler struct {
 	// of catalyst-api which sets X-Forwarded-User. Tests inject
 	// directly via this field.
 	k8sUserHeader string
+	// scheduleIntent: the intent dependencies of the schedule routes (CTL-224).
+	scheduleIntent func(context.Context) (intent.Deps, error)
 
 	// openbao — KV-v2 client the handover-archive receiver endpoint
 	// (issue #317) uses to seal `secret/catalyst/tofu-phase0-archive`
@@ -707,6 +711,11 @@ type Handler struct {
 	// internal/handler/endpoint_handler.go for the per-handler contract.
 	endpointDeps EndpointPrecheckDeps
 
+	// appIntent: the intent dependencies of an adopted Organization (CTL-162).
+	appIntent intent.DepsFunc
+	// orgIntent: the intent dependencies of the Organization routes (CTL-180).
+	orgIntent func(context.Context) (intent.Deps, error)
+
 	// ── Mimir-backed Pod sparkline (issue #1753, slice G3b) ────────
 	// mimirURL — base URL of the bp-mimir (slot 23) query-frontend
 	// HTTP API. The Pod metrics endpoint
@@ -832,6 +841,7 @@ func New(log *slog.Logger) *Handler {
 		// Restore on startup. Failed records are logged but do not
 		// abort the handler — a single corrupt file must not prevent
 		// every other in-flight deployment from rehydrating.
+		h.restored.Hold()
 		h.restoreFromStore()
 	}
 
@@ -922,6 +932,9 @@ func NewWithStoreAndKubeconfigsDir(log *slog.Logger, client pdmClient, st *store
 	}
 	return h
 }
+
+// SetApplicationIntent wires the Application routes to Git (CTL-162).
+func (h *Handler) SetApplicationIntent(f intent.DepsFunc) { h.appIntent = f }
 
 // SetK8sCache wires a started k8scache.Factory + a SAR cache into the
 // Handler. The catalyst-api `main.go` calls this once at startup,

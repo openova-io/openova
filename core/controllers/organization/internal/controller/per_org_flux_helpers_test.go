@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
@@ -26,7 +28,8 @@ const (
 
 var testRegions = regions.New(testRegionA, testRegionB)
 
-// fakeRegionGit is an in-memory RegionGit: owner/repo → path → bytes.
+// fakeRegionGit is an in-memory RegionGit: owner/repo/path → bytes;
+// commits counts the commits that changed a file.
 type fakeRegionGit struct {
 	mu      sync.Mutex
 	files   map[string][]byte
@@ -41,22 +44,47 @@ func (f *fakeRegionGit) EnsureOrg(_ context.Context, slug, _, _, _ string) (gite
 func (f *fakeRegionGit) EnsureRepo(_ context.Context, org, name, _ string, _ bool) (gitea.Repo, error) {
 	return gitea.Repo{Name: name, FullName: org + "/" + name}, nil
 }
-func (f *fakeRegionGit) PutFile(_ context.Context, org, repo, _, path string, data []byte, _ string, _ ...gitea.PutFileOpts) (gitea.File, bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	k := org + "/" + repo + "/" + path
-	if bytes.Equal(f.files[k], data) {
-		return gitea.File{Path: path}, false, nil
+
+// Commit is the fake's gitwrite.Writer: the library's own checks first
+// (gitwrite.Check: fields, scope paths, Secret content), then every file
+// applied; a change whose files all have their wanted state commits
+// nothing. The fake holds no blob SHAs, so it refuses an IfMatch.
+func (f *fakeRegionGit) Commit(_ context.Context, ch gitwrite.Change) (gitwrite.Result, error) {
+	if err := gitwrite.Check(ch); err != nil {
+		return gitwrite.Result{}, err
 	}
-	f.files[k] = append([]byte(nil), data...)
-	f.commits++
-	return gitea.File{Path: path}, true, nil
-}
-func (f *fakeRegionGit) DeleteFile(_ context.Context, org, repo, _, path, _ string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.files, org+"/"+repo+"/"+path)
-	return true, nil
+	changed := false
+	for _, fc := range ch.Files {
+		if fc.IfMatch != "" {
+			return gitwrite.Result{}, errors.New("fakeRegionGit: IfMatch is not modelled")
+		}
+		k := ch.Repo.Owner + "/" + ch.Repo.Name + "/" + fc.Path
+		cur, exists := f.files[k]
+		switch {
+		case fc.Op == gitwrite.OpUpsert && (!exists || !bytes.Equal(cur, fc.Content)):
+			f.files[k] = append([]byte(nil), fc.Content...)
+			changed = true
+		case fc.Op == gitwrite.OpDelete && exists:
+			delete(f.files, k)
+			changed = true
+		}
+	}
+	if changed {
+		f.commits++
+	}
+	return gitwrite.Result{Committed: changed}, nil
+}
+
+// Read is the fake's gitwrite.Writer read; the reconciler reads nothing.
+func (f *fakeRegionGit) Read(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]byte, string, error) {
+	return nil, "", errors.New("fakeRegionGit: Read is not modelled")
+}
+
+// List is the fake's gitwrite.Writer listing; the reconciler lists nothing.
+func (f *fakeRegionGit) List(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]gitwrite.Entry, error) {
+	return nil, errors.New("fakeRegionGit: List is not modelled")
 }
 
 func (f *fakeRegionGit) get(key string) ([]byte, bool) {

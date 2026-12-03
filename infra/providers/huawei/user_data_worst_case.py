@@ -73,7 +73,7 @@ def worst_case(c, limit):
     codes = [r["code"] for r in regions]
     res = {
         "huaweicloud_vpc_eip": {
-            "cp": {code: {"publicip": [{"ip_address": c.ipv4("eip-cp-" + code)}]} for code in codes},
+            "cp": {code: {"publicip": [{"ip_address": c.ipv4("eip-cp-" + code)}], "address": c.ipv4("eip-cp-" + code)} for code in codes},
             "elb_primary": {"publicip": [{"ip_address": c.ipv4("eip-elb")}]},
             "elb_console": [{"publicip": [{"ip_address": c.ipv4("eip-console")}]}],
         },

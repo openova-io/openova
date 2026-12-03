@@ -121,7 +121,7 @@ func catalogue() []Tool {
 		},
 		{
 			Name:        "create_application",
-			Description: "Install (create) an Application in the caller's Organization from a Blueprint — the SAME action as the console's Install button. Reuses the shared create seam, so the Org namespace is ensured and the Application CR is written by the catalyst-api exactly once. Omitted `version` is resolved from the Blueprint's catalog entry, so \"install bp-wordpress in my org\" is a complete request. RBAC-scoped: an Org-scoped caller may create ONLY in their own Organization (a cross-Org organizationRef is forbidden); a sovereign-admin may create in any Organization. Requires tier-admin or higher (mirrors the console Install gate).",
+			Description: "Install (create) an Application in the caller's Organization from a Blueprint — the SAME action as the console's Install button. Reuses the shared create seam: the catalyst-api commits the Application to the Organization's Git repository and Flux applies it; until it is applied the result is its change identifier and \"committed; not yet applied\". Omitted `version` is resolved from the Blueprint's catalog entry, so \"install bp-wordpress in my org\" is a complete request. RBAC-scoped: an Org-scoped caller may create ONLY in their own Organization (a cross-Org organizationRef is forbidden); a sovereign-admin may create in any Organization. Requires tier-admin or higher (mirrors the console Install gate).",
 			InputSchema: map[string]any{
 				"type":                 "object",
 				"additionalProperties": false,
@@ -394,15 +394,34 @@ func handleCreateApplication(ctx context.Context, id *identity.Identity, api *ca
 	// is needed (the PIN session bearer carries none), and the #4110 binding
 	// guarantees own-org-only. A sovereign-admin caller keeps the
 	// deployment-addressed Sovereign seam (can create in any Org).
+	var out map[string]any
 	if id.Context == identity.ContextOrganization {
-		return api.CreateApplicationOrg(ctx, req, bearerOf(id))
+		out, err = api.CreateApplicationOrg(ctx, req, bearerOf(id))
+	} else {
+		depID, derr := requireDeployment(id)
+		if derr != nil {
+			return nil, derr
+		}
+		out, err = api.CreateApplication(ctx, depID, req, bearerOf(id))
 	}
-
-	depID, err := requireDeployment(id)
 	if err != nil {
 		return nil, err
 	}
-	return api.CreateApplication(ctx, depID, req, bearerOf(id))
+	return createApplicationResult(out), nil
+}
+
+// createApplicationResult is the tool result of a create (CTL-162). The
+// catalyst-api commits the Application to Git and Flux applies it. When the
+// API saw it applied, it answers 201 with the Application, which is the
+// result. Otherwise it answers 202, and only that body carries "state"
+// (convention 4.5): the result is then the change identifier, the commit and
+// the text "committed; not yet applied".
+func createApplicationResult(out map[string]any) any {
+	state, _ := out["state"].(string)
+	if state == "" {
+		return out
+	}
+	return map[string]any{"changeId": out["changeId"], "commit": out["commit"], "state": state, "result": "committed; not yet applied"}
 }
 
 // handleListBlueprints lists the installable Blueprints with the exact

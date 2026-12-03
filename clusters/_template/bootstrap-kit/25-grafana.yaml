@@ -148,6 +148,16 @@ spec:
   # Wire the per-Sovereign hostname into the HTTPRoute template
   # (platform/grafana/chart/templates/httproute.yaml). The HTTPRoute
   # attaches to cilium-gateway/kube-system installed by 01-cilium.yaml.
+  #
+  # CTL-174: the placement of the Application this chart seeds, committed to
+  # Git: key bp-grafana.yaml of ConfigMap flux-system/platform-placement,
+  # which catalyst-api writes in the fleet intent of the writer region.
+  # optional: a follower region has no such ConfigMap.
+  valuesFrom:
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-grafana.yaml
+      optional: true
   values:
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for grafana (the

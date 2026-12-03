@@ -17,18 +17,16 @@
 // images, service account and secrets are the source's, verbatim, so the
 // clone can only ever do what the source already does.
 //
-// # Why these labels, exactly
+// # Where it is written (CTL-224)
 //
-// The platform's Kyverno `flux-managed` ClusterPolicy is Enforce on
-// CronJob and admits an object only when it carries
-// `app.kubernetes.io/managed-by: flux` OR a `helm.toolkit.fluxcd.io/name`
-// / `kustomize.toolkit.fluxcd.io/name` label. A console-created CronJob is
-// NOT Flux-managed — saying so would be a lie — so it carries
-// `app.kubernetes.io/managed-by: catalyst-api` plus the source's RELEASE
-// ATTRIBUTION labels (helm.toolkit.fluxcd.io/{name,namespace},
-// catalyst.openova.io/{blueprint,component}, …): true statements about
-// where the work comes from, and the ones the policy admits on. Two
-// origin labels mark it as the console's own:
+// Nothing here writes to the cluster. Create, update and delete commit the
+// CronJob's file, clusters/<fqdn>/intent/schedules/<namespace>/<name>.yaml
+// of the fleet repository, and the Kustomization sovereign-intent applies
+// it in the writer region (package intent, schedules.go). The file carries
+// `app.kubernetes.io/managed-by: flux` (true: Flux applies it; the label
+// the Kyverno `flux-managed` policy admits a CronJob on), the source's
+// release attribution labels (catalyst.openova.io/{blueprint,component},
+// …) and two origin labels that mark it as the console's own:
 //
 //	catalyst.openova.io/schedule-origin: console
 //	catalyst.openova.io/schedule-source: <source CronJob name>
@@ -40,13 +38,13 @@
 //
 // # Lifecycle
 //
-// The clone own-references its source (non-controller, like `kubectl
-// create job --from`), so uninstalling the Blueprint GCs every ad-hoc
-// schedule derived from it — a clone of a template whose images and
-// secrets are gone could only fail on every fire.
+// The file holds no ownerReference (a UID is the cluster's, not Git's):
+// deleting the file deletes the schedule.
 package handler
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -55,14 +53,12 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterwrite"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // ── Contract constants ──────────────────────────────────────────────
@@ -70,13 +66,10 @@ import (
 const (
 	// scheduleOriginLabel marks a CronJob the console created; only these
 	// are editable/deletable through this surface.
-	scheduleOriginLabel   = "catalyst.openova.io/schedule-origin"
-	scheduleOriginConsole = "console"
+	scheduleOriginLabel   = intent.ScheduleOriginLabel
+	scheduleOriginConsole = intent.ScheduleOriginConsole
 	// scheduleSourceLabel names the CronJob whose jobTemplate was cloned.
 	scheduleSourceLabel = "catalyst.openova.io/schedule-source"
-	// scheduleManagedBy is the honest managed-by for a console-owned
-	// CronJob (never "flux" — see the package comment).
-	scheduleManagedBy = "catalyst-api"
 	// scheduleCreatedByAnnotation / scheduleSourceAnnotation — audit.
 	scheduleCreatedByAnnotation = "catalyst.openova.io/schedule-created-by"
 	scheduleSourceAnnotation    = "catalyst.openova.io/schedule-source"
@@ -89,15 +82,13 @@ const (
 
 // scheduleAttributionLabels are the source CronJob's metadata labels that
 // are copied onto a clone: release attribution (what Blueprint/Helm
-// release the work belongs to) — true of the clone too, and the keys the
-// flux-managed policy admits on. Ownership markers (`app.kubernetes.io/
-// managed-by`, the `meta.helm.sh/*` annotations) are NOT copied: Helm's
-// adoption logic keys on those, and the clone is not Helm's.
+// release the work belongs to) — true of the clone too. Ownership markers
+// (`app.kubernetes.io/managed-by`, the `meta.helm.sh/*` annotations, the
+// `kustomize.toolkit.fluxcd.io/*` labels Flux sets on what it applies) are
+// NOT copied: the clone is neither Helm's nor the source's Kustomization's.
 var scheduleAttributionLabels = []string{
 	"helm.toolkit.fluxcd.io/name",
 	"helm.toolkit.fluxcd.io/namespace",
-	"kustomize.toolkit.fluxcd.io/name",
-	"kustomize.toolkit.fluxcd.io/namespace",
 	"catalyst.openova.io/blueprint",
 	"catalyst.openova.io/component",
 	"app.kubernetes.io/name",
@@ -296,10 +287,6 @@ func validateTimeZone(tz string) error {
 
 // HandleScheduleCreate — POST /api/v1/sovereigns/{id}/schedules
 func (h *Handler) HandleScheduleCreate(w http.ResponseWriter, r *http.Request) {
-	if h.k8sCache == nil {
-		http.Error(w, "k8scache disabled", http.StatusServiceUnavailable)
-		return
-	}
 	clusterID := strings.TrimSpace(chi.URLParam(r, "id"))
 	if clusterID == "" {
 		writeBadRequest(w, "missing-cluster", "id path parameter is required")
@@ -339,18 +326,14 @@ func (h *Handler) HandleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dyn, err := h.k8sCache.DynamicClientFor(clusterID)
+	d, err := intent.SchedulesReady(r.Context(), h.scheduleIntent, clusterID)
 	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cluster-unavailable", "detail": err.Error()})
+		writeScheduleRefusal(w, err)
 		return
 	}
-	source, err := dyn.Resource(helmwatch.CronJobGVR).Namespace(body.SourceNamespace).Get(r.Context(), body.SourceName, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "source-not-found", "detail": err.Error()})
-			return
-		}
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "source-get-failed", "detail": err.Error()})
+	source := d.Cache.Get(d.ClusterID, "cronjob", body.SourceNamespace, body.SourceName)
+	if source == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "source-not-found", "detail": fmt.Sprintf("CronJob %s/%s not found", body.SourceNamespace, body.SourceName)})
 		return
 	}
 
@@ -359,16 +342,49 @@ func (h *Handler) HandleScheduleCreate(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid-source", err.Error())
 		return
 	}
-	created, err := dyn.Resource(helmwatch.CronJobGVR).Namespace(body.SourceNamespace).Create(r.Context(), clone, metav1.CreateOptions{})
+	out, err := intent.CreateSchedule(r.Context(), d, clone, intentAuthor(r.Context()), gitwrite.ViaAPI)
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "schedule-exists", "detail": err.Error()})
-			return
-		}
-		writeK8sUpdateError(w, err)
+		writeScheduleRefusal(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, scheduleResponseFrom(created))
+	answerSchedule(w, d, out, http.StatusCreated, nil)
+}
+
+// SetScheduleIntent wires the schedule routes to Git (CTL-224).
+func (h *Handler) SetScheduleIntent(f func(context.Context) (intent.Deps, error)) {
+	h.scheduleIntent = f
+}
+
+// answerSchedule answers a committed change: status with the CronJob as the
+// cluster holds it once applied (gone, the body of a delete), else 202.
+func answerSchedule(w http.ResponseWriter, d intent.Deps, out intent.Outcome, status int, gone map[string]any) {
+	var body any
+	if cj := intent.Object(d, out); cj != nil && gone == nil {
+		body = scheduleResponseFrom(cj)
+	} else if out.State == "" && gone != nil {
+		body = gone
+	}
+	intent.Answer(w, out, intent.OfferRepo, status, body)
+}
+
+// writeScheduleRefusal answers a refused change with the codes the routes
+// answered before they moved to Git, and convention 4.5 otherwise.
+func writeScheduleRefusal(w http.ResponseWriter, err error) {
+	status, code := http.StatusConflict, ""
+	switch {
+	case errors.Is(err, intent.ErrScheduleExists):
+		code = "schedule-exists"
+	case errors.Is(err, intent.ErrNotConsoleSchedule):
+		code = "not-console-schedule"
+	case errors.Is(err, intent.ErrOtherCluster):
+		code = "not-intent-cluster"
+	case errors.Is(err, gitwrite.ErrNotFound):
+		status, code = http.StatusNotFound, "schedule-not-found"
+	default:
+		intent.WriteRefusal(w, err)
+		return
+	}
+	writeJSON(w, status, map[string]string{"error": code, "detail": err.Error()})
 }
 
 // buildScheduleClone assembles the ad-hoc CronJob from the source and the
@@ -399,7 +415,6 @@ func buildScheduleClone(source *unstructured.Unstructured, req scheduleCreateReq
 			labels[k] = v
 		}
 	}
-	labels["app.kubernetes.io/managed-by"] = scheduleManagedBy
 	labels[scheduleOriginLabel] = scheduleOriginConsole
 	labels[scheduleSourceLabel] = source.GetName()
 
@@ -416,14 +431,6 @@ func buildScheduleClone(source *unstructured.Unstructured, req scheduleCreateReq
 		"labels":      labels,
 		"annotations": annotations,
 	}
-	if uid := string(source.GetUID()); uid != "" {
-		metadata["ownerReferences"] = []any{map[string]any{
-			"apiVersion": "batch/v1",
-			"kind":       "CronJob",
-			"name":       source.GetName(),
-			"uid":        uid,
-		}}
-	}
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "batch/v1",
 		"kind":       "CronJob",
@@ -432,59 +439,14 @@ func buildScheduleClone(source *unstructured.Unstructured, req scheduleCreateReq
 	}}, nil
 }
 
-// isConsoleSchedule reports whether a CronJob was created through this
-// surface (and so may be edited/deleted here).
-func isConsoleSchedule(cj *unstructured.Unstructured) bool {
-	return cj != nil && cj.GetLabels()[scheduleOriginLabel] == scheduleOriginConsole
-}
-
-// loadConsoleSchedule resolves the path params, auth, client and the
-// target CronJob for the edit/delete handlers, enforcing the console-
-// origin gate. Returns ok=false after writing the response.
-func (h *Handler) loadConsoleSchedule(w http.ResponseWriter, r *http.Request) (dynamic.Interface, *unstructured.Unstructured, string, string, bool) {
-	if h.k8sCache == nil {
-		http.Error(w, "k8scache disabled", http.StatusServiceUnavailable)
-		return nil, nil, "", "", false
-	}
-	clusterID := strings.TrimSpace(chi.URLParam(r, "id"))
-	ns := strings.TrimSpace(chi.URLParam(r, "ns"))
-	name := strings.TrimSpace(chi.URLParam(r, "name"))
-	if clusterID == "" || ns == "" || name == "" {
-		writeBadRequest(w, "missing-path-params", "id, ns and name are required")
-		return nil, nil, "", "", false
-	}
-	clusterID = h.resolveChrootClusterID(clusterID)
-	if !h.requireResourceMutationAuth(w, r) {
-		return nil, nil, "", "", false
-	}
-	dyn, err := h.k8sCache.DynamicClientFor(clusterID)
-	if err != nil {
-		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "cluster-unavailable", "detail": err.Error()})
-		return nil, nil, "", "", false
-	}
-	cj, err := dyn.Resource(helmwatch.CronJobGVR).Namespace(ns).Get(r.Context(), name, metav1.GetOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "schedule-not-found", "detail": err.Error()})
-			return nil, nil, "", "", false
-		}
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "schedule-get-failed", "detail": err.Error()})
-		return nil, nil, "", "", false
-	}
-	if !isConsoleSchedule(cj) {
-		writeJSON(w, http.StatusConflict, map[string]string{
-			"error":  "not-console-schedule",
-			"detail": fmt.Sprintf("CronJob %s/%s is declared by its Blueprint chart, not by the console; change it in Git (the HelmRelease values), or create an ad-hoc schedule from it", ns, name),
-		})
-		return nil, nil, "", "", false
-	}
-	return dyn, cj, ns, name, true
-}
-
 // HandleScheduleUpdate — PATCH /api/v1/sovereigns/{id}/schedules/{ns}/{name}
 func (h *Handler) HandleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
-	dyn, cj, ns, name, ok := h.loadConsoleSchedule(w, r)
-	if !ok {
+	clusterID, ns, name := strings.TrimSpace(chi.URLParam(r, "id")), strings.TrimSpace(chi.URLParam(r, "ns")), strings.TrimSpace(chi.URLParam(r, "name"))
+	if clusterID == "" || ns == "" || name == "" {
+		writeBadRequest(w, "missing-path-params", "id, ns and name are required")
+		return
+	}
+	if !h.requireResourceMutationAuth(w, r) {
 		return
 	}
 	var body scheduleUpdateRequest
@@ -495,60 +457,71 @@ func (h *Handler) HandleScheduleUpdate(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "empty-update", "nothing to change: give schedule, timeZone, suspend or clearTimeZone")
 		return
 	}
+	var sched, tz string
 	if body.Schedule != nil {
-		s := strings.TrimSpace(*body.Schedule)
-		if err := validateCronSchedule(s); err != nil {
+		sched = strings.TrimSpace(*body.Schedule)
+		if err := validateCronSchedule(sched); err != nil {
 			writeBadRequest(w, "invalid-schedule", err.Error())
 			return
 		}
-		_ = unstructured.SetNestedField(cj.Object, s, "spec", "schedule")
 	}
-	if body.ClearTimeZone {
-		unstructured.RemoveNestedField(cj.Object, "spec", "timeZone")
-	} else if body.TimeZone != nil {
-		tz := strings.TrimSpace(*body.TimeZone)
+	if body.TimeZone != nil && !body.ClearTimeZone {
+		tz = strings.TrimSpace(*body.TimeZone)
 		if err := validateTimeZone(tz); err != nil {
 			writeBadRequest(w, "invalid-timezone", err.Error())
 			return
 		}
-		if tz == "" {
-			unstructured.RemoveNestedField(cj.Object, "spec", "timeZone")
-		} else {
-			_ = unstructured.SetNestedField(cj.Object, tz, "spec", "timeZone")
+	}
+	d, err := intent.SchedulesReady(r.Context(), h.scheduleIntent, h.resolveChrootClusterID(clusterID))
+	if err == nil {
+		var out intent.Outcome
+		out, err = intent.UpdateSchedule(r.Context(), d, ns, name, func(cj *unstructured.Unstructured) error {
+			if body.Schedule != nil {
+				_ = unstructured.SetNestedField(cj.Object, sched, "spec", "schedule")
+			}
+			if tz == "" && (body.ClearTimeZone || body.TimeZone != nil) {
+				unstructured.RemoveNestedField(cj.Object, "spec", "timeZone")
+			} else if tz != "" {
+				_ = unstructured.SetNestedField(cj.Object, tz, "spec", "timeZone")
+			}
+			if body.Suspend != nil {
+				_ = unstructured.SetNestedField(cj.Object, *body.Suspend, "spec", "suspend")
+			}
+			return nil
+		}, intentAuthor(r.Context()), gitwrite.ViaAPI)
+		if err == nil {
+			answerSchedule(w, d, out, http.StatusOK, nil)
+			return
 		}
 	}
-	if body.Suspend != nil {
-		_ = unstructured.SetNestedField(cj.Object, *body.Suspend, "spec", "suspend")
-	}
-	updated, err := dyn.Resource(helmwatch.CronJobGVR).Namespace(ns).Update(r.Context(), cj, metav1.UpdateOptions{})
-	if err != nil {
-		writeK8sUpdateError(w, err)
-		return
-	}
-	_ = name
-	writeJSON(w, http.StatusOK, scheduleResponseFrom(updated))
+	writeScheduleRefusal(w, err)
 }
 
 // HandleScheduleDelete — DELETE /api/v1/sovereigns/{id}/schedules/{ns}/{name}
+// The Kustomization prunes the CronJob with background propagation, so its
+// child Jobs are reaped with it rather than orphaned.
 func (h *Handler) HandleScheduleDelete(w http.ResponseWriter, r *http.Request) {
-	dyn, cj, ns, name, ok := h.loadConsoleSchedule(w, r)
-	if !ok {
+	clusterID, ns, name := strings.TrimSpace(chi.URLParam(r, "id")), strings.TrimSpace(chi.URLParam(r, "ns")), strings.TrimSpace(chi.URLParam(r, "name"))
+	if clusterID == "" || ns == "" || name == "" {
+		writeBadRequest(w, "missing-path-params", "id, ns and name are required")
 		return
 	}
-	// Background propagation so the schedule's child Jobs are reaped with
-	// it rather than orphaned.
-	policy := metav1.DeletePropagationBackground
-	if err := dyn.Resource(helmwatch.CronJobGVR).Namespace(ns).Delete(r.Context(), name, metav1.DeleteOptions{PropagationPolicy: &policy}); err != nil {
-		writeK8sUpdateError(w, err)
+	if !h.requireResourceMutationAuth(w, r) {
 		return
 	}
-	resp := scheduleResponseFrom(cj)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"deleted":   true,
-		"namespace": resp.Namespace,
-		"name":      resp.Name,
-		"schedule":  resp.Schedule,
-	})
+	d, err := intent.SchedulesReady(r.Context(), h.scheduleIntent, h.resolveChrootClusterID(clusterID))
+	if err == nil {
+		gone := map[string]any{"deleted": true, "namespace": ns, "name": name}
+		if cur := d.Cache.Get(d.ClusterID, "cronjob", ns, name); cur != nil {
+			gone["schedule"] = scheduleResponseFrom(cur).Schedule
+		}
+		var out intent.Outcome
+		if out, err = intent.DeleteSchedule(r.Context(), d, ns, name, intentAuthor(r.Context()), gitwrite.ViaAPI); err == nil {
+			answerSchedule(w, d, out, http.StatusOK, gone)
+			return
+		}
+	}
+	writeScheduleRefusal(w, err)
 }
 
 // scheduleResponseFrom projects a CronJob onto the wire shape.
@@ -563,7 +536,7 @@ func scheduleResponseFrom(cj *unstructured.Unstructured) scheduleResponse {
 	out.Schedule, _, _ = unstructured.NestedString(cj.Object, "spec", "schedule")
 	out.TimeZone, _, _ = unstructured.NestedString(cj.Object, "spec", "timeZone")
 	out.Suspend, _, _ = unstructured.NestedBool(cj.Object, "spec", "suspend")
-	if isConsoleSchedule(cj) {
+	if intent.ConsoleSchedule(cj) {
 		out.Origin = scheduleOriginConsole
 		out.SourceName = cj.GetLabels()[scheduleSourceLabel]
 		if src := cj.GetAnnotations()[scheduleSourceAnnotation]; src != "" {

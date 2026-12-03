@@ -143,7 +143,7 @@ variables {
     MAIL_RELAY_PORT                    = "587"
     MAIL_FROM                          = ""
     MAIL_RELAY_SECRET                  = ""
-    K3S_VERSION                        = "v1.33.13+k3s2"
+    K3S_VERSION                        = "v1.34.13+k3s1"
     K3S_UPGRADE_CONCURRENCY            = "1"
     CLOUD_CREDENTIAL_MODE              = "supplied"
     CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *"
@@ -1253,7 +1253,7 @@ run "worst_case_user_data_fits_the_api_limit" {
       "HANDOVER_AUTO"                      = "true"
       "HANDOVER_HOLD_SECONDS"              = "600"
       "K3S_UPGRADE_CONCURRENCY"            = "1"
-      "K3S_VERSION"                        = "v1.33.13+k3s2"
+      "K3S_VERSION"                        = "v1.34.13+k3s1"
       "KURED_END_TIME"                     = "05:00"
       "KURED_START_TIME"                   = "01:00"
       "KURED_TIME_ZONE"                    = ""
@@ -1452,7 +1452,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       MAIL_RELAY_PORT                    = "587"
       MAIL_FROM                          = ""
       MAIL_RELAY_SECRET                  = ""
-      K3S_VERSION                        = "v1.33.13+k3s2"
+      K3S_VERSION                        = "v1.34.13+k3s1"
       K3S_UPGRADE_CONCURRENCY            = "1"
       CLOUD_CREDENTIAL_MODE              = "supplied"
       CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *"
@@ -1573,7 +1573,7 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
-      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.33.13+k3s2", K3S_UPGRADE_CONCURRENCY = "1",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
       CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
       SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
       sovereign_cnpg_instances     = "3",
@@ -1606,7 +1606,7 @@ run "variables_refuses_a_value_with_a_control_character" {
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
-      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.33.13+k3s2", K3S_UPGRADE_CONCURRENCY = "1",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
       CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
       SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
       SOVEREIGN_CNPG_INSTANCES     = "3\nSOVEREIGN_MODE=standalone",
@@ -2256,5 +2256,80 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
   assert {
     condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "SOVEREIGN_REGION_ROLE: \"secondary\"") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "path: ./clusters/_template/root/multi-region-follower-secondary\n")
     error_message = "With enable_shared_pg false the follower's Harbor holds nothing step 03 copied, so the follower must still boot as a secondary region with the root multi-region-follower-secondary, which deletes infrastructure-providers."
+  }
+}
+
+# NET-131 — the three keys of the mesh layer
+# (clusters/_template/sovereign-tls/cilium-mesh-values.yaml). With two regions
+# each control plane's ConfigMap sovereign-variables turns the mesh on, in
+# authMode migration, and names the OTHER region as its one peer: that region's
+# cluster name, its control-plane EIP and the mesh dial port, from the network
+# registry. With one region no key of the mesh layer is set (mesh off).
+run "mesh_layer_keys_net131" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "me-east-215-a"
+        cloud_region       = "me-east-215"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      },
+      {
+        code               = "me-east-215-b"
+        cloud_region       = "me-east-215"
+        role               = "secondary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+  }
+
+  assert {
+    condition = alltrue([for c in ["me-east-215-a", "me-east-215-b"] :
+      strcontains(local.cp_flux_bootstrap_by_region[c], "\n      CILIUM_MESH_ENABLED: \"true\"\n") &&
+      strcontains(local.cp_flux_bootstrap_by_region[c], "\n      CILIUM_MESH_AUTH_MODE: \"migration\"\n")
+    ])
+    error_message = "NET-131: with two regions every control plane must set CILIUM_MESH_ENABLED \"true\" and CILIUM_MESH_AUTH_MODE \"migration\"."
+  }
+  assert {
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n      CILIUM_MESH_PEERS_JSON: '[{\"ips\":[\"203.0.113.10\"],\"name\":\"t99-me-east-b\",\"port\":12379}]'\n")
+    error_message = "NET-131: region me-east-215-a must name exactly one peer, region me-east-215-b (t99-me-east-b) at its control-plane EIP and port 12379."
+  }
+  assert {
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "\n      CILIUM_MESH_PEERS_JSON: '[{\"ips\":[\"203.0.113.10\"],\"name\":\"t99-me-east-a\",\"port\":12379}]'\n")
+    error_message = "NET-131: region me-east-215-b must name exactly one peer, region me-east-215-a (t99-me-east-a) at its control-plane EIP and port 12379."
+  }
+  assert {
+    condition = alltrue([for c in ["me-east-215-a", "me-east-215-b"] :
+      jsondecode(local.mesh_peers_json_by_region[c]) == [for r in local.network_registry.regions : { ips = r.meshEndpoint.ips, name = r.clusterName, port = r.meshEndpoint.port } if r.code != c]
+    ])
+    error_message = "NET-131: the mesh peers of each region must equal the other regions' clusterName and meshEndpoint of the network registry."
+  }
+}
+
+run "mesh_layer_keys_absent_with_one_region_net131" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "me-east-215-a"
+        cloud_region       = "me-east-215"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+  }
+
+  assert {
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n      CLUSTER_MESH_NAME: ") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "CILIUM_MESH_")
+    error_message = "NET-131: a single-region Sovereign must set no key of the mesh layer (the mesh stays off)."
   }
 }

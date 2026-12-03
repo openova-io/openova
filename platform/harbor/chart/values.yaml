@@ -37,25 +37,9 @@ harbor:
   # rotates every helm upgrade and breaks every running session — OR it
   # consumes a pre-existing Secret via `existingSecretAdminPassword`.
   #
-  # The umbrella chart owns the Secret (templates/admin-secret.yaml)
-  # because:
-  #   1. Per docs/INVIOLABLE-PRINCIPLES.md #10, the password MUST be
-  #      fully-random + per-install (no shared default across Sovereigns).
-  #   2. The bp-self-sovereign-cutover Step 02 (harbor-projects) Job
-  #      runs in the `catalyst` namespace and must read the admin
-  #      password via secretKeyRef — K8s forbids cross-namespace
-  #      secretKeyRef. The umbrella's admin-secret carries Reflector
-  #      annotations that mirror the Secret into `catalyst` so the
-  #      cutover Job's references resolve. (Caught live on otech113
-  #      2026-05-05 — Job CreateContainerConfigError "secret
-  #      harbor-core not found".)
-  #   3. lookup-on-reconcile keeps the bytes stable across helm upgrade
-  #      so the rotation pathology above never fires.
-  #
-  # Operator override: set .Values.harborAdmin.password at the umbrella
-  # values layer to inject a specific password (e.g. when sealed-secrets
-  # already pin it). Empty = generate at first install + lookup on
-  # subsequent reconciles.
+  # The umbrella chart owns the value: Secret harbor-admin is written by
+  # the ExternalSecret of generatedSecrets.harbor-admin below (SEC-234),
+  # from the one value of the secret store, stable across every upgrade.
   existingSecretAdminPassword: "harbor-admin"
   existingSecretAdminPasswordKey: "HARBOR_ADMIN_PASSWORD"
 
@@ -451,32 +435,64 @@ harbor:
   updateStrategy:
     type: Recreate
 
-# ─── Harbor admin credentials (issue #935) ────────────────────────────────
-# Catalyst-curated admin Secret that the umbrella chart materialises in
-# the harbor namespace and Reflector-mirrors into `catalyst` so the
-# bp-self-sovereign-cutover Step 02 Job (which lives in the `catalyst`
-# namespace) can read HARBOR_ADMIN_PASSWORD via secretKeyRef.
-#
-# Persistence: lookup-on-reconcile keeps the password stable across
-# every helm upgrade. First-install path generates a 32-char alphanum
-# password (190 bits entropy, per feedback_passwords.md). Operator may
-# inject a fixed password via .password (e.g. when sealed-secrets pin
-# it). The Secret is annotated with helm.sh/resource-policy=keep so
-# `helm uninstall` does NOT delete the bytes — a re-install picks the
-# same password back up via lookup.
+# ─── Harbor admin credentials (issue #935, SEC-234) ───────────────────────
+# secretName: the Secret the upstream subchart reads
+# (`harbor.existingSecretAdminPassword`). It is the Secret of
+# generatedSecrets.harbor-admin, so it must stay `harbor-admin`; the
+# password and the reflection list are no values any more
+# (templates/generated-secrets.yaml refuses them). The chart's own pods read
+# no Secret (SEC-343): see generatedSecrets.harbor-admin.
 harborAdmin:
-  # Name of the Secret materialised in `.Release.Namespace` (the harbor
-  # namespace by convention). The upstream Harbor subchart's
-  # `existingSecretAdminPassword` field (default "harbor-admin", set in
-  # the harbor: subchart values above) MUST match this value.
   secretName: "harbor-admin"
-  # Operator-supplied password override. Empty = generate at first
-  # install + preserve via lookup on every reconcile thereafter.
-  password: ""
-  # Comma-separated list of namespaces Reflector mirrors the admin
-  # Secret into. `catalyst` is required for the cutover Job; operators
-  # may add more if other in-cluster consumers need the bytes.
-  reflectionAllowedNamespaces: "catalyst"
+
+# ─── The values of this chart in the secret store (SEC-234) ───────────────
+# Through platform/secrets-lib (templates/generated-secrets.yaml).
+#
+# harbor-admin — the password of Harbor's `admin` user. ONE value in every
+# region: the `admin` row lives in the one Harbor database the regions share,
+# so the core, the setup Jobs and the sign-on configurer of each region must
+# present the primary's password (a region with its own value answers 401).
+# Seeded from Secret harbor-admin that earlier releases wrote with
+# helm.sh/resource-policy keep: an upgrade keeps the password the database
+# holds and the ExternalSecret takes that Secret over; a fresh install gets a
+# new value of 32 letters and digits. The ExternalSecret writes it under
+# HARBOR_ADMIN_PASSWORD (what every reader reads) and password (what the
+# library's PushSecret carries to the peers). The reflector still mirrors it
+# into namespace catalyst, where the steps of bp-self-sovereign-cutover read
+# it, until they read it from the store.
+#
+# SEC-343: the chart's own pods that use it (the sign-on configurer, the
+# pull-robot and registry-projects Jobs, the proxy-cache check) read it as the
+# file /etc/harbor-admin/HARBOR_ADMIN_PASSWORD, mounted by the Secrets Store
+# CSI driver from their own copy below mounted/; the chart adds one
+# mountedCopies entry per pod account (bp-harbor.adminReaders), so the value
+# takes none here. The Secret stays for the upstream core and the reflector.
+generatedSecrets:
+  harbor-admin:
+    delivery: synced
+    registerId: harbor-admin
+    epoch: 1
+    seedFrom: {name: harbor-admin, key: HARBOR_ADMIN_PASSWORD}
+    template:
+      labels:
+        catalyst.openova.io/blueprint: bp-harbor
+        catalyst.openova.io/component: harbor-admin
+      annotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "catalyst"
+        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst"
+      data:
+        password: "{{ .password }}"
+        HARBOR_ADMIN_PASSWORD: "{{ .password }}"
+
+# secretRegions (SEC-234) — where generatedSecrets are born
+# (templates/_helpers.tpl, bp-harbor.secretRegions); the region role is
+# crossRegion.role. Kit slot 19 sets both from the region registry. Empty:
+# one region, the value is born here.
+secretRegions:
+  selfRegion: ""
+  regions: ""
 
 # ─── Registry projects at install (SOV-160) ───────────────────────────────
 # templates/registry-projects-job.yaml creates every project of this
@@ -604,22 +620,17 @@ harborOverlay:
 # Per SECURITY.md §6.3 every Application Blueprint declares SSO support
 # with a single value. bp-sso-bridge (G91.1 #2652) watches every HR with
 # `sso.enabled: true` and reconciles a Keycloak Client + OpenBao
-# `secret/sso/<clientId>` + ExternalSecret in this namespace.
+# `secret/sso/<clientId>`. SEC-343: with `sso.mountedCopy: true` in the
+# HelmRelease (kit slot 19) it also writes that bundle to
+# mounted/data/<namespace>/shared/sso-oidc/e1, from which the sso-configure
+# pod mounts client_id and client_secret as files; no Secret holds them
+# (`sso.skipExternalSecret: true` keeps bp-sso-bridge from writing one).
 #
 # bp-harbor opts in by default — Sovereign-operator SSO is mandatory.
-# Harbor's local `admin` user (HARBOR_ADMIN_PASSWORD in admin-secret.yaml)
+# Harbor's local `admin` user (generatedSecrets.harbor-admin)
 # remains as the break-glass account for Sovereign-recovery scenarios.
 sso:
   enabled: true
-  # #3934 (Refs #3642): split-gate for the host-bridge (mgmt-vCluster)
-  # placement. Host-bridged → the HOST renders the harbor-sso-oidc-credentials
-  # ExternalSecret; placement.yaml's hostBridge.suppress sets
-  # `externalSecret.enabled: false` so the chart skips the in-vCluster copy,
-  # while `sso.enabled` stays true so the sso-configure Deployment (which PUTs
-  # auth_mode=oidc_auth) still renders in the vCluster alongside harbor-core.
-  # Default true → non-host-bridged render byte-identical.
-  externalSecret:
-    enabled: true
   realm: sovereign
   # Per-Sovereign cluster overlay sets this (e.g. `hw86.omani.works`).
   # When empty the configure-oauth Job is suppressed so a half-configured
@@ -628,8 +639,6 @@ sso:
   # OIDC client ID — defaults to "harbor" (bp-sso-bridge strips "bp-"
   # from the HR name).
   clientId: harbor
-  externalSecretStoreName: vault-region1
-  refreshInterval: 1h
   # Harbor's `oidc_user_claim` — `preferred_username` is the standard
   # OIDC claim that maps to the Keycloak realm's username. Defaults to
   # name as Harbor strips most non-ASCII characters.
@@ -673,14 +682,15 @@ sso:
   # ── Continuous OIDC config reconciler (sso-configure-deployment.yaml) ──
   # Replaces the former one-shot post-install/post-upgrade Helm hook Job
   # (root-caused live hw167 2026-06-19): bp-harbor (slot 19) installs
-  # BEFORE bp-sso-bridge reconciles the harbor-sso-oidc-credentials Secret,
-  # so the hook fired ~1h before the OIDC creds existed → it could not
+  # BEFORE bp-sso-bridge writes the OIDC client bundle, so the hook fired
+  # ~1h before the OIDC creds existed → it could not
   # source client_id/client_secret → Harbor stayed at auth_mode=db_auth and
   # the post-upgrade hook never re-fired (chart unchanged since install).
   # A continuous single-replica reconcile loop (the bp-openbao
-  # sso-configure-deployment.yaml pattern) tolerates the Secret being
-  # absent on early ticks and re-converges the config on any drift
-  # (e.g. a Harbor DB reset wiping the auth_mode back to db_auth).
+  # sso-configure-deployment.yaml pattern) re-converges the config on any
+  # drift (e.g. a Harbor DB reset wiping the auth_mode back to db_auth).
+  # SEC-343: the pod mounts the bundle as files from OpenBao, so it starts
+  # once bp-sso-bridge has written it (slot 19 installs with disableWait).
   configureReconciler:
     image: harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
     intervalSeconds: 60
@@ -739,7 +749,7 @@ gateway:
 # canonical mapping.
 # ─── CNPG Postgres cluster for Harbor metadata DB ────────────────────────
 # These values are consumed by templates/cnpg-cluster.yaml (the Cluster CR)
-# and templates/database-secret.yaml (the harbor-database-secret Secret).
+# and templates/database-secret-sync-job.yaml (the harbor-database-secret copy).
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), all operationally-
 # meaningful sizing/naming values are overridable via per-Sovereign overlays.
 postgres:
@@ -769,9 +779,9 @@ postgres:
   # ── DB-secret rename bridge (harbor-pg-app → harbor-database-secret) ──────
   # Harbor upstream reads its DB password from a Secret NAMED
   # `harbor-database-secret` (key `password` / `HARBOR_DATABASE_PASSWORD`),
-  # but CNPG mints `harbor-pg-app`. The placeholder Secret
-  # (templates/database-secret.yaml) + post-install Job
-  # (templates/database-secret-sync-job.yaml) bridge that rename.
+  # but CNPG mints `harbor-pg-app`. The post-install Job
+  # (templates/database-secret-sync-job.yaml) bridges that rename; it
+  # creates the Secret (no placeholder is rendered since SEC-234).
   #
   # This MUST run whenever harbor OWNS a `harbor-pg` Cluster (i.e. there is a
   # `harbor-pg-app` to rename) — and that is true in BOTH:

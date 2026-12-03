@@ -1,12 +1,22 @@
 {{- /*
 G91.harbor (#2654) — Continuous Harbor OIDC config reconciler.
 
+SEC-343: the pod reads no Secret. The Secrets Store CSI driver mounts its
+inputs as files from OpenBao: client_id and client_secret of
+mounted/data/<namespace>/shared/sso-oidc/e1, which bp-sso-bridge writes with
+its write-only producer identity of bp-openbao (kit slot 19 sets
+sso.mountedCopy), at /etc/sso-creds (SecretProviderClass <release>-sso), and
+the admin password, the copy below mounted/ of generatedSecrets.harbor-admin
+for this pod's account, at /etc/harbor-admin (SecretProviderClass
+<release>-sso-configure-admin). The pod starts once both paths exist; the
+client bundle is the one client of the one realm the regions share, so it is
+the same value in every region where bp-sso-bridge writes it.
+
 WHY A DEPLOYMENT, NOT A ONE-SHOT HELM HOOK (root-caused live hw167
 2026-06-19):
-  bp-harbor installs at bootstrap-kit slot 19; the
-  harbor-sso-oidc-credentials Secret is rendered by
-  templates/sso-oauth-source-externalsecret.yaml only AFTER bp-sso-bridge
-  reconciles the OpenBao `secret/sso/harbor` bundle — which does not run
+  bp-harbor installs at bootstrap-kit slot 19; the sign-on client bundle
+  exists only AFTER bp-sso-bridge reconciles the OpenBao `secret/sso/harbor`
+  bundle — which does not run
   until well after harbor-core is Ready. The former post-install +
   post-upgrade Helm hook Job therefore fired at install time (~1h before
   the OIDC creds Secret existed on hw167), could NOT resolve its
@@ -39,45 +49,39 @@ Idempotency: Harbor's PUT replaces the included config block; re-PUTting
 the same payload every tick is a no-op once converged.
 */ -}}
 {{- if and .Values.sso.enabled .Values.sso.sovereignFqdn }}
+{{- $sa := printf "%s-sso-configure" .Release.Name }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-sso-configure
+  name: {{ $sa }}
   namespace: {{ .Release.Namespace }}
   labels:
     catalyst.openova.io/blueprint: bp-harbor
     app.kubernetes.io/name: harbor-sso-configure
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
 metadata:
-  name: {{ .Release.Name }}-sso-configure
+  name: {{ .Release.Name }}-sso
   namespace: {{ .Release.Namespace }}
   labels:
     catalyst.openova.io/blueprint: bp-harbor
-rules:
-  - apiGroups: [""]
-    resources: ["secrets"]
-    resourceNames:
-      - harbor-sso-oidc-credentials
-      - {{ .Values.harborAdmin.secretName | default "harbor-admin" }}
-    verbs: ["get", "list", "watch"]
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $bao | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: client_id
+        secretPath: mounted/data/{{ .Release.Namespace }}/shared/sso-oidc/e1
+        secretKey: client_id
+      - objectName: client_secret
+        secretPath: mounted/data/{{ .Release.Namespace }}/shared/sso-oidc/e1
+        secretKey: client_secret
 ---
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ .Release.Name }}-sso-configure
-  namespace: {{ .Release.Namespace }}
-  labels:
-    catalyst.openova.io/blueprint: bp-harbor
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ .Release.Name }}-sso-configure
-subjects:
-  - kind: ServiceAccount
-    name: {{ .Release.Name }}-sso-configure
-    namespace: {{ .Release.Namespace }}
+{{ include "bp-harbor.adminPasswordClass" (dict "ctx" . "serviceAccount" $sa) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -123,10 +127,10 @@ data:
         continue
       fi
 
-      # 2) ESO-projected OIDC creds present? (race-tolerant — bp-sso-bridge
-      #    may not have materialised harbor-sso-oidc-credentials yet.)
+      # 2) OIDC creds mounted from OpenBao present and non-empty? (SEC-343:
+      #    the files of the client bundle bp-sso-bridge writes.)
       if [ ! -s /etc/sso-creds/client_id ] || [ ! -s /etc/sso-creds/client_secret ]; then
-        log "harbor-sso-oidc-credentials not yet present (client_id/client_secret) — waiting for bp-sso-bridge"
+        log "OIDC client bundle not yet present (client_id/client_secret) — waiting for bp-sso-bridge"
         continue
       fi
       OIDC_CLIENT_ID="$(cat /etc/sso-creds/client_id 2>/dev/null)"
@@ -139,7 +143,7 @@ data:
       # 3) admin password (single-key HARBOR_ADMIN_PASSWORD; username
       #    hardcoded `admin` upstream).
       if [ ! -s /etc/harbor-admin/HARBOR_ADMIN_PASSWORD ]; then
-        log "harbor admin password Secret not yet present — waiting"
+        log "harbor admin password file not yet present — waiting"
         continue
       fi
       HARBOR_ADMIN_PASS="$(cat /etc/harbor-admin/HARBOR_ADMIN_PASSWORD 2>/dev/null)"
@@ -215,7 +219,7 @@ spec:
         # chart) plus the SSO config knobs.
         checksum/sso-config: {{ printf "%s:%s:%s:%s" (.Values.sso.sovereignFqdn | default "") (.Values.sso.adminGroup | default "") (.Values.sso.idpHint | default "") (.Chart.Version) | sha256sum }}
     spec:
-      serviceAccountName: {{ .Release.Name }}-sso-configure
+      serviceAccountName: {{ $sa }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 1001
@@ -235,8 +239,8 @@ spec:
           env:
             - name: HARBOR_CORE_URL
               value: "http://{{ .Release.Name }}-core.{{ .Release.Namespace }}.svc.cluster.local"
-            # Harbor's admin username is hardcoded upstream
-            # (see templates/admin-secret.yaml docstring).
+            # Harbor's admin username is hardcoded upstream; only its
+            # password is a value (generatedSecrets.harbor-admin).
             - name: HARBOR_ADMIN_USER
               value: "admin"
             - name: OIDC_ENDPOINT
@@ -314,13 +318,12 @@ spec:
             name: {{ .Release.Name }}-sso-configure
             defaultMode: 0555
         - name: sso-creds
-          secret:
-            secretName: harbor-sso-oidc-credentials
-            optional: true
-        - name: harbor-admin
-          secret:
-            secretName: {{ .Values.harborAdmin.secretName | default "harbor-admin" }}
-            optional: true
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ .Release.Name }}-sso
+        {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 8 }}
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

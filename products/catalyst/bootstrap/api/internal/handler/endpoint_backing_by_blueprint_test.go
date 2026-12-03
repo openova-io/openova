@@ -11,6 +11,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // TestCreateInstance_BackingByBlueprint_ObjectsAsBeforeCapabilities — a
@@ -47,6 +49,14 @@ func TestCreateInstance_BackingByBlueprint_ObjectsAsBeforeCapabilities(t *testin
 		if !instanceID.MatchString(id) || got.GetLabels()["catalyst.openova.io/instance"] != id {
 			t.Fatalf("Application %s: instance id %q (label %q), want 8 hex characters in both", name, id, got.GetLabels()["catalyst.openova.io/instance"])
 		}
+		// CTL-162: the route commits the object and Flux applies it, so it
+		// carries the two keys every intent object carries; the rest is as on main.
+		if got.GetLabels()[intent.ManagedByLabel] != intent.ManagedByValue || got.GetAnnotations()[intent.ChangeIDAnnotation] != rec.Header().Get("Catalyst-Change-Id") ||
+			rec.Header().Get("Catalyst-Change-Id") != changeOf(t, h, "acme", intent.ApplicationPath(name)) {
+			t.Fatalf("Application %s: labels %v, annotations %v; want managed by flux and the change %s of the answer", name, got.GetLabels(), got.GetAnnotations(), rec.Header().Get("Catalyst-Change-Id"))
+		}
+		unstructured.RemoveNestedField(got.Object, "metadata", "annotations")
+		unstructured.RemoveNestedField(got.Object, "metadata", "labels", intent.ManagedByLabel)
 		_ = unstructured.SetNestedField(got.Object, "INSTANCE", "spec", "instanceId")
 		_ = unstructured.SetNestedField(got.Object, "INSTANCE", "metadata", "labels", "catalyst.openova.io/instance")
 		raw, err := json.Marshal(got.Object)

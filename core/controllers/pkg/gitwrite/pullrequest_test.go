@@ -125,7 +125,7 @@ func TestPullRequestModeRefusals(t *testing.T) {
 	}{
 		"unknown mode": {unknown, gitwrite.ErrInvalid},
 		"base dev":     {dev, gitwrite.ErrInvalid},
-		"Secret":       {prChange(upsert(p("s.yaml"), "apiVersion: v1\nkind: Secret\n")), gitwrite.ErrSecretContent},
+		"Secret":       {prChange(upsert(p("s.yaml"), "apiVersion: v1\nkind: Secret\ndata:\n  k: dg==\n")), gitwrite.ErrSecretContent},
 		"path":         {prChange(upsert("clusters/other/intent/a.yaml", "a: 1\n")), gitwrite.ErrForbiddenPath},
 	} {
 		if _, err := c.Commit(ctx, tc.ch); !errors.Is(err, tc.want) {

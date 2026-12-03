@@ -46,6 +46,7 @@ package controller
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -59,6 +60,7 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/fluxsource"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 )
 
@@ -76,13 +78,20 @@ const (
 	regionGitSecretVar = "SOVEREIGN_REGION_GIT_SECRET"
 )
 
-// RegionGit is the Gitea surface the per-region writer needs. *gitea.Client
+// RegionGit is the Gitea surface the per-region writer needs: the
+// find-or-create calls of the Gitea client, and the commit library every
+// write goes through. regionGitClient (GiteaClient and GitWriter)
 // satisfies it; tests inject an in-memory fake.
 type RegionGit interface {
 	EnsureOrg(ctx context.Context, slug, fullName, description, visibility string) (gitea.Org, error)
 	EnsureRepo(ctx context.Context, org, name, description string, private bool) (gitea.Repo, error)
-	PutFile(ctx context.Context, org, repo, branch, path string, data []byte, message string, opts ...gitea.PutFileOpts) (gitea.File, bool, error)
-	DeleteFile(ctx context.Context, org, repo, branch, path, message string) (bool, error)
+	gitwrite.Writer
+}
+
+// regionGitClient is the production RegionGit.
+type regionGitClient struct {
+	*gitea.Client
+	gitwrite.Writer
 }
 
 // fluxGitRepositoryGVK / fluxKustomizationGVK are the Flux v1 GVKs rendered.
@@ -211,15 +220,16 @@ func perOrgRegionAppsReadmePath(region string) string {
 	return regionfile.AppsDir(region) + "/README.md"
 }
 
-// regionGit returns the Gitea writer (RegionGit override, else GiteaClient).
+// regionGit returns the Gitea writer (RegionGit override, else GiteaClient
+// with GitWriter).
 func (r *Reconciler) regionGit() (RegionGit, error) {
 	if r.RegionGit != nil {
 		return r.RegionGit, nil
 	}
-	if r.GiteaClient != nil {
-		return r.GiteaClient, nil
+	if r.GiteaClient != nil && r.GitWriter != nil {
+		return regionGitClient{Client: r.GiteaClient, Writer: r.GitWriter}, nil
 	}
-	return nil, fmt.Errorf("per-Org region Flux: no Gitea client configured")
+	return nil, fmt.Errorf("per-Org region Flux: no Gitea client or commit library configured")
 }
 
 func (r *Reconciler) sovereignRegionRepo() (owner, repo string) {
@@ -385,8 +395,9 @@ func marshalDocs(objs []*unstructured.Unstructured) ([]byte, error) {
 }
 
 // reconcilePerOrgFlux commits the Organization's Flux objects for EVERY
-// region of the Sovereign (ADR-0015 D1). Idempotent: PutFile short-circuits
-// byte-equal content, so a steady-state Org produces zero commits.
+// region of the Sovereign (ADR-0015 D1). Idempotent: the commit library makes
+// no commit when every file is byte-equal, so a steady-state Org produces zero
+// commits.
 func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organization) error {
 	if strings.TrimSpace(r.GiteaInClusterURL) == "" {
 		// No in-cluster Gitea URL (unit-test Reconciler / manual install):
@@ -434,28 +445,46 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 		return fmt.Errorf("ensure %s/%s: %w", owner, repo, err)
 	}
 
+	// One commit per repository: every region's README and Flux objects of
+	// the Org in the Sovereign region repo, then every region's apps folder
+	// README in the Org repo.
 	regionIDs := r.Regions.IDs()
 	sort.Strings(regionIDs)
+	var fleetFiles, orgFiles []gitwrite.FileChange
 	for _, region := range regionIDs {
 		readme := []byte(fmt.Sprintf("# %s — region %s\n\nReconciled by this region's own Flux (`sovereign-region` Kustomization) from this region's own Gitea. Written by the Catalyst controllers (ADR-0015 D1).\n", fqdn, region))
-		if _, _, err := git.PutFile(ctx, owner, repo, branch, regionRootReadmePath(fqdn, region), readme,
-			fmt.Sprintf("organization-controller: seed region %s", region)); err != nil {
-			return fmt.Errorf("seed region %s: %w", region, err)
-		}
-		if _, _, err := git.PutFile(ctx, owner, repo, branch, perOrgRegionFilePath(fqdn, region, slug), files[region],
-			fmt.Sprintf("organization-controller: Flux objects of %s in %s", slug, region)); err != nil {
-			if isConcurrentWriterCASLoss(err) {
-				continue // next reconcile re-verifies
-			}
-			return fmt.Errorf("commit per-Org Flux of %s in %s: %w", slug, region, err)
-		}
 		appsReadme := []byte(fmt.Sprintf("# Applications of %s in region %s\n\nOne file per Application, written by the application-controller from the Application's spec.placement (ADR-0015 D1/D3). Applied by region %s's own Flux.\n", slug, region, region))
-		if _, _, err := git.PutFile(ctx, slug, perOrgTenantRepoName, branch, perOrgRegionAppsReadmePath(region), appsReadme,
-			fmt.Sprintf("organization-controller: seed region %s apps folder", region)); err != nil {
+		fleetFiles = append(fleetFiles,
+			gitwrite.FileChange{Path: regionRootReadmePath(fqdn, region), Op: gitwrite.OpUpsert, Content: readme},
+			gitwrite.FileChange{Path: perOrgRegionFilePath(fqdn, region, slug), Op: gitwrite.OpUpsert, Content: files[region]})
+		orgFiles = append(orgFiles,
+			gitwrite.FileChange{Path: perOrgRegionAppsReadmePath(region), Op: gitwrite.OpUpsert, Content: appsReadme})
+	}
+	for _, c := range []struct {
+		scope   gitwrite.Scope
+		repo    gitwrite.Repo
+		files   []gitwrite.FileChange
+		summary string
+	}{
+		{gitwrite.FleetRendered(fqdn), gitwrite.Repo{Owner: owner, Name: repo, Branch: branch}, fleetFiles,
+			fmt.Sprintf("organization-controller: Flux objects of %s in every region", slug)},
+		{gitwrite.OrgRendered(), gitwrite.Repo{Owner: slug, Name: perOrgTenantRepoName, Branch: branch}, orgFiles,
+			fmt.Sprintf("organization-controller: seed the region apps folders of %s", slug)},
+	} {
+		if _, err := git.Commit(ctx, gitwrite.Change{
+			Scope:    c.scope,
+			Repo:     c.repo,
+			Files:    c.files,
+			Summary:  gitwrite.Summary(c.summary),
+			ChangeID: gitwrite.NewChangeID(),
+			Via:      gitwrite.ViaController,
+		}); err != nil {
 			if isConcurrentWriterCASLoss(err) {
-				continue
+				r.Log.Info("per-Org region Flux commit lost the compare-and-swap to a concurrent writer; the next reconcile re-verifies",
+					"organization", slug, "repo", c.repo.Owner+"/"+c.repo.Name)
+				return nil
 			}
-			return fmt.Errorf("seed %s apps folder in %s: %w", slug, region, err)
+			return fmt.Errorf("commit per-Org region Flux of %s to %s/%s: %w", slug, c.repo.Owner, c.repo.Name, err)
 		}
 	}
 
@@ -487,11 +516,19 @@ func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organiz
 		if branch == "" {
 			branch = "main"
 		}
+		var deletes []gitwrite.FileChange
 		for _, region := range r.Regions.IDs() {
-			if _, err := git.DeleteFile(ctx, owner, repo, branch, perOrgRegionFilePath(fqdn, region, slug),
-				fmt.Sprintf("organization-controller: remove %s from %s", slug, region)); err != nil && !gitea.IsNotFound(err) {
-				return fmt.Errorf("remove per-Org Flux of %s in %s: %w", slug, region, err)
-			}
+			deletes = append(deletes, gitwrite.FileChange{Path: perOrgRegionFilePath(fqdn, region, slug), Op: gitwrite.OpDelete})
+		}
+		if _, err := git.Commit(ctx, gitwrite.Change{
+			Scope:    gitwrite.FleetRendered(fqdn),
+			Repo:     gitwrite.Repo{Owner: owner, Name: repo, Branch: branch},
+			Files:    deletes,
+			Summary:  gitwrite.Summary(fmt.Sprintf("organization-controller: remove %s from every region", slug)),
+			ChangeID: gitwrite.NewChangeID(),
+			Via:      gitwrite.ViaController,
+		}); err != nil && !errors.Is(err, gitwrite.ErrNotFound) && !gitea.IsNotFound(err) {
+			return fmt.Errorf("remove per-Org Flux of %s from every region: %w", slug, err)
 		}
 	}
 
