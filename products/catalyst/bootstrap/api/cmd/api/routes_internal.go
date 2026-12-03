@@ -58,11 +58,12 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// at the platform. These twins authenticate EXACTLY like the cutover
 	// trigger above — TokenReview on the bearer + the allow-list in
 	// internal/handler/internal_auth.go (system:serviceaccount:chargeback:
-	// chargeback) — and then run the same CR stamp the operator routes do.
+	// chargeback) — and then commit the same decision to the Organization's
+	// file as the operator routes do (intent.ApplyEntitlementDecision).
 	r.Post("/api/v1/internal/organizations/{id}/suspend", h.HandleInternalSuspendOrganization)
 	r.Post("/api/v1/internal/organizations/{id}/resume", h.HandleInternalResumeOrganization)
 	// #6971 — the BSS spend-limit stop on a grow Organization: the same
-	// ServiceAccount door and allow-list, stamping spec.overageStoppedUntil
+	// ServiceAccount door and allow-list, committing spec.overageStoppedUntil
 	// (the org-controller then renders the Organization capped until that
 	// instant) and clearing it.
 	r.Post("/api/v1/internal/organizations/{id}/overage-stop", h.HandleInternalOverageStopOrganization)

@@ -7,15 +7,17 @@
 //  2. TokenReview rejects the token → 502 token-review-failed;
 //  3. an authenticated but foreign ServiceAccount → 403 unauthorized-sa,
 //     CR untouched;
-//  4. the chargeback ServiceAccount → 200, spec.suspended + reason stamped
-//     on the CR, the SA username recorded as the actor; resume clears both;
+//  4. the chargeback ServiceAccount → 200, spec.suspended + reason committed
+//     and on the CR, the SA username recorded as the actor; resume clears both;
 //  5. the plural env override admits another ServiceAccount;
 //  6. no in-cluster client → 503;
-//  7. wrong method → 405.
+//  7. wrong method → 405;
+//  8. the caller's decisionId and sequence order the decisions: a redelivered
+//     or older one commits nothing; half of the pair is 400 (CTL-190).
 //
 // The TokenReview round-trip is mocked with the same reactor the cutover
-// tests use (installTokenReviewReactor); the CR lives in a fake dynamic
-// client.
+// tests use (installTokenReviewReactor); the routes commit the Organization's
+// file and orgFluxSim applies it to a fake dynamic client, as Flux does.
 package handler
 
 import (
@@ -35,14 +37,16 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	fakek8s "k8s.io/client-go/kubernetes/fake"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 const chargebackSAUsername = "system:serviceaccount:chargeback:chargeback"
 
-// newInternalOrgSuspendHarness returns a Handler whose sovereign deps carry
-// BOTH a fake clientset (for the TokenReview) and a fake dynamic client
-// (for the CR), with the Organization "acme" already provisioned.
+// newInternalOrgSuspendHarness returns a Handler whose sovereign deps carry a
+// fake clientset (for the TokenReview) and whose Organization routes commit
+// through an orgFluxSim over a fake dynamic client (for the CR), with the
+// Organization "acme" already provisioned.
 func newInternalOrgSuspendHarness(t *testing.T) (*Handler, *fakek8s.Clientset, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 	orgStore, err := store.NewOrganizationProvisionStore(t.TempDir())
@@ -63,6 +67,7 @@ func newInternalOrgSuspendHarness(t *testing.T) (*Handler, *fakek8s.Clientset, *
 	if err := ensureOrganizationCR(context.Background(), dyn, rec, "otech.example"); err != nil {
 		t.Fatal(err)
 	}
+	wireOrgFluxSim(t, h, dyn)
 	return h, core, dyn
 }
 
@@ -90,7 +95,7 @@ func orgSuspendedOnCR(t *testing.T, dyn *dynamicfake.FakeDynamicClient, slug str
 	cr := readOrgCR(t, dyn, slug)
 	s, _, _ := unstructured.NestedBool(cr.Object, "spec", "suspended")
 	why, _, _ := unstructured.NestedString(cr.Object, "spec", "suspendReason")
-	return s, why, cr.GetAnnotations()[suspendActorAnnotation]
+	return s, why, cr.GetAnnotations()[intent.SuspendActorAnnotation]
 }
 
 func TestInternalOrgSuspend_MissingBearerReturns401(t *testing.T) {
@@ -158,10 +163,10 @@ func TestInternalOrgSuspend_ChargebackSAStampsAndClearsTheCR(t *testing.T) {
 	if actor != chargebackSAUsername {
 		t.Fatalf("actor annotation = %q, want the ServiceAccount username", actor)
 	}
-	// The rest of the spec survived the merge patch.
+	// The rest of the spec survived the commit.
 	cr := readOrgCR(t, dyn, "acme")
 	if slug, _, _ := unstructured.NestedString(cr.Object, "spec", "slug"); slug != "acme" {
-		t.Fatalf("merge patch must leave the spec intact: %v", cr.Object["spec"])
+		t.Fatalf("the commit must leave the spec intact: %v", cr.Object["spec"])
 	}
 
 	// Resume, no body: flag and reason cleared, actor recorded.
@@ -236,5 +241,73 @@ func TestOrgSuspend_OperatorRouteRecordsTheSessionActor(t *testing.T) {
 	// session did it, and it is on the CR.
 	if _, _, actor := orgSuspendedOnCR(t, dyn, "acme"); actor != "operator-session" {
 		t.Fatalf("actor annotation = %q, want operator-session", actor)
+	}
+}
+
+// The caller's decisionId and sequence order the decisions (CTL-190): the
+// commit carries the trailer Decision-Id, Via event; a redelivered decision
+// and an older one commit nothing and leave the Organization as the newest
+// decision set it.
+func TestInternalOrgSuspend_TheCallersSequenceOrdersTheDecisions(t *testing.T) {
+	h, core, dyn := newInternalOrgSuspendHarness(t)
+	installTokenReviewReactor(t, core, chargebackSAUsername)
+	if w := callInternalOrgSuspend(t, h, http.MethodPost, "acme", "suspend", "tok", `{"reason":"overdue","decisionId":"bss-41","sequence":41}`); w.Code != http.StatusOK {
+		t.Fatalf("suspend = %d %s", w.Code, w.Body.String())
+	}
+	sim := orgSim(t, h)
+	n := len(sim.Commits())
+	if n == 0 {
+		t.Fatal("the suspend made no commit")
+	}
+	if last := sim.Commits()[n-1].Message;!strings.Contains(last, "\nDecision-Id: bss-41") || !strings.Contains(last, "\nRequested-Via: event\n") {
+		t.Fatalf("the commit %q; want the trailer Decision-Id: bss-41, Via event", last)
+	}
+	if ann := sim.orgFile(t, "acme").GetAnnotations(); ann[intent.DecisionIDAnnotation] != "bss-41" || ann[intent.DecisionSeqAnnotation] != "41" {
+		t.Fatalf("the file's annotations %v; want decision bss-41, sequence 41", ann)
+	}
+	for _, c := range []struct{ action, body string }{{"suspend", `{"reason":"overdue","decisionId":"bss-41","sequence":41}`}, {"resume", `{"decisionId":"bss-40","sequence":40}`}} {
+		w := callInternalOrgSuspend(t, h, http.MethodPost, "acme", c.action, "tok", c.body)
+		var out struct{ Noop bool }
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		if s, _, _ := orgSuspendedOnCR(t, dyn, "acme"); w.Code != http.StatusOK || !out.Noop || !s || len(sim.Commits()) != n {
+			t.Fatalf("%s %s = %d %s, suspended %v, %d commits; want 200 noop, still suspended, %d commits", c.action, c.body, w.Code, w.Body.String(), s, len(sim.Commits()), n)
+		}
+	}
+	if w := callInternalOrgSuspend(t, h, http.MethodPost, "acme", "resume", "tok", `{"decisionId":"bss-42","sequence":42}`); w.Code != http.StatusOK {
+		t.Fatalf("resume = %d %s", w.Code, w.Body.String())
+	}
+	if s, _, _ := orgSuspendedOnCR(t, dyn, "acme"); s || len(sim.Commits()) != n+1 {
+		t.Fatalf("suspended %v, %d commits after the resume of sequence 42; want released and one more commit", s, len(sim.Commits()))
+	}
+}
+
+// Half of the pair, or a pair that cannot be ordered, is 400 and commits nothing.
+func TestInternalOrgSuspend_AHalfDecisionIsRefused(t *testing.T) {
+	h, core, dyn := newInternalOrgSuspendHarness(t)
+	installTokenReviewReactor(t, core, chargebackSAUsername)
+	for _, body := range []string{`{"decisionId":"bss-1"}`, `{"sequence":5}`, `{"decisionId":"bss 1","sequence":5}`, `{"decisionId":"bss-1","sequence":-1}`} {
+		w := callInternalOrgSuspend(t, h, http.MethodPost, "acme", "suspend", "tok", body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "invalid-decision") {
+			t.Fatalf("%s = %d %s, want 400 invalid-decision", body, w.Code, w.Body.String())
+		}
+	}
+	if s, _, _ := orgSuspendedOnCR(t, dyn, "acme"); s || len(orgSim(t, h).Commits()) != 0 {
+		t.Fatalf("a refused decision committed: suspended %v, %d commits", s, len(orgSim(t, h).Commits()))
+	}
+}
+
+// A commit the cluster does not show within the sync wait is 202 with the
+// change, as on every intent route; the cluster is not written.
+func TestInternalOrgSuspend_NotAppliedWithinTheWaitIs202(t *testing.T) {
+	h, core, dyn := newInternalOrgSuspendHarness(t)
+	installTokenReviewReactor(t, core, chargebackSAUsername)
+	sim := orgSim(t, h)
+	sim.off = true
+	w := callInternalOrgSuspend(t, h, http.MethodPost, "acme", "suspend", "tok", `{"reason":"overdue"}`)
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"state":"committed"`) || w.Header().Get("Catalyst-Change-Id") == "" {
+		t.Fatalf("suspend = %d %s; want 202 committed with a Catalyst-Change-Id", w.Code, w.Body.String())
+	}
+	if s, _, _ := orgSuspendedOnCR(t, dyn, "acme"); s || sim.orgFile(t, "acme").Object["spec"].(map[string]any)["suspended"] != true {
+		t.Fatalf("live suspended %v, file %v; want the file suspended and the cluster untouched", s, sim.orgFile(t, "acme").Object["spec"])
 	}
 }
