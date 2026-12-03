@@ -12674,7 +12674,7 @@ packages:
   title: The pool-domain manager is used only when a parent allocates a child
   area: SOV
   epic: SOV-300
-  type: refactor
+  type: fix
   wave: W1b
   size: M
   lane: SUBSTRATE
