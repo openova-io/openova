@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T15:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T15:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T15:34 | [#9526](https://github.com/openova-io/openova/pull/9526) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:15 | [#9525](https://github.com/openova-io/openova/pull/9525) | #7087 | docs(ledger): plan update |
 | 2026-12-03T14:30 | [#9523](https://github.com/openova-io/openova/pull/9523) | #7087 | docs(ledger): plan update |
 | 2026-12-03T14:51 | [#9522](https://github.com/openova-io/openova/pull/9522) | #9521 | refactor(api): suspend, resume and overage by commit (CTL-19 |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T10:27 | [#9470](https://github.com/openova-io/openova/pull/9470) | #9383 | refactor(flux): ten-minute safety interval with a one-minute |
 | 2026-12-03T08:29 | [#9469](https://github.com/openova-io/openova/pull/9469) | #9459 | fix(local-pack): the platform API starts in the pre-merge in |
 | 2026-12-02T07:50 | [#9466](https://github.com/openova-io/openova/pull/9466) | #7087 | docs(ledger): plan update |
-| 2026-12-02T09:35 | [#9465](https://github.com/openova-io/openova/pull/9465) | #9435 | fix(provisioning): marketplace Organization databases and ap |
 
 ---
 
