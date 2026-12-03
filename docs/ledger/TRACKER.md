@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T23:00:09Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T23:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T23:07 | [#9587](https://github.com/openova-io/openova/pull/9587) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:57 | [#9586](https://github.com/openova-io/openova/pull/9586) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:53 | [#9585](https://github.com/openova-io/openova/pull/9585) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:36 | [#9583](https://github.com/openova-io/openova/pull/9583) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T19:06 | [#9545](https://github.com/openova-io/openova/pull/9545) | #9535 | test(network-policies): a Go command summarises the flows of |
 | 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:12 | [#9543](https://github.com/openova-io/openova/pull/9543) | #9540 | refactor(api): Environment objects come from Git (CTL-182) |
-| 2026-12-03T18:44 | [#9542](https://github.com/openova-io/openova/pull/9542) | #9517 | fix(network): the transit-encryption script reads each agent |
 
 ---
 
