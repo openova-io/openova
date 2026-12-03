@@ -120,17 +120,26 @@ func (c *intentCache) pump(h *intentHub, src <-chan k8scache.Event) {
 }
 
 // intentGitConfig is the configuration of the commit library: the Gitea
-// URL and token catalyst-api uses today (CATALYST_GITEA_URL and
-// CATALYST_GITEA_TOKEN) and the robot e-mail domain robots.<SOVEREIGN_FQDN>.
+// URL (CATALYST_GITEA_URL), the token of each robot read from OpenBao at
+// run time (CATALYST_OPENBAO_ADDR, intent.RobotTokens), and the robot
+// e-mail domain robots.<SOVEREIGN_FQDN>. The committer of a commit is the
+// robot its scope names.
 func intentGitConfig(getenv func(string) string) (gitwrite.Config, error) {
 	base := strings.TrimSpace(getenv("CATALYST_GITEA_URL"))
-	token := strings.TrimSpace(getenv("CATALYST_GITEA_TOKEN"))
+	bao := strings.TrimSpace(getenv("CATALYST_OPENBAO_ADDR"))
 	fqdn := strings.TrimSpace(getenv("SOVEREIGN_FQDN"))
-	if base == "" || token == "" || fqdn == "" {
-		return gitwrite.Config{}, errors.New("intent: CATALYST_GITEA_URL, CATALYST_GITEA_TOKEN and SOVEREIGN_FQDN are required")
+	if base == "" || bao == "" || fqdn == "" {
+		return gitwrite.Config{}, errors.New("intent: CATALYST_GITEA_URL, CATALYST_OPENBAO_ADDR and SOVEREIGN_FQDN are required")
 	}
-	return gitwrite.Config{BaseURL: base, Tokens: gitwrite.SharedTokenSource(token), RobotDomain: "robots." + fqdn}, nil
+	tokens := intent.NewRobotTokens(bao)
+	tokens.TokenFile = robotTokenFile
+	return gitwrite.Config{BaseURL: base, Tokens: tokens, RobotDomain: "robots." + fqdn}, nil
 }
+
+// robotTokenFile is the projected service-account token the robot tokens
+// log in to OpenBao with, intent.RobotTokenFile; a test of this package
+// that commits through the library points it at a file of its own.
+var robotTokenFile = intent.RobotTokenFile
 
 // newIntentDeps builds the dependencies of package intent. clusterID is the
 // cache's identifier of the cluster that applies the intent; getenv reads

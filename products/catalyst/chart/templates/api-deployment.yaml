@@ -2029,6 +2029,14 @@ spec:
             - name: handover-jwt-public
               mountPath: /etc/catalyst/handover-jwt-public
               readOnly: true
+            # openbao-token (CTL-126) — this Pod's own service-account token of
+            # audience openbao, at /var/run/secrets/openova-token/token: the
+            # file catalyst-api logs in to OpenBao with (Kubernetes auth, role
+            # workload) to read the Gitea token of each robot
+            # (RobotTokenFile in internal/intent/tokens.go).
+            - name: openbao-token
+              mountPath: /var/run/secrets/openova-token
+              readOnly: true
             # cloud-credentials (CLD-106) — the operator's own cloud
             # credentials as files cloud-credential.<provider>.<key>, mounted
             # by the Secrets Store CSI driver from OpenBao at the default of
@@ -2077,6 +2085,14 @@ spec:
             items:
               - key: public.jwk
                 path: public.jwk
+        # openbao-token (CTL-126) — see its volumeMount above.
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 3600
+                  path: token
         {{- if $cloudCredentials }}
         # cloud-credentials (CLD-106) — see its volumeMount above.
         - name: cloud-credentials

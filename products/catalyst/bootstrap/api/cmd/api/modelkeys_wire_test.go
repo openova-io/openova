@@ -70,7 +70,7 @@ func TestIntentOnceKeepsNothingUntilTheCacheIsStarted(t *testing.T) {
 // that cluster and the Sovereign, and a later call returns them without asking the factory.
 func TestIntentOnceBuildsOnce(t *testing.T) {
 	f, _, _ := intentTestFactory(t)
-	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_GITEA_TOKEN": "tok",
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200",
 		"SOVEREIGN_FQDN": "t1.example.invalid", "CATALYST_SELF_DEPLOYMENT_ID": "c2"}
 	calls := 0
 	o := &intentOnce{factory: func() *k8scache.Factory { calls++; return f }, getenv: func(k string) string { return env[k] }}
@@ -89,7 +89,7 @@ func TestIntentOnceBuildsOnce(t *testing.T) {
 // cache does not hold: an error that names it, nothing kept, and no other cluster taken instead.
 func TestIntentOnceRefusesAStampedIDTheCacheLacks(t *testing.T) {
 	f, _, _ := intentTestFactory(t)
-	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_GITEA_TOKEN": "tok",
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200",
 		"SOVEREIGN_FQDN": "t1.example.invalid", "CATALYST_SELF_DEPLOYMENT_ID": "c9"}
 	o := &intentOnce{factory: func() *k8scache.Factory { return f }, getenv: func(k string) string { return env[k] }}
 	if d, err := o.get(); err == nil || !strings.Contains(err.Error(), `holds no cluster "c9"`) || d.Git != nil || o.deps != nil {

@@ -5,7 +5,11 @@ package iacbootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +30,7 @@ type fakeGitea struct {
 	repos             map[string]gitea.Repo // key: org/name
 	files             map[string][]byte     // key: org/repo/branch/path
 	users             map[string]gitea.AdminUser
+	passwords         map[string]string            // key: user
 	tokens            map[string]gitea.AccessToken // key: user/tokenName
 	collaborators     map[string]string            // key: org/repo/user → permission
 	branchProtections map[string][]string          // key: org/repo → contexts
@@ -34,7 +39,7 @@ type fakeGitea struct {
 	failEnsureOrg             bool
 	failCreateAdminUser       bool
 	failCreateUserAccessToken bool
-	tokenAlreadyExistsOnce    bool // returns ErrAccessTokenExists on first call only
+	failAddCollaborator       bool
 
 	calls []string
 }
@@ -45,6 +50,7 @@ func newFakeGitea() *fakeGitea {
 		repos:             map[string]gitea.Repo{},
 		files:             map[string][]byte{},
 		users:             map[string]gitea.AdminUser{},
+		passwords:         map[string]string{},
 		tokens:            map[string]gitea.AccessToken{},
 		collaborators:     map[string]string{},
 		branchProtections: map[string][]string{},
@@ -105,40 +111,58 @@ func (f *fakeGitea) CreateAdminUser(_ context.Context, username, email, password
 	}
 	u := gitea.AdminUser{Username: username, Email: email}
 	f.users[username] = u
+	f.passwords[username] = password
 	return u, nil
 }
 
+// DeleteAdminUser deletes the user with its tokens, as Gitea does.
 func (f *fakeGitea) DeleteAdminUser(_ context.Context, username string) error {
 	f.record("DeleteAdminUser/" + username)
 	delete(f.users, username)
+	delete(f.passwords, username)
+	for k := range f.tokens {
+		if strings.HasPrefix(k, username+"/") {
+			delete(f.tokens, k)
+		}
+	}
 	return nil
 }
 
-func (f *fakeGitea) CreateUserAccessToken(_ context.Context, username, tokenName string, scopes []string) (gitea.AccessToken, error) {
-	f.record("CreateUserAccessToken/" + username + "/" + tokenName)
+// AsUser signs in as username by Basic auth, the only way Gitea mints a
+// user's token; the fake has no token method of the administrator.
+func (f *fakeGitea) AsUser(username, password string) TokenMinter {
+	return fakeMinter{f: f, user: username, password: password}
+}
+
+// fakeMinter is a client signed in as user. Like Gitea it mints a token
+// of the user it signs in as, and only with that user's password.
+type fakeMinter struct {
+	f              *fakeGitea
+	user, password string
+}
+
+func (m fakeMinter) CreateUserAccessToken(_ context.Context, username, tokenName string, scopes []string) (gitea.AccessToken, error) {
+	f := m.f
+	f.record("CreateUserAccessToken/" + username + "/" + tokenName + " as " + m.user)
 	if f.failCreateUserAccessToken {
 		return gitea.AccessToken{}, errors.New("create token failed")
 	}
-	if f.tokenAlreadyExistsOnce {
-		f.tokenAlreadyExistsOnce = false
-		return gitea.AccessToken{}, gitea.ErrAccessTokenExists
+	if pw, ok := f.passwords[m.user]; !ok || pw != m.password || m.user != username {
+		return gitea.AccessToken{}, &gitea.HTTPError{Method: "POST", URL: "/api/v1/users/" + username + "/tokens", Status: 401, Body: "auth required"}
 	}
-	if _, ok := f.users[username]; !ok {
-		return gitea.AccessToken{}, gitea.ErrUserNotFound
+	if _, ok := f.tokens[username+"/"+tokenName]; ok {
+		return gitea.AccessToken{}, gitea.ErrAccessTokenExists
 	}
 	t := gitea.AccessToken{Name: tokenName, Sha1: "plaintext-" + username + "-" + tokenName, Scopes: scopes}
 	f.tokens[username+"/"+tokenName] = t
 	return t, nil
 }
 
-func (f *fakeGitea) DeleteUserAccessToken(_ context.Context, username, tokenName string) error {
-	f.record("DeleteUserAccessToken/" + username + "/" + tokenName)
-	delete(f.tokens, username+"/"+tokenName)
-	return nil
-}
-
 func (f *fakeGitea) AddCollaborator(_ context.Context, org, repo, user, permission string) error {
 	f.record("AddCollaborator/" + org + "/" + repo + "/" + user)
+	if f.failAddCollaborator {
+		return errors.New("add collaborator failed")
+	}
 	f.collaborators[org+"/"+repo+"/"+user] = permission
 	return nil
 }
@@ -205,8 +229,9 @@ func (s *fakeTokenStore) DeleteToken(_ context.Context, org string) error {
 // ------------------------------------------------------------------ tests --
 
 // TestBootstrap_HappyPath_FirstRun: the first run ensures the Gitea Org,
-// creates the robot and mints its token, and nothing else: no `iac`
-// repository, no seeded file, no collaborator row, no branch protection.
+// creates the robot, gives it write access to <slug>/catalyst-tenant and
+// stores its token under the robot's name, and nothing else: no `iac`
+// repository, no seeded file, no branch protection.
 func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 	ctx := context.Background()
 	gc := newFakeGitea()
@@ -229,23 +254,28 @@ func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 
 	wantCalls := []string{
 		"EnsureOrg/acme",
+		"DeleteAdminUser/acme-iac-bot",
 		"CreateAdminUser/acme-iac-bot",
-		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
+		"AddCollaborator/acme/catalyst-tenant/acme-iac-bot",
+		"CreateUserAccessToken/acme-iac-bot/iac-bot-token as acme-iac-bot",
 	}
 	if !sliceEq(gc.calls, wantCalls) {
 		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
-	if len(gc.repos) != 0 || len(gc.files) != 0 || len(gc.collaborators) != 0 || len(gc.branchProtections) != 0 {
-		t.Errorf("Bootstrap made repository state: repos=%v files=%d collaborators=%v branchProtections=%v",
-			gc.repos, len(gc.files), gc.collaborators, gc.branchProtections)
+	if len(gc.repos) != 0 || len(gc.files) != 0 || len(gc.branchProtections) != 0 {
+		t.Errorf("Bootstrap made repository state: repos=%v files=%d branchProtections=%v",
+			gc.repos, len(gc.files), gc.branchProtections)
+	}
+	if len(gc.collaborators) != 1 || gc.collaborators["acme/catalyst-tenant/acme-iac-bot"] != "write" {
+		t.Errorf("collaborators: got %v, want only acme/catalyst-tenant/acme-iac-bot with write", gc.collaborators)
 	}
 	if u, ok := gc.users["acme-iac-bot"]; !ok || u.Email != "acme-iac-bot@gitea.t01.omani.works" {
 		t.Errorf("robot user: got %+v (present=%v), want email acme-iac-bot@gitea.t01.omani.works", u, ok)
 	}
 
 	// Token persisted to the store: the plaintext the fake minted.
-	if v := ts.values["acme"]; v != "plaintext-acme-iac-bot-iac-bot-token" {
-		t.Errorf("token store: acme = %q, want %q", v, "plaintext-acme-iac-bot-iac-bot-token")
+	if v := ts.values["acme-iac-bot"]; v != "plaintext-acme-iac-bot-iac-bot-token" {
+		t.Errorf("token store: acme-iac-bot = %q, want %q", v, "plaintext-acme-iac-bot-iac-bot-token")
 	}
 }
 
@@ -274,40 +304,47 @@ func TestBootstrap_Idempotent_SecondRun(t *testing.T) {
 	}
 	// Second run verifies the Org and the robot and MUST NOT mint a
 	// fresh token (token already in store).
-	wantCalls := []string{"EnsureOrg/acme", "CreateAdminUser/acme-iac-bot"}
+	wantCalls := []string{"EnsureOrg/acme", "CreateAdminUser/acme-iac-bot", "AddCollaborator/acme/catalyst-tenant/acme-iac-bot"}
 	if !sliceEq(gc.calls, wantCalls) {
 		t.Errorf("second-run Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
 }
 
-func TestBootstrap_TokenAlreadyExistsOnGitea_DeletesAndRemints(t *testing.T) {
+// TestBootstrap_ExistingRobotWithoutAStoredToken: a robot that exists on
+// Gitea, with a password nobody knows and a token whose plaintext the
+// store lacks (an earlier try minted it and failed to store it), is
+// deleted with that token and created again, and mints its token signed
+// in with the new password.
+func TestBootstrap_ExistingRobotWithoutAStoredToken(t *testing.T) {
 	ctx := context.Background()
 	gc := newFakeGitea()
 	ts := newFakeTokenStore()
-	gc.tokenAlreadyExistsOnce = true
+	gc.users["acme-iac-bot"] = gitea.AdminUser{Username: "acme-iac-bot"}
+	gc.passwords["acme-iac-bot"] = "unknown"
+	gc.tokens["acme-iac-bot/iac-bot-token"] = gitea.AccessToken{Name: TokenName, Sha1: "lost"}
 
 	if _, err := Bootstrap(ctx, gc, ts, Input{
 		Slug:          "acme",
 		DisplayName:   "ACME Corp",
 		SovereignFQDN: "t01.omani.works",
 	}); err != nil {
-		t.Fatalf("Bootstrap with stale-token recovery: %v", err)
+		t.Fatalf("Bootstrap of an existing robot: %v", err)
 	}
-
-	// first CreateUserAccessToken (returns ErrAccessTokenExists),
-	// DeleteUserAccessToken, CreateUserAccessToken (success).
 	wantCalls := []string{
 		"EnsureOrg/acme",
+		"DeleteAdminUser/acme-iac-bot",
 		"CreateAdminUser/acme-iac-bot",
-		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
-		"DeleteUserAccessToken/acme-iac-bot/iac-bot-token",
-		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
+		"AddCollaborator/acme/catalyst-tenant/acme-iac-bot",
+		"CreateUserAccessToken/acme-iac-bot/iac-bot-token as acme-iac-bot",
 	}
 	if !sliceEq(gc.calls, wantCalls) {
 		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
-	if v := ts.values["acme"]; v != "plaintext-acme-iac-bot-iac-bot-token" {
-		t.Errorf("token store after re-mint: acme = %q, want %q", v, "plaintext-acme-iac-bot-iac-bot-token")
+	if pw := gc.passwords["acme-iac-bot"]; pw == "unknown" || len(pw) != 32 {
+		t.Errorf("robot password %q: want a new 32-character password", pw)
+	}
+	if v := ts.values["acme-iac-bot"]; v != "plaintext-acme-iac-bot-iac-bot-token" {
+		t.Errorf("token store after re-mint: acme-iac-bot = %q, want %q", v, "plaintext-acme-iac-bot-iac-bot-token")
 	}
 }
 
@@ -349,46 +386,170 @@ func TestBootstrap_FailureModes(t *testing.T) {
 	}{
 		{"ensure-org", func(g *fakeGitea) { g.failEnsureOrg = true }},
 		{"create-user", func(g *fakeGitea) { g.failCreateAdminUser = true }},
+		{"add-collaborator", func(g *fakeGitea) { g.failAddCollaborator = true }},
 		{"create-token", func(g *fakeGitea) { g.failCreateUserAccessToken = true }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newFakeGitea()
 			tc.fail(g)
-			if _, err := Bootstrap(ctx, g, newFakeTokenStore(), in); err == nil {
+			ts := newFakeTokenStore()
+			if _, err := Bootstrap(ctx, g, ts, in); err == nil {
 				t.Errorf("expected error on %s failure", tc.name)
+			}
+			if len(ts.values) != 0 {
+				t.Errorf("a failed Bootstrap stored tokens: %v", ts.values)
 			}
 		})
 	}
 }
 
-func TestRotateRobotToken(t *testing.T) {
+// TestEnsureFleetRobot: the fleet robot is created with write access to
+// the fleet repository and its token is stored under its own name; a
+// second run mints nothing.
+func TestEnsureFleetRobot(t *testing.T) {
 	ctx := context.Background()
 	gc := newFakeGitea()
 	ts := newFakeTokenStore()
 
-	// Pre-seed the user + a stale token.
-	gc.users["acme-iac-bot"] = gitea.AdminUser{Username: "acme-iac-bot"}
-	gc.tokens["acme-iac-bot/iac-bot-token"] = gitea.AccessToken{Name: TokenName, Sha1: "stale"}
-	ts.values["acme"] = "stale-store-value"
-
-	if err := RotateRobotToken(ctx, gc, ts, "acme"); err != nil {
-		t.Fatalf("RotateRobotToken: %v", err)
+	if err := EnsureFleetRobot(ctx, gc, ts, "t01.omani.works", "openova", "sovereign-regions"); err != nil {
+		t.Fatalf("EnsureFleetRobot: %v", err)
+	}
+	wantCalls := []string{
+		"DeleteAdminUser/catalyst-fleet-bot",
+		"CreateAdminUser/catalyst-fleet-bot",
+		"AddCollaborator/openova/sovereign-regions/catalyst-fleet-bot",
+		"CreateUserAccessToken/catalyst-fleet-bot/iac-bot-token as catalyst-fleet-bot",
+	}
+	if !sliceEq(gc.calls, wantCalls) {
+		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
+	}
+	if len(gc.collaborators) != 1 || gc.collaborators["openova/sovereign-regions/catalyst-fleet-bot"] != "write" {
+		t.Errorf("collaborators: got %v, want only openova/sovereign-regions/catalyst-fleet-bot with write", gc.collaborators)
+	}
+	if u := gc.users["catalyst-fleet-bot"]; u.Email != "catalyst-fleet-bot@gitea.t01.omani.works" {
+		t.Errorf("fleet robot user: got %+v", u)
+	}
+	if len(ts.values) != 1 || ts.values["catalyst-fleet-bot"] != "plaintext-catalyst-fleet-bot-iac-bot-token" {
+		t.Errorf("token store: got %v, want only catalyst-fleet-bot", ts.values)
 	}
 
-	got := ts.values["acme"]
-	if got == "" || got == "stale-store-value" {
-		t.Errorf("store value should have rotated, got %q", got)
+	gc.calls = nil
+	if err := EnsureFleetRobot(ctx, gc, ts, "t01.omani.works", "openova", "sovereign-regions"); err != nil {
+		t.Fatalf("second run: %v", err)
 	}
-	// Gitea token plaintext also rotated.
-	if gc.tokens["acme-iac-bot/iac-bot-token"].Sha1 == "stale" {
-		t.Errorf("Gitea token plaintext should have rotated")
+	if !sliceEq(gc.calls, wantCalls[1:3]) {
+		t.Errorf("second-run Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls[1:3])
+	}
+
+	for _, args := range [][3]string{{"", "openova", "sovereign-regions"}, {"t01.omani.works", "", "sovereign-regions"}, {"t01.omani.works", "openova", ""}} {
+		g := newFakeGitea()
+		if err := EnsureFleetRobot(ctx, g, newFakeTokenStore(), args[0], args[1], args[2]); err == nil || len(g.calls) != 0 {
+			t.Errorf("EnsureFleetRobot%v: error %v after Gitea calls %v; want an error before any call", args, err, g.calls)
+		}
+	}
+}
+
+// giteaAuthServer is an HTTP Gitea with Gitea's rules of authentication
+// on the routes the bootstrap uses: the administrator's token on
+// /admin/users and on the collaborators of a repository, and on
+// /users/{username}/tokens Basic auth as that user with its password only
+// (Gitea's reqBasicOrRevProxyAuth: a token cannot mint a token).
+type giteaAuthServer struct {
+	mu        sync.Mutex
+	passwords map[string]string // user → password
+	requests  []string
+}
+
+const adminToken = "admin-token"
+
+func (g *giteaAuthServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.requests = append(g.requests, r.Method+" "+r.URL.Path)
+	isAdmin := r.Header.Get("Authorization") == "token "+adminToken
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/"), "/")
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/api/v1/admin/users" && isAdmin:
+		var in struct{ Username, Password string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if _, ok := g.passwords[in.Username]; ok {
+			http.Error(w, `{"message":"user already exists"}`, http.StatusUnprocessableEntity)
+			return
+		}
+		g.passwords[in.Username] = in.Password
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"login": in.Username})
+	case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "users" && isAdmin:
+		if _, ok := g.passwords[parts[1]]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"login": parts[1]})
+	case r.Method == http.MethodDelete && len(parts) == 3 && parts[0] == "admin" && parts[1] == "users" && isAdmin:
+		if _, ok := g.passwords[parts[2]]; !ok {
+			http.NotFound(w, r)
+			return
+		}
+		delete(g.passwords, parts[2])
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPut && len(parts) == 5 && parts[0] == "repos" && parts[3] == "collaborators" && isAdmin:
+		w.WriteHeader(http.StatusNoContent)
+	case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "users" && parts[2] == "tokens":
+		user, pw, basic := r.BasicAuth()
+		if want, ok := g.passwords[parts[1]]; !basic || !ok || user != parts[1] || pw != want {
+			http.Error(w, `{"message":"auth required"}`, http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": 1, "name": TokenName, "sha1": "minted-by-" + user})
+	default:
+		http.Error(w, `{"message":"token is required"}`, http.StatusUnauthorized)
+	}
+}
+
+// TestGitea_TheRobotMintsItsTokenByBasicAuth runs EnsureFleetRobot with the
+// production client, Gitea over *gitea.Client and its administrator's
+// token, against an HTTP Gitea that refuses that token on the token route
+// of a user, as Gitea does: the robot is created with a password, mints
+// its own token by Basic auth and the token is stored; a robot that
+// exists already, with a password nobody knows, is created again first.
+func TestGitea_TheRobotMintsItsTokenByBasicAuth(t *testing.T) {
+	ctx := context.Background()
+	g := &giteaAuthServer{passwords: map[string]string{}}
+	srv := httptest.NewServer(g)
+	defer srv.Close()
+	admin := gitea.NewWithHTTP(srv.URL, adminToken, srv.Client())
+
+	// The route refuses the administrator's token: the call the bootstrap
+	// made before it minted as the robot.
+	g.passwords[FleetRobot] = "unknown"
+	if _, err := admin.CreateUserAccessToken(ctx, FleetRobot, TokenName, TokenScopes); err == nil || !strings.Contains(err.Error(), "HTTP 401") {
+		t.Fatalf("the administrator's token on /users/%s/tokens: %v, want HTTP 401", FleetRobot, err)
+	}
+
+	g.requests = nil
+	ts := newFakeTokenStore()
+	if err := EnsureFleetRobot(ctx, Gitea{Client: admin}, ts, "t01.omani.works", "openova", "sovereign-regions"); err != nil {
+		t.Fatalf("EnsureFleetRobot: %v", err)
+	}
+	want := []string{
+		"DELETE /api/v1/admin/users/catalyst-fleet-bot",
+		"POST /api/v1/admin/users",
+		"PUT /api/v1/repos/openova/sovereign-regions/collaborators/catalyst-fleet-bot",
+		"POST /api/v1/users/catalyst-fleet-bot/tokens",
+	}
+	if !sliceEq(g.requests, want) {
+		t.Errorf("requests:\n got  %v\n want %v", g.requests, want)
+	}
+	if v := ts.values[FleetRobot]; v != "minted-by-catalyst-fleet-bot" {
+		t.Errorf("stored token of %s: %q, want minted-by-catalyst-fleet-bot", FleetRobot, v)
 	}
 }
 
 // TestTeardown_RemovesTheRobotAndLeavesRepositories: Teardown deletes the
-// robot's token, the robot and the store path, in that order, and leaves
-// an `iac` repository an earlier version created where it is.
+// robot, with its token, and then the store path, and leaves an `iac`
+// repository an earlier version created where it is.
 func TestTeardown_RemovesTheRobotAndLeavesRepositories(t *testing.T) {
 	ctx := context.Background()
 	gc := newFakeGitea()
@@ -404,10 +565,7 @@ func TestTeardown_RemovesTheRobotAndLeavesRepositories(t *testing.T) {
 		t.Fatalf("Teardown: %v", err)
 	}
 
-	wantCalls := []string{
-		"DeleteUserAccessToken/acme-iac-bot/iac-bot-token",
-		"DeleteAdminUser/acme-iac-bot",
-	}
+	wantCalls := []string{"DeleteAdminUser/acme-iac-bot"}
 	if !sliceEq(gc.calls, wantCalls) {
 		t.Errorf("teardown Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
@@ -417,12 +575,57 @@ func TestTeardown_RemovesTheRobotAndLeavesRepositories(t *testing.T) {
 	if _, ok := gc.users["acme-iac-bot"]; ok {
 		t.Errorf("robot user still present after Teardown")
 	}
+	if len(gc.tokens) != 0 {
+		t.Errorf("robot tokens after Teardown: %v, want none", gc.tokens)
+	}
 	// OpenBao path deleted too, after the Gitea calls.
-	if _, ok := ts.values["acme"]; ok {
+	if _, ok := ts.values["acme-iac-bot"]; ok {
 		t.Errorf("store path should have been deleted; values=%v", ts.values)
 	}
-	if n := len(ts.calls); n == 0 || ts.calls[n-1] != "DeleteToken/acme" {
-		t.Errorf("store calls: got %v, want DeleteToken/acme last", ts.calls)
+	if n := len(ts.calls); n == 0 || ts.calls[n-1] != "DeleteToken/acme-iac-bot" {
+		t.Errorf("store calls: got %v, want DeleteToken/acme-iac-bot last", ts.calls)
+	}
+}
+
+// TestTeardown_AfterARefusedLogin: while the organization-controller has no
+// producer identity at OpenBao (no projected token, or no role
+// producer-organization-controller), Teardown returns an error that wraps
+// ErrLoginRefused, never nil, and the stored token stays, so the caller
+// keeps its finalizer; once the login works, the same Teardown removes the
+// stored token and returns nil.
+func TestTeardown_AfterARefusedLogin(t *testing.T) {
+	ctx := context.Background()
+	const path = "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-acme-iac-bot/e1"
+	for name, refused := range map[string]func(addr string) *OpenBaoStore{
+		"login refused": func(addr string) *OpenBaoStore { return newTestStore(t, addr, "workload") },
+		"no token": func(addr string) *OpenBaoStore {
+			return NewOpenBaoStore(OpenBaoConfig{Addr: addr, Role: Role, TokenFile: filepath.Join(t.TempDir(), "absent")})
+		},
+	} {
+		bao, srv := newFakeBao(t)
+		store := newTestStore(t, srv.URL, Role)
+		gc := newFakeGitea()
+		if _, err := Bootstrap(ctx, gc, store, Input{Slug: "acme", DisplayName: "ACME", SovereignFQDN: "t01.omani.works"}); err != nil {
+			t.Fatalf("%s: bootstrap precondition: %v", name, err)
+		}
+		gc.calls = nil
+		err := Teardown(ctx, gc, refused(srv.URL), "acme")
+		if !errors.Is(err, ErrLoginRefused) {
+			t.Errorf("%s: Teardown: %v, want an error that wraps ErrLoginRefused", name, err)
+		}
+		if got := bao.values[path]; len(got) != 1 {
+			t.Errorf("%s: stored token after the refused Teardown: %v, want the one version Bootstrap wrote", name, got)
+		}
+		if err := Teardown(ctx, gc, store, "acme"); err != nil {
+			t.Errorf("%s: Teardown once the login works: %v, want nil", name, err)
+		}
+		if got, ok := bao.values[path]; ok {
+			t.Errorf("%s: stored token after the second Teardown: %v, want the path gone", name, got)
+		}
+		want := []string{"DeleteAdminUser/acme-iac-bot", "DeleteAdminUser/acme-iac-bot"}
+		if !sliceEq(gc.calls, want) {
+			t.Errorf("%s: teardown Gitea calls:\n got  %v\n want %v", name, gc.calls, want)
+		}
 	}
 }
 

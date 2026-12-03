@@ -219,6 +219,6 @@ func TestStartCommerceNeedsTheGitConfiguration(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.invalid", "SOVEREIGN_FQDN": "t01.omani.works"}
 	if startCommerce(context.Background(), log, func(k string) string { return env[k] }) {
-		t.Fatal("started without CATALYST_GITEA_TOKEN")
+		t.Fatal("started without CATALYST_OPENBAO_ADDR")
 	}
 }

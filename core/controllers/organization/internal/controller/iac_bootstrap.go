@@ -25,12 +25,14 @@
 // `orgs.openova.io/iac-bootstrap` finalizer on first observation and
 // runs iacbootstrap.Teardown when the Organization is being deleted.
 // The finalizer is removed last so an interrupted teardown can resume
-// on the next reconcile.
+// on the next reconcile. A failed teardown is written to the status
+// and tried again with a wait that doubles (teardownIacBootstrap).
 
 package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -99,10 +101,37 @@ func (r *Reconciler) reconcileIacBootstrap(ctx context.Context, org *orgapi.Orga
 	}
 }
 
+// The wait after a failed teardown of the robot: 30 seconds after the
+// first failed try, doubling after each further one, at most 10 minutes.
+const (
+	teardownFirstWait = 30 * time.Second
+	teardownMaxWait   = 10 * time.Minute
+)
+
+// teardownWait is the wait after the tries-th failed try of a teardown.
+func teardownWait(tries int) time.Duration {
+	d := teardownFirstWait
+	for i := 1; i < tries && d < teardownMaxWait; i++ {
+		d *= 2
+	}
+	return min(d, teardownMaxWait)
+}
+
 // teardownIacBootstrap runs iacbootstrap.Teardown when the Organization
 // is being deleted. Returns an error that the finalizer flow can
 // inspect — non-nil means the controller-runtime requeue, nil means
 // the finalizer can be removed.
+//
+// A failed try (OpenBao refused the login, Gitea or OpenBao failed) is
+// written to the status: status.iacBootstrap counts the failed tries
+// and names the time of the next one, and the condition
+// IacRepoBootstrapped says False with reason TeardownLoginRefused or
+// TeardownFailed and the error. Until that time every call returns an
+// error at once, without a call to Gitea or OpenBao, so the finalizer
+// stays and the tries back off (30 s, doubling, at most 10 min) however
+// often the Organization is reconciled, and the deletion branch requeues
+// at that time (iacTeardownRequeue). The finalizer comes off only after a
+// Teardown that returned nil, so the stored token is never left behind.
 func (r *Reconciler) teardownIacBootstrap(ctx context.Context, org *orgapi.Organization) error {
 	if r.IacBootstrapGitea == nil || r.IacBootstrapTokens == nil {
 		// Same as the up-flow: nothing to undo if nothing was wired.
@@ -114,7 +143,84 @@ func (r *Reconciler) teardownIacBootstrap(ctx context.Context, org *orgapi.Organ
 		// trip the Teardown's slug-empty error path.
 		return fmt.Errorf("teardownIacBootstrap: spec.slug is empty on %q", org.Name)
 	}
-	return iacbootstrap.Teardown(ctx, r.IacBootstrapGitea, r.IacBootstrapTokens, org.Spec.Slug)
+	robot := org.Spec.Slug + iacbootstrap.RobotUserSuffix
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	prior := org.Status.IacBootstrap
+	if next, perr := time.Parse(time.RFC3339, prior.NextTeardownTry); perr == nil && prior.TeardownTries > 0 && now.Before(next) {
+		return fmt.Errorf("teardownIacBootstrap: the teardown of %s failed %d times, the next try is at %s: %s",
+			robot, prior.TeardownTries, prior.NextTeardownTry, prior.LastError)
+	}
+	err := iacbootstrap.Teardown(ctx, r.IacBootstrapGitea, r.IacBootstrapTokens, org.Spec.Slug)
+	if err == nil {
+		return nil
+	}
+	tries := prior.TeardownTries + 1
+	next := now.Add(teardownWait(tries)).UTC().Truncate(time.Second).Format(time.RFC3339)
+	reason := "TeardownFailed"
+	if errors.Is(err, iacbootstrap.ErrLoginRefused) {
+		reason = "TeardownLoginRefused"
+	}
+	var desired orgapi.OrganizationStatus
+	org.Status.DeepCopyInto(&desired)
+	desired.IacBootstrap = orgapi.IacBootstrapStatus{
+		State:           "Failed",
+		RobotUsername:   robot,
+		LastError:       truncate(err.Error(), 1024),
+		TeardownTries:   tries,
+		NextTeardownTry: next,
+	}
+	desired.Conditions = withIacBootstrapCondition(desired.Conditions, orgapi.Condition{
+		Type:   "IacRepoBootstrapped",
+		Status: "False",
+		Reason: reason,
+		Message: fmt.Sprintf("the teardown of %s failed %d times, the next try is at %s: %s",
+			robot, tries, next, truncate(err.Error(), 1024)),
+		LastTransitionTime: metav1.NewTime(now),
+	})
+	if serr := r.patchStatus(ctx, org, desired); serr != nil {
+		// The time of the next try in org.Status is an earlier one, already
+		// past: drop it, so that iacTeardownRequeue waits 30 s, not 1 s.
+		org.Status.IacBootstrap.NextTeardownTry = ""
+		return fmt.Errorf("%w (the status was not written: %v)", err, serr)
+	}
+	org.Status = desired
+	return err
+}
+
+// iacTeardownRequeue is the requeue of the deletion branch after
+// teardownIacBootstrap returned an error: the time left until the next
+// try that status.iacBootstrap names, at least one second; 30 seconds
+// when the status names none (it could not be written).
+func (r *Reconciler) iacTeardownRequeue(org *orgapi.Organization) time.Duration {
+	next, err := time.Parse(time.RFC3339, org.Status.IacBootstrap.NextTeardownTry)
+	if err != nil || org.Status.IacBootstrap.TeardownTries == 0 {
+		return teardownFirstWait
+	}
+	now := time.Now()
+	if r.Now != nil {
+		now = r.Now()
+	}
+	return max(next.Sub(now), time.Second)
+}
+
+// withIacBootstrapCondition returns conds with the condition of c's type
+// replaced by c, or with c appended when there is none.
+func withIacBootstrapCondition(conds []orgapi.Condition, c orgapi.Condition) []orgapi.Condition {
+	out := make([]orgapi.Condition, 0, len(conds)+1)
+	found := false
+	for _, x := range conds {
+		if x.Type == c.Type {
+			x, found = c, true
+		}
+		out = append(out, x)
+	}
+	if !found {
+		out = append(out, c)
+	}
+	return out
 }
 
 // ensureIacBootstrapFinalizer adds the finalizer if missing.

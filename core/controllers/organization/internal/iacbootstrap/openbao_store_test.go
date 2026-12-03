@@ -3,190 +3,306 @@ package iacbootstrap
 import (
 	"context"
 	"encoding/json"
-	"io"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
-// fakeBao records every request the OpenBaoStore makes so tests can
-// assert path shape + body shape + idempotency. It serves the minimal
-// KV-v2 surface (data GET/POST + metadata DELETE).
+// fakeBao serves the part of OpenBao the store uses, with the policy of a
+// producer role: login with the one role and service-account token it
+// knows, then create, update and metadata read and delete below mounted/,
+// never a read of a value. It records every request.
 type fakeBao struct {
 	mu       sync.Mutex
-	store    map[string]map[string]string // path → fields
+	jwt      string
+	values   map[string][]string // path below mounted/data/ → versions
+	deleted  map[string]string   // path → deletion_time of the current version
 	requests []string
-	// Failure-injection knobs.
-	failNext int
+	fail     bool // every request answers 500
 }
 
-func newFakeBao() *fakeBao { return &fakeBao{store: map[string]map[string]string{}} }
+const fakeClientToken = "s.minted"
 
-func (b *fakeBao) handler(t *testing.T) http.Handler {
+func newFakeBao(t *testing.T) (*fakeBao, *httptest.Server) {
+	b := &fakeBao{jwt: "sa-jwt", values: map[string][]string{}, deleted: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(b.serve))
+	t.Cleanup(srv.Close)
+	return b, srv
+}
+
+func (b *fakeBao) serve(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.requests = append(b.requests, r.Method+" "+r.URL.Path)
+	if b.fail {
+		http.Error(w, `{"errors":["injected"]}`, http.StatusInternalServerError)
+		return
+	}
+	if r.URL.Path == "/v1/auth/kubernetes/login" {
+		var in struct{ Role, JWT string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if r.Method != http.MethodPost || in.Role != Role || in.JWT != b.jwt {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]string{"client_token": fakeClientToken}})
+		return
+	}
+	if r.Header.Get("X-Vault-Token") != fakeClientToken {
+		http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+		return
+	}
+	data, isData := strings.CutPrefix(r.URL.Path, "/v1/mounted/data/")
+	meta, isMeta := strings.CutPrefix(r.URL.Path, "/v1/mounted/metadata/")
+	switch {
+	case isData && r.Method == http.MethodPost:
+		var in struct {
+			Data map[string]string `json:"data"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		b.values[data] = append(b.values[data], in.Data["token"])
+		delete(b.deleted, data)
+		w.WriteHeader(http.StatusNoContent)
+	case isMeta && r.Method == http.MethodGet:
+		vs, ok := b.values[meta]
+		if !ok {
+			http.Error(w, `{"errors":[]}`, http.StatusNotFound)
+			return
+		}
+		cur := strconv.Itoa(len(vs))
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"current_version": len(vs),
+			"versions": map[string]any{cur: map[string]any{"deletion_time": b.deleted[meta], "destroyed": false}}}})
+	case isMeta && r.Method == http.MethodDelete:
+		delete(b.values, meta)
+		w.WriteHeader(http.StatusNoContent)
+	default: // a read of a value, or any other path: the producer policy refuses it
+		http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+	}
+}
+
+func newTestStore(t *testing.T, addr, role string) *OpenBaoStore {
 	t.Helper()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		b.mu.Lock()
-		b.requests = append(b.requests, r.Method+" "+r.URL.Path)
-		if b.failNext > 0 {
-			b.failNext--
-			b.mu.Unlock()
-			w.WriteHeader(http.StatusInternalServerError)
-			_, _ = w.Write([]byte(`{"errors":["injected"]}`))
-			return
-		}
-		b.mu.Unlock()
-
-		if r.Header.Get("X-Vault-Token") == "" {
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-
-		switch {
-		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/data/"):
-			b.mu.Lock()
-			fields, ok := b.store[r.URL.Path]
-			b.mu.Unlock()
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				_, _ = w.Write([]byte(`{"errors":["not found"]}`))
-				return
-			}
-			out := map[string]any{"data": map[string]any{"data": fields}}
-			_ = json.NewEncoder(w).Encode(out)
-		case r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/data/"):
-			body, _ := io.ReadAll(r.Body)
-			var parsed struct {
-				Data map[string]string `json:"data"`
-			}
-			_ = json.Unmarshal(body, &parsed)
-			b.mu.Lock()
-			b.store[r.URL.Path] = parsed.Data
-			b.mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-		case r.Method == http.MethodDelete && strings.Contains(r.URL.Path, "/metadata/"):
-			// Translate metadata path back to the data path the store uses.
-			dataPath := strings.Replace(r.URL.Path, "/metadata/", "/data/", 1)
-			b.mu.Lock()
-			delete(b.store, dataPath)
-			b.mu.Unlock()
-			w.WriteHeader(http.StatusNoContent)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	})
+	f := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(f, []byte("sa-jwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return NewOpenBaoStore(OpenBaoConfig{Addr: addr, Role: role, TokenFile: f})
 }
 
 func TestOpenBaoStore_PutHasDelete_RoundTrip(t *testing.T) {
-	bao := newFakeBao()
-	srv := httptest.NewServer(bao.handler(t))
-	t.Cleanup(srv.Close)
-
-	store := NewOpenBaoStore(OpenBaoConfig{
-		Addr:  srv.URL,
-		Token: "test-token",
-	})
+	bao, srv := newFakeBao(t)
+	store := newTestStore(t, srv.URL, Role)
 	ctx := context.Background()
+	const path = "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-acme-iac-bot/e1"
 
-	has, err := store.HasToken(ctx, "acme")
-	if err != nil {
-		t.Fatalf("HasToken (empty): %v", err)
+	if has, err := store.HasToken(ctx, "acme-iac-bot"); err != nil || has {
+		t.Fatalf("HasToken on an empty store: %v %v, want false", has, err)
 	}
-	if has {
-		t.Errorf("HasToken: expected false on empty bao, got true")
-	}
-
-	if err := store.PutToken(ctx, "acme", "secret-plain"); err != nil {
+	if err := store.PutToken(ctx, "acme-iac-bot", "secret-plain"); err != nil {
 		t.Fatalf("PutToken: %v", err)
 	}
-
-	has, err = store.HasToken(ctx, "acme")
-	if err != nil {
-		t.Fatalf("HasToken (after put): %v", err)
+	if got := bao.values[path]; len(got) != 1 || got[0] != "secret-plain" {
+		t.Fatalf("value at mounted/data/%s: %v, want [secret-plain]", path, got)
 	}
-	if !has {
-		t.Errorf("HasToken: expected true after put, got false")
+	if has, err := store.HasToken(ctx, "acme-iac-bot"); err != nil || !has {
+		t.Fatalf("HasToken after put: %v %v, want true", has, err)
 	}
-
-	if err := store.DeleteToken(ctx, "acme"); err != nil {
+	if err := store.DeleteToken(ctx, "acme-iac-bot"); err != nil {
 		t.Fatalf("DeleteToken: %v", err)
 	}
-
-	has, err = store.HasToken(ctx, "acme")
-	if err != nil {
-		t.Fatalf("HasToken (after delete): %v", err)
+	if has, err := store.HasToken(ctx, "acme-iac-bot"); err != nil || has {
+		t.Fatalf("HasToken after delete: %v %v, want false", has, err)
 	}
-	if has {
-		t.Errorf("HasToken: expected false after delete, got true")
+	if err := store.DeleteToken(ctx, "acme-iac-bot"); err != nil {
+		t.Fatalf("DeleteToken of an absent path: %v", err)
+	}
+	login, meta, data := "POST /v1/auth/kubernetes/login", "/v1/mounted/metadata/"+path, "/v1/mounted/data/"+path
+	want := []string{login, "GET " + meta, login, "POST " + data, login, "GET " + meta, login, "DELETE " + meta, login, "GET " + meta, login, "DELETE " + meta}
+	if strings.Join(bao.requests, "\n") != strings.Join(want, "\n") {
+		t.Errorf("requests:\n got  %v\n want %v", bao.requests, want)
 	}
 }
 
-func TestOpenBaoStore_UsesCanonicalPath(t *testing.T) {
-	bao := newFakeBao()
-	srv := httptest.NewServer(bao.handler(t))
-	t.Cleanup(srv.Close)
+func TestOpenBaoStore_HasTokenIsFalseForADeletedVersion(t *testing.T) {
+	bao, srv := newFakeBao(t)
+	store := newTestStore(t, srv.URL, Role)
+	if err := store.PutToken(context.Background(), "catalyst-fleet-bot", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	bao.deleted["catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-catalyst-fleet-bot/e1"] = "2026-12-01T00:00:00Z"
+	if has, err := store.HasToken(context.Background(), "catalyst-fleet-bot"); err != nil || has {
+		t.Fatalf("HasToken with the current version deleted: %v %v, want false", has, err)
+	}
+}
 
-	store := NewOpenBaoStore(OpenBaoConfig{
-		Addr:      srv.URL,
-		Token:     "test-token",
-		MountPath: "kv",
-	})
-
-	_ = store.PutToken(context.Background(), "acme", "secret")
-	wantPath := "POST /v1/kv/data/org/acme/iac-bot-token"
-	found := false
+func TestOpenBaoStore_RefusedLoginStopsBeforeMounted(t *testing.T) {
+	bao, srv := newFakeBao(t)
+	store := newTestStore(t, srv.URL, "workload")
+	if _, err := store.HasToken(context.Background(), "acme-iac-bot"); err == nil || !strings.Contains(err.Error(), "status 403") {
+		t.Fatalf("HasToken with a refused login: %v, want a 403 error", err)
+	}
+	if err := store.PutToken(context.Background(), "acme-iac-bot", "x"); err == nil {
+		t.Fatal("PutToken with a refused login: no error")
+	}
 	for _, r := range bao.requests {
-		if r == wantPath {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Errorf("expected request %q in %v", wantPath, bao.requests)
-	}
-}
-
-func TestOpenBaoStore_RejectsMissingConfig(t *testing.T) {
-	cases := []OpenBaoConfig{
-		{Addr: ""},
-		{Addr: "http://example", Token: ""},
-	}
-	for i, c := range cases {
-		s := NewOpenBaoStore(c)
-		if _, err := s.HasToken(context.Background(), "acme"); err == nil {
-			t.Errorf("case %d: HasToken accepted %+v", i, c)
+		if strings.Contains(r, "/mounted/") {
+			t.Errorf("request %q sent after a refused login", r)
 		}
 	}
 }
 
-func TestOpenBaoStore_RejectsEmptyOrg(t *testing.T) {
-	bao := newFakeBao()
-	srv := httptest.NewServer(bao.handler(t))
-	t.Cleanup(srv.Close)
-	s := NewOpenBaoStore(OpenBaoConfig{Addr: srv.URL, Token: "x"})
-	if err := s.PutToken(context.Background(), "", "secret"); err == nil {
-		t.Errorf("PutToken accepted empty org")
+// TestOpenBaoStore_DeleteTokenAfterARefusedLogin: without a producer
+// identity at OpenBao (the login answers 403 or 400, or the pod has no
+// service-account token) the store cannot see whether a path rests there,
+// so DeleteToken returns an error that wraps ErrLoginRefused, never nil,
+// sends nothing below mounted/ and leaves the stored token in place; an
+// OpenBao that fails (500) is an error too.
+func TestOpenBaoStore_DeleteTokenAfterARefusedLogin(t *testing.T) {
+	bao, srv := newFakeBao(t)
+	ctx := context.Background()
+	const path = "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-acme-iac-bot/e1"
+	if err := newTestStore(t, srv.URL, Role).PutToken(ctx, "acme-iac-bot", "stored"); err != nil {
+		t.Fatalf("PutToken precondition: %v", err)
+	}
+	bao.requests = nil
+	noRole := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"errors":["invalid role name"]}`, http.StatusBadRequest)
+	}))
+	t.Cleanup(noRole.Close)
+	for name, store := range map[string]*OpenBaoStore{
+		"403":      newTestStore(t, srv.URL, "workload"),
+		"400":      newTestStore(t, noRole.URL, Role),
+		"no token": NewOpenBaoStore(OpenBaoConfig{Addr: srv.URL, Role: Role, TokenFile: filepath.Join(t.TempDir(), "absent")}),
+	} {
+		if err := store.DeleteToken(ctx, "acme-iac-bot"); !errors.Is(err, ErrLoginRefused) {
+			t.Errorf("%s: DeleteToken with a refused login: %v, want an error that wraps ErrLoginRefused", name, err)
+		}
+		if _, err := store.HasToken(ctx, "acme-iac-bot"); !errors.Is(err, ErrLoginRefused) {
+			t.Errorf("%s: HasToken with a refused login: %v, want ErrLoginRefused", name, err)
+		}
+	}
+	for _, r := range bao.requests {
+		if strings.Contains(r, "/mounted/") {
+			t.Errorf("request %q sent after a refused login", r)
+		}
+	}
+	if got := bao.values[path]; len(got) != 1 || got[0] != "stored" {
+		t.Errorf("value at mounted/data/%s after the refused deletions: %v, want [stored]", path, got)
+	}
+	bao.fail = true
+	if err := newTestStore(t, srv.URL, Role).DeleteToken(ctx, "acme-iac-bot"); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("DeleteToken with OpenBao answering 500: %v, want a 500 error", err)
 	}
 }
 
-func TestOpenBaoStore_RejectsEmptyPlaintext(t *testing.T) {
-	bao := newFakeBao()
-	srv := httptest.NewServer(bao.handler(t))
-	t.Cleanup(srv.Close)
-	s := NewOpenBaoStore(OpenBaoConfig{Addr: srv.URL, Token: "x"})
-	if err := s.PutToken(context.Background(), "acme", ""); err == nil {
-		t.Errorf("PutToken accepted empty plaintext")
+func TestOpenBaoStore_RefusesBadInput(t *testing.T) {
+	bao, srv := newFakeBao(t)
+	ctx := context.Background()
+	for _, robot := range []string{"", "Acme-iac-bot", "acme/iac-bot", "../acme", "acme iac"} {
+		if err := newTestStore(t, srv.URL, Role).PutToken(ctx, robot, "x"); err == nil {
+			t.Errorf("PutToken accepted robot %q", robot)
+		}
+	}
+	if err := newTestStore(t, srv.URL, Role).PutToken(ctx, "acme-iac-bot", ""); err == nil {
+		t.Error("PutToken accepted an empty plaintext")
+	}
+	for i, cfg := range []OpenBaoConfig{{Role: Role, TokenFile: "/x"}, {Addr: srv.URL, TokenFile: "/x"}, {Addr: srv.URL, Role: Role}} {
+		if _, err := NewOpenBaoStore(cfg).HasToken(ctx, "acme-iac-bot"); err == nil {
+			t.Errorf("config %d: HasToken accepted %+v", i, cfg)
+		}
+	}
+	if len(bao.requests) != 0 {
+		t.Errorf("requests sent for bad input: %v", bao.requests)
+	}
+	missing := NewOpenBaoStore(OpenBaoConfig{Addr: srv.URL, Role: Role, TokenFile: filepath.Join(t.TempDir(), "absent")})
+	if _, err := missing.HasToken(ctx, "acme-iac-bot"); err == nil {
+		t.Error("HasToken without the service-account token file: no error")
 	}
 }
 
 func TestOpenBaoStore_PropagatesUpstreamError(t *testing.T) {
-	bao := newFakeBao()
-	bao.failNext = 99 // every request fails
-	srv := httptest.NewServer(bao.handler(t))
-	t.Cleanup(srv.Close)
-	s := NewOpenBaoStore(OpenBaoConfig{Addr: srv.URL, Token: "x"})
-	if err := s.PutToken(context.Background(), "acme", "secret"); err == nil {
-		t.Errorf("PutToken should surface upstream 500")
+	bao, srv := newFakeBao(t)
+	bao.fail = true
+	store := newTestStore(t, srv.URL, Role)
+	if err := store.PutToken(context.Background(), "acme-iac-bot", "secret"); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("PutToken with OpenBao answering 500: %v, want a 500 error", err)
+	}
+}
+
+// bpOpenbaoValues is platform/openbao/chart/values.yaml, read from the
+// repository root.
+const bpOpenbaoValues = "../../../../../platform/openbao/chart/values.yaml"
+
+// globMatch is the matching of an OpenBao policy path: "+" stands for one
+// segment, and a "*" at the end for any rest; every other byte is literal.
+func globMatch(pattern, path string) bool {
+	prefix, star := strings.CutSuffix(pattern, "*")
+	ps, ss := strings.Split(prefix, "/"), strings.Split(path, "/")
+	if len(ss) < len(ps) || (!star && len(ss) != len(ps)) {
+		return false
+	}
+	last := len(ps) - 1
+	for i := 0; i < last; i++ {
+		if ps[i] != "+" && ps[i] != ss[i] {
+			return false
+		}
+	}
+	if star {
+		// the rest of the path after the pattern's last prefix is free
+		return strings.HasPrefix(ss[last], ps[last])
+	}
+	return ps[last] == "+" || ps[last] == ss[last]
+}
+
+// TestRoleIsAProducerOfBpOpenbao: the role the store logs in as is declared in
+// bp-openbao, so the login is not refused on a Sovereign. The value
+// `producers` has exactly one entry whose role, producer-<name>, is Role; its
+// paths are exactly the one pattern of the robot tokens, and that pattern
+// holds the path of every robot the controller writes, reads and deletes.
+func TestRoleIsAProducerOfBpOpenbao(t *testing.T) {
+	raw, err := os.ReadFile(bpOpenbaoValues)
+	if err != nil {
+		t.Fatalf("read %s: %v", bpOpenbaoValues, err)
+	}
+	var values struct {
+		Producers []struct {
+			Name  string   `json:"name"`
+			Paths []string `json:"paths"`
+		} `json:"producers"`
+	}
+	if err := yaml.Unmarshal(raw, &values); err != nil {
+		t.Fatalf("parse %s: %v", bpOpenbaoValues, err)
+	}
+	var paths [][]string
+	for _, p := range values.Producers {
+		if "producer-"+p.Name == Role {
+			paths = append(paths, p.Paths)
+		}
+	}
+	if len(paths) != 1 {
+		t.Fatalf("%s: %d entries of producers have the role %s, want 1", bpOpenbaoValues, len(paths), Role)
+	}
+	want := []string{"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"}
+	if !reflect.DeepEqual(paths[0], want) {
+		t.Errorf("paths of %s = %q, want %q: the robot tokens and nothing else", Role, paths[0], want)
+	}
+	for _, robot := range []string{"acme" + RobotUserSuffix, FleetRobot} {
+		if !globMatch(want[0], RobotTokenPath(robot)) {
+			t.Errorf("RobotTokenPath(%q) = %q lies outside %q", robot, RobotTokenPath(robot), want[0])
+		}
+	}
+	for _, other := range []string{"catalyst-system/sa/catalyst-api-cutover-driver/model-key-x/e1", "acme/sa/catalyst-api-cutover-driver/gitea-robot-acme-iac-bot/e1", "catalyst-system/shared/gitea-robot-acme-iac-bot/e1"} {
+		if globMatch(want[0], other) {
+			t.Errorf("the pattern %q holds %q, which is no robot token", want[0], other)
+		}
 	}
 }

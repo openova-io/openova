@@ -43,7 +43,7 @@ func TestSettableKitKeysRefusesAKeyOutsideTheKit(t *testing.T) {
 }
 
 func TestNewKitKeysRoute(t *testing.T) {
-	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.invalid:3000", "CATALYST_GITEA_TOKEN": "t", "SOVEREIGN_FQDN": " sov.example.test "}
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.invalid:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.invalid:8200", "SOVEREIGN_FQDN": " sov.example.test "}
 	route := newKitKeysRoute(slog.Default(), func(k string) string { return env[k] })
 	if route.Git == nil || route.FQDN != "sov.example.test" {
 		t.Fatalf("configured: Git %v, FQDN %q", route.Git, route.FQDN)
@@ -53,8 +53,8 @@ func TestNewKitKeysRoute(t *testing.T) {
 	if err != nil || want == nil || !reflect.DeepEqual(provisioner.SettableKitKeys, want) {
 		t.Fatalf("provisioner.SettableKitKeys = %#v, want the settable list %#v (err %v)", provisioner.SettableKitKeys, want, err)
 	}
-	delete(env, "CATALYST_GITEA_TOKEN")
+	delete(env, "CATALYST_OPENBAO_ADDR")
 	if route := newKitKeysRoute(slog.Default(), func(k string) string { return env[k] }); route.Git != nil {
-		t.Fatalf("without a token the route has Git %v, want none", route.Git)
+		t.Fatalf("without the OpenBao address the route has Git %v, want none", route.Git)
 	}
 }

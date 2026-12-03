@@ -142,7 +142,8 @@ func TestIntentCacheGetAndWatch(t *testing.T) {
 }
 
 func TestIntentGitConfig(t *testing.T) {
-	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_GITEA_TOKEN": "tok", "SOVEREIGN_FQDN": "t1.example.invalid"}
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200",
+		"CATALYST_GITEA_TOKEN": "shared", "SOVEREIGN_FQDN": "t1.example.invalid"}
 	cfg, err := intentGitConfig(func(k string) string { return env[k] })
 	if err != nil {
 		t.Fatal(err)
@@ -150,10 +151,12 @@ func TestIntentGitConfig(t *testing.T) {
 	if cfg.BaseURL != "http://gitea.gitea.svc:3000" || cfg.RobotDomain != "robots.t1.example.invalid" {
 		t.Fatalf("config %+v", cfg)
 	}
-	if tok, err := cfg.Tokens.Token(context.Background(), "acme-iac-bot"); err != nil || tok != "tok" {
-		t.Fatalf("token %q %v", tok, err)
+	// CTL-126: the token of each robot comes from OpenBao, never the shared token.
+	src, ok := cfg.Tokens.(*intent.RobotTokens)
+	if !ok || src.Addr != "http://openbao.openbao.svc:8200" || src.TokenFile != intent.RobotTokenFile {
+		t.Fatalf("token source %#v, want intent.RobotTokens on http://openbao.openbao.svc:8200", cfg.Tokens)
 	}
-	for _, k := range []string{"CATALYST_GITEA_URL", "CATALYST_GITEA_TOKEN", "SOVEREIGN_FQDN"} {
+	for _, k := range []string{"CATALYST_GITEA_URL", "CATALYST_OPENBAO_ADDR", "SOVEREIGN_FQDN"} {
 		saved := env[k]
 		env[k] = ""
 		if _, err := intentGitConfig(func(k string) string { return env[k] }); err == nil {
@@ -165,7 +168,7 @@ func TestIntentGitConfig(t *testing.T) {
 
 func TestNewIntentDeps(t *testing.T) {
 	f, _, _ := intentTestFactory(t)
-	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_GITEA_TOKEN": "tok", "SOVEREIGN_FQDN": "t1.example.invalid"}
+	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.gitea.svc:3000", "CATALYST_OPENBAO_ADDR": "http://openbao.openbao.svc:8200", "SOVEREIGN_FQDN": "t1.example.invalid"}
 	getenv := func(k string) string { return env[k] }
 	d, err := newIntentDeps(f, "c1", getenv)
 	if err != nil {

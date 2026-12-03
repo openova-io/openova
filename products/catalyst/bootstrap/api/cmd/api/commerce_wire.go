@@ -36,7 +36,7 @@ const (
 // startCommerce adopts the default offer at start-up (registerPublicCommerce
 // calls it once, when main() builds the router): in the background it calls
 // intent.EnsureOffer until the fleet repository holds an offer, with the
-// commit library of package intent (CATALYST_GITEA_URL, CATALYST_GITEA_TOKEN
+// commit library of package intent (CATALYST_GITEA_URL, CATALYST_OPENBAO_ADDR
 // and SOVEREIGN_FQDN). Without that configuration it logs why, starts nothing
 // and returns false. It never delays the API. getenv reads the environment
 // (os.Getenv in production).

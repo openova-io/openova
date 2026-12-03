@@ -32,7 +32,7 @@ func startCompliance(ctx context.Context, log *slog.Logger, agg starter, getenv 
 }
 
 // alignPolicyFilesFromEnv builds the commit library from the configuration
-// of package intent (CATALYST_GITEA_URL, CATALYST_GITEA_TOKEN and
+// of package intent (CATALYST_GITEA_URL, CATALYST_OPENBAO_ADDR and
 // SOVEREIGN_FQDN) and aligns the policy files. A missing setting is logged
 // and returned, and nothing is called.
 func alignPolicyFilesFromEnv(ctx context.Context, log *slog.Logger, getenv func(string) string) (gitwrite.Result, error) {

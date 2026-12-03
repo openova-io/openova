@@ -334,6 +334,15 @@ stateKey:
 #   binding       the Jobs of bp-object-bucket (platform/object-bucket), which
 #                 run in the SeaweedFS namespace: the binding of each
 #                 object-storage Context, in the consumer's namespace (SVC-270).
+#   organization-controller
+#                 the service account of the organization-controller
+#                 Deployment (products/catalyst/chart, controllers): the Gitea
+#                 token of each robot it creates, <slug>-iac-bot and
+#                 catalyst-fleet-bot, at gitea-robot-<robot>/e1 below the
+#                 subtree of catalyst-api, which reads it there with policy
+#                 workload (CTL-126). The Organization's slug comes first in
+#                 the robot's name, so gitea-robot-* is the narrowest pattern
+#                 of the grammar that holds both.
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -355,6 +364,11 @@ producers:
     namespace: seaweedfs
     paths:
       - "+/shared/binding-*"
+  - name: organization-controller
+    serviceAccount: catalyst-organization-controller
+    namespace: catalyst-system
+    paths:
+      - "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot
