@@ -228,7 +228,7 @@ epics:
 - id: SOV-700
   title: 'EPIC: Day-2 with the parent switched off'
   wave: W1b
-  packages: [SOV-725, SOV-726, SOV-723, SOV-750, SOV-760, SOV-761, SOV-724, SOV-765, SOV-720, SOV-740, SOV-710, SOV-730]
+  packages: [SOV-725, SOV-726, SOV-723, SOV-750, SOV-760, SOV-761, SOV-724, SOV-720, SOV-765, SOV-740, SOV-710, SOV-730]
 - id: SOV-800
   title: 'EPIC: Mothership mode and the child walk'
   wave: W1b
@@ -26986,7 +26986,7 @@ packages:
   wave: W1c
   size: M
   lane: CONTROL
-  depends_on: [CTL-162, SEC-190, SEC-192]
+  depends_on: [NET-131, SEC-290, CTL-162, SEC-190, SEC-192]
   after: []
   touches:
   - core/controllers/organization/cmd/main.go
