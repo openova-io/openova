@@ -20837,7 +20837,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: The mesh check and the transit-encryption script read their evidence from objects and metrics that the suite's service account can read. Neither runs a command inside an agent pod. A self run can then assert both. The exact source is unsettled and is fixed in the ticket from the census of NET-060.
+  delivers: Mesh and encryption evidence without exec.
 - id: NET-131
   title: Mesh layer from Git with the shared authority
   area: NET
