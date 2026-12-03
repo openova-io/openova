@@ -94,7 +94,28 @@ git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
 [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
 git -C "$src" checkout -q --detach "origin/$base_ref"
 base_sha="$(git -C "$src" rev-parse HEAD)"
-if ! git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
+# GitHub's own merge commit of the pull request (refs/pull/<n>/merge), when it merges the head
+# into this base: a workflow that fetches github.sha from origin (conformance-local's decide
+# step: "git fetch origin $BASE_SHA $MERGE_SHA") finds it on GitHub; a merge made here is
+# "not our ref" there, and the install failed in 18 ms (9503, 9507). Otherwise the merge is
+# made here, as before.
+# GitHub's merge ref follows main only when GitHub computes it again (measured: 9503's merged
+# a main of an hour before); a GitHub Actions run tests that ref as it is too. So it is taken
+# when it merges this head into a commit of main; base_sha is then its first parent.
+gh_merge=""
+if git -C "$src" fetch -q origin "+refs/pull/$pr/merge:refs/remotes/pr-merge" 2> /dev/null; then
+  m="$(git -C "$src" rev-parse refs/remotes/pr-merge)"
+  p1="$(git -C "$src" rev-parse "$m^1" 2> /dev/null)"
+  if [ "$(git -C "$src" rev-parse "$m^2" 2> /dev/null)" = "$head_sha" ] && [ -n "$p1" ] \
+    && git -C "$src" merge-base --is-ancestor "$p1" "origin/$base_ref"; then
+    gh_merge="$m"
+  fi
+fi
+if [ -n "$gh_merge" ]; then
+  base_sha="$p1"
+  git -C "$src" checkout -q --detach "$gh_merge"
+  log "GitHub's merge commit $gh_merge of $head_sha into $base_sha is checked out"
+elif ! git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
   merge -q --no-ff -m "Merge $head_sha into $base_sha" "$head_sha" > "$run/merge.log" 2>&1; then
   # GitHub runs no pull_request workflow on a head that conflicts with its base either: no
   # status is written; the next head (a rebase) gets its run.
