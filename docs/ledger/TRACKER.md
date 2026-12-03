@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T16:15:04Z` |
+| Last refreshed | `2026-12-03T16:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9183](https://github.com/openova-io/openova/issues/9183) | SVC-275 Platform buckets: one kit instance of bp-object-bucket | Other |
 | [#9186](https://github.com/openova-io/openova/issues/9186) | SEC-256 The birth Job's variable for the peer role carries no name the secret po | Other |
 | [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
 | [#9196](https://github.com/openova-io/openova/issues/9196) | SEC-235 Roll-out: platform/powerdns | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9510](https://github.com/openova-io/openova/issues/9510) | AIP-159 The workspace Pod passes the baseline pod-security level | Other |
 | [#9513](https://github.com/openova-io/openova/issues/9513) | CTL-224 Batch D3: ad-hoc schedules from Git | Other |
 | [#9521](https://github.com/openova-io/openova/issues/9521) | CTL-190 Batch B2: suspend, resume and overage by commit | Other |
+| [#9528](https://github.com/openova-io/openova/issues/9528) | CTL-260 Controllers' Git writes onto the library | Other |
 
 ---
 
@@ -307,8 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T16:29 | [#9530](https://github.com/openova-io/openova/pull/9530) | #7087 | docs(ledger): plan update |
+| 2026-12-03T16:21 | [#9527](https://github.com/openova-io/openova/pull/9527) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:34 | [#9526](https://github.com/openova-io/openova/pull/9526) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:15 | [#9525](https://github.com/openova-io/openova/pull/9525) | #7087 | docs(ledger): plan update |
+| 2026-12-03T16:18 | [#9524](https://github.com/openova-io/openova/pull/9524) | #9469 | fix(kit): the kit core becomes Ready within the install's li |
 | 2026-12-03T14:30 | [#9523](https://github.com/openova-io/openova/pull/9523) | #7087 | docs(ledger): plan update |
 | 2026-12-03T14:51 | [#9522](https://github.com/openova-io/openova/pull/9522) | #9521 | refactor(api): suspend, resume and overage by commit (CTL-19 |
 | 2026-12-03T14:10 | [#9520](https://github.com/openova-io/openova/pull/9520) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-03T08:28 | [#9475](https://github.com/openova-io/openova/pull/9475) | #9472 | refactor(gitea): the admin credential is a seeded value of t |
 | 2026-12-03T13:23 | [#9474](https://github.com/openova-io/openova/pull/9474) | #9442 | feat(model-gateway): kit slots 81a and 81 install bp-model-g |
 | 2026-12-03T09:55 | [#9473](https://github.com/openova-io/openova/pull/9473) | #9468 | refactor(api): the Application routes commit their intent to |
-| 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
-| 2026-12-02T10:27 | [#9470](https://github.com/openova-io/openova/pull/9470) | #9383 | refactor(flux): ten-minute safety interval with a one-minute |
-| 2026-12-03T08:29 | [#9469](https://github.com/openova-io/openova/pull/9469) | #9459 | fix(local-pack): the platform API starts in the pre-merge in |
 
 ---
 
