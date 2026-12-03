@@ -17200,7 +17200,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SEC-223]
-  after: [FND-011, FND-095, FND-096, FND-099, FND-156, FND-182, FND-183, FND-184, FND-193, FND-203, CLD-023, CLD-030, CLD-106, CLD-113, CLD-114, CLD-131, CLD-132, CLD-133, SOV-035, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-183, SOV-310, SOV-322, SOV-323, SOV-342, SEC-061, SEC-095, SEC-096, SEC-105, SEC-153, SEC-154, SEC-181, SEC-213, SEC-214, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-244, SEC-249, SEC-253, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-011, NET-020, NET-032, NET-040, NET-080, NET-081, NET-102, NET-110, NET-131, NET-133, NET-170, NET-185, NET-195, NET-212, NET-213, NET-221, NET-222, NET-226, NET-227, SVC-040, SVC-041, SVC-130, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-205, SVC-220, SVC-260, SVC-270, SVC-360, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-172, CTL-174, CTL-320, CTL-333, CTL-347, CTL-620, CTL-801, CTL-815, CMP-020, CMP-032, CMP-042, CMP-061, CMP-066, CMP-075, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, BSS-141, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-201, INF-060, INF-135, INF-160, ACC-102, PRD-201, PRD-304]
+  after: [FND-011, FND-095, FND-096, FND-099, FND-156, FND-182, FND-183, FND-184, FND-193, FND-203, CLD-023, CLD-030, CLD-106, CLD-113, CLD-114, CLD-131, CLD-132, CLD-133, SOV-035, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-183, SOV-310, SOV-322, SOV-323, SOV-342, SEC-061, SEC-095, SEC-096, SEC-105, SEC-153, SEC-154, SEC-181, SEC-213, SEC-214, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-244, SEC-249, SEC-253, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-011, NET-020, NET-032, NET-040, NET-080, NET-081, NET-102, NET-110, NET-131, NET-133, NET-170, NET-185, NET-195, NET-212, NET-213, NET-221, NET-222, NET-226, NET-227, SVC-040, SVC-041, SVC-130, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-205, SVC-220, SVC-260, SVC-270, SVC-360, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-172, CTL-174, CTL-176, CTL-320, CTL-333, CTL-347, CTL-620, CTL-801, CTL-815, CMP-020, CMP-032, CMP-042, CMP-061, CMP-066, CMP-075, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, BSS-141, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-201, INF-060, INF-135, INF-160, ACC-102, PRD-201, PRD-304]
   touches:
   - products/catalyst/chart/**
   - products/catalyst/bootstrap/api/internal/secretfile/
@@ -17394,7 +17394,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-196, SEC-197, SEC-228]
-  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-310, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172, AIP-270, INF-160, INF-410, ACC-105]
+  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-310, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/**
@@ -18214,7 +18214,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-225, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172, CTL-174, AIP-270, INF-160, INF-410, ACC-105]
+  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-225, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172, CTL-174, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -18891,7 +18891,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-213, SEC-231, SEC-280]
-  after: [FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SEC-010, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-250, SEC-253, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-130, CTL-172, AIP-270, INF-160, INF-410, ACC-105]
+  after: [FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SEC-010, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-250, SEC-253, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-130, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/values.yaml
   - platform/openbao/chart/templates/_config.tpl
@@ -18931,7 +18931,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-290]
-  after: [FND-011, FND-095, FND-183, FND-184, FND-193, CLD-023, CLD-030, SOV-138, SOV-143, SOV-151, SOV-155, SOV-161, SOV-162, SOV-163, SOV-183, SOV-310, SOV-322, SOV-323, SOV-336, SEC-060, SEC-061, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-081, NET-133, NET-187, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-090, SVC-130, SVC-135, SVC-136, SVC-220, CTL-041, CTL-130, CTL-172, CTL-174, CTL-333, CTL-801, CMP-067, BSS-124, AIP-040, AIP-109]
+  after: [FND-011, FND-095, FND-183, FND-184, FND-193, CLD-023, CLD-030, SOV-138, SOV-143, SOV-151, SOV-155, SOV-161, SOV-162, SOV-163, SOV-183, SOV-310, SOV-322, SOV-323, SOV-336, SEC-060, SEC-061, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-081, NET-133, NET-187, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-090, SVC-130, SVC-135, SVC-136, SVC-220, CTL-041, CTL-130, CTL-172, CTL-174, CTL-176, CTL-333, CTL-801, CMP-067, BSS-124, AIP-040, AIP-109]
   touches:
   - platform/cnpg-pair/chart/Chart.yaml
   - platform/cnpg-pair/chart/values.yaml
@@ -19046,7 +19046,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172, CTL-174, AIP-270, INF-410]
+  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172, CTL-174, CTL-176, AIP-270, INF-410]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
@@ -21923,7 +21923,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-184, SOV-310]
-  after: [FND-011, FND-182, CLD-023, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-342, SEC-060, SEC-153, SEC-154, SEC-235, SEC-239, NET-187, SVC-040, SVC-041, SVC-130, SVC-136, SVC-220, CTL-041, CTL-172, CTL-174, CTL-620, AIP-201, INF-060]
+  after: [FND-011, FND-182, CLD-023, CLD-131, CLD-132, CLD-133, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-342, SEC-060, SEC-153, SEC-154, SEC-235, SEC-239, NET-187, SVC-040, SVC-041, SVC-130, SVC-136, SVC-220, CTL-041, CTL-172, CTL-174, CTL-176, CTL-620, AIP-201, INF-060]
   touches:
   - platform/powerdns/chart/templates/geo-failover-configmap.yaml
   - platform/powerdns/chart/templates/zone-bootstrap-job.yaml
@@ -25882,7 +25882,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [FND-038, SVC-300, SVC-315]
-  after: [FND-011, FND-183, SEC-231, NET-222, NET-227, CTL-172]
+  after: [FND-011, FND-183, SEC-231, NET-222, NET-227, CTL-172, CTL-176]
   touches:
   - platform/_capabilities/postgres.yaml
   - platform/postgres/blueprint.yaml
@@ -27514,25 +27514,64 @@ packages:
   epic: null
   type: delete
   wave: W1c
-  size: S
+  size: M
   lane: CHARTS
   depends_on: [CTL-174]
   after: []
-  touches: []
+  touches:
+  - platform/cnpg-pair/chart/templates/application-cr.yaml
+  - platform/cnpg-pair/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/cnpg-pair/chart/values.yaml
+  - platform/gitea/chart/templates/application-cr.yaml
+  - platform/gitea/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/gitea/chart/values.yaml
+  - platform/grafana/chart/templates/application-cr.yaml
+  - platform/grafana/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/grafana/chart/values.yaml
+  - platform/guacamole/chart/templates/application-cr.yaml
+  - platform/guacamole/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/guacamole/chart/values.yaml
+  - platform/harbor/chart/templates/application-cr.yaml
+  - platform/harbor/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/harbor/chart/values.yaml
+  - platform/keycloak/chart/templates/application-cr.yaml
+  - platform/keycloak/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/keycloak/chart/values.yaml
+  - platform/newapi/chart/templates/application-cr.yaml
+  - platform/newapi/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/newapi/chart/values.yaml
+  - platform/openbao/chart/templates/application-cr.yaml
+  - platform/openbao/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/openbao/chart/values.yaml
+  - platform/postgres/chart/templates/application-cr.yaml
+  - platform/postgres/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/postgres/chart/values.yaml
+  - platform/powerdns/chart/templates/application-cr.yaml
+  - platform/powerdns/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/powerdns/chart/values.yaml
+  - platform/valkey/chart/templates/application-cr.yaml
+  - platform/valkey/chart/tests/bootstrap-owned-intent-render.sh
+  - platform/valkey/chart/values.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "git grep -lF 'lookup \"apps.openova.io/v1\" \"Application\"' -- platform products | wc -l"
+    expect: "11"
+  acceptance:
+  - id: A1
+    run: "if git grep -n -F 'lookup \"apps.openova.io/v1\" \"Application\"' -- platform products; then false; else test $? = 1; fi"
+  - id: A2
+    run: "set -o pipefail && . scripts/lib/helm-dep-repos.sh && for c in cnpg-pair gitea grafana guacamole harbor keycloak newapi openbao postgres powerdns valkey; do t=\"platform/$c/chart/tests/bootstrap-owned-intent-render.sh\"; grep -q -F 'no template reads the live Application back' \"$t\" || exit 1; add_dep_repos \"platform/$c/chart\" || exit 1; bash scripts/helm-dep.sh build \"platform/$c/chart\" > /dev/null || exit 1; bash \"$t\" > /dev/null || exit 1; done"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: No chart reads the live Application at render time
+  delivers: 'No chart reads the live Application at render time: each of the eleven platform charts that seeds its own Application renders spec.placement and spec.regions, each field on its own, from bootstrapOwned.intent (the placement committed to Git that its kit slot passes in) when it is set and not empty, else from the seed.'
 - id: CTL-178
   title: Lock stage applications to deny
   area: CTL
@@ -27655,7 +27694,7 @@ packages:
   - id: A1
     run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/intent/ && go test -count=1 ./internal/intent/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestEnvironmentPath|TestVClusterReadyReadsTheConditionReady|TestOrganizationEnvironmentIsTheObjectTheControllerCreated|TestCommitOrganizationEnvironmentCommitsTheFileOnceTheVClusterIsReady|TestCommitOrganizationEnvironmentRefusesWhatTheSchemaRefuses|TestCommitControlPlaneCommitsEachAbsentFile|TestAdoptEnvironmentsRecordsWhatRunsWithoutOwnerReference|TestDeleteOrganizationDeletesTheFilesOfItsEnvironments)$' -v ./internal/intent/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 8"
   - id: A2
-    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/handler/ ./cmd/api/ && go test -count=1 ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestRenderSpineApplicationCR_ContractShape|TestRenderSpineApplicationCR_StampsRequiredConfig|TestSpinePlacementMode_SingleVsMultiRegion|TestSpineEnvRegionCode_CRDPatternValid|TestSpineEnvProvider_FoldsToEnum|TestSpineEnvironmentRef_SluggedRFC1123|TestSpineRegions_PrefersRegionsThenSingle|TestPresentSpineHRs_OnlyExistingSpine|TestEnrollSpineApplications_StampsOneCRPerPresentHR|TestSpineControlPlaneObjects_OrgAndMultiRegionEnv|TestSpineEnvRegionCode_AdjacentRegionsCollide|TestSpineEnvironment_DistinctRegionCodes|TestRenderSpineApplicationCR_EnvOwnerRefWiredOnlyWhenUIDKnown|TestEnrollSpineUntilOwned_WritesNoOrganizationOrEnvironment|TestControlPlaneIntent_FromTheSovereignsOwnRecord|TestDRCapableSpineRoster_MatchesEPICSet|TestShouldStartupSpineReconcile_Guards)$' -v ./internal/handler/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 17 && m=\"$(NO_COLOR=1 go test -count=1 -run '^(TestEnvironmentIntentCommitsTheControlPlaneAdoptsThenCommitsTheReadyOrganizations|TestEnvironmentIntentGoesOnWithoutAControlPlane|TestEnvironmentIntentTriesAgainThenCommitsOnTheNextEvent)$' -v ./cmd/api/ | grep -c '^--- PASS: Test')\" && test \"$m\" = 3"
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/handler/ ./cmd/api/ && go test -count=1 ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestRenderSpineApplicationCR_ContractShape|TestRenderSpineApplicationCR_StampsRequiredConfig|TestSpinePlacementMode_SingleVsMultiRegion|TestSpineEnvRegionCode_CRDPatternValid|TestSpineEnvProvider_FoldsToEnum|TestSpineEnvironmentRef_SluggedRFC1123|TestSpineRegions_PrefersRegionsThenSingle|TestPresentSpineHRs_OnlyExistingSpine|TestEnrollSpineApplications_StampsOneCRPerPresentHR|TestSpineControlPlaneObjects_OrgAndMultiRegionEnv|TestSpineEnvRegionCode_AdjacentRegionsCollide|TestSpineEnvironment_DistinctRegionCodes|TestRenderSpineApplicationCR_EnvOwnerRefWiredOnlyWhenUIDKnown|TestEnrollSpineUntilOwned_WritesNoOrganizationOrEnvironment|TestControlPlaneIntent_FromTheSovereignsOwnRecord|TestDRCapableSpineRoster_MatchesEPICSet|TestShouldStartupSpineReconcile_Guards)$' -v ./internal/handler/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 17 && m=\"$(NO_COLOR=1 go test -count=1 -run '^(TestEnvironmentIntentCommitsTheControlPlaneAdoptsThenCommitsTheReadyOrganizations|TestEnvironmentIntentGoesOnWithoutAControlPlane|TestEnvironmentIntentTriesAgainThenCommitsOnTheNextEvent|TestEnvironmentIntentCommitsTheControlPlaneWithTheSovereignsProvider|TestEnvironmentIntentCommitsNoControlPlaneEnvironmentWithoutAProvider|TestSetK8sCacheStartsTheEnvironmentWriter)$' -v ./cmd/api/ | grep -c '^--- PASS: Test')\" && test \"$m\" = 6"
   - id: A3
     run: "set -o pipefail && test ! -e core/controllers/organization/internal/controller/environment_ensure.go && ! git grep -q -E 'ensureEnvironment\\(|EnvRegionBuildingBlock' -- core/controllers/organization && cd core/controllers && go vet ./organization/... && go test -count=1 ./organization/... && n=\"$(NO_COLOR=1 go test -count=1 -run '^TestReconcile_ReadyVClusterWritesNoEnvironment$' -v ./organization/internal/controller/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 1"
   - id: A4
@@ -27665,9 +27704,9 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: 'Flux applies every Environment object from clusters/<fqdn>/intent/environments/<name>.yaml of the fleet repository, which only package intent of catalyst-api writes (ADR-0039): the API commits the Environment of an Organization when its informer sees the vCluster ready, only when neither the file nor the object exists and with no owner reference, commits the Sovereign''s own control-plane Organization and Environment at start-up and adopts every live Environment without a file; the organization-controller and the parent Sovereign write no Environment; deleting an Organization''s file deletes the files of its Environments in the same commit; contract C4 makes the folder unconditional; and the unused field EnvRegionBuildingBlock of the Organization reconciler is deleted with its comment.'
+  delivers: 'Flux applies every Environment object from clusters/<fqdn>/intent/environments/<name>.yaml of the fleet repository, which only package intent of catalyst-api writes (ADR-0039): the API commits the Environment of an Organization when its informer sees the vCluster ready, only when neither the file nor the object exists and with no owner reference, commits the Sovereign''s own control-plane Organization and Environment at start-up, the Environment with the provider of each region''s own record or else CLOUD_PROVIDER and not at all without one, and adopts every live Environment without a file; the organization-controller and the parent Sovereign write no Environment; deleting an Organization''s file deletes the files of its Environments in the same commit; contract C4 makes the folder unconditional; and the unused field EnvRegionBuildingBlock of the Organization reconciler is deleted with its comment.'
 - id: CTL-190
   title: 'Batch B2: suspend, resume and overage by commit'
   area: CTL
@@ -29982,7 +30021,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [CTL-800, CTL-802]
-  after: [FND-011, FND-183, SEC-231, NET-071, SVC-040, SVC-041, SVC-135, CTL-020, CTL-172, CTL-340, CTL-345, CTL-347, CTL-350, CTL-360, CTL-420, CMP-045, CMP-111, BSS-040, AIP-111, INF-040, ACC-103]
+  after: [FND-011, FND-183, SEC-231, NET-071, SVC-040, SVC-041, SVC-135, CTL-020, CTL-172, CTL-176, CTL-340, CTL-345, CTL-347, CTL-350, CTL-360, CTL-420, CMP-045, CMP-111, BSS-040, AIP-111, INF-040, ACC-103]
   touches:
   - platform/cnpg-pair/chart/templates/dr-promoter.yaml
   - platform/cnpg-pair/chart/templates/dr-failback.yaml
@@ -36637,7 +36676,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [AIP-183]
-  after: [FND-011, FND-024, FND-063, FND-193, NET-222, NET-227, CTL-172, AIP-070, AIP-155, AIP-156, AIP-157, AIP-158]
+  after: [FND-011, FND-024, FND-063, FND-193, NET-222, NET-227, CTL-172, CTL-176, AIP-070, AIP-155, AIP-156, AIP-157, AIP-158]
   touches:
   - platform/newapi/**
   - platform/openclaw/**
@@ -37701,7 +37740,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-141, AIP-320]
-  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-231, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-185, NET-323, SVC-270, SVC-275, CTL-041, CTL-172, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
+  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-231, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-185, NET-323, SVC-270, SVC-275, CTL-041, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
   touches:
   - products/catalyst/bootstrap/api/internal/modelkeys/**
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
@@ -42155,7 +42194,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-030, ACC-103, ACC-105, ACC-106, NET-163, SEC-211, SEC-250]
-  after: [FND-011, FND-183, FND-184, SOV-143, SOV-151, SOV-310, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-103, SEC-104, SEC-153, SEC-154, SEC-181, SEC-213, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, SVC-220, CTL-041, CTL-130, CTL-172, ACC-010, ACC-114]
+  after: [FND-011, FND-183, FND-184, SOV-143, SOV-151, SOV-310, SOV-322, SOV-323, SEC-060, SEC-095, SEC-096, SEC-103, SEC-104, SEC-153, SEC-154, SEC-181, SEC-213, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, SVC-220, CTL-041, CTL-130, CTL-172, CTL-176, ACC-010, ACC-114]
   touches:
   - core/cmd/k8s-ws-proxy/internal/auth/authorize.go
   - core/cmd/k8s-ws-proxy/internal/auth/accesscert.go
@@ -42295,7 +42334,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-020, ACC-104, ACC-108, CTL-320, FND-161, NET-163]
-  after: [FND-011, FND-088, FND-204, SOV-151, SEC-103, SVC-130, SVC-220, CTL-041, CTL-172, CTL-348, AIP-111, ACC-010]
+  after: [FND-011, FND-088, FND-204, SOV-151, SEC-103, SVC-130, SVC-220, CTL-041, CTL-172, CTL-176, CTL-348, AIP-111, ACC-010]
   touches:
   - platform/guacamole/chart/crds/accesssession.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
@@ -42341,7 +42380,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [ACC-104, NET-150, NET-170]
-  after: [FND-011, SOV-151, SEC-103, SEC-104, SVC-220, CTL-041, CTL-172, CTL-174, ACC-010]
+  after: [FND-011, SOV-151, SEC-103, SEC-104, SVC-220, CTL-041, CTL-172, CTL-174, CTL-176, ACC-010]
   touches:
   - platform/guacamole/chart/templates/admission-session-pods.yaml
   - platform/guacamole/chart/templates/policy-session-base.yaml
@@ -42422,7 +42461,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-030, ACC-107, SVC-270]
-  after: [FND-011, FND-088, FND-204, SEC-103, NET-222, NET-227, CTL-172, AIP-111, ACC-010, ACC-050]
+  after: [FND-011, FND-088, FND-204, SEC-103, NET-222, NET-227, CTL-172, CTL-176, AIP-111, ACC-010, ACC-050]
   touches:
   - platform/guacamole/chart/crds/accesssession.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
@@ -42693,7 +42732,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-131, SEC-290]
-  after: [FND-011, SEC-103, CTL-172, ACC-010]
+  after: [FND-011, SEC-103, CTL-172, CTL-176, ACC-010]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -42852,7 +42891,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-202]
-  after: [FND-011, SEC-103, CTL-172, ACC-010]
+  after: [FND-011, SEC-103, CTL-172, CTL-176, ACC-010]
   touches:
   - core/controllers/access/internal/broker/mcp.go
   - platform/guacamole/chart/templates/controller-service.yaml
@@ -42949,7 +42988,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-133]
-  after: [FND-011, SEC-103, CTL-172, ACC-010]
+  after: [FND-011, SEC-103, CTL-172, CTL-176, ACC-010]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -43014,7 +43053,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [ACC-132, ACC-211]
-  after: [FND-011, SEC-103, CTL-172, ACC-010]
+  after: [FND-011, SEC-103, CTL-172, CTL-176, ACC-010]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/internal/kinds/database.go
@@ -43142,7 +43181,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [ACC-131, SOV-720]
-  after: [FND-011, SEC-103, CTL-172, ACC-010]
+  after: [FND-011, SEC-103, CTL-172, CTL-176, ACC-010]
   touches:
   - platform/guacamole/chart/values.yaml
   resources: []
@@ -43202,7 +43241,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [ACC-133, NET-184]
-  after: [FND-011, SOV-151, SEC-103, SVC-130, SVC-220, CTL-041, CTL-172, CTL-348, ACC-010]
+  after: [FND-011, SOV-151, SEC-103, SVC-130, SVC-220, CTL-041, CTL-172, CTL-176, CTL-348, ACC-010]
   touches:
   - platform/guacamole/chart/values.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
@@ -45082,7 +45121,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [PRD-503, SEC-221, SOV-110, SOV-760]
-  after: [FND-011, SOV-151, SOV-761, SEC-061, SEC-341, NET-110, NET-131, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, CTL-172, CTL-174]
+  after: [FND-011, SOV-151, SOV-761, SEC-061, SEC-341, NET-110, NET-131, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, CTL-172, CTL-174, CTL-176]
   touches:
   - platform/keycloak/chart/templates/fapi-*.yaml
   - platform/keycloak/chart/values.yaml
