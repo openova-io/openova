@@ -6,7 +6,7 @@ kind: Blueprint
 metadata:
   name: bp-axon
 spec:
-  version: 0.1.21
+  version: 0.1.22
   card:
     title: Axon
     summary: The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.
