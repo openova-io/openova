@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T17:15:04Z` |
+| Last refreshed | `2026-12-03T17:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
-| [#9196](https://github.com/openova-io/openova/issues/9196) | SEC-235 Roll-out: platform/powerdns | Other |
 | [#9202](https://github.com/openova-io/openova/issues/9202) | SEC-264 A library value is named per release where a Blueprint has several insta | Other |
 | [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
 | [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9521](https://github.com/openova-io/openova/issues/9521) | CTL-190 Batch B2: suspend, resume and overage by commit | Other |
 | [#9528](https://github.com/openova-io/openova/issues/9528) | CTL-260 Controllers' Git writes onto the library | Other |
 | [#9533](https://github.com/openova-io/openova/issues/9533) | NET-127 Mesh and encryption evidence without exec | Other |
+| [#9535](https://github.com/openova-io/openova/issues/9535) | NET-161 Audit run and flow report | Other |
+| [#9537](https://github.com/openova-io/openova/issues/9537) | CTL-126 One robot per Organization as committer | Other |
 
 ---
 
@@ -307,9 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T17:27 | [#9536](https://github.com/openova-io/openova/pull/9536) | #7087 | docs(ledger): plan update |
+| 2026-12-03T17:23 | [#9534](https://github.com/openova-io/openova/pull/9534) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:52 | [#9532](https://github.com/openova-io/openova/pull/9532) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:35 | [#9531](https://github.com/openova-io/openova/pull/9531) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:29 | [#9530](https://github.com/openova-io/openova/pull/9530) | #7087 | docs(ledger): plan update |
+| 2026-12-03T17:15 | [#9529](https://github.com/openova-io/openova/pull/9529) | #9528 | refactor(controllers): every controller commits through the  |
 | 2026-12-03T16:21 | [#9527](https://github.com/openova-io/openova/pull/9527) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:34 | [#9526](https://github.com/openova-io/openova/pull/9526) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:15 | [#9525](https://github.com/openova-io/openova/pull/9525) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-03T08:29 | [#9494](https://github.com/openova-io/openova/pull/9494) | #9492 | chore(security): rotate the release signing key to a key of  |
 | 2026-12-03T11:22 | [#9484](https://github.com/openova-io/openova/pull/9484) | #9496 | refactor(harbor): the admin password is a seeded value of th |
 | 2026-12-02T10:36 | [#9483](https://github.com/openova-io/openova/pull/9483) | #7087 | docs(ledger): plan update |
-| 2026-12-03T15:46 | [#9482](https://github.com/openova-io/openova/pull/9482) | #9477 | feat(compliance): framework mappings, native benchmarks and  |
-| 2026-12-02T09:50 | [#9479](https://github.com/openova-io/openova/pull/9479) | #7087 | docs(ledger): plan update |
-| 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
 
 ---
 
