@@ -18732,7 +18732,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-271, FND-063, SOV-230]
-  after: [FND-026, FND-011, FND-018, FND-019, FND-020, FND-024, FND-025, FND-027, FND-028, FND-029, FND-042, FND-045, FND-046, FND-054, FND-055, FND-057, FND-074, FND-076, FND-077, FND-095, FND-096, FND-097, FND-101, FND-103, FND-105, FND-107, FND-132, FND-133, FND-134, FND-138, FND-151, FND-153, FND-155, FND-183, FND-184, FND-203, FND-204, FND-205, FND-206, FND-207, FND-208, CLD-010, CLD-023, CLD-030, CLD-063, CLD-064, CLD-066, CLD-068, CLD-090, CLD-092, CLD-093, CLD-094, CLD-103, CLD-104, CLD-108, CLD-111, CLD-112, CLD-113, CLD-124, CLD-131, CLD-132, CLD-134, CLD-168, CLD-211, SOV-035, SOV-040, SOV-050, SOV-139, SOV-142, SOV-143, SOV-144, SOV-151, SOV-175, SOV-180, SOV-190, SOV-242, SOV-310, SOV-322, SOV-323, SOV-335, SOV-344, SOV-721, SOV-723, SEC-040, SEC-060, SEC-095, SEC-096, SEC-104, SEC-105, SEC-127, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-211, SEC-212, SEC-213, SEC-214, SEC-216, SEC-218, SEC-221, SEC-222, SEC-223, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-242, SEC-244, SEC-249, SEC-253, SEC-255, SEC-257, SEC-261, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-030, NET-032, NET-040, NET-041, NET-050, NET-071, NET-090, NET-098, NET-100, NET-110, NET-120, NET-121, NET-131, NET-133, NET-185, NET-190, NET-191, NET-196, NET-212, NET-221, NET-222, NET-223, NET-224, NET-227, SVC-020, SVC-040, SVC-041, SVC-080, SVC-090, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-150, SVC-159, SVC-160, SVC-161, SVC-162, SVC-163, SVC-164, SVC-166, SVC-170, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-360, CTL-020, CTL-038, CTL-041, CTL-130, CTL-151, CTL-160, CTL-162, CTL-180, CTL-190, CTL-201, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-420, CTL-620, CTL-801, CTL-815, CMP-036, CMP-041, CMP-042, CMP-045, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-073, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-092, CMP-095, CMP-111, CMP-114, CMP-121, BSS-040, BSS-050, BSS-101, BSS-141, AIP-070, AIP-101, AIP-102, AIP-105, AIP-106, AIP-108, AIP-109, AIP-111, AIP-113, AIP-116, AIP-120, AIP-135, AIP-140, AIP-141, AIP-155, AIP-156, AIP-157, AIP-158, AIP-221, AIP-229, INF-010, INF-040, INF-050, INF-053, INF-054, INF-110, INF-120, INF-130, INF-135, INF-140, INF-160, INF-410, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-106, ACC-109, ACC-113, PRD-030, PRD-101, PRD-102, PRD-106, PRD-201, PRD-202, PRD-203, PRD-304, PRD-501, PRD-503, PRD-508, PRD-513]
+  after: [FND-026, FND-011, FND-018, FND-019, FND-020, FND-024, FND-025, FND-027, FND-028, FND-029, FND-042, FND-045, FND-046, FND-054, FND-055, FND-057, FND-074, FND-076, FND-077, FND-095, FND-096, FND-097, FND-101, FND-103, FND-105, FND-107, FND-132, FND-133, FND-134, FND-138, FND-151, FND-153, FND-155, FND-183, FND-184, FND-203, FND-204, FND-205, FND-206, FND-207, FND-208, CLD-010, CLD-023, CLD-030, CLD-063, CLD-064, CLD-066, CLD-068, CLD-090, CLD-092, CLD-093, CLD-094, CLD-103, CLD-104, CLD-108, CLD-111, CLD-112, CLD-113, CLD-124, CLD-131, CLD-132, CLD-134, CLD-168, CLD-211, SOV-035, SOV-040, SOV-050, SOV-139, SOV-142, SOV-143, SOV-144, SOV-151, SOV-175, SOV-180, SOV-190, SOV-242, SOV-310, SOV-322, SOV-323, SOV-335, SOV-344, SOV-721, SOV-723, SEC-040, SEC-060, SEC-095, SEC-096, SEC-104, SEC-105, SEC-127, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-211, SEC-212, SEC-213, SEC-214, SEC-216, SEC-218, SEC-221, SEC-222, SEC-223, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-242, SEC-244, SEC-249, SEC-253, SEC-255, SEC-257, SEC-261, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-030, NET-032, NET-040, NET-041, NET-050, NET-071, NET-090, NET-098, NET-100, NET-110, NET-120, NET-121, NET-127, NET-131, NET-133, NET-185, NET-190, NET-191, NET-196, NET-212, NET-221, NET-222, NET-223, NET-224, NET-227, SVC-020, SVC-040, SVC-041, SVC-080, SVC-090, SVC-100, SVC-110, SVC-130, SVC-135, SVC-138, SVC-150, SVC-159, SVC-160, SVC-161, SVC-162, SVC-163, SVC-164, SVC-166, SVC-170, SVC-185, SVC-190, SVC-200, SVC-205, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-360, CTL-020, CTL-038, CTL-041, CTL-130, CTL-151, CTL-160, CTL-162, CTL-180, CTL-190, CTL-201, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-250, CTL-260, CTL-300, CTL-320, CTL-331, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-420, CTL-620, CTL-801, CTL-815, CMP-036, CMP-041, CMP-042, CMP-045, CMP-062, CMP-063, CMP-064, CMP-065, CMP-066, CMP-073, CMP-077, CMP-078, CMP-079, CMP-081, CMP-084, CMP-086, CMP-091, CMP-092, CMP-095, CMP-111, CMP-114, CMP-121, BSS-040, BSS-050, BSS-101, BSS-141, AIP-070, AIP-101, AIP-102, AIP-105, AIP-106, AIP-108, AIP-109, AIP-111, AIP-113, AIP-116, AIP-120, AIP-135, AIP-140, AIP-141, AIP-155, AIP-156, AIP-157, AIP-158, AIP-221, AIP-229, INF-010, INF-040, INF-050, INF-053, INF-054, INF-110, INF-120, INF-130, INF-135, INF-140, INF-160, INF-410, ACC-010, ACC-040, ACC-050, ACC-102, ACC-103, ACC-106, ACC-109, ACC-113, PRD-030, PRD-101, PRD-102, PRD-106, PRD-201, PRD-202, PRD-203, PRD-304, PRD-501, PRD-503, PRD-508, PRD-513]
   touches:
   - platform/kyverno-policies/chart/templates/baseline/18-cosign-verified.yaml
   - platform/kyverno-policies/chart/values.yaml
@@ -20821,21 +20821,29 @@ packages:
   size: S
   lane: GATE
   depends_on: [NET-060, NET-131]
-  after: [NET-050]
+  after: []
   touches:
   - scripts/check-live-node-encryption.sh
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'exec \"$pod\" -c cilium-agent -- cilium-dbg status' scripts/check-live-node-encryption.sh"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "out=\"$(bash scripts/check-live-node-encryption.sh --self-test)\"; test \"$(printf '%s\\n' \"$out\" | grep -c '^  ok  \\[exit ')\" = 11 && test \"$(printf '%s\\n' \"$out\" | grep -c '^  ok  \\[state ')\" = 7"
+  - id: A2
+    run: "d=\"$(mktemp -d)\"; awk '/^<!-- BEGIN NET-127-e2e.sh -->$/{f=1;next} /^<!-- END NET-127-e2e.sh -->$/{f=0} f' docs/ledger/plan/tickets/NET-127.md | sed '1d;$d' > \"$d/e2e.sh\"; test \"$(sha256sum < \"$d/e2e.sh\" | cut -d' ' -f1)\" = ee653326ce273087a2adf41aa321a049adbe10b585d13928e622770c48a34479; bash \"$d/e2e.sh\" scripts/check-live-node-encryption.sh"
+  - id: A3
+    run: "test \"$(grep -v -E '^[[:space:]]*#' scripts/check-live-node-encryption.sh | grep -c -w -E 'exec|cilium-dbg')\" = 0 && test \"$(grep -c -F 'get ciliumnodes.cilium.io -o go-template=\"$CILIUMNODE_TEMPLATE\"' scripts/check-live-node-encryption.sh)\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
   delivers: 'The transit-encryption script (scripts/check-live-node-encryption.sh) reads its evidence from the CiliumNode objects, which the suite''s service account can read, and runs no command inside an agent pod, as decision record 0019 states. The mesh check of the discovery step keeps its command inside the agent: Cilium 1.19.3 holds the peer''s ingress identity in no object and no metric.'
 - id: NET-131
@@ -29301,9 +29309,9 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/lib/liveStream.test.ts src/lib/useLiveQuery.test.tsx src/lib/liveApps.test.ts --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/lib/(liveStream|useLiveQuery|liveApps)\\.test\\.tsx? > ' \"$out\")\" = 23"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/lib/liveStream.test.ts src/lib/useLiveQuery.test.tsx src/lib/liveApps.test.ts --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/lib/(liveStream|useLiveQuery|liveApps)\\.test\\.tsx? > ' \"$out\")\" = 24"
   - id: A2
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/AppsPage.live-360.test.tsx src/components/ExecutionLogs.test.tsx src/pages/sovereign/useLiveJobsBackfill.test.tsx src/pages/sovereign/useJobDetail.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/(pages/sovereign/(AppsPage\\.live-360|useLiveJobsBackfill|useJobDetail)|components/ExecutionLogs)\\.test\\.tsx > (CTL-360 — the Applications grid is pushed|ExecutionLogs — CTL-360 tail by push|useLiveJobsBackfill — CTL-360 jobs stream|useJobDetail — CTL-360 jobs stream) > ' \"$out\")\" = 7"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/AppsPage.live-360.test.tsx src/components/ExecutionLogs.test.tsx src/pages/sovereign/useLiveJobsBackfill.test.tsx src/pages/sovereign/useJobDetail.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/(pages/sovereign/(AppsPage\\.live-360|useLiveJobsBackfill|useJobDetail)|components/ExecutionLogs)\\.test\\.tsx > (CTL-360 — the Applications grid is pushed|ExecutionLogs — CTL-360 tail by push|useLiveJobsBackfill — CTL-360 jobs stream|useJobDetail — CTL-360 jobs stream) > ' \"$out\")\" = 8"
   - id: A3
     run: "python3 scripts/check-no-new-polling.py > /dev/null && u=products/catalyst/bootstrap/ui/src && test -z \"$(grep -l -E 'refetchInterval|setInterval' $u/pages/sovereign/AppsPage.tsx $u/pages/sovereign/CatalogPage.tsx $u/pages/sovereign/AppConsoleRoute.tsx $u/pages/sovereign/useLiveJobsBackfill.ts $u/pages/sovereign/useJobDetail.ts $u/components/ExecutionLogs.tsx)\" && test \"$(grep -c -E '\"products/catalyst/bootstrap/ui/src/(pages/sovereign/(AppsPage|CatalogPage|AppConsoleRoute)\\.tsx|pages/sovereign/(useLiveJobsBackfill|useJobDetail)\\.ts|components/ExecutionLogs\\.tsx)\"' scripts/baselines/polling.json)\" = 0 && test \"$(grep -c -F '\"path\": \"products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts\", \"reason\": \"60-second poll only while the stream is disconnected\"' scripts/baselines/polling.json)\" = 1 && test \"$(grep -c -F 'refetchInterval' $u/lib/useLiveQuery.ts)\" = 1"
   - id: A4
@@ -29313,7 +29321,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: useLiveQuery and one shared EventSource per stream endpoint and Sovereign (or deployment) keep the Applications grid, the Catalog, the application console route, the Jobs page, the Dashboard treemap, the job detail and the execution log tail current by push, with a 60-second poll only while a stream is disconnected; a 202 from an Application route shows its row with the chip Committed until the object arrives, and an intent Kustomization with Ready=False raises Git apply failed; gate check CTL-G05 is entered as expected-fail with its browser specification.
 - id: CTL-370
