@@ -40,5 +40,38 @@
 # reaches catalyst-api, which serves the signer key set at
 # GET /api/v1/auth/signers.jwks, on its API port; the namespace default does not.
   {"name": "org-synced-to-signer-key-set", "from": {"namespace": "conformance", "labels": {"vcluster.loft.sh/managed-by": "vcluster"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
-  {"name": "default-to-catalyst-api", "from": {"namespace": "default"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "deny"}
+  {"name": "default-to-catalyst-api", "from": {"namespace": "default"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "deny"},
+# NET-162: ring 1, observability and scanners, under default deny with the
+# allow files of platform/network-policies/chart/templates/allow/. Each
+# namespace has a flow its workload needs (allow) and a dial from the namespace
+# default to its main port (deny). reloader renders no Service, so its deny row
+# dials out of it, to a port every namespace may reach (the S3 gateway). falco
+# has no allow row: its one flow out is to DNS names on the internet (the rules
+# and the plugin of falcoctl), which a row cannot name, and nothing dials it but
+# the kubelet. Through a Service the policy judges the pod's port:
+# mimir-gateway 80 is 8080, trivy-trivy-operator 80 is 8080, webhook 443 is
+# 8443, vpa-webhook 443 is 8000, kubernetes 443 is the API server.
+  {"name": "collector-to-mimir", "from": {"namespace": "opentelemetry"}, "to": {"namespace": "mimir", "service": "mimir-gateway", "port": 80}, "expect": "allow"},
+  {"name": "collector-to-loki", "from": {"namespace": "opentelemetry"}, "to": {"namespace": "loki", "service": "loki", "port": 3100}, "expect": "allow"},
+  {"name": "collector-to-tempo", "from": {"namespace": "opentelemetry"}, "to": {"namespace": "tempo", "service": "tempo", "port": 4317}, "expect": "allow"},
+  {"name": "grafana-to-mimir", "from": {"namespace": "grafana"}, "to": {"namespace": "mimir", "service": "mimir-gateway", "port": 80}, "expect": "allow"},
+  {"name": "grafana-to-loki", "from": {"namespace": "grafana"}, "to": {"namespace": "loki", "service": "loki", "port": 3100}, "expect": "allow"},
+  {"name": "grafana-to-tempo", "from": {"namespace": "grafana"}, "to": {"namespace": "tempo", "service": "tempo", "port": 3200}, "expect": "allow"},
+  {"name": "catalyst-api-to-mimir", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "mimir", "service": "mimir-query-frontend", "port": 8080}, "expect": "allow"},
+  {"name": "catalyst-system-to-collector", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "opentelemetry", "service": "opentelemetry-opentelemetry-collector", "port": 4318}, "expect": "allow"},
+  {"name": "mimir-to-bus", "from": {"namespace": "mimir"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+  {"name": "reloader-to-api", "from": {"namespace": "reloader"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "vpa-to-api", "from": {"namespace": "vpa"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "trivy-to-api", "from": {"namespace": "trivy-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "sigstore-to-api", "from": {"namespace": "sigstore-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "default-to-mimir", "from": {"namespace": "default"}, "to": {"namespace": "mimir", "service": "mimir-gateway", "port": 80}, "expect": "deny"},
+  {"name": "default-to-loki", "from": {"namespace": "default"}, "to": {"namespace": "loki", "service": "loki", "port": 3100}, "expect": "deny"},
+  {"name": "default-to-tempo", "from": {"namespace": "default"}, "to": {"namespace": "tempo", "service": "tempo", "port": 3200}, "expect": "deny"},
+  {"name": "default-to-collector", "from": {"namespace": "default"}, "to": {"namespace": "opentelemetry", "service": "opentelemetry-opentelemetry-collector", "port": 4318}, "expect": "deny"},
+  {"name": "default-to-grafana", "from": {"namespace": "default"}, "to": {"namespace": "grafana", "service": "grafana", "port": 80}, "expect": "deny"},
+  {"name": "reloader-to-object-store", "from": {"namespace": "reloader"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "deny"},
+  {"name": "default-to-vpa-webhook", "from": {"namespace": "default"}, "to": {"namespace": "vpa", "service": "vpa-webhook", "port": 443}, "expect": "deny"},
+  {"name": "default-to-trivy-operator", "from": {"namespace": "default"}, "to": {"namespace": "trivy-system", "service": "trivy-trivy-operator", "port": 80}, "expect": "deny"},
+  {"name": "default-to-falco", "from": {"namespace": "default"}, "to": {"namespace": "falco", "service": "falco-k8saudit-webhook", "port": 9765}, "expect": "deny"},
+  {"name": "default-to-sigstore-webhook", "from": {"namespace": "default"}, "to": {"namespace": "sigstore-system", "service": "webhook", "port": 443}, "expect": "deny"}
  ]}

@@ -1,0 +1,38 @@
+{{- /*
+mimir: bp-mimir (kit slot 23). Every Mimir component serves HTTP on 8080 and
+gRPC on 9095 and gossips on 7946 between its own pods; beside them the
+gateway (nginx, 8080), the bundled object store (9000), the alert relay
+(8080) and the rollout operator (probes 8001, webhook 8443). Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In, on 8080: the collector of namespace opentelemetry writes the metrics of
+the region to mimir-gateway.mimir.svc:80/otlp (exporter otlp_http/mimir of
+platform/opentelemetry/chart/values.yaml); Grafana reads them through the
+same gateway (platform/grafana/chart/values.yaml); catalyst-api of namespace
+catalyst-system queries mimir-query-frontend.mimir.svc:8080
+(CATALYST_MIMIR_URL of products/catalyst/chart/templates/api-deployment.yaml).
+In, on 8443: the API server calls the webhook of the rollout operator
+(mimir-rollout-operator.mimir.svc:443, templates/webhook-gate-hook.yaml of
+the chart). The kubelet probes 8080, 8001 and 9000.
+Out: the alert relay publishes every alert on the bus of the region,
+nats-jetstream.nats-system.svc:4222 (NATS_URL of templates/alert-relay.yaml
+of the chart); the rollout operator and the hook webhook-gate read the API
+server. The blocks, the rules and the Alertmanager state are in the bundled
+object store of the namespace. Left denied: the usage report of Mimir to
+stats.grafana.org (usage_stats is not switched off).
+*/ -}}
+{{- define "allow.mimir.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}, {matchLabels: {io.kubernetes.pod.namespace: grafana}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEntities: [kube-apiserver, host, remote-node]
+    toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8001", protocol: TCP}, {port: "9000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

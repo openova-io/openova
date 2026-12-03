@@ -232,8 +232,9 @@ opentelemetry-collector:
   prometheusRule:
     enabled: false
 
-  # NetworkPolicy — DEFAULT FALSE. The egress to the kubelet is the
-  # CiliumNetworkPolicy of templates/kubelet-egress-cnp.yaml.
+  # NetworkPolicy — DEFAULT FALSE. The collector's flows, the egress to the
+  # kubelet of its node among them, are the allow file of bp-network-policies
+  # (platform/network-policies/chart/templates/allow/opentelemetry.yaml).
   networkPolicy:
     enabled: false
 

@@ -1,0 +1,48 @@
+{{- /*
+grafana: bp-grafana (kit slot 25). One Deployment: Grafana on 3000 and two
+sidecars that read the dashboards and the data sources from the API server.
+Written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In: the gateway serves grafana.<sovereign FQDN> (templates/httproute.yaml of
+the chart) through the reserved ingress identity, the gateway's own node and
+the other nodes (the entities of the namespace's former gateway rule of
+bp-plane-isolation); the kubelet probes 3000.
+Out: the three data sources of platform/grafana/chart/values.yaml,
+mimir-gateway.mimir.svc:80 (pod port 8080), loki.loki.svc:3100 and
+tempo.tempo.svc:3200; the database, GF_DATABASE_HOST of the Secret
+grafana-database-env (kit slot 16c): shared-pg-b-rw, or under two regions the
+ClusterMesh-global shared-pg-b-mesh-rw whose writable side may run in the peer
+region, so the peer is named by the key io.cilium.k8s.policy.cluster; Keycloak
+of namespace keycloak on 8080, the caller the keycloak entry of
+bp-plane-isolation names for Grafana, also in the peer region; the token and
+userinfo endpoints of auth.<sovereignFQDN> (templates/sso-mounted.yaml of the
+chart) when .Values.sovereignFQDN is set, by its DNS name and through the
+in-cluster gateway on 443; the API server for the sidecars. Left denied: the
+update checks and the usage report of Grafana to grafana.com and
+stats.grafana.org.
+*/ -}}
+{{- define "allow.grafana.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: mimir}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: loki}}]
+    toPorts: [{ports: [{port: "3100", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: tempo}}]
+    toPorts: [{ports: [{port: "3200", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

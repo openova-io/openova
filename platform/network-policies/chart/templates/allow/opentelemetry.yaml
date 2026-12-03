@@ -1,0 +1,41 @@
+{{- /*
+opentelemetry: bp-opentelemetry (kit slot 20), the collector, one pod per
+node, OTLP on 4317 and 4318 and health on 13133; and
+bp-opentelemetry-operator (kit slot 19c), the operator, webhook 9443 and
+probes 8081. Written from the charts, not yet from a measured flow report: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
+In: workloads of namespace catalyst-system send OTLP to the collector's
+Service (the caller the namespace's former entry of bp-plane-isolation
+admitted; the default Instrumentation of slot 19c names the same Service);
+the API server calls the operator's webhook (opentelemetry-operator-webhook
+:443 to the pod's 9443); the kubelet probes 13133 and 8081.
+Out (platform/opentelemetry/chart/values.yaml): the three writers,
+mimir-gateway.mimir.svc:80 (pod port 8080), loki.loki.svc:3100 and
+tempo.tempo.svc:4317; the kubelet of the pod's own node on 10250 (the
+receiver prometheus/kubelet, target the node's address); catalyst-api on 8080
+(the receiver prometheus/catalyst-api); the API server (the pod discovery of
+that receiver, the operator, the hook webhook-gate of slot 19c).
+*/ -}}
+{{- define "allow.opentelemetry.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}]
+    toPorts: [{ports: [{port: "4317", protocol: TCP}, {port: "4318", protocol: TCP}]}]
+  - fromEntities: [kube-apiserver, host, remote-node]
+    toPorts: [{ports: [{port: "9443", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "13133", protocol: TCP}, {port: "8081", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: mimir}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: loki}}]
+    toPorts: [{ports: [{port: "3100", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: tempo}}]
+    toPorts: [{ports: [{port: "4317", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEntities: [host]
+    toPorts: [{ports: [{port: "10250", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

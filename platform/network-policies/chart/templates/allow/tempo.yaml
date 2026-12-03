@@ -1,0 +1,25 @@
+{{- /*
+tempo: bp-tempo (kit slot 24). One StatefulSet, tempo: the query API on 3200
+and the OTLP receivers on 4317 (gRPC) and 4318 (HTTP). Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In: the collector of namespace opentelemetry sends the traces of the region
+to tempo.tempo.svc:4317 (exporter otlp_grpc/tempo of
+platform/opentelemetry/chart/values.yaml); Grafana reads them, data source
+tempo.tempo.svc:3200 (platform/grafana/chart/values.yaml); the kubelet probes
+3200. The Jaeger, Zipkin and OpenCensus receivers of the Service have no
+caller and stay closed.
+Out: nothing but DNS. The traces are on the pod's own volume (storage.trace
+backend local), and the usage report is off (usage_report.reporting_enabled
+false).
+*/ -}}
+{{- define "allow.tempo.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "4317", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: grafana}}]
+    toPorts: [{ports: [{port: "3200", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "3200", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

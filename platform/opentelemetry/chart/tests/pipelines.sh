@@ -14,8 +14,10 @@
 #   C5  the Service keeps its name and exactly the OTLP ports 4317 and 4318, type
 #       ClusterIP, internalTrafficPolicy Local; no container port binds the node; the
 #       default Instrumentation of slot 19c names this Service (O5);
-#   C6  the kubelet egress CiliumNetworkPolicy selects the collector's pods and adds
-#       one allow, host on 10250/TCP, without default-deny; absent without cilium.io/v2;
+#   C6  the chart renders no network policy of its own, with cilium.io/v2 or without:
+#       the collector's flows, the kubelet of its node on 10250/TCP among them, are
+#       the allow file of bp-network-policies
+#       (platform/network-policies/chart/templates/allow/opentelemetry.yaml);
 #   C7  the ClusterRole holds nodes/metrics get and pods get, list, watch, nothing else;
 #   C8  each check can fail: renders with one value changed are refused.
 #
@@ -112,10 +114,8 @@ c5() {
 
 c6() {
   local rd="$1" bad=0 got
-  got="$(yq ea -N 'select(.kind == "CiliumNetworkPolicy") | .metadata.name + " " + .spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + "," + .spec.endpointSelector.matchLabels["app.kubernetes.io/instance"] + " " + (.spec.enableDefaultDeny.egress | tostring) + " " + (.spec.egress | length | tostring) + " " + (.spec.egress[0].toEntities | join(",")) + " " + .spec.egress[0].toPorts[0].ports[0].port + "/" + .spec.egress[0].toPorts[0].ports[0].protocol' "$rd" | tr '\n' ' ')"
-  [ "$got" = "opentelemetry-collector-kubelet-egress opentelemetry-collector,opentelemetry false 1 host 10250/TCP " ] || { echo "    kubelet egress: '$got'"; bad=1; }
-  got="$(yq ea -N 'select(.kind == "DaemonSet") | .spec.template.metadata.labels["app.kubernetes.io/name"] + "," + .spec.template.metadata.labels["app.kubernetes.io/instance"]' "$rd")"
-  [ "$got" = "opentelemetry-collector,opentelemetry" ] || { echo "    the collector's pod labels: '$got'"; bad=1; }
+  got="$(yq ea -N 'select(.kind == "CiliumNetworkPolicy" or .kind == "CiliumClusterwideNetworkPolicy" or .kind == "NetworkPolicy") | .kind + "/" + .metadata.name' "$rd" | tr '\n' ' ')"
+  [ -z "$got" ] || { echo "    network policies: '$got'"; bad=1; }
   return "$bad"
 }
 
@@ -141,11 +141,10 @@ echo "[bp-opentelemetry] C5: the endpoint for workloads"
 c5 "$tmp/r.yaml" && pass "Service $svc, ClusterIP, Local, OTLP 4317 and 4318 only; no hostPort" || fail "C5"
 inst="$(yq '.defaultInstrumentation.exporterEndpoint' "$repo/platform/opentelemetry-operator/chart/values.yaml")"
 [ "$inst" = "http://$svc.opentelemetry.svc:4317" ] && pass "the default Instrumentation sends to $svc:4317" || fail "the default Instrumentation names '$inst'"
-echo "[bp-opentelemetry] C6: the egress to the node's kubelet"
-c6 "$tmp/r.yaml" && pass "one allow: host on 10250/TCP for the collector's pods, no default-deny" || fail "C6"
+echo "[bp-opentelemetry] C6: no network policy of its own"
+c6 "$tmp/r.yaml" && pass "no network policy with cilium.io/v2: the collector's flows are the allow file of bp-network-policies" || fail "C6"
 helm template opentelemetry "$chart_dir" --namespace opentelemetry > "$tmp/plain.yaml" 2>/dev/null || die "helm template without cilium.io/v2 failed"
-n="$(yq ea -N 'select(.kind == "CiliumNetworkPolicy") | .metadata.name' "$tmp/plain.yaml" | grep -c . || true)"
-[ "$n" = 0 ] && pass "no CiliumNetworkPolicy without cilium.io/v2" || fail "$n CiliumNetworkPolicy rendered without cilium.io/v2"
+c6 "$tmp/plain.yaml" && pass "no network policy without cilium.io/v2" || fail "C6 without cilium.io/v2"
 echo "[bp-opentelemetry] C7: the ClusterRole"
 c7 "$tmp/r.yaml" && pass "nodes/metrics get; pods get, list, watch" || fail "C7"
 
@@ -178,8 +177,8 @@ relay "$tmp/m4.yaml" "$tmp/m4-relay.yaml"
 if c4 "$tmp/m4-relay.yaml" "$tmp/m4.yaml" >/dev/null; then fail "C4 accepts a kubelet that is not the pod's node"; else pass "C4 refuses a kubelet that is not the pod's node"; fi
 render "$tmp/m5.yaml" --set "$k.ports.otlp.hostPort=4317"
 if c5 "$tmp/m5.yaml" >/dev/null; then fail "C5 accepts a hostPort"; else pass "C5 refuses a hostPort"; fi
-render "$tmp/m6.yaml" --set "$k.nameOverride=other"
-if c6 "$tmp/m6.yaml" >/dev/null; then fail "C6 accepts a policy that selects no collector pod"; else pass "C6 refuses a policy that selects no collector pod"; fi
+render "$tmp/m6.yaml" --set "$k.networkPolicy.enabled=true"
+if c6 "$tmp/m6.yaml" >/dev/null; then fail "C6 accepts the collector chart's own NetworkPolicy"; else pass "C6 refuses the collector chart's own NetworkPolicy"; fi
 cat > "$tmp/m7-values.yaml" <<'EOF'
 opentelemetry-collector:
   clusterRole:

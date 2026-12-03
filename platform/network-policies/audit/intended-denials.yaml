@@ -1,0 +1,14 @@
+# The flows that a namespace under default deny (chart value enforcedNamespaces
+# of bp-network-policies) sends or receives today and that its allow file
+# (chart/templates/allow/<namespace>.yaml) leaves denied on purpose, each with
+# its reason. A drop that the 24-hour audit run of README.md or a gate run
+# shows for a namespace of a ring is either a row of this file, a deny row of
+# tests/acceptance/sovereign/policy-dials.yaml, or a missing allow rule.
+# Rows of ring 1, observability and scanners (NET-162), are written from the
+# charts, as the allow files are.
+- {namespace: loki, direction: egress, peer: stats.grafana.org, port: 443, reason: "the usage report of Loki (analytics.reporting_enabled is not set, so it is on); a Sovereign reports nothing to a vendor"}
+- {namespace: mimir, direction: egress, peer: stats.grafana.org, port: 443, reason: "the usage report of Mimir (usage_stats is not switched off); a Sovereign reports nothing to a vendor"}
+- {namespace: grafana, direction: egress, peer: grafana.com, port: 443, reason: "the update checks of Grafana and of its plugins (analytics.check_for_updates); a Sovereign takes its versions from its Blueprints"}
+- {namespace: grafana, direction: egress, peer: stats.grafana.org, port: 443, reason: "the usage report of Grafana (analytics.reporting_enabled is not set, so it is on); a Sovereign reports nothing to a vendor"}
+- {namespace: trivy-system, direction: egress, peer: "gcr.io, registry.k8s.io, quay.io and their blob hosts", port: 443, reason: "a scan Job of an image named by one of these registries; the kit's images are named by harbor.openova.io, ghcr.io and Docker Hub, which the allow file names"}
+- {namespace: opentelemetry, direction: ingress, peer: "every namespace but catalyst-system", port: 4318, reason: "OTLP from a workload outside catalyst-system: the collector admits the callers the namespace's former entry of bp-plane-isolation admitted, and an Organization's workloads stay outside the platform's collector"}

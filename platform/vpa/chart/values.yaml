@@ -225,12 +225,6 @@ vertical-pod-autoscaler:
   # (This setting is not consumed by the upstream chart directly — it
   # documents intent. Per-workload VPA CRs override it.)
 
-# ─── Catalyst overlay values (consumed by templates/ in this chart) ──────
-# Reserved for Catalyst-side overlays (NetworkPolicy) added in a follow-up
-# PR once bp-vpa is consumed in clusters/_template/.
-vpaOverlay:
-  networkPolicy:
-    enabled: false
-    admissionWebhookPort: 8000
-    metricsPort: 8942
-    metricsServerPort: 4443
+# Network policy: none in this chart. The flows of namespace vpa are the
+# allow file of bp-network-policies
+# (platform/network-policies/chart/templates/allow/vpa.yaml).

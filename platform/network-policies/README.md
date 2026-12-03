@@ -31,8 +31,17 @@ each allow object and stops the render on a rule that breaks the template.
 |---|---|---|
 | `enabled` | `true` | `false` renders nothing at all. The kit slot sets it to `false` today. |
 | `enforcedNamespaces` | `[]` | The namespaces under default deny. Each entry is a namespace name; another value stops the render. The list grows ring by ring, with the allow file of each namespace. |
+| `registryHost` | `""` | This region's registry host (`LOCAL_REGISTRY_HOST`). The allow files of `machine-ops` and `trivy-system` let their Jobs fetch the vulnerability database there on 443. |
+| `sovereignFQDN` | `""` | The Sovereign's FQDN. The allow file of `grafana` lets Grafana reach `auth.<sovereignFQDN>` on 443. |
 
 With the default values the chart renders `baseline-deny-metadata` only.
+
+Kit slot 26 enforces `machine-ops` and ring 1, observability and scanners:
+`loki`, `mimir`, `tempo`, `opentelemetry`, `grafana`, `reloader`, `vpa`,
+`trivy-system`, `falco` and `sigstore-system`. Their allow files are written
+from the charts; the 24-hour audit run of [`audit/README.md`](audit/README.md)
+is their proof. The flows they leave denied on purpose are the rows of
+[`audit/intended-denials.yaml`](audit/intended-denials.yaml).
 
 ## Proof
 

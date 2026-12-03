@@ -1052,8 +1052,14 @@ func kubectlApply(t *testing.T, manifest string) error {
 //   - org-services -> {gitea,keycloak,nats-system,valkey, shared-pg}        (BSS/auth/provisioning)
 //   - newapi       -> {keycloak,nats-system,valkey,vllm}                     (admin OIDC, metering, cache, inference)
 //   - guacamole    -> {keycloak,nats-system,seaweedfs}                       (OIDC, audit, recordings)
-//   - grafana      -> {keycloak,loki,mimir,tempo} + cnpg-system(its PG)      (SSO + datasource queries + state DB)
-//   - opentelemetry -> {loki,mimir,tempo}                                    (the one collector, ADR-0035)
+//   - grafana      -> {keycloak}                                             (SSO)
+//   - mimir        -> {nats-system}                                          (the alert relay, ADR-0035)
+//
+// The namespaces of ring 1 (loki, mimir, tempo, opentelemetry, grafana among
+// them) are under default deny of bp-network-policies since NET-162 and are no
+// components of this chart; their part of the graph, the webhook of the
+// OpenTelemetry operator and Grafana's gateway route among it, is held by
+// TestNetworkPolicies_Ring1 (ring1_allow_net162_test.go).
 func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	root := repoRoot(t)
 	chartDir := filepath.Join(root, "platform", "plane-isolation", "chart")
@@ -1211,14 +1217,6 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 		// catalyst-api login times out → every secret/catalyst/* ExternalSecret
 		// goes SecretSyncedError (#4499, Refs #4477 #4277). kom4dc b9f9590b.
 		"openbao": {"external-secrets-system", "cnpg-system", "sso-bridge", "catalyst-system"},
-		// Dashboards — SSO + ESO + its own Postgres backend.
-		"grafana": {"external-secrets-system", "cnpg-system"},
-		// Log/metric/trace stores — their queriers + shippers.
-		"loki":  {"grafana", "opentelemetry"},
-		"mimir": {"grafana", "opentelemetry"},
-		"tempo": {"grafana", "opentelemetry"},
-		// OTLP collector — catalyst-system emits.
-		"opentelemetry": {"catalyst-system"},
 		// Shared cache — its clients.
 		"valkey": {"org-services", "newapi"},
 		// In-cluster inference channel.
@@ -1243,7 +1241,7 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	// Gateway-fronted components MUST also carry the ingress-entity CNP — without
 	// it the cilium-gateway/envoy traffic (reserved `ingress` entity, no
 	// namespaceSelector can match) is silently dropped → curl 000/503.
-	wantGatewayCNP := []string{"keycloak", "gitea", "harbor", "grafana", "openbao", "guacamole", "newapi", "oidc-gate"}
+	wantGatewayCNP := []string{"keycloak", "gitea", "harbor", "openbao", "guacamole", "newapi", "oidc-gate"}
 	for _, ns := range wantGatewayCNP {
 		if !gatewayCNP[ns] {
 			t.Errorf("bp-plane-isolation: gateway-fronted component %q is MISSING its allow-gateway-ingress CiliumNetworkPolicy — public route traffic (reserved `ingress` entity) will be dropped → 000/503. Set gatewayIngress: true on the %q entry", ns, ns)
@@ -1265,29 +1263,14 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	}
 
 	// A component that runs an admission/conversion webhook the kube-apiserver
-	// calls BACK into MUST carry the kube-apiserver-WEBHOOK-ingress CNP (#4579)
-	// on the webhook port. The default-deny's INGRESS allow-list is purely
-	// namespaceSelector — but the apiserver is host-network → reserved
-	// `kube-apiserver` identity → no namespaceSelector can admit it → the
-	// apiserver→webhook call is silently dropped → the operator post-install
-	// hook `context deadline exceeded` → the HR Stalls (MissingRollbackTarget)
-	// → the all-terminal handover gate can't fire. Today only
-	// bp-opentelemetry-operator needs it (`minstrumentation.kb.io` on :9443,
-	// Service opentelemetry-operator-webhook:443 → pod :9443). Live-proven dep
-	// 00720a7a9c72364d (kom4dc, 2026-06-27). This edge fails WITHOUT the
-	// apiserverWebhookPorts: [9443] value on the opentelemetry entry and PASSES
-	// with it — the same guard class that caught #4448/#4499/#4428.
-	wantWebhookCNP := map[string]string{
-		"opentelemetry": "9443",
-	}
-	for ns, port := range wantWebhookCNP {
-		if !apiserverWebhookCNP[ns] {
-			t.Errorf("bp-plane-isolation: webhook component %q is MISSING its allow-apiserver-webhook-ingress CiliumNetworkPolicy — the kube-apiserver→webhook call (reserved `kube-apiserver` identity, no namespaceSelector can admit it) will be DROPPED → the operator post-install hook `context deadline exceeded` → HR Stalls → handover gate can't fire (#4579). Set apiserverWebhookPorts: [%s] on the %q entry in platform/plane-isolation/chart/values.yaml", ns, port, ns)
-			continue
-		}
-		if !webhookCNPPorts[ns][port] {
-			t.Errorf("bp-plane-isolation: %q allow-apiserver-webhook-ingress CiliumNetworkPolicy does NOT admit the apiserver on port %s — the webhook server listens there; the call will be DROPPED (#4579). Ensure apiserverWebhookPorts on the %q entry contains %s", ns, port, ns, port)
-		}
+	// calls BACK into carries the kube-apiserver-WEBHOOK-ingress CNP (#4579)
+	// on the webhook port (apiserverWebhookPorts). The one such component,
+	// bp-opentelemetry-operator (`minstrumentation.kb.io` on :9443), left this
+	// chart with ring 1 (NET-162): its allow file admits the apiserver on 9443,
+	// held by TestNetworkPolicies_Ring1. No component sets the value today, so
+	// no such CNP may render.
+	for ns := range apiserverWebhookCNP {
+		t.Errorf("bp-plane-isolation: %q renders an allow-apiserver-webhook-ingress CiliumNetworkPolicy (ports %v) that no component of this test expects; name the webhook and its port here", ns, webhookCNPPorts[ns])
 	}
 }
 

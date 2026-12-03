@@ -98,14 +98,31 @@ spec:
   # enforcedNamespaces puts the namespaces of the list under default deny;
   # each receives only what its allow file templates/allow/<namespace>.yaml
   # of the chart lets in and out. machine-ops: bp-machine-operations (slot 64).
+  # Ring 1, observability and scanners (NET-162): loki, mimir, tempo,
+  # opentelemetry and grafana (slots 19c to 25, which leave bp-plane-isolation
+  # in the same change), reloader, vpa, trivy-system, falco and
+  # sigstore-system (slots 28 to 32).
   # registryHost is this region's registry, LOCAL_REGISTRY_HOST of contract C5,
-  # with the default of the scanner of slot 30: the allow file of machine-ops
-  # lets its match Jobs fetch the vulnerability database there.
+  # with the default of the scanner of slot 30: the allow files of machine-ops
+  # and trivy-system let their Jobs fetch the vulnerability database there.
+  # sovereignFQDN: the allow file of grafana lets Grafana reach the sign-on
+  # endpoints of auth.<fqdn>.
   values:
     enabled: true
     enforcedNamespaces:
       - machine-ops
+      - loki
+      - mimir
+      - tempo
+      - opentelemetry
+      - grafana
+      - reloader
+      - vpa
+      - trivy-system
+      - falco
+      - sigstore-system
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
+    sovereignFQDN: ${SOVEREIGN_FQDN}
   install:
     timeout: 5m
     disableWait: true

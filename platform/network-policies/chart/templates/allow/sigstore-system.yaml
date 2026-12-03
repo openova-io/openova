@@ -1,0 +1,23 @@
+{{- /*
+sigstore-system: bp-sigstore (kit slot 32). The policy controller's webhook,
+HTTPS on 8443 (also its probes) and metrics on 9090, and the post-delete Job
+leases-cleanup. Written from the charts, not yet from a measured flow report:
+the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the API server calls the four webhooks of the release (Service webhook
+:443 to the pod's 8443); the kubelet probes 8443. Nothing scrapes the metrics
+(serviceMonitor off).
+Out: the API server. The controller dials no registry and no transparency log
+today: TUF is off (disable-tuf), the chart ships no ClusterImagePolicy
+(defaultClusterImagePolicy empty) and no namespace opts in. A
+ClusterImagePolicy added later brings its egress rule here in its own change.
+*/ -}}
+{{- define "allow.sigstore-system.rules" }}
+ingress:
+  - fromEntities: [kube-apiserver, host, remote-node]
+    toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

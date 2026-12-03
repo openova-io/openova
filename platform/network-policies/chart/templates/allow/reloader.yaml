@@ -1,0 +1,19 @@
+{{- /*
+reloader: bp-reloader (kit slot 28). One Deployment, reloader-reloader, that
+watches ConfigMaps and Secrets and rolls the workloads that name them; HTTP on
+9090 for its probes and metrics; and the release's function test. Written
+from the charts, not yet from a measured flow report: the 24-hour audit run is
+its proof (platform/network-policies/audit/README.md).
+In: the kubelet probes 9090. The chart renders no Service and nothing scrapes
+the metrics.
+Out: the API server only (the controller and the function test).
+*/ -}}
+{{- define "allow.reloader.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "9090", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}
