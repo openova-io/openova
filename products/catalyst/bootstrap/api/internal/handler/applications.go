@@ -3,7 +3,7 @@
 //
 // REST surface:
 //
-//	POST /api/v1/sovereigns/{id}/applications              — install (creates Application CR)
+//	POST /api/v1/sovereigns/{id}/applications              — install (commits the Application, CTL-162)
 //	GET  /api/v1/sovereigns/{id}/applications/{name}/status — rolled-up status snapshot
 //
 // Body shape of the install POST:
@@ -19,7 +19,7 @@
 //
 // Behavior contract:
 //
-//	201 Created — Application CR successfully created. Body returns
+//	201 Created — Application committed and applied (else 202). Body returns
 //	              { name, namespace, status: { phase, ... } }.
 //	400         — invalid body, missing required field, parameters fail
 //	              JSON-Schema validation against Blueprint.spec.configSchema.
@@ -33,11 +33,11 @@
 // Architecture rules:
 //
 //   - ADR-0001 §2.7: the Application CR is the source of truth. The
-//     handler creates the CR and returns; the application-controller
+//     handler commits its file, Flux applies it; the application-controller
 //     (slice C4 #1133) reconciles it into a per-Org Gitea repo + Flux
 //     HelmRelease per region. NO bypass.
 //   - INVIOLABLE-PRINCIPLES.md #1 (target-state shape first time): the
-//     install creates a real CR with full spec, never a stub.
+//     install commits a real CR with full spec, never a stub.
 //   - INVIOLABLE-PRINCIPLES.md #4 (never hardcode): every URL is
 //     env-derived; the catalog upstream lives in catalogClient.
 //   - INVIOLABLE-PRINCIPLES.md #5 (least privilege): the install
@@ -70,9 +70,11 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	bpv1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/validate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // ApplicationGVR — the Namespaced Application CRD shipped at
@@ -385,7 +387,7 @@ func (h *Handler) HandleApplicationInstall(w http.ResponseWriter, r *http.Reques
 }
 
 // installApplicationCore performs the catalog-fetch → schema-validate →
-// ensure-namespace → create-Application-CR sequence that is the heart of an
+// ensure-namespace → commit-Application sequence that is the heart of an
 // Application install. It is the SHARED create core (#4116) called by BOTH
 // the Sovereign-admin path (HandleApplicationInstall, addressed by the
 // `/api/v1/sovereigns/{id}/applications` route) AND the Org-scoped path
@@ -456,8 +458,8 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	// 3. Create the Application CR. Per ADR-0001 §2.7 the CR is the
-	//    source of truth — the controller (slice C4 #1133) reconciles
+	// 3. Commit the Application (CTL-162). Per ADR-0001 §2.7 it is the
+	//    source of truth — Flux applies its file and the controller (slice C4 #1133) reconciles
 	//    everything else (Gitea repo, HelmRelease per region, status
 	//    rollup).
 	client, err := h.sovereignDynamicClient(dep)
@@ -514,28 +516,39 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	// host). Empty (mothership / no registry row) ⇒ no stamp, fail-closed.
 	orgConsoleHost := h.orgConsoleHostFor(body.OrganizationRef)
 	obj := newApplicationUnstructured(body, sovereignFQDN, orgConsoleHost)
-	created, err := client.Resource(ApplicationGVR()).Namespace(appNS).Create(
-		r.Context(), obj, metav1.CreateOptions{})
-	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			writeJSON(w, http.StatusConflict, map[string]any{
-				"kind":       "Application",
-				"name":       body.Name,
-				"namespace":  appNS,
-				"error":      "application-exists",
-				"status":     "409",
-				"httpStatus": "409",
-				"applied":    false,
-				"detail":     fmt.Sprintf("Application %q already exists in namespace %q", body.Name, appNS),
-			})
+	// CTL-162 — the Application is committed to the Organization's
+	// repository and Flux applies it; nothing is written to the cluster here.
+	d, err := intent.Ready(r.Context(), h.appIntent, appNS)
+	if err == nil {
+		var out intent.Outcome
+		if out, err = intent.CreateApplications(r.Context(), d, appNS, []*unstructured.Unstructured{obj}, intentAuthor(r.Context()), gitwrite.ViaAPI); err == nil {
+			answerInstall(w, out, intent.Object(d, out))
 			return
 		}
-		h.log.Warn("application install: create CR failed",
-			"depId", depID, "name", body.Name, "ns", appNS, "err", err)
-		writeApplicationInstallSoftError(w, "application-create-failed", http.StatusInternalServerError, err.Error())
+	}
+	if gitwrite.IsConflict(err) || errors.Is(err, intent.ErrExists) {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"kind":       "Application",
+			"name":       body.Name,
+			"namespace":  appNS,
+			"error":      "application-exists",
+			"status":     "409",
+			"httpStatus": "409",
+			"applied":    false,
+			"detail":     fmt.Sprintf("Application %q already exists in namespace %q", body.Name, appNS),
+		})
 		return
 	}
+	h.log.Warn("application install: commit failed", "depId", depID, "name", body.Name, "ns", appNS, "err", err)
+	intent.WriteRefusal(w, err)
+}
 
+// answerInstall answers an install committed as out: 201 from created, or 202.
+func answerInstall(w http.ResponseWriter, out intent.Outcome, created *unstructured.Unstructured) {
+	if created == nil {
+		intent.Answer(w, out, intent.TenantRepo(out.Targets[0].Namespace), 0, nil)
+		return
+	}
 	// 4. Return 201 with the initial status (almost certainly empty —
 	//    the controller hasn't run yet — but the field exists so the
 	//    UI can wire its status modal without a follow-up GET).
@@ -561,7 +574,15 @@ func (h *Handler) installApplicationCore(w http.ResponseWriter, r *http.Request,
 	if statusObj, ok, _ := unstructured.NestedMap(created.Object, "status"); ok {
 		resp.Status = statusObj
 	}
-	writeJSON(w, http.StatusCreated, resp)
+	intent.Answer(w, out, intent.TenantRepo(created.GetNamespace()), http.StatusCreated, resp)
+}
+
+// intentAuthor is the person of the request's session, or the robot.
+func intentAuthor(ctx context.Context) gitwrite.Identity {
+	if c := auth.ClaimsFromContext(ctx); c != nil {
+		return intent.Author(c.Email)
+	}
+	return gitwrite.Identity{}
 }
 
 // writeApplicationInstallForbidden emits the canonical 403 envelope

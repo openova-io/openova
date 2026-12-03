@@ -62,6 +62,12 @@ func installUserAccessDeployment(t *testing.T, h *Handler, id string) *Deploymen
 		mu: sync.Mutex{},
 	}
 	h.deployments.Store(id, dep)
+	// CTL-162 — the Application routes commit to Git; the tests' Flux
+	// applies the commits to the fake cluster the test wired.
+	wireFluxSim(t, h, func() dynamic.Interface {
+		c, _ := h.dynamicFactory("")
+		return c
+	})
 	return dep
 }
 

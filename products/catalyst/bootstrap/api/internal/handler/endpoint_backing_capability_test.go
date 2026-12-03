@@ -57,7 +57,7 @@ func providerCatalogEntry(name string) *CatalogBlueprint {
 func newCapabilityTestHandler(t *testing.T, seed ...runtime.Object) (*Handler, func(string) *httptest.ResponseRecorder, func() []string) {
 	t.Helper()
 	seed = append(seed, providerBlueprintCR("bp-object-bucket", "in-cluster"), providerBlueprintCR("bp-object-bucket-managed", "cloud-native"))
-	h, dyn := newTestHandlerWithEndpoint(t, seed...)
+	h, dyn := newTestHandlerWithEndpoint(t, append(seed, refTestBlueprint("bp-wordpress"))...)
 	idx, err := capability.LoadIndex([]byte(backingTestIndex))
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +65,7 @@ func newCapabilityTestHandler(t *testing.T, seed ...runtime.Object) (*Handler, f
 	deps := h.endpointDeps
 	deps.CapabilityIndex = idx
 	h.SetEndpointPrecheckDeps(deps)
-	consumer := fakeBlueprintInCatalog("wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["wordpress@1.0.0"]
+	consumer := fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton"}).byKey["bp-wordpress@1.0.0"]
 	consumer.Raw["spec"].(map[string]interface{})["requires"] = []interface{}{
 		map[string]interface{}{"capability": "object-storage", "contract": "v1", "alias": "objects"},
 		map[string]interface{}{"capability": "object-storage", "contract": "v1", "alias": "archive", "optional": true}}
@@ -73,7 +73,7 @@ func newCapabilityTestHandler(t *testing.T, seed ...runtime.Object) (*Handler, f
 		shareablePostgresCatalog().byKey["bp-postgres@0.1.6"]))
 	r := newTestRouter(h)
 	post := func(backing string) *httptest.ResponseRecorder {
-		body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wiki","topology":"singleton","backing":` + backing + `}`)
+		body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wiki","topology":"singleton","backing":` + backing + `}`)
 		req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
@@ -243,7 +243,8 @@ func TestCreateInstance_BackingJudgedBeforeAnyWrite(t *testing.T) {
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("expected 201, got %d (body=%s)", rec.Code, rec.Body.String())
 		}
-		want := []string{"update applications acme", "update applications acme", "create applications acme"}
+		// CTL-162: the consumer's commit comes first, then each reused instance takes its Context.
+		want := []string{"create applications acme", "update applications acme", "update applications acme"}
 		if w := clusterWrites(t, h); !reflect.DeepEqual(w, want) {
 			t.Fatalf("cluster writes = %v, want %v", w, want)
 		}

@@ -28,13 +28,13 @@ func TestCreateInstance_BackingFollowsConsumerRegions_7067(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("SOVEREIGN_REGIONS", "") // the probe says single-region
-			h, dyn := newTestHandlerWithEndpoint(t)
+			h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
 			h.SetCatalogClient(newFakeCatalog(
 				shareablePostgresCatalog().byKey["bp-postgres@0.1.6"],
-				fakeBlueprintInCatalog("wordpress", []map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}).byKey["wordpress@1.0.0"],
+				fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}).byKey["bp-wordpress@1.0.0"],
 			))
 			r := newTestRouter(h)
-			body := []byte(`{"blueprint":"wordpress","org":"acme","name":"wiki","topology":"` + tc.topology + `",` +
+			body := []byte(`{"blueprint":"bp-wordpress","org":"acme","name":"wiki","topology":"` + tc.topology + `",` +
 				`"placement":{"regions":` + tc.regions + `},"backing":[{"blueprint":"bp-postgres"}]}`)
 			req := httptest.NewRequest("POST", "/catalyst/v1/apps/instances", bytes.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")

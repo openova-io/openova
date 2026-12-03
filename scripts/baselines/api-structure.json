@@ -3,7 +3,6 @@
   "counts": {
     "handler_files": {
       "products/catalyst/bootstrap/api/internal/handler/anthropic_credential_class.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/application_iac_git.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/application_jobs_projection.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/application_parameters.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/application_status_synth_5835.go": 1,
@@ -173,7 +172,7 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 91716
+      "products/catalyst/bootstrap/api/internal/handler": 91661
     },
     "handler_methods": {
       "products/catalyst/bootstrap/api/internal/handler": 604
