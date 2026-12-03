@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T13:45:03Z` |
+| Last refreshed | `2026-12-03T14:00:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9178](https://github.com/openova-io/openova/issues/9178) | SEC-255 The secrets-store driver's Blueprint proves its function: a mounted valu | Other |
 | [#9183](https://github.com/openova-io/openova/issues/9183) | SVC-275 Platform buckets: one kit instance of bp-object-bucket | Other |
 | [#9186](https://github.com/openova-io/openova/issues/9186) | SEC-256 The birth Job's variable for the peer role carries no name the secret po | Other |
 | [#9189](https://github.com/openova-io/openova/issues/9189) | SEC-259 An Organization's namespace reaches the secrets store by the label the p | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9502](https://github.com/openova-io/openova/issues/9502) | SEC-343 Upstream pods to injection: Harbor | Other |
 | [#9510](https://github.com/openova-io/openova/issues/9510) | AIP-159 The workspace Pod passes the baseline pod-security level | Other |
 | [#9513](https://github.com/openova-io/openova/issues/9513) | CTL-224 Batch D3: ad-hoc schedules from Git | Other |
+| [#9521](https://github.com/openova-io/openova/issues/9521) | CTL-190 Batch B2: suspend, resume and overage by commit | Other |
 
 ---
 
