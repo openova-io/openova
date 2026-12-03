@@ -334,6 +334,24 @@ if grep -q -E '^[[:space:]]+services:' "$file"; then
   OWNCI_CONCURRENT_JOBS=1
 fi
 
+# A workflow that binds a fixed port of the machine (job containers share the host's network,
+# as GitHub's runner does) runs alone among the workflows that bind that port, and its jobs one
+# after another: with unique names, two runs of playwright-e2e.yml (vite on localhost:5173)
+# answered each other's pages (ERR_CONNECTION_REFUSED, pull request 9474). The ports are the
+# literal localhost:/127.0.0.1: ports of the workflow file, and 5173 for Playwright.
+ports="$(grep -o -E '(localhost|127\.0\.0\.1):[0-9]{2,5}' "$file" | sed 's/.*://' | sort -u)"
+if grep -q -i -E 'playwright|vite' "$file"; then ports="$(printf '%s\n5173\n' "$ports" | sed '/^$/d' | sort -u)"; fi
+if [ -n "$ports" ]; then
+  OWNCI_CONCURRENT_JOBS=1
+  # One port: its own lock; several: one lock for every workflow that binds several.
+  if [ "$(printf '%s\n' "$ports" | wc -l)" -eq 1 ]; then key="port-$ports"; else key="port-several"; fi
+  exec 3> "/var/lib/ci/locks/$key.lock"
+  if ! flock -n 3; then
+    echo "run-workflow: $wf waits for $key of this machine"
+    flock 3
+  fi
+fi
+
 uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
 if [ "$uses_kind" = true ]; then
