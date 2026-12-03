@@ -41,6 +41,13 @@
 //	    CustomResourceDefinition of either kind in the files Git lists (tracked, and new
 //	    files Git does not ignore) is in group compliance.openova.io under
 //	    platform/kyverno-policies/chart/crds/.
+//	M8  The frameworks (CMP-121): every file model/frameworks/<id>.yaml is valid against
+//	    model/schema/framework.schema.json (so a reviewed framework names its reviewer
+//	    and the date) and its id is <id>; every check a control of a mapped framework
+//	    names is a check of checks.yaml, the ids of its controls are unique and
+//	    controlCount is at least their number; the nativeReport of a native framework is
+//	    a benchmark specification that platform/trivy/chart/values.yaml lists under
+//	    trivy-operator.compliance.specs, so the scanner writes the report it reads.
 //
 // The YAML files are read with yq (mikefarah, v4; `yq -o=json 'explode(.)'`), which
 // the tree-guards job has. A template is read as text: Helm comments ({{/* */}}) and
@@ -76,6 +83,9 @@ const (
 	Chart           = "platform/kyverno-policies/chart"
 	ModelDir        = Chart + "/model"
 	SchemaDir       = ModelDir + "/schema"
+	FrameworkDir    = ModelDir + "/frameworks"
+	FrameworkSchema = "framework" // the schema of every file of FrameworkDir, not of a file model/framework.yaml
+	ScannerValues   = "platform/trivy/chart/values.yaml"
 	Values          = Chart + "/values.yaml"
 	Templates       = Chart + "/templates"
 	Suites          = Chart + "/tests"
@@ -260,8 +270,12 @@ func Check(root string) ([]string, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	summary := fmt.Sprintf("%d checks (%d of source kyverno), %d validating policy templates, %d exempt namespaces, %d module definitions",
-		len(checks), kyverno, len(policies), exempt, crds)
+	frameworks, err := checkFrameworks(t, checkIDs, add)
+	if err != nil {
+		return nil, "", err
+	}
+	summary := fmt.Sprintf("%d checks (%d of source kyverno), %d validating policy templates, %d exempt namespaces, %d module definitions, %d frameworks",
+		len(checks), kyverno, len(policies), exempt, crds, frameworks)
 	return findings, summary, nil
 }
 
@@ -308,7 +322,7 @@ func checkSchemas(t tree, add func(string, string, ...any)) (map[string]any, err
 		}
 	}
 	for _, name := range sortedKeys(schemas) {
-		if !data[name] {
+		if !data[name] && name != FrameworkSchema {
 			add("M1", "%s/%s.schema.json has no data file %s/%s.yaml", SchemaDir, name, ModelDir, name)
 		}
 	}
@@ -682,6 +696,84 @@ func isModuleKind(k string) bool {
 		}
 	}
 	return false
+}
+
+// checkFrameworks applies M8 and returns the number of framework files. The folder, its
+// schema and the scanner's values must be readable: a missing input is an error, never
+// a pass on no frameworks.
+func checkFrameworks(t tree, checkIDs map[string]check, add func(string, string, ...any)) (int, error) {
+	files, err := listDir(t, FrameworkDir, ".yaml")
+	if err != nil {
+		return 0, err
+	}
+	raw, err := t.read(SchemaDir + "/" + FrameworkSchema + ".schema.json")
+	if err != nil {
+		return 0, fmt.Errorf("%s/%s.schema.json cannot be read: %v", SchemaDir, FrameworkSchema, err)
+	}
+	var schema map[string]any
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return 0, fmt.Errorf("%s/%s.schema.json is not a JSON object: %v", SchemaDir, FrameworkSchema, err)
+	}
+	values, err := t.yaml(ScannerValues)
+	if err != nil {
+		return 0, err
+	}
+	specs := map[string]bool{}
+	sub, _ := values.(map[string]any)
+	sub, _ = sub["trivy-operator"].(map[string]any)
+	sub, _ = sub["compliance"].(map[string]any)
+	list, _ := sub["specs"].([]any)
+	for _, s := range list {
+		if name, ok := s.(string); ok {
+			specs[name] = true
+		}
+	}
+	if len(specs) == 0 {
+		add("M8", "%s lists no benchmark specification under trivy-operator.compliance.specs", ScannerValues)
+	}
+	for _, name := range sortedKeys(files) {
+		rel := FrameworkDir + "/" + name + ".yaml"
+		doc, err := t.yaml(rel)
+		if err != nil {
+			return 0, err
+		}
+		lines, err := Validate(schema, doc)
+		if err != nil {
+			return 0, fmt.Errorf("%s/%s.schema.json cannot be applied: %v", SchemaDir, FrameworkSchema, err)
+		}
+		for _, l := range lines {
+			add("M8", "%s breaks its schema at %s", rel, l)
+		}
+		f, _ := doc.(map[string]any)
+		if id := str(f, "id"); id != name {
+			add("M8", "%s has the id %q, want %q, the name of its file", rel, id, name)
+		}
+		if str(f, "type") == "native" {
+			if report := str(f, "nativeReport"); report != "" && !specs[report] {
+				add("M8", "%s reads the benchmark report %s, which %s does not list under trivy-operator.compliance.specs", rel, report, ScannerValues)
+			}
+			continue
+		}
+		controls := objects(f["controls"])
+		seen := map[string]bool{}
+		for _, c := range controls {
+			id := str(c, "id")
+			if seen[id] {
+				add("M8", "%s: the control id %q is not unique", rel, id)
+			}
+			seen[id] = true
+			named, _ := c["checks"].([]any) // not a list: the schema has a finding
+			for _, x := range named {
+				if s, _ := x.(string); checkIDs[s].ID == "" {
+					add("M8", "%s: the control %s names the check %v, which is not a check of %s/checks.yaml", rel, id, x, ModelDir)
+				}
+			}
+		}
+		if n, _ := f["controlCount"].(float64); int(n) < len(controls) {
+			add("M8", "%s: controlCount is %v, fewer than its %d controls", rel, f["controlCount"], len(controls))
+		}
+	}
+	return len(files), nil
 }
 
 func sortedKeys[V any](m map[string]V) []string {

@@ -20,7 +20,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.5.41
+  version: 0.5.42
   consoleUI:
     sidebarEntry: true
     sidebarLabel: Agenity
@@ -50,7 +50,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-agenity
-    version: 0.5.41
+    version: 0.5.42
   topology:
     supported: [singleton]
     defaults:
@@ -1214,7 +1214,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.61
+  version: 1.2.62
   card:
     title: Gitea
     summary: Gitea — per-Sovereign Git server. Hosts catalog (public Blueprint mirror), catalog-sovereign (curated private Blueprints), one Gitea Org per Catalyst Organization, and system scope.
@@ -1233,7 +1233,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-gitea
-    version: 1.2.61
+    version: 1.2.62
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -1456,7 +1456,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.62
+  version: 1.2.63
   card:
     title: Harbor
     summary: Per-Sovereign OCI registry. Keycloak SSO via OIDC. One Harbor per Catalyst control plane.
@@ -1476,7 +1476,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-harbor
-    version: 1.2.62
+    version: 1.2.63
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -2327,7 +2327,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.12
+  version: 0.1.13
   card:
     title: Model Gateway
     summary: The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.
@@ -2347,7 +2347,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-model-gateway
-    version: 0.1.12
+    version: 0.1.13
   topology:
     supported: [singleton]
     defaults:
@@ -2755,7 +2755,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.14
+  version: 0.1.15
   card:
     title: OpenOva MCP
     summary: The RBAC-scoped OpenOva MCP server — exposes Applications, Environments and Organizations as MCP tools whose surface is exactly what the calling User can do in the console.
@@ -2777,7 +2777,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-openova-mcp
-    version: 0.1.14
+    version: 0.1.15
   topology:
     supported: [singleton]
     defaults:

@@ -58,6 +58,8 @@ type ReadModel struct {
 	warn     WarnFunc
 	store    Lister  // the informer store the model of a cluster is read from (ReadModelsFrom); nil: the events alone
 	waivers  Waivers // the active waivers of each cluster (WaiversFrom); nil: none
+	// benchmarks lists the scanner's benchmark reports of a cluster for route R15 (BenchmarksFrom, CMP-121); nil: none is read
+	benchmarks func(cluster string) ([]NativeReport, error)
 
 	mu       sync.RWMutex
 	models   map[string]*Model // the valid model of each cluster

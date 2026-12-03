@@ -177,6 +177,25 @@ trivy-operator:
   serviceMonitor:
     enabled: false
 
+  # Benchmark reports (CMP-121): one ClusterComplianceReport per spec, named
+  # by it. The native frameworks of the compliance model read two of them
+  # (platform/kyverno-policies/chart/model/frameworks/, whose nativeReport
+  # must be a name of this list: tools/guards/cmd/check-compliance-model,
+  # rule M8). The four names are the upstream defaults measured by spike
+  # CMP-S3, stated so that a chart bump cannot drop one unseen; the chart has
+  # no profile for the reference distribution. The upstream cron is every six
+  # hours, so a fresh install has no results for up to six hours; each run
+  # only summarises reports the operator already holds, so every ten minutes
+  # costs four status writes and lets gate check CMP-G20 judge a fresh region.
+  compliance:
+    cron: "*/10 * * * *"
+    reportType: summary
+    specs:
+      - k8s-cis-1.23
+      - k8s-nsa-1.0
+      - k8s-pss-baseline-0.1
+      - k8s-pss-restricted-0.1
+
   # RBAC — chart manages its own ClusterRole + ServiceAccount.
   rbac:
     create: true

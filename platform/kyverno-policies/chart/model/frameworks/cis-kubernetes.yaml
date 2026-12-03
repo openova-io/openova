@@ -1,0 +1,23 @@
+# A native framework (CMP-121): its results are the scanner's own benchmark
+# report k8s-cis-1.23, one of the specifications platform/trivy/chart/values.yaml
+# lists under trivy-operator.compliance.specs. The scanner has no profile for
+# the reference distribution (k3s); measured by spike CMP-S3, its control
+# plane, etcd and worker node checks read files of a kubeadm cluster that the
+# reference distribution does not have, so their zero failures are no
+# evidence: the platform does not assess those sections. A control the scanner
+# has no automated check for is not assessed either.
+id: cis-kubernetes
+title: CIS Kubernetes Benchmark 1.23, as the scanner assesses it
+type: native
+status: reviewed
+source: Center for Internet Security, Kubernetes Benchmark v1.23; results of the scanner's built-in specification k8s-cis-1.23
+reviewedBy: OpenOva platform team
+reviewedOn: "2026-12-02"
+nativeReport: k8s-cis-1.23
+notAssessed:
+  - prefix: "1."
+    reason: Control plane checks read the pod specifications and settings of a kubeadm control plane, which the reference distribution does not have.
+  - prefix: "2."
+    reason: Etcd checks read the settings of a kubeadm etcd member, which the reference distribution does not have.
+  - prefix: "4."
+    reason: Worker node checks read the kubelet files of a kubeadm node, which the reference distribution keeps elsewhere.

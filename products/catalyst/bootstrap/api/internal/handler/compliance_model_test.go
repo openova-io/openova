@@ -232,3 +232,16 @@ func TestComplianceReadModelTakesTheScannerReports(t *testing.T) {
 		}
 	}
 }
+
+// TestComplianceReadModelReadsTheBenchmarkReports: the read model of the
+// aggregator reads the scanner's benchmark reports for route R15 (CMP-121)
+// through the reader of CMP-092 on the handler's cache: a cluster the cache
+// does not hold answers the cache's own error, never "no reader" and never
+// an empty list.
+func TestComplianceReadModelReadsTheBenchmarkReports(t *testing.T) {
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), newComplianceFactory(t), nil)
+	got, err := c.model.Benchmarks("cmp-no-such-cluster")
+	if err == nil || got != nil || !strings.HasPrefix(err.Error(), "k8scache:") {
+		t.Fatalf("benchmarks of a cluster the cache does not hold: %v %v, want the error of the cache", got, err)
+	}
+}

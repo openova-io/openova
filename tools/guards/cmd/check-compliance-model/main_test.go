@@ -75,6 +75,38 @@ spec:
     plural: compliancemodels
   scope: Cluster
 `
+	mappedYAML = `id: fw-mapped
+title: A mapped framework
+type: mapped
+status: draft
+source: A publisher, an edition; identifiers only
+reviewedBy: ""
+reviewedOn: ""
+controlCount: 5
+controls:
+  - id: X-1
+    title: Replicas and exemptions
+    checks: [alpha-check, beta-check]
+  - id: X-2
+    title: Everything else
+    checks: [omega-check]
+`
+	nativeYAML = `id: fw-native
+title: A native framework
+type: native
+status: reviewed
+source: A publisher, an edition; the scanner's own results
+reviewedBy: A Reviewer
+reviewedOn: "2026-12-02"
+nativeReport: bench-1
+notAssessed:
+  - prefix: "1."
+    reason: Node files the reference distribution does not have.
+`
+	scannerYAML = `trivy-operator:
+  compliance:
+    specs: [bench-1, bench-2]
+`
 	otherCRD = `apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
@@ -134,7 +166,7 @@ func realSchemas(t *testing.T) map[string]string {
 		t.Fatalf("git rev-parse: %v", err)
 	}
 	out := map[string]string{}
-	for _, name := range []string{"model", "checks", "exemptions"} {
+	for _, name := range []string{"model", "checks", "exemptions", FrameworkSchema} {
 		rel := SchemaDir + "/" + name + ".schema.json"
 		b, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(top)), rel)) // #nosec G304 -- a schema file of this repository
 		if err != nil {
@@ -162,6 +194,9 @@ func fixture(t *testing.T) map[string]string {
 		ExemptBaseline:                            baselineJSON(ExemptMetric, "cnpg", "kube-system"),
 		ModuleCRDs + "/compliancemodel.yaml":      moduleCRD,
 		PlatformCRDs + "/blueprint.yaml":          otherCRD,
+		FrameworkDir + "/fw-mapped.yaml":          mappedYAML,
+		FrameworkDir + "/fw-native.yaml":          nativeYAML,
+		ScannerValues:                             scannerYAML,
 	}
 	for k, v := range realSchemas(t) {
 		files[k] = v
@@ -201,7 +236,7 @@ func runOn(t *testing.T, edits map[string]string, args ...string) (int, string) 
 
 func TestTheFixturePasses(t *testing.T) {
 	code, out := runOn(t, nil)
-	want := "check-compliance-model: ok; 3 checks (3 of source kyverno), 3 validating policy templates, 2 exempt namespaces, 1 module definitions"
+	want := "check-compliance-model: ok; 3 checks (3 of source kyverno), 3 validating policy templates, 2 exempt namespaces, 1 module definitions, 2 frameworks"
 	if code != 0 || strings.TrimSpace(out) != want {
 		t.Fatalf("exit %d, output:\n%s\nwant exit 0 and:\n%s", code, out, want)
 	}
@@ -313,6 +348,39 @@ func TestEveryRuleCanFail(t *testing.T) {
 		{"M7 a module kind defined by another chart",
 			map[string]string{"platform/other/chart/crds/model.yaml": moduleCRD},
 			"M7 platform/other/chart/crds/model.yaml defines ComplianceModel outside " + ModuleCRDs},
+		{"M8 a mapped control that names a check the model does not have",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": strings.Replace(mappedYAML, "[omega-check]", "[omega-check, gone-check]", 1)},
+			"M8 " + FrameworkDir + "/fw-mapped.yaml: the control X-2 names the check gone-check, which is not a check of " + ModelDir + "/checks.yaml"},
+		{"M8 a reviewed mapped framework with no reviewer breaks the schema",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": strings.Replace(mappedYAML, "status: draft", "status: reviewed", 1)},
+			"M8 " + FrameworkDir + "/fw-mapped.yaml breaks its schema at $.reviewedBy: is 0 characters, want at least 1"},
+		{"M8 a reviewed mapped framework with no review date breaks the schema",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": strings.Replace(strings.Replace(mappedYAML, "status: draft", "status: reviewed", 1), `reviewedBy: ""`, "reviewedBy: A Reviewer", 1)},
+			"M8 " + FrameworkDir + "/fw-mapped.yaml breaks its schema at $.reviewedOn: "},
+		{"M8 a mapped framework with no controls breaks the schema",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": strings.Split(mappedYAML, "controls:\n")[0]},
+			"M8 " + FrameworkDir + "/fw-mapped.yaml breaks its schema at $: controls is required"},
+		{"M8 a native framework with no report breaks the schema",
+			map[string]string{FrameworkDir + "/fw-native.yaml": strings.Replace(nativeYAML, "nativeReport: bench-1\n", "", 1)},
+			"M8 " + FrameworkDir + "/fw-native.yaml breaks its schema at $: nativeReport is required"},
+		{"M8 a native framework whose report the scanner does not write",
+			map[string]string{FrameworkDir + "/fw-native.yaml": strings.Replace(nativeYAML, "bench-1", "bench-9", 1)},
+			"M8 " + FrameworkDir + "/fw-native.yaml reads the benchmark report bench-9, which " + ScannerValues + " does not list under trivy-operator.compliance.specs"},
+		{"M8 scanner values with no benchmark specification",
+			map[string]string{ScannerValues: "trivy-operator:\n  compliance: {}\n"},
+			"M8 " + ScannerValues + " lists no benchmark specification under trivy-operator.compliance.specs"},
+		{"M8 a file whose id is not its name",
+			map[string]string{FrameworkDir + "/fw-other.yaml": mappedYAML},
+			"M8 " + FrameworkDir + `/fw-other.yaml has the id "fw-mapped", want "fw-other", the name of its file`},
+		{"M8 two controls with one id",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": strings.Replace(mappedYAML, "id: X-2", "id: X-1", 1)},
+			"M8 " + FrameworkDir + `/fw-mapped.yaml: the control id "X-1" is not unique`},
+		{"M8 controlCount below the number of controls",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": strings.Replace(mappedYAML, "controlCount: 5", "controlCount: 1", 1)},
+			"M8 " + FrameworkDir + "/fw-mapped.yaml: controlCount is 1, fewer than its 2 controls"},
+		{"M8 a missing frameworks folder cannot be judged",
+			map[string]string{FrameworkDir + "/fw-mapped.yaml": "", FrameworkDir + "/fw-native.yaml": ""},
+			"FAIL, " + FrameworkDir + " cannot be read"},
 		{"a baseline entry that is not 1 cannot be read",
 			map[string]string{ExemptBaseline: strings.Replace(baselineJSON(ExemptMetric, "cnpg", "kube-system"), `"cnpg": 1`, `"cnpg": 2`, 1)},
 			"FAIL, " + ExemptBaseline + ": the entry cnpg is 2, every entry is 1"},
