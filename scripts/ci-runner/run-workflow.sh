@@ -69,10 +69,13 @@ fi
 play() {
   # A value with newlines (the registry file) reaches the job only as one "--env NAME=value"
   # argument: act gives "--env NAME" without a value an empty one (measured on pull request 9493).
+  # GitHub sets GITHUB_WORKFLOW_REF and a unique GITHUB_RUN_ID; act leaves the first empty and
+  # gives every run the id 1. The acceptance suite names its record's producer from them, and
+  # acceptance-gate.py refuses a record without the workflow (pull request 9493).
+  set -- --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@refs/pull/$PR/merge" \
+    --env "GITHUB_RUN_ID=$(date +%s)$$"
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
-    set -- --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
-  else
-    set --
+    set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
   mkdir -p "$run/artifacts/$stem"
   cd "$run"
@@ -141,7 +144,10 @@ cleanup() {
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
   [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
-  if [ "$mode" = host ] && [ "${stopped:-0}" = 1 ]; then pack_leftovers; fi
+  # Only a host run that held the machine may clear the pack's machines: a run still waiting in
+  # the queue that is stopped must not touch the machines of the install that runs (it did once,
+  # on pull request 9493, and cut that install short).
+  if [ "$mode" = host ] && [ "${stopped:-0}" = 1 ] && [ "${admitted:-0}" = 1 ]; then pack_leftovers; fi
 }
 trap 'stopped=1; cleanup; exit 143' TERM INT
 
@@ -149,6 +155,11 @@ room() {
   free_kb="$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo)"
   [ "$free_kb" -gt $(( ${OWNCI_MIN_FREE_GB:-16} * 1024 * 1024 )) ] || return 1
   if [ "$mode" = host ]; then
+    # /var/lib/ci/queue/host.hold, when it exists, lists the only pull requests whose install
+    # may start (one number per line): for example while main cannot install, only its fix.
+    if [ -f /var/lib/ci/queue/host.hold ] && ! grep -q -x -F "$PR" /var/lib/ci/queue/host.hold; then
+      return 1
+    fi
     exec 6> /var/lib/ci/host.lock
     flock -n 6 || return 1
     return 0
@@ -194,6 +205,7 @@ while :; do
   waited=$((waited + 10))
 done
 rm -f "$ticket"
+admitted=1
 : > "/var/lib/ci/queue/running/$$"
 metrics_pid=""
 if [ "$mode" = host ]; then

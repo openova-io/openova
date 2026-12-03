@@ -12,7 +12,9 @@
 #   5004 mirror.gcr.io      (the pack's docker.io)
 #   5005 registry-1.docker.io
 # It writes /var/lib/ci/regcache/registries.yaml: the pack's registry file with each cache
-# before the upstream it stands for, the upstreams kept as the fallbacks, the same rewrite.
+# before the upstream it stands for, the upstreams kept as the fallbacks, the same rewrite; and
+# the hosts the kit names directly (ghcr.io, quay.io, registry.k8s.io: cilium, flux) through their
+# caches too, each with the host itself as the fallback.
 # run-workflow.sh hands that body to the pack as LOCAL_PACK_REGISTRY_MIRROR. The images keep
 # their names and digests; only where their bytes come from changes. Run as root; idempotent.
 set -eu
@@ -69,6 +71,14 @@ body='mirrors:
     endpoint:
       - "http://ADDR:5001"
       - "https://ghcr.io"
+  quay.io:
+    endpoint:
+      - "http://ADDR:5002"
+      - "https://quay.io"
+  registry.k8s.io:
+    endpoint:
+      - "http://ADDR:5003"
+      - "https://registry.k8s.io"
   harbor.openova.io:
     endpoint:
       - "http://ADDR:5001"
