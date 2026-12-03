@@ -13256,7 +13256,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-140, SOV-435]
-  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, BSS-102, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
+  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-102, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -14178,7 +14178,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, CTL-110, FND-032, SOV-130, SOV-170, SVC-220]
-  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-175, SOV-180, SOV-181, SOV-225, SOV-310, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-181, NET-011, NET-020, NET-071, NET-110, NET-131, NET-185, NET-212, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CMP-032, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, BSS-040, BSS-102, AIP-120, AIP-160, AIP-201, AIP-227, AIP-270, INF-054, INF-060, ACC-109]
+  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-175, SOV-180, SOV-181, SOV-225, SOV-310, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-181, NET-011, NET-020, NET-071, NET-110, NET-131, NET-185, NET-212, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CMP-032, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-040, BSS-102, AIP-120, AIP-160, AIP-201, AIP-227, AIP-270, INF-054, INF-060, ACC-109]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -32366,6 +32366,7 @@ packages:
   - platform/kyverno-policies/chart/templates/compliance-model.yaml
   - platform/kyverno-policies/chart/tests/model-render.sh
   - platform/trivy/chart/values.yaml
+  - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
   - products/catalyst/bootstrap/api/internal/compliance/adapters/native.go
   - products/catalyst/bootstrap/api/internal/compliance/adapters/native_test.go
   - products/catalyst/bootstrap/api/internal/compliance/frameworks.go
@@ -32390,7 +32391,7 @@ packages:
   - id: A1
     run: "set -o pipefail && cd tools/guards && go vet ./cmd/check-compliance-model/ && go test -count=1 ./cmd/check-compliance-model/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^TestEveryRuleCanFail$' -v ./cmd/check-compliance-model/ | grep -c '^    --- PASS: TestEveryRuleCanFail/M8_')\" && test \"$n\" = 11 && s=\"$(go run ./cmd/check-compliance-model)\" && test \"$(printf '%s\\n' \"$s\" | grep -c -E '^check-compliance-model: ok; .*, 4 frameworks$')\" = 1"
   - id: A2
-    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/compliance/... ./internal/handler/ && go test -count=1 ./internal/compliance/... && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestLoadFrameworks|TestLoadFrameworksRules|TestFrameworksRouteScores|TestFrameworksRouteDraftsAndScope|TestFrameworkRouteControls|TestFrameworksNativeWithoutResults)$' -v ./internal/compliance/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 6 && m=\"$(NO_COLOR=1 go test -count=1 -run '^TestNativeReports$' -v ./internal/compliance/adapters/ | grep -c '^--- PASS: TestNativeReports ')\" && test \"$m\" = 1 && h=\"$(NO_COLOR=1 go test -count=1 -run '^(TestComplianceReadModelReadsTheBenchmarkReports|TestComplianceReadModelTakesTheScannerReports)$' -v ./internal/handler/ | grep -c -e '^--- PASS: TestComplianceReadModelReadsTheBenchmarkReports ' -e '^--- PASS: TestComplianceReadModelTakesTheScannerReports ')\" && test \"$h\" = 2"
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/compliance/... ./internal/handler/ && go test -count=1 ./internal/compliance/... && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestLoadFrameworks|TestLoadFrameworksRules|TestFrameworksRouteScores|TestFrameworksRouteDraftsAndScope|TestFrameworkRouteControls|TestFrameworksNativeWithoutResults)$' -v ./internal/compliance/ | grep -c '^--- PASS: Test')\" && test \"$n\" = 6 && m=\"$(NO_COLOR=1 go test -count=1 -run '^TestNativeReports$' -v ./internal/compliance/adapters/ | grep -c '^--- PASS: TestNativeReports ')\" && test \"$m\" = 1 && h=\"$(NO_COLOR=1 go test -count=1 -run '^(TestComplianceReadModelReadsTheBenchmarkReports|TestComplianceReadModelTakesTheScannerReports)$' -v ./internal/handler/ | grep -c -e '^--- PASS: TestComplianceReadModelReadsTheBenchmarkReports ' -e '^--- PASS: TestComplianceReadModelTakesTheScannerReports ')\" && test \"$h\" = 2 && g=cmd/api/testdata/routes.golden && test \"$(grep -c -x -F -e 'GET /api/v1/sovereigns/{id}/compliance/frameworks compliance.Deps.frameworks-fm 2' -e 'GET /api/v1/sovereigns/{id}/compliance/frameworks/{fid} compliance.Deps.framework-fm 2' \"$g\")\" = 2 && r=\"$(NO_COLOR=1 go test -count=1 -run '^TestRoutesGolden$' -v ./cmd/api/ | grep -c '^--- PASS: TestRoutesGolden ')\" && test \"$r\" = 1"
   - id: A3
     run: "set -o pipefail && (cd tests/acceptance/sovereign && go vet ./... && go test -count=1 ./internal/suite/) && n=\"$(cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^TestFrameworks$' -v ./internal/suite/ | grep -c '^--- PASS: TestFrameworks ')\" && test \"$n\" = 1 && test \"$(grep -c -F 'RegisterCheck(frameworksCheck{kubectl: kube.Region.Run, wait: benchmarkWait, poll: benchmarkPoll})' tests/acceptance/sovereign/internal/suite/check_frameworks.go)\" = 1 && e=\"$(awk '/^- id: CMP-G20$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml)\" && test \"$(printf '%s\\n' \"$e\" | grep -c -x -F -e '  state: expected-fail' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_frameworks.go')\" = 2"
   - id: A4
@@ -32400,7 +32401,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The compliance model of the policy chart carries four frameworks, two native ones read from the scanner's benchmark reports and two draft mappings onto the checks of the model, catalyst-api serves for each its score, coverage, control counts and the number of controls it does not assess on route R15, and gate check CMP-G20 is built and stays expected-fail.
 - id: CMP-123
@@ -33719,7 +33720,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [BSS-106, BSS-111, CTL-195]
-  after: [FND-011, CLD-121, SOV-151, SOV-180, SOV-181, SOV-760, NET-071, SVC-040, SVC-220, SVC-280, CTL-038, CTL-039, CTL-041, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, CMP-111, BSS-040, BSS-141, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [FND-011, CLD-121, SOV-151, SOV-180, SOV-181, SOV-760, NET-071, SVC-040, SVC-220, SVC-280, CTL-038, CTL-039, CTL-041, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, CMP-111, CMP-121, BSS-040, BSS-141, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - clusters/_template/bootstrap-kit/13f-bp-chargeback.yaml
   - products/chargeback/chart/values.yaml
@@ -36261,24 +36262,32 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [AIP-155]
-  after: [FND-011, SEC-244, SVC-040, CTL-162, AIP-157]
+  after: [FND-011]
   touches:
-  - products/agenity/chart/**
   - products/agenity/README.md
+  - products/agenity/chart/templates/statefulset.yaml
+  - products/agenity/chart/tests/baseline-pod-security.sh
+  - products/agenity/chart/values.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "echo \"$(grep -c -F 'add: [\"SYS_ADMIN\"]' products/agenity/chart/templates/statefulset.yaml) $(grep -c -F 'path: /dev/fuse' products/agenity/chart/templates/statefulset.yaml) $(grep -c -F 'type: Unconfined' products/agenity/chart/templates/statefulset.yaml) $(grep -c -x -F '  inPod: true' products/agenity/chart/values.yaml) $(grep -c -x -F 'id: AIP-155' docs/ledger/plan/done/AIP-155.yaml)\""
+    expect: "1 1 1 1 1"
+  acceptance:
+  - id: A1
+    run: "r=\"$(helm template agenity products/agenity/chart --namespace acme --set sovereignFqdn=acme.omani.homes --set 'httpRoute.hostnames[0]=agenity.acme.omani.homes' --set oidcGate.issuerHost=t99.omani.works --api-versions cilium.io/v2 --api-versions external-secrets.io/v1beta1 --api-versions gateway.networking.k8s.io/v1)\" && grep -q -x -F 'kind: StatefulSet' <<<\"$r\" && grep -q -x -F 'kind: Deployment' <<<\"$r\" && grep -q -x -F '        - name: chepherd' <<<\"$r\" && ! grep -q -E 'SYS_ADMIN|^ *hostPath:|type: Unconfined|/dev/fuse|AGENT_IMAGE_REF|agent-image\\.tar|privileged: true|hostNetwork: true|hostPID: true|hostIPC: true|hostPort:' <<<\"$r\" && grep -A1 -x -F '            - name: KUBERNETES_SERVICE_HOST' <<<\"$r\" | grep -q -x -F '              value: \"\"'"
+  - id: A2
+    run: "r=\"$(helm template agenity products/agenity/chart --namespace acme --set sovereignFqdn=acme.omani.homes --set 'httpRoute.hostnames[0]=agenity.acme.omani.homes' --set oidcGate.issuerHost=t99.omani.works --set podman.inPod=true --api-versions cilium.io/v2 --api-versions external-secrets.io/v1beta1 --api-versions gateway.networking.k8s.io/v1)\" && grep -q -x -F 'kind: StatefulSet' <<<\"$r\" && grep -q -x -F '        - name: chepherd' <<<\"$r\" && ! grep -q -E 'SYS_ADMIN|^ *hostPath:|type: Unconfined|/dev/fuse' <<<\"$r\" && ! grep -q -E '^podman:|inPod' products/agenity/chart/values.yaml"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'bp-agenity renders no SYS_ADMIN capability, no hostPath volume and no Unconfined seccomp profile: agent sessions are started outside the workspace Pod. Measured first: whether the packaged runtime starts a session without the three (if it cannot, the story stops with that measurement and changes nothing). A session still starts, signs in and reaches the tool server.'
+  delivers: bp-agenity renders no SYS_ADMIN capability, no hostPath volume and no Unconfined seccomp profile, with or without the retired podman.inPod value, so every Pod of the chart passes the baseline pod-security level; an agent session starts as a child process of the workspace container, which the runtime forks directly and which needs none of the three.
 - id: AIP-160
   title: Simulation credential routes
   area: AIP
@@ -37182,7 +37191,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [AIP-244, CTL-160, CTL-700]
-  after: [FND-011, CLD-106, CLD-121, SOV-180, SOV-181, SOV-760, NET-071, SVC-280, CTL-038, CTL-039, CTL-130, CTL-162, CTL-180, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-032, CMP-045, CMP-075, CMP-081, CMP-091, CMP-111, BSS-040, BSS-102, AIP-153, AIP-154, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [FND-011, CLD-106, CLD-121, SOV-180, SOV-181, SOV-760, NET-071, SVC-280, CTL-038, CTL-039, CTL-130, CTL-162, CTL-180, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-032, CMP-045, CMP-075, CMP-081, CMP-091, CMP-111, CMP-121, BSS-040, BSS-102, AIP-153, AIP-154, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/changeproposal/**
   - products/catalyst/bootstrap/api/internal/agenttoken/**
@@ -41270,7 +41279,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [MIG-126, CTL-110, CTL-120, CTL-160, CTL-035, SEC-190]
-  after: [CTL-045, SOV-180, SOV-181, SOV-760, NET-071, CTL-038, CTL-039, CTL-180, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, CMP-111, BSS-040, BSS-102, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [CTL-045, SOV-180, SOV-181, SOV-760, NET-071, CTL-038, CTL-039, CTL-180, CTL-231, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, CMP-111, CMP-121, BSS-040, BSS-102, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/migration/**
   - products/catalyst/bootstrap/api/cmd/api/routes*.go
@@ -44414,7 +44423,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-035, CTL-045, PRD-210, SEC-192]
-  after: [SOV-181, NET-071, CTL-038, CTL-039, CTL-180, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, CMP-111, BSS-040, BSS-102, AIP-160, AIP-227, ACC-109]
+  after: [SOV-181, NET-071, CTL-038, CTL-039, CTL-180, CTL-232, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-081, CMP-091, CMP-111, CMP-121, BSS-040, BSS-102, AIP-160, AIP-227, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/usercredential/**
   - products/catalyst/bootstrap/api/cmd/api/routes_usercredential.go
