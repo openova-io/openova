@@ -26,8 +26,8 @@
 # Machines (/etc/ownci/machines, lines "<name> <private address>", "local" for this one; this
 # machine alone without the file). A head runs whole on ONE machine: its light workflows and its
 # install, its statuses written there, once per job. The head goes to the reachable machine with
-# the fewest runs of the priority file, then the fewest runs: so the installs of the priority
-# pull requests run on different machines at once. ci-runner-1 starts the run on another
+# the fewest installs, then the fewest runs: so the installs of the priority pull requests,
+# taken first, run on different machines at once. ci-runner-1 starts the run on another
 # machine over ssh (the key /root/.ssh/ownci_workers, the private network), keeps the scripts,
 # ownci and the priority and hold files of the others the same as its own, and copies the logs
 # of a run that ended back into /var/lib/ci/<pr>/<sha>/ here (without the checkouts).
@@ -242,19 +242,18 @@ awk -F'\t' -v OFS='\t' '$5 == "ok" {
   else print ($3 ~ /^fix\// ? 0 : 1) "." $4, $4, $1, $2, $3 }' "$tmp/prs.tsv" | sort -k1,1 > "$tmp/queue.tsv"
 
 # The load of each machine that answers: its installs (host workflows queued or running,
-# run-workflow.sh ... host), its runs. A head of the priority file goes to the machine with
-# the fewest installs, then the fewest runs, so that their installs run on different machines
-# at once; any other head to the machine with the fewest runs.
+# run-workflow.sh ... host) and its runs. A head goes to the machine with the fewest installs,
+# then the fewest runs: the install (45 minutes, one at a time on a machine) is what a head
+# waits for, and the heads of the priority file, taken first, so land on different machines
+# and their installs run at once. A head started in this poll counts as one install and one run.
 : > "$tmp/load"
 while read -r m a; do
   runs="$(awk -v m="$m" '$1 == m && index($2, "ownci-run-") == 1' "$tmp/units" | wc -l)"
   inst="$(on "$a" "ps -eo args | grep -c '[r]un-workflow.sh .* host [0-9]'" < /dev/null 2> /dev/null | head -n 1)"
   echo "$m ${inst:-0} $runs" >> "$tmp/load"
 done < "$tmp/up"
-pick() {
-  if [ "$1" = 1 ]; then sort -k2,2n -k3,3n "$tmp/load"; else sort -k3,3n -k2,2n "$tmp/load"; fi | head -n 1
-}
-bump() { awk -v m="$1" -v p="$2" '$1 == m {$2 += p; $3 += 1} {print}' "$tmp/load" > "$tmp/load.new" && mv "$tmp/load.new" "$tmp/load"; }
+pick() { sort -k2,2n -k3,3n "$tmp/load" | head -n 1; }
+bump() { awk -v m="$1" '$1 == m {$2 += 1; $3 += 1} {print}' "$tmp/load" > "$tmp/load.new" && mv "$tmp/load.new" "$tmp/load"; }
 
 started=0
 waiting=0
@@ -264,7 +263,7 @@ while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
   isprio=0
   [ "${prio#0.0}" = "$prio" ] || isprio=1
   read -r m _ runs << EOF
-$(pick "$isprio")
+$(pick)
 EOF
   # A pull request of the priority file starts at once, beyond the limit.
   if [ "$runs" -ge "$MAX_ACTIVE" ] && [ "$isprio" = 0 ]; then
@@ -275,7 +274,7 @@ EOF
   u="$(unit_of "$pr" "$sha")"
   if [ "$DRY" = 1 ]; then
     log "would start $u on $m (priority $prio, $ref)"
-    bump "$m" "$isprio"
+    bump "$m"
     started=$((started + 1))
     continue
   fi
@@ -289,7 +288,7 @@ EOF
     echo "$m" > "$CI/$pr/$sha/.machine"
     : > "$CI/$pr/$sha/.started"
     log "pull request $pr ($ref): started $u on $m (priority $prio)"
-    bump "$m" "$isprio"
+    bump "$m"
     started=$((started + 1))
   else
     log "pull request $pr ($ref): $u could not be started on $m"
