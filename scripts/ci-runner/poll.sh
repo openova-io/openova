@@ -159,6 +159,27 @@ jq -r --arg repo "$REPO" --argjson since "$(($(date +%s) - MAX_AGE_DAYS * 86400)
   (if $i == null then 0 else $i + 1 end)] | @tsv' "$tmp/prs.ndjson" > "$tmp/prs.tsv"
 log "$(wc -l < "$tmp/prs.tsv") open pull requests: $(awk -F'\t' '$5 == "ok"' "$tmp/prs.tsv" | wc -l) checked ($(awk -F'\t' '$6 > 0' "$tmp/prs.tsv" | wc -l) in the priority file), $(awk -F'\t' '$5 == "ignored"' "$tmp/prs.tsv" | wc -l) ignored (branch or age), $(awk -F'\t' '$5 == "fork"' "$tmp/prs.tsv" | wc -l) from forks, $(awk -F'\t' '$5 == "draft"' "$tmp/prs.tsv" | wc -l) drafts; machines up: $(awk '{print $1}' "$tmp/up" | tr '\n' ' ')"
 
+# A pull request of the priority file that is no longer open (merged or closed) leaves it.
+if [ -s "$tmp/priority" ] && [ "$DRY" != 1 ]; then
+  cut -f1 "$tmp/prs.tsv" | grep -x -F -f - "$tmp/priority" > "$tmp/priority.open" || true
+  if ! cmp -s "$tmp/priority" "$tmp/priority.open"; then
+    log "the priority file drops the pull requests no longer open: $(grep -v -x -F -f "$tmp/priority.open" "$tmp/priority" | tr '\n' ' ')"
+    cp "$tmp/priority.open" "$PRIORITY_FILE"
+    cp "$tmp/priority.open" "$tmp/priority"
+  fi
+fi
+# The priority file holds the others back only while one of its pull requests has a head to
+# start or a run going on; once they are all through, the other branches run too (after them).
+prio_busy=0
+while IFS="$(printf '\t')" read -r pr sha _ _ kind idx; do
+  [ "$kind" = ok ] && [ "$idx" != 0 ] || continue
+  if [ ! -f "$CI/$pr/$sha/.started" ]; then prio_busy=1; break; fi
+  m="$(machine_of "$pr" "$sha")"
+  if grep -q -E "^$m ownci-(run|install)-$pr-" "$tmp/units"; then prio_busy=1; break; fi
+done < "$tmp/prs.tsv"
+[ "$prio_busy" = 1 ] || : > "$tmp/priority-hold"
+[ "$prio_busy" = 0 ] || cp "$tmp/priority" "$tmp/priority-hold"
+
 # The install hold (run-workflow.sh) names pull requests; one that is no longer open leaves it,
 # and an empty hold is removed: the installs of every pull request start again.
 if [ -f "$HOLD_FILE" ]; then
@@ -245,7 +266,7 @@ done < "$tmp/prs.tsv"
 
 # While the priority file names pull requests, nothing else runs: a run of any other pull
 # request is stopped (its units, by exact name) and its head queued again, behind them.
-if [ -s "$tmp/priority" ]; then
+if [ -s "$tmp/priority-hold" ]; then
   while IFS="$(printf '\t')" read -r pr sha ref _ kind idx; do
     [ "$kind" = ok ] && [ "$idx" = 0 ] && [ -f "$CI/$pr/$sha/.started" ] || continue
     m="$(machine_of "$pr" "$sha")"
@@ -292,7 +313,7 @@ while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
   isprio=0
   [ "${prio#0.0}" = "$prio" ] || isprio=1
   # While the priority file names pull requests, the others wait.
-  if [ -s "$tmp/priority" ] && [ "$isprio" = 0 ]; then
+  if [ -s "$tmp/priority-hold" ] && [ "$isprio" = 0 ]; then
     waiting=$((waiting + 1))
     continue
   fi
@@ -336,7 +357,7 @@ log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d instal
 if [ ! -f "$HOLD_FILE" ]; then
   while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
     h="$CI/$pr/$sha/.install-held"
-    [ ! -s "$tmp/priority" ] || [ "${prio#0.0}" != "$prio" ] || continue
+    [ ! -s "$tmp/priority-hold" ] || [ "${prio#0.0}" != "$prio" ] || continue
     m="$(machine_of "$pr" "$sha")"
     a="$(addr_of "$m")"
     [ -n "$a" ] && is_up "$m" || continue
