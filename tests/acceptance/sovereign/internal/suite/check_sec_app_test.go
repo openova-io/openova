@@ -18,16 +18,19 @@ import (
 // check reads on a run.
 const appRepo = "../../../../.."
 
-// The password the fake store hands the pod, and the names the chart renders
-// for the Application sec-g12-wp (platform/wordpress-tenant/chart:
-// <application>-bp-wordpress-tenant, <application>-db-app-credentials).
+// The owner's password the fake store writes into the owner Secret, the
+// static role's password the fake engine hands the pod (SEC-290), and the
+// names the chart renders for the Application sec-g12-wp
+// (platform/wordpress-tenant/chart: <application>-bp-wordpress-tenant,
+// <application>-db-app-credentials).
 const (
 	appStoreValue = "Q7wTz0pLm3XcV9bN2sDf4GhJ6kRy8uIo"
+	appStatic     = "A1a-x9Kd7Lm2Qp4Rs6Tu8Vw0"
 	appRelease    = "sec-g12-wp-rtz-a"
 	appFull       = "sec-g12-wp-bp-wordpress-tenant"
 	appOwner      = "sec-g12-wp-db-app-credentials"
 	appSPC        = appFull + "-db-password"
-	appPath       = "mounted/data/gate-sec-g12/sa/" + appFull + "/" + appOwner + "/e1"
+	appPath       = "db/static-creds/gate-sec-g12." + appFull + ".wordpress"
 )
 
 // appFake answers kubectl for check SEC-G12 and stands in for the helper of a
@@ -51,7 +54,7 @@ func appPod() obj {
 		"spec": obj{"serviceAccountName": appFull,
 			"initContainers": []any{obj{"name": "wp-content-bootstrap"}},
 			"containers": []any{obj{"name": "wordpress", "ports": []any{obj{"name": "http", "containerPort": 80}},
-				"env":            []any{obj{"name": "WORDPRESS_DB_USER", "value": "wordpress"}},
+				"env":            []any{obj{"name": "WORDPRESS_DB_USER", "value": "wordpress_app"}},
 				"envFrom":        []any{obj{"configMapRef": obj{"name": appFull + "-db-password-file"}}},
 				"volumeMounts":   []any{obj{"name": "wp-content", "mountPath": "/var/www/html/wp-content"}, obj{"name": "db-password", "mountPath": "/var/run/secrets/openova"}},
 				"readinessProbe": obj{"httpGet": obj{"path": "/", "port": "http", "httpHeaders": []any{obj{"name": "Host", "value": "wordpress.gate-sec-g12.example"}}}}}},
@@ -62,7 +65,7 @@ func appPod() obj {
 
 func goodApp(t *testing.T) *appFake {
 	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
-	return &appFake{t: t, pod: appPod(), page: "HTTP/1.1 200 OK\nwordpress\n", file: appStoreValue + "\n",
+	return &appFake{t: t, pod: appPod(), page: "HTTP/1.1 200 OK\nwordpress\n", file: appStatic + "\n",
 		spc: obj{"spec": obj{"provider": "openbao", "parameters": obj{"roleName": "workload", "audience": "openbao",
 			"objects": "- objectName: db-password\n  secretPath: " + appPath + "\n  secretKey: password\n"}}},
 		secrets: map[string]obj{
@@ -71,7 +74,7 @@ func goodApp(t *testing.T) *appFake {
 			"sh.helm.release.v1." + appRelease + ".v1": {"release": b64("H4sIAAAA")},
 		},
 		clusters: []obj{{"metadata": obj{"name": "sec-g12-wp-db-6e1e3f9c", "labels": obj{"app.kubernetes.io/instance": appRelease}},
-			"spec": obj{"bootstrap": obj{"initdb": obj{"secret": obj{"name": appOwner}}}}}},
+			"spec": obj{"bootstrap": obj{"initdb": obj{"owner": "wordpress", "secret": obj{"name": appOwner}}}}}},
 		hrs: `{"items":[{"metadata":{"name":"` + appRelease + `","namespace":"gate-sec-g12"},"spec":{}}]}`}
 }
 
@@ -140,7 +143,7 @@ func TestSecAppPasses(t *testing.T) {
 	}
 }
 
-// TestSecAppEvidenceHoldsNoPassword: no step writes the password.
+// TestSecAppEvidenceHoldsNoPassword: no step writes the owner's or the mounted password.
 func TestSecAppEvidenceHoldsNoPassword(t *testing.T) {
 	f := goodApp(t)
 	c := secAppCheck{kubectl: f.kubectl,
@@ -152,7 +155,7 @@ func TestSecAppEvidenceHoldsNoPassword(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(b), appStoreValue) || len(failedSteps(r)) != 0 {
+	if strings.Contains(string(b), appStoreValue) || strings.Contains(string(b), appStatic) || len(failedSteps(r)) != 0 {
 		t.Errorf("the evidence holds the password or a step failed: %q", failedSteps(r))
 	}
 }
@@ -180,9 +183,12 @@ func TestSecAppFails(t *testing.T) {
 			f.pod["spec"].(obj)["volumes"] = []any{obj{"name": "db-password", "secret": obj{"secretName": appOwner}}}
 		}, "mounts no CSI volume of driver secrets-store.csi.k8s.io in container wordpress"},
 		{"the class makes a Secret", func(f *appFake) { f.spc["spec"].(obj)["secretObjects"] = []any{obj{"secretName": "x"}} }, "sets secretObjects"},
-		{"the class reads another service account's path", func(f *appFake) {
-			f.spc["spec"].(obj)["parameters"].(obj)["objects"] = "- objectName: db-password\n  secretPath: mounted/data/gate-sec-g12/sa/default/x/e1\n"
-		}, "not below mounted/data/gate-sec-g12/sa/" + appFull + "/"},
+		{"the class reads another service account's static role", func(f *appFake) {
+			f.spc["spec"].(obj)["parameters"].(obj)["objects"] = "- objectName: db-password\n  secretPath: db/static-creds/gate-sec-g12.default.wordpress\n"
+		}, "not db/static-creds/gate-sec-g12." + appFull + ".<database>"},
+		{"the class reads the owner's mounted copy of SEC-213", func(f *appFake) {
+			f.spc["spec"].(obj)["parameters"].(obj)["objects"] = "- objectName: db-password\n  secretPath: mounted/data/gate-sec-g12/sa/" + appFull + "/" + appOwner + "/e1\n"
+		}, "not db/static-creds/gate-sec-g12." + appFull + ".<database>"},
 		{"the class names no db-password object", func(f *appFake) {
 			f.spc["spec"].(obj)["parameters"].(obj)["objects"] = "- objectName: other\n  secretPath: " + appPath + "\n"
 		}, `reads object db-password at ""`},
@@ -191,12 +197,15 @@ func TestSecAppFails(t *testing.T) {
 		{"the page is not WordPress", func(f *appFake) { f.page = "HTTP/1.1 200 OK\nother\n" }, "not HTTP 200 with a WordPress page"},
 		{"no pod is Ready", func(f *appFake) { f.pod["status"].(obj)["conditions"] = []any{obj{"type": "Ready", "status": "False"}} },
 			"no WordPress pod of the Application is Ready"},
-		{"the mounted file is empty", func(f *appFake) { f.file = "\n" }, "is empty: nothing was measured"},
-		{"a second Secret holds the password", func(f *appFake) {
+		{"a second Secret holds the owner's password", func(f *appFake) {
 			f.secrets["sec-g12-wp-db-6e1e3f9c-app"] = obj{"password": b64(appStoreValue)}
-		}, "the database password is in the Secrets [sec-g12-wp-db-6e1e3f9c-app " + appOwner + "]"},
-		{"the owner Secret holds another value", func(f *appFake) { f.secrets[appOwner] = obj{"password": b64("stale")} },
-			"the database password is in the Secrets []"},
+		}, "the owner's password is in the Secrets [sec-g12-wp-db-6e1e3f9c-app " + appOwner + "]"},
+		{"the owner Secret holds another user", func(f *appFake) {
+			f.secrets[appOwner] = obj{"username": b64("postgres"), "password": b64(appStoreValue)}
+		}, `holds username "postgres" and a password of 32 characters; want the owner wordpress`},
+		{"the owner Secret holds no password", func(f *appFake) { f.secrets[appOwner] = obj{"username": b64("wordpress")} },
+			"a password of 0 characters"},
+		{"the owner Secret is missing", func(f *appFake) { delete(f.secrets, appOwner) }, "the owner Secret " + appOwner + " of the database operator is not in namespace gate-sec-g12"},
 		{"the Cluster names no owner Secret", func(f *appFake) { f.clusters[0]["spec"] = obj{"bootstrap": obj{"initdb": obj{}}} },
 			"names no owner Secret in spec.bootstrap"},
 		{"no Cluster of the release", func(f *appFake) { f.clusters[0]["metadata"].(obj)["labels"] = obj{} }, "have 0 CNPG Cluster(s)"},
@@ -230,6 +239,7 @@ func TestSecAppRegister(t *testing.T) {
 		{"no entry", "  - id: wordpress-db-owner\n", "  - id: wordpress-db-gone\n", "has no entry wordpress-db-owner"},
 		{"class T", "    class: U\n    consumer: \"spec.bootstrap.initdb.secret", "    class: T\n    consumer: \"spec.bootstrap.initdb.secret", `class "T"`},
 		{"a name that does not match", `"^[a-z0-9]([-a-z0-9]*[a-z0-9])?-app-credentials$"`, `"^wordpress-db-app-credentials$"`, "does not match the owner Secret " + appOwner},
+		{"the removal before the engine moved to SEC-291", "    removal: SEC-291\n    reviewBy: \"2027-11-01\"\nmetadataAccess:", "    removal: SEC-290\n    reviewBy: \"2027-11-01\"\nmetadataAccess:", `removal "SEC-290"`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

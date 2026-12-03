@@ -516,7 +516,7 @@ databases: []
 # the role Secret and the binding's hub connection Secrets. registerId names
 # the register entry of the role Secrets
 # (scripts/secret-guard-baselines/secret-object-register.yaml, class U,
-# removal SEC-290). epoch names the store paths (.../e<epoch>); raising it is
+# removal SEC-291). epoch names the store paths (.../e<epoch>); raising it is
 # no rotation: while a role Secret exists the seed Job writes its value at
 # the new path (seedFrom), so every password stays the same.
 # namespaceStores renders the reader of the namespace (ServiceAccount
@@ -527,6 +527,25 @@ rolePasswords:
   registerId: shared-pg-role-passwords
   epoch: 1
   namespaceStores: true
+
+# ── Database credentials from OpenBao (SEC-290) ─────────────────────────
+# The roles that OpenBao's database engine owns on this instance, through the
+# one binder of platform/secrets-lib (templates/openbao-db-bind-job.yaml):
+#   static[]   {serviceAccount, database, role, setRole}: a role this
+#              Cluster declares in managed.roles with login and no
+#              passwordSecret; OpenBao sets and rotates its password (720h),
+#              the pods of serviceAccount read it at
+#              db/static-creds/<namespace>.<serviceAccount>.<database>;
+#              setRole (optional) is the role its sessions take at login
+#   dynamic[]  {serviceAccount, database, mode, ttl}: users made on a read of
+#              db/creds/<namespace>.<serviceAccount>.<database>.<mode> (mode
+#              ro or rw), members of group role <database>_<mode>; ttl
+#              default 1h, at most 24h
+# Empty (the default) renders nothing. One region only: an entry on a
+# multi-region install fails the render (SEC-291 is the pair's engine).
+databaseCredentials:
+  static: []
+  dynamic: []
 
 # ── Regions of the role passwords (SEC-231) ─────────────────────────────
 # bp-postgres.secretRegions: the primary side births each role password and

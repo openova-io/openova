@@ -51,8 +51,8 @@ spec:
         catalyst.openova.io/blueprint: bp-wordpress-tenant
     spec:
       restartPolicy: OnFailure
-      # SEC-213: the service account of the WordPress pods, the one the mounted
-      # copy of the database owner password is written for.
+      # SEC-213: the service account of the WordPress pods, whose database
+      # password the SecretProviderClass reads (the static role's, SEC-290).
       serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
       # #4152 (Refs #3858): this Job runs the PRIVATE custom WordPress image
@@ -77,7 +77,7 @@ spec:
             - name: WP_DB_NAME
               value: {{ .Values.database.cluster.database | default "wordpress" | quote }}
             - name: WP_DB_USER
-              value: {{ .Values.database.cluster.owner | default "wordpress" | quote }}
+              value: {{ (include "bp-wordpress-tenant.dbLogin" . | fromJson).user | quote }}
             - name: ADMIN_EMAIL
               value: {{ .Values.adminUser.email | quote }}
             - name: ADMIN_DISPLAY_NAME

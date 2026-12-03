@@ -78,8 +78,9 @@ spec:
       annotations:
         # Roll the pod when the OIDC config / DB secret name changes.
         checksum/oidc-job: {{ include (print $.Template.BasePath "/oidc-config-job.yaml") . | sha256sum }}
-        # Roll the pod when the database password moves (an epoch raise, SEC-213).
-        checksum/db-password: {{ (include "bp-wordpress-tenant.dbOwner" . | fromJson).path | sha256sum }}
+        # Roll the pod when the database password moves: the static role of
+        # one region (SEC-290), an epoch raise of the owner's copy (SEC-213).
+        checksum/db-password: {{ (include "bp-wordpress-tenant.dbLogin" . | fromJson).path | sha256sum }}
     spec:
       serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
@@ -322,7 +323,7 @@ spec:
             - name: WORDPRESS_DB_NAME
               value: {{ .Values.database.cluster.database | default "wordpress" | quote }}
             - name: WORDPRESS_DB_USER
-              value: {{ .Values.database.cluster.owner | default "wordpress" | quote }}
+              value: {{ (include "bp-wordpress-tenant.dbLogin" . | fromJson).user | quote }}
             # The password is NOT an env value (SEC-213): it is the file
             # db-password of the CSI volume below, and envFrom sets
             # WORDPRESS_DB_PASSWORD_FILE to its path (route 2: the image's
@@ -395,7 +396,8 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
-        # SEC-213: the database owner password as the file db-password, from
+        # SEC-213: the database password as the file db-password (the static
+        # role's in one region, SEC-290), from
         # the store through the CSI driver (templates/generated-secrets.yaml).
         - name: db-password
           csi:

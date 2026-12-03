@@ -83,8 +83,8 @@ spec:
         catalyst.openova.io/blueprint: bp-wordpress-tenant
     spec:
       restartPolicy: OnFailure
-      # SEC-213: the service account of the WordPress pods, the one the mounted
-      # copy of the database owner password is written for.
+      # SEC-213: the service account of the WordPress pods, whose database
+      # password the SecretProviderClass reads (the static role's, SEC-290).
       serviceAccountName: {{ include "bp-wordpress-tenant.serviceAccountName" . }}
       {{- with .Values.wordpress.image.pullSecrets }}
       # #6311: this Job's MAIN container runs the PUBLIC dockerhub
@@ -224,7 +224,7 @@ spec:
             - name: WORDPRESS_DB_NAME
               value: {{ .Values.database.cluster.database | default "wordpress" | quote }}
             - name: WORDPRESS_DB_USER
-              value: {{ .Values.database.cluster.owner | default "wordpress" | quote }}
+              value: {{ (include "bp-wordpress-tenant.dbLogin" . | fromJson).user | quote }}
             - name: WP_SITE_URL
               value: "https://{{ include "bp-wordpress-tenant.ingressHost" . }}"
             - name: WP_DEFAULT_THEME
@@ -278,7 +278,7 @@ spec:
               # plugin settings + admin user persist in POSTGRES, not on the
               # PVC, so an ephemeral wp-content is correct; we only need the
               # pg4wp db.php drop-in for Postgres connectivity, seeded below.
-              # SEC-213, route 1: the database owner password is the mounted
+              # SEC-213, route 1: the database password is the mounted
               # file, read here into this script's own environment (never
               # an env value of the pod): wp-config.php and the probe of step 2
               # read WORDPRESS_DB_PASSWORD as before.

@@ -150,6 +150,37 @@ path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
 path "mounted/data/{{ .ns }}/shared/*" {
   capabilities = ["read"]
 }
+{{- if .db }}
+path "db/creds/{{ .ns }}.{{ .sa }}.*" {
+  capabilities = ["read"]
+}
+path "db/static-creds/{{ .ns }}.{{ .sa }}.*" {
+  capabilities = ["read"]
+}
+{{- end }}
+{{ end -}}
+
+{{- /* SEC-290 — the binder Job of a database cluster (platform/secrets-lib,
+openova.dbBinder), with engines.db: it writes the connection of a cluster of
+its own namespace, the static and the dynamic roles of that namespace, and may
+rotate a static role of that namespace at once (gate check SEC-G13 measures a
+rotation through it). Every name starts with the caller's namespace and a dot,
+and a connection admits only the roles it lists (allowed_roles), so a binder
+reaches no other namespace's database. No read of a credential, no delete, no
+rotate-root. */ -}}
+{{- define "openbao.policy.db-binder" -}}
+path "db/config/{{ .ns }}.*" {
+  capabilities = ["create", "update", "read"]
+}
+path "db/roles/{{ .ns }}.*" {
+  capabilities = ["create", "update", "read"]
+}
+path "db/static-roles/{{ .ns }}.*" {
+  capabilities = ["create", "update", "read"]
+}
+path "db/rotate-role/{{ .ns }}.*" {
+  capabilities = ["update"]
+}
 {{ end -}}
 
 {{- /* INF-160 — the readers of the evidence binding of bp-machine-operations
@@ -571,7 +602,8 @@ openbao.configOps — the ordered desired state as JSON
 {{- /* Helm string literals: Helm never reads them as actions (SEC-190). */ -}}
 {{- $idNs := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}" -}}
 {{- $idSa := "{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}" -}}
-{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot -}}
+{{- $db := hasKey $engines "db" -}}
+{{- $ctx := dict "kv" $kv "apps" $apps "aud" $aud "ns" $idNs "sa" $idSa "key" $key "peers" $pt.peers "boot" $boot "db" $db -}}
 {{- /* SEC-200: the namespaces whose birth Job writes shared values into the
 peers; each gets one role on every jwt-peer-<peer> mount. */ -}}
 {{- $birthNs := list -}}
@@ -638,6 +670,7 @@ in the path grammar that values.yaml states; anything else fails the render. */ 
 {{- if $drill }}{{ $policies = append $policies "sec-g10-drill" }}{{ end -}}
 {{- if $pki.enabled }}{{ $policies = append $policies "pki-sign-internal" }}{{ end -}}
 {{- if $boot.render }}{{ $policies = append $policies "pki-bootstrap" }}{{ end -}}
+{{- if $db }}{{ $policies = append $policies "db-binder" }}{{ end -}}
 
 {{- /* role: name, sa (one name or a list), ns (one or a list), policies, ttl,
 maxTTL, aud (the audience a service-account token must carry; none = any). */ -}}
@@ -726,6 +759,13 @@ renders: the primary region of the PKI, and with engines.ssh every region. */ -}
 {{- end -}}
 {{- if $boot.render -}}
 {{- $roles = append $roles (dict "name" "pki-bootstrap" "sa" "openbao-pki-bootstrap" "ns" $ns "policies" (list "pki-bootstrap") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
+{{- end -}}
+{{- /* SEC-290: the binder Job of a database cluster in any namespace. Its
+service account is <release>-openbao-db-binder (platform/secrets-lib names it
+per release, so several releases install into one namespace), matched as a
+glob like the birth role's; the policy names the namespace, never the account. */ -}}
+{{- if $db -}}
+{{- $roles = append $roles (dict "name" "db-binder" "sa" (list "openbao-db-binder" "*-openbao-db-binder") "ns" "*" "policies" (list "db-binder") "ttl" "15m" "max" "1h" "aud" "openbao") -}}
 {{- end -}}
 
 {{- $ops := list

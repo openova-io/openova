@@ -276,14 +276,17 @@ secrets}:
            reads (appCredentials): the PAIR identity, the same in every
            region and one per Application, so two Applications in one
            Organization namespace never share it;
-  path     where the CSI driver reads the copy the WordPress pods mount,
+  path     where the CSI driver reads the copy the WordPress pods mount
+           in several regions (bp-wordpress-tenant.dbLogin),
            mounted/data/<ns>/sa/<service account>/<name>/e<epoch>;
   secrets  the generatedSecrets map of the library: a synced value (class U
-           register entry wordpress-db-owner until SEC-290), seeded from the
+           register entry wordpress-db-owner, removal SEC-291), seeded from the
            Secret that holds it today (one region: CNPG's own <cluster>-app;
            several: the shared appCredentials Secret), with the Secret type
-           and keys the database operator reads, and one mounted copy for the
-           service account of the WordPress pods and Jobs.
+           and keys the database operator reads; in several regions also one
+           mounted copy for the service account of the WordPress pods and
+           Jobs. In one region the owner is declared login false (SEC-290),
+           so its Secret opens no session and no pod reads it.
 The Secret must sit where the pods mount the copy: a database namespace other
 than the release's fails the render. A pair of several regions is first held
 to validatePromotion, which cnpg-cluster.yaml renders after this template, so
@@ -302,11 +305,53 @@ a continuum pair still fails with the Continuum-visibility reason.
 {{- $seed := printf "%s-app" (include "bp-wordpress-tenant.cnpgSelfName" .) -}}
 {{- if include "bp-wordpress-tenant.multiRegion" . }}{{ $seed = $name }}{{ end -}}
 {{- $tpl := dict "type" "kubernetes.io/basic-auth" "labels" (dict "cnpg.io/reload" "true") "data" (dict "username" (toString (.Values.database.cluster.owner | default "wordpress")) "password" "{{ .password }}") -}}
-{{- $value := dict "delivery" "synced" "registerId" "wordpress-db-owner" "epoch" $epoch "length" 32 "symbols" 0 "seedFrom" (dict "name" $seed "key" "password") "template" $tpl "mountedCopies" (list (dict "serviceAccount" $sa)) -}}
+{{- $value := dict "delivery" "synced" "registerId" "wordpress-db-owner" "epoch" $epoch "length" 32 "symbols" 0 "seedFrom" (dict "name" $seed "key" "password") "template" $tpl -}}
+{{- /* SEC-290: one region logs in as the static role (dbLogin), so no pod reads the owner's password: no mounted copy. */ -}}
+{{- if not (include "bp-wordpress-tenant.staticLogin" .) }}{{ $_ := set $value "mountedCopies" (list (dict "serviceAccount" $sa)) }}{{ end -}}
 {{- dict "name" $name "path" (printf "mounted/data/%s/sa/%s/%s/e%d" $ns $sa $name $epoch) "secrets" (dict $name $value) | toJson -}}
 {{- end -}}
 
-{{/* The mount of the database owner password in a WordPress pod or Job (SEC-213). */}}
+{{/*
+"true" when the WordPress pods and Jobs log in as the static role of the
+database engine (SEC-290): one region (no multi-region contract) and the
+chart's own CNPG Cluster. Several regions keep the owner's login of SEC-213
+until the engine owns a static role across a region switch (SEC-291).
+*/}}
+{{- define "bp-wordpress-tenant.staticLogin" -}}
+{{- if and (not (include "bp-wordpress-tenant.multiRegion" .)) .Values.database.cluster.enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The database login of the WordPress pods and Jobs, JSON {static, user, owner,
+database, sa, path}:
+  static   bp-wordpress-tenant.staticLogin;
+  user     the role they log in as: with static the role <owner>_app of the
+           database engine (SEC-290), declared in the Cluster's managed.roles
+           with login, no passwordSecret and inRoles [owner]; OpenBao sets and
+           rotates its password, and the binder sets its sessions' role to the
+           owner, so what WordPress creates belongs to the owner. Else the
+           owner (SEC-213);
+  path     what the SecretProviderClass reads, key password: with static
+           db/static-creds/<ns>.<service account>.<database>, else the owner's
+           mounted copy of bp-wordpress-tenant.dbOwner.
+The owner and the database are names of PostgreSQL roles and databases
+([a-z_][a-z0-9_]*; the owner at most 59 characters, so <owner>_app fits 63).
+*/}}
+{{- define "bp-wordpress-tenant.dbLogin" -}}
+{{- $owner := toString (.Values.database.cluster.owner | default "wordpress") -}}
+{{- $db := toString (.Values.database.cluster.database | default "wordpress") -}}
+{{- $sa := include "bp-wordpress-tenant.serviceAccountName" . -}}
+{{- $static := eq (include "bp-wordpress-tenant.staticLogin" .) "true" -}}
+{{- if $static -}}
+{{- if or (gt (len $owner) 59) (not (regexMatch "^[a-z_][a-z0-9_]*$" $owner)) }}{{ fail (printf "database.cluster.owner=%q: the owner is a PostgreSQL role, [a-z_][a-z0-9_]* of at most 59 characters (its login role is <owner>_app, SEC-290)" $owner) }}{{ end -}}
+{{- if or (gt (len $db) 50) (not (regexMatch "^[a-z_][a-z0-9_]*$" $db)) }}{{ fail (printf "database.cluster.database=%q is not a database name the database engine takes ([a-z_][a-z0-9_]*, at most 50 characters)" $db) }}{{ end -}}
+{{- dict "static" true "user" (printf "%s_app" $owner) "owner" $owner "database" $db "sa" $sa "path" (printf "db/static-creds/%s.%s.%s" (include "bp-wordpress-tenant.cnpgNamespace" .) $sa $db) | toJson -}}
+{{- else -}}
+{{- dict "static" false "user" $owner "owner" $owner "database" $db "sa" $sa "path" (include "bp-wordpress-tenant.dbOwner" . | fromJson).path | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The mount of the database password in a WordPress pod or Job (SEC-213; the static role's since SEC-290). */}}
 {{- define "bp-wordpress-tenant.dbPasswordFile" -}}
 /var/run/secrets/openova/db-password
 {{- end -}}

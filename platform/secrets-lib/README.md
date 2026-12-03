@@ -30,6 +30,35 @@ dependencies:
 | `openova.secretStores` | the root context, or `dict "ctx" . "namespace" <name>` | ServiceAccount `eso-reader`, SecretStore `openbao` (mount `secret`, role `eso-ns`) |
 | `openova.generatedSecrets` | `dict "ctx" . "secrets" .Values.generatedSecrets "peers" <list> "primary" <bool> "self" <region>` and optional `"namespace" <name>` and `"pushToPeers" <bool>` | per value, below |
 | `openova.envFromFiles` | `dict "map" <var: file> "exec" <list>` | `command` and `args` of the shim |
+| `openova.dbBinder` (SEC-290) | `dict "ctx" . "cluster" <CNPG Cluster> "static" <list> "dynamic" <list>` and optional `"namespace" <name>` | the database engine of OpenBao for that Cluster, below |
+
+**`openova.dbBinder`** (SEC-290, variant C of spike SEC-280) — the one binder
+of a database chart (bp-postgres, bp-wordpress-tenant). `static` entries are
+`{serviceAccount, database, role, setRole}`: a role the Cluster declares in
+`managed.roles` with login and no `passwordSecret`, whose password OpenBao
+sets and rotates (720h); the pods of `serviceAccount` read it at
+`db/static-creds/<ns>.<serviceAccount>.<database>`; `setRole` (optional) is
+the role its sessions take at login. `dynamic` entries are `{serviceAccount,
+database, mode, ttl}` (mode `ro` or `rw`, ttl default 1h, at most 24h): a read
+of `db/creds/<ns>.<serviceAccount>.<database>.<mode>` makes a user that is a
+member of group role `<database>_<mode>` and takes that role at login.
+It renders ConfigMap `<cluster>-openbao-db-roles` (one key per OpenBao role,
+its JSON object: the work list, readable by any other controller), the
+binder's identity `<release>-openbao-db-binder` (ServiceAccount, and Role and
+RoleBinding with get and list on pods and create on `pods/exec`) and Job
+`openbao-db-bind-<hash>`, whose name carries a hash of every input. The Job
+runs psql as the superuser inside the Cluster's primary instance (local
+socket: no Secret holds a superuser password), makes the management role
+`openbao_dbadmin` outside `managed.roles` with a new random password and only
+the ADMIN OPTION (INHERIT FALSE, SET FALSE) on the group roles and the static
+roles (and `pg_signal_backend`), then writes the connection
+`db/config/<ns>.<cluster>` (that password, written nowhere else), the static
+and the dynamic roles, logged in to OpenBao as role `db-binder`. A dynamic
+user's revocation ends its sessions and drops it (`DROP ROLE IF EXISTS`
+only). Refused: a cluster, service account, database or role name outside
+its grammar, a reserved or `pg_` role, a mode other than `ro` and `rw`, a ttl
+over 24h, one OpenBao or database role named twice, a static role that is a
+group role, and lists that are not lists.
 
 **`namespace`** (SEC-217) — the namespace of every value and of every object
 the template renders for it: the Password, PushSecret and ExternalSecret,
@@ -351,7 +380,8 @@ a `pushToPeers` that is not a boolean, and on a shared seeded value of
 `.Values.openova.secrets` of the consumer (all optional): `openbaoAddress`
 (default `http://openbao.openbao.svc.cluster.local:8200`), `openbaoNamespace`
 (default `openbao`), `birthImage` (default the Harbor proxy of
-`curlimages/curl:8.10.1`).
+`curlimages/curl:8.10.1`), `dbBinderImage` (default the Harbor proxy of
+`alpine/k8s:1.31.4`, which carries kubectl, curl and jq).
 
 A namespace whose Job writes shared values into the peers (not with
 `pushToPeers`) is listed in
@@ -412,6 +442,12 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   the perRelease of SEC-264; R21 and F89 to F92 the pushToPeers of SEC-341
   and the birth Job that only copies; R20 and F93 to F95 the birth identity
   per release.
+- `chart/tests/db-binder.sh` — `openova.dbBinder` (SEC-290): the roles
+  ConfigMap, the binder's identity and Job, every refused input (B1 to B4,
+  F1 to F14), and the Job's script run under stand-ins for kubectl and
+  OpenBao (S1 to S6): the order of its steps, the exact setup statements and
+  OpenBao payloads, the management password in no log, argument or file left
+  behind, and nothing changed when a wait or a step fails.
 - `chart/tests/one-namespace.sh` — four releases in one namespace (two of a
   per-release fixture, `bp-stalwart-tenant`, `bp-powerdns-admin`): no kind
   and name twice, and each Job runs as its release's own ServiceAccount,

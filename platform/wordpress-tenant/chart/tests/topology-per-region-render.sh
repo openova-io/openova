@@ -99,7 +99,7 @@ if mode == "legacy":
     s = c["spec"]
     ok(c["metadata"].get("name") == "wordpress-db", "R11 legacy name must stay wordpress-db")
     for k in ("replica", "externalClusters", "certificates", "managed"):
-        ok(k not in s, f"R11 legacy leaked spec.{k}")
+        ok((k not in s) if k != "managed" else ("services" not in (s.get("managed") or {})), f"R11 legacy leaked spec.{k}" + (".services (SEC-290 adds only roles)" if k == "managed" else ""))
     ok("synchronous" not in s.get("postgresql", {}), "R11 legacy leaked synchronous")
     ok("initdb" in s.get("bootstrap", {}), "R11 legacy must initdb")
     dep = [d for d in docs if d.get("kind") == "Deployment"]
