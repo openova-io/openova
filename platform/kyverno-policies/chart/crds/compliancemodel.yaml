@@ -11,8 +11,9 @@
 # edits it in the cluster. The schema holds only the fields CMP-041 reads
 # (version, levels, mandatoryCap, severityWeights, groups, axes, checks,
 # exemptions), those package internal/compliance/decisions reads (waivers,
-# checks[].waivable; CMP-081) and vulnerability, which the loader and rule V
-# read (CMP-091); a field enters it with the package that adds its reader.
+# checks[].waivable; CMP-081), vulnerability, which the loader and rule V
+# read (CMP-091), and frameworks, which the loader and route R15 read
+# (CMP-121); a field enters it with the package that adds its reader.
 # Helm installs this file before the templates; kit slot 27a replaces it on
 # upgrade (install.crds and upgrade.crds CreateReplace).
 apiVersion: apiextensions.k8s.io/v1
@@ -268,3 +269,41 @@ spec:
                             internet: {type: integer, minimum: 1, maximum: 3650}
                             production: {type: integer, minimum: 1, maximum: 3650}
                             other: {type: integer, minimum: 1, maximum: 3650}
+                frameworks:
+                  description: The frameworks of the model (CMP-121), one item per file model/frameworks/<id>.yaml in file name order. A mapped framework names per control the checks of the model that measure it (the render leaves out a check the model leaves out, and a control left with none); a native framework reads one benchmark report of the scanner. A draft is shown only to a sovereign-admin who asks for drafts. The loader of catalyst-api resolves every check a control names.
+                  type: array
+                  items:
+                    type: object
+                    required: [id, title, type, status, source]
+                    properties:
+                      id: {type: string, pattern: '^[a-z][a-z0-9-]*$'}
+                      title: {type: string, minLength: 1, maxLength: 120}
+                      type: {type: string, enum: [mapped, native]}
+                      status: {type: string, enum: [draft, reviewed]}
+                      source: {type: string, minLength: 1, description: The publisher and edition.}
+                      reviewedBy: {type: string, description: The named reviewer of a reviewed framework.}
+                      reviewedOn: {type: string, description: The date of the review, YYYY-MM-DD.}
+                      nativeReport: {type: string, description: 'native: metadata.name of the ClusterComplianceReport.'}
+                      controlCount: {type: integer, minimum: 1, maximum: 5000, description: 'mapped: the controls of the edition; those not listed are not assessed.'}
+                      notAssessed:
+                        description: 'native: the controls whose id starts with a prefix are not assessed, whatever the report says.'
+                        type: array
+                        items:
+                          type: object
+                          required: [prefix, reason]
+                          properties:
+                            prefix: {type: string, minLength: 1}
+                            reason: {type: string, minLength: 20}
+                      controls:
+                        description: 'mapped: the controls and the checks that measure each.'
+                        type: array
+                        items:
+                          type: object
+                          required: [id, title, checks]
+                          properties:
+                            id: {type: string, minLength: 1}
+                            title: {type: string, minLength: 1, maxLength: 120}
+                            checks:
+                              type: array
+                              minItems: 1
+                              items: {type: string, minLength: 1}

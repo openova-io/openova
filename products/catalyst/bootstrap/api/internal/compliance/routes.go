@@ -47,7 +47,7 @@ type Deps struct {
 	Target func(r *http.Request) (Target, bool)
 }
 
-// Register registers the read routes R1 to R5, R12, R14 and the stream R19
+// Register registers the read routes R1 to R5, R12, R14, R15 and the stream R19
 // under BaseSovereign. None of them writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
@@ -57,6 +57,8 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/subjects/{cluster}/{namespace}/{kind}/{name}", d.subject)
 	r.Get(BaseSovereign+"/vulnerabilities", d.vulnerabilities)
 	r.Get(BaseSovereign+"/resilience", d.resilience)
+	r.Get(BaseSovereign+"/frameworks", d.frameworks)
+	r.Get(BaseSovereign+"/frameworks/{fid}", d.framework)
 	r.Get(BaseSovereign+"/stream", d.stream)
 }
 

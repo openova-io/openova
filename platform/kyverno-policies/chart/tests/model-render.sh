@@ -8,7 +8,7 @@
 #   1  the template renders exactly one document: apiVersion
 #      compliance.openova.io/v1alpha1, kind ComplianceModel, name default;
 #   2  spec.checks holds 29 checks, the list of model/checks.yaml verbatim and
-#      in its order; every other field of spec but exemptions is
+#      in its order; every other field of spec but exemptions and frameworks is
 #      model/model.yaml verbatim;
 #   3  spec.exemptions names the 20 exempt namespaces of values.yaml, each with
 #      the reason and owner of model/exemptions.yaml; kube-system is exempt
@@ -36,13 +36,20 @@
 #      policy-values.yaml, which turns forbidLocalPath off: the check is not in
 #      the model, the other 28 are those of model/checks.yaml verbatim and in
 #      order), and with each check's values block turned off alone (--set
-#      compliancePolicies.<valuesKey>.enabled=false: the check leaves both).
+#      compliancePolicies.<valuesKey>.enabled=false: the check leaves both, and
+#      every framework);
+#   7  spec.frameworks is the files of model/frameworks in file name order,
+#      each verbatim (CMP-121), and no control names a check the model leaves
+#      out: with multiReplica and ciliumL7Mtls off, CP-10 keeps its two other
+#      checks and SC-8 and A.8.24, which name only cilium-l7-mtls, leave.
 #
 # Then it shows that each assertion can fail: it runs them again on copies of
 # the chart with one defect each (a check removed, a second document, the
 # model's name changed, a reason removed, the reason rule removed, the
 # extraExcludeNamespaces join removed, a turned-off policy kept in the model,
-# a policy that ignores its switch) and fails unless every copy fails.
+# a policy that ignores its switch, a framework file left out, a framework
+# field changed, a turned-off check kept in a framework, a control left with no
+# check kept) and fails unless every copy fails.
 #
 # Usage:
 #   bash model-render.sh            the chart above this file
@@ -118,7 +125,7 @@ assert_model() {
   want="$(yq -o=json -I=0 '.checks | sort_keys(..)' "$chart/model/checks.yaml")"
   [ "$got" = "$want" ] && echo "$TAG PASS 2 the checks are model/checks.yaml verbatim" ||
     fail "2 the checks differ from model/checks.yaml"
-  got="$(yq -o=json -I=0 '.spec | del(.checks) | del(.exemptions) | sort_keys(..)' "$out")"
+  got="$(yq -o=json -I=0 '.spec | del(.checks) | del(.exemptions) | del(.frameworks) | sort_keys(..)' "$out")"
   want="$(yq -o=json -I=0 'sort_keys(..)' "$chart/model/model.yaml")"
   [ "$got" = "$want" ] && echo "$TAG PASS 2 the other fields are model/model.yaml verbatim" ||
     fail "2 spec differs from model/model.yaml: $got"
@@ -225,12 +232,59 @@ assert_follows() {
     if ! "$HELM" template kyverno-policies "$chart" --set "compliancePolicies.$key.enabled=false" >"$out" 2>"$out.err"; then
       cat "$out.err"
       bad="$bad $id(no render)"
-    elif [ "$(model_ids "$out")" != "$(installed "$out")" ] || [ "$(has_check "$out" "$id")" != "no" ] || [ -n "$(stray "$out")" ]; then
+    elif [ "$(model_ids "$out")" != "$(installed "$out")" ] || [ "$(has_check "$out" "$id")" != "no" ] || [ -n "$(stray "$out")" ] || [ -n "$(fstray "$out")" ]; then
       bad="$bad $id"
     fi
   done < <(yq '.checks[] | select(.source == "kyverno") | .id + " " + .valuesKey' "$chart/model/checks.yaml")
   expect "6 each of the $off checks with a values block turned off alone leaves the model and the render" "${bad:-none}" "none"
   expect "6 the checks with a values block" "$off" "21"
+  [ -z "$FAILED" ]
+}
+
+# fstray <render>: the checks that a control of a framework names and the model does not,
+# comma-separated.
+fstray() {
+  local id ids model
+  model=",$(yq ea '[select(.kind == "ComplianceModel") | .spec.checks[].id] | join(",")' "$1"),"
+  ids="$(yq ea '[select(.kind == "ComplianceModel") | .spec.frameworks[] | (.controls // [])[] | .checks[]] | unique | join(" ")' "$1")"
+  for id in $ids; do
+    case "$model" in *",$id,"*) ;; *) printf '%s,' "$id" ;; esac
+  done
+}
+
+# controls <render> <framework>: the ids of the controls of the framework, each with its checks,
+# as "<id>=<check>+<check>" joined by commas.
+controls() {
+  yq ".spec.frameworks[] | select(.id == \"$2\") | [.controls[] | .id + \"=\" + (.checks | join(\"+\"))] | join(\",\")" "$1"
+}
+
+# assert_frameworks <chart>: assertion 7. Returns 1 when one failed.
+assert_frameworks() {
+  local chart="$1" out="$WORK/fw.yaml" got want
+  FAILED=""
+  if ! render "$chart" "$out"; then
+    cat "$out.err"
+    fail "7 the chart does not render"
+    return 1
+  fi
+  expect "7 four frameworks, in file name order" "$(yq '[.spec.frameworks[].id] | join(",")' "$out")" \
+    "cis-kubernetes,iso-27001-2022,nist-sp-800-53-r5,pod-security-standards"
+  got="$(yq -o=json -I=0 '.spec.frameworks | sort_keys(..)' "$out")"
+  want="$(yq ea -o=json -I=0 '[.] | sort_keys(..)' "$chart"/model/frameworks/*.yaml)"
+  [ "$got" = "$want" ] && echo "$TAG PASS 7 each framework is its file of model/frameworks verbatim" ||
+    fail "7 the frameworks differ from model/frameworks"
+  expect "7 no framework names a check the model leaves out" "$(fstray "$out")" ""
+  if render "$chart" "$out" --set compliancePolicies.multiReplica.enabled=false --set compliancePolicies.ciliumL7Mtls.enabled=false; then
+    expect "7 multi-replica-drainability and cilium-l7-mtls off: no framework names them" "$(fstray "$out")" ""
+    expect "7 multi-replica-drainability off: CP-10 keeps its other checks" \
+      "$(controls "$out" nist-sp-800-53-r5 | tr ',' '\n' | grep '^CP-10=' || true)" "CP-10=pdb-permits-eviction+topology-spread"
+    expect "7 cilium-l7-mtls off: SC-8 and A.8.24, which name no other check, leave" \
+      "$(controls "$out" nist-sp-800-53-r5 | tr ',' '\n' | grep -c '^SC-8=' || true)/$(controls "$out" iso-27001-2022 | tr ',' '\n' | grep -c '^A.8.24=' || true)" "0/0"
+    expect "7 cilium-l7-mtls off: the other controls stay" "$(yq '[.spec.frameworks[] | (.controls // []) | length] | join(",")' "$out")" "0,10,12,0"
+  else
+    cat "$out.err"
+    fail "7 the chart does not render with two policies off"
+  fi
   [ -z "$FAILED" ]
 }
 
@@ -256,6 +310,7 @@ ok=1
 assert_model "$CHART" || ok=""
 assert_no_reason_fails "$CHART" || ok=""
 assert_follows "$CHART" || ok=""
+assert_frameworks "$CHART" || ok=""
 if [ -z "$ok" ]; then
   echo "$TAG FAIL the chart"
   exit 1
@@ -270,6 +325,10 @@ defect "extraExcludeNamespaces left out of the exemptions" assert_model "sed -i 
 defect "the reason rule removed" assert_no_reason_fails "sed -i 's/^{{- fail (printf \"exemption %s has no reason\" \$ns) -}}$//' $TEMPLATE"
 defect "a turned-off policy kept in the model" assert_follows "sed -i 's/^{{- if or (not (kindIs \"map\" \$switch)) (get \$switch \"enabled\") -}}$/{{- if true -}}/' $TEMPLATE"
 defect "a policy that ignores its switch" assert_follows "sed -i 's/^{{- if .Values.compliancePolicies.forbidLocalPath.enabled -}}$/{{- if true -}}/' templates/baseline/23-forbid-local-path.yaml"
+defect "a framework file left out" assert_frameworks "rm model/frameworks/pod-security-standards.yaml"
+defect "a framework field changed in the render" assert_frameworks "sed -i 's/^{{- \$frameworks = append \$frameworks \$f -}}$/{{- \$frameworks = append \$frameworks (merge (dict \"status\" \"reviewed\") \$f) -}}/' $TEMPLATE"
+defect "a turned-off check kept in a framework" assert_frameworks "sed -i 's/^{{- if hasKey \$inModel (\$id | toString) -}}$/{{- if true -}}/' $TEMPLATE"
+defect "a control left with no check kept" assert_frameworks "sed -i 's/^{{- if \$kept -}}$/{{- if true -}}/' $TEMPLATE"
 if [ "$DEFECTS" -ne 0 ]; then
   echo "$TAG FAIL $DEFECTS defects pass: an assertion cannot fail"
   exit 1

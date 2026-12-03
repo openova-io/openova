@@ -1,0 +1,56 @@
+# A mapped framework (CMP-121), a DRAFT: each control names the checks of the
+# model that measure the same requirement. Only the publisher's identifiers
+# are used; every title is the platform's own wording. It stays draft, shown
+# only to a sovereign-admin who asks for drafts, until a named reviewer signs
+# it (reviewedBy, reviewedOn) and sets status reviewed. controlCount is the
+# number of base controls of the edition (withdrawn ones included,
+# enhancements not counted): the controls the platform does not assess are
+# controlCount less the controls below.
+id: nist-sp-800-53-r5
+title: NIST SP 800-53 Revision 5
+type: mapped
+status: draft
+source: NIST Special Publication 800-53 Revision 5, 2020; identifiers only
+reviewedBy: ""
+reviewedOn: ""
+controlCount: 322
+controls:
+  - id: AC-6
+    title: Workloads and roles hold no more privilege than they need
+    checks: [rbac-no-critical, runasnonroot-readonlyrootfs, useraccess-boundary]
+  - id: AU-12
+    title: Workloads emit records of their activity
+    checks: [otel-injected, prometheus-scrape]
+  - id: CM-2
+    title: The running configuration is the one declared in Git, with pinned images
+    checks: [flux-managed, image-tag-pinned]
+  - id: CM-6
+    title: Configuration settings of workloads are set and audited
+    checks: [resource-requests, resource-limits, runasnonroot-readonlyrootfs, config-audit-critical, config-audit-high]
+  - id: CM-7
+    title: Only the needed ports and image sources are open
+    checks: [forbid-nodeport-service, harbor-proxy-pull]
+  - id: CP-9
+    title: Data of workloads is backed up on a schedule
+    checks: [backup-schedule-declared, backup-recent]
+  - id: CP-10
+    title: Workloads recover from the loss of an instance
+    checks: [multi-replica-drainability, pdb-permits-eviction, topology-spread]
+  - id: RA-5
+    title: Images are scanned and their vulnerabilities tracked against deadlines
+    checks: [vuln-critical-within-deadline, vuln-high-within-deadline]
+  - id: SC-7
+    title: Network boundaries limit traffic to and between workloads
+    checks: [networkpolicy-present, forbid-nodeport-service]
+  - id: SC-8
+    title: Traffic between workloads is encrypted and authenticated
+    checks: [cilium-l7-mtls]
+  - id: SC-28
+    title: Credentials are not kept in plain text in workloads or images
+    checks: [secret-not-in-env, exposed-secret-none]
+  - id: SI-2
+    title: Known flaws of images are fixed within their deadlines
+    checks: [vuln-critical-within-deadline, vuln-high-within-deadline]
+  - id: SI-4
+    title: Workloads are observed and their health is checked
+    checks: [prometheus-scrape, probes-present]
