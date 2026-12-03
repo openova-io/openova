@@ -169,6 +169,21 @@ play() {
 # memory available, at most OWNCI_MAX_LIGHT (8) light workflows running, and 20 seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
+# One run of a workflow on the machine at a time. act names a job's container after the
+# workflow's and the job's names only, so a second run of the same workflow (another head, or
+# the same head again) removes the container of the first: on pull request 9475 two runs of
+# check-release-lockstep-writer.yaml killed each other's job (exit code 137). The second waits.
+# A light workflow waits for that lock BEFORE it queues: a run admitted while another run of its
+# workflow went on kept one of the light places only to wait (three runs of tree-guards.yaml
+# took the three places beside an install, and the release of bp-powerdns waited behind them).
+mkdir -p /var/lib/ci/locks
+if [ "$mode" = light ]; then
+  exec 7> "/var/lib/ci/locks/$stem.lock"
+  if ! flock -n 7; then
+    echo "run-workflow: $wf waits for the run of the same workflow that goes on"
+    flock 7
+  fi
+fi
 q="/var/lib/ci/queue/$mode"
 mkdir -p "$q" /var/lib/ci/queue/running
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
@@ -239,7 +254,11 @@ room() {
     [ -e "$f" ] || continue
     if kill -0 "${f##*/}" 2> /dev/null; then running=$((running + 1)); else rm -f "$f"; fi
   done
-  [ "$running" -lt "$max_light" ] || return 1
+  # A release (push mode, run-push.sh) runs one workflow at a time on the machine: it is not
+  # counted against the light places, only against the load and the memory.
+  if [ "$EVENT" = pull_request ]; then
+    [ "$running" -lt "$max_light" ] || return 1
+  fi
   last=/var/lib/ci/queue/light.last
   [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge 20 ] || return 1
   touch "$last"
@@ -292,13 +311,12 @@ if [ "$mode" = host ]; then
 fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"
 
-# One run of a workflow on the machine at a time. act names a job's container after the
-# workflow's and the job's names only, so a second run of the same workflow (another head, or
-# the same head again) removes the container of the first: on pull request 9475 two runs of
-# check-release-lockstep-writer.yaml killed each other's job (exit code 137). The second waits.
-mkdir -p /var/lib/ci/locks
-exec 7> "/var/lib/ci/locks/$stem.lock"
-flock 7
+# One run of a workflow on the machine at a time (see above): a host workflow takes its lock
+# here, after its admission (a held install must not hold the lock of the one allowed to run).
+if [ "$mode" = host ]; then
+  exec 7> "/var/lib/ci/locks/$stem.lock"
+  flock 7
+fi
 
 # A service container (postgres, gitea) publishes its fixed port on the machine (5432:5432):
 # two such jobs at once collide ("port is already allocated", pull request 9492). A workflow
