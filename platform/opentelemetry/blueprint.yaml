@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-opentelemetry
 spec:
-  version: 1.2.3
+  version: 1.2.4
   visibility: unlisted
   class: platform-component
   lifecycle: experimental

@@ -60,7 +60,7 @@ spec:
       # 1.2.2: Collector image via Sovereign-local Harbor proxy (#5017 —
       # kyverno harbor-proxy-pull denies the raw docker.io ref on pod
       # recreation).
-      version: 1.2.3
+      version: 1.2.4
       sourceRef:
         kind: HelmRepository
         name: bp-opentelemetry
