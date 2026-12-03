@@ -13,3 +13,13 @@ registry-drain.yaml registry-drain
 # (9505: "/ept is empty, every fetch is refused"): they run on the machine.
 test-encrypted-path-hermetic.yaml encrypted-path-hermetic
 test-provider-package-copy-hermetic.yaml provider-package-copy-hermetic
+# A third word "bind": the job bind-mounts files it made itself (docker run -v "$PWD/...", a
+# "$RUNNER_TEMP" or mktemp folder): the machine's Docker resolves the source on the machine, finds
+# nothing and mounts an empty directory (build-keycloak-fapi.yaml on 9553: "providers/
+# fapi-consent.jar (Is a directory)"). Such a job runs on the machine like the ones above, but it
+# is queued and admitted as a light workflow: no host lock, no install hold. The list is every
+# workflow whose docker run mounts a path of the job (grep of .github/workflows, 3 December).
+build-keycloak-fapi.yaml build-keycloak-fapi bind
+build-machine-runner.yaml build bind
+build-capability-probe.yaml build bind
+axon-build.yaml build-axon bind

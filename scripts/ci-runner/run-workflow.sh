@@ -111,7 +111,13 @@ if [ "$EVENT" != pull_request ]; then
   mkdir -p "$run/dispatch"
 fi
 
-if [ "$mode" = host ]; then
+onhost=false
+[ "$mode" != host ] || onhost=true
+if [ "$mode" != host ] && awk -v wf="$wf" '$1 == wf && $3 == "bind" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then
+  onhost=true
+  echo "run-workflow: $wf mounts files its job makes into containers: it runs on the machine (host-jobs.txt bind), queued as a light workflow"
+fi
+if [ "$onhost" = true ]; then
   platforms="-P ubuntu-latest=-self-hosted -P ubuntu-24.04=-self-hosted -P ubuntu-22.04=-self-hosted"
 else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"

@@ -205,6 +205,14 @@ ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
   -description "waits until every selected job of this head has ended ($(hostname))"
 awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
 awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -x -F -f "$run/host-workflows.txt" > "$run/light-workflows.txt" || true
+# A "bind" workflow (host-jobs.txt) runs on the machine but is queued as a light one.
+for w in $(awk '$1 !~ /^#/ && $3 == "bind" {print $1}' "$here/host-jobs.txt"); do
+  if grep -q -x -F "$w" "$run/host-workflows.txt"; then
+    grep -v -x -F "$w" "$run/host-workflows.txt" > "$tmp/host-workflows" || true
+    cat "$tmp/host-workflows" > "$run/host-workflows.txt"
+    echo "$w" >> "$run/light-workflows.txt"
+  fi
+done
 # The install hold (/var/lib/ci/queue/host.hold, run-workflow.sh): when it does not name this
 # pull request, its host workflows do not wait in this run; their statuses stay pending with the
 # reason, the head is marked, and poll.sh starts them in a run of their own once the hold lifts.
