@@ -176,7 +176,7 @@ plan_dispatch() {
       echo "  $name: the registry does not hold $cur: $cur would be published as it stands"
     else
       bash -c '. scripts/lib/helm-dep-repos.sh; add_dep_repos "$0/chart"' "$tree/$bp" > /dev/null 2>&1
-      helm dependency build "$tree/$bp/chart" > /dev/null 2>&1
+      sh scripts/helm-dep.sh build "$tree/$bp/chart" > /dev/null 2>&1
       helm package "$tree/$bp/chart" --destination "$t/pkg" > /dev/null 2>&1
       if python3 scripts/chart-package-diff.py "$t/pub/$name-$cur.tgz" "$t/pkg/$name-$cur.tgz" > "$t/diff" 2>&1; then
         echo "  $name: the registry holds $cur with the same files: nothing is published"

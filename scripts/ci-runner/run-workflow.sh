@@ -178,9 +178,10 @@ play() {
     --defaultbranch main \
     --concurrent-jobs "${OWNCI_CONCURRENT_JOBS:-2}" \
     --artifact-server-path "$run/artifacts/$stem" \
-    --artifact-server-addr 127.0.0.1 \
+    --artifact-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --artifact-server-port "$port" \
-    --cache-server-addr 127.0.0.1 \
+    --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
+    --network "${ACT_NETWORK:-host}" \
     --cache-server-path /var/lib/ci/cache \
     --action-cache-path /var/lib/ci/actions \
     --use-new-action-cache \
@@ -401,8 +402,23 @@ sweep_services() {
 # literal localhost:/127.0.0.1: ports of the workflow file, and 5173 for Playwright.
 ports="$(grep -o -E '(localhost|127\.0\.0\.1):[0-9]{2,5}' "$file" | sed 's/.*://' | sort -u)"
 if grep -q -i -E 'playwright|vite' "$file"; then ports="$(printf '%s\n5173\n' "$ports" | sed '/^$/d' | sort -u)"; fi
+# A workflow that binds ports but needs nothing of the machine (no Docker, kind or service
+# containers) gets a network of its own per job: its jobs run in parallel, each on its own
+# localhost (act runs a matrix up to its own max-parallel whatever --concurrent-jobs says:
+# four specs of playwright-e2e.yml on one port 5173 at once refused each other's connections,
+# 9506). act's artifact and cache servers then listen on the bridge's address.
+ACT_NETWORK=host
+SERVE_ADDR=127.0.0.1
+if [ -n "$ports" ] && ! grep -q -E '(^|[^a-z])(docker|kind|podman)([^a-z]|$)|^[[:space:]]+services:' "$file"; then
+  ACT_NETWORK=bridge
+  SERVE_ADDR="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}' 2> /dev/null)"
+  [ -n "$SERVE_ADDR" ] || SERVE_ADDR=172.17.0.1
+  echo "run-workflow: $wf binds the ports $(echo $ports): each job runs on a network of its own"
+  ports=""
+fi
 if [ -n "$ports" ]; then
   OWNCI_CONCURRENT_JOBS=1
+  yq -i '(.jobs[] | select(has("strategy")) | .strategy."max-parallel") = 1' "$file"
   # One lock per port (a directory, taken in the order of the port numbers, so two runs never
   # wait for each other's): one lock for all workflows of several ports made 9507's
   # foundation-gate.yaml wait 38 minutes behind an unrelated workflow.
