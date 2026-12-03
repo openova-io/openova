@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T09:45:04Z` |
+| Last refreshed | `2026-12-03T10:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -315,6 +315,7 @@ flowchart LR
 | 2026-12-02T09:50 | [#9479](https://github.com/openova-io/openova/pull/9479) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
 | 2026-12-03T08:28 | [#9475](https://github.com/openova-io/openova/pull/9475) | #9472 | refactor(gitea): the admin credential is a seeded value of t |
+| 2026-12-03T09:55 | [#9473](https://github.com/openova-io/openova/pull/9473) | #9468 | refactor(api): the Application routes commit their intent to |
 | 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
 | 2026-12-02T10:27 | [#9470](https://github.com/openova-io/openova/pull/9470) | #9383 | refactor(flux): ten-minute safety interval with a one-minute |
 | 2026-12-03T08:29 | [#9469](https://github.com/openova-io/openova/pull/9469) | #9459 | fix(local-pack): the platform API starts in the pre-merge in |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T02:09 | [#9445](https://github.com/openova-io/openova/pull/9445) | #7087 | docs(ledger): plan update |
 | 2026-12-02T07:08 | [#9444](https://github.com/openova-io/openova/pull/9444) | #9390 | fix(compliance): the engine publishes a verdict only when it |
 | 2026-12-02T04:16 | [#9442](https://github.com/openova-io/openova/pull/9442) | #5224 | refactor(postgres): the role passwords are born in OpenBao a |
-| 2026-12-02T01:29 | [#9441](https://github.com/openova-io/openova/pull/9441) | #7087 | docs(ledger): plan update |
 
 ---
 
