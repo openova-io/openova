@@ -1,5 +1,8 @@
 {
   "allow": [
+    {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/gate.go", "reason": "the backoff between retries of one failed read of a commit's statuses, not a poll"},
+    {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/status.go", "reason": "the backoff between retries of one failed post of a commit status, not a poll"},
+    {"count": 1, "metric": "go_ticker", "owner": "INF", "path": "scripts/ci-runner/ownci/watch.go", "reason": "the runner's watchdog of the time limit (timeout-minutes) of the jobs it runs; it reads its own clock, not remote state"},
     {"count": 1, "metric": "shell_loop", "owner": "INF", "path": "platform/kured/chart/templates/node-patch-config.yaml", "reason": "node-patch-config re-asserts two node-local apt files once an hour; it reads no remote state"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/cmd/k8s-ws-proxy/internal/proxy/ws_stream.go", "reason": "connection heartbeat, not a poll of remote state"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "products/catalyst/bootstrap/api/internal/compliance/stream.go", "reason": "connection heartbeat, not a poll of remote state"},
