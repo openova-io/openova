@@ -127,7 +127,15 @@ fi
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
 yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
 
+# act's artifact server listens on 127.0.0.1:<port>; a port another run holds (run-main.sh and a
+# run of a pull request picked 34901 both, 3 December: "bind: address already in use") moves on
+# to the next free one.
+free_port() {
+  while ss -ltnH "( sport = :$port )" 2> /dev/null | grep -q .; do port=$((port + 1)); done
+}
+
 play() {
+  free_port
   # A value with newlines (the registry file) reaches the job only as one "--env NAME=value"
   # argument: act gives "--env NAME" without a value an empty one (measured on pull request 9493).
   # GitHub sets GITHUB_WORKFLOW_REF and a unique GITHUB_RUN_ID; act leaves the first empty and
