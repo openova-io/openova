@@ -886,6 +886,24 @@ Every k3s server of a Sovereign keeps the Kubernetes Secrets in etcd as `secretb
 
 The rotation changes the etcd key only. It does not change the k3s server token, under which etcd keeps its copy of the key.
 
+### 2.15b Kubernetes 1.33 to 1.34 in place on a running Sovereign (SOV-723)
+
+A fresh install from this tree runs k3s **v1.34.13+k3s1**, the default of `k3s_version` in `infra/providers/*/variables.tf`. The default applies to new installs only: nothing in the tree raises the k3s of a running Sovereign. This procedure raises one region from 1.33 to 1.34 by hand. Kubernetes moves one minor at a time: a region below 1.33 first moves to 1.33, and no region moves two minors in one pass. The servers move first, one at a time, then the agents. Each region is a k3s cluster of its own: finish one region before you start the next.
+
+**How, in one region.** The servers of the region are its nodes with the label `catalyst.openova.io/role=control-plane`; the other nodes are its agents. Run `kubectl` with a kubeconfig of that region. Run every `k3s`, `curl`, `install` and `systemctl` command as root in a shell on the node that the step names.
+
+1. **Check.** `kubectl get nodes -o wide` shows every node `Ready` at a `v1.33` version. If a node is not `Ready` or runs another minor, stop.
+2. **Images.** The new release starts the images of `infra/providers/_shared/k3s-images/v1.34.13+k3s1.txt`. The server line (`infra/providers/_shared/cloudinit-control-plane.tftpl`) disables traefik, servicelb and local-storage, so four of them run: `grep -E '/(mirrored-pause|mirrored-coredns-coredns|mirrored-metrics-server|klipper-helm):' infra/providers/_shared/k3s-images/v1.34.13+k3s1.txt` prints them. On every node, run `k3s crictl pull <image>` for each of the four. The nodes start with `--disable-default-registry-endpoint`, so each pull goes through the node's registry mirror, the path the new release pulls by. If a pull fails, stop: the node could not start the system Pods of the new release.
+3. **Snapshot.** On one server, run `k3s etcd-snapshot save --name pre-v1.34`. It prints the path of the snapshot. Keep the snapshot until the region is done.
+4. **Binary.** On every node, fetch the release binary and check it: `curl -fsSLo /root/k3s-v1.34.13 https://github.com/k3s-io/k3s/releases/download/v1.34.13%2Bk3s1/k3s`, then `echo "b9a7c47aab81db66d0253378ddea0d06f8a6dca4dace7a26db3f00fa2f0e3717  /root/k3s-v1.34.13" | sha256sum -c -` (the line `k3s` of the release's `sha256sum-amd64.txt`). An arm64 node takes the asset `k3s-arm64` and the sum `bad32c0c798bce0e883216ed755bbfb3c6a9fbd9b9f1dee32a6be16d256ad033` (`sha256sum-arm64.txt`). If the check fails, stop.
+5. **Servers, one at a time.** On a server, keep the old binary with `cp -p /usr/local/bin/k3s /root/k3s-v1.33`, run `install -m 0755 /root/k3s-v1.34.13 /usr/local/bin/k3s`, then `systemctl restart k3s`. Wait until `kubectl get node <server>` shows it `Ready` at `v1.34.13+k3s1` and `kubectl get --raw /readyz` prints `ok`. Only then move the next server. The unit and its flags stay as cloud-init wrote them: only the binary changes.
+6. **Agents.** When every server runs `v1.34.13+k3s1`, move the agents one at a time the same way, with `systemctl restart k3s-agent` in place of `systemctl restart k3s`. Wait until the agent is `Ready` at `v1.34.13+k3s1` before the next one.
+7. **Compare.** `kubectl get nodes` shows every node at `v1.34.13+k3s1`. `flux get kustomizations -A` and `flux get helmreleases -A` show every object Ready. `kubectl get pods -A` shows no Pod in `CrashLoopBackOff` or `ImagePullBackOff`. Then delete `/root/k3s-v1.34.13` and `/root/k3s-v1.33` on every node.
+
+The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install: no file of the kit reads it on a running region, and this procedure does not change it.
+
+No step goes back in place: Kubernetes does not support a downgrade of its minor. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.33 binary: put `/root/k3s-v1.33` back as `/usr/local/bin/k3s` on every node that moved, stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
+
 ### 2.16 Rotating the release signing key
 
 A rotation replaces the release key pair of [`SECURITY.md`](SECURITY.md) §11.5 with a new pair that the release-key custodian has made by the procedure of that section. These change together:
