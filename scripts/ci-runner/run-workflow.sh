@@ -250,7 +250,7 @@ pack_leftovers() {
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
-  rm -f "$ticket" "/var/lib/ci/queue/running/$$" "/var/lib/ci/queue/heavy/$$"
+  rm -f "$ticket" "/var/lib/ci/queue/running/$$" "/var/lib/ci/queue/heavy/$$" "/var/lib/ci/queue/quiet.$$"
   # shellcheck disable=SC2086 # a list of folders
   [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
@@ -276,6 +276,16 @@ cleanup() {
 }
 trap 'stopped=1; cleanup; exit 143' TERM INT
 
+# running_light lists the light workflows that run on this machine (their markers).
+running_light() {
+  for f in /var/lib/ci/queue/running/*; do
+    [ -e "$f" ] || continue
+    if kill -0 "${f##*/}" 2> /dev/null; then echo "${f##*/}"; else rm -f "$f"; fi
+  done
+}
+quiet=false
+if [ "$mode" = host ] && awk -v wf="$wf" '$1 == wf && $3 == "quiet" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then quiet=true; fi
+
 room() {
   free_kb="$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo)"
   [ "$free_kb" -gt $(( ${OWNCI_MIN_FREE_GB:-16} * 1024 * 1024 )) ] || return 1
@@ -285,9 +295,15 @@ room() {
     if [ -f /var/lib/ci/queue/host.hold ] && ! grep -q -x -F "$PR" /var/lib/ci/queue/host.hold; then
       return 1
     fi
+    # A quiet check (host-jobs.txt "quiet") stops the start of light workflows on this machine
+    # from the time it is the next host workflow (/var/lib/ci/queue/quiet.<pid>, removed by
+    # cleanup) and starts only when none runs; the light ones waiting here wait for it.
+    if [ "$quiet" = true ]; then
+      : > "/var/lib/ci/queue/quiet.$$"
+      [ -z "$(running_light)" ] || return 1
     # The light workflows go first (ruling 275: the install is no gate for a merge): an install
     # starts only when no light workflow waits on this machine.
-    if [ -n "$(ls /var/lib/ci/queue/light 2> /dev/null)" ]; then
+    elif [ -n "$(ls /var/lib/ci/queue/light 2> /dev/null)" ]; then
       return 1
     fi
     exec 6> /var/lib/ci/host.lock
@@ -317,6 +333,10 @@ room() {
   # admitted workflow can start a whole matrix at once, before the load shows it (12:31:
   # load 50 on 16 cores).
   [ ! -e /var/lib/ci/queue/drain ] || return 1
+  for q in /var/lib/ci/queue/quiet.*; do
+    [ -e "$q" ] || continue
+    if kill -0 "${q##*.}" 2> /dev/null; then return 1; else rm -f "$q"; fi
+  done
   jobs_now="$(docker ps -q --filter name=^act- 2> /dev/null | wc -l)"
   [ "$jobs_now" -lt "${OWNCI_MAX_JOBS:-$(nproc)}" ] || return 1
   running=0

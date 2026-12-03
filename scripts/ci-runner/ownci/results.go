@@ -96,6 +96,7 @@ func runResults(args []string) error {
 	file := fl.String("file", "", "results.tsv of the run")
 	wf := fl.String("workflow", "", "only the jobs of this workflow file")
 	check := fl.Bool("check", false, "exit 1 when a job of the latest try did not pass")
+	selPath := fl.String("select", "", "with -check: the run's selection; a selected job with no line of its workflow's latest try did not pass")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -116,8 +117,51 @@ func runResults(args []string) error {
 			bad++
 		}
 	}
+	if *check && *selPath != "" {
+		all, err := readSelection(*selPath)
+		if err != nil {
+			return err
+		}
+		for _, j := range unjudged(all, rs, *wf) {
+			fmt.Printf("%s\t%s\tpending\t0\t-\t-\n", j.File, j.Name)
+			bad++
+		}
+	}
 	if *check && bad > 0 {
 		return fmt.Errorf("%d job(s) of the latest try did not pass", bad)
 	}
 	return nil
+}
+
+// unjudged lists the selected jobs (of workflow wf, or of all) that have no line among the
+// latest results: a workflow whose only try died before it judged them has no line of them at
+// all, and results alone cannot know them. A job's lines are those whose context is its name, or
+// for a matrix job (or a name with an expression) a context that begins with the name's text
+// before its first expression or with "<name> (".
+func unjudged(all []selJob, rs []result, wf string) []selJob {
+	var out []selJob
+	for _, j := range all {
+		if wf != "" && j.File != wf {
+			continue
+		}
+		prefix := j.Name
+		if i := strings.Index(prefix, "${{"); i >= 0 {
+			prefix = prefix[:i]
+		}
+		found := false
+		for _, r := range rs {
+			if r.Workflow != j.File {
+				continue
+			}
+			if r.Context == j.Name || (len(j.MatrixKeys) > 0 && strings.HasPrefix(r.Context, j.Name+" (")) ||
+				(prefix != j.Name && prefix != "" && strings.HasPrefix(r.Context, prefix)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, j)
+		}
+	}
+	return out
 }

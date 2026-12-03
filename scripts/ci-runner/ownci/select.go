@@ -61,6 +61,10 @@ type selection struct {
 	Reason     string
 }
 
+// pathsNotApplied names the workflows whose on.<event>.paths and paths-ignore are not applied
+// (ownci select -any-paths): run-main.sh runs every workflow it names on main.
+var pathsNotApplied = map[string]bool{}
+
 func runSelect(args []string) error {
 	fs := flag.NewFlagSet("select", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "checkout of the repository")
@@ -71,8 +75,15 @@ func runSelect(args []string) error {
 	hostFile := fs.String("host-jobs", "", "file of '<workflow file> <job id>' lines that run on the machine itself")
 	skipFile := fs.String("not-run", "", "file of '<workflow file> <reason>' lines of workflows this machine does not run")
 	all := fs.Bool("all", false, "also print the workflows that do not run")
+	anyPaths := fs.String("any-paths", "", "comma-separated workflow files whose path filters are not applied (run-main.sh: every workflow it names runs)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	pathsNotApplied = map[string]bool{}
+	for _, f := range strings.Split(*anyPaths, ",") {
+		if f = strings.TrimSpace(f); f != "" {
+			pathsNotApplied[f] = true
+		}
 	}
 	if *event != "pull_request" && *event != "push" && *event != "workflow_dispatch" {
 		return fmt.Errorf("-event must be pull_request, push or workflow_dispatch")
@@ -219,6 +230,8 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 	}
 	pathReason := ""
 	switch {
+	case pathsNotApplied[file]:
+		pathReason = "path filter not applied (named by run-main.sh)"
 	case len(pf.Paths) > 0:
 		hit := ""
 		for _, f := range changed {

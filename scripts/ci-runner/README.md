@@ -232,6 +232,15 @@ pip's system install, builds `ownci` (Go, standard library only) and the job ima
 opened: act's artifact and cache servers listen on 127.0.0.1, and the runner creates no
 Kubernetes Service of type NodePort.
 
+## Deploying a merged runner change (`deploy-runner.sh`)
+
+The machines run the runner of `main` (`/opt/ownci/deployed` names the commit). A change is made
+in a small pull request off `main`, reviewed and merged, and then deployed by hand on
+ci-runner-1: `sh /opt/ownci/src/deploy-runner.sh` takes `scripts/ci-runner` of `main` from the
+mirror, tests and builds `ownci`, and puts both on the three machines together. The poller does
+not deploy: a release chain that runs keeps its own `run-push.sh` but runs the new scripts for its
+next workflows, so deploy when no `ownci-push-*` unit runs, or check that chain's verdict after.
+
 ## What it does not cover
 
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
