@@ -170,7 +170,7 @@ play() {
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \
-    -e "$run/event.json" \
+    -e "${EVENT_FILE:-$run/event.json}" \
     --json \
     --pull=false \
     --rm \
@@ -352,6 +352,19 @@ admitted=1
 [ -z "$heavy_others" ] || [ "$mode" != light ] || echo "$heavy_others" > "/var/lib/ci/queue/heavy/$$"
 : > "/var/lib/ci/queue/running/$$"
 metrics_pid=""
+# The install family fetches github.sha from GitHub: when the run tests the runner's own merge
+# (GitHub's merge commit is of an older main, run-pr.sh), such a workflow keeps GitHub's merge
+# commit, in a copy of the checkout, with its event's base.
+EVENT_FILE="$run/event.json"
+if [ -n "${GH_MERGE_SHA:-}" ] && awk -v wf="$wf" '$1 == wf && $3 == "install" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then
+  rm -rf "$run/src-$stem"
+  cp -a "$run/src" "$run/src-$stem"
+  SRC="$run/src-$stem"
+  git -C "$SRC" checkout -q --detach "$GH_MERGE_SHA"
+  EVENT_FILE="$run/event-$stem.json"
+  jq --arg b "$GH_BASE_SHA" '.pull_request.base.sha = $b' "$run/event.json" > "$EVENT_FILE"
+  echo "run-workflow: $wf tests GitHub's merge commit $GH_MERGE_SHA (main $GH_BASE_SHA): it fetches github.sha from GitHub"
+fi
 if [ "$mode" = host ]; then
   pack_leftovers
   # The registry caches (regcache.sh): the pack's machines pull through them
@@ -361,11 +374,13 @@ if [ "$mode" = host ]; then
   # local-pack.sh there failed TestBornLocalJudgesTheFileByItsContent of the acceptance job
   # (pull requests 9473 and 9482).
   if sh "$here/regcache.sh" > "$run/regcache-$stem.txt" 2>&1; then
-    pack="$run/src/scripts/local-pack.sh"
+    pack="${SRC:-$run/src}/scripts/local-pack.sh"
     if [ -f "$pack" ] && ! grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack"; then
-      rm -rf "$run/src-$stem"
-      cp -a "$run/src" "$run/src-$stem"
-      SRC="$run/src-$stem"
+      if [ -z "${SRC:-}" ]; then
+        rm -rf "$run/src-$stem"
+        cp -a "$run/src" "$run/src-$stem"
+        SRC="$run/src-$stem"
+      fi
       pack="$SRC/scripts/local-pack.sh"
       if awk -f "$here/pack-mirror-shim.awk" "$pack" > "$pack.shim" && grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack.shim" \
         && bash -n "$pack.shim"; then

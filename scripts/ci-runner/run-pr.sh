@@ -73,7 +73,6 @@ trap 'rm -rf "$tmp"; : > "$work/.done"; [ "$(cat "$work/run-pr.pid" 2> /dev/null
 trap 'log "stopped"; : > "$run/stopped"; exit 143' TERM INT
 cp "$tmp/pr.json" "$run/pr.json"
 api "repos/$REPO" > "$run/repo.json"
-log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), base $base_ref, run $run"
 # The checkouts of runs of this head older than a day go; the logs stay.
 find "$work" -mindepth 2 -maxdepth 2 -name src -path "$work/run-*" -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
 
@@ -94,35 +93,59 @@ git -C "$src" fetch -q "$CI/repo.git" "refs/pull/$pr/head"
 [ "$(git -C "$src" rev-parse FETCH_HEAD)" = "$head_sha" ] || { log "the mirror has another head than the API"; exit 1; }
 git -C "$src" checkout -q --detach "origin/$base_ref"
 base_sha="$(git -C "$src" rev-parse HEAD)"
-# GitHub's own merge commit of the pull request (refs/pull/<n>/merge), when it merges the head
-# into this base: a workflow that fetches github.sha from origin (conformance-local's decide
-# step: "git fetch origin $BASE_SHA $MERGE_SHA") finds it on GitHub; a merge made here is
-# "not our ref" there, and the install failed in 18 ms (9503, 9507). Otherwise the merge is
-# made here, as before.
-# GitHub's merge ref follows main only when GitHub computes it again (measured: 9503's merged
-# a main of an hour before); a GitHub Actions run tests that ref as it is too. So it is taken
-# when it merges this head into a commit of main; base_sha is then its first parent.
-gh_merge=""
-if git -C "$src" fetch -q origin "+refs/pull/$pr/merge:refs/remotes/pr-merge" 2> /dev/null; then
+# GitHub's own merge commit of the pull request (refs/pull/<n>/merge) is tested when it merges
+# this head into main's head as the runner sees it. GitHub computes it again only when it gets
+# round to it, not when main moves: 9517's was of a main 20 commits old at 16:05 UTC on
+# 3 December, and its work-package scope check failed on a plan rule main had changed. So when
+# its first parent is not main's head, the pull request is read once (a read can make GitHub
+# compute it again) and the ref is looked at for up to 60 s; if it is still of another main, the
+# runner merges the head into main's head itself (the tree GitHub would build), and only the
+# workflows that fetch github.sha from GitHub (the install family, host-jobs.txt "install":
+# conformance-local's decide step, "git fetch origin $BASE_SHA $MERGE_SHA", found no merge made
+# here, "not our ref", 9503) keep GitHub's commit (GH_MERGE_SHA, run-workflow.sh).
+main_sha="$base_sha"
+read_gh_merge() {
+  gh_merge=""
+  gh_base=""
+  git -C "$src" fetch -q origin "+refs/pull/$pr/merge:refs/remotes/pr-merge" 2> /dev/null || return 0
   m="$(git -C "$src" rev-parse refs/remotes/pr-merge)"
-  p1="$(git -C "$src" rev-parse "$m^1" 2> /dev/null)"
+  p1="$(git -C "$src" rev-parse "$m^1" 2> /dev/null)" || return 0
   if [ "$(git -C "$src" rev-parse "$m^2" 2> /dev/null)" = "$head_sha" ] && [ -n "$p1" ] \
     && git -C "$src" merge-base --is-ancestor "$p1" "origin/$base_ref"; then
     gh_merge="$m"
+    gh_base="$p1"
   fi
+}
+read_gh_merge
+if [ -n "$gh_merge" ] && [ "$gh_base" != "$main_sha" ]; then
+  api "repos/$REPO/pulls/$pr" > /dev/null 2>&1 || true
+  waited=0
+  while [ "$waited" -lt 60 ] && [ "$gh_base" != "$main_sha" ]; do
+    sleep 10
+    waited=$((waited + 10))
+    read_gh_merge
+  done
 fi
-if [ -n "$gh_merge" ]; then
-  base_sha="$p1"
+if [ -n "$gh_merge" ] && [ "$gh_base" = "$main_sha" ]; then
   git -C "$src" checkout -q --detach "$gh_merge"
-  log "GitHub's merge commit $gh_merge of $head_sha into $base_sha is checked out"
-elif ! git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
+  tested="GitHub's merge commit $gh_merge of $head_sha into main $main_sha"
+  gh_merge=""
+elif git -C "$src" -c user.name=ownci -c user.email=ownci@users.noreply.github.com \
   merge -q --no-ff -m "Merge $head_sha into $base_sha" "$head_sha" > "$run/merge.log" 2>&1; then
+  tested="the runner's merge $(git -C "$src" rev-parse HEAD) of $head_sha into main $main_sha"
+  if [ -n "$gh_merge" ]; then
+    tested="$tested (GitHub's merge commit $gh_merge is of the older main $gh_base: the install family tests it)"
+  else
+    tested="$tested (GitHub has no merge commit of this head)"
+  fi
+else
   # GitHub runs no pull_request workflow on a head that conflicts with its base either: no
   # status is written; the next head (a rebase) gets its run.
   log "the head does not merge into $base_ref at $base_sha: no workflow runs, no status is written"
   rm -rf "$src"
   exit 0
 fi
+log "head $head_sha ($(jq -r .head.ref "$run/pr.json")), run $run; tests $tested"
 {
   echo "REPO=$REPO"
   echo "PR=$pr"
@@ -130,6 +153,10 @@ fi
   echo "BASE_SHA=$base_sha"
   echo "MERGE_SHA=$(git -C "$src" rev-parse HEAD)"
   echo "PR_AUTHOR=$author"
+  if [ -n "$gh_merge" ]; then
+    echo "GH_MERGE_SHA=$gh_merge"
+    echo "GH_BASE_SHA=$gh_base"
+  fi
 } > "$run/head.env"
 
 # 2. Changed paths and the selection.
