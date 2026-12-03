@@ -69,7 +69,7 @@ trap 'rm -rf "$tmp"' EXIT
 # word "light" runs no head (no install): it runs the light workflows of the others
 # (light-remote.sh).
 if [ -s "$MACHINES_FILE" ]; then
-  awk '$1 !~ /^#/ && NF >= 2 {print $1, $2, ($3 == "light" ? "light" : "heads")}' "$MACHINES_FILE" > "$tmp/machines"
+  awk -v me="$(hostname)" '$1 !~ /^#/ && NF >= 2 {print $1, ($1 == me ? "local" : $2), ($3 == "light" ? "light" : "heads")}' "$MACHINES_FILE" > "$tmp/machines"
 else
   echo "$(hostname) local heads" > "$tmp/machines"
 fi
@@ -206,6 +206,20 @@ while IFS="$(printf '\t')" read -r pr _ ref _ kind _; do
     done
   done
 done < "$tmp/prs.tsv"
+
+# A run of a pull request that is no longer open (merged or closed) is stopped: its units on
+# every machine, by exact name (an install of merged 9494 ran for 2.8 hours and held a machine).
+for d in "$CI"/[0-9]*/; do
+  pr="$(basename "$d")"
+  cut -f1 "$tmp/prs.tsv" | grep -q -x -F "$pr" && continue
+  for u in $(awk -v p="$pr" '{n = split($2, a, "-"); if (a[3] == p) print $1 " " $2}' "$tmp/units" | tr ' ' ':'); do
+    m="${u%%:*}"
+    u="${u#*:}"
+    log "pull request $pr is no longer open: stopping $u on $m"
+    [ "$DRY" != 1 ] || continue
+    stop_unit "$m" "$u"
+  done
+done
 
 # A new head supersedes the run of an older one.
 while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do

@@ -1,5 +1,5 @@
 #!/bin/sh
-# light-remote.sh <run dir> <workflow file> <port>
+# light-remote.sh <run dir> <workflow file> <port> [machine]
 # Runs one light workflow of a pull request head on the light machine (the line of
 # /etc/ownci/machines whose third word is "light"), for run-pr.sh of an install machine.
 # The run folder (checkout, event, selection) is copied there once per run, at the same path;
@@ -18,7 +18,13 @@ stem="${wf%.y*ml}"
 . "$run/head.env"
 key=/root/.ssh/ownci_workers
 SSH="ssh -i $key -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10"
-lm="$(awk '$1 !~ /^#/ && $3 == "light" {print $1, $2; exit}' /etc/ownci/machines 2> /dev/null)"
+# The target: the machine named as the fourth argument, else the light machine of
+# /etc/ownci/machines (a line whose third word is "light").
+if [ -n "${4:-}" ]; then
+  lm="$(awk -v m="$4" '$1 == m {print $1, $2; exit}' /etc/ownci/machines 2> /dev/null)"
+else
+  lm="$(awk '$1 !~ /^#/ && $3 == "light" {print $1, $2; exit}' /etc/ownci/machines 2> /dev/null)"
+fi
 name="${lm%% *}"
 addr="${lm#* }"
 local_run() { exec sh "$here/run-workflow.sh" "$run" "$wf" light "$port"; }

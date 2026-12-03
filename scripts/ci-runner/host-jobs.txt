@@ -6,3 +6,8 @@
 conformance-local.yaml conformance-local
 test-mesh-hermetic.yaml mesh-hermetic
 registry-drain.yaml registry-drain
+# The hermetic tests start containers with bind mounts of the job's own folders (-v "$WORK/srv:/ept");
+# the machine's Docker resolves those on the machine, so from a job container they are empty
+# (9505: "/ept is empty, every fetch is refused"): they run on the machine.
+test-encrypted-path-hermetic.yaml encrypted-path-hermetic
+test-provider-package-copy-hermetic.yaml provider-package-copy-hermetic
