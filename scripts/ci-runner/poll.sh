@@ -53,6 +53,14 @@ jq -r --arg repo "$REPO" '[.number, .head.sha, .head.ref, (.created_at | fromdat
    then "draft" else "ok" end)] | @tsv' "$tmp/prs.ndjson" > "$tmp/prs.tsv"
 log "$(wc -l < "$tmp/prs.tsv") open pull requests, $(awk -F'\t' '$5 == "fork"' "$tmp/prs.tsv" | wc -l) from forks, $(awk -F'\t' '$5 == "draft"' "$tmp/prs.tsv" | wc -l) drafts"
 
+# The install hold (run-workflow.sh) names pull requests; one that is no longer open leaves it,
+# and an empty hold is removed: the installs of every pull request start again.
+hold=/var/lib/ci/queue/host.hold
+if [ -f "$hold" ]; then
+  cut -f1 "$tmp/prs.tsv" | grep -x -F -f - "$hold" > "$hold.new" || true
+  if [ -s "$hold.new" ]; then mv "$hold.new" "$hold"; else rm -f "$hold" "$hold.new"; log "the install hold is lifted"; fi
+fi
+
 unit_of() { printf 'ownci-run-%s-%.12s' "$1" "$2"; }
 
 # A new head supersedes the run of an older one.
