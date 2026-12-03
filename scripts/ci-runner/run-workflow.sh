@@ -112,6 +112,10 @@ if [ "$token_src" != - ]; then
   leak_pairs="$leak_pairs GITHUB_TOKEN=$token_src"
 fi
 
+# The time each job may run (ownci watch ends the run past it, with error "timed out on the
+# runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
+yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
+
 play() {
   # A value with newlines (the registry file) reaches the job only as one "--env NAME=value"
   # argument: act gives "--env NAME" without a value an empty one (measured on pull request 9493).
@@ -137,7 +141,8 @@ play() {
   # named explicitly, so that a pull request cannot hand act its own.
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
-    ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" -- \
+    ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
+    -timeouts "$run/timeouts-$stem.txt" -- \
     act "$EVENT" \
     -C "$run/src" \
     -W "$file" \
@@ -210,6 +215,7 @@ pack_leftovers() {
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
   rm -f "$ticket" "/var/lib/ci/queue/running/$$"
+  [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
   [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
@@ -271,7 +277,11 @@ while :; do
     p="$(printf '%s' "${t##*/}" | cut -d_ -f3)"
     kill -0 "$p" 2> /dev/null || rm -f "$t"
   done
-  first="$(ls "$q" | sort | head -n 1)"
+  # The order: /var/lib/ci/queue/priority (poll.sh) first, in its order, read at every turn,
+  # then the ticket's own priority.
+  first="$(ls "$q" | awk -F_ -v pf=/var/lib/ci/queue/priority '
+    BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
+    { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
   if [ "$first" = "${ticket##*/}" ] && room; then break; fi
   [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
   sleep 10
@@ -306,7 +316,8 @@ if [ "$mode" = host ]; then
   else
     echo "run-workflow: the registry caches did not start (regcache-$stem.txt): the pack pulls without them"
   fi
-  sh "$here/host-metrics.sh" "$run/metrics-$stem" > /dev/null 2>&1 &
+  # Without the descriptors of the locks: a sampler left behind once held the install lock.
+  sh "$here/host-metrics.sh" "$run/metrics-$stem" > /dev/null 2>&1 6>&- 7>&- &
   metrics_pid=$!
 fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"

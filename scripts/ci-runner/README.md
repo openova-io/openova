@@ -9,20 +9,39 @@ mirror repository. The checks are the workflows of `.github/workflows`, not a re
 
 ## The trigger and the queue
 
-`ownci-poll.timer` starts `poll.sh` every 2 minutes. It lists the open pull requests, leaves
-out forks and drafts (GitHub's draft flag, a label with "draft" or "wip", a title that starts
-with draft or wip), and starts `run-pr.sh` for every head that has no run yet, each in its own
-systemd unit `ownci-run-<pr>-<sha>`, at most `OWNCI_MAX_ACTIVE` (12) at once: branches `fix/`
-first, then the oldest pull request. A new head of a pull request stops the run of its old
-head and marks every status of the old head that had not ended as `error` "superseded"; no
-status is ever written on a head from another head's run.
+`ownci-poll.timer` starts `poll.sh` every 2 minutes. It lists the open pull requests and checks
+only those whose head branch is `wp/<ID>`, `fix/...`, `plan/update-...`, `wrong/...` or
+`release-key-rotation/...` (the runner's own) and that were updated in the last
+`OWNCI_MAX_AGE_DAYS` (3) days; every other one is ignored: no run, no status, a run of it that
+goes on is stopped (its own units, by exact name), its old statuses stay. It leaves out forks
+and drafts (GitHub's draft flag, a label with "draft" or "wip", a title that starts with draft
+or wip), and starts `run-pr.sh` for every head that has no run yet, each in its own systemd unit
+`ownci-run-<pr>-<sha>`, at most `OWNCI_MAX_ACTIVE` (12) at once, in this order:
 
-Inside the runs, every workflow waits in the machine's queue (`/var/lib/ci/queue/`, same
-order) and starts when the 1-minute load is under `OWNCI_MAX_LOAD` (20), more than
-`OWNCI_MIN_FREE_GB` (16) GB of memory are available, fewer than `OWNCI_MAX_LIGHT` (8) light
-workflows run, and 20 seconds have passed since the last start. The jobs of `host-jobs.txt`
-(the install check `conformance-local` and `test-mesh-hermetic`, which bring two regions of
-the local pack up) run on the machine itself, one at a time.
+1. the pull requests of `/var/lib/ci/queue/priority` (one number per line, written from outside
+   and read at every poll), in that file's order: their new heads start at once, beyond the
+   limit, whatever their branch or age;
+2. branches `fix/`;
+3. the oldest pull request.
+
+A new head of a pull request stops the run of its old head and marks every status of the old
+head that had not ended as `error` "superseded"; no status is ever written on a head from
+another head's run.
+
+Inside the runs, every workflow waits in the machine's queue (`/var/lib/ci/queue/`, the same
+order: the priority file is read again at every turn, installs included) and starts when the
+1-minute load is under `OWNCI_MAX_LOAD` (20), more than `OWNCI_MIN_FREE_GB` (16) GB of memory
+are available, fewer than `OWNCI_MAX_LIGHT` (8) light workflows run, and 20 seconds have passed
+since the last start. A light workflow first waits for the run of the same workflow that goes
+on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the install check
+`conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
+on the machine itself, one at a time.
+
+**Time limits.** A job that runs longer than its `timeout-minutes` (90 minutes when its workflow
+sets none, or an expression) is ended by `ownci watch`: its status becomes `error` "timed out on
+the runner", the run of its workflow is stopped and its other unfinished jobs get `error` too;
+the logs stay. `end-run.sh <pid> <sha> <description>` ends a run by hand, by its own process
+tree.
 
 ## Registry caches (`regcache.sh`)
 

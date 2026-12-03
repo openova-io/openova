@@ -1,8 +1,10 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGlobMatch(t *testing.T) {
@@ -144,5 +146,17 @@ func TestSelectPush(t *testing.T) {
 	got, _ = selectWorkflow("p.yaml", []byte(`{"on":{"pull_request":null},"jobs":{"a":{}}}`), nil, "main", "", nil)
 	if len(got) != 1 || got[0].Decision != "skip" {
 		t.Errorf("a workflow without a push trigger must not select on a push: %+v", got)
+	}
+}
+
+func TestReadLimits(t *testing.T) {
+	d := t.TempDir()
+	p := d + "/t.txt"
+	if err := os.WriteFile(p, []byte("build 30\ncheck ${{ inputs.t }}\nlint \n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := &watcher{limits: readLimits(p)}
+	if w.limit("build") != 30*time.Minute || w.limit("check") != defaultLimit || w.limit("lint") != defaultLimit || w.limit("absent") != defaultLimit {
+		t.Errorf("limits: %v", w.limits)
 	}
 }

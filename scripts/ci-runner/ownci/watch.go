@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -66,7 +67,7 @@ type entry struct {
 	log        *os.File
 	logPath    string
 	start      time.Time
-	result     string // success, failure, cancelled, skipped; "" while it runs
+	result     string // success, failure, cancelled, skipped, timedout, ended; "" while it runs
 	failedStep string
 	seconds    int
 }
@@ -82,7 +83,17 @@ type watcher struct {
 	entries  map[string]*entry
 	order    []string
 	mu       sync.Mutex
+	// em guards entries and order: the reader of act's output and the timeout check use them.
+	em sync.Mutex
+	// limits is the time a job may run, by job id (its timeout-minutes, or defaultLimit).
+	limits   map[string]time.Duration
+	timedOut string // the context of the job that ran past its limit; "" while none did
+	stopAct  func()
 }
+
+// defaultLimit is the time a job may run on this machine when its workflow sets no
+// timeout-minutes for it (or sets an expression).
+const defaultLimit = 90 * time.Minute
 
 var matrixExpr = regexp.MustCompile(`\$\{\{\s*matrix\.([A-Za-z0-9_-]+)\s*\}\}`)
 
@@ -154,6 +165,7 @@ func runWatch(args []string) error {
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
 	runner := fs.String("runner", "ci-runner-1", "name of this machine in the descriptions")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
+	timeouts := fs.String("timeouts", "", "file of lines '<job id> <timeout-minutes>' (missing or not a number: 90)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -169,7 +181,7 @@ func runWatch(args []string) error {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
-		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}}
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts)}
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -220,6 +232,9 @@ func runWatch(args []string) error {
 		return err
 	}
 	_ = pw.Close()
+	w.stopAct = func() { _ = cmd.Process.Signal(syscall.SIGTERM) }
+	stopCheck := make(chan struct{})
+	go w.checkLimits(stopCheck)
 	sc := bufio.NewScanner(pr)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
@@ -229,6 +244,7 @@ func runWatch(args []string) error {
 		w.handle(line)
 	}
 	waitErr := cmd.Wait()
+	close(stopCheck)
 	code := 0
 	if waitErr != nil {
 		var ee *exec.ExitError
@@ -242,11 +258,78 @@ func runWatch(args []string) error {
 	return w.finish(code, rawPath)
 }
 
+// readLimits reads the timeout-minutes of the jobs (run-workflow.sh writes the file).
+func readLimits(path string) map[string]time.Duration {
+	m := map[string]time.Duration{}
+	if path == "" {
+		return m
+	}
+	b, err := os.ReadFile(path) //nolint:gosec // G304: the caller's file
+	if err != nil {
+		return m
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		if n, err := strconv.Atoi(f[1]); err == nil && n > 0 {
+			m[f[0]] = time.Duration(n) * time.Minute
+		}
+	}
+	return m
+}
+
+func (w *watcher) limit(id string) time.Duration {
+	if d, ok := w.limits[id]; ok {
+		return d
+	}
+	return defaultLimit
+}
+
+// checkLimits ends the run when a job runs longer than its limit: the job gets the status
+// error "timed out on the runner", act is stopped (it ends the other jobs and removes their
+// containers), and the jobs that had not ended get error too (finish). The logs stay.
+func (w *watcher) checkLimits(stop chan struct{}) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		w.em.Lock()
+		var late *entry
+		for _, k := range w.order {
+			e := w.entries[k]
+			if e.result == "" && time.Since(e.start) > w.limit(e.job.ID) {
+				late = e
+				break
+			}
+		}
+		if late != nil && w.timedOut == "" {
+			w.timedOut = late.context
+			w.complete(late, "timedout", fmt.Sprintf(" (its limit is %s: timeout-minutes, or 90 min when none is set)", w.limit(late.job.ID)))
+		}
+		w.em.Unlock()
+		if late != nil {
+			fmt.Fprintf(os.Stderr, "ownci: %s ran past its limit: the run of %s is ended\n", late.context, w.workflow)
+			if w.stopAct != nil {
+				w.stopAct()
+			}
+			return
+		}
+	}
+}
+
 func (w *watcher) handle(b []byte) {
 	var l actLine
 	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &l) != nil || l.JobID == "" {
 		return
 	}
+	w.em.Lock()
+	defer w.em.Unlock()
 	j := w.jobs[l.JobID]
 	if j == nil {
 		return
@@ -314,6 +397,14 @@ func (w *watcher) complete(e *entry, res, note string) {
 		state = "success"
 	}
 	d := fmt.Sprintf("%s in %s", res, (time.Duration(e.seconds) * time.Second).String())
+	switch res {
+	case "timedout":
+		state = "error"
+		d = fmt.Sprintf("timed out on the runner after %s", (time.Duration(e.seconds) * time.Second).String())
+	case "ended":
+		state = "error"
+		d = fmt.Sprintf("ended after %s", (time.Duration(e.seconds) * time.Second).String())
+	}
 	if e.failedStep != "" && state == "failure" {
 		fs := e.failedStep
 		if r := []rune(fs); len(r) > 48 {
@@ -331,11 +422,17 @@ func (w *watcher) complete(e *entry, res, note string) {
 
 // finish decides the jobs act never started and the runs it never ended.
 func (w *watcher) finish(code int, rawPath string) error {
+	w.em.Lock()
+	defer w.em.Unlock()
 	seen := map[string]bool{}
 	for _, k := range w.order {
 		e := w.entries[k]
 		seen[e.job.ID] = true
 		if e.result == "" {
+			if w.timedOut != "" {
+				w.complete(e, "ended", " (the run was ended: "+w.timedOut+" timed out on the runner)")
+				continue
+			}
 			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d before the job ended)", code))
 		}
 	}
@@ -372,6 +469,9 @@ func (w *watcher) finish(code int, rawPath string) error {
 			}
 		}
 		switch {
+		case w.timedOut != "":
+			failed = true
+			w.complete(e, "ended", " (not run: the run was ended, "+w.timedOut+" timed out on the runner)")
 		case len(w.order) == 0 && code != 0:
 			failed = true
 			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d and ran no job)", code))

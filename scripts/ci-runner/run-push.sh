@@ -297,11 +297,13 @@ while [ -s "$chain" ]; do
   for wf in $(cat "$run/workflows.txt"); do
     log "runs $wf ($event of $sha)"
     rc=0
-    OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.0 OWNCI_CONCURRENT_JOBS=1 \
+    OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.00000 OWNCI_CONCURRENT_JOBS=1 \
       sh "$here/run-workflow.sh" "$run" "$wf" light 34600 > "$run/out-${wf%.y*ml}.txt" 2>&1 || rc=$?
     awk -F'\t' -v wf="$wf" '$1 == wf {print "  " $2 ": " $3}' "$run/results.tsv" 2> /dev/null
     # The dispatches it recorded, and the release commits it pushed without [skip ci].
-    for f in $(ls "$run/dispatch" 2> /dev/null | grep '\.args$' | sort); do
+    for path in "$run"/dispatch/*.args; do
+      [ -e "$path" ] || continue
+      f="${path##*/}"
       a="$(awk 'NR > 2' "$run/dispatch/$f" | awk '
         $0 == "-f" || $0 == "-F" || $0 == "--field" || $0 == "--raw-field" { want = 1; next }
         $0 == "--repo" || $0 == "-R" || $0 == "--ref" || $0 == "-r" { skip = 1; next }
