@@ -5,3 +5,4 @@
 # <workflow file> <job id>
 conformance-local.yaml conformance-local
 test-mesh-hermetic.yaml mesh-hermetic
+registry-drain.yaml registry-drain

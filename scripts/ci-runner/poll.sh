@@ -8,7 +8,7 @@
 #     ownci-run-<pr>-<sha>), then marks every status of that old head that had not ended as
 #     error "superseded" (ownci supersede); nothing is written on the new head;
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
-#     OWNCI_MAX_ACTIVE (6) runs at once, in this order: branches fix/ first, then the oldest
+#     OWNCI_MAX_ACTIVE (12) runs at once, in this order: branches fix/ first, then the oldest
 #     pull request first. The order goes on inside the runs: each workflow waits in the
 #     machine's queue (run-workflow.sh) for its turn and for room (load, memory).
 # A head counts as having a run once /var/lib/ci/<pr>/<sha>/.started exists.
@@ -17,7 +17,7 @@ set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
-MAX_ACTIVE="${OWNCI_MAX_ACTIVE:-6}"
+MAX_ACTIVE="${OWNCI_MAX_ACTIVE:-12}"
 HEADER_FILE=/root/.config/ownci/auth.header
 TOKEN_FILE=/root/.config/ownci/token
 
@@ -69,12 +69,19 @@ while IFS="$(printf '\t')" read -r pr sha _ _ _; do
   for d in "$CI/$pr"/*/; do
     old="$(basename "$d")"
     [ "$old" != "$sha" ] || continue
-    u="$(unit_of "$pr" "$old")"
-    systemctl is-active --quiet "$u" || continue
-    log "pull request $pr: the head $sha supersedes $old: stopping $u"
-    [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
-    systemctl stop "$u" || true
-    ownci supersede -repo "$REPO" -sha "$old" -by "$sha" || log "pull request $pr: the statuses of $old could not be marked"
+    stopped=0
+    for u in "$(unit_of "$pr" "$old")" "ownci-install-$pr-$(printf '%.12s' "$old")"; do
+      systemctl is-active --quiet "$u" || continue
+      log "pull request $pr: the head $sha supersedes $old: stopping $u"
+      [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
+      systemctl stop "$u" || true
+      stopped=1
+    done
+    if [ "$stopped" = 1 ] || [ -f "$CI/$pr/$old/.install-held" ] && [ ! -f "$CI/$pr/$old/.superseded" ]; then
+      [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
+      ownci supersede -repo "$REPO" -sha "$old" -by "$sha" || log "pull request $pr: the statuses of $old could not be marked"
+      : > "$CI/$pr/$old/.superseded"
+    fi
   done
 done < "$tmp/prs.tsv"
 
@@ -109,3 +116,24 @@ while IFS="$(printf '\t')" read -r prio created pr sha ref; do
   started=$((started + 1))
 done < "$tmp/queue.tsv"
 log "started $started run(s); $active running; $waiting head(s) wait for a free run"
+
+# Installs held while the hold stood: once it is lifted, each current head whose run left its
+# install out gets a run of the install alone (systemd unit ownci-install-<pr>-<sha>), in the
+# same order; the machine's host queue runs them one at a time.
+if [ ! -f "$hold" ]; then
+  while IFS="$(printf '\t')" read -r prio created pr sha ref; do
+    h="$CI/$pr/$sha/.install-held"
+    [ -s "$h" ] && [ ! -e "$CI/$pr/$sha/.install-started" ] || continue
+    u="ownci-install-$pr-$(printf '%.12s' "$sha")"
+    if [ "${OWNCI_POLL_DRY:-}" = 1 ]; then log "would start $u"; continue; fi
+    : > "$CI/$pr/$sha/.install-started"
+    # shellcheck disable=SC2046 # the workflow files, one word each
+    systemd-run --quiet --unit="$u" --collect \
+      --property=TimeoutStopSec=180 --property=KillMode=control-group \
+      --property=StandardOutput="append:$CI/$pr/$sha/run-pr.out" --property=StandardError="append:$CI/$pr/$sha/run-pr.out" \
+      --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+      --setenv=OWNCI_PRIORITY="$prio.$created" --setenv=OWNCI_EXPECT_SHA="$sha" \
+      /bin/sh "$here/run-pr.sh" "$pr" $(cat "$h")
+    log "pull request $pr ($ref): the held install starts: $u"
+  done < "$tmp/queue.tsv"
+fi

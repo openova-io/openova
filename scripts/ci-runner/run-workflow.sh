@@ -83,7 +83,7 @@ play() {
   # named explicitly, so that a pull request cannot hand act its own.
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
-    ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -- \
+    ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" -- \
     act pull_request \
     -C "$run/src" \
     -W "$file" \

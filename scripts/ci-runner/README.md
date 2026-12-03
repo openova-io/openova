@@ -12,7 +12,7 @@ mirror repository. The checks are the workflows of `.github/workflows`, not a re
 `ownci-poll.timer` starts `poll.sh` every 2 minutes. It lists the open pull requests, leaves
 out forks and drafts (GitHub's draft flag, a label with "draft" or "wip", a title that starts
 with draft or wip), and starts `run-pr.sh` for every head that has no run yet, each in its own
-systemd unit `ownci-run-<pr>-<sha>`, at most `OWNCI_MAX_ACTIVE` (6) at once: branches `fix/`
+systemd unit `ownci-run-<pr>-<sha>`, at most `OWNCI_MAX_ACTIVE` (12) at once: branches `fix/`
 first, then the oldest pull request. A new head of a pull request stops the run of its old
 head and marks every status of the old head that had not ended as `error` "superseded"; no
 status is ever written on a head from another head's run.
