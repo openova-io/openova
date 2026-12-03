@@ -44,7 +44,7 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// platformCR is the Sovereign's own Organization (ensureSpineOrganization):
+// platformCR is the Sovereign's own Organization (handler.ControlPlaneIntent):
 // labelled openova.io/scope: platform, a name that passes the slug check.
 func platformCR(name, tenantID string) *unstructured.Unstructured {
 	u := orgCR(name, tenantID)

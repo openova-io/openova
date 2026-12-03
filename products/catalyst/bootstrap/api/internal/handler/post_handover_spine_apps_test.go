@@ -254,17 +254,27 @@ func TestSpineEnvRegionCode_CRDPatternValid(t *testing.T) {
 	}
 }
 
-// TestSpineEnvProvider_FoldsToEnum proves the provider folds to the CRD enum
-// (unknown / empty → huawei default).
+// TestSpineEnvProvider_FoldsToEnum proves the provider of a region triple is
+// the one its own record names, folded to lower case, else the Sovereign's
+// provider pack (CLOUD_PROVIDER); with neither, or with a name the CRD
+// pattern refuses, there is no triple and no cloud is chosen in its place.
 func TestSpineEnvProvider_FoldsToEnum(t *testing.T) {
-	if got := spineEnvProvider("Hetzner"); got != "hetzner" {
-		t.Fatalf("spineEnvProvider(Hetzner) = %q, want hetzner", got)
-	}
-	if got := spineEnvProvider(""); got != "huawei" {
-		t.Fatalf("spineEnvProvider(empty) = %q, want huawei", got)
-	}
-	if got := spineEnvProvider("digitalocean"); got != "huawei" {
-		t.Fatalf("spineEnvProvider(unknown) = %q, want huawei default", got)
+	for _, c := range []struct {
+		region, sovereign, want string
+		ok                      bool
+	}{
+		{"Hetzner", "", "hetzner", true},
+		{"oci", "hetzner", "oci", true},
+		{"", " OCI ", "oci", true},
+		{"", "", "", false},
+		{"not a pack", "hetzner", "", false},
+		{"", "x", "", false},
+	} {
+		r, err := spineEnvRegionObject(provisioner.RegionSpec{Provider: c.region, CloudRegion: "fra1"}, c.sovereign)
+		got, _ := r["provider"].(string)
+		if got != c.want || (err == nil) != c.ok || (err == nil && r["region"] != "fra1") {
+			t.Errorf("spineEnvRegionObject(provider %q, CLOUD_PROVIDER %q) = %v, %v; want provider %q, ok %v", c.region, c.sovereign, r, err, c.want, c.ok)
+		}
 	}
 }
 
@@ -404,41 +414,8 @@ func TestEnrollSpineApplications_StampsOneCRPerPresentHR(t *testing.T) {
 	}
 }
 
-// withCreateUpdateClusterApplier swaps the applySpineClusterResource seam for
-// a Create-or-Update applier the dynamic-fake client supports (it cannot
-// decode an ApplyPatchType body). Returns a restore func.
-func withCreateUpdateClusterApplier(t *testing.T) func() {
-	t.Helper()
-	prev := applySpineClusterResource
-	applySpineClusterResource = func(dyn dynamic.Interface, gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-		ri := dyn.Resource(gvr)
-		var applied dynamic.ResourceInterface = ri
-		if namespace != "" {
-			applied = ri.Namespace(namespace)
-		}
-		existing, err := applied.Get(context.Background(), obj.GetName(), metav1.GetOptions{})
-		if err == nil {
-			obj.SetResourceVersion(existing.GetResourceVersion())
-			// Preserve the UID the "apiserver" assigned on first create so a
-			// re-run returns the same UID (the ownership chain stays stable).
-			if obj.GetUID() == "" {
-				obj.SetUID(existing.GetUID())
-			}
-			return applied.Update(context.Background(), obj, metav1.UpdateOptions{})
-		}
-		// Simulate the apiserver assigning a UID on create so ensureSpine*
-		// can thread a real UID down the ownership chain (#5476). Deterministic
-		// so tests can assert the exact owner-ref UID.
-		if obj.GetUID() == "" {
-			obj.SetUID(types.UID("uid-" + obj.GetName()))
-		}
-		return applied.Create(context.Background(), obj, metav1.CreateOptions{})
-	}
-	return func() { applySpineClusterResource = prev }
-}
-
 // spinePrereqFakeDynamic registers the Organization + Environment GVRs (plus
-// HelmRelease + Application) so the prereq ensures resolve.
+// HelmRelease + Application) so the producer's reads of them resolve.
 func spinePrereqFakeDynamic(seed ...runtime.Object) *dynamicfake.FakeDynamicClient {
 	scheme := runtime.NewScheme()
 	listKinds := map[schema.GroupVersionResource]string{
@@ -450,41 +427,32 @@ func spinePrereqFakeDynamic(seed ...runtime.Object) *dynamicfake.FakeDynamicClie
 	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, seed...)
 }
 
-// TestEnsureSpinePrereqs_OrgAndMultiRegionEnv proves the producer stamps the
-// CONSUMER prerequisites the application-controller hard-requires: the
-// control-plane Organization (existence check) + the control-plane
-// Environment whose len(spec.regions) == the deployment's real region count
-// (so the controller resolves MULTI-region topology → active-passive → a
-// Continuum CR is minted). This is the round-trip the orchestrator's live
-// re-verify flagged as missing ("Continuum CRs never created").
-func TestEnsureSpinePrereqs_OrgAndMultiRegionEnv(t *testing.T) {
-	defer withCreateUpdateClusterApplier(t)()
-	dyn := spinePrereqFakeDynamic()
-	h := New(silentLogger())
+// TestSpineControlPlaneObjects_OrgAndMultiRegionEnv proves the control-plane
+// objects the application-controller hard-requires: the control-plane
+// Organization (existence check) + the control-plane Environment whose
+// len(spec.regions) == the deployment's real region count (so the controller
+// resolves MULTI-region topology → active-passive → a Continuum CR is
+// minted), neither with an owner reference (ADR-0039 E5).
+func TestSpineControlPlaneObjects_OrgAndMultiRegionEnv(t *testing.T) {
 	dep := newSpineTestDeployment() // 2 regions
 	dep.Request.Regions[0].Provider = "huawei"
 	dep.Request.Regions[1].Provider = "huawei"
 
 	orgRef := spineOrganizationSlug(dep)
 	envRef := spineEnvironmentRef(dep)
-	regions := spineRegions(dep)
-
-	orgUID, err := h.ensureSpineOrganization(dyn, dep, orgRef)
+	org := spineOrganization(dep, orgRef)
+	env, err := spineEnvironment(dep, envRef, orgRef, spineRegions(dep), "")
 	if err != nil {
-		t.Fatalf("ensureSpineOrganization: %v", err)
-	}
-	if _, err := h.ensureSpineEnvironment(dyn, dep, envRef, orgRef, regions, orgUID); err != nil {
-		t.Fatalf("ensureSpineEnvironment: %v", err)
+		t.Fatal(err)
 	}
 
-	// Organization exists with the platform-scope marker + the slug the
-	// Environment references (so fetchOrganization passes).
-	org, err := dyn.Resource(organizationGVR()).Get(context.Background(), orgRef, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("control-plane Organization %q not created: %v", orgRef, err)
+	// Organization: the platform-scope marker + the slug the Environment
+	// references (so fetchOrganization passes).
+	if org.GetKind() != "Organization" || org.GetName() != "t99-omani-works" || len(org.GetOwnerReferences()) != 0 {
+		t.Fatalf("Organization %s/%s owners %v; want Organization/t99-omani-works without owner", org.GetKind(), org.GetName(), org.GetOwnerReferences())
 	}
-	if slug, _, _ := unstructured.NestedString(org.Object, "spec", "slug"); slug != orgRef {
-		t.Fatalf("Organization spec.slug = %q, want %q", slug, orgRef)
+	if slug, _, _ := unstructured.NestedString(org.Object, "spec", "slug"); slug != "t99-omani-works" {
+		t.Fatalf("Organization spec.slug = %q, want t99-omani-works", slug)
 	}
 	if org.GetLabels()["openova.io/scope"] != "platform" {
 		t.Fatalf("Organization missing platform-scope label: %v", org.GetLabels())
@@ -505,14 +473,13 @@ func TestEnsureSpinePrereqs_OrgAndMultiRegionEnv(t *testing.T) {
 		t.Fatalf("Organization spec.kind = %q, want CRD-valid %q", kind, "internal")
 	}
 
-	// Environment exists, references the org, and carries the REAL region
-	// count (2) so ResolveTopology picks defaults.multi-region.
-	env, err := dyn.Resource(EnvironmentGVR()).Get(context.Background(), envRef, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("control-plane Environment %q not created: %v", envRef, err)
+	// Environment: references the org, and carries the REAL region count (2)
+	// so ResolveTopology picks defaults.multi-region.
+	if env.GetKind() != "Environment" || env.GetName() != "t99-omani-works-cp" || len(env.GetOwnerReferences()) != 0 {
+		t.Fatalf("Environment %s/%s owners %v; want Environment/t99-omani-works-cp without owner", env.GetKind(), env.GetName(), env.GetOwnerReferences())
 	}
-	if ref, _, _ := unstructured.NestedString(env.Object, "spec", "organizationRef"); ref != orgRef {
-		t.Fatalf("Environment spec.organizationRef = %q, want %q", ref, orgRef)
+	if ref, _, _ := unstructured.NestedString(env.Object, "spec", "organizationRef"); ref != "t99-omani-works" {
+		t.Fatalf("Environment spec.organizationRef = %q, want t99-omani-works", ref)
 	}
 	envRegions, _, _ := unstructured.NestedSlice(env.Object, "spec", "regions")
 	if len(envRegions) != 2 {
@@ -521,25 +488,17 @@ func TestEnsureSpinePrereqs_OrgAndMultiRegionEnv(t *testing.T) {
 	if pl, _, _ := unstructured.NestedString(env.Object, "spec", "placement"); pl != "multi-region" {
 		t.Fatalf("Environment spec.placement = %q, want multi-region", pl)
 	}
-	// Each region triple is CRD-schema-valid (provider enum + region pattern).
+	// Each region triple carries the provider of its own record and is
+	// CRD-schema-valid (provider pack name + region pattern).
 	re := regexp.MustCompile(`^[a-z]{3}[a-z0-9]?$`)
 	for i, r := range envRegions {
 		m := r.(map[string]interface{})
-		if _, ok := spineEnvProviderAllowed[m["provider"].(string)]; !ok {
-			t.Fatalf("region[%d] provider %q not in CRD enum", i, m["provider"])
+		if p, _ := m["provider"].(string); p != "huawei" {
+			t.Fatalf("region[%d] provider %q; want huawei, the provider of its record", i, m["provider"])
 		}
 		if !re.MatchString(m["region"].(string)) {
 			t.Fatalf("region[%d] region %q does not match CRD pattern", i, m["region"])
 		}
-	}
-
-	// Idempotent re-run: no error, no duplicate Environment.
-	if _, err := h.ensureSpineEnvironment(dyn, dep, envRef, orgRef, regions, orgUID); err != nil {
-		t.Fatalf("ensureSpineEnvironment (re-run): %v", err)
-	}
-	list, _ := dyn.Resource(EnvironmentGVR()).List(context.Background(), metav1.ListOptions{})
-	if len(list.Items) != 1 {
-		t.Fatalf("Environment count after re-run = %d, want 1 (idempotent)", len(list.Items))
 	}
 }
 
@@ -564,7 +523,7 @@ func newSpineAdjacentRegionDeployment() *Deployment {
 // defect: spineEnvRegionCode derives its code from the first three letters +
 // the first trailing alnum, which never reaches the -a/-b discriminator, so
 // two adjacent cloud regions collapse to the SAME base code. The Environment
-// ensure MUST de-dupe this (asserted separately below).
+// render MUST de-dupe this (asserted separately below).
 func TestSpineEnvRegionCode_AdjacentRegionsCollide(t *testing.T) {
 	a := spineEnvRegionCode("me-east-215-a")
 	b := spineEnvRegionCode("me-east-215-b")
@@ -577,33 +536,24 @@ func TestSpineEnvRegionCode_AdjacentRegionsCollide(t *testing.T) {
 	}
 }
 
-// TestEnsureSpineEnvironment_DistinctRegionCodes is the region-dedup contract,
+// TestSpineEnvironment_DistinctRegionCodes is the region-dedup contract,
 // exercised BOTH directions (#5476, issue Part 2).
 //
 //   - Direction 1 (fails pre-fix): a 2-region Sovereign whose cloud regions
 //     collapse to the same base code (me-east-215-a / me-east-215-b → "meea")
-//     must land TWO DISTINCT, CRD-pattern-valid region codes on the -cp
+//     must carry TWO DISTINCT, CRD-pattern-valid region codes on the -cp
 //     Environment. Pre-fix wrote "meea" twice; the assertion below fails then.
 //   - Direction 2 (no-op): a 2-region Sovereign whose codes are already
 //     distinct (me-east-215 / eu-west-101 → meea / euwe) is passed through
 //     unchanged — the de-dupe never rewrites a code that does not collide.
-func TestEnsureSpineEnvironment_DistinctRegionCodes(t *testing.T) {
+func TestSpineEnvironment_DistinctRegionCodes(t *testing.T) {
 	re := regexp.MustCompile(`^[a-z]{3}[a-z0-9]?$`)
 
 	readEnvRegionCodes := func(t *testing.T, dep *Deployment) []string {
 		t.Helper()
-		defer withCreateUpdateClusterApplier(t)()
-		dyn := spinePrereqFakeDynamic()
-		h := New(silentLogger())
-		envRef := spineEnvironmentRef(dep)
-		orgRef := spineOrganizationSlug(dep)
-		regions := spineRegions(dep)
-		if _, err := h.ensureSpineEnvironment(dyn, dep, envRef, orgRef, regions, ""); err != nil {
-			t.Fatalf("ensureSpineEnvironment: %v", err)
-		}
-		env, err := dyn.Resource(EnvironmentGVR()).Get(context.Background(), envRef, metav1.GetOptions{})
+		env, err := spineEnvironment(dep, spineEnvironmentRef(dep), spineOrganizationSlug(dep), spineRegions(dep), "oci")
 		if err != nil {
-			t.Fatalf("Environment %q not created: %v", envRef, err)
+			t.Fatal(err)
 		}
 		raw, _, _ := unstructured.NestedSlice(env.Object, "spec", "regions")
 		codes := make([]string, 0, len(raw))
@@ -669,100 +619,129 @@ func TestRenderSpineApplicationCR_EnvOwnerRefWiredOnlyWhenUIDKnown(t *testing.T)
 	}
 }
 
-// TestSpineOwnershipChain_AppOwnedByEnvOwnedByOrg drives the FULL producer flow
-// and proves the Kubernetes-native ownership chain the object model needs so
-// cascade + GC no longer rest entirely on label hygiene (#5476, issue Part 3):
-//
-//	Application  --ownerRef-->  Environment  --ownerRef-->  Organization
-//
-// Both directions:
-//   - the fresh flow wires every hop with the real server-assigned UID
-//     (fails pre-fix, where NO Application CR carried ownerReferences and the
-//     -cp Environment carried none back to its Organization);
-//   - a second idempotent pass is a no-op — no duplicates, the owner refs stay
-//     singular, and the UIDs are stable.
-func TestSpineOwnershipChain_AppOwnedByEnvOwnedByOrg(t *testing.T) {
-	defer withCreateUpdateClusterApplier(t)()
+// TestEnrollSpineUntilOwned_WritesNoOrganizationOrEnvironment drives the
+// parent's enrolment over a child cluster that holds the four spine
+// HelmReleases and the control-plane Environment its own API committed
+// (ADR-0039 E4): every spine Application is owned by that Environment, with
+// its UID, and the parent creates, changes or deletes no Organization and no
+// Environment in the child's cluster.
+func TestEnrollSpineUntilOwned_WritesNoOrganizationOrEnvironment(t *testing.T) {
 	defer withCreateUpdateApplier(t)()
+	dep := newSpineAdjacentRegionDeployment()
+	envRef, orgRef := spineEnvironmentRef(dep), spineOrganizationSlug(dep)
+	env, err := spineEnvironment(dep, envRef, orgRef, spineRegions(dep), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.SetUID(types.UID("uid-of-the-committed-environment"))
 	dyn := spinePrereqFakeDynamic(
 		spineHRObj("bp-openbao"),
 		spineHRObj("bp-keycloak"),
 		spineHRObj("bp-harbor"),
 		spineHRObj("bp-gitea"),
+		env,
 	)
 	h := New(silentLogger())
-	dep := newSpineAdjacentRegionDeployment()
 
-	envRef := spineEnvironmentRef(dep)
-	orgRef := spineOrganizationSlug(dep)
-	regions := spineRegions(dep)
-	owner := spineOwnerLabels(dep)
-
-	runChain := func(t *testing.T) {
-		t.Helper()
-		orgUID, err := h.ensureSpineOrganization(dyn, dep, orgRef)
+	if n := h.enrollSpineUntilOwned(dyn, dep, envRef, orgRef, spineRegions(dep), spineOwnerLabels(dep)); n != 4 {
+		t.Fatalf("enrolled = %d, want 4", n)
+	}
+	for _, sc := range drCapableSpine {
+		app, err := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).
+			Get(context.Background(), platformApplicationName(sc.Chart), metav1.GetOptions{})
 		if err != nil {
-			t.Fatalf("ensureSpineOrganization: %v", err)
+			t.Fatalf("spine Application %s not created: %v", platformApplicationName(sc.Chart), err)
 		}
-		if orgUID == "" {
-			t.Fatalf("ensureSpineOrganization returned an empty UID; the chain cannot wire")
+		refs := app.GetOwnerReferences()
+		if len(refs) != 1 || refs[0].Kind != "Environment" || refs[0].Name != "hw291-omantel-biz-cp" || refs[0].UID != "uid-of-the-committed-environment" {
+			t.Fatalf("Application %s ownerReferences = %+v, want Environment/hw291-omantel-biz-cp uid-of-the-committed-environment", app.GetName(), refs)
 		}
-		envUID, err := h.ensureSpineEnvironment(dyn, dep, envRef, orgRef, regions, orgUID)
-		if err != nil {
-			t.Fatalf("ensureSpineEnvironment: %v", err)
+	}
+	for _, a := range dyn.Actions() {
+		res := a.GetResource().Resource
+		if (res == "organizations" || res == "environments") && a.GetVerb() != "get" && a.GetVerb() != "list" && a.GetVerb() != "watch" {
+			t.Fatalf("the parent wrote in the child's cluster: %s %s", a.GetVerb(), res)
 		}
-		if envUID == "" {
-			t.Fatalf("ensureSpineEnvironment returned an empty UID; the chain cannot wire")
-		}
+	}
+	orgs, err := dyn.Resource(organizationGVR()).List(context.Background(), metav1.ListOptions{})
+	if err != nil || len(orgs.Items) != 0 {
+		t.Fatalf("Organizations in the child's cluster: %d (%v); want 0", len(orgs.Items), err)
+	}
+}
 
-		// Environment --ownerRef--> Organization.
-		env, err := dyn.Resource(EnvironmentGVR()).Get(context.Background(), envRef, metav1.GetOptions{})
-		if err != nil {
-			t.Fatalf("Environment %q not created: %v", envRef, err)
-		}
-		envRefs := env.GetOwnerReferences()
-		if len(envRefs) != 1 || envRefs[0].Kind != "Organization" || envRefs[0].Name != orgRef || string(envRefs[0].UID) != orgUID {
-			t.Fatalf("Environment ownerReferences = %+v, want single Organization/%s uid %s", envRefs, orgRef, orgUID)
-		}
-
-		// Application --ownerRef--> Environment, for every enrolled spine app.
-		present := h.presentSpineHRs(dyn, dep)
-		enrolled := h.enrollSpineApplications(dyn, dep, present, envRef, orgRef, regions, owner, envUID)
-		if enrolled != len(present) || enrolled == 0 {
-			t.Fatalf("enrolled = %d, want %d (>0)", enrolled, len(present))
-		}
-		for _, sc := range present {
-			app, err := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).
-				Get(context.Background(), platformApplicationName(sc.Chart), metav1.GetOptions{})
-			if err != nil {
-				t.Fatalf("spine Application %s not created: %v", platformApplicationName(sc.Chart), err)
-			}
-			appRefs := app.GetOwnerReferences()
-			if len(appRefs) != 1 || appRefs[0].Kind != "Environment" || appRefs[0].Name != envRef || string(appRefs[0].UID) != envUID {
-				t.Fatalf("Application %s ownerReferences = %+v, want single Environment/%s uid %s",
-					app.GetName(), appRefs, envRef, envUID)
-			}
+// TestControlPlaneIntent_FromTheSovereignsOwnRecord: the Sovereign's own API
+// computes its control-plane Organization and Environment from the record its
+// environment gives, with the names and spec fields of the spine producer
+// and no owner reference; without SOVEREIGN_FQDN or without any region it
+// computes nothing. The provider of a region is the one its record names,
+// else CLOUD_PROVIDER; with neither, the Organization is computed and the
+// Environment is not.
+func TestControlPlaneIntent_FromTheSovereignsOwnRecord(t *testing.T) {
+	for k, v := range map[string]string{
+		"SOVEREIGN_FQDN":               "hw291.omantel.biz",
+		"SOVEREIGN_REGIONS_JSON":       `[{"provider":"huawei","cloudRegion":"me-east-215-a"},{"provider":"huawei","cloudRegion":"me-east-215-b"}]`,
+		"SOVEREIGN_PRIMARY_REGION":     "",
+		"SOVEREIGN_REPLICA_REGION":     "",
+		"SOVEREIGN_ENABLE_HOT_STANDBY": "",
+		"OPERATOR_EMAIL":               "owner@example.org",
+		"ORG_NAME":                     "Example Sovereign",
+		"CLOUD_PROVIDER":               "oci",
+	} {
+		t.Setenv(k, v)
+	}
+	org, env, err := ControlPlaneIntent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if org.GetName() != "hw291-omantel-biz" || org.GetLabels()["openova.io/scope"] != "platform" || len(org.GetOwnerReferences()) != 0 {
+		t.Fatalf("Organization %s labels %v owners %v; want hw291-omantel-biz, scope platform, no owner", org.GetName(), org.GetLabels(), org.GetOwnerReferences())
+	}
+	spec, _, _ := unstructured.NestedMap(org.Object, "spec")
+	owners, _ := spec["owners"].([]interface{})
+	if spec["slug"] != "hw291-omantel-biz" || spec["displayName"] != "Example Sovereign" || spec["sovereignRef"] != "hw291.omantel.biz" ||
+		len(owners) != 1 || owners[0].(map[string]interface{})["email"] != "owner@example.org" {
+		t.Fatalf("Organization spec %v; want slug hw291-omantel-biz, displayName Example Sovereign, sovereignRef hw291.omantel.biz, owner owner@example.org", spec)
+	}
+	if env.GetName() != "hw291-omantel-biz-cp" || len(env.GetOwnerReferences()) != 0 {
+		t.Fatalf("Environment %s owners %v; want hw291-omantel-biz-cp without owner", env.GetName(), env.GetOwnerReferences())
+	}
+	envSpec, _, _ := unstructured.NestedMap(env.Object, "spec")
+	regions, _ := envSpec["regions"].([]interface{})
+	if envSpec["organizationRef"] != "hw291-omantel-biz" || envSpec["envType"] != "prod" || envSpec["placement"] != "multi-region" || len(regions) != 2 ||
+		regions[0].(map[string]interface{})["region"] != "meea" || regions[1].(map[string]interface{})["region"] != "meeb" {
+		t.Fatalf("Environment spec %v; want organizationRef hw291-omantel-biz, prod, multi-region, regions meea and meeb", envSpec)
+	}
+	for i, r := range regions {
+		if p := r.(map[string]interface{})["provider"]; p != "huawei" {
+			t.Fatalf("region %d provider %v; want huawei, the one its record names over CLOUD_PROVIDER oci", i, p)
 		}
 	}
 
-	// Direction 1 — fresh flow wires the whole chain.
-	runChain(t)
-
-	// Direction 2 — re-run is an idempotent no-op: no duplicate CRs, owner refs
-	// stay singular, UIDs stable.
-	runChain(t)
-
-	envList, _ := dyn.Resource(EnvironmentGVR()).List(context.Background(), metav1.ListOptions{})
-	if len(envList.Items) != 1 {
-		t.Fatalf("Environment count after re-run = %d, want 1 (idempotent)", len(envList.Items))
+	// A region whose record names no provider takes CLOUD_PROVIDER.
+	t.Setenv("SOVEREIGN_REGIONS_JSON", `[{"cloudRegion":"me-east-215-a"}]`)
+	_, env, err = ControlPlaneIntent()
+	if err != nil {
+		t.Fatal(err)
 	}
-	orgList, _ := dyn.Resource(organizationGVR()).List(context.Background(), metav1.ListOptions{})
-	if len(orgList.Items) != 1 {
-		t.Fatalf("Organization count after re-run = %d, want 1 (idempotent)", len(orgList.Items))
+	regions, _, _ = unstructured.NestedSlice(env.Object, "spec", "regions")
+	if len(regions) != 1 || regions[0].(map[string]interface{})["provider"] != "oci" {
+		t.Fatalf("regions %v; want one, provider oci (CLOUD_PROVIDER)", regions)
 	}
-	appList, _ := dyn.Resource(ApplicationGVR()).Namespace(spineApplicationNamespace).List(context.Background(), metav1.ListOptions{})
-	if len(appList.Items) != 4 {
-		t.Fatalf("Application count after re-run = %d, want 4 (no duplicates)", len(appList.Items))
+	// With neither, the Organization is computed and the Environment is not.
+	t.Setenv("CLOUD_PROVIDER", "")
+	org, env, err = ControlPlaneIntent()
+	if err == nil || org == nil || env != nil || !strings.Contains(err.Error(), "CLOUD_PROVIDER is empty") {
+		t.Fatalf("without a provider: %v %v %v; want the Organization, no Environment and an error naming CLOUD_PROVIDER", org, env, err)
+	}
+
+	t.Setenv("SOVEREIGN_REGIONS_JSON", "")
+	if org, env, err := ControlPlaneIntent(); err == nil || org != nil || env != nil {
+		t.Fatalf("without a region: %v %v %v; want an error and no object", org, env, err)
+	}
+	t.Setenv("SOVEREIGN_PRIMARY_REGION", "me-east-215-a")
+	t.Setenv("SOVEREIGN_FQDN", "")
+	if org, env, err := ControlPlaneIntent(); err == nil || org != nil || env != nil {
+		t.Fatalf("without SOVEREIGN_FQDN: %v %v %v; want an error and no object", org, env, err)
 	}
 }
 

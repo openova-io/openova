@@ -157,23 +157,13 @@ type Reconciler struct {
 	// the Organization.status.vcluster.hostCluster field.
 	HostCluster string
 
-	// EnvRegionProvider / EnvRegionCode / EnvRegionBuildingBlock seed the
-	// single region of the Environment CR the controller auto-ensures for
-	// the Org (issue #4077, environment_ensure.go). They only need to be
-	// CRD-valid (provider pattern, buildingBlock enum; region `^[a-z]{3}[a-z0-9]?$`)
-	// — the Application install pivots through the Blueprint topology +
-	// VClusterPlacements, not these region strings, and the real host
-	// cluster is named via the explicit `hostCluster` override (=
-	// HostCluster). When HostCluster is already a canonical
-	// `{provider}-{region}-{bb}-{envType}` name (Hetzner) those segments
-	// win; where CATALYST_HOST_CLUSTER is the Sovereign FQDN these
-	// configured values are used. Per Inviolable Principle #4 they are read
-	// from env: EnvRegionProvider from CLOUD_PROVIDER, with no default (an
-	// empty provider is left out of the Environment); the other two from
-	// CATALYST_ENV_REGION_CODE / _BUILDING_BLOCK, empty falls back to mee/rtz.
-	EnvRegionProvider      string
-	EnvRegionCode          string
-	EnvRegionBuildingBlock string
+	// EnvRegionProvider and EnvRegionCode are set by cmd/main.go from
+	// CLOUD_PROVIDER and CATALYST_ENV_REGION_CODE and read by nothing: the
+	// controller writes no Environment since CTL-182, and catalyst-api
+	// computes the region of the Environment it commits for an Org
+	// (products/catalyst/bootstrap/api/internal/intent/environments.go).
+	EnvRegionProvider string
+	EnvRegionCode     string
 
 	// VClusterChartVersion is the vcluster chart SemVer constraint.
 	// Per Inviolable Principle #4 it's read from env, never
@@ -970,20 +960,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// went with the tier gate it keyed off.
 	vcPhase, vcReady, vcMsg := r.vclusterReadiness(ctx, org.Spec.Slug)
 
-	// 6a. Auto-ensure the parent Environment CR (issue #4077, Refs #3687)
-	// once the vCluster can actually host Applications. Without this, every
-	// app install into the Org wedges at Ready=False:EnvironmentMissing
-	// because nothing on the Org-onboarding path ever created the
-	// `<slug>-<envType>` Environment the application-controller resolves.
-	// Gated on vcReady so the Environment appears exactly when the Org is
-	// host-ready, never over a vCluster that isn't up. Idempotent
-	// (find-or-create, no spec overwrite). A failure requeues via fail()
-	// rather than silently dropping the gap — the app install depends on it.
-	if vcReady {
-		if err := r.ensureEnvironment(ctx, &org); err != nil {
-			return r.fail(ctx, &org, "EnvironmentEnsureFailed", err.Error())
-		}
-	}
+	// The controller writes no Environment (CTL-182, ADR-0039): catalyst-api
+	// commits the `<slug>-<envType>` Environment the application-controller
+	// resolves once it sees the vCluster ready in the condition Ready below
+	// (True, or False with the reason ProvisioningIncomplete), and Flux
+	// applies it (products/catalyst/bootstrap/api/internal/intent/environments.go).
 
 	// 6b. POSTCONDITION VERIFICATION (#5395). vclusterReadiness above reads back
 	// exactly ONE of the artifacts this reconciler authors (the vCluster HR plus
@@ -1014,9 +995,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// rewrite and never re-converge. Since CTL-420 a Programmed change of the
 	// console Gateway also wakes every Org that engages tenant networking.
 	//
-	// ensureEnvironment above stays gated on vcReady, NOT on this: an Org with a
-	// broken console edge must still get its Environment, or a cosmetic status
-	// fix would become a functional regression for the app-install path.
+	// A missing artifact turns Ready to False with the reason
+	// ProvisioningIncomplete, never to the pending reason: catalyst-api commits
+	// the Org's Environment on that reason as on True, so an Org with a broken
+	// console edge still gets its Environment, and a cosmetic status fix never
+	// becomes a functional regression for the app-install path.
 	postconditions := provisioningPostconditions{}
 	if vcReady {
 		postconditions = r.verifyProvisioned(ctx, &org)

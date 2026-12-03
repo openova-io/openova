@@ -80,7 +80,8 @@ func newNetworkRegistry(log *slog.Logger, h *handler.Handler) *lifecycle.Network
 // routes to Git and adopts the existing Applications once the cache has
 // synced, on the process context main starts the factory with (CTL-162),
 // and does the same for the Organization routes and the live Organizations
-// with the same intent dependencies (CTL-180).
+// with the same intent dependencies (CTL-180). With them it starts the
+// writer of the Environment files (CTL-182).
 func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.SetK8sCache(f, sar, userHeader)
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
@@ -93,4 +94,5 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar 
 	orgs := newOrganizationIntent(log, f, apps.deps)
 	h.SetOrganizationIntent(orgs.get)
 	go orgs.start(context.Background())
+	go newEnvironmentIntent(log, f, apps.deps, handler.ControlPlaneIntent, os.Getenv("CLOUD_PROVIDER")).start(context.Background())
 }
