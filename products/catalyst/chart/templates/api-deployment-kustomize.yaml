@@ -891,6 +891,14 @@ spec:
               value: ""
             - name: CLOUD_INSTALLATION
               value: ""
+            # CATALYST_CLUSTERMESH_MODE — NET-131. Every Sovereign's mesh
+            # comes from Git (ConfigMap flux-system/cilium-mesh-values, read
+            # by bp-cilium), so this API's mesh step only reads it. The Helm
+            # sibling api-deployment.yaml sets it from
+            # catalystApi.clustermesh.mode; this raw-Kustomize copy carries
+            # the same value as a literal.
+            - name: CATALYST_CLUSTERMESH_MODE
+              value: observe
             # SOVEREIGN_REGIONS_JSON — the canonical multi-region request
             # array threaded from the mothership's prov body via the
             # `sovereign-fqdn` ConfigMap key `regionsJson`. Read by the

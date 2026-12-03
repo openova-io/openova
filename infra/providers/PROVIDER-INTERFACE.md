@@ -150,7 +150,7 @@ The rules. A violation prints one line that starts with the rule name.
 
 ### 4. Shared bootstrap template (cloud-init contract)
 
-Every module renders the control-plane boot data with the one shared template, `infra/providers/_shared/cloudinit-control-plane.tftpl`. The template has no test on the provider name. Each module passes these 18 inputs. The first eight exist today. The next six are new: later work packages of area CLD add them. The last four are the outputs of the module's seal hook for the region of the render (contract C8, `docs/contracts/c8-seal-provider.md`; SEC-152).
+Every module renders the control-plane boot data with the one shared template, `infra/providers/_shared/cloudinit-control-plane.tftpl`. The template has no test on the provider name. Each module passes these 19 inputs. The first eight exist today. The next six are new: later work packages of area CLD add them. The next four are the outputs of the module's seal hook for the region of the render (contract C8, `docs/contracts/c8-seal-provider.md`; SEC-152). The last is the region's peer list of the mesh layer (NET-131).
 
 | Input | Type | Meaning |
 |---|---|---|
@@ -172,6 +172,7 @@ Every module renders the control-plane boot data with the one shared template, `
 | `seal_stanza` | string | `module.seal.stanza_by_region[<region key>]` |
 | `seal_node_files` | list of objects | `module.seal.node_files_by_region[<region key>]` (sensitive) |
 | `seal_volume_device` | string | `module.seal.volume_device` |
+| `mesh_peers_json` | string | JSON array of the other regions' mesh peers, `{"name": <clusterName>, "port": <meshEndpoint.port>, "ips": <meshEndpoint.ips>}` from the module's network registry, or `""`. With more than one region and a non-empty value the template sets the three keys of the mesh layer (`CILIUM_MESH_ENABLED`, `CILIUM_MESH_PEERS_JSON`, `CILIUM_MESH_AUTH_MODE`); otherwise none, and the mesh stays off |
 
 ### 5. Module rules
 

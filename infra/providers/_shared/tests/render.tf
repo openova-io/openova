@@ -211,6 +211,8 @@ locals {
       clustermesh_proxy_port = 12379
       pdns_api_host          = "powerdns.example.test"
     })
+    # NET-131 — one region: no mesh peers, so the render sets no mesh key.
+    mesh_peers_json = ""
   }) }
 
   rendered_raw = local.rendered_raw_by_fixture[var.provider_name]

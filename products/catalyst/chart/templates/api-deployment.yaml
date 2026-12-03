@@ -600,6 +600,13 @@ spec:
             # cilium.clustermeshProxy.hostPort + infra clustermesh_proxy_port).
             - name: CLUSTERMESH_APISERVER_DIAL_PORT
               value: '{{ .Values.catalystApi.clusterMeshDialPort | default "2379" }}'
+            # CATALYST_CLUSTERMESH_MODE — NET-131. The mesh comes from Git
+            # (ConfigMap flux-system/cilium-mesh-values, read by bp-cilium),
+            # so the API's mesh step only reads it (observe). From
+            # catalystApi.clustermesh.mode; meshstatus.ParseMode refuses any
+            # value but establish and observe at start-up.
+            - name: CATALYST_CLUSTERMESH_MODE
+              value: {{ .Values.catalystApi.clustermesh.mode | quote }}
             # CLOUD_PROVIDER / CLOUD_INSTALLATION — the provider pack and the
             # installation document of the Sovereign this API runs on
             # (contract C2), read by cloudprofile.ForSovereign. From

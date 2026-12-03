@@ -15,7 +15,9 @@
 # sets the two values in the decoded text, which is the file the machine gets,
 # and packs it again:
 #   - the root Kustomization gains a patch: its child bootstrap-kit applies the reduced kit
-#     clusters/_template/providers/local/kit (scripts/generators/local-kit.py);
+#     clusters/_template/providers/local/kit (scripts/generators/local-kit.py); with two
+#     regions or more, a second patch gives its child sovereign-tls the mesh layer of this
+#     pack (local.mesh_self_patch);
 #   - the substitutes of this pack (local.pack_substitutes) are written into
 #     the ConfigMap flux-system/sovereign-variables, before the key
 #     WILDCARD_CERT_ISSUER.
@@ -102,8 +104,22 @@ locals {
   # The two texts of the Flux bootstrap document that this module changes,
   # with the indentation of the decoded document (the file on the machine).
   root_path_anchor  = "\n  path: ./clusters/_template/root/"
-  kit_patch         = "\n  patches:\n    - patch: '{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system}, spec: {path: ./clusters/_template/providers/local/kit}}'"
+  kit_patch         = "\n  patches:\n    - patch: '{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system}, spec: {path: ./clusters/_template/providers/local/kit}}'${length(var.regions) > 1 ? local.mesh_self_patch : ""}"
   substitute_anchor = "\n      WILDCARD_CERT_ISSUER: "
+
+  # NET-131 — the mesh layer of this pack, with two regions or more. The shared
+  # mesh layer (clusters/_template/sovereign-tls/cilium-mesh-values.yaml) takes
+  # every mesh certificate from the ClusterIssuer sovereign-mesh-ca, which this
+  # pack does not run, so the pack passes no mesh peers to the shared template
+  # (mesh_peers_json "") and replaces that document in its own regions: the
+  # mesh API server runs with the chart's own certificates (method helm,
+  # authMode legacy), behind its ClusterIP Service (no externalTrafficPolicy,
+  # which the API server refuses there), and no peer is configured.
+  # scripts/local-pack.sh up then connects the regions as before (Secret
+  # cilium-clustermesh, host aliases). The patch is an entry of the root
+  # Kustomization's spec.patches on its child sovereign-tls, which the up
+  # step's own entry (it patches the child bootstrap-kit) leaves alone.
+  mesh_self_patch = "\n    - patch: '{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: sovereign-tls, namespace: flux-system}, spec: {patches: [{target: {kind: ConfigMap, name: cilium-mesh-values}, patch: \"{apiVersion: v1, kind: ConfigMap, metadata: {name: cilium-mesh-values, namespace: flux-system}, data: {values.yaml: ''{cilium: {clustermesh: {useAPIServer: true, config: {enabled: false}, apiserver: {kvstoremesh: {enabled: true}, tls: {authMode: legacy, auto: {enabled: true, method: helm}}, service: {type: ClusterIP, externalTrafficPolicy: null}}}}}''}}\"}]}}'"
 
   substitute_lines = { for code, subs in local.pack_substitutes : code => join("", [
     for k in sort(keys(subs)) : "\n      ${k}: ${jsonencode(subs[k])}"
@@ -244,6 +260,9 @@ locals {
     # CLD-131 — none: this pack writes its substitutes after the render
     # (local.pack_substitutes).
     provider_substitutes_yaml = ""
+    # NET-131 — no peers: this pack brings its own mesh layer
+    # (local.mesh_self_patch), so the shared template sets no mesh key.
+    mesh_peers_json = ""
   }) }
 
   # The Flux bootstrap document of each render, decoded ("" when the render

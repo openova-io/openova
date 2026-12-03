@@ -1704,9 +1704,10 @@ func TestCatalogSeed_DisplayVersionNotBehindDeliveryPin(t *testing.T) {
 // `lbipam.cilium.io/sharing-cross-namespace` allowing the peer's
 // namespace — the `lbipam.cilium.io/sharing-key` alone is same-namespace
 // only (docs.cilium.io lb-ipam: "The annotation must be present on both
-// services"). The sovereign-vip riders live in kube-system
-// (clustermesh-apiserver :2379) and powerdns (powerdns-anycast :53), so
-// any annotation block that opts into the shared EIP via the sharing-key
+// services"). The sovereign-vip rider of the template lives in powerdns
+// (powerdns-anycast :53); the mesh API server's Service in kube-system rode
+// it until NET-131 made that Service ClusterIP. Any annotation block that
+// opts into the shared EIP via the sharing-key
 // MUST also carry the cross-namespace grant, or the first-created rider
 // takes the single /32 and every later rider starves forever
 // (IPAMRequestSatisfied=False reason=out_of_ips, EXTERNAL-IP <pending>).
@@ -1767,8 +1768,8 @@ func TestBootstrapKit_LbIpamSharingCrossNamespace(t *testing.T) {
 			}
 		}
 	}
-	if checked < 2 {
-		t.Fatalf("only %d files carry the sovereign-vip sharing-key — expected ≥2 (template 01-cilium + template 11-powerdns); the guard's file enumeration is broken", checked)
+	if checked < 1 {
+		t.Fatalf("only %d files carry the sovereign-vip sharing-key — expected ≥1 (template 11-powerdns; template 01-cilium carries none since NET-131); the guard's file enumeration is broken", checked)
 	}
 	t.Logf("sovereign-vip sharing contract: %d files checked, every sharing-key has its cross-namespace grant, zero wildcard grants", checked)
 }

@@ -953,6 +953,9 @@ locals {
       sovereign_fqdn_slug   = replace(var.sovereign_fqdn, ".", "-")
       default_storage_class = var.default_storage_class
     })
+    # NET-131 — no mesh layer: this module publishes no mesh endpoint
+    # (network_registry), so it gives no peer list and the mesh stays off.
+    mesh_peers_json = ""
 
     # ── Provider-injected strings (the §5 hard-dependency exceptions) ──
     registry_mirror_yaml          = local.registry_mirror_yaml_hetzner
@@ -1556,6 +1559,9 @@ locals {
         sovereign_fqdn_slug   = replace(var.sovereign_fqdn, ".", "-")
         default_storage_class = var.default_storage_class
       })
+      # NET-131 — no mesh layer: this module publishes no mesh endpoint
+      # (network_registry), so it gives no peer list and the mesh stays off.
+      mesh_peers_json = ""
 
       # ── Provider-injected strings (the §5 hard-dependency exceptions) ──
       registry_mirror_yaml     = local.registry_mirror_yaml_hetzner
