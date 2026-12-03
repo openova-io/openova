@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T09:30:04Z` |
+| Last refreshed | `2026-12-03T09:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T09:41 | [#9504](https://github.com/openova-io/openova/pull/9504) | #9501 | refactor(gitea): the sign-on reconciler reads the OAuth clie |
 | 2026-12-03T08:29 | [#9496](https://github.com/openova-io/openova/pull/9496) | #7087 | docs(ledger): plan update |
 | 2026-12-03T09:10 | [#9495](https://github.com/openova-io/openova/pull/9495) | #8303 | fix(api): the handler tests no longer race with the goroutin |
 | 2026-12-03T08:29 | [#9494](https://github.com/openova-io/openova/pull/9494) | #9492 | chore(security): rotate the release signing key to a key of  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T07:08 | [#9444](https://github.com/openova-io/openova/pull/9444) | #9390 | fix(compliance): the engine publishes a verdict only when it |
 | 2026-12-02T04:16 | [#9442](https://github.com/openova-io/openova/pull/9442) | #5224 | refactor(postgres): the role passwords are born in OpenBao a |
 | 2026-12-02T01:29 | [#9441](https://github.com/openova-io/openova/pull/9441) | #7087 | docs(ledger): plan update |
-| 2026-12-02T00:32 | [#9440](https://github.com/openova-io/openova/pull/9440) | #7087 | docs(ledger): plan update |
 
 ---
 
