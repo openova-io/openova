@@ -399,7 +399,12 @@ slots:
     # shared-pg data-instance (SOVEREIGN_HARBOR_PG_OWN_CLUSTER=false), gate
     # on the shared instance so its registry Database + role + reflected
     # secret exist first. Harmless in the default 1:1 path.
-    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared]
+    # bp-external-secrets-stores dep (SEC-234): the chart renders the admin
+    # password as External Secrets objects and a seed Job that writes into
+    # bp-openbao. No cycle: bp-external-secrets-stores ← {bp-external-secrets
+    # ← bp-cert-manager, bp-openbao ← bp-gateway-api, bp-cnpg}; none of those
+    # reaches bp-harbor.
+    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores]
     wave: W2.K1
   - slot: 6a
     name: bp-self-sovereign-cutover

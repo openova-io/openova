@@ -270,7 +270,15 @@ maintainers:
 # Pinned to goharbor/harbor 1.18.3 (appVersion 2.14.3) — current stable on
 # 2026-04-30. Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the
 # version is operator-bumpable via PR + Blueprint release.
+#
+# The second dependency is a LIBRARY (SEC-234): platform/secrets-lib, the one
+# way a chart declares its secrets (templates/generated-secrets.yaml). It
+# renders nothing on its own; `helm dependency build` vendors it into charts/
+# (gitignored) and into the packaged artifact.
 dependencies:
   - name: harbor
     version: "1.18.3"
     repository: "https://helm.goharbor.io"
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

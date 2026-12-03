@@ -235,8 +235,8 @@ spec:
           env:
             - name: HARBOR_CORE_URL
               value: "http://{{ .Release.Name }}-core.{{ .Release.Namespace }}.svc.cluster.local"
-            # Harbor's admin username is hardcoded upstream
-            # (see templates/admin-secret.yaml docstring).
+            # Harbor's admin username is hardcoded upstream; only its
+            # password is a value (generatedSecrets.harbor-admin).
             - name: HARBOR_ADMIN_USER
               value: "admin"
             - name: OIDC_ENDPOINT

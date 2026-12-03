@@ -345,9 +345,11 @@ spec:
       # pushToPeers: the primary writes its own store, a PushSecret carries the
       # admin password to the peers). gitea (SEC-233): the admin credential
       # (synced, seeded) of slot 10 is declared shared and passes pushToPeers
-      # the same way. The kit's other mounted value
+      # the same way. harbor (SEC-234): the admin password (synced, seeded)
+      # of slot 19 is declared shared and goes to the peers the same way
+      # (pushToPeers). The kit's other mounted value
       # (org-services jwt-refresh-secret) is not shared.
-      birthNamespaces: [chargeback, gitea, keycloak]
+      birthNamespaces: [chargeback, gitea, harbor, keycloak]
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)
     # SEC-181 — the six-hourly snapshot to the bucket (SEC-180) and its
