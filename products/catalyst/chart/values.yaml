@@ -422,56 +422,10 @@ poolPowerdnsBridge:
   # targets stay unambiguous.
   destNamespace: catalyst-system
   destSecretName: pool-powerdns-api-credentials
-# ─── Gitea admin-secret host bridge (#3811, Refs #3642) ────────────────
-# #3642 moved bp-gitea INTO the mgmt vCluster (vc-mgmt). The gitea chart's
-# `gitea-admin-secret` (templates/admin-secret.yaml, random `randAlphaNum
-# 32` password, lookup-stable) now lives in vc-mgmt ns `gitea`; on the
-# HOST the vCluster syncer (`sync.toHost.secrets.enabled: true`) mirrors it
-# ONLY under the mangled name `<name>-x-<inner-ns>-x-<vcluster-release>`
-# (e.g. `gitea-admin-secret-x-gitea-x-mgmt-vcluster`) in the syncer's host
-# namespace (`mgmt`). Plain `gitea/gitea-admin-secret` — the name the
-# catalyst-gitea-token mint hook's render gate + RBAC + runtime kubectl all
-# expect (the pre-#3642 contract) — no longer exists on the host.
-#
-# Result on a fresh prov (hw163, 2026-06-18): the mint template's gate
-# `lookup "v1" "Secret" "gitea" "gitea-admin-secret"` returns nil → the
-# WHOLE catalyst-gitea-token-secret.yaml renders nothing (no Secret, no
-# mint Job) → the tenants-repo-bootstrap + catalog-sovereign-repo-bootstrap
-# pre-install hooks `secretKeyRef catalyst-gitea-token` hit
-# CreateContainerConfigError → bp-catalyst-platform pre-install times out →
-# console never comes up.
-#
-# Neither the vCluster syncer (toHost always MANGLES the name — vcluster
-# 0.23.0 `sync.toHost.secrets` has no `mappings.byName` rename, only
-# fromHost does) NOR the emberstack reflector (mirrors the SAME name to
-# other namespaces, can't rename) can produce a PLAIN-named host secret. So
-# templates/catalyst-gitea-admin-secret-bridge.yaml Helm-`lookup`s the
-# syncer-origin mangled host secret and re-publishes plain
-# `gitea/gitea-admin-secret`, restoring the pre-#3642 host contract with
-# zero per-secret special-casing. Same Helm-lookup-and-mirror seam as
-# provisioning-github-token.yaml / valkey-cross-ns-secret.yaml.
-giteaAdminBridge:
-  # Master gate. When false the bridge template renders nothing — set
-  # false on any topology where the host already carries a plain
-  # `gitea/gitea-admin-secret` directly (the post-#4325 default). Left true
-  # for back-compat; with source == dest the bridge is an idempotent self-
-  # copy (the Helm lookup short-circuits when the source is absent).
-  enabled: true
-  # The host namespace the bridge writes the PLAIN gitea-admin-secret into
-  # — MUST be where the mint hook's RBAC (catalyst-gitea-admin-reader Role)
-  # + its runtime `kubectl -n gitea get secret gitea-admin-secret` look.
-  destNamespace: gitea
-  # The plain Secret name the mint hook + the pre-#3642 contract expect.
-  destSecretName: gitea-admin-secret
-  # ── Source ─────────────────────────────────────────────────────────────
-  # #4325 de-vcluster re-homed bp-gitea to the native HOST namespace `gitea`
-  # (placement.yaml slot 10 → vcluster: host); the mgmt plane vCluster + its
-  # syncer-mangled `gitea-admin-secret-x-gitea-x-mgmt-vcluster` in ns `mgmt`
-  # are gone. bp-gitea now publishes the plain `gitea/gitea-admin-secret`
-  # directly, so the bridge sources from there (the token-mint render gate is
-  # satisfied by the host-native secret; this self-copy is a no-op safety net).
-  sourceNamespace: gitea
-  sourceSecretName: gitea-admin-secret
+# (No giteaAdminBridge: gitea/gitea-admin-secret is written by the
+# ExternalSecret of bp-gitea alone, SEC-233; this chart only reads it, in
+# templates/catalyst-gitea-token-secret.yaml. The #3811 bridge hook that
+# re-applied it is removed: tests/gitea-admin-secret-reader-only.sh.)
 
 # ─── Multi-zone parent domains (issue #827, parent epic #825) ──────────
 # A franchised Sovereign supports N parent zones, NOT one. The operator
