@@ -182,7 +182,7 @@ play() {
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
 # Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
-# memory available, at most OWNCI_MAX_LIGHT (14) light workflows running, and OWNCI_LIGHT_GAP (2) seconds since
+# memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (2) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
 mkdir -p /var/lib/ci/locks
@@ -246,7 +246,7 @@ room() {
   # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
   # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
   max_load="${OWNCI_MAX_LOAD:-32}"
-  max_light="${OWNCI_MAX_LIGHT:-14}"
+  max_light="${OWNCI_MAX_LIGHT:-10}"
   exec 4> /var/lib/ci/host.lock
   if ! flock -n 4; then
     max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-16}"

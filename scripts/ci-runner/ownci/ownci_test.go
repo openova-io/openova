@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -203,6 +205,23 @@ func TestSetupStep(t *testing.T) {
 	for _, st := range []string{"", "Run chart integration tests", "go test ./...", "Guard: no NodePort"} {
 		if setupStep(st) {
 			t.Errorf("%q is not a setup step", st)
+		}
+	}
+}
+
+func TestCreateAttempt(t *testing.T) {
+	d := t.TempDir()
+	for want := 1; want <= 3; want++ {
+		f, p, err := createAttempt(d, "job", ".log")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = f.Close()
+		if filepath.Base(p) != fmt.Sprintf("job.%d.log", want) {
+			t.Errorf("attempt %d: %s", want, p)
+		}
+		if l, _ := os.Readlink(filepath.Join(d, "job.log")); l != filepath.Base(p) {
+			t.Errorf("the link names %q, not the newest %s", l, p)
 		}
 	}
 }

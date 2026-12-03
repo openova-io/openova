@@ -223,8 +223,7 @@ func runWatch(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	rawPath := filepath.Join(*logdir, "act-"+stem(*wfFile)+".jsonl")
-	raw, err := os.Create(rawPath) //nolint:gosec // G304: the log folder is the caller's, the name is made here
+	raw, rawPath, err := createAttempt(*logdir, "act-"+stem(*wfFile), ".jsonl")
 	if err != nil {
 		return err
 	}
@@ -366,8 +365,8 @@ func (w *watcher) handle(b []byte) {
 		if w.dupNames[j.Name] {
 			name += "--" + fileName(stem(w.workflow))
 		}
-		e.logPath = filepath.Join(w.logdir, name+".log")
-		f, err := os.Create(e.logPath)
+		f, path, err := createAttempt(w.logdir, name, ".log")
+		e.logPath = path
 		if err == nil {
 			e.log = f
 		}
@@ -644,3 +643,38 @@ func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[
 
 // errRunAgain makes ownci watch exit with exitRunAgain.
 var errRunAgain = errors.New("a job failed in a setup step: run the workflow once more")
+
+
+// createAttempt creates the log of one attempt, <dir>/<name>.<n><ext> with n one more than
+// the last attempt there, and points the link <dir>/<name><ext> at it: a run again of a job
+// never overwrites the log of an earlier one (a second install of pull request 9492's head
+// overwrote the first one's log).
+func createAttempt(dir, name, ext string) (*os.File, string, error) {
+	n := 1
+	if m, _ := filepath.Glob(filepath.Join(dir, name+".*"+ext)); len(m) > 0 {
+		for _, p := range m {
+			mid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), name+"."), ext)
+			if k, err := strconv.Atoi(mid); err == nil && k >= n {
+				n = k + 1
+			}
+		}
+	}
+	for ; n < 10000; n++ {
+		path := filepath.Join(dir, fmt.Sprintf("%s.%d%s", name, n, ext))
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644) //nolint:gosec // G304: the log folder is the caller's, the name is made here
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		if err != nil {
+			return nil, path, err
+		}
+		link := filepath.Join(dir, name+ext)
+		tmp := link + ".new"
+		_ = os.Remove(tmp)
+		if err := os.Symlink(filepath.Base(path), tmp); err == nil {
+			_ = os.Rename(tmp, link)
+		}
+		return f, path, nil
+	}
+	return nil, "", fmt.Errorf("no free attempt number for %s", name)
+}

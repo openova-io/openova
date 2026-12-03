@@ -48,7 +48,7 @@ log() { printf '%s run-push: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
 
 mkdir -p "$CI/push"
-if [ "$DRY" != 1 ]; then
+if [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_LOCKED:-}" != 1 ]; then
   exec 8> "$CI/push.lock"
   if ! flock -n 8; then
     log "another release chain runs on this machine: this one waits for it"
@@ -332,6 +332,39 @@ while [ -s "$chain" ]; do
   done
   done_items=$((done_items + 1))
 done
+
+# The chain ends on main's umbrella: every catalogue-seed pin must be carried by a version of
+# bp-catalyst-platform (scripts/check-umbrella-republish-gate.py, the umbrella-follow job's own
+# gate). A pin a release moved after the umbrella's last version gets the umbrella released
+# again (a dispatch of blueprint-release.yaml for products/catalyst: the next version,
+# published, signed, its release commit on main), at most twice; a gate still red fails the
+# chain, loudly.
+if [ -z "$failed" ] && [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_NO_GATE:-}" != 1 ]; then
+  round=0
+  while :; do
+    fetch_main
+    g="$(mktemp -d)"
+    git clone -q "$CI/repo.git" "$g/src"
+    git -C "$g/src" checkout -q --detach refs/heads/main
+    if (cd "$g/src" && python3 scripts/check-umbrella-republish-gate.py --ref HEAD) > "$g/gate.txt" 2>&1; then
+      log "main $(git -C "$g/src" rev-parse --short HEAD): $(grep -E '^PASS' "$g/gate.txt" | cut -c1-200)"
+      rm -rf "$g"
+      break
+    fi
+    grep -E 'FAIL|pin' "$g/gate.txt" | head -n 8
+    rm -rf "$g"
+    round=$((round + 1))
+    if [ "$round" -gt 2 ]; then
+      failed="main's umbrella-republish gate is still red after two releases of the umbrella"
+      break
+    fi
+    log "main's umbrella-republish gate is red: the umbrella follows (release $round of at most 2)"
+    if ! OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_NO_GATE=1 sh "$0" -dispatch blueprint-release.yaml blueprint=catalyst tree=products; then
+      failed="the umbrella follow (blueprint-release.yaml, products/catalyst) failed"
+      break
+    fi
+  done
+fi
 
 if [ -n "$failed" ]; then
   log "STOPPED at the first failure: $failed"

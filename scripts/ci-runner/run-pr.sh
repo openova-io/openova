@@ -30,10 +30,10 @@ HEADER_FILE=/root/.config/ownci/auth.header
 # workflows of the install machines (light-remote.sh): then a run hands it up to 14 at once.
 LIGHT_MACHINE="$(awk '$1 !~ /^#/ && $3 == "light" {print $1; exit}' /etc/ownci/machines 2> /dev/null)"
 if [ -n "$LIGHT_MACHINE" ] && [ "$LIGHT_MACHINE" != "$(hostname)" ]; then
-  PARALLEL="${OWNCI_PARALLEL:-14}"
+  PARALLEL="${OWNCI_PARALLEL:-10}"
   LIGHT_RUNNER="light-remote.sh"
 else
-  PARALLEL="${OWNCI_PARALLEL:-14}"
+  PARALLEL="${OWNCI_PARALLEL:-10}"
   LIGHT_RUNNER="run-workflow.sh"
 fi
 export LIGHT_RUNNER
