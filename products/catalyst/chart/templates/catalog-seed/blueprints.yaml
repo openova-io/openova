@@ -2327,7 +2327,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.12
+  version: 0.1.13
   card:
     title: Model Gateway
     summary: The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.
@@ -2347,7 +2347,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-model-gateway
-    version: 0.1.12
+    version: 0.1.13
   topology:
     supported: [singleton]
     defaults:

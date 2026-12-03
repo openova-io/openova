@@ -61,7 +61,7 @@ spec:
   chart:
     spec:
       chart: bp-model-gateway
-      version: 0.1.12
+      version: 0.1.13
       sourceRef:
         kind: HelmRepository
         name: bp-flux
