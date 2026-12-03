@@ -26,7 +26,7 @@ func watcherFor(t *testing.T, dir, wf string, attempt, try int, free float64, jo
 	for _, j := range jobs {
 		w.jobs[j.ID] = j
 	}
-	w.result("", "start", 0, "")
+	w.result("", "", "start", 0, "")
 	return w
 }
 

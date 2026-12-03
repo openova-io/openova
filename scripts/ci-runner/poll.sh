@@ -100,9 +100,11 @@ while read -r m a role; do
       continue
     fi
     if [ "$DRY" != 1 ]; then
-      $SSH "root@$a" "mkdir -p /var/lib/ci/queue /opt/ownci/src" < /dev/null || true
-      rsync -a --delete -e "$SSH" "$here/" "root@$a:/opt/ownci/src/" < /dev/null || log "machine $m: the scripts could not be copied"
-      rsync -a -e "$SSH" /usr/local/bin/ownci "root@$a:/usr/local/bin/ownci" < /dev/null || log "machine $m: ownci could not be copied"
+      $SSH "root@$a" "mkdir -p /var/lib/ci/queue" < /dev/null || true
+      # The scripts and ownci reach the machines only by deploy-runner.sh (both together, by one
+      # rename): the poller copies neither, and says when a machine runs another release.
+      there="$($SSH "root@$a" "cat /opt/ownci/deployed" < /dev/null 2> /dev/null || true)"
+      [ "$there" = "$(cat /opt/ownci/deployed 2> /dev/null)" ] || log "machine $m runs the release ${there:-unknown}, this one $(cat /opt/ownci/deployed 2> /dev/null || echo unknown): run deploy-runner.sh"
       rsync -a -e "$SSH" "$MACHINES_FILE" "root@$a:$MACHINES_FILE" < /dev/null || true
       [ "$role" != heads ] || rsync -a -e "$SSH" "$WORKER_KEY" "root@$a:$WORKER_KEY" < /dev/null || true
       for f in "$PRIORITY_FILE" "$HOLD_FILE"; do

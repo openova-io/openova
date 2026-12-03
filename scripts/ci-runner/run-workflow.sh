@@ -217,7 +217,7 @@ play() {
     --container-options "$copts"
 }
 
-# The queue of the machine (/var/lib/ci/queue/<mode>): a workflow starts when its ticket is the
+# The queue of the machine (/var/lib/ci/queue/<mode>, queue.sh): a workflow starts when its ticket is the
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
 # Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
@@ -225,8 +225,10 @@ play() {
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
 mkdir -p /var/lib/ci/locks
-q="/var/lib/ci/queue/$mode"
-mkdir -p "$q" /var/lib/ci/queue/running
+QD=/var/lib/ci/queue
+HOST_LOCK=/var/lib/ci/host.lock
+q="$QD/$mode"
+mkdir -p "$q" "$QD/running" "$QD/heavy"
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
 : > "$ticket"
 label="ownci.run=$(basename "$run")-$stem"
@@ -250,7 +252,7 @@ pack_leftovers() {
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
-  rm -f "$ticket" "/var/lib/ci/queue/running/$$" "/var/lib/ci/queue/heavy/$$" "/var/lib/ci/queue/quiet.$$"
+  rm -f "$ticket" "$QD/running/$$" "$QD/heavy/$$"
   # shellcheck disable=SC2086 # a list of folders
   [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
@@ -276,126 +278,9 @@ cleanup() {
 }
 trap 'stopped=1; cleanup; exit 143' TERM INT
 
-# running_light lists the light workflows that run on this machine (their markers).
-running_light() {
-  for f in /var/lib/ci/queue/running/*; do
-    [ -e "$f" ] || continue
-    if kill -0 "${f##*/}" 2> /dev/null; then echo "${f##*/}"; else rm -f "$f"; fi
-  done
-}
-quiet=false
-if [ "$mode" = host ] && awk -v wf="$wf" '$1 == wf && $3 == "quiet" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then quiet=true; fi
-
-room() {
-  free_kb="$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo)"
-  [ "$free_kb" -gt $(( ${OWNCI_MIN_FREE_GB:-16} * 1024 * 1024 )) ] || return 1
-  if [ "$mode" = host ]; then
-    # /var/lib/ci/queue/host.hold, when it exists, lists the only pull requests whose install
-    # may start (one number per line): for example while main cannot install, only its fix.
-    if [ -f /var/lib/ci/queue/host.hold ] && ! grep -q -x -F "$PR" /var/lib/ci/queue/host.hold; then
-      return 1
-    fi
-    # A quiet check (host-jobs.txt "quiet") stops the start of light workflows on this machine
-    # from the time it is the next host workflow (/var/lib/ci/queue/quiet.<pid>, removed by
-    # cleanup) and starts only when none runs; the light ones waiting here wait for it.
-    if [ "$quiet" = true ]; then
-      : > "/var/lib/ci/queue/quiet.$$"
-      [ -z "$(running_light)" ] || return 1
-    # The light workflows go first (ruling 275: the install is no gate for a merge): an install
-    # starts only when no light workflow waits on this machine.
-    elif [ -n "$(ls /var/lib/ci/queue/light 2> /dev/null)" ]; then
-      return 1
-    fi
-    exec 6> /var/lib/ci/host.lock
-    flock -n 6 || return 1
-    return 0
-  fi
-  # While an install check runs (it holds host.lock), the light workflows leave it room: on
-  # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
-  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
-  # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
-  # No new light workflow while the 1-minute load is above the machine's cores (measured 10:52:
-  # ci-runner-1 at load 29 on 16 cores with 10 places).
-  max_load="${OWNCI_MAX_LOAD:-$(nproc)}"
-  max_light="${OWNCI_MAX_LIGHT:-10}"
-  exec 4> /var/lib/ci/host.lock
-  if ! flock -n 4; then
-    max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-16}"
-    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-6}"
-  else
-    flock -u 4
-  fi
-  exec 4>&-
-  load="$(awk '{print int($1)}' /proc/loadavg)"
-  [ "$load" -lt "$max_load" ] || return 1
-  # A machine being kept free (/var/lib/ci/queue/drain, for a measured install) takes no light
-  # workflow; and no new one while its running job containers (act-*) reach its cores: one
-  # admitted workflow can start a whole matrix at once, before the load shows it (12:31:
-  # load 50 on 16 cores).
-  [ ! -e /var/lib/ci/queue/drain ] || return 1
-  for q in /var/lib/ci/queue/quiet.*; do
-    [ -e "$q" ] || continue
-    if kill -0 "${q##*.}" 2> /dev/null; then return 1; else rm -f "$q"; fi
-  done
-  jobs_now="$(docker ps -q --filter name=^act- 2> /dev/null | wc -l)"
-  [ "$jobs_now" -lt "${OWNCI_MAX_JOBS:-$(nproc)}" ] || return 1
-  running=0
-  for f in /var/lib/ci/queue/running/*; do
-    [ -e "$f" ] || continue
-    if kill -0 "${f##*/}" 2> /dev/null; then running=$((running + 1)); else rm -f "$f"; fi
-  done
-  # A heavy workflow (heavy-workflows.txt: <workflow> <others>) runs with at most <others>
-  # other light workflows on the machine: it waits until no more run, and while it runs the
-  # machine takes no more (test-bootstrap-api-integration.yaml runs "go test -timeout=10m" on a
-  # package of about 610 s on 8 loaded cores: our own load timed it out).
-  mkdir -p /var/lib/ci/queue/heavy
-  cap=""
-  for h in /var/lib/ci/queue/heavy/*; do
-    [ -e "$h" ] || continue
-    if kill -0 "${h##*/}" 2> /dev/null; then
-      c="$(cat "$h")"
-      if [ -z "$cap" ] || [ "$c" -lt "$cap" ]; then cap="$c"; fi
-    else
-      rm -f "$h"
-    fi
-  done
-  if [ -n "$heavy_others" ]; then
-    [ -z "$cap" ] || return 1
-    [ "$running" -le "$heavy_others" ] || return 1
-  elif [ -n "$cap" ]; then
-    max_light=$((cap + 1))
-  fi
-  # A release (push mode, run-push.sh) runs one workflow at a time on the machine: it is not
-  # counted against the light places, only against the load and the memory.
-  if [ "$EVENT" = pull_request ]; then
-    [ "$running" -lt "$max_light" ] || return 1
-  fi
-  last=/var/lib/ci/queue/light.last
-  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge "${OWNCI_LIGHT_GAP:-10}" ] || return 1
-  touch "$last"
-  return 0
-}
-waited=0
-while :; do
-  for t in "$q"/*; do
-    [ -e "$t" ] || continue
-    p="$(printf '%s' "${t##*/}" | cut -d_ -f3)"
-    kill -0 "$p" 2> /dev/null || rm -f "$t"
-  done
-  # The order: /var/lib/ci/queue/priority (poll.sh) first, in its order, read at every turn,
-  # then the ticket's own priority.
-  first="$(ls "$q" | awk -F_ -v pf=/var/lib/ci/queue/priority '
-    BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
-    { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
-  if [ "$first" = "${ticket##*/}" ] && room; then break; fi
-  [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
-  sleep 2
-  waited=$((waited + 2))
-done
-rm -f "$ticket"
+. "$here/queue.sh"
+wait_turn
 admitted=1
-[ -z "$heavy_others" ] || [ "$mode" != light ] || echo "$heavy_others" > "/var/lib/ci/queue/heavy/$$"
-: > "/var/lib/ci/queue/running/$$"
 metrics_pid=""
 # The install family fetches github.sha from GitHub: when the run tests the runner's own merge
 # (GitHub's merge commit is of an older main, run-pr.sh), such a workflow keeps GitHub's merge

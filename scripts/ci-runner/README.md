@@ -234,12 +234,16 @@ Kubernetes Service of type NodePort.
 
 ## Deploying a merged runner change (`deploy-runner.sh`)
 
-The machines run the runner of `main` (`/opt/ownci/deployed` names the commit). A change is made
-in a small pull request off `main`, reviewed and merged, and then deployed by hand on
-ci-runner-1: `sh /opt/ownci/src/deploy-runner.sh` takes `scripts/ci-runner` of `main` from the
-mirror, tests and builds `ownci`, and puts both on the three machines together. The poller does
-not deploy: a release chain that runs keeps its own `run-push.sh` but runs the new scripts for its
-next workflows, so deploy when no `ownci-push-*` unit runs, or check that chain's verdict after.
+The machines run the runner of `main`. A change is made in a small pull request off `main`,
+reviewed and merged, then deployed by hand on ci-runner-1: `sh /opt/ownci/src/deploy-runner.sh`.
+It builds and tests the release of `main` (`scripts/ci-runner` and `ownci`) under
+`/opt/ownci/releases/<commit>/`, stages it on every machine, and only then switches each machine
+by one rename of `/opt/ownci/current` (`/opt/ownci/src` and `/usr/local/bin/ownci` point into it),
+so scripts and binary change together; it exits 1 naming the machine when a stage or a switch
+fails, and a failed stage switches none. `/opt/ownci/deployed` names each machine's commit; the
+poller copies no script or binary and logs a machine that runs another release. A release chain
+that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
+when no `ownci-push-*` unit runs, or check that chain's verdict after.
 
 ## What it does not cover
 

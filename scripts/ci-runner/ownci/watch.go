@@ -273,7 +273,7 @@ func runWatch(args []string) error {
 	}
 	// The start of this try: from now on every job of the workflow is judged by this try's line,
 	// and pending until it has one (latestResults).
-	w.result("", "start", 0, rawPath)
+	w.result("", "", "start", 0, rawPath)
 
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // G204: the command is the caller's (run-workflow.sh runs act)
 	pr, pw, err := os.Pipe()
@@ -584,7 +584,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.diskFull = append(w.diskFull, e.context)
-			w.result(e.context, "error", e.seconds, e.logPath)
+			w.result(e.job.ID, e.context, "error", e.seconds, e.logPath)
 			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, e.logPath))
 			return
 		}
@@ -598,7 +598,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.retry = append(w.retry, e.context)
-			w.result(e.context, "pending", e.seconds, e.logPath)
+			w.result(e.job.ID, e.context, "pending", e.seconds, e.logPath)
 			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
 			return
 		}
@@ -639,7 +639,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 		d += note
 	}
 	d += "; log " + e.logPath
-	w.result(e.context, state, e.seconds, e.logPath)
+	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
 
@@ -853,14 +853,16 @@ func runQueue(args []string) error {
 	return nil
 }
 
-func (w *watcher) result(ctx, state string, secs int, logPath string) {
+// result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
+// job's id (a matrix combination's line names the id of its job; the start line has none).
+func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {
 		return
 	}
 	defer func() { _ = f.Close() }()
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\n", w.workflow, ctx, state, secs, logPath, w.try); err != nil {
+	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath, w.try, job); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

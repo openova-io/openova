@@ -1,0 +1,14 @@
+blueprint-release.yaml	detect	success	19	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/detect.1.log
+blueprint-release.yaml	build (platform/guacamole)	success	51	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_guacamole--blueprint-release.1.log
+blueprint-release.yaml	build (platform/cnpg-pair)	success	281	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_cnpg-pair--blueprint-release.1.log
+blueprint-release.yaml	build (platform/gitea)	success	284	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_gitea--blueprint-release.1.log
+blueprint-release.yaml	build (platform/harbor)	success	266	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_harbor--blueprint-release.1.log
+blueprint-release.yaml	build (platform/newapi)	success	33	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_newapi--blueprint-release.1.log
+blueprint-release.yaml	build (platform/grafana)	success	347	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_grafana--blueprint-release.1.log
+blueprint-release.yaml	build (platform/postgres)	success	150	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_postgres--blueprint-release.1.log
+blueprint-release.yaml	build (platform/keycloak)	success	330	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_keycloak--blueprint-release.1.log
+blueprint-release.yaml	build (platform/openbao)	success	396	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_openbao--blueprint-release.1.log
+blueprint-release.yaml	build (platform/powerdns)	success	414	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_powerdns--blueprint-release.1.log
+blueprint-release.yaml	build (platform/valkey)	success	351	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_platform_valkey--blueprint-release.1.log
+blueprint-release.yaml	build (products/catalyst)	success	260	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/build_products_catalyst--blueprint-release.1.log
+blueprint-release.yaml	Umbrella follows a catalogue move (FND-018)	success	231	/var/lib/ci/push/d021c02f961d5f51a6c6b7786da13d3f9df5aca5/Umbrella_follows_a_catalogue_move_FND-018.1.log
