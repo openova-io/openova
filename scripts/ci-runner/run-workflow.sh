@@ -196,7 +196,7 @@ play() {
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
 # Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
-# memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (20) seconds since
+# memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (10) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
 mkdir -p /var/lib/ci/locks
@@ -315,7 +315,7 @@ room() {
     [ "$running" -lt "$max_light" ] || return 1
   fi
   last=/var/lib/ci/queue/light.last
-  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge "${OWNCI_LIGHT_GAP:-20}" ] || return 1
+  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge "${OWNCI_LIGHT_GAP:-10}" ] || return 1
   touch "$last"
   return 0
 }
