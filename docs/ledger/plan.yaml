@@ -20839,7 +20839,7 @@ packages:
   - id: A1
     run: "out=\"$(bash scripts/check-live-node-encryption.sh --self-test)\"; test \"$(printf '%s\\n' \"$out\" | grep -c '^  ok  \\[exit ')\" = 11 && test \"$(printf '%s\\n' \"$out\" | grep -c '^  ok  \\[state ')\" = 7"
   - id: A2
-    run: "d=\"$(mktemp -d)\"; awk '/^<!-- BEGIN NET-127-e2e.sh -->$/{f=1;next} /^<!-- END NET-127-e2e.sh -->$/{f=0} f' docs/ledger/plan/tickets/NET-127.md | sed '1d;$d' > \"$d/e2e.sh\"; test \"$(sha256sum < \"$d/e2e.sh\" | cut -d' ' -f1)\" = ee653326ce273087a2adf41aa321a049adbe10b585d13928e622770c48a34479; bash \"$d/e2e.sh\" scripts/check-live-node-encryption.sh"
+    run: "d=\"$(mktemp -d)\"; awk '/^<!-- BEGIN NET-127-e2e.sh -->$/{f=1;next} /^<!-- END NET-127-e2e.sh -->$/{f=0} f' docs/ledger/plan/tickets/NET-127.md | sed '1d;$d' > \"$d/e2e.sh\"; test \"$(sha256sum < \"$d/e2e.sh\" | cut -d' ' -f1)\" = f8150dea74d00dfd286f94d3f9e65572516742a38ed9bc60f02238c08614f3de; bash \"$d/e2e.sh\" scripts/check-live-node-encryption.sh"
   - id: A3
     run: "test \"$(grep -v -E '^[[:space:]]*#' scripts/check-live-node-encryption.sh | grep -c -w -E 'exec|cilium-dbg')\" = 0 && test \"$(grep -c -F 'get ciliumnodes.cilium.io -o go-template=\"$CILIUMNODE_TEMPLATE\"' scripts/check-live-node-encryption.sh)\" = 1"
   rollback: revert
@@ -20847,7 +20847,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: 'The transit-encryption script (scripts/check-live-node-encryption.sh) reads its evidence from the CiliumNode objects, which the suite''s service account can read, and runs no command inside an agent pod, as decision record 0019 states. The mesh check of the discovery step keeps its command inside the agent: Cilium 1.19.3 holds the peer''s ingress identity in no object and no metric.'
 - id: NET-131
