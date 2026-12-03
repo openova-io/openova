@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T22:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T22:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9237](https://github.com/openova-io/openova/issues/9237) | SVC-110 Function tests: topology charts (after the topology freeze) | Other |
 | [#9240](https://github.com/openova-io/openova/issues/9240) | CLD-123 Wipe, decommission and cloud pages without provider names | Other |
 | [#9243](https://github.com/openova-io/openova/issues/9243) | BSS-121 Checkout books exact amounts in the wallet | Other |
 | [#9245](https://github.com/openova-io/openova/issues/9245) | AIP-140 bp-model-gateway: chart and kit slot 81 | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9574](https://github.com/openova-io/openova/issues/9574) | NET-324 First boot on a managed cluster: the platform installs and owns Cilium | Other |
 | [#9577](https://github.com/openova-io/openova/issues/9577) | CMP-052 Posture hub: Overview, Workload, Readiness | Other |
 | [#9581](https://github.com/openova-io/openova/issues/9581) | INF-170 Console: Machines | Other |
+| [#9584](https://github.com/openova-io/openova/issues/9584) | CTL-210 Batch C: access grants from Git | Other |
 
 ---
 
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T22:36 | [#9583](https://github.com/openova-io/openova/pull/9583) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:29 | [#9580](https://github.com/openova-io/openova/pull/9580) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:18 | [#9576](https://github.com/openova-io/openova/pull/9576) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:23 | [#9575](https://github.com/openova-io/openova/pull/9575) | #9574 | feat(cilium): the first boot of a managed cluster installs t |
 | 2026-12-03T21:45 | [#9573](https://github.com/openova-io/openova/pull/9573) | #7087 | docs(ledger): plan update |
+| 2026-12-03T22:44 | [#9572](https://github.com/openova-io/openova/pull/9572) | #9562 | feat(network-policies): ring 1, observability and scanners,  |
 | 2026-12-03T21:37 | [#9571](https://github.com/openova-io/openova/pull/9571) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:35 | [#9570](https://github.com/openova-io/openova/pull/9570) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:27 | [#9567](https://github.com/openova-io/openova/pull/9567) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-03T18:44 | [#9542](https://github.com/openova-io/openova/pull/9542) | #9517 | fix(network): the transit-encryption script reads each agent |
 | 2026-12-03T17:52 | [#9541](https://github.com/openova-io/openova/pull/9541) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:48 | [#9539](https://github.com/openova-io/openova/pull/9539) | #7087 | docs(ledger): plan update |
-| 2026-12-03T17:27 | [#9536](https://github.com/openova-io/openova/pull/9536) | #7087 | docs(ledger): plan update |
-| 2026-12-03T17:23 | [#9534](https://github.com/openova-io/openova/pull/9534) | #7087 | docs(ledger): plan update |
 
 ---
 
