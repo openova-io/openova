@@ -401,6 +401,48 @@ checks:
     remediation: >-
       Make the schedule's runs succeed again: read the newest run's logs and
       the state of its storage location, then let the next run complete.
+  # stability, certificates, delivery (CMP-114: one finding per Pod, rolled up
+  # to its workload, per Certificate and per HelmRelease or Kustomization,
+  # judged by the API's evaluator from the status of the object)
+  - id: stable-7d
+    title: No container crash-loops or was killed for memory in 7 days
+    source: evaluator
+    axis: reliability
+    severity: medium
+    ownerSide: organization
+    description: >-
+      No container of the workload's Pods is waiting in CrashLoopBackOff, and
+      none was killed for memory (OOMKilled) in the last 7 days. A Pod whose
+      containers have no status yet is not applicable.
+    remediation: >-
+      Read the logs of the failing container and fix its start, or raise its
+      memory limit above what it uses, then let the Pod run again.
+  - id: certificate-valid
+    title: Certificates are ready and valid for more than 7 days
+    source: evaluator
+    axis: exposure
+    severity: high
+    ownerSide: organization
+    description: >-
+      The Certificate's Ready condition is True and its notAfter is more than 7
+      days away, as cert-manager states them on the object. A Ready
+      Certificate with no notAfter is not measured.
+    remediation: >-
+      Read the Certificate's events and its issuer's state, fix what stops the
+      issue or the renewal, and let cert-manager issue it again.
+  - id: gitops-in-sync
+    title: Flux releases and Kustomizations are in sync
+    source: evaluator
+    axis: delivery
+    severity: medium
+    ownerSide: organization
+    description: >-
+      The Ready condition of the HelmRelease or Kustomization is True; it
+      fails when it is False. One whose controller has not concluded (Ready
+      Unknown or absent) is not measured.
+    remediation: >-
+      Read the Ready message of the HelmRelease or Kustomization, fix the chart,
+      values or manifests it names in Git, and let Flux reconcile it again.
   # configuration audit, secrets in images, risky roles (security; CMP-092:
   # one finding per workload or role, from the scanner's configuration audit,
   # exposed-secret and role assessment reports)

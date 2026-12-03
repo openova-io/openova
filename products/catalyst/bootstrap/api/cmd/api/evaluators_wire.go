@@ -57,15 +57,7 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 	// Dropped: a row the fanout dropped for the aggregator is sent again at
 	// its subject's next evaluation (the engine sends a row only when it changed).
 	cfg := evaluators.Config{Logger: log, Dropped: func() uint64 { return factory.Dropped(compliance.AggregatorSubscriber) }}
-
-	evals := []evaluators.Evaluator{
-		evaluators.OnPods(evaluators.NewHPAEvaluator(cfg)),
-		evaluators.OnPods(evaluators.NewOTelEvaluator(cfg)),
-		evaluators.OnPods(evaluators.NewHubbleEvaluator(cfg)),
-		evaluators.OnPods(evaluators.NewHarborEvaluator(cfg)),
-		evaluators.OnPods(evaluators.NewFluxEvaluator(cfg)),
-		evaluators.NewBackupEvaluator(cfg), // rule B, CMP-111
-	}
+	evals := evaluatorSet(cfg)
 
 	// resolveSnapshot: Engine asks for cluster X's Snapshot; adapter
 	// wraps Factory.List with a fixed clusterID. For "" it returns the
@@ -125,6 +117,21 @@ func wireEvaluatorEngine(ctx context.Context, log *slog.Logger, factory *k8scach
 	}()
 
 	return nil
+}
+
+// evaluatorSet is the evaluators the engine runs.
+func evaluatorSet(cfg evaluators.Config) []evaluators.Evaluator {
+	return []evaluators.Evaluator{
+		evaluators.OnPods(evaluators.NewHPAEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewOTelEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewHubbleEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewHarborEvaluator(cfg)),
+		evaluators.OnPods(evaluators.NewFluxEvaluator(cfg)),
+		evaluators.NewBackupEvaluator(cfg),                       // rule B, CMP-111
+		evaluators.OnPods(evaluators.NewStabilityEvaluator(cfg)), // stable-7d, CMP-114
+		evaluators.NewCertificateEvaluator(cfg),                  // certificate-valid, CMP-114
+		evaluators.NewGitOpsEvaluator(cfg),                       // gitops-in-sync, CMP-114
+	}
 }
 
 // factorySnapshot adapts k8scache.Factory.List to the evaluators.Snapshot

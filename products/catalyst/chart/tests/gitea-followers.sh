@@ -83,10 +83,9 @@ echo "[gitea-followers] Case 4: the chart copies the admin credential into catal
 copy="$chart_dir/templates/catalyst-gitea-token-secret.yaml"
 [ ! -e "$chart_dir/templates/gitea-admin-credential.yaml" ] || fail "templates/gitea-admin-credential.yaml is back: a new Secret manifest (secret guard G3)"
 need() { [ "$(grep -c -x -F -e "$1" "$copy")" = "1" ] || fail "templates/catalyst-gitea-token-secret.yaml lacks the line: $1"; }
-need '{{- if $havePlain }}{{ $adminSrc = $giteaPlain }}{{ end }}'
-need '{{- if and (index $adminSrc.data "username") (index $adminSrc.data "password") }}'
-need '  admin-username: {{ index $adminSrc.data "username" | quote }}'
-need '  admin-password: {{ index $adminSrc.data "password" | quote }}'
+need '{{- if and (index $giteaPlain.data "username") (index $giteaPlain.data "password") }}'
+need '  admin-username: {{ index $giteaPlain.data "username" | quote }}'
+need '  admin-password: {{ index $giteaPlain.data "password" | quote }}'
 need '    helm.sh/resource-policy: keep'
 helm template smoke "$chart_dir" > "$tmp/all.yaml"
 [ "$(yq 'select(.kind == "Secret" and .metadata.name == "catalyst-gitea-token") | .metadata.name' "$tmp/all.yaml" | grep -c . || true)" = "0" ] || fail "catalyst-gitea-token renders without a source Secret"

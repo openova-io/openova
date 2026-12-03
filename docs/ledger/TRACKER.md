@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T19:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T20:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9216](https://github.com/openova-io/openova/issues/9216) | SVC-140 Applications get the test stanza (after the topology freeze) | Other |
-| [#9218](https://github.com/openova-io/openova/issues/9218) | AIP-107 Images and structured output in Axon | Other |
-| [#9219](https://github.com/openova-io/openova/issues/9219) | FND-138 The plan counts a dependency as done when it is merged | Other |
 | [#9224](https://github.com/openova-io/openova/issues/9224) | CTL-120 Fleet intent path and its Kustomization | Other |
 | [#9227](https://github.com/openova-io/openova/issues/9227) | CMP-045 Posture routes and the change stream | Other |
 | [#9228](https://github.com/openova-io/openova/issues/9228) | SEC-242 Roll-out: platform/stalwart-tenant | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
 | [#9547](https://github.com/openova-io/openova/issues/9547) | FND-209 The ruler evaluates every declared objective | Other |
 | [#9552](https://github.com/openova-io/openova/issues/9552) | CTL-176 Remove lookup from the platform Application templates | Other |
+| [#9557](https://github.com/openova-io/openova/issues/9557) | SEC-290 Database engine: mount, binder, static and dynamic roles | Other |
+| [#9558](https://github.com/openova-io/openova/issues/9558) | SOV-330 The pool-domain manager is used only when a parent allocates a child | Other |
+| [#9562](https://github.com/openova-io/openova/issues/9562) | NET-162 Allow rules and enforcement, ring 1 (observability and scanners) | Other |
 
 ---
 
@@ -307,7 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T20:36 | [#9563](https://github.com/openova-io/openova/pull/9563) | #7087 | docs(ledger): plan update |
+| 2026-12-03T20:20 | [#9561](https://github.com/openova-io/openova/pull/9561) | #7087 | docs(ledger): plan update |
+| 2026-12-03T20:12 | [#9560](https://github.com/openova-io/openova/pull/9560) | #7087 | docs(ledger): plan update |
+| 2026-12-03T20:06 | [#9559](https://github.com/openova-io/openova/pull/9559) | #7087 | docs(ledger): plan update |
+| 2026-12-03T20:02 | [#9556](https://github.com/openova-io/openova/pull/9556) | #7087 | docs(ledger): plan update |
 | 2026-12-03T19:22 | [#9555](https://github.com/openova-io/openova/pull/9555) | #7087 | docs(ledger): plan update |
+| 2026-12-03T20:26 | [#9554](https://github.com/openova-io/openova/pull/9554) | #9475 | fix(kit): the platform release installs beside the Git serve |
+| 2026-12-03T20:04 | [#9553](https://github.com/openova-io/openova/pull/9553) | #9552 | refactor(charts): remove lookup from the platform Applicatio |
 | 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:31 | [#9550](https://github.com/openova-io/openova/pull/9550) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:18 | [#9549](https://github.com/openova-io/openova/pull/9549) | #7087 | docs(ledger): plan update |
@@ -315,6 +322,7 @@ flowchart LR
 | 2026-12-03T18:09 | [#9546](https://github.com/openova-io/openova/pull/9546) | #7087 | docs(ledger): plan update |
 | 2026-12-03T19:06 | [#9545](https://github.com/openova-io/openova/pull/9545) | #9535 | test(network-policies): a Go command summarises the flows of |
 | 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
+| 2026-12-03T20:12 | [#9543](https://github.com/openova-io/openova/pull/9543) | #9540 | refactor(api): Environment objects come from Git (CTL-182) |
 | 2026-12-03T18:44 | [#9542](https://github.com/openova-io/openova/pull/9542) | #9517 | fix(network): the transit-encryption script reads each agent |
 | 2026-12-03T17:52 | [#9541](https://github.com/openova-io/openova/pull/9541) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:48 | [#9539](https://github.com/openova-io/openova/pull/9539) | #7087 | docs(ledger): plan update |
@@ -329,14 +337,6 @@ flowchart LR
 | 2026-12-03T15:15 | [#9525](https://github.com/openova-io/openova/pull/9525) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:18 | [#9524](https://github.com/openova-io/openova/pull/9524) | #9469 | fix(kit): the kit core becomes Ready within the install's li |
 | 2026-12-03T14:30 | [#9523](https://github.com/openova-io/openova/pull/9523) | #7087 | docs(ledger): plan update |
-| 2026-12-03T14:51 | [#9522](https://github.com/openova-io/openova/pull/9522) | #9521 | refactor(api): suspend, resume and overage by commit (CTL-19 |
-| 2026-12-03T14:10 | [#9520](https://github.com/openova-io/openova/pull/9520) | #7087 | docs(ledger): plan update |
-| 2026-12-03T17:06 | [#9519](https://github.com/openova-io/openova/pull/9519) | #9497 | refactor(api): platform placement is committed, not patched  |
-| 2026-12-03T13:40 | [#9518](https://github.com/openova-io/openova/pull/9518) | #7087 | docs(ledger): plan update |
-| 2026-12-03T17:59 | [#9517](https://github.com/openova-io/openova/pull/9517) | #8567 | feat(network): the mesh comes from Git, a values layer with  |
-| 2026-12-03T15:19 | [#9516](https://github.com/openova-io/openova/pull/9516) | #9502 | refactor(harbor): the sign-on configurer and the setup Jobs  |
-| 2026-12-03T13:04 | [#9514](https://github.com/openova-io/openova/pull/9514) | #9513 | refactor(api): ad-hoc schedules come from Git (CTL-224) |
-| 2026-12-03T12:10 | [#9512](https://github.com/openova-io/openova/pull/9512) | #7087 | docs(ledger): plan update |
 
 ---
 

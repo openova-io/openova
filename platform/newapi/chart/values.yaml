@@ -1303,8 +1303,8 @@ bootstrapOwned:
   # slot's valuesFrom). Optional keys: `placement` (the shape of the
   # Application's spec.placement: the object {mode, ...} or a mode string)
   # and `regions` (a list of strings). A key that is set and not empty wins
-  # over the live Application that templates/application-cr.yaml reads back,
-  # and over the seed. Unset, the render is unchanged.
+  # over the seed; templates/application-cr.yaml never reads the live
+  # Application back (CTL-176). Unset, the seed is rendered.
   intent: {}
   # Canonical placement token stamped onto the self-registered Application
   # CR's spec.placement (#3375 DoD-1 / #3768 / #3786). MUST be a canonical
