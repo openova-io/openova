@@ -128,9 +128,11 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   `workflow_dispatch` on `main`'s head (umbrella-follow's release of `bp-catalyst-platform`, the
   deploy job's chart bump). A release commit on `main` without `[skip ci]` is queued as a push.
   The same `gh` answers the Actions runs API from the runner (this run, its one job, no other
-  run of the workflow), which the umbrella's sibling-build gate reads; its hard check, that
-  every catalogue pin is in the registry (`check-catalog-seed-lockstep.sh --check-ghcr`), runs
-  unchanged. The chain stops at the first workflow that fails and names what it did not start.
+  run of the workflow), which the umbrella's sibling-build gate reads; and the versions of a
+  container package (`/orgs/<org>/packages/container/<name>/versions`, read by
+  `scripts/lib/ghcr-tags.sh`) from the registry's own tag list with the job's registry login,
+  since the runner's API token has no `read:packages`. So the gate's hard check, that every
+  catalogue pin is in the registry (`check-catalog-seed-lockstep.sh --check-ghcr`), runs. The chain stops at the first workflow that fails and names what it did not start.
 - **Secrets (`push-secrets.txt`).** The registry credential is only the registry login:
   `run-workflow.sh` points the workflows' ghcr.io logins (`docker/login-action`,
   `helm registry login`) at `OWNCI_REGISTRY_TOKEN`; `GITHUB_TOKEN` (what `github.token` is) is

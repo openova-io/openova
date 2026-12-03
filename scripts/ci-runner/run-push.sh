@@ -301,7 +301,7 @@ while [ -s "$chain" ]; do
       sh "$here/run-workflow.sh" "$run" "$wf" light 34600 > "$run/out-${wf%.y*ml}.txt" 2>&1 || rc=$?
     awk -F'\t' -v wf="$wf" '$1 == wf {print "  " $2 ": " $3}' "$run/results.tsv" 2> /dev/null
     # The dispatches it recorded, and the release commits it pushed without [skip ci].
-    for f in $(ls "$run/dispatch" 2> /dev/null | sort); do
+    for f in $(ls "$run/dispatch" 2> /dev/null | grep '\.args$' | sort); do
       a="$(awk 'NR > 2' "$run/dispatch/$f" | awk '
         $0 == "-f" || $0 == "-F" || $0 == "--field" || $0 == "--raw-field" { want = 1; next }
         $0 == "--repo" || $0 == "-R" || $0 == "--ref" || $0 == "-r" { skip = 1; next }
@@ -316,7 +316,7 @@ while [ -s "$chain" ]; do
     for c in $(git -C "$CI/repo.git" rev-list --reverse "$main_before..refs/heads/main"); do
       s="$(git -C "$CI/repo.git" log -1 --format=%s "$c")"
       b="$(git -C "$CI/repo.git" log -1 --format=%B "$c")"
-      case "$s" in deploy\(*) ;; *) continue ;; esac
+      case "$s" in deploy*) ;; *) continue ;; esac
       case "$b" in *"[skip ci]"* | *"[ci skip]"* | *"[no ci]"* | *"[skip actions]"* | *"[actions skip]"*) log "release commit on main $c: $s" ;; *)
         echo "push $c" >> "$chain"
         log "release commit on main $c without [skip ci]: its push is queued" ;;

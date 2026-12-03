@@ -52,6 +52,49 @@ if [ -n "${OWNCI_DISPATCH_DIR:-}" ]; then
         echo "ownci: gh api $path answered by the runner: no other run (one release at a time)" >&2
         exit 0
         ;;
+      orgs/*/packages/container/*/versions)
+        # The versions of a container package: the runner's API token has no read:packages,
+        # and the registry credential is a registry login only. So the tags come from the
+        # registry itself (ghcr.io/v2/<org>/<name>/tags/list) with the job's registry login
+        # (docker/login-action or helm registry login), as one version holding every tag.
+        org="${p#orgs/}"
+        org="${org%%/*}"
+        name="${p#orgs/*/packages/container/}"
+        name="${name%/versions}"
+        auth=""
+        for c in "$HOME/.docker/config.json" "$HOME/.config/helm/registry/config.json"; do
+          [ -n "$auth" ] || auth="$(jq -r '.auths["ghcr.io"].auth // empty' "$c" 2> /dev/null)"
+        done
+        if [ -z "$auth" ]; then
+          echo "ownci: gh api $path: this job has no registry login for ghcr.io to read the tags with (HTTP 401)" >&2
+          exit 1
+        fi
+        cfg="$(mktemp)"
+        printf 'header = "Authorization: Basic %s"\n' "$auth" > "$cfg"
+        tok="$(curl -sS -K "$cfg" "https://ghcr.io/token?service=ghcr.io&scope=repository:${org}/${name}:pull" | jq -r '.token // empty')"
+        printf 'header = "Authorization: Bearer %s"\n' "$tok" > "$cfg"
+        body="$(mktemp)"
+        code="$(curl -sS -o "$body" -w '%{http_code}' -K "$cfg" "https://ghcr.io/v2/${org}/${name}/tags/list?n=100000")"
+        rm -f "$cfg"
+        case "$code" in
+          200)
+            jq -c '[{metadata: {container: {tags: (.tags // [])}}}]' "$body" | jq -rc "$jqexpr"
+            echo "ownci: gh api $path answered by the runner from the registry's tag list of ${org}/${name}" >&2
+            rm -f "$body"
+            exit 0
+            ;;
+          404)
+            echo "gh: Not Found (HTTP 404)" >&2
+            rm -f "$body"
+            exit 1
+            ;;
+          *)
+            echo "ownci: gh api $path: the registry's tag list of ${org}/${name} answered HTTP $code" >&2
+            rm -f "$body"
+            exit 1
+            ;;
+        esac
+        ;;
     esac
   fi
 fi
