@@ -800,9 +800,9 @@ The release signing key is the cosign key pair of the shared signing action `.gi
 
 **The key in use.**
 
-Release key in use: sha256:de196763afbceced0cef83815e102f5c09c1dc7e292937f1b139a9c6ac92002d
+Release key in use: sha256:54268bd2b5de27ab56c1146015bac1eff3276e8cf2d5a9a5aaf5cd3ec678c08c
 
-This is the SHA-256 of `keys/release-cosign.pub`. The steps named `release-key | ...` of the job `pull-request-guards` (`.github/workflows/pull-request-guards.yaml`) run `scripts/check-release-key.py`, which fails a pull request when the two differ. The key in use since 14 November 2026 is a pre-live key. It was made on a shared build machine, not by the procedure below, and it has no recovery copy: its private half exists only as the repository secret. If that secret is lost or exposed, the key is replaced by a rotation with a pair made by the procedure below. Before any Sovereign that holds third-party data verifies release signatures, the custodian runs this procedure once and the key it makes replaces the pre-live key.
+This is the SHA-256 of `keys/release-cosign.pub`. The steps named `release-key | ...` of the job `pull-request-guards` (`.github/workflows/pull-request-guards.yaml`) run `scripts/check-release-key.py`, which fails a pull request when the two differ. The key in use since 3 December 2026 is a pre-live key. GitHub Actions is disabled for the organization, so the repository's own runner (`scripts/ci-runner`, the machine ci-runner-1) releases, and the private half of the key before it existed only as a repository secret that no machine can read back. This key was made on that runner, not by the procedure below, and it has no recovery copy: its private half and its password exist only as root-only files of the runner. If they are lost or exposed, the key is replaced by a rotation with a pair made by the procedure below. Before any Sovereign that holds third-party data verifies release signatures, the custodian runs this procedure once and the key it makes replaces the pre-live key.
 
 **The custodian.** The release-key custodian is a role: an owner of the GitHub organization `openova-io`. Only the custodian makes a release key pair, keeps its recovery copies and sets the two secrets. No other person, no automated job and no agent sees the private half or its password.
 
