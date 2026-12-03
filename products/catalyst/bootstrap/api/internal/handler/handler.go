@@ -446,6 +446,8 @@ type Handler struct {
 	// of catalyst-api which sets X-Forwarded-User. Tests inject
 	// directly via this field.
 	k8sUserHeader string
+	// scheduleIntent: the intent dependencies of the schedule routes (CTL-224).
+	scheduleIntent func(context.Context) (intent.Deps, error)
 
 	// openbao — KV-v2 client the handover-archive receiver endpoint
 	// (issue #317) uses to seal `secret/catalyst/tofu-phase0-archive`
