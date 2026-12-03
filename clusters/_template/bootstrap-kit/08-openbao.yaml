@@ -246,6 +246,12 @@ spec:
       name: object-storage
       valuesKey: s3-bucket
       targetPath: backup.bucket
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-openbao.yaml
+      optional: true
   values:
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for openbao (the

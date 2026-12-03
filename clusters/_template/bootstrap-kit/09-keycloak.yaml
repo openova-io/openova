@@ -524,3 +524,9 @@ spec:
       valuesKey: KEYCLOAK_CLIENT_SECRET_SALT
       targetPath: sso.tier1ClientSecretSalt
       optional: true
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-keycloak.yaml
+      optional: true

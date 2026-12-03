@@ -380,9 +380,9 @@ type applicationDeleteResponse = appmanage.DeleteAnswer
 // HandleApplicationUpdate — PUT
 // /api/v1/sovereigns/{id}/applications/{name}
 //
-// Accepts a partial body. Patches the Application CR's spec in place.
-// Returns 200 with the patched metadata + current status. The
-// application-controller reconciles the fan-out.
+// Accepts a partial body. The edit is committed to Git (an Organization's
+// Application: its file; a chart-seeded one: its placement), and a spine
+// Application is updated in the cluster; the controllers reconcile the rest.
 func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	name := chi.URLParam(r, "name")
@@ -577,8 +577,7 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 	}
 
 	// CTL-162 — the edit is committed to the Application's file (a live one with
-	// no file is adopted first); Flux applies it. The platform's own (chart-seeded
-	// or spine, intent.PlatformOwned) are edited in the cluster until CTL-174.
+	// no file is adopted first); Flux applies it.
 	if !intent.PlatformOwned(cur) {
 		d, err := intent.Ready(r.Context(), h.appIntent, cur.GetNamespace(), cur)
 		var out intent.Outcome
@@ -598,12 +597,13 @@ func (h *Handler) HandleApplicationUpdate(w http.ResponseWriter, r *http.Request
 		intent.Answer(w, out, intent.TenantRepo(cur.GetNamespace()), http.StatusOK, answer)
 		return
 	}
-	// Build the patched object. Per controller-runtime convention we Get
-	// → mutate → Update; controller-runtime's optimistic concurrency
-	// surfaces 409 on conflict which we propagate to the caller.
+	// The platform's own: a chart-seeded Application commits its placement to Git
+	// (CTL-174); a spine one is updated in the cluster, a conflict being a 409.
 	patched := cur.DeepCopy()
 	applicationUpdatePatch(patched, body)
-	updateApplicationInCluster(h, w, r, client, patched, depID, name)
+	if !intent.EditPlacement(w, r, h.appIntent, intent.PlacementEdit{Live: cur, Edited: patched, Placement: body.Placement != nil, Other: body.Parameters != nil || body.BlueprintRef != nil || strings.TrimSpace(body.DisplayName) != "", Answer: applicationUpdateAnswer(cur)}, intentAuthor(r.Context())) {
+		updateApplicationInCluster(h, w, r, client, patched, depID, name)
+	}
 }
 
 // applicationUpdatePatch makes the edit of body on patched.
@@ -660,7 +660,7 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 	}
 }
 
-// updateApplicationInCluster writes a chart-seeded Application (CTL-174 moves it).
+// updateApplicationInCluster writes a spine Application of the platform.
 func updateApplicationInCluster(h *Handler, w http.ResponseWriter, r *http.Request, client dynamic.Interface, patched *unstructured.Unstructured, depID, name string) {
 	updated, updErr := client.Resource(ApplicationGVR()).Namespace(patched.GetNamespace()).Update(
 		r.Context(), patched, metav1.UpdateOptions{})

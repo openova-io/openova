@@ -340,8 +340,10 @@ func TestApplicationUpdateCommitsTheEditAndHonoursIfMatch(t *testing.T) {
 }
 
 // A chart-seeded Application runs with no file and keeps its name: an install
-// of that name is 409 application-exists, as AlreadyExists was. A spine
-// Application of namespace catalyst (spine label, spec.bootstrap, no
+// of that name is 409 application-exists, as AlreadyExists was, and a PUT of a
+// field its chart renders is 409 managed-by-git (CTL-174; its placement is
+// committed to the platform placement, platform_placement_update_test.go). A
+// spine Application of namespace catalyst (spine label, spec.bootstrap, no
 // bootstrap-owned label) is the platform's too: PUT and DELETE write it in the
 // cluster, and no Organization catalyst is asked for or adopted.
 func TestApplicationRoutesLeaveAChartSeededApplicationInTheCluster(t *testing.T) {
@@ -362,11 +364,14 @@ func TestApplicationRoutesLeaveAChartSeededApplicationInTheCluster(t *testing.T)
 	if _, err := client.Resource(ApplicationGVR()).Namespace("catalyst").Create(context.Background(), spine, metav1.CreateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct{ ns, name string }{{"acme", "wp-prod"}, {"catalyst", "spine-gitea"}} {
+	for _, c := range []struct {
+		ns, name, want string
+		code           int
+	}{{"acme", "wp-prod", "", http.StatusConflict}, {"catalyst", "spine-gitea", "Shop", http.StatusOK}} {
 		rec := intentRequest(h, http.MethodPut, base+"/"+c.name+"?namespace="+c.ns, applicationUpdateRequest{DisplayName: "Shop"}, nil)
 		live, _ := client.Resource(ApplicationGVR()).Namespace(c.ns).Get(context.Background(), c.name, metav1.GetOptions{})
-		if dn, _, _ := unstructured.NestedString(live.Object, "spec", "displayName"); rec.Code != http.StatusOK || dn != "Shop" || len(sim.Commits()) != 0 {
-			t.Fatalf("update of %s/%s: %d %s, live displayName %q, %d commits; want 200, Shop and no commit", c.ns, c.name, rec.Code, rec.Body.String(), dn, len(sim.Commits()))
+		if dn, _, _ := unstructured.NestedString(live.Object, "spec", "displayName"); rec.Code != c.code || dn != c.want || len(sim.Commits()) != 0 {
+			t.Fatalf("update of %s/%s: %d %s, live displayName %q, %d commits; want %d, %q and no commit", c.ns, c.name, rec.Code, rec.Body.String(), dn, len(sim.Commits()), c.code, c.want)
 		}
 	}
 	rec := intentRequest(h, http.MethodDelete, base+"/spine-gitea?namespace=catalyst", nil, nil)

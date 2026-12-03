@@ -351,6 +351,12 @@ spec:
       name: object-storage
       valuesKey: s3-secret-key
       targetPath: objectStorage.s3.secretKey
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-harbor.yaml
+      optional: true
   # Per-Sovereign overrides — issue #387 + #383:
   # - gateway.host wires the per-Sovereign hostname into the HTTPRoute.
   # - objectStorage.enabled: true engages the cloud-direct S3 backend

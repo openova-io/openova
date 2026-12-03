@@ -318,8 +318,19 @@ spec:
   # Gitea commits, and after its traffic-off phase demotes this pair no Gitea
   # can write until the data-primary commit lands — which itself needs a
   # writable Gitea. The application-controller refuses to deliver a pair that
-  # hosts the Gitea database (platform_region_files.go), so no `valuesFrom`
-  # carrier here; the chart renders its pre-contract shape.
+  # hosts the Gitea database (platform_region_files.go), so no topology
+  # `valuesFrom` carrier here; the chart renders its pre-contract shape.
+  #
+  # CTL-174: the placement of the Application this chart seeds, committed to
+  # Git: key bp-postgres-shared.yaml of ConfigMap flux-system/platform-placement,
+  # which catalyst-api writes in the fleet intent of the writer region. It
+  # holds the Application's placement and regions only, never the topology of
+  # the pair. optional: a follower region has no such ConfigMap.
+  valuesFrom:
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-postgres-shared.yaml
+      optional: true
   values:
     # ── SAFE-BY-DEFAULT master gate ─────────────────────────────────────
     # OFF → the chart renders ZERO resources → this HR installs an EMPTY

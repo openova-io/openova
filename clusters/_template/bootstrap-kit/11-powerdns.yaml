@@ -207,6 +207,16 @@ spec:
   # — the apiserver accepts the Ingress object; nothing routes it.
   # The HTTPRoute attaches to cilium-gateway/kube-system and is the
   # active path on Sovereigns.
+  #
+  # CTL-174: the placement of the Application this chart seeds, committed to
+  # Git: key bp-powerdns.yaml of ConfigMap flux-system/platform-placement,
+  # which catalyst-api writes in the fleet intent of the writer region.
+  # optional: a follower region has no such ConfigMap.
+  valuesFrom:
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-powerdns.yaml
+      optional: true
   values:
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for powerdns (the

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"sort"
 	"sync"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/tools/cache"
@@ -53,13 +54,15 @@ func newApplicationIntent(log *slog.Logger, f *k8scache.Factory, getenv func(str
 // the request waits for the cache to sync within its deadline (SyncWait when
 // it has none), then adopts org and is served. It is intent.ErrNotReady only
 // when the cache has not synced by then, or org has no repository (or its
-// adoption fails).
+// adoption fails). org intent.PlatformOrg (the placement of the chart-seeded
+// Applications, CTL-174) waits the same way for the sync, the HelmReleases'
+// too (platformSynced), and adopts nothing.
 func (a *applicationIntent) get(ctx context.Context, org string) (intent.Deps, error) {
 	d, err := a.deps()
 	if err != nil {
 		return intent.Deps{}, err
 	}
-	if a.isAdopted(org) {
+	if org != intent.PlatformOrg && a.isAdopted(org) {
 		return d, nil
 	}
 	wait := ctx
@@ -72,8 +75,15 @@ func (a *applicationIntent) get(ctx context.Context, org string) (intent.Deps, e
 		wait, cancel = context.WithTimeout(ctx, bound)
 		defer cancel()
 	}
-	if !cache.WaitForCacheSync(wait.Done(), a.cacheSynced) {
+	synced := a.cacheSynced
+	if org == intent.PlatformOrg {
+		synced = a.platformSynced
+	}
+	if !cache.WaitForCacheSync(wait.Done(), synced) {
 		return intent.Deps{}, fmt.Errorf("%w: the informer cache has not synced", intent.ErrNotReady)
+	}
+	if org == intent.PlatformOrg {
+		return d, nil
 	}
 	a.adopt(ctx, org)
 	if !a.isAdopted(org) {
@@ -83,13 +93,72 @@ func (a *applicationIntent) get(ctx context.Context, org string) (intent.Deps, e
 }
 
 // start adopts every Organization once the informers adoption lists have
-// synced. Factory.Start does not wait for them: start waits with the wait of
-// the factory's own sync watcher (cache.WaitForCacheSync, runSyncWatcher in
-// internal/k8scache/factory.go) until they have, or until the process
-// context ctx ends.
+// synced, then exports the platform placement (exportPlacement). Factory.Start
+// does not wait for them: start waits with the wait of the factory's own sync
+// watcher (cache.WaitForCacheSync, runSyncWatcher in
+// internal/k8scache/factory.go) until they have, or until the process context
+// ctx ends.
 func (a *applicationIntent) start(ctx context.Context) {
 	if cache.WaitForCacheSync(ctx.Done(), a.cacheSynced) {
 		a.adopt(ctx)
+		_ = a.exportPlacement(ctx, placementRetryFirst, placementRetryMax)
+	}
+}
+
+// The waits between the tries of the export of the platform placement: the
+// first after the first failed try, then doubled, at most placementRetryMax,
+// as for the default offer (commerce_wire.go).
+const (
+	placementRetryFirst = 5 * time.Second
+	placementRetryMax   = 5 * time.Minute
+)
+
+// exportPlacement commits the platform placement (CTL-174) once the
+// HelmReleases of the cache have synced: intent.ExportPlacement adds the key
+// of every HelmRelease that reads one and has none, from the chart-seeded
+// Application it renders. A failed try is logged and tried again after the
+// wait, which doubles from first up to maxWait, until it succeeds. It returns
+// nil then; the error at once when no new try can change it (a refusal before
+// any call to Git); and ctx.Err() when ctx ends first.
+func (a *applicationIntent) exportPlacement(ctx context.Context, first, maxWait time.Duration) error {
+	if !cache.WaitForCacheSync(ctx.Done(), a.platformSynced) {
+		return ctx.Err()
+	}
+	for wait := first; ; {
+		d, err := a.deps()
+		var apps, releases []*unstructured.Unstructured
+		if err == nil {
+			apps, err = a.list(d.ClusterID, "application")
+		}
+		if err == nil {
+			releases, err = a.list(d.ClusterID, "helmrelease")
+		}
+		var added []string
+		if err == nil {
+			added, err = intent.ExportPlacement(ctx, d, apps, releases)
+		}
+		if err == nil {
+			a.log.Info("platform placement: every HelmRelease that reads it has its key in Git", "path", intent.PlacementPath(d.FQDN), "added", added)
+			return nil
+		}
+		if errors.Is(err, intent.ErrInvalid) || errors.Is(err, gitwrite.ErrInvalid) || errors.Is(err, gitwrite.ErrForbiddenPath) {
+			a.log.Error("platform placement: it cannot be committed; the slots render their seed or the live Application", "err", err)
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		a.log.Warn("platform placement: not exported yet; trying again", "wait", wait.String(), "err", err)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return ctx.Err()
+		case <-t.C:
+		}
+		if wait *= 2; wait > maxWait {
+			wait = maxWait
+		}
 	}
 }
 
@@ -106,6 +175,13 @@ func (a *applicationIntent) cacheSynced() bool {
 		}
 	}
 	return true
+}
+
+// platformSynced is cacheSynced with the HelmReleases synced too: the platform
+// placement reads which of them read it.
+func (a *applicationIntent) platformSynced() bool {
+	d, err := a.deps()
+	return err == nil && a.cacheSynced() && a.synced(d.ClusterID, "helmrelease")
 }
 
 func (a *applicationIntent) isAdopted(org string) bool {
