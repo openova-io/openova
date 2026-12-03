@@ -65,7 +65,8 @@
 //	       nodes: a template whose name starts with cloudinit or cloud-init and
 //	       ends in .tftpl, .tpl, .yaml or .yml, and every Terraform file (.tf),
 //	       whose here-documents templatefile() puts into that cloud-init
-//	image  a file whose name starts with Containerfile or Dockerfile
+//	image  a file whose name starts with Containerfile or Dockerfile, other than
+//	       one under notShippedImage.dir (the CI runner's image: see its reason)
 //
 // The kinds of place. A line that starts with # (a comment) and a Go template
 // comment {{/* */}} hold none. Lines that end in a backslash are read as one
@@ -565,10 +566,22 @@ func countLines(text []byte) int {
 	return n
 }
 
+// notShippedImage is the one folder whose container files build an image that is neither
+// shipped nor run on a Sovereign, with the reason: its files are in no scope.
+var notShippedImage = struct{ dir, reason string }{
+	dir: "scripts/ci-runner/image/",
+	reason: "the image the repository's own CI runner runs light jobs in: it stands in for GitHub's runner image, " +
+		"which carried PyYAML for the repository's existing Python scripts (plan.py and the others); installing that " +
+		"library there adds no Python code and no Python to a Sovereign (ruling on pull request 9492)",
+}
+
 // scopeOf names the scope of a path, or "" when the path is not read for places.
 func scopeOf(p string, charts map[string]bool) string {
 	name := path.Base(p)
 	if strings.HasPrefix(name, "Containerfile") || strings.HasPrefix(name, "Dockerfile") {
+		if strings.HasPrefix(p, notShippedImage.dir) {
+			return ""
+		}
 		return scopeImage
 	}
 	if strings.HasPrefix(p, "infra/providers/") && (cloudInitName.MatchString(name) || strings.HasSuffix(name, ".tf")) {
