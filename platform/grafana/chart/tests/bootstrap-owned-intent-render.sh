@@ -1,18 +1,19 @@
 #!/usr/bin/env bash
-# bootstrapOwned.intent render gate for the chart-seeded Application (CTL-172).
+# bootstrapOwned.intent render gate for the chart-seeded Application (CTL-172,
+# CTL-176).
 #
 # templates/application-cr.yaml takes spec.placement and spec.regions, each
 # field on its own, from the first of:
 #   1. bootstrapOwned.intent.<field>, when it is set and not empty: the
 #      placement committed to Git, which the slot passes in (CTL-174);
-#   2. the live Application that the template reads back with `lookup`;
-#   3. the seed.
-# With intent unset the render is what it was before CTL-172.
+#   2. the seed.
+# The chart never reads the live Application back (CTL-176): no template of
+# the chart calls `lookup` for the kind Application, and
+# templates/application-cr.yaml calls `lookup` for nothing at all.
 #
-# `helm template` has no cluster, so `lookup` finds nothing there. The cases
-# marked (live) render a copy of the chart in which the `lookup` call is
-# replaced by a fixed live Application with placement {mode: live-mode} and
-# regions [live-region], which proves the order against a live object.
+# `helm template` has no cluster, so no render can show that a live object is
+# ignored: case [0] reads the templates for the call instead, and the render
+# cases show the two sources that remain.
 #
 # No yq: the two fields are read with grep from a one-document render.
 #
@@ -29,8 +30,6 @@ SEED_PLACEMENT='singleton'
 ENABLE=(--set bootstrapOwned.enabled=true)
 SHOW=(--show-only templates/application-cr.yaml --api-versions apps.openova.io/v1)
 SEED_REGIONS='["platform-bootstrap-owned-host"]'
-LIVE_REGIONS='["live-region"]'
-LIVE_PLACEMENT='{"mode":"live-mode"}'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -39,24 +38,32 @@ if grep -q '^dependencies:' "$CHART_DIR/Chart.yaml" && [ -z "$(ls -A "$CHART_DIR
   helm dependency build "$CHART_DIR" > /dev/null
 fi
 
-# The copy of the chart whose lookup returns the fixed live Application.
-cp -R "$CHART_DIR" "$TMP/live-chart"
-TPL="$TMP/live-chart/templates/application-cr.yaml"
-LOOKUP_RE='lookup "apps\.openova\.io/v1" "Application" [^}]*'
-LIVE_OBJ='dict "spec" (dict "placement" (dict "mode" "live-mode") "regions" (list "live-region")) '
-if [ "$(grep -cE "$LOOKUP_RE" "$TPL")" != 1 ]; then
-  fail "templates/application-cr.yaml does not read the live Application back exactly once; this test must change with it"
-fi
-sed -i -E "s#${LOOKUP_RE}#${LIVE_OBJ}#" "$TPL"
-if grep -qE "$LOOKUP_RE" "$TPL"; then
-  fail "the lookup in the copy of the chart was not replaced"
-fi
+echo "[0] no template reads the live Application back"
+TPL="$CHART_DIR/templates/application-cr.yaml"
+[ -f "$TPL" ] || fail "templates/application-cr.yaml is missing"
+# The call to read an Application, with any spacing between its words.
+LOOKUP_APP_RE='lookup[[:space:]]+"apps\.openova\.io/v1"[[:space:]]+"Application"'
+rc=0
+grep -rlE "$LOOKUP_APP_RE" "$CHART_DIR/templates" > "$TMP/lookup-app.txt" || rc=$?
+case "$rc" in
+  0) cat "$TMP/lookup-app.txt" >&2; fail "a template of the chart reads the live Application back with lookup" ;;
+  1) ;;
+  *) fail "grep could not read $CHART_DIR/templates (exit $rc)" ;;
+esac
+rc=0
+grep -nw 'lookup' "$TPL" > "$TMP/lookup-any.txt" || rc=$?
+case "$rc" in
+  0) cat "$TMP/lookup-any.txt" >&2; fail "templates/application-cr.yaml calls lookup" ;;
+  1) ;;
+  *) fail "grep could not read $TPL (exit $rc)" ;;
+esac
+echo "ok: no lookup"
 
-# render NAME CHART [HELM ARGS...]: the Application alone, into $TMP/NAME.yaml
+# render NAME [HELM ARGS...]: the Application alone, into $TMP/NAME.yaml
 render() {
-  local name=$1 chart=$2
-  shift 2
-  if ! helm template rel "$chart" "${ENABLE[@]}" "${SHOW[@]}" "$@" > "$TMP/$name.yaml" 2> "$TMP/$name.err"; then
+  local name=$1
+  shift
+  if ! helm template rel "$CHART_DIR" "${ENABLE[@]}" "${SHOW[@]}" "$@" > "$TMP/$name.yaml" 2> "$TMP/$name.err"; then
     cat "$TMP/$name.err" >&2
     fail "$name: the render failed"
   fi
@@ -73,39 +80,35 @@ expect() {
 }
 
 printf '%s\n' 'bootstrapOwned:' '  intent:' '    placement: {mode: active-active}' \
-  '    regions: [region-a, region-b]' > "$TMP/both.yaml"
-printf '%s\n' 'bootstrapOwned:' '  intent:' '    placement: active-passive' > "$TMP/placement.yaml"
-printf '%s\n' 'bootstrapOwned:' '  intent:' '    regions: [region-c]' > "$TMP/regions.yaml"
-printf '%s\n' 'bootstrapOwned:' '  intent:' '    placement: ""' '    regions: []' > "$TMP/empty.yaml"
+  '    regions: [region-a, region-b]' > "$TMP/intent-both.yaml"
+printf '%s\n' 'bootstrapOwned:' '  intent:' '    placement: active-passive' > "$TMP/intent-placement.yaml"
+printf '%s\n' 'bootstrapOwned:' '  intent:' '    regions: [region-c]' > "$TMP/intent-regions.yaml"
+printf '%s\n' 'bootstrapOwned:' '  intent:' '    placement: ""' '    regions: []' > "$TMP/intent-empty.yaml"
 
-echo "[1] intent unset, no live object: the seed (unchanged)"
-render unset "$CHART_DIR"
+echo "[1] intent unset: the seed"
+render unset
 expect unset "$SEED_REGIONS" "$SEED_PLACEMENT"
 
-echo "[2] intent unset (live): the live values are carried forward (unchanged)"
-render unset-live "$TMP/live-chart"
-expect unset-live "$LIVE_REGIONS" "$LIVE_PLACEMENT"
-
-echo "[3] intent sets both fields (live): intent wins over the live values"
-render both-live "$TMP/live-chart" -f "$TMP/both.yaml"
-expect both-live '["region-a","region-b"]' '{"mode":"active-active"}'
+echo "[2] intent sets both fields: intent wins over the seed"
+render both -f "$TMP/intent-both.yaml"
+expect both '["region-a","region-b"]' '{"mode":"active-active"}'
 # Nothing but the two fields differs from the render without intent.
-if ! diff <(grep -vE '^  (regions|placement): ' "$TMP/unset-live.yaml") \
-          <(grep -vE '^  (regions|placement): ' "$TMP/both-live.yaml") > "$TMP/both.diff"; then
+if ! diff <(grep -vE '^  (regions|placement): ' "$TMP/unset.yaml") \
+          <(grep -vE '^  (regions|placement): ' "$TMP/both.yaml") > "$TMP/both.diff"; then
   cat "$TMP/both.diff" >&2
-  fail "both-live: intent changed more than spec.placement and spec.regions"
+  fail "both: intent changed more than spec.placement and spec.regions"
 fi
 
-echo "[4] intent sets placement only, as a mode string (live): each field on its own"
-render placement-live "$TMP/live-chart" -f "$TMP/placement.yaml"
-expect placement-live "$LIVE_REGIONS" '"active-passive"'
+echo "[3] intent sets placement only, as a mode string: each field on its own"
+render placement -f "$TMP/intent-placement.yaml"
+expect placement "$SEED_REGIONS" '"active-passive"'
 
-echo "[5] intent sets regions only, no live object: regions from intent, placement from the seed"
-render regions-only "$CHART_DIR" -f "$TMP/regions.yaml"
+echo "[4] intent sets regions only: regions from intent, placement from the seed"
+render regions-only -f "$TMP/intent-regions.yaml"
 expect regions-only '["region-c"]' "$SEED_PLACEMENT"
 
-echo "[6] intent fields set but empty (live): an empty field counts as unset"
-render empty-live "$TMP/live-chart" -f "$TMP/empty.yaml"
-expect empty-live "$LIVE_REGIONS" "$LIVE_PLACEMENT"
+echo "[5] intent fields set but empty: an empty field counts as unset"
+render empty -f "$TMP/intent-empty.yaml"
+expect empty "$SEED_REGIONS" "$SEED_PLACEMENT"
 
-echo "PASS: bootstrapOwned.intent takes precedence over the live Application and the seed; unset, the render is unchanged"
+echo "PASS: bootstrapOwned.intent takes precedence over the seed, and no template reads the live Application back"

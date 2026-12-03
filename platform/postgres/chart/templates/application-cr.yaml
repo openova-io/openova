@@ -52,17 +52,13 @@ renderReplicaHalf gate keeps the card primary-side; its placement reflects
 active-hotstandby so the console shows the cross-region topology.
 */ -}}
 {{- if and (ne (toString .Values.enabled) "false") .Values.bootstrapOwned.enabled (.Capabilities.APIVersions.Has "apps.openova.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) }}
-{{- /* DESIRED STATE belongs to the operator once the Application exists:
-     the Topology edit (console → Application CR + Git) owns spec.placement
-     and spec.regions. This chart only SEEDS them on first install; every
-     later render carries the live values forward, so an upgrade never
-     reverts the declared primary (hw307 2026-11-07). */}}
-{{- $live := lookup "apps.openova.io/v1" "Application" (include "bp-postgres.namespace" .) (include "bp-postgres.instanceName" .) }}
-{{- $liveSpec := dict }}
-{{- if $live }}{{ $liveSpec = (get $live "spec") | default dict }}{{ end }}
-{{- /* CTL-172: a field set (and not empty) in bootstrapOwned.intent, the
-     placement committed to Git that the slot passes in, wins over the live
-     value and over the seed. With intent unset the render is unchanged. */}}
+{{- /* The placement of this Application is the operator's DESIRED STATE and
+     lives in Git: the slot passes the committed value in as
+     bootstrapOwned.intent (its key of ConfigMap flux-system/platform-placement,
+     CTL-174), and a Topology edit commits a new value to that key. The chart
+     never reads the live Application back (CTL-176): each of spec.placement
+     and spec.regions is bootstrapOwned.intent.<field> when it is set and not
+     empty, else the seed. */}}
 {{- $intent := .Values.bootstrapOwned.intent | default dict }}
 apiVersion: apps.openova.io/v1
 kind: Application
@@ -89,8 +85,6 @@ spec:
        token satisfies old AND relaxed-new schemas, inert in both. */}}
   {{- if $intent.regions }}
   regions: {{ toJson $intent.regions }}
-  {{- else if hasKey $liveSpec "regions" }}
-  regions: {{ toJson (get $liveSpec "regions") }}
   {{- else }}
   regions: ["platform-bootstrap-owned-host"]
   {{- end }}
@@ -109,8 +103,6 @@ spec:
        AppDetail topology strip read this) now stamps canonical end-to-end. */}}
   {{- if $intent.placement }}
   placement: {{ toJson $intent.placement }}
-  {{- else if hasKey $liveSpec "placement" }}
-  placement: {{ toJson (get $liveSpec "placement") }}
   {{- else if eq (include "bp-postgres.activeHotStandby" .) "true" }}
   placement: active-hot-standby
   {{- else }}
