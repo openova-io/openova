@@ -21197,28 +21197,36 @@ packages:
   epic: NET-160
   type: test
   wave: W1a
-  size: S
+  size: M
   lane: GATE
   depends_on: [NET-131, NET-150]
-  after: [SVC-040, SVC-041]
+  after: []
   touches:
-  - platform/network-policies/audit/flows.json
   - platform/network-policies/audit/README.md
+  - platform/network-policies/audit/flows.json
   - tools/guards/cmd/summarise-audit-flows/**
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "printf '%s %s %s\\n' \"$(test -f platform/network-policies/chart/templates/baseline-default-deny.yaml && test -f platform/network-policies/chart/templates/allow/_README.tpl && echo chart || echo no-chart)\" \"$(test -e platform/network-policies/audit && echo audit || echo no-audit)\" \"$(test -e tools/guards/cmd/summarise-audit-flows && echo summariser || echo no-summariser)\""
+    expect: "chart no-audit no-summariser"
+  acceptance:
+  - id: A1
+    run: "cd tools/guards && go vet ./cmd/summarise-audit-flows/ && NO_COLOR=1 go test -count=1 ./cmd/summarise-audit-flows/"
+  - id: A2
+    run: "f=platform/network-policies/audit/README.md && test -f \"$f\" && test \"$(grep -c -x -E '\\| Train \\| .+ \\|' \"$f\")\" = 1 && test \"$(grep -c -x -E '\\| Date \\| .+ \\|' \"$f\")\" = 1 && test \"$(grep -c -x -E '\\| Region codes \\| .+ \\|' \"$f\")\" = 1 && test \"$(grep -c -F 'hubble observe --verdict AUDIT --since 25h -o jsonpb > raw-<region>-<node>.json' \"$f\")\" = 1 && test \"$(grep -c -x -F '   `cd tools/guards && go run ./cmd/summarise-audit-flows -namespaces running.txt -out ../../platform/network-policies/audit/flows.json raw-*.json`' \"$f\")\" = 1 && for r in '| 1 observability and scanners | NET-162 |' '| 2 platform services | NET-163 |' '| 3 identity, data and edge helpers | NET-164 |' '| 4 kernel | NET-165 |'; do test \"$(grep -c -F \"$r\" \"$f\")\" = 1 || exit 1; done"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && cd tools/guards && go build -o \"$d/summarise\" ./cmd/summarise-audit-flows && printf '%s\\n' '{\"flow\":{\"time\":\"2026-12-01T10:00:00Z\",\"verdict\":\"AUDIT\",\"traffic_direction\":\"EGRESS\",\"l4\":{\"TCP\":{\"destination_port\":3100}},\"source\":{\"namespace\":\"alloy\",\"labels\":[\"k8s:app=collector\"]},\"destination\":{\"namespace\":\"loki\"}}}' '{\"flow\":{\"time\":\"2026-12-02T10:00:00Z\",\"verdict\":\"AUDIT\",\"traffic_direction\":\"EGRESS\",\"l4\":{\"TCP\":{\"destination_port\":3100}},\"source\":{\"namespace\":\"alloy\",\"labels\":[\"k8s:app=collector\"]},\"destination\":{\"namespace\":\"loki\"}}}' > \"$d/raw-a-w1.json\" && printf 'alloy\\nloki\\n' > \"$d/ns\" && printf 'alloy\\nloki\\ngrafana\\n' > \"$d/ns-more\" && \"$d/summarise\" -namespaces \"$d/ns\" -out \"$d/flows.json\" \"$d/raw-a-w1.json\" > \"$d/out\" && test \"$(grep -c -x -F '  {\"source\":\"alloy\",\"sourceKind\":\"namespace\",\"sourceApp\":\"collector\",\"direction\":\"egress\",\"destination\":\"loki\",\"destinationKind\":\"namespace\",\"port\":3100,\"protocol\":\"TCP\",\"count\":2}' \"$d/flows.json\")\" = 1 && test \"$(grep -c '' \"$d/flows.json\")\" = 3 && r=0 && { \"$d/summarise\" -namespaces \"$d/ns-more\" -out \"$d/refused.json\" \"$d/raw-a-w1.json\" > \"$d/out2\" 2> \"$d/err2\" || r=$?; } && test \"$r\" = 1 && test ! -e \"$d/refused.json\" && test \"$(grep -c -x -F 'summarise-audit-flows: namespace: no row has grafana as its source or destination' \"$d/err2\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 24-hour audit-mode run on the gate environment and a summarised flow report per namespace
+  delivers: tools/guards/cmd/summarise-audit-flows condenses the policy-audit flows that hubble observe --verdict AUDIT -o jsonpb prints in each Cilium agent, one capture per node, into platform/network-policies/audit/flows.json, one row per source, source app, direction, destination, port and protocol with a count, and writes nothing when a capture spans less than 24 hours, reports lost events or a node that was not connected, holds no flow, or leaves a running namespace without a row; platform/network-policies/audit/README.md holds the procedure of the 24-hour audit run, the namespaces of the four rings and its run record.
 - id: NET-162
   title: Allow rules and enforcement, ring 1 (observability and scanners)
   area: NET
