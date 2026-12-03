@@ -17,14 +17,9 @@
 # Secret from the same namespace (Flux v2 SecretReference contract).
 
 ---
-# Host namespace for the gitea host-bridge Secret (gitea-oauth-source-credentials).
-# #3642 re-homed gitea into the mgmt vCluster, but its host-MINTED SSO Secret
-# still lands in this HOST `gitea` namespace (the raw ExternalSecret below targets
-# it). Flux applies Namespace kinds before namespaced resources, so declaring it
-# here guarantees it exists in the first pass — without it the ExternalSecret
-# dry-run fails `namespaces "gitea" not found`, which fails the ENTIRE bootstrap-kit
-# reconcile (0 HRs → fresh-prov wedge). grafana/newapi already declare theirs;
-# gitea/harbor were missed in the #3642 relocation (caught live on hw161, Refs #3804).
+# Host namespace `gitea`, the release's target namespace. Flux applies Namespace
+# kinds before namespaced resources, so declaring it here guarantees it exists in
+# the first pass (Refs #3804).
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -95,6 +90,12 @@ spec:
     # follower region keeps its Git database when the writer region is lost.
     # The edge stays so the kit order of the slots is unchanged.
     - name: bp-postgres-shared
+      namespace: flux-system
+    # SEC-342: the chart renders SecretProviderClass gitea-sso, a kind of the
+    # Secrets Store CSI driver, and the sign-on reconciler mounts its client
+    # id and secret through it from bp-openbao, on which the driver depends.
+    # No cycle: slot 15b waits only for bp-openbao.
+    - name: bp-secrets-store-csi
       namespace: flux-system
   chart:
     spec:
@@ -254,12 +255,20 @@ spec:
     # chart values short-circuits the configure-oauth Job; the envsubst
     # below makes SSO work zero-touch on every fresh Sovereign.
     sso:
-      externalSecret:
-        enabled: true  # #4291 DE-VCLUSTER — gitea renders its OWN SSO ExternalSecret natively in host ns `gitea` (host ESO reconciles it; was suppressed by the #3642 host-bridge)
       # sso.enabled STAYS true so the sso-configure Deployment seeds the
       # `openova-sso` login_source DB row (kubectl-exec into the live gitea Pod).
       enabled: true
       sovereignFqdn: ${SOVEREIGN_FQDN}
+      # SEC-342: the sign-on reconciler mounts the client id and secret as
+      # files from mounted/data/gitea/shared/sso-oidc/e1 (SecretProviderClass
+      # gitea-sso). mountedCopy tells bp-sso-bridge to write the client bundle
+      # there as well as to OpenBao `sso/gitea`, with its write-only producer
+      # identity of bp-openbao. skipExternalSecret keeps bp-sso-bridge from
+      # applying its raw-key ExternalSecret, whose Secret
+      # gitea-sso-oidc-credentials would hold the client secret in this
+      # namespace again.
+      mountedCopy: true
+      skipExternalSecret: true
     # G87 #2634 (2026-06-01): multi-region Sovereigns default CNPG
     # instances to 2 so the operator spreads across regions via
     # topology.kubernetes.io/region antiAffinity. Single-region falls
