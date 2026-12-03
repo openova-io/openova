@@ -1,0 +1,51 @@
+# First boot of a managed cluster of class cce-standard-vpc (ADR-0037 MC1 to
+# MC4, NET-324): the cluster of the reference cloud's managed Kubernetes
+# service that infra/providers/huawei/managed_cluster.tf creates (NET-323),
+# whose class file is infra/providers/huawei/cluster-classes/cce-standard-vpc.yaml.
+#
+# The Flux Kustomization that applies this folder on the managed cluster
+# installs the platform's Cilium through the HelmRelease bp-cilium of the
+# reference class's kit slot, so Flux installs, upgrades and owns the Helm
+# release cilium of kube-system (MC2). Nothing installs Cilium before Flux on
+# this class: the service's own network plug-in carries the Pods of Flux until
+# the Cilium agent of each node replaces the service's CNI file with its own.
+# The service's node agent keeps running (MC2); kube-proxy stays as the
+# service runs it, beside Cilium's replacement (ADR-0037, Consequences).
+#
+#   - The release takes every value of the slot, clusters/_template/bootstrap-kit/01-cilium.yaml,
+#     and of platform/cilium/chart/values.yaml, except the fields MC1 names
+#     (cilium-values.yaml).
+#   - Its dependency bp-gateway-api, the Gateway API CRDs that Cilium's operator
+#     reads at start, comes from its slot unchanged.
+#   - The Gateway cilium-gateway of the Cilium slot is left out: it is the
+#     public entry of a Sovereign, the public entry of a managed cluster is
+#     NET-325's, and its kind exists only once bp-gateway-api has installed
+#     the CRDs, so it cannot be applied in the same pass as that release.
+#   - pod-range-copier.yaml: the pod range of each node (MC3).
+#   - pre-cilium-pod-restart.yaml: the one restart of the Pods that started
+#     before Cilium (MC4).
+#
+# Flux substitutes, from the variables of the managed cluster:
+#   CILIUM_NATIVE_ROUTING_CIDR  the cluster's pod range (output managed_cluster.pod_cidr)
+#   CILIUM_K8S_SERVICE_HOST     the internal address of the cluster's API server
+#   SOVEREIGN_FQDN, CLUSTER_MESH_NAME  as for the reference class: the chart
+#                               does not render without a cluster name
+# and the other variables of the slot, or their defaults. The tests
+# TestManagedCilium_* in tests/e2e/bootstrap-kit build this folder with the
+# kustomize API of the pinned Flux and run the two scripts.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../../bootstrap-kit/01a-gateway-api.yaml
+  - ../../../../bootstrap-kit/01-cilium.yaml
+  - pod-range-copier.yaml
+  - pre-cilium-pod-restart.yaml
+patches:
+  - path: cilium-values.yaml
+  - patch: |-
+      apiVersion: gateway.networking.k8s.io/v1
+      kind: Gateway
+      metadata:
+        name: cilium-gateway
+        namespace: kube-system
+      $patch: delete

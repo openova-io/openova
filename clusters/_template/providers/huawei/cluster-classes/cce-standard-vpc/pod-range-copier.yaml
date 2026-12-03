@@ -1,0 +1,267 @@
+# The pod range copier of class cce-standard-vpc (ADR-0037 MC3, NET-324).
+#
+# The managed Kubernetes service leaves Node.spec.podCIDR empty and keeps each
+# node's /24 in the annotation yangtse.io/vpc-router-node-allocated-subnets of
+# its NodeNetworkConfig, which carries the node's name. Cilium (ipam.mode
+# kubernetes) starts on a node only once its podCIDR is set. The copier copies
+# the /24 into Node.spec.podCIDR and Node.spec.podCIDRs of a node whose
+# podCIDR is empty, so that a node added by scale-out joins with no hand step
+# (lab test NET-290, docs/ledger/plan/spikes/NET-290.md).
+#
+#   - It never changes a podCIDR that is set: it reads the node first and
+#     copies only into an empty field, and the API server refuses any other
+#     change of the field.
+#   - It copies only one range that is a /24 inside the cluster's pod range
+#     (POD_RANGE, the substitute CILIUM_NATIVE_ROUTING_CIDR). An annotation
+#     with no range, with more than one, or with one outside the pod range is
+#     named in the log and nothing is copied: the node's Cilium agent then
+#     stays not Ready, which the conformance probe sees.
+#   - It runs in the host network, so it needs no pod network: it runs before
+#     Cilium does, and while the service's plug-in is replaced.
+#   - It learns from watches, not by polling: container `nodes` watches the
+#     Nodes and container `ranges` the NodeNetworkConfigs, so a range is
+#     copied whichever of the two appears last. Each event names one node.
+#     When the watch ends, or a call fails, the container ends and its
+#     restart lists every object again, which copies whatever was missed.
+#
+# It stays until the service sets Node.spec.podCIDR itself (MC3).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pod-range-copier
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pod-range-copier
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pod-range-copier
+  labels:
+    catalyst.openova.io/component: pod-range-copier
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["crd.yangtse.cni"]
+    resources: ["nodenetworkconfigs"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pod-range-copier
+  labels:
+    catalyst.openova.io/component: pod-range-copier
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pod-range-copier
+subjects:
+  - kind: ServiceAccount
+    name: pod-range-copier
+    namespace: kube-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pod-range-copier
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pod-range-copier
+  annotations:
+    # The script is shell: Flux must not read its ${...} as substitutes.
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  copy.sh: |
+    #!/bin/sh
+    # copy.sh nodes|ranges: watches the Nodes or the NodeNetworkConfigs and,
+    # for the node each event names, copies its range (see the ConfigMap's
+    # comment). Exit 2: a wrong argument or POD_RANGE. Exit 1: a call failed.
+    set -u
+    NNC=nodenetworkconfigs.crd.yangtse.cni
+    KEY='yangtse\.io/vpc-router-node-allocated-subnets'
+    POD_RANGE=${POD_RANGE:-}
+
+    say() { echo "pod-range-copier: $*"; }
+
+    # fits CIDR RANGE: exit 0 when CIDR is a /24 whose last octet is 0 and
+    # which lies inside RANGE, a range of prefix 0 to 24 whose host part is 0.
+    fits() {
+      awk -v c="$1" -v r="$2" '
+        function ip(s,   p, i) {
+          if (split(s, p, ".") != 4) return -1
+          for (i = 1; i <= 4; i++) if (p[i] !~ /^[0-9]+$/ || p[i] + 0 > 255) return -1
+          return ((p[1] * 256 + p[2]) * 256 + p[3]) * 256 + p[4]
+        }
+        BEGIN {
+          if (split(c, a, "/") != 2 || a[2] != "24") exit 1
+          if (split(r, b, "/") != 2 || b[2] !~ /^[0-9]+$/ || b[2] + 0 > 24) exit 1
+          x = ip(a[1]); y = ip(b[1]); size = 1
+          for (i = b[2] + 0; i < 32; i++) size *= 2
+          if (x < 0 || y < 0 || x - int(x / 256) * 256 != 0 || y - int(y / size) * size != 0) exit 1
+          exit !(x >= y && x + 256 <= y + size)
+        }'
+    }
+
+    # copy_one NODE: exit 0 when the node's range is set, copied or not
+    # known yet; exit 1 when a call to the API server failed.
+    copy_one() {
+      node=$1
+      got=$(kubectl get node "$node" --ignore-not-found -o 'jsonpath={.metadata.name}{"|"}{.spec.podCIDR}') || return 1
+      if [ -z "$got" ]; then
+        say "node $node is not registered yet: its range is copied when it registers"
+        return 0
+      fi
+      if [ "$got" != "$node|" ]; then
+        return 0
+      fi
+      value=$(kubectl get "$NNC" "$node" --ignore-not-found -o "jsonpath={.metadata.annotations.$KEY}") || return 1
+      if [ -z "$value" ]; then
+        say "node $node: its NodeNetworkConfig holds no range yet"
+        return 0
+      fi
+      ranges=$(printf '%s\n' "$value" | grep -o -E '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+')
+      count=$(printf '%s\n' "$ranges" | grep -c .)
+      if [ "$count" != 1 ]; then
+        say "node $node: the annotation holds $count ranges, not one ($value): nothing copied"
+        return 0
+      fi
+      if ! fits "$ranges" "$POD_RANGE"; then
+        say "node $node: $ranges is not a /24 inside the pod range $POD_RANGE: nothing copied"
+        return 0
+      fi
+      kubectl patch node "$node" --type=merge --field-manager=pod-range-copier \
+        -p "{\"spec\":{\"podCIDR\":\"$ranges\",\"podCIDRs\":[\"$ranges\"]}}" > /dev/null || return 1
+      say "node $node: copied $ranges"
+    }
+
+    case "${1:-}" in
+      nodes) watched=nodes ;;
+      ranges) watched=$NNC ;;
+      *)
+        echo "usage: copy.sh nodes|ranges" >&2
+        exit 2
+        ;;
+    esac
+    if ! fits "${POD_RANGE%/*}/24" "$POD_RANGE"; then
+      echo "pod-range-copier: POD_RANGE '$POD_RANGE' is not a range of prefix 0 to 24: nothing is copied" >&2
+      exit 2
+    fi
+
+    # The watch writes into a pipe of this container's work folder, so that
+    # the script knows its process and can end it when a call fails.
+    events="$WORK/events-$1"
+    rm -f "$events"
+    mkfifo "$events" || exit 2
+    kubectl get "$watched" --watch -o 'jsonpath={.metadata.name}{"\n"}' > "$events" &
+    watcher=$!
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      if ! copy_one "$name"; then
+        say "a call for node $name failed: the watch of $watched ends and the restart lists every object again"
+        kill "$watcher" 2> /dev/null
+        wait "$watcher"
+        exit 1
+      fi
+    done < "$events"
+    wait "$watcher"
+    rc=$?
+    say "the watch of $watched ended (exit $rc): the restart lists every object again"
+    exit "$rc"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pod-range-copier
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pod-range-copier
+spec:
+  replicas: 1
+  # One copier at a time: a rollout ends the old Pod before the new starts.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      catalyst.openova.io/component: pod-range-copier
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/component: pod-range-copier
+    spec:
+      serviceAccountName: pod-range-copier
+      hostNetwork: true
+      priorityClassName: system-cluster-critical
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: nodes
+          # The kubectl image of the kit's Jobs, through the Harbor proxy.
+          image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/copy.sh", "nodes"]
+          env:
+            - name: POD_RANGE
+              value: "${CILIUM_NATIVE_ROUTING_CIDR}"
+            - name: WORK
+              value: /work
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: work
+              mountPath: /work
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          terminationMessagePolicy: FallbackToLogsOnError
+        - name: ranges
+          image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/copy.sh", "ranges"]
+          env:
+            - name: POD_RANGE
+              value: "${CILIUM_NATIVE_ROUTING_CIDR}"
+            - name: WORK
+              value: /work
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: work
+              mountPath: /work
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          terminationMessagePolicy: FallbackToLogsOnError
+      volumes:
+        - name: scripts
+          configMap:
+            name: pod-range-copier
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi

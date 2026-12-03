@@ -1,0 +1,198 @@
+# The one restart of the Pods that started before Cilium, on class
+# cce-standard-vpc (ADR-0037 MC4, NET-324).
+#
+# A Pod that started on the service's own network plug-in keeps the service's
+# interfaces after Cilium has replaced the plug-in's CNI file, and breaks once
+# the node's routes change (lab test NET-290: two Flux controllers, a storage
+# controller and the service's CoreDNS, labelled k8s-app=coredns, which
+# Cilium's operator does not restart). Cilium's operator setting is not
+# widened for this (MC4).
+#
+# When the Cilium agents of all nodes are Ready (rollout status of DaemonSet
+# kube-system/cilium), restart.sh deletes, once, every Pod that
+#   - runs outside the host network,
+#   - is Running and was created before that moment, and
+#   - is not a Cilium endpoint (no CiliumEndpoint of its namespace and name),
+# so that its owner starts it again on Cilium. A Pod that no controller starts
+# again (no owner, or a static Pod, owned by its Node) is named in the log and
+# not deleted: deleting it would remove it. The Pods are listed before the
+# endpoints, so the endpoint of a Pod that Cilium set up while the Pods were
+# listed is in the list of endpoints.
+#
+# The Job runs once: it has no time to live, so Flux finds it complete and
+# does not create it again. Its retries (backoffLimit) cover a DaemonSet that
+# the HelmRelease has not created yet and a failed call; no loop polls.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pre-cilium-pod-restart
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pre-cilium-pod-restart
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "delete"]
+  - apiGroups: ["cilium.io"]
+    resources: ["ciliumendpoints"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pre-cilium-pod-restart
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pre-cilium-pod-restart
+subjects:
+  - kind: ServiceAccount
+    name: pre-cilium-pod-restart
+    namespace: kube-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pre-cilium-pod-restart
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pre-cilium-pod-restart
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pre-cilium-pod-restart
+subjects:
+  - kind: ServiceAccount
+    name: pre-cilium-pod-restart
+    namespace: kube-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pre-cilium-pod-restart
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+  annotations:
+    # The script is shell: Flux must not read its ${...} as substitutes.
+    kustomize.toolkit.fluxcd.io/substitute: disabled
+data:
+  restart.sh: |
+    #!/bin/sh
+    # restart.sh: the one restart of the Pods that started before Cilium (see
+    # the ConfigMap's comment). Exit 1: the agents are not all Ready or a call
+    # failed; the Job's next attempt starts again.
+    set -u
+    say() { echo "pre-cilium-pod-restart: $*"; }
+
+    if ! kubectl -n kube-system rollout status daemonset/cilium --timeout=30m; then
+      say "the Cilium agents are not all Ready: nothing restarted"
+      exit 1
+    fi
+    since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    kubectl get pods -A -o 'jsonpath={range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.hostNetwork}{"\t"}{.status.phase}{"\t"}{.metadata.creationTimestamp}{"\t"}{.metadata.ownerReferences[*].kind}{"\n"}{end}' > "$WORK/pods" || exit 1
+    kubectl get ciliumendpoints.cilium.io -A -o 'jsonpath={range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\n"}{end}' > "$WORK/endpoints" || exit 1
+    awk -F '\t' -v since="$since" -v endpoints="$WORK/endpoints" '
+      FILENAME == endpoints { cep[$1 "\t" $2] = 1; next }
+      $3 == "true" || $4 != "Running" || $5 >= since || (($1 "\t" $2) in cep) { next }
+      { print $1 "\t" $2 "\t" $6 }' "$WORK/endpoints" "$WORK/pods" > "$WORK/stale" || exit 1
+
+    restarted=0
+    kept=0
+    tab=$(printf '\t')
+    while IFS="$tab" read -r ns name owner; do
+      if [ -z "$owner" ] || [ "$owner" = Node ]; then
+        say "$ns/$name started before Cilium and no controller starts it again: not restarted"
+        kept=$((kept + 1))
+        continue
+      fi
+      kubectl -n "$ns" delete pod "$name" --ignore-not-found --wait=false || exit 1
+      restarted=$((restarted + 1))
+    done < "$WORK/stale"
+    say "restarted $restarted Pods that started before Cilium; left $kept that no controller starts again"
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: pre-cilium-pod-restart
+  namespace: kube-system
+  labels:
+    catalyst.openova.io/component: pre-cilium-pod-restart
+spec:
+  backoffLimit: 10
+  activeDeadlineSeconds: 7200
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/component: pre-cilium-pod-restart
+    spec:
+      serviceAccountName: pre-cilium-pod-restart
+      restartPolicy: Never
+      # The host network: the Job's own Pod is no Pod of the service's
+      # plug-in, so it is never one it restarts.
+      hostNetwork: true
+      priorityClassName: system-cluster-critical
+      tolerations:
+        - operator: Exists
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: restart
+          # The kubectl image of the kit's Jobs, through the Harbor proxy.
+          image: harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/sh", "/scripts/restart.sh"]
+          env:
+            - name: WORK
+              value: /work
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: work
+              mountPath: /work
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          terminationMessagePolicy: FallbackToLogsOnError
+      volumes:
+        - name: scripts
+          configMap:
+            name: pre-cilium-pod-restart
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
