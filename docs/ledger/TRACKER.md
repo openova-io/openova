@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T17:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T17:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -317,6 +317,7 @@ flowchart LR
 | 2026-12-03T14:30 | [#9523](https://github.com/openova-io/openova/pull/9523) | #7087 | docs(ledger): plan update |
 | 2026-12-03T14:51 | [#9522](https://github.com/openova-io/openova/pull/9522) | #9521 | refactor(api): suspend, resume and overage by commit (CTL-19 |
 | 2026-12-03T14:10 | [#9520](https://github.com/openova-io/openova/pull/9520) | #7087 | docs(ledger): plan update |
+| 2026-12-03T17:06 | [#9519](https://github.com/openova-io/openova/pull/9519) | #9497 | refactor(api): platform placement is committed, not patched  |
 | 2026-12-03T13:40 | [#9518](https://github.com/openova-io/openova/pull/9518) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:19 | [#9516](https://github.com/openova-io/openova/pull/9516) | #9502 | refactor(harbor): the sign-on configurer and the setup Jobs  |
 | 2026-12-03T13:04 | [#9514](https://github.com/openova-io/openova/pull/9514) | #9513 | refactor(api): ad-hoc schedules come from Git (CTL-224) |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T15:46 | [#9482](https://github.com/openova-io/openova/pull/9482) | #9477 | feat(compliance): framework mappings, native benchmarks and  |
 | 2026-12-02T09:50 | [#9479](https://github.com/openova-io/openova/pull/9479) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
-| 2026-12-03T08:28 | [#9475](https://github.com/openova-io/openova/pull/9475) | #9472 | refactor(gitea): the admin credential is a seeded value of t |
 
 ---
 
