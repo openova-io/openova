@@ -95,6 +95,7 @@ record_files:
 - clusters/_template/bootstrap-kit/kustomization.yaml
 - scripts/expected-bootstrap-deps.yaml
 - clusters/_template/bootstrap-kit/placement.yaml
+- core/controllers/pkg/upstream/contract/c5-kit-keys.txt
 epics:
 - id: FND-010
   title: Release train rails
