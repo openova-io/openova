@@ -1,0 +1,17 @@
+name: if-false
+on: push
+jobs:
+  lone:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo lone ran
+  gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo gate ran
+  after:
+    needs: gate
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo after ran

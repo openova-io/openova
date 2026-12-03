@@ -268,10 +268,14 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
 # workflows have ended, and again when the install has.
 excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
   ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+# A context two workflows share (a job of the same name in each) is written once more from the
+# run's results first: a part that ran on another machine was not known to the other's watcher.
 [ ! -e "$run/stopped" ] || exit 143
+ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
 ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
+ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
 ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
 
 # 6. The results of this run's workflows.

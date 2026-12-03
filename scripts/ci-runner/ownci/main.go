@@ -34,6 +34,8 @@ func main() {
 		err = runStatus(os.Args[2:])
 	case "gate":
 		err = runGate(os.Args[2:])
+	case "restate":
+		err = runRestate(os.Args[2:])
 	case "supersede":
 		err = runSupersede(os.Args[2:])
 	case "match":

@@ -1,0 +1,161 @@
+{"level":"debug","msg":"Handling container host and socket","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Defaulting container socket to DOCKER_HOST","time":"2026-12-04T04:28:50+08:00"}
+{"level":"info","msg":"Using docker host 'unix:///var/run/docker.sock', and daemon socket 'unix:///var/run/docker.sock'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading environment from /tmp/tmp.iERs7JBBUJ/.env","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading action inputs from /tmp/tmp.iERs7JBBUJ/.input","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading secrets from /tmp/tmp.iERs7JBBUJ/.secrets","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading vars from /tmp/tmp.iERs7JBBUJ/.vars","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Evaluated matrix inclusions: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading workflow '/tmp/tmp.iERs7JBBUJ/.github/workflows/needs-failed.yaml'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Reading workflow '/tmp/tmp.iERs7JBBUJ/.github/workflows/needs-failed.yaml'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Using first passed in arguments event for filtering: push","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Preparing plan for a event: push","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Using first passed in arguments event: push","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Planning jobs for event: push","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","module":"artifactcache","msg":"gc: 2026-12-04 04:28:50.694382044 +0800 CST m=+0.010840763","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Plan Stages: [0x1449785349c0 0x1449785349d8]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Stages Runs: [build]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Name: build","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.RawNeeds: {0 0    \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.RawRunsOn: {8 0 !!str ubuntu-latest  \u003cnil\u003e []    5 14}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Env: {0 0    \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Conditional GET for notices etag=f71f65a7-cb95-4f0e-8362-c2766699bae8","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.If: {0 0  success()  \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Steps: fails","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.TimeoutMinutes: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Services: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Strategy: \u003cnil\u003e","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.RawContainer: {0 0    \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Defaults.Run.Shell: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Defaults.Run.WorkingDirectory: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Outputs: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Uses: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.With: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Result: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Empty Strategy, matrixes=[map[]]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job Matrices: [map[]]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Runner Matrices: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Final matrix after applying user inclusions '[map[]]'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading revision from git directory","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"using github ref: refs/heads/main","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Detected CPUs: 16","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"PlanExecutor concurrency: 16","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Detected CPUs: 16","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"evaluating expression 'success()'","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"expression 'success()' evaluated to 'true'","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"info","matrix":{},"msg":"⭐ Run Set up job","step":"Set up job","stepid":["--setup-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"info","matrix":{},"msg":"  ✅  Success - Set up job","step":"Set up job","stepResult":"success","stepid":["--setup-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"setupEnv =\u003e map[ACT:true ACTIONS_CACHE_URL:http://10.20.1.19:42331/75391737e77ce82d135a12ab32283377/ CI:true DBUS_SESSION_BUS_ADDRESS:unix:path=/run/user/0/bus DOCKER_HOST:unix:///var/run/docker.sock GITHUB_ACTION:0 GITHUB_ACTIONS:true GITHUB_ACTION_PATH: GITHUB_ACTION_REF: GITHUB_ACTION_REPOSITORY: GITHUB_ACTOR:nektos/act GITHUB_API_URL:https://api.github.com GITHUB_BASE_REF: GITHUB_EVENT_NAME:push GITHUB_EVENT_PATH:/tmp/tmp.iERs7JBBUJ/home/.cache/act/db69e45a7a13571d/act/workflow/event.json GITHUB_GRAPHQL_URL:https://api.github.com/graphql GITHUB_HEAD_REF: GITHUB_JOB:build GITHUB_REF:refs/heads/main GITHUB_REF_NAME:main GITHUB_REF_TYPE:branch GITHUB_REPOSITORY:nektos/act GITHUB_REPOSITORY_OWNER:nektos GITHUB_RETENTION_DAYS:0 GITHUB_RUN_ATTEMPT:1 GITHUB_RUN_ID:1 GITHUB_RUN_NUMBER:1 GITHUB_SERVER_URL:https://github.com GITHUB_SHA:38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3 GITHUB_WORKFLOW:needs-failed GITHUB_WORKSPACE:/tmp/tmp.iERs7JBBUJ/home/.cache/act/db69e45a7a13571d/hostexecutor HOME:/tmp/tmp.iERs7JBBUJ/home ImageOS:ubuntu20 LANG:en_US.UTF-8 LOGNAME:root OLDPWD:/var/lib/ci/scratch-fix PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin PWD:/tmp/tmp.iERs7JBBUJ RUNNER_ARCH:X64 RUNNER_OS:Linux RUNNER_PERFLOG:/dev/null RUNNER_TEMP:/tmp/tmp.iERs7JBBUJ/home/.cache/act/db69e45a7a13571d/tmp RUNNER_TOOL_CACHE:/tmp/tmp.iERs7JBBUJ/home/.cache/act/tool_cache RUNNER_TRACKING_ID: SHELL:/bin/bash SHLVL:1 SSH_CLIENT:212.72.24.20 48808 22 SSH_CONNECTION:212.72.24.20 48808 10.20.1.19 22 USER:root XDG_RUNTIME_DIR:/run/user/0 XDG_SESSION_CLASS:user XDG_SESSION_ID:21967 XDG_SESSION_TYPE:tty _:/usr/bin/sh]","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"evaluating expression ''","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"expression '' evaluated to 'true'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"info","matrix":{},"msg":"⭐ Run Main fails","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Wrote command \n\nexit 1\n\n to 'workflow/0.sh'","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"executionTime":3546385,"job":"needs-failed/build","jobID":"build","level":"info","matrix":{},"msg":"  ❌  Failure - Main fails [3.546385ms]","stage":"Main","step":"fails","stepID":["0"],"stepResult":"failure","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"error","matrix":{},"msg":"exit status 1","stage":"Main","step":"fails","stepID":["0"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"info","matrix":{},"msg":"⭐ Run Complete job","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Loading revision from git directory","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"using github ref: refs/heads/main","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"debug","matrix":{},"msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","step":"Complete job","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","level":"info","matrix":{},"msg":"  ✅  Success - Complete job","step":"Complete job","stepResult":"success","stepid":["--complete-job"],"time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/build","jobID":"build","jobResult":"failure","level":"info","matrix":{},"msg":"🏁  Job failed","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Stages Runs: [report]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Name: report","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.RawNeeds: {8 0 !!str build  \u003cnil\u003e []    10 12}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.RawRunsOn: {8 0 !!str ubuntu-latest  \u003cnil\u003e []    11 14}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Env: {0 0    \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.If: {0 0  success()  \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Steps: echo report ran","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.TimeoutMinutes: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Services: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Strategy: \u003cnil\u003e","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.RawContainer: {0 0    \u003cnil\u003e []    0 0}","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Defaults.Run.Shell: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Defaults.Run.WorkingDirectory: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Outputs: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Uses: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.With: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job.Result: ","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Empty Strategy, matrixes=[map[]]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Job Matrices: [map[]]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Runner Matrices: map[]","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Final matrix after applying user inclusions '[map[]]'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"unable to get git repo (githubInstance: github.com; remoteName: origin, repoPath: /tmp/tmp.iERs7JBBUJ): remote not found","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Loading revision from git directory","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"HEAD points to '38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3'","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"using github ref: refs/heads/main","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Found revision: 38a4e5da4fe3208ee2f16f4f0f0c7c6fd647d2a3","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Detected CPUs: 16","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"PlanExecutor concurrency: 16","time":"2026-12-04T04:28:50+08:00"}
+{"level":"debug","msg":"Detected CPUs: 16","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/report","jobID":"report","level":"debug","matrix":{},"msg":"evaluating expression 'success()'","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/report","jobID":"report","level":"debug","matrix":{},"msg":"expression 'success()' evaluated to 'false'","time":"2026-12-04T04:28:50+08:00"}
+{"dryrun":false,"job":"needs-failed/report","jobID":"report","jobResult":"skipped","level":"debug","matrix":{},"msg":"Skipping job 'report' due to 'success()'","time":"2026-12-04T04:28:50+08:00"}
+Error: Job 'build' failed

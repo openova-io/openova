@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -21,6 +22,16 @@ type poster struct {
 	// cancelled is set when the run was told to stop (a new head superseded it): from then on
 	// nothing is posted, and the statuses that have not ended are marked by ownci supersede.
 	cancelled atomic.Bool
+	// dryPosted keeps, in dry mode, the last state and description of each context (tests).
+	dryMu     sync.Mutex
+	dryPosted map[string]string
+}
+
+// lastPosted is the last "state: description" a dry poster wrote for a context.
+func (p *poster) lastPosted(context string) string {
+	p.dryMu.Lock()
+	defer p.dryMu.Unlock()
+	return p.dryPosted[context]
 }
 
 func newPoster(repo, sha, tokenFile string, dry bool) *poster {
@@ -40,6 +51,12 @@ func (p *poster) post(context, state, description, targetURL string) error {
 	line := fmt.Sprintf("status %s %s: %s", context, state, description)
 	if p.dry {
 		fmt.Fprintln(os.Stderr, "(not posted) "+line)
+		p.dryMu.Lock()
+		if p.dryPosted == nil {
+			p.dryPosted = map[string]string{}
+		}
+		p.dryPosted[context] = state + ": " + description
+		p.dryMu.Unlock()
 		return nil
 	}
 	tok, err := os.ReadFile(p.tokenFile)

@@ -1,0 +1,13 @@
+name: needs-failed
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: fails
+        run: exit 1
+  report:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo report ran

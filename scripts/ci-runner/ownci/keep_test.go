@@ -1,24 +1,49 @@
 package main
 
-import "testing"
+import (
+	"bufio"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
-// act runs with --verbose so that its skip decision reaches the watcher; the rest of its debug
-// log is dropped, and its errors are kept for the description of a job that did not run.
+// keep drops act's debug log but the skip line, on act's recorded output.
 func TestKeepDropsTheDebugLogButTheSkip(t *testing.T) {
-	w := &watcher{}
-	cases := map[string]bool{
-		`{"level":"debug","jobID":"a","msg":"evaluating expression"}`:                                 false,
-		`{"level":"debug","jobID":"a","jobResult":"skipped","msg":"Skipping job 'a' due to 'false'"}`: true,
-		`{"level":"info","jobID":"a","msg":"⭐ Run Main x"}`:                                           true,
-		`not json`: true,
-		`{"level":"error","msg":"Error while stop job container: context deadline exceeded"}`: true,
+	f, err := os.Open(filepath.Join("testdata", "act", "needs-failed.jsonl"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	for line, want := range cases {
-		if got := w.keep([]byte(line)); got != want {
-			t.Errorf("keep(%s) = %v, want %v", line, got, want)
+	defer func() { _ = f.Close() }()
+	w := &watcher{}
+	debug, skips, kept := 0, 0, 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	for sc.Scan() {
+		var l actLine
+		isJSON := json.Unmarshal(sc.Bytes(), &l) == nil
+		k := w.keep(sc.Bytes())
+		switch {
+		case isJSON && l.Level == "debug" && l.JobResult == "skipped":
+			skips++
+			if !k {
+				t.Errorf("dropped the skip line: %s", sc.Text())
+			}
+		case isJSON && l.Level == "debug":
+			debug++
+			if k {
+				t.Errorf("kept a debug line: %s", sc.Text())
+			}
+		default:
+			if k {
+				kept++
+			}
 		}
 	}
-	if w.actErr != "Error while stop job container: context deadline exceeded" {
-		t.Errorf("actErr = %q", w.actErr)
+	if debug == 0 || skips != 1 || kept == 0 {
+		t.Errorf("debug %d, skip lines %d, kept %d: the recording is not act's --verbose output", debug, skips, kept)
+	}
+	if w.actErr == "" {
+		t.Error("act's own last error was not kept")
 	}
 }

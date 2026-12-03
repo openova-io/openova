@@ -71,6 +71,12 @@ type entry struct {
 	result     string // success, failure, cancelled, skipped, timedout, ended; "" while it runs
 	failedStep string
 	seconds    int
+	// started: act printed this run's "⭐ Run Set up job"; errLine: act logged an error of
+	// this run (level error with its job and matrix: the error that fails it, setJobError).
+	started bool
+	errLine bool
+	// needsFailed names the jobs it needs that failed, when that is why it did not run.
+	needsFailed string
 }
 
 type watcher struct {
@@ -90,6 +96,8 @@ type watcher struct {
 	limits   map[string]time.Duration
 	timedOut string // the context of the job that ran past its limit; "" while none did
 	stopAct  func()
+	// shared maps a context two or more selected workflows share to those workflow files.
+	shared map[string][]string
 	// actErr is the last error act logged (level error or fatal): what a job that did not run
 	// is written with.
 	actErr string
@@ -242,6 +250,7 @@ func runWatch(args []string) error {
 			w.dupNames[n] = true
 		}
 	}
+	w.shared = sharedContexts(all)
 	if len(w.jobs) == 0 {
 		return fmt.Errorf("no selected job of %s in %s", *wfFile, *selPath)
 	}
@@ -370,23 +379,57 @@ func (w *watcher) checkLimits(stop chan struct{}) {
 }
 
 // keep is false for a line of act's debug log (act runs with --verbose) other than the one that
-// says act skipped a job: act logs that decision (its job-level if is false) only at debug level,
-// and it is the only evidence that a job without a run was skipped. The rest of the debug log is
-// neither kept nor read. An error act logs is kept as actErr.
+// says act skipped a job: act logs that decision only at debug level, and it is the only evidence
+// that a job without a run was skipped. The rest of the debug log is neither kept nor read. act's
+// own error (an error line of no job, or its last words "Error: ...") is kept as actErr; an error
+// of a job is that job's, and is never quoted for another.
 func (w *watcher) keep(b []byte) bool {
 	var l actLine
 	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &l) != nil {
+		if t := strings.TrimSpace(string(b)); strings.HasPrefix(t, "Error: ") {
+			w.em.Lock()
+			w.actErr = strings.TrimPrefix(t, "Error: ")
+			w.em.Unlock()
+		}
 		return true
 	}
 	switch l.Level {
 	case "debug", "trace":
 		return l.JobResult == "skipped"
 	case "error", "fatal":
-		w.em.Lock()
-		w.actErr = strings.TrimSpace(l.Msg)
-		w.em.Unlock()
+		if l.JobID == "" {
+			w.em.Lock()
+			w.actErr = strings.TrimSpace(l.Msg)
+			w.em.Unlock()
+		}
 	}
 	return true
+}
+
+// failedNeeds names the jobs j needs that did not end as success or skipped (a run of one, a
+// combination of its matrix, failed, did not end, or never had a line).
+func (w *watcher) failedNeeds(j *selJob) []string {
+	var bad []string
+	for _, n := range j.Needs {
+		if w.jobs[n] == nil {
+			continue
+		}
+		ok, any := true, false
+		for _, k := range w.order {
+			e := w.entries[k]
+			if e.job.ID != n {
+				continue
+			}
+			any = true
+			if e.result != "success" && e.result != "skipped" {
+				ok = false
+			}
+		}
+		if !ok || !any {
+			bad = append(bad, n)
+		}
+	}
+	return bad
 }
 
 // entryOf is the entry of a job, or of one combination of its matrix, made at its first line;
@@ -430,15 +473,21 @@ func (w *watcher) handle(b []byte) {
 	if j == nil {
 		return
 	}
-	// act's own decision that it skipped the job (its if is false for this event, or a job it
-	// needs did not succeed): the one evidence on which a job is written skipped.
+	// act's own decision that it skipped the job: the one evidence on which a job is written
+	// skipped. act skips a job whose needed job failed the same way (its implicit if success()
+	// is false): such a job is written error "not run, needs X which failed", never success.
 	if l.JobResult == "skipped" {
 		e := w.entryOf(j, l.Matrix, false)
 		if e.result == "" {
 			if e.log != nil {
 				_, _ = e.log.WriteString("[act] " + strings.TrimSpace(l.Msg) + "\n")
 			}
-			w.complete(e, "skipped", " (act: "+strings.TrimSpace(l.Msg)+")")
+			if bad := w.failedNeeds(j); len(bad) > 0 {
+				e.needsFailed = strings.Join(bad, ", ")
+				w.complete(e, "needsfailed", " (act: "+strings.TrimSpace(l.Msg)+")")
+			} else {
+				w.complete(e, "skipped", " (act: "+strings.TrimSpace(l.Msg)+")")
+			}
 		}
 		return
 	}
@@ -453,6 +502,12 @@ func (w *watcher) handle(b []byte) {
 		}
 		_, _ = e.log.WriteString(msg)
 	}
+	if !l.Raw && (l.Level == "error" || l.Level == "fatal") {
+		e.errLine = true
+	}
+	if !l.Raw && strings.Contains(l.Msg, "⭐ Run Set up job") {
+		e.started = true
+	}
 	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.failedStep == "" {
 		s := strings.TrimSpace(l.Msg[strings.Index(l.Msg, "❌  Failure - ")+len("❌  Failure - "):])
 		if i := strings.LastIndex(s, " ["); i > 0 {
@@ -462,11 +517,12 @@ func (w *watcher) handle(b []byte) {
 	}
 	if l.JobResult != "" && e.result == "" {
 		res := l.JobResult
-		// act keeps one result for all combinations of a matrix: a combination that succeeded
-		// after another failed reports "failure", but act's message of its end names its own
-		// outcome ("🏁  Job succeeded"). Only that message makes such a combination a success;
-		// a combination act ended as failed is a failure whatever its log lacks.
-		if len(l.Matrix) > 0 && res == "failure" && strings.Contains(l.Msg, "🏁  Job succeeded") {
+		// act keeps one result for all combinations of a matrix, and its end message follows
+		// it: a combination that passed after another failed ends "🏁  Job failed" too. What
+		// fails a combination is logged as an error of that combination (setJobError), or as a
+		// "❌  Failure - " step. A combination with neither, whose own start ("⭐ Run Set up
+		// job") and end act printed, passed; any other is a failure.
+		if len(l.Matrix) > 0 && res == "failure" && e.failedStep == "" && !e.errLine && e.started {
 			res = "success"
 		}
 		w.complete(e, res, "")
@@ -522,6 +578,9 @@ func (w *watcher) complete(e *entry, res, note string) {
 	case "notrun":
 		state = "error"
 		d = "did not run"
+	case "needsfailed":
+		state = "error"
+		d = "not run, needs " + e.needsFailed + " which failed"
 	}
 	if e.failedStep != "" && state == "failure" {
 		fs := e.failedStep
@@ -621,13 +680,14 @@ func (w *watcher) finish(code int, rawPath string) error {
 				bad = append(bad, n)
 			}
 		}
+		e.needsFailed = strings.Join(bad, ", ")
 		switch o := w.outcome(id, done, seen, map[string]bool{}, code); {
 		case w.timedOut != "":
 			failed = true
 			w.complete(e, "ended", " (not run: the run was ended, "+w.timedOut+" timed out on the runner)")
 		case len(bad) > 0:
 			failed = true
-			w.complete(e, "failure", " (not run: the job it needs, "+strings.Join(bad, ", ")+", failed)")
+			w.complete(e, "needsfailed", "")
 		case o == "skipped":
 			w.complete(e, "skipped", " (not run: a job it needs was skipped)")
 		default:
@@ -674,7 +734,22 @@ func (w *watcher) report(e *entry, state, desc string) {
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
-	if len(matches) > 1 {
+	// A part this machine has no state of (its workflow ran on another machine) is pending here:
+	// a shared status is never success from one part alone. ownci restate writes it from the
+	// run's results before each ci-gate.
+	var missing []string
+	if parts := w.shared[e.context]; len(parts) > 1 {
+		have := map[string]bool{}
+		for _, m := range matches {
+			have[strings.SplitN(filepath.Base(m), "@", 2)[1]] = true
+		}
+		for _, f := range parts {
+			if s := fileName(stem(f)); !have[s] {
+				missing = append(missing, s)
+			}
+		}
+	}
+	if len(matches) > 1 || len(missing) > 0 {
 		rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 		agg = "success"
 		for _, m := range matches {
@@ -684,6 +759,12 @@ func (w *watcher) report(e *entry, state, desc string) {
 				agg = s
 			}
 			others = append(others, strings.SplitN(filepath.Base(m), "@", 2)[1]+" "+s)
+		}
+		for _, s := range missing {
+			if rank["pending"] > rank[agg] {
+				agg = "pending"
+			}
+			others = append(others, s+" pending")
 		}
 		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
 	}
