@@ -18,7 +18,10 @@ an existing project with another registry_id fails the Job. With an empty
 origin host (a Sovereign fed by offline bundles) the Job makes no endpoint and
 no such project.
 A plain Job, not a hook: slot 19 installs with disableWait. The name hash
-re-runs it when an input or the chart version changes.
+re-runs it when an input or the chart version changes. It runs as its own
+account <release>-registry-projects and reads the admin password as a file
+mounted from OpenBao, the copy of that account (SEC-343,
+bp-harbor.adminPasswordClass), not from Secret harbor-admin.
 */ -}}
 {{- if .Values.registryProjects.enabled }}
 {{- $rp := .Values.registryProjects }}
@@ -66,6 +69,19 @@ re-runs it when an input or the chart version changes.
 {{- end }}
 {{- end }}
 {{- $hash := printf "%s|%s|%s|%s|%s|%s" (join " " $public) (join " " $private) $vulndb $originURL $rp.image .Chart.Version | sha256sum | trunc 8 }}
+{{- $sa := printf "%s-registry-projects" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: registry-projects
+automountServiceAccountToken: false
+---
+{{ include "bp-harbor.adminPasswordClass" (dict "ctx" . "serviceAccount" $sa) }}
+---
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -84,6 +100,7 @@ spec:
         catalyst.openova.io/component: registry-projects
     spec:
       restartPolicy: Never
+      serviceAccountName: {{ $sa }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -213,9 +230,7 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
-        - name: harbor-admin
-          secret:
-            secretName: {{ .Values.harborAdmin.secretName | default "harbor-admin" }}
+        {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 8 }}
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi

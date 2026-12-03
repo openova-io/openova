@@ -404,7 +404,10 @@ slots:
     # bp-openbao. No cycle: bp-external-secrets-stores ← {bp-external-secrets
     # ← bp-cert-manager, bp-openbao ← bp-gateway-api, bp-cnpg}; none of those
     # reaches bp-harbor.
-    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores]
+    # bp-secrets-store-csi dep (SEC-343): the chart renders SecretProviderClass
+    # objects for the pods that mount their inputs as files from OpenBao. No
+    # cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
   - slot: 6a
     name: bp-self-sovereign-cutover

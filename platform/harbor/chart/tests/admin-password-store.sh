@@ -46,7 +46,7 @@ regions() { printf 'secretRegions:\n  selfRegion: "%s"\n  regions: %s\n' "$1" "'
 
 ES='select(.kind == "ExternalSecret" and .metadata.name == "harbor-admin")'
 PS='select(.kind == "PushSecret")'
-SEED='select(.kind == "Job" and (.metadata.name | test("^secrets-")))'
+SEED='select(.kind == "Job" and (.metadata.name | test("^secrets-seed-")))'
 REF='.spec.target.template.metadata.annotations["reflector.v1.k8s.emberstack.com/'
 KEY=openova/apps/harbor/harbor-admin/e1
 

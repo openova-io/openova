@@ -89,6 +89,67 @@ one id: one region, no peer.
 {{- dict "self" $self "peers" $peers "primary" (eq $role "primary") | toJson -}}
 {{- end -}}
 
+{{- /*
+bp-harbor.adminReaders (SEC-343) — the service accounts of this chart's pods
+that read the admin password, as a JSON array: the sign-on configurer, the
+pull-robot Job, the registry-projects Job and the proxy-cache check. Each
+reads it as the file HARBOR_ADMIN_PASSWORD of its own copy below mounted/,
+which the library's birth Job writes from Secret harbor-admin for each name
+here (templates/generated-secrets.yaml passes them as mountedCopies). The
+upstream Harbor core is no such pod: it reads Secret harbor-admin.
+*/}}
+{{- define "bp-harbor.adminReaders" -}}
+{{- $r := .Release.Name -}}
+{{- list (printf "%s-sso-configure" $r) (printf "%s-pull-robot" $r) (printf "%s-registry-projects" $r) (printf "%s-proxy-cache-integrity" $r) | toJson -}}
+{{- end -}}
+
+{{- /*
+bp-harbor.adminPasswordClass (SEC-343) — SecretProviderClass <account>-admin:
+the Secrets Store CSI driver mounts key password of
+mounted/data/<namespace>/sa/<account>/harbor-admin/e<epoch> as the file
+HARBOR_ADMIN_PASSWORD, logging in at OpenBao as the pod's own account (role
+workload). The render fails for an account that bp-harbor.adminReaders does
+not name: no Job would write the path its pod waits for.
+Input: dict "ctx" <root context> "serviceAccount" <account>.
+*/}}
+{{- define "bp-harbor.adminPasswordClass" -}}
+{{- $ctx := .ctx -}}
+{{- if not (has .serviceAccount (include "bp-harbor.adminReaders" $ctx | fromJsonArray)) -}}
+{{- fail (printf "bp-harbor: service account %s mounts the admin password, but bp-harbor.adminReaders names no copy for it (SEC-343)" .serviceAccount) -}}
+{{- end -}}
+{{- $ha := index ($ctx.Values.generatedSecrets | default dict) "harbor-admin" | default dict -}}
+{{- $bao := (($ctx.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ .serviceAccount }}-admin
+  namespace: {{ $ctx.Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $bao | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: HARBOR_ADMIN_PASSWORD
+        secretPath: mounted/data/{{ $ctx.Release.Namespace }}/sa/{{ .serviceAccount }}/harbor-admin/e{{ int (required "generatedSecrets.harbor-admin.epoch is required" $ha.epoch) }}
+        secretKey: password
+{{- end -}}
+
+{{- /* bp-harbor.adminPasswordVolume (SEC-343) — the pod volume harbor-admin of
+the class above; mounted at /etc/harbor-admin it holds the one file
+HARBOR_ADMIN_PASSWORD, where the scripts read it. Input: the account. */}}
+{{- define "bp-harbor.adminPasswordVolume" -}}
+- name: harbor-admin
+  csi:
+    driver: secrets-store.csi.k8s.io
+    readOnly: true
+    volumeAttributes:
+      secretProviderClass: {{ . }}-admin
+{{- end -}}
+
 {{- define "bp-harbor.objectStorageCredentialsSecretName" -}}
 {{- default "harbor-objectstorage-credentials" .Values.objectStorage.credentialsSecretName -}}
 {{- end -}}

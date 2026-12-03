@@ -24,8 +24,8 @@ inspect() {
   python3 - "$1" <<'PY'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-assert len(docs) == 1 and docs[0]["kind"] == "Job", "expected exactly one Job"
-job = docs[0]
+assert [d["kind"] for d in docs] == ["ServiceAccount", "Job", "SecretProviderClass"], [d["kind"] for d in docs]
+job = docs[1]
 assert job["metadata"]["name"].startswith("harbor-registry-projects-"), job["metadata"]["name"]
 assert job["metadata"]["namespace"] == "harbor"
 assert "helm.sh/hook" not in (job["metadata"].get("annotations") or {}), "the Job must not be a Helm hook"
@@ -40,7 +40,7 @@ assert c["securityContext"]["readOnlyRootFilesystem"] is True
 env = {e["name"]: e.get("value") for e in c["env"]}
 assert env["HARBOR_CORE_URL"] == "http://harbor-core.harbor.svc.cluster.local", env["HARBOR_CORE_URL"]
 vols = {v["name"]: v for v in pod["volumes"]}
-assert vols["harbor-admin"]["secret"]["secretName"] == "harbor-admin"
+assert (pod["serviceAccountName"], vols["harbor-admin"]["csi"]["volumeAttributes"]["secretProviderClass"]) == ("harbor-registry-projects", "harbor-registry-projects-admin"), pod
 script = c["args"][0]
 assert '"${api}/projects" --data "${body}"' in script, "the Job must POST /projects"
 assert '{"project_name":"%s","public":%s,"metadata":{"public":"%s"}}' in script, "the project body changed"
