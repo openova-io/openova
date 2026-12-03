@@ -58,4 +58,4 @@ for wf in "$@"; do
   OWNCI_DRY=true sh "$here/run-workflow.sh" "$run" "$wf" "${mode:-light}" $((34900 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || true
   echo "run-main: $wf ended"
 done
-sort "$run/results.tsv" 2> /dev/null || true
+ownci results -file "$run/results.tsv" 2> /dev/null || true

@@ -73,8 +73,9 @@ type entry struct {
 	seconds    int
 	// started: act printed this run's "⭐ Run Set up job"; errLine: act logged an error of
 	// this run (level error with its job and matrix: the error that fails it, setJobError).
-	started bool
-	errLine bool
+	started     bool
+	errLine     bool
+	softFailure bool // act printed "Failed but continue next step": its next Failure line is that step's
 	// needsFailed names the jobs it needs that failed, when that is why it did not run.
 	needsFailed string
 }
@@ -105,6 +106,10 @@ type watcher struct {
 	// in a setup or teardown step (retry lists those jobs; finish asks for the run again).
 	attempt int
 	retry   []string
+	// try numbers this run of the workflow among all runs of it in the run folder (run-workflow.sh:
+	// its full-disk requeues and the run again); every line it writes to results.tsv carries it,
+	// and the readers of results.tsv judge the latest try only (latestResults).
+	try int
 	// minFree (GB) and free: a job that ends unsuccessfully while the machine's disk has less
 	// than minFree GB left is no failure of the story ("no space left on device" on ci-runner-1,
 	// 3 December): its status is error "runner disk full" and the workflow is queued again.
@@ -216,6 +221,7 @@ func runWatch(args []string) error {
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	timeouts := fs.String("timeouts", "", "file of lines '<job id> <timeout-minutes>' (missing or not a number: 90)")
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
+	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -232,7 +238,7 @@ func runWatch(args []string) error {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
-		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt,
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try,
 		minFree: *minFree, free: func() float64 { return freeGB("/") }}
 	files := map[string]map[string]bool{}
 	for i := range all {
@@ -262,6 +268,12 @@ func runWatch(args []string) error {
 		return err
 	}
 	defer func() { _ = raw.Close() }()
+	if w.try == 0 {
+		w.try = w.attempt
+	}
+	// The start of this try: from now on every job of the workflow is judged by this try's line,
+	// and pending until it has one (latestResults).
+	w.result("", "start", 0, rawPath)
 
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // G204: the command is the caller's (run-workflow.sh runs act)
 	pr, pw, err := os.Pipe()
@@ -406,6 +418,25 @@ func (w *watcher) keep(b []byte) bool {
 	return true
 }
 
+// inRetry is true when one of the jobs named has a run (a combination) that failed in a setup
+// step and waits for the run again.
+func (w *watcher) inRetry(ids []string) bool {
+	for _, k := range w.order {
+		e := w.entries[k]
+		for _, id := range ids {
+			if e.job.ID != id {
+				continue
+			}
+			for _, c := range w.retry {
+				if c == e.context {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // failedNeeds names the jobs j needs that did not end as success or skipped (a run of one, a
 // combination of its matrix, failed, did not end, or never had a line).
 func (w *watcher) failedNeeds(j *selJob) []string {
@@ -483,6 +514,11 @@ func (w *watcher) handle(b []byte) {
 				_, _ = e.log.WriteString("[act] " + strings.TrimSpace(l.Msg) + "\n")
 			}
 			if bad := w.failedNeeds(j); len(bad) > 0 {
+				// A need that failed in a setup step on the first attempt is waiting for the run
+				// again: the job is judged there, not now (no status, no line).
+				if w.attempt < 2 && w.inRetry(bad) {
+					return
+				}
 				e.needsFailed = strings.Join(bad, ", ")
 				w.complete(e, "needsfailed", " (act: "+strings.TrimSpace(l.Msg)+")")
 			} else {
@@ -502,13 +538,21 @@ func (w *watcher) handle(b []byte) {
 		}
 		_, _ = e.log.WriteString(msg)
 	}
-	if !l.Raw && (l.Level == "error" || l.Level == "fatal") {
+	// An annotation (::error:: prints an error-level line "❗  ::error::...") fails nothing, and
+	// neither does a step allowed to fail (continue-on-error: act prints "Failed but continue
+	// next step", then the step's "❌  Failure - " line).
+	if !l.Raw && (l.Level == "error" || l.Level == "fatal") && !strings.HasPrefix(strings.TrimSpace(l.Msg), "❗") {
 		e.errLine = true
+	}
+	if !l.Raw && strings.Contains(l.Msg, "Failed but continue next step") {
+		e.softFailure = true
 	}
 	if !l.Raw && strings.Contains(l.Msg, "⭐ Run Set up job") {
 		e.started = true
 	}
-	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.failedStep == "" {
+	if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.softFailure {
+		e.softFailure = false
+	} else if !l.Raw && strings.Contains(l.Msg, "❌  Failure - ") && e.failedStep == "" {
 		s := strings.TrimSpace(l.Msg[strings.Index(l.Msg, "❌  Failure - ")+len("❌  Failure - "):])
 		if i := strings.LastIndex(s, " ["); i > 0 {
 			s = s[:i]
@@ -540,6 +584,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.diskFull = append(w.diskFull, e.context)
+			w.result(e.context, "error", e.seconds, e.logPath)
 			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, e.logPath))
 			return
 		}
@@ -553,6 +598,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 				e.log = nil
 			}
 			w.retry = append(w.retry, e.context)
+			w.result(e.context, "pending", e.seconds, e.logPath)
 			w.report(e, "pending", fmt.Sprintf("failed in the setup step %s: runs once more on %s", e.failedStep, w.runner))
 			return
 		}
@@ -593,8 +639,8 @@ func (w *watcher) complete(e *entry, res, note string) {
 		d += note
 	}
 	d += "; log " + e.logPath
-	w.report(e, state, d)
 	w.result(e.context, state, e.seconds, e.logPath)
+	w.report(e, state, d)
 }
 
 // finish decides the jobs act never started and the runs it never ended. A job is written
@@ -814,7 +860,7 @@ func (w *watcher) result(ctx, state string, secs int, logPath string) {
 	}
 	defer func() { _ = f.Close() }()
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath); err != nil {
+	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\n", w.workflow, ctx, state, secs, logPath, w.try); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)

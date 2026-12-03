@@ -190,7 +190,7 @@ play() {
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -- \
+    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \

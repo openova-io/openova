@@ -34,32 +34,46 @@ func runRestate(args []string) error {
 	if err != nil {
 		return err
 	}
-	shared := sharedContexts(all)
-	if len(shared) == 0 {
-		return nil
-	}
-	last := map[string]string{} // workflow + "\t" + context -> its last state
-	if lines, err := readLines(*results); err == nil {
-		for _, l := range lines {
-			f := strings.Split(l, "\t")
-			if len(f) >= 3 {
-				last[f[0]+"\t"+f[1]] = f[2]
-			}
-		}
+	states, err := restated(all, *results)
+	if err != nil {
+		return err
 	}
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
-	names := make([]string, 0, len(shared))
-	for n := range shared {
+	names := make([]string, 0, len(states))
+	for n := range states {
 		names = append(names, n)
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		state, desc := aggregate(name, shared[name], last)
-		if err := p.post(name, state, desc, ""); err != nil {
+		if err := p.post(name, states[name][0], states[name][1], ""); err != nil {
 			fmt.Fprintln(os.Stderr, "ownci:", err)
 		}
 	}
 	return nil
+}
+
+// restated is the state and description of every shared context, from the latest try of each of
+// its parts (latestResults): a part with no line of that try is pending, so restate never raises
+// what a watcher wrote.
+func restated(all []selJob, results string) (map[string][2]string, error) {
+	shared := sharedContexts(all)
+	out := map[string][2]string{}
+	if len(shared) == 0 {
+		return out, nil
+	}
+	rs, err := latestResults(results)
+	if err != nil {
+		return nil, err
+	}
+	last := map[string]string{} // workflow + "\t" + context -> its state in the latest try
+	for _, r := range rs {
+		last[r.Workflow+"\t"+r.Context] = r.State
+	}
+	for name, wfs := range shared {
+		st, d := aggregate(name, wfs, last)
+		out[name] = [2]string{st, d}
+	}
+	return out, nil
 }
 
 // sharedContexts maps each job name that two or more selected workflows have (a context they

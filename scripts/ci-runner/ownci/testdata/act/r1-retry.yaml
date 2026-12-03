@@ -1,0 +1,14 @@
+# From the third review of pull request 9492 (comment 7391978031): its workflow, recorded here by record.sh.
+name: r1
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install deps
+        run: if [ "$FLIP" != 1 ]; then exit 1; fi; echo installed
+  report:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo report ran

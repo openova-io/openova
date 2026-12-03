@@ -306,7 +306,7 @@ while [ -s "$chain" ]; do
     rc=0
     OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.00000 OWNCI_CONCURRENT_JOBS=1 \
       sh "$here/run-workflow.sh" "$run" "$wf" light 34600 > "$run/out-${wf%.y*ml}.txt" 2>&1 || rc=$?
-    awk -F'\t' -v wf="$wf" '$1 == wf {print "  " $2 ": " $3}' "$run/results.tsv" 2> /dev/null
+    ownci results -file "$run/results.tsv" -workflow "$wf" 2> /dev/null | awk -F'\t' '{print "  " $2 ": " $3}' 
     # The dispatches it recorded, and the release commits it pushed without [skip ci].
     for path in "$run"/dispatch/*.args; do
       [ -e "$path" ] || continue
@@ -332,7 +332,8 @@ while [ -s "$chain" ]; do
       esac
     done
     main_before="$(git -C "$CI/repo.git" rev-parse refs/heads/main)"
-    if [ "$rc" -ne 0 ] || awk -F'\t' -v wf="$wf" '$1 == wf && $3 != "success" && $3 != "skipped"' "$run/results.tsv" | grep -q .; then
+    # The latest try of each job decides (ownci results): a line of an earlier try is history.
+    if [ "$rc" -ne 0 ] || ! ownci results -file "$run/results.tsv" -workflow "$wf" -check > /dev/null 2>&1; then
       failed="$wf ($event of $sha), run $run"
       break 2
     fi

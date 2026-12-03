@@ -254,8 +254,9 @@ func TestDiskFullIsNoFailure(t *testing.T) {
 	if len(w.diskFull) != 1 || !strings.HasPrefix(st, "error\trunner disk full") {
 		t.Errorf("2 GB free: diskFull %v, status %q", w.diskFull, st)
 	}
-	if _, err := os.Stat(w.results); err == nil {
-		t.Error("2 GB free: a result was written")
+	// The full-disk error is this try's terminal state: its line is written, error.
+	if rs, _ := latestResults(w.results); len(rs) != 1 || rs[0].State != "error" {
+		t.Errorf("2 GB free: results %v, want the line error", rs)
 	}
 	if err := w.finish(1, ""); !errors.Is(err, errDiskFull) {
 		t.Errorf("2 GB free: finish %v", err)

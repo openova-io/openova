@@ -280,6 +280,6 @@ ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"
-touch "$run/results.tsv"
-sort "$run/results.tsv"
-if grep -q -P '\tfailure\t' "$run/results.tsv"; then exit 1; fi
+# The latest try of each job (ownci results): a line of an earlier try is history.
+ownci results -file "$run/results.tsv" || true
+if ! ownci results -file "$run/results.tsv" -check > /dev/null 2>&1; then exit 1; fi
