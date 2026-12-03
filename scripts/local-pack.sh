@@ -620,27 +620,53 @@ sys.exit(0 if lines and peers and not bad else 1)' "$@"
 # which builds only once every ConfigMap it substitutes from without optional: true exists. For
 # each such ConfigMap that a chart of the tree renders (templates/ of platform/<x>/chart), the
 # reduced kit must hold the slot file of the shared kit whose release installs that chart; a
-# ConfigMap no chart renders comes from the boot template. Prints "<ConfigMap> <slot file>" for
-# each that the kit does not hold; exit 1 when it prints one.
+# ConfigMap no chart renders comes from the boot template. Prints "<ConfigMap> <slot file>..."
+# for each that the kit does not hold (one slot that installs the chart is enough); exit 1 when it
+# prints one, 2 when its evidence cannot be read (tls_configmaps fails, the kit list, the chart
+# templates, a Chart.yaml or the slot files cannot be read): absent evidence is never a pass.
 mesh_layer_inputs() {
-  local tree=$1 cm tpl chart slot miss=0
-  while read -r cm; do
-    while read -r tpl; do
+  local tree=$1 IFS=$'\n' kit cms cm tpls tpl chart slots slot held names miss=0
+  kit=$tree/clusters/_template/providers/local/kit/kustomization.yaml
+  cms=$(tls_configmaps "$tree/clusters/_template/root/base-primary/sovereign-tls.yaml") || return 2
+  [ -r "$kit" ] || { echo "mesh_layer_inputs: $kit cannot be read" >&2; return 2; }
+  for cm in $cms; do
+    tpls=$(grep -l -x -F "  name: $cm" "$tree"/platform/*/chart/templates/*.yaml) || [ "$?" = 1 ] || return 2
+    for tpl in $tpls; do
       grep -q -x 'kind: ConfigMap' "$tpl" || continue
-      chart=$(awk '/^name:/ {print $2; exit}' "${tpl%/templates/*}/Chart.yaml")
-      while read -r slot; do
-        grep -q -x -F "  - ../../../bootstrap-kit/${slot##*/}" "$tree/clusters/_template/providers/local/kit/kustomization.yaml" \
-          || { echo "$cm ${slot##*/}"; miss=1; }
-      done < <(grep -l -x -E " +chart: $chart" "$tree"/clusters/_template/bootstrap-kit/*.yaml)
-    done < <(grep -l -x -F "  name: $cm" "$tree"/platform/*/chart/templates/*.yaml 2> /dev/null)
-  done < <(awk 'function flush() { if (k == "ConfigMap" && o != "true" && n != "") print n; k = n = o = "" }
-      /^ *#/ { next } { match($0, /^ */); ind = RLENGTH }
-      s && NF && ind <= base { flush(); s = 0 }
-      s && /^ *- kind:/ { flush(); k = $3; next }
-      s && /^ *name:/ { n = $2 } s && /^ *optional:/ { o = $2 }
-      /^ *substituteFrom:/ { flush(); s = 1; base = ind }
-      END { flush() }' "$tree/clusters/_template/root/base-primary/sovereign-tls.yaml")
+      chart=$(awk '/^name:/ {print $2; exit}' "${tpl%/templates/*}/Chart.yaml") || chart=''
+      [ -n "$chart" ] || { echo "mesh_layer_inputs: ${tpl%/templates/*}/Chart.yaml: no chart name" >&2; return 2; }
+      slots=$(grep -l -x -E " +chart: $chart" "$tree"/clusters/_template/bootstrap-kit/*.yaml) || [ "$?" = 1 ] || return 2
+      held='' names=''
+      for slot in $slots; do
+        names="$names ${slot##*/}"
+        if grep -q -x -F "  - ../../../bootstrap-kit/${slot##*/}" "$kit"; then held=1; fi
+      done
+      [ -n "$held" ] || [ -z "$names" ] || { echo "$cm$names"; miss=1; }
+    done
+  done
   return "$miss"
+}
+
+# tls_configmaps <file>: the ConfigMaps that the Kustomization of <file> (sovereign-tls.yaml)
+# substitutes from without optional: true, one per line, whatever the order of an entry's keys.
+# Exit 2 when the file cannot be read, when an entry under substituteFrom has no kind or no name,
+# or when it yields no such ConfigMap.
+tls_configmaps() {
+  local list
+  list=$(awk -v q="'" '
+      function val(v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/"/, "", v); gsub(q, "", v); return v }
+      function flush() { if (e && (k == "" || n == "")) bad = 1
+        if (k == "ConfigMap" && n != "" && tolower(o) != "true") print n
+        e = 0; k = n = o = "" }
+      /^[ \t]*(#|$)/ { next }
+      { match($0, /^ */); ind = RLENGTH }
+      s && (ind < base || (ind == base && $0 !~ /^ *-( |$)/)) { flush(); s = 0 }
+      s && /^ *-( |$)/ { flush(); e = 1; sub(/^ *-( |$) */, "") }
+      s && /^ *kind:/ { k = val() } s && /^ *name:/ { n = val() } s && /^ *optional:/ { o = val() }
+      /^ *substituteFrom:/ { flush(); s = 1; base = ind }
+      END { flush(); exit (bad ? 2 : 0) }' "$1") || list=''
+  [ -n "$list" ] || { echo "tls_configmaps: $1: no ConfigMap read from its substituteFrom" >&2; return 2; }
+  printf '%s\n' "$list"
 }
 
 # --- the kit charts of a run (see charts in the header) -------------------------------------
@@ -2224,9 +2250,24 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   # On main 2e6765b77b the reduced kit had no slot 12a: sovereign-tls never built, the pack's mesh
   # layer never reached bp-cilium, and up waited 600s for Secrets no mesh API server wrote.
   expect 0 "mesh, the real kit: the kit holds the release of each ConfigMap that sovereign-tls, the carrier of the pack's mesh layer, needs" mesh_layer_inputs "$ROOT"
+  tls_configmaps "$ROOT/clusters/_template/root/base-primary/sovereign-tls.yaml" > "$t/cms" || true
+  expect 0 "mesh, the real kit: the ConfigMaps sovereign-tls needs include sovereign-tls-vars" grep -q -x sovereign-tls-vars "$t/cms"
+  expect 2 "mesh_layer_inputs: a tree that cannot be read is an error, not a pass" mesh_layer_inputs "$t/no-tree"
   local mt="$t/mt" k=clusters/_template
   mkdir -p "$mt/$k/root/base-primary" "$mt/$k/bootstrap-kit" "$mt/$k/providers/local/kit" "$mt/platform/a/chart/templates" "$mt/platform/o/chart/templates"
-  printf '    substituteFrom:\n      - kind: ConfigMap\n        name: a-vars\n        optional: false\n      # comment\n      - kind: ConfigMap\n        name: o-vars\n        optional: true\n      - kind: ConfigMap\n        name: boot-vars\n      - kind: Secret\n        name: a-vars\n  wait: false\n' > "$mt/$k/root/base-primary/sovereign-tls.yaml"
+  printf '    substituteFrom:\n      - name: a-vars\n        kind: ConfigMap\n        optional: false\n      # comment\n      - kind: ConfigMap\n        name: o-vars\n        optional: true\n      - kind: "ConfigMap"\n        name: boot-vars\n      - kind: Secret\n        name: a-vars\n  wait: false\n' > "$mt/$k/root/base-primary/sovereign-tls.yaml"
+  expect 0 "tls_configmaps: each ConfigMap without optional: true, whatever the order of an entry's keys" test "$(tls_configmaps "$mt/$k/root/base-primary/sovereign-tls.yaml" | tr '\n' ' ')" = "a-vars boot-vars "
+  printf '    substituteFrom:\n    - kind: ConfigMap\n      name: c-vars\n    substitute:\n      name: x\n' > "$t/tls-indentless.yaml"
+  expect 0 "tls_configmaps: a list written at the indentation of its key is read" test "$(tls_configmaps "$t/tls-indentless.yaml")" = c-vars
+  printf '    substituteFrom:\n      - kind: Secret\n        name: s-vars\n' > "$t/tls-none.yaml"
+  expect 2 "tls_configmaps: no ConfigMap under substituteFrom is an error" tls_configmaps "$t/tls-none.yaml"
+  printf '    substituteFrom:\n      - kind: ConfigMap\n        name: c-vars\n      - {kind: ConfigMap, name: d-vars}\n' > "$t/tls-flow.yaml"
+  expect 2 "tls_configmaps: an entry it cannot read is an error" tls_configmaps "$t/tls-flow.yaml"
+  expect 2 "tls_configmaps: a file that cannot be read is an error" tls_configmaps "$t/no-such.yaml"
+  mkdir -p "$t/mt0/$k/root/base-primary" "$t/mt0/$k/providers/local/kit"
+  cp "$mt/$k/root/base-primary/sovereign-tls.yaml" "$t/mt0/$k/root/base-primary/"
+  printf 'resources: []\n' > "$t/mt0/$k/providers/local/kit/kustomization.yaml"
+  expect 2 "mesh_layer_inputs: a tree without chart templates is an error, not a pass" mesh_layer_inputs "$t/mt0"
   printf 'name: bp-a\n' > "$mt/platform/a/chart/Chart.yaml"; printf 'kind: ConfigMap\nmetadata:\n  name: a-vars\n' > "$mt/platform/a/chart/templates/cm.yaml"
   printf 'name: bp-o\n' > "$mt/platform/o/chart/Chart.yaml"; printf 'kind: ConfigMap\nmetadata:\n  name: o-vars\n' > "$mt/platform/o/chart/templates/cm.yaml"
   printf '      chart: bp-a\n' > "$mt/$k/bootstrap-kit/12a-a.yaml"; printf '      chart: bp-o\n' > "$mt/$k/bootstrap-kit/50-o.yaml"
@@ -2235,6 +2276,8 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   expect 0 "mesh_layer_inputs: it names that ConfigMap and its slot, and no optional one" test "$(mesh_layer_inputs "$mt")" = "a-vars 12a-a.yaml"
   printf '  - ../../../bootstrap-kit/12a-a.yaml\n' >> "$mt/$k/providers/local/kit/kustomization.yaml"
   expect 0 "mesh_layer_inputs: the kit holds it" mesh_layer_inputs "$mt"
+  printf '      chart: bp-a\n' > "$mt/$k/bootstrap-kit/60-a.yaml"
+  expect 0 "mesh_layer_inputs: of two slots that install the chart, the one the kit holds is enough" mesh_layer_inputs "$mt"
 
   expect 2 "usage: --regions 3 is refused" bash "${BASH_SOURCE[0]}" up --regions 3 --branch b --commit "$(printf 'a%.0s' $(seq 40))"
   expect 2 "usage: a short commit is refused" bash "${BASH_SOURCE[0]}" up --regions 2 --branch b --commit abc

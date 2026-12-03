@@ -126,6 +126,8 @@ def generate(root):
     known = releases(root, files)
     leave_out = listed_names(root, EXCLUDE)
     roots = listed_names(root, ROOTS)
+    if not roots:
+        raise InputError("%s: names no release" % ROOTS)
     for name in leave_out:
         if name not in known:
             raise InputError("%s: names %s, which no listed slot file defines" % (EXCLUDE, name))
@@ -329,6 +331,11 @@ def self_test():
         fixture(root)
         os.remove(os.path.join(root, EXCLUDE))
         case("a missing exclusion list is an error", input_error(root, "kit-exclude.txt: cannot be read"))
+        fixture(root)
+        put(root, ROOTS, "# comment\n\n")
+        case("a roots list that names no release is an error", input_error(root, "kit-roots.txt: names no release"))
+        os.remove(os.path.join(root, ROOTS))
+        case("a missing roots list is an error", input_error(root, "kit-roots.txt: cannot be read"))
 
     if failures:
         print("self-test: %d case(s) FAILED" % len(failures))
