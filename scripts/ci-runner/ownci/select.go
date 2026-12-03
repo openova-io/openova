@@ -90,7 +90,7 @@ func runSelect(args []string) error {
 		}
 		for _, l := range lines {
 			f := strings.Fields(l)
-			if len(f) == 2 {
+			if len(f) >= 2 {
 				host[f[0]+" "+f[1]] = true
 			}
 		}

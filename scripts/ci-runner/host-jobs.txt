@@ -1,9 +1,11 @@
+# A third word "install" marks the install check: ci-gate does not judge it (ruling 275: the
+# install is judged on main after merges); every other job here is judged.
 # Jobs that run on the machine itself (act -P ubuntu-latest=-self-hosted), one at a time,
 # because they need what a job container does not give: sudo on the machine, kernel modules,
 # privileged machines on the machine's own Docker, two regions of the local pack
 # (scripts/local-pack.sh up).
 # <workflow file> <job id>
-conformance-local.yaml conformance-local
+conformance-local.yaml conformance-local install
 test-mesh-hermetic.yaml mesh-hermetic
 registry-drain.yaml registry-drain
 # The hermetic tests start containers with bind mounts of the job's own folders (-v "$WORK/srv:/ept");

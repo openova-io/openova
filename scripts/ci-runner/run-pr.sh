@@ -195,7 +195,8 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
 # merges, it is no gate for a merge): success when every other status of the head but the
 # install checks is success; its description names the install's state. Posted when the light
 # workflows have ended, and again when the install has.
-excl="$(awk -F'\t' '$4 == "host" {print $5}' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
+excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
+  ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 [ ! -e "$run/stopped" ] || exit 143
 ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
 wait "$host_pid" || true
