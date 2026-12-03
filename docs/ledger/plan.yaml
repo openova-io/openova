@@ -288,7 +288,7 @@ epics:
 - id: NET-320
   title: 'Epic: the first managed cluster class'
   wave: W3
-  packages: [NET-331, NET-321, NET-322, NET-323, NET-324, NET-325, NET-326, NET-327, NET-328, NET-329]
+  packages: [NET-331, NET-321, NET-322, NET-323, NET-324, NET-326, NET-325, NET-327, NET-328, NET-329]
 - id: SVC-050
   title: 'Epic: function tests for the foundation ring'
   wave: W0
@@ -6158,7 +6158,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, SVC-150, SVC-270, CTL-331, CTL-332, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-501, PRD-513]
+  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, NET-324, SVC-150, SVC-270, CTL-331, CTL-332, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-501, PRD-513]
   touches:
   - '**/go.mod'
   - '**/go.sum'
@@ -8782,7 +8782,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-023, CLD-145]
-  after: [FND-011, FND-182, CLD-089, CLD-133, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-342, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-218, SEC-221, NET-020, NET-110, NET-131, NET-132, NET-133, NET-185, SVC-040, SVC-041, SVC-060, SVC-136, CTL-620, CTL-801, CMP-075, CMP-079, AIP-201, INF-060]
+  after: [FND-011, FND-182, CLD-089, CLD-133, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-342, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-218, SEC-221, NET-020, NET-110, NET-131, NET-132, NET-133, NET-185, NET-324, SVC-040, SVC-041, SVC-060, SVC-136, CTL-620, CTL-801, CMP-075, CMP-079, AIP-201, INF-060]
   touches:
   - clusters/_template/providers/*/sovereign-tls/**
   - clusters/_template/providers/hetzner/values/**
@@ -8837,7 +8837,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-147, CLD-162]
-  after: [FND-011, SOV-151, NET-040, NET-110, NET-131, NET-190, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, ACC-102]
+  after: [FND-011, SOV-151, NET-040, NET-110, NET-131, NET-190, NET-324, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, ACC-102]
   touches:
   - platform/huawei-cloud-controller/**
   - clusters/_template/providers/huawei/**
@@ -11018,7 +11018,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: []
-  after: [SOV-154, FND-037, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-185, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-335, SOV-336, SOV-337, SOV-342, SOV-721, SOV-723, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-185, NET-187, NET-190, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, AIP-116, AIP-141, AIP-201, INF-050, INF-054, INF-060, INF-160, ACC-010, ACC-102, ACC-103]
+  after: [SOV-154, FND-037, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-185, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-335, SOV-336, SOV-337, SOV-342, SOV-721, SOV-723, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-185, NET-187, NET-190, NET-324, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, AIP-116, AIP-141, AIP-201, INF-050, INF-054, INF-060, INF-160, ACC-010, ACC-102, ACC-103]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -22919,7 +22919,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [NET-254, NET-255, NET-256]
-  after: [FND-011, SEC-218, SEC-221, SVC-040, SVC-041, SVC-100, CTL-801, CMP-075, CMP-079, CMP-086, CMP-095]
+  after: [FND-011, SEC-218, SEC-221, NET-324, SVC-040, SVC-041, SVC-100, CTL-801, CMP-075, CMP-079, CMP-086, CMP-095]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/templates/policies/waf-admission.yaml
@@ -23285,23 +23285,34 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-323]
-  after: [FND-037, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-141, CLD-142, SOV-020, SOV-130, SOV-146, SOV-151, SOV-154, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-336, SOV-337, SOV-342, SEC-060, SEC-100, SEC-104, SEC-153, SEC-154, SEC-162, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-187, NET-190, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, AIP-116, AIP-141, INF-050, INF-054, INF-160, ACC-010, ACC-102, ACC-103]
+  after: []
   touches:
-  - clusters/_template/
+  - clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/cilium-values.yaml
+  - clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/kustomization.yaml
+  - clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/pod-range-copier.yaml
+  - clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/pre-cilium-pod-restart.yaml
+  - docs/ledger/plan/found/NET-324.md
+  - tests/e2e/bootstrap-kit/go.mod
+  - tests/e2e/bootstrap-kit/go.sum
+  - tests/e2e/bootstrap-kit/managed_cilium_net324_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "printf '%s %s\\n' \"$(git ls-files -- docs/ledger/plan/done/NET-323.yaml infra/providers/huawei/cluster-classes/cce-standard-vpc.yaml infra/providers/huawei/managed_cluster.tf | wc -l)\" \"$(git ls-files -- clusters/_template/providers/huawei/cluster-classes tests/e2e/bootstrap-kit/managed_cilium_net324_test.go | wc -l)\""
+    expect: "3 0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && cd tests/e2e/bootstrap-kit && g=\"$(gofmt -l managed_cilium_net324_test.go)\" && test -z \"$g\" && go vet . && NO_COLOR=1 go test -count=1 -run '^TestManagedCilium_' -v . > \"$d/test.txt\" 2>&1 && n=\"$(grep -c -E '^--- PASS: TestManagedCilium_' \"$d/test.txt\")\" && test \"$n\" = 11"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: On a managed cluster the first boot installs the platform's Cilium by the mechanism the spike proved and hands it to Flux, with the same values file as the reference class except the fields the class file names. No kube-proxy remains. A node added by scale-out joins with the platform's Cilium and no plug-in of the cloud.
+  delivers: On a managed cluster of class cce-standard-vpc the first boot applies one folder through Flux that installs the platform's Cilium as the Flux release of the reference slot, with the reference values except exactly the fields ADR-0037 MC1 names, copies the pod range of every node whose range is empty, a node added by scale-out included, and restarts once the Pods that started before Cilium, while the service's node agent and kube-proxy stay as ADR-0037 MC2 and its consequences decide.
 - id: NET-325
   title: 'Public entry on a managed cluster: a load balancer on host ports, no NodePort'
   area: NET
