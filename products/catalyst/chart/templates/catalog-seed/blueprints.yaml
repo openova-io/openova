@@ -4222,7 +4222,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.6
+  version: 1.0.7
   card:
     title: Vertical Pod Autoscaler
     summary: VPA recommender + updater — right-sizes Pod CPU/memory requests from observed usage so the Sovereign's workloads stay efficiently packed.
@@ -4240,7 +4240,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-vpa
-    version: 1.0.6
+    version: 1.0.7
   topology:
     supported: [singleton]
     defaults:

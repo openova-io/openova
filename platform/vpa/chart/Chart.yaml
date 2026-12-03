@@ -43,7 +43,7 @@ type: application
 # [/bin/kubectl], distroless — no shell needed for this args-only Job), routed
 # through proxy-dockerhub. Restores a kubectl entrypoint without returning to
 # the purge-prone bitnamilegacy tags #6755 moved off.
-version: 1.0.6
+version: 1.0.7
 appVersion: "1.5.0"
 keywords: [catalyst, blueprint, vpa, autoscaling, vertical-pod-autoscaler, right-sizing]
 maintainers:
