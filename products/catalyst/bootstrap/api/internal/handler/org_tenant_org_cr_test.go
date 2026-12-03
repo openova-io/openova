@@ -8,20 +8,25 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // newOrgTenantHandlerWithDynamic wires the Organization pipeline deps AND a
 // fake dynamic client (via SetSovereignDepsFactory) registering the
-// Organization GVR, so the #3687 Org-CR-creation step at the
-// STSTenantRegistered → STSDone transition POSTs into the fake apiserver.
+// Organization GVR, and an orgFluxSim over it (CTL-180): the #3687
+// Organization step at the STSTenantRegistered → STSDone transition commits
+// the file, which the sim applies to the fake apiserver as Flux does.
 func newOrgTenantHandlerWithDynamic(t *testing.T) (*Handler, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 	dir := t.TempDir()
@@ -55,11 +60,12 @@ func newOrgTenantHandlerWithDynamic(t *testing.T) (*Handler, *dynamicfake.FakeDy
 	h.SetSovereignDepsFactory(func() (*sovereignDeps, error) {
 		return &sovereignDeps{core: nil, dyn: dyn}, nil
 	})
+	wireOrgFluxSim(t, h, dyn)
 	return h, dyn
 }
 
 // TestCreateOrgTenant_MintsOrganizationCR is the #3687 binary DoD: a
-// completed Organization create POSTs the canonical Organization CR so
+// completed Organization create commits the Organization Flux applies, so
 // `kubectl get organizations -A` is ≥1. Asserts the CR exists with the
 // org-controller's spec shape (slug/displayName/kind/tier/billingMode/
 // owners/tenantPublic).
@@ -147,9 +153,44 @@ func TestCreateOrgTenant_MintsOrganizationCR(t *testing.T) {
 	}
 }
 
+// TestCreateOrgTenant_CommitsTheOrganizationAndWritesNoCR is CTL-180: the
+// create commits the Organization's file of the fleet repository and writes
+// nothing to the cluster. With Flux not applying, the file is in Git, the
+// cluster has no Organization and no write reached it.
+func TestCreateOrgTenant_CommitsTheOrganizationAndWritesNoCR(t *testing.T) {
+	h, dyn := newOrgTenantHandlerWithDynamic(t)
+	sim := orgSim(t, h)
+	sim.off = true
+	rec := store.OrganizationProvisionRecord{OrganizationID: "tid-9", State: store.STSTenantRegistered, Subdomain: "acme",
+		AdminEmail: "owner@acme.test", CompanyName: "Acme Corp", ParentDomain: "otech.example", OTECHFQDN: "otech.example"}
+	h.createOrgOrganizationCR(context.Background(), rec)
+
+	file := sim.orgFile(t, "acme")
+	if file == nil {
+		t.Fatalf("no file %s in the fleet repository", intent.OrganizationPath(orgSimFQDN, "acme"))
+	}
+	want := organizationCR(rec, "otech.example").Object["spec"]
+	if !reflect.DeepEqual(file.Object["spec"], want) || file.GetLabels()["openova.io/tenant-id"] != "tid-9" ||
+		file.GetLabels()[intent.ManagedByLabel] != intent.ManagedByValue {
+		t.Fatalf("the file: %v; want the spec %v, the tenant id and the label of Flux", file.Object, want)
+	}
+	ids := sim.changeIDs("Create Organization acme\n")
+	if len(ids) != 1 || file.GetAnnotations()[intent.ChangeIDAnnotation] != ids[0] {
+		t.Fatalf("commits %v, change-id annotation %q; want one create commit whose Change-Id the file carries", ids, file.GetAnnotations()[intent.ChangeIDAnnotation])
+	}
+	for _, a := range dyn.Actions() {
+		if a.GetVerb() != "get" && a.GetVerb() != "list" && a.GetVerb() != "watch" {
+			t.Fatalf("the create wrote to the cluster: %s %s", a.GetVerb(), a.GetResource().Resource)
+		}
+	}
+	if _, err := dyn.Resource(organizationGVR()).Get(context.Background(), "acme", metav1.GetOptions{}); err == nil {
+		t.Fatal("the Organization is in the cluster although Flux applied nothing")
+	}
+}
+
 // TestCreateOrgTenant_OrganizationCR_Idempotent re-runs the pipeline against
-// the same record and asserts the second create is a benign AlreadyExists
-// (no error, still exactly one CR).
+// the same record and asserts the second create is a benign conflict on the
+// file (no error, one commit, still exactly one CR).
 func TestCreateOrgTenant_OrganizationCR_Idempotent(t *testing.T) {
 	h, dyn := newOrgTenantHandlerWithDynamic(t)
 
@@ -173,6 +214,9 @@ func TestCreateOrgTenant_OrganizationCR_Idempotent(t *testing.T) {
 	}
 	if len(list.Items) != 1 {
 		t.Fatalf("want exactly 1 Organization CR after double-create, got %d", len(list.Items))
+	}
+	if n := len(orgSim(t, h).Commits()); n != 1 {
+		t.Fatalf("want exactly 1 commit after double-create, got %d", n)
 	}
 }
 
@@ -198,16 +242,18 @@ func TestCreateOrgTenant_OrganizationCR_InvalidSlugSkipped(t *testing.T) {
 	if len(list.Items) != 0 {
 		t.Fatalf("want 0 Organization CRs for invalid slug, got %d", len(list.Items))
 	}
+	if n := len(orgSim(t, h).Commits()); n != 0 {
+		t.Fatalf("want 0 commits for invalid slug, got %d", n)
+	}
 }
 
-// TestCreateOrgTenant_OrganizationCR_NoClientSkipped asserts that when no
-// in-cluster dynamic client is wired (CI / out-of-cluster), the create is a
-// safe no-op — the Organization pipeline still completes.
-func TestCreateOrgTenant_OrganizationCR_NoClientSkipped(t *testing.T) {
+// TestCreateOrgTenant_OrganizationCR_NoIntentSkipped asserts that when the
+// Organization routes have no intent dependencies, the create is a logged
+// no-op that does not panic — the Organization pipeline still completes.
+func TestCreateOrgTenant_OrganizationCR_NoIntentSkipped(t *testing.T) {
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	h.SetOrganizationDeps(OrganizationDeps{OTECHFQDN: "otech.example"})
-	// sovereignDepsFactory not set → sovereignDepsFromEnv runs → no in-cluster
-	// config in the test process → error → skip. Must not panic.
+	// SetOrganizationIntent not called → intent-not-configured → skip.
 	rec := store.OrganizationProvisionRecord{
 		OrganizationID: "tid-3",
 		State:       store.STSTenantRegistered,
@@ -216,6 +262,16 @@ func TestCreateOrgTenant_OrganizationCR_NoClientSkipped(t *testing.T) {
 		OTECHFQDN:   "otech.example",
 	}
 	h.createOrgOrganizationCR(context.Background(), rec) // no-op, no panic
+}
+
+// ensureOrganizationCR seeds the Organization of rec in the fake cluster dyn,
+// as Flux applies its file: the state a converged create leaves behind.
+func ensureOrganizationCR(ctx context.Context, dyn dynamic.Interface, rec store.OrganizationProvisionRecord, sovereignFQDN string) error {
+	_, err := dyn.Resource(organizationGVR()).Create(ctx, organizationCR(rec, sovereignFQDN), metav1.CreateOptions{})
+	if apierrors.IsAlreadyExists(err) {
+		return nil
+	}
+	return err
 }
 
 // unstructuredNestedMap is a thin helper for reading spec out of the
