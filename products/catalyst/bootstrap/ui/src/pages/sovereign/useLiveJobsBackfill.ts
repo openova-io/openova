@@ -19,8 +19,11 @@
  * Backend (#205) owns the canonical Jobs endpoint:
  *   GET /api/v1/deployments/{depId}/jobs → { jobs: Job[] }
  *
- * This hook polls that endpoint every 5s while the deployment is in
- * flight. When it returns ≥1 jobs, the JobsPage merges them into the
+ * CTL-360: the jobs stream of the deployment
+ * (GET /api/v1/deployments/{depId}/jobs/stream) pushes a hint on every
+ * write of its jobs store, and the hook refetches on it (useLiveQuery);
+ * while the stream is disconnected it reads every 60 s. When it returns
+ * ≥1 jobs, the JobsPage merges them into the
  * reducer-derived list (dedupe by job.id; live data wins on conflict).
  * When it returns [] or the endpoint is unreachable, the reducer-derived
  * list passes through unchanged.
@@ -42,7 +45,7 @@
  *                   "live state stream re-attached" banner.
  */
 
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { API_BASE } from '@/shared/config/urls'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import type { Job } from '@/lib/jobs.types'
@@ -97,13 +100,16 @@ async function defaultFetchJobs(
 export interface UseLiveJobsBackfillOptions {
   /** Stable deployment id from the URL parameter. */
   deploymentId: string
-  /** Test seam — disables the React Query refetch interval. */
+  /**
+   * No live updates: neither the jobs stream nor the fallback poll (a test
+   * seam, and the callers once the deployment is in a terminal state).
+   */
   disablePolling?: boolean
   /** Test seam — inject a stub fetcher. */
   fetcher?: (deploymentId: string) => Promise<Job[]>
   /**
    * If true, the hook does NOT mount its query — used when the
-   * deployment has reached a terminal state and further polling is
+   * deployment has reached a terminal state and further reads are
    * wasteful. Caller passes `streamStatus !== 'completed' && streamStatus !== 'failed'`.
    */
   enabled?: boolean
@@ -116,10 +122,6 @@ export interface UseLiveJobsBackfillOptions {
    */
   fullInventory?: boolean
 }
-
-/** Founder-specified poll cadence — verbatim ("every 5s while the
- * deployment is in flight"). */
-const POLL_INTERVAL_MS = 5_000
 
 export function useLiveJobsBackfill(
   opts: UseLiveJobsBackfillOptions,
@@ -147,7 +149,7 @@ export function useLiveJobsBackfill(
   // 2026-05-07. Fix: gate the query on `!!deploymentId` and key by
   // the resolved id.
   const isSovereignMode = DETECTED_MODE.mode === 'sovereign'
-  const query = useQuery<Job[]>({
+  const query = useLiveQuery<Job[]>({
     queryKey: [
       'live-jobs-backfill',
       isSovereignMode ? 'sovereign' : 'mother',
@@ -155,17 +157,16 @@ export function useLiveJobsBackfill(
       fullInventory ? 'full' : 'finite',
     ],
     queryFn: () => effectiveFetcher(deploymentId),
+    sovereignId: '',
+    // Every hint but log-appended changes a row; a log line changes none.
+    jobsDeploymentId: disablePolling ? undefined : deploymentId,
+    jobsHint: (h) => h.kind !== 'log-appended',
     enabled: enabled && !!deploymentId,
-    refetchInterval: () => {
-      if (disablePolling) return false
-      return POLL_INTERVAL_MS
-    },
     // Keep last data while a new fetch is in flight — avoids the
-    // table flickering through an empty array between polls.
-    placeholderData: (prev) => prev,
+    // table flickering through an empty array between reads.
+    keepPrevious: true,
     // Fail silently — the JobsPage falls back to reducer-derived data
-    // when this query errors. No retry storm; one attempt per interval
-    // is enough.
+    // when this query errors. No retry storm; the next hint reads again.
     retry: false,
   })
 

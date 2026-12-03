@@ -10,7 +10,10 @@
  *   4. Simulating the operator scrolling up sets pausedAutoScroll → the
  *      "Resume tail" pill becomes visible.
  *   5. Simulating `executionFinished: true` (with no further new lines)
- *      stops the polling loop.
+ *      marks the viewer done.
+ *   7. CTL-360: the tail follows the jobs stream of the deployment: a
+ *      `log-appended` hint of its execution reads the next page, and
+ *      nothing reads on a clock while the stream is open.
  *   6. `formatLogTimestamp` slices ISO timestamps down to HH:MM:SS.MMM
  *      with millisecond padding.
  */
@@ -18,12 +21,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { FakeEventSource } from '@/test/fakeEventSource'
+import { resetLiveStreams } from '@/lib/liveStream'
 import {
   ExecutionLogs,
   formatLogTimestamp,
   type ExecutionLogsResponse,
   type LogLine,
 } from './ExecutionLogs'
+
+// A sovereign-admin session: useLiveQuery refuses the streams to an Organization session.
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }) }))
 
 function makeLine(n: number, level: LogLine['level'], message: string): LogLine {
   // Shifted base of 15:00:00.000 + n milliseconds so each line has a
@@ -262,7 +270,7 @@ describe('ExecutionLogs — auto-scroll pause', () => {
   })
 })
 
-describe('ExecutionLogs — polling lifecycle', () => {
+describe('ExecutionLogs — tail lifecycle', () => {
   it('marks the viewer as done when the API reports executionFinished and no new lines remain', async () => {
     const fetcher = vi.fn(async (): Promise<ExecutionLogsResponse> => ({
       lines: [],
@@ -287,19 +295,14 @@ describe('ExecutionLogs — polling lifecycle', () => {
       return { lines: [], total: 2, executionFinished: true }
     })
 
-    // Polling enabled but driven by fake timers — we manually advance.
-    vi.useFakeTimers()
     renderViewer({ executionId: 'exec-phased', fetcher })
 
     await vi.waitFor(() => {
       expect(screen.queryByTestId('execution-logs-line-1')).toBeTruthy()
     })
 
-    // Advance past the 1s refetch interval to trigger the second poll
+    // The first page advances the cursor, which reads the next page at once
     // (the one that returns executionFinished:true).
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1100)
-    })
 
     await vi.waitFor(() => {
       expect(screen.getByTestId('execution-logs-done')).toBeTruthy()
@@ -308,5 +311,56 @@ describe('ExecutionLogs — polling lifecycle', () => {
     // Original lines are still on screen.
     expect(screen.getByTestId('execution-logs-line-1')).toBeTruthy()
     expect(screen.getByTestId('execution-logs-line-2')).toBeTruthy()
+  })
+})
+
+describe('ExecutionLogs — CTL-360 tail by push', () => {
+  let undo: () => void
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    undo = FakeEventSource.install()
+  })
+  afterEach(() => {
+    resetLiveStreams()
+    undo()
+  })
+
+  const hint = (kind: string, executionId: string) => ({ deploymentId: 'dep1', jobId: '', executionId, kind, seq: 1 })
+
+  it('reads the next page on a log-appended hint of its execution, never on a clock, and is done after execution-finished', async () => {
+    // The server: line 1 at once; line 2 once appended; then finished.
+    let appended = false
+    let finished = false
+    const fetcher = vi.fn(async ({ fromLine }: { fromLine: number }): Promise<ExecutionLogsResponse> => {
+      if (fromLine <= 1) return { lines: [makeLine(1, 'INFO', 'one')], total: 1, executionFinished: false }
+      if (fromLine === 2 && appended) return { lines: [makeLine(2, 'INFO', 'two')], total: 2, executionFinished: false }
+      return { lines: [], total: appended ? 2 : 1, executionFinished: finished }
+    })
+    renderViewer({ executionId: 'exec-live', deploymentId: 'dep1', fetcher })
+    await vi.waitFor(() => expect(screen.queryByTestId('execution-logs-line-1')).toBeTruthy())
+    await vi.waitFor(() => expect(FakeEventSource.live()).toHaveLength(1))
+    const es = FakeEventSource.live()[0]
+    expect(es.url).toContain('/v1/deployments/dep1/jobs/stream')
+    act(() => es.open())
+    const settled = fetcher.mock.calls.length
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(120_000)
+    })
+    expect(fetcher.mock.calls.length, 'no read on a clock while the stream is open').toBe(settled)
+
+    // A hint of another execution reads nothing.
+    act(() => es.emit('jobs', hint('log-appended', 'exec-other')))
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(fetcher.mock.calls.length).toBe(settled)
+
+    appended = true
+    act(() => es.emit('jobs', hint('log-appended', 'exec-live')))
+    await vi.waitFor(() => expect(screen.queryByTestId('execution-logs-line-2')).toBeTruthy())
+
+    finished = true
+    act(() => es.emit('jobs', hint('execution-finished', 'exec-live')))
+    await vi.waitFor(() => expect(screen.getByTestId('execution-logs-done')).toBeTruthy())
   })
 })

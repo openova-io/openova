@@ -63,7 +63,7 @@ import { synthesizeJobFromFlowNode } from '@/lib/synthesizeJobFromFlowNode'
 interface JobDetailProps {
   /** Test seam — disables the live SSE EventSource attach. */
   disableStream?: boolean
-  /** Test seam — disables the live-jobs backfill polling. */
+  /** Test seam — disables the live-jobs backfill (its read and its live updates). */
   disableJobsBackfill?: boolean
 }
 
@@ -133,7 +133,7 @@ export function JobDetail({
   }, [jobs])
 
   // OpenovaFlow fallback. The legacy `useDeploymentEvents` reducer +
-  // `useLiveJobsBackfill` polling only see jobs that have flowed
+  // `useLiveJobsBackfill` read only see jobs that have flowed
   // through the catalyst-api event bridge. Sovereigns whose state
   // lives ONLY in the openova-flow snapshot (post-flux-only flow,
   // fresh chroot before the bridge has emitted any rows) produce an
@@ -170,8 +170,9 @@ export function JobDetail({
   // any explicit canvas-bubble click reopens it.
   const [paneOpen, setPaneOpen] = useState<boolean>(true)
 
-  // Resolve the REAL execution id by polling the per-job detail
-  // endpoint. The selected job (NOT the host) drives this so the
+  // Resolve the REAL execution id from the per-job detail endpoint,
+  // read again on each jobs-stream hint about the job (CTL-360). The
+  // selected job (NOT the host) drives this so the
   // pane updates when the operator clicks around.
   const detail = useJobDetail({
     deploymentId,
@@ -365,6 +366,7 @@ export function JobDetail({
       {paneOpen ? (
         <CanvasLogBridge
           executionId={executionId}
+          deploymentId={deploymentId}
           fallbackLines={fallbackLines}
           globalLines={globalLines}
           jobTitle={logPaneJob.displayName ?? logPaneJob.jobName}
@@ -389,6 +391,8 @@ export function JobDetail({
 
 interface CanvasLogBridgeProps {
   executionId: string | null | undefined
+  /** The deployment whose jobs stream pushes the log tail. */
+  deploymentId: string
   /** Bug #481 — derived-job fallback lines (Phase-0, cluster-bootstrap). */
   fallbackLines: readonly LogLine[]
   /** Issue #669 — provision-wide merged log stream. */
@@ -400,6 +404,7 @@ interface CanvasLogBridgeProps {
 
 function CanvasLogBridge({
   executionId,
+  deploymentId,
   fallbackLines,
   globalLines,
   jobTitle,
@@ -413,6 +418,7 @@ function CanvasLogBridge({
   return (
     <LogPane
       executionId={executionId ?? null}
+      deploymentId={deploymentId}
       fallbackLines={fallbackLines}
       globalLines={globalLines}
       jobTitle={jobTitle}

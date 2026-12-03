@@ -24,12 +24,11 @@
  * or installed and still coming up (the bp-chargeback case on hw307 while
  * its pre-install hook could not pull its image).
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { API_BASE } from '@/shared/config/urls'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
-import { authedFetch } from '@/shared/lib/authedFetch'
+import { useSovereignApps } from '@/lib/liveApps'
 import { getLaunchURL } from '@/lib/catalog.api'
 import { PortalShell } from './PortalShell'
 
@@ -92,27 +91,24 @@ export function AppConsoleRoute() {
   const { deploymentId } = useResolvedDeploymentId() as { deploymentId: string | null }
   const [launchError, setLaunchError] = useState('')
 
-  const estate = useQuery<{ rows: AppRow[]; catalog: Set<string> }>({
-    queryKey: ['app-console-route', appId],
-    enabled: appId !== '',
-    // The installing state is the one an operator sits on; keep it live so the
-    // page flips to the app by itself the moment the front door appears.
-    refetchInterval: 5_000,
-    queryFn: async () => {
-      const res = await authedFetch(`${API_BASE}/v1/sovereign/apps`, {
-        headers: { Accept: 'application/json' },
-      })
-      if (!res.ok) throw new Error(`sovereign apps fetch ${res.status}`)
-      const body = (await res.json()) as { apps?: AppRow[] }
-      const apps = body.apps ?? []
-      return {
-        rows: apps.filter((a) => a.id === appId && a.instance !== true),
-        catalog: new Set(apps.map((a) => a.id)),
-      }
-    },
-  })
+  // The installing state is the one an operator sits on: the ONE shared live
+  // query of /api/v1/sovereign/apps (src/lib/liveApps.ts, CTL-360) is pushed
+  // by the Sovereign's state stream, so the page flips to the app by itself
+  // the moment the front door appears. An Organization session reaches this
+  // route too (the Blueprint entries of its sidebar); the hook opens no
+  // stream for it (useLiveQuery refuses it) and the list stays on its
+  // 60-second poll.
+  const estate = useSovereignApps(deploymentId ?? '', appId !== '')
+  const view = useMemo<{ rows: AppRow[]; catalog: Set<string> } | undefined>(() => {
+    if (!estate.data) return undefined
+    const apps = estate.data.apps ?? []
+    return {
+      rows: apps.filter((a) => a.id === appId && a.instance !== true),
+      catalog: new Set(apps.map((a) => a.id)),
+    }
+  }, [estate.data, appId])
 
-  const row = estate.data?.rows[0]
+  const row = view?.rows[0]
   const launch = useQuery<string | null>({
     queryKey: ['app-console-launch', appId, row?.status ?? ''],
     // Only ask for a launch URL once the estate says the app is there — the
@@ -130,7 +126,7 @@ export function AppConsoleRoute() {
     appId,
     row,
     launch.data ?? null,
-    estate.data?.catalog.has(appId) ?? false,
+    view?.catalog.has(appId) ?? false,
   )
 
   useEffect(() => {

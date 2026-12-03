@@ -34,6 +34,7 @@ import type { ApplicationStatus } from './eventReducer'
 import { useCatalogAdmin } from '@/shared/lib/useCatalogAdmin'
 import { listApps, type CommerceApp } from '@/lib/commerce.api'
 import { useCatalog } from '@/lib/useCatalog'
+import { useSovereignApps } from '@/lib/liveApps'
 import type { CatalogItem } from '@/lib/catalog.api'
 import { BLUEPRINT_BY_ID } from '@/shared/constants/catalog.generated'
 import {
@@ -187,32 +188,17 @@ export function CatalogPage() {
     return [...staticApps, ...extra]
   }, [staticApps, catalogItems])
 
-  // Live publish/status overlay — identical projection to AppsPage's
-  // `sovereign-apps-live` query so a card's INSTALLED / AVAILABLE pill and
+  // Live publish/status overlay — the ONE shared live query of
+  // /api/v1/sovereign/apps (src/lib/liveApps.ts, CTL-360) that the
+  // Applications grid also reads, so a card's INSTALLED / AVAILABLE pill and
   // its Publish toggle read the same ground truth on both surfaces. The
-  // queryKey is shared so the two pages hit one cache entry.
-  const liveQuery = useQuery<CatalogLiveData>({
-    queryKey: ['sovereign-apps-live'],
-    enabled: isSovereignMode,
-    refetchInterval: 5_000,
-    retry: false,
-    placeholderData: (prev) => prev,
-    queryFn: async () => {
-      const r = await authedFetch(`${API_BASE}/v1/sovereign/apps`, {
-        headers: { Accept: 'application/json' },
-      })
-      if (!r.ok) throw new Error(`live apps fetch ${r.status}`)
-      const body = (await r.json()) as {
-        apps?: Array<{
-          id: string
-          slug?: string
-          status?: string
-          marketplacePublished?: boolean
-          environment?: string
-          externalURL?: string
-          instance?: boolean
-        }>
-      }
+  // Sovereign's state stream keeps it current; in an Organization session
+  // the hook opens no stream (useLiveQuery refuses it) and the list stays on
+  // its 60-second poll.
+  const liveApps = useSovereignApps(deploymentId, isSovereignMode)
+  const liveData = useMemo<CatalogLiveData | undefined>(() => {
+      const body = liveApps.data
+      if (!body) return undefined
       const statusById: Record<string, ApplicationStatus> = {}
       const publishedBySlug: Record<string, boolean> = {}
       const environmentById: Record<string, string> = {}
@@ -247,13 +233,12 @@ export function CatalogPage() {
         }
       }
       return { statusById, publishedBySlug, environmentById, externalURLById }
-    },
-  })
-  const liveStatus = liveQuery.data?.statusById ?? {}
-  const publishedBySlug = liveQuery.data?.publishedBySlug ?? {}
-  const environmentById = liveQuery.data?.environmentById ?? {}
-  const externalURLById = liveQuery.data?.externalURLById ?? {}
-  const refetchLive = liveQuery.refetch
+  }, [liveApps.data])
+  const liveStatus = liveData?.statusById ?? {}
+  const publishedBySlug = liveData?.publishedBySlug ?? {}
+  const environmentById = liveData?.environmentById ?? {}
+  const externalURLById = liveData?.externalURLById ?? {}
+  const refetchLive = liveApps.refetch
 
   // #3603 (EPIC #3597) — admin gate for the per-card Edit affordance. The
   // write path is gated server-side too; this is the matching UI gate.
@@ -420,7 +405,7 @@ export function CatalogPage() {
                   status={(() => {
                     const live = liveStatus[app.id]
                     if (live) return live
-                    if (isSovereignMode && liveQuery.isSuccess) return 'available'
+                    if (isSovereignMode && liveApps.isSuccess) return 'available'
                     return 'pending'
                   })()}
                   isService={false}

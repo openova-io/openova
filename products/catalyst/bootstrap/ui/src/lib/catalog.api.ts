@@ -30,6 +30,7 @@
 import type { ObjectStatus } from './objectStatus'
 import { API_BASE, BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
+import { recordCommitted, type CommittedChange } from './liveApps'
 
 /* ── Wire types ──────────────────────────────────────────────────── */
 
@@ -307,12 +308,19 @@ export interface ApplicationInstallRequest {
   placement: { mode: string; regions: string[] }
 }
 
-/** ApplicationInstallResponse — body of 201 Created. */
+/**
+ * ApplicationInstallResponse — body of 201 Created. A 202 (the change is
+ * committed to Git and not applied yet: the intent routes of CTL-162)
+ * answers the name and namespace of its Application target, the change
+ * identifier and state "committed", and no uid: the object does not exist yet.
+ */
 export interface ApplicationInstallResponse {
   name: string
   namespace: string
-  uid: string
+  uid?: string
   status?: Record<string, unknown>
+  changeId?: string
+  state?: string
 }
 
 /** ApplicationStatusResponse — body of GET status. */
@@ -492,6 +500,14 @@ export async function installApplication(
   if (!res.ok) {
     const detail = await res.text().catch(() => '')
     throw new Error(`install: HTTP ${res.status} ${detail}`)
+  }
+  if (res.status === 202) {
+    // CTL-360 — the row shows at once with the chip "Committed"
+    // until the Application arrives on the state stream.
+    const change = (await res.json()) as CommittedChange
+    recordCommitted(change, { name: body.name, blueprint: body.blueprintRef.name, environment: body.environmentRef })
+    const app = (change.targets ?? []).find((t) => t.kind === 'Application' && t.name === body.name)
+    return { name: body.name, namespace: app?.namespace ?? '', changeId: change.changeId, state: change.state }
   }
   return res.json()
 }
@@ -1173,6 +1189,12 @@ export async function createApplicationInstance(
     err.status = res.status
     err.code = code
     throw err
+  }
+  if (res.status === 202) {
+    // CTL-360 — committed, not applied yet: the row shows with
+    // the chip "Committed" until the Application arrives on the state stream.
+    const change = (await res.clone().json()) as CommittedChange
+    recordCommitted(change, { name: body.name, blueprint: body.blueprint, environment: body.environment })
   }
   return res.json()
 }

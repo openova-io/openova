@@ -10,13 +10,19 @@
  *   • Hook — returns live jobs once the fetcher resolves.
  *   • Hook — does NOT poll when `enabled: false`.
  *   • Hook — silently swallows errors and exposes `isError: true`.
+ *   • Hook — CTL-360: reads again on a jobs-stream hint, never on a clock.
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { renderHook, cleanup, waitFor } from '@testing-library/react'
+import { act, renderHook, cleanup, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { Job } from '@/lib/jobs.types'
 import { useLiveJobsBackfill, mergeJobs } from './useLiveJobsBackfill'
+import { FakeEventSource } from '@/test/fakeEventSource'
+import { resetLiveStreams } from '@/lib/liveStream'
+
+// A sovereign-admin session: useLiveQuery refuses the streams to an Organization session.
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }) }))
 
 afterEach(() => cleanup())
 
@@ -264,5 +270,39 @@ describe('useLiveJobsBackfill — fullInventory drives ?inventory=full', () => {
     await waitFor(() => expect(cap.urls.length).toBeGreaterThan(0))
     expect(cap.urls.every((u) => !u.includes('inventory=full'))).toBe(true)
     expect(cap.urls.some((u) => u.endsWith('/deployments/d-finite/jobs'))).toBe(true)
+  })
+})
+
+describe('useLiveJobsBackfill — CTL-360 jobs stream', () => {
+  it('reads the list again on a job hint of its deployment, not on log-appended, and not on a clock', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const undo = FakeEventSource.install()
+    try {
+      const fetcher = vi.fn(async (): Promise<Job[]> => [makeJob({ id: 'd-1:install-x' })])
+      renderHook(() => useLiveJobsBackfill({ deploymentId: 'd-1', fetcher }), { wrapper: wrapper() })
+      await vi.waitFor(() => expect(FakeEventSource.live()).toHaveLength(1))
+      const es = FakeEventSource.live()[0]
+      expect(es.url).toContain('/v1/deployments/d-1/jobs/stream')
+      act(() => es.open())
+      await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(120_000)
+      })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      act(() => es.emit('jobs', { deploymentId: 'd-1', jobId: '', executionId: 'e1', kind: 'log-appended', seq: 1 }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      act(() => es.emit('jobs', { deploymentId: 'd-1', jobId: 'd-1:install-x', executionId: 'e1', kind: 'execution-finished', seq: 2 }))
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+      expect(fetcher).toHaveBeenCalledTimes(2)
+    } finally {
+      resetLiveStreams()
+      undo()
+      vi.useRealTimers()
+    }
   })
 })
