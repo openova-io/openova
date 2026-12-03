@@ -400,7 +400,7 @@ epics:
 - id: INF-100
   title: 'Epic: machine operations on the platform''s own nodes (INF-110, 112, 120, 130, 132, 133, 135, 140, 160, 145, 170)'
   wave: W1a
-  packages: [INF-110, INF-112, INF-120, INF-130, INF-132, INF-135, INF-133, INF-140, INF-160, INF-145, INF-170, INF-175]
+  packages: [INF-110, INF-112, INF-120, INF-130, INF-132, INF-135, INF-133, INF-140, INF-160, INF-170, INF-145, INF-175]
 - id: INF-200
   title: 'Epic: virtual machines (INF-210, 220, 230, 240, 250, 260)'
   wave: W2
@@ -12742,9 +12742,9 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestDecideOrgNamesIsLocalExactlyWhenTheZoneIsDelegated|TestChildVariablesCarryOrgDNSOnlyForALocalDecision|TestOrgPoolConflictOnlyWhenOneOfTheTwoIsLocal|TestPoolZonesOwedAreTheLocalPoolZonesNotDelegated|TestStartPoolZoneDelegationSetsTheNameServersOfEachPoolZoneOnceTheyAnswer|TestStartPoolZoneDelegationWritesNothingWhileTheNameServerIsSilent|TestStartPoolZoneDelegationSendsNothingWithoutADecisionOrARegistrar|TestRemovePoolZoneDelegationGivesEachPoolZoneBackToTheParent|TestRemovePoolZoneDelegationOfAPoolZoneNeverDelegatedSendsNothing)$' ./internal/provisioner/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 9"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestDecideOrgNamesIsLocalExactlyWhenTheZoneIsDelegated|TestChildVariablesCarryOrgDNSOnlyForALocalDecision|TestOrgPoolConflictHoldsADomainNamedInAnyRoleComparedAsZones|TestADeploymentWithCentralOrganizationNamesHoldsEveryPoolDomainTheParentSeeds|TestOrgPoolSelfConflictRefusesAPoolDomainOverTheSovereignsOwnDomain|TestPoolZonesOwedAreTheLocalPoolZonesNotDelegated|TestStartPoolZoneDelegationSetsTheNameServersOfEachPoolZoneOnceTheyAnswer|TestStartPoolZoneDelegationWritesNothingWhileTheNameServerIsSilent|TestStartPoolZoneDelegationSendsNothingWithoutADecisionOrARegistrar|TestStartPoolZoneDelegationSendsNoRequestWithoutTheSovereignsOwnAddress|TestRemovePoolZoneDelegationGivesBackOnlyTheZonesDelegatedAndForgetsThem|TestRemovePoolZoneDelegationOfAPoolZoneNeverDelegatedSendsNothing|TestRemovePoolZoneDelegationLeavesAPoolZoneAnotherDeploymentNames)$' ./internal/provisioner/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 13"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestCreateDeploymentGivesAnOrganizationPoolDomainToOneSovereignAtATime|TestStartDelegationGivesTheOrganizationPoolDomainToTheSovereign|TestRestoreTakesUpAnOrganizationPoolDomainNotDelegated|TestWipeGivesTheOrganizationPoolDomainBackToTheParent|TestWipeOfASovereignWithCentralOrganizationNamesSendsNoRegistrarRequest|TestTheDayTwoRegistrarStepIsRemovedOnASovereignThatIsNotAParent|TestTheEngineWritesOrganizationNamesIntoTheSovereignsOwnPowerDNS|TestTheOneSwitchAloneMovesTheEngineOffTheParent|TestChrootSeedTopsUpNoPoolDomainOfASovereignWithLocalOrganizationNames)$' ./internal/handler/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 9"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestCreateDeploymentGivesAnOrganizationPoolDomainToOneSovereignAtATime|TestCreateDeploymentRefusesAPoolDomainAnotherDeploymentNamesInAnyRole|TestCreateDeploymentRefusesALocalPoolDomainWhileAnOlderDeploymentLives|TestTwoConcurrentCreatesNeverTakeOneOrganizationPoolDomain|TestStartDelegationGivesTheOrganizationPoolDomainToTheSovereign|TestRestoreTakesUpAnOrganizationPoolDomainNotDelegated|TestWipeGivesTheOrganizationPoolDomainBackToTheParent|TestTheWipeRunAgainNeverTakesBackAPoolDomainAnotherSovereignHolds|TestWipeOfASovereignWithCentralOrganizationNamesSendsNoRegistrarRequest|TestTheDayTwoRegistrarStepIsRemovedOnASovereignThatIsNotAParent|TestTheEngineWritesOrganizationNamesIntoTheSovereignsOwnPowerDNS|TestTheOneSwitchAloneMovesTheEngineOffTheParent|TestChrootSeedTopsUpNoPoolDomainOfASovereignWithLocalOrganizationNames)$' ./internal/handler/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 13"
   - id: A3
     run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestSetNameServersPostsTheDomainTheTokenAndTheNameServers|TestZoneNameServersReadsTheEnabledNSSetAtTheApex|TestTheRegistrarSignsInWithTheParentsDynadotCredential)$' ./internal/pdm/ ./internal/powerdns/ ./internal/orgnames/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 3"
   - id: A4
@@ -12762,9 +12762,9 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: 'An Organization pool domain is given whole to one Sovereign: the parent decides once at provisioning, with the decision on the Sovereign''s own zone, that a Sovereign of one region whose zone is delegated writes its Organization names locally, keeps that decision on the deployment, refuses a second Sovereign that names a pool domain one not wiped holds, delegates each pool domain at its registrar through the pool-domain manager to the names of the Sovereign''s name servers and gives it back at the wipe; the child reads the decision as the kit key ORG_DNS, the one switch of both writers of Organization names (organization controller and engine), which then write every name, of customer and internal Organizations, into the Sovereign''s own PowerDNS with the key generated in the cluster; the issuer pair of the own zone has one solver per pool domain; the org services serve only the pool domains given to the Sovereign; catalyst-api renders the manager''s URL only in mothership mode, and a Sovereign that is not a parent leaves its Day-2 registrar step to the operator. A Sovereign of two regions and one created before keep the central write.'
+  delivers: 'An Organization pool domain is given whole to one Sovereign: the parent decides once at provisioning, with the decision on the Sovereign''s own zone, that a Sovereign of one region whose zone is delegated writes its Organization names locally, keeps that decision on the deployment, refuses a create that would be given a domain another deployment not wiped names in any role (or, while one with central names lives, any pool domain the parent seeds), delegates each pool domain at its registrar through the pool-domain manager to the names of the Sovereign''s name servers with their own address as glue, and at the wipe gives back and forgets each one it delegated that no other deployment names; the child reads the decision as the kit key ORG_DNS, the one switch of both writers of Organization names (organization controller and engine), which then write every name, of customer and internal Organizations, into the Sovereign''s own PowerDNS with the key generated in the cluster; the issuer pair of the own zone has one solver per pool domain; the org services serve only the pool domains given to the Sovereign; catalyst-api renders the manager''s URL only in mothership mode, and a Sovereign that is not a parent leaves its Day-2 registrar step to the operator. A Sovereign of two regions and one created before keep the central write.'
 - id: SOV-331
   title: The planted pool-domain credential leaves a child Sovereign
   area: SOV
@@ -13757,7 +13757,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-035, CTL-110, CTL-112, FND-032, SOV-435, CLD-175]
-  after: [FND-203, CLD-123, CLD-124, NET-071, NET-213, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, CTL-223, CTL-233, CTL-355, CTL-360, CMP-052, ACC-101, ACC-109]
+  after: [FND-203, CLD-123, CLD-124, NET-071, NET-213, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, CTL-223, CTL-233, CTL-355, CTL-360, CMP-052, INF-170, ACC-101, ACC-109]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/internal/lifecycle/pools.go
@@ -14418,7 +14418,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [SOV-930]
-  after: [FND-011, FND-156, FND-203, CLD-030, CLD-105, CLD-114, CLD-115, CLD-124, SOV-050, SOV-183, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-761, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-041, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-360, CTL-126, CTL-130, CTL-132, CTL-333, CTL-347, CTL-801, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, INF-054, PRD-201, PRD-304]
+  after: [FND-011, FND-156, FND-203, CLD-030, CLD-105, CLD-114, CLD-115, CLD-124, SOV-050, SOV-183, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-761, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-041, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-360, CTL-126, CTL-130, CTL-132, CTL-333, CTL-347, CTL-801, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, INF-054, INF-170, PRD-201, PRD-304]
   touches:
   - products/catalyst/chart/templates/*-kustomize.yaml
   - products/catalyst/chart/templates/kustomization.yaml
@@ -14452,7 +14452,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SOV-620]
-  after: [FND-011, CLD-114, SOV-242, NET-080, NET-170, NET-213, SVC-040, SVC-190, SVC-205, CTL-126, CTL-130, CTL-132, CTL-801, CMP-042, CMP-081, CMP-091, CMP-111]
+  after: [FND-011, CLD-114, SOV-242, NET-080, NET-170, NET-213, SVC-040, SVC-190, SVC-205, CTL-126, CTL-130, CTL-132, CTL-801, CMP-042, CMP-081, CMP-091, CMP-111, INF-170]
   touches:
   - core/controllers/sovereign/**
   - products/catalyst/chart/templates/controllers/
@@ -17265,7 +17265,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [SEC-223]
-  after: [FND-011, FND-095, FND-096, FND-099, FND-156, FND-182, FND-183, FND-184, FND-193, FND-203, CLD-023, CLD-030, CLD-106, CLD-113, CLD-114, CLD-131, CLD-132, CLD-133, SOV-035, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-183, SOV-310, SOV-322, SOV-323, SOV-330, SOV-342, SEC-061, SEC-095, SEC-096, SEC-105, SEC-153, SEC-154, SEC-181, SEC-213, SEC-214, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-244, SEC-249, SEC-253, SEC-257, SEC-290, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-011, NET-020, NET-032, NET-040, NET-080, NET-081, NET-102, NET-110, NET-131, NET-132, NET-133, NET-170, NET-185, NET-195, NET-212, NET-213, NET-221, NET-222, NET-226, NET-227, SVC-040, SVC-041, SVC-130, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-205, SVC-220, SVC-260, SVC-270, SVC-360, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-172, CTL-174, CTL-176, CTL-320, CTL-333, CTL-347, CTL-620, CTL-801, CTL-815, CMP-020, CMP-032, CMP-042, CMP-061, CMP-066, CMP-075, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, BSS-141, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-201, INF-060, INF-135, INF-160, ACC-102, PRD-201, PRD-304]
+  after: [FND-011, FND-095, FND-096, FND-099, FND-156, FND-182, FND-183, FND-184, FND-193, FND-203, CLD-023, CLD-030, CLD-106, CLD-113, CLD-114, CLD-131, CLD-132, CLD-133, SOV-035, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-183, SOV-310, SOV-322, SOV-323, SOV-330, SOV-342, SEC-061, SEC-095, SEC-096, SEC-105, SEC-153, SEC-154, SEC-181, SEC-213, SEC-214, SEC-231, SEC-232, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-244, SEC-249, SEC-253, SEC-257, SEC-290, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-011, NET-020, NET-032, NET-040, NET-080, NET-081, NET-102, NET-110, NET-131, NET-132, NET-133, NET-170, NET-185, NET-195, NET-212, NET-213, NET-221, NET-222, NET-226, NET-227, SVC-040, SVC-041, SVC-130, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-185, SVC-190, SVC-205, SVC-220, SVC-260, SVC-270, SVC-360, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-172, CTL-174, CTL-176, CTL-320, CTL-333, CTL-347, CTL-620, CTL-801, CTL-815, CMP-020, CMP-032, CMP-042, CMP-061, CMP-066, CMP-075, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, BSS-141, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-201, INF-060, INF-135, INF-160, INF-170, ACC-102, PRD-201, PRD-304]
   touches:
   - products/catalyst/chart/**
   - products/catalyst/bootstrap/api/internal/secretfile/
@@ -22978,7 +22978,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [NET-257]
-  after: [CLD-123, SVC-040]
+  after: [CLD-123, SVC-040, INF-170]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/FirewallsPage.tsx
   - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-network/FirewallsPage.test.tsx
@@ -23402,7 +23402,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-170, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -25964,7 +25964,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-044, CTL-110, CTL-120, SVC-290]
-  after: [FND-011, CLD-114, NET-102, NET-212, CTL-223, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111]
+  after: [FND-011, CLD-114, NET-102, NET-212, CTL-223, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, INF-170]
   touches:
   - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
   - products/catalyst/bootstrap/api/internal/handler/catalog_policy.go
@@ -28828,7 +28828,7 @@ packages:
   size: XS
   lane: CONTROL
   depends_on: [CTL-178, CTL-260, SOV-240]
-  after: [FND-011, FND-095, FND-156, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, SOV-035, SOV-183, SOV-322, SOV-330, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-131, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-360, CTL-126, CTL-132, CTL-333, CTL-347, CTL-801, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, INF-135, PRD-201, PRD-304]
+  after: [FND-011, FND-095, FND-156, FND-203, CLD-030, CLD-106, CLD-113, CLD-114, SOV-035, SOV-183, SOV-322, SOV-330, SEC-060, SEC-061, SEC-105, SEC-212, NET-040, NET-080, NET-081, NET-131, NET-133, NET-170, NET-213, NET-221, NET-222, NET-227, SVC-040, SVC-138, SVC-159, SVC-160, SVC-162, SVC-164, SVC-170, SVC-190, SVC-205, SVC-270, SVC-360, CTL-126, CTL-132, CTL-333, CTL-347, CTL-801, CMP-042, CMP-066, CMP-079, CMP-081, CMP-091, CMP-111, BSS-040, BSS-124, AIP-070, AIP-116, AIP-120, AIP-141, INF-135, INF-170, PRD-201, PRD-304]
   touches:
   - products/catalyst/chart/values.yaml
   - products/catalyst/chart/templates/**
@@ -31534,7 +31534,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [CMP-066, FND-151, SEC-275]
-  after: [FND-011, SVC-040, SVC-041, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111]
+  after: [FND-011, SVC-040, SVC-041, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, INF-170]
   touches:
   - platform/kyverno/chart/Chart.yaml
   - platform/kyverno/chart/values.yaml
@@ -32971,7 +32971,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [ACC-103, ACC-204, CMP-016, CMP-150]
-  after: [CMP-024, CMP-121]
+  after: [CMP-024, CMP-121, INF-170]
   touches:
   - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
   - products/catalyst/bootstrap/api/internal/compliance/routes.go
@@ -36906,7 +36906,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [AIP-106, AIP-116, AIP-155, AIP-156, AIP-160, AIP-182]
-  after: [FND-011, FND-095, FND-191, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-124, CLD-168, SOV-035, SOV-180, SOV-242, SOV-322, SOV-341, SEC-060, SEC-212, SEC-242, NET-071, NET-080, NET-131, NET-196, NET-213, NET-224, SVC-185, SVC-190, SVC-200, SVC-205, SVC-260, SVC-261, CTL-126, CTL-132, CTL-182, CTL-190, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-042, CMP-045, CMP-061, CMP-075, CMP-081, CMP-091, CMP-111, BSS-040, BSS-071, AIP-070, AIP-157, AIP-158, INF-135, ACC-109]
+  after: [FND-011, FND-095, FND-191, CLD-030, CLD-103, CLD-104, CLD-106, CLD-111, CLD-112, CLD-113, CLD-124, CLD-168, SOV-035, SOV-180, SOV-242, SOV-322, SOV-341, SEC-060, SEC-212, SEC-242, NET-071, NET-080, NET-131, NET-196, NET-213, NET-224, SVC-185, SVC-190, SVC-200, SVC-205, SVC-260, SVC-261, CTL-126, CTL-132, CTL-182, CTL-190, CTL-223, CTL-224, CTL-231, CTL-232, CTL-242, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-350, CTL-355, CTL-801, CMP-020, CMP-032, CMP-042, CMP-045, CMP-061, CMP-075, CMP-081, CMP-091, CMP-111, BSS-040, BSS-071, AIP-070, AIP-157, AIP-158, INF-135, INF-170, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/sovereign_anthropic_*.go
   - products/catalyst/bootstrap/api/internal/handler/anthropic_credential_class.go
@@ -39104,26 +39104,36 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [CTL-360, INF-130]
-  after: [CLD-123, CMP-024, CMP-042, CMP-061, CMP-081, CMP-091, CMP-111]
+  after: []
   touches:
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/kinds.ts
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/MachinesPage.tsx
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/MachinesPage.test.tsx
   - products/catalyst/bootstrap/api/internal/k8scache/kinds.go
+  - products/catalyst/bootstrap/api/internal/k8scache/kinds_machines_inf170_test.go
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/MachinesPage.test.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/MachinesPage.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/kinds.ts
+  - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c \"id: 'machines'\" products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/kinds.ts"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "python3 scripts/check-no-new-polling.py > /dev/null && cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/cloud-list/MachinesPage.test.tsx src/pages/sovereign/cloud-list/kinds.test.ts --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/cloud-list/MachinesPage\\.test\\.tsx > INF-170 — the Machines page > ' \"$out\")\" = 5"
+  - id: A2
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/k8scache/ && go test -count=1 ./internal/k8scache/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^TestDefaultKinds_MachineKinds$' -v ./internal/k8scache/ | grep -c '^--- PASS: TestDefaultKinds_MachineKinds ')\" && test \"$n\" = 1"
+  - id: A3
+    run: "bash scripts/helm-dep.sh build products/catalyst/chart > /dev/null && r=\"$(helm template rbacgate products/catalyst/chart --show-only templates/clusterrole-cutover-driver.yaml)\" && n=\"$(printf '%s\\n' \"$r\" | awk '/^  - apiGroups: \\[\"machines\\.openova\\.io\"\\]$/{getline a; getline b; if (a == \"    resources: [\\\"machines\\\", \\\"machinesources\\\", \\\"machineruns\\\"]\" && b == \"    verbs: [\\\"get\\\", \\\"list\\\", \\\"watch\\\"]\") n++} END{print n+0}')\" && test \"$n\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Machines page from the live stream with facets, scores and the hold banner
+  delivers: The cloud view of the sovereign-admin console has a Machines page that lists every Machine object with its class, ownership, phase, operating system, address, last scan, open critical and high findings and hardening score, filters by class, ownership and phase, shows a banner for each machine source that holds its sweep, and is kept current by the state stream; catalyst-api caches the kinds machine, machinesource and machinerun and its service account may read them.
 - id: INF-175
   title: Browser specifications for the machine pages; check INF-G12
   area: INF
@@ -39693,7 +39703,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-320, INF-440, INF-450]
-  after: [SOV-760, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [SOV-760, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/runs.go
   - products/catalyst/bootstrap/api/internal/machines/routes/runs_test.go
@@ -40039,7 +40049,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [INF-510, INF-512, INF-513]
-  after: [SOV-760, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [SOV-760, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109]
   touches:
   - products/catalyst/bootstrap/api/internal/machines/routes/kill.go
   - products/catalyst/bootstrap/api/internal/machines/routes/kill_test.go
@@ -42772,7 +42782,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-107, CTL-120, CTL-130, CTL-160]
-  after: [FND-011, SOV-760, CTL-162, CTL-180, CTL-190, CTL-224, CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, CMP-114, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [FND-011, SOV-760, CTL-162, CTL-180, CTL-190, CTL-224, CTL-345, CMP-024, CMP-042, CMP-081, CMP-091, CMP-111, CMP-114, BSS-040, AIP-120, AIP-160, AIP-227, AIP-270, INF-170, ACC-109]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
