@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T18:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-03T18:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
 | [#9216](https://github.com/openova-io/openova/issues/9216) | SVC-140 Applications get the test stanza (after the topology freeze) | Other |
 | [#9218](https://github.com/openova-io/openova/issues/9218) | AIP-107 Images and structured output in Axon | Other |
 | [#9219](https://github.com/openova-io/openova/issues/9219) | FND-138 The plan counts a dependency as done when it is merged | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9537](https://github.com/openova-io/openova/issues/9537) | CTL-126 One robot per Organization as committer | Other |
 | [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
 | [#9547](https://github.com/openova-io/openova/issues/9547) | FND-209 The ruler evaluates every declared objective | Other |
+| [#9552](https://github.com/openova-io/openova/issues/9552) | CTL-176 Remove lookup from the platform Application templates | Other |
 
 ---
 
@@ -307,9 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
+| 2026-12-03T18:31 | [#9550](https://github.com/openova-io/openova/pull/9550) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:18 | [#9549](https://github.com/openova-io/openova/pull/9549) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:09 | [#9546](https://github.com/openova-io/openova/pull/9546) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
+| 2026-12-03T18:44 | [#9542](https://github.com/openova-io/openova/pull/9542) | #9517 | fix(network): the transit-encryption script reads each agent |
 | 2026-12-03T17:52 | [#9541](https://github.com/openova-io/openova/pull/9541) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:48 | [#9539](https://github.com/openova-io/openova/pull/9539) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:27 | [#9536](https://github.com/openova-io/openova/pull/9536) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-03T12:51 | [#9511](https://github.com/openova-io/openova/pull/9511) | #9510 | fix(agenity): the workspace Pod passes the baseline pod-secu |
 | 2026-12-03T11:56 | [#9509](https://github.com/openova-io/openova/pull/9509) | #7087 | docs(ledger): plan update |
 | 2026-12-03T14:04 | [#9508](https://github.com/openova-io/openova/pull/9508) | #9499 | refactor(controllers): retire giteapr and the iac repository |
-| 2026-12-03T10:57 | [#9507](https://github.com/openova-io/openova/pull/9507) | #9498 | refactor(api): the Organization record comes from Git (CTL-1 |
-| 2026-12-03T10:16 | [#9505](https://github.com/openova-io/openova/pull/9505) | #9489 | refactor(k3s): Kubernetes 1.34 on every cloud and in the loc |
-| 2026-12-03T09:41 | [#9504](https://github.com/openova-io/openova/pull/9504) | #9501 | refactor(gitea): the sign-on reconciler reads the OAuth clie |
 
 ---
 
