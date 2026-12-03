@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T21:45:04Z` |
+| Last refreshed | `2026-12-03T22:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9227](https://github.com/openova-io/openova/issues/9227) | CMP-045 Posture routes and the change stream | Other |
 | [#9228](https://github.com/openova-io/openova/issues/9228) | SEC-242 Roll-out: platform/stalwart-tenant | Other |
 | [#9234](https://github.com/openova-io/openova/issues/9234) | INF-160 Install bp-machine-operations; flip INF-G02 | Other |
 | [#9237](https://github.com/openova-io/openova/issues/9237) | SVC-110 Function tests: topology charts (after the topology freeze) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9558](https://github.com/openova-io/openova/issues/9558) | SOV-330 The pool-domain manager is used only when a parent allocates a child | Other |
 | [#9562](https://github.com/openova-io/openova/issues/9562) | NET-162 Allow rules and enforcement, ring 1 (observability and scanners) | Other |
 | [#9568](https://github.com/openova-io/openova/issues/9568) | NET-132 Mesh authentication mode cluster | Other |
+| [#9574](https://github.com/openova-io/openova/issues/9574) | NET-324 First boot on a managed cluster: the platform installs and owns Cilium | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T21:45 | [#9573](https://github.com/openova-io/openova/pull/9573) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:37 | [#9571](https://github.com/openova-io/openova/pull/9571) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:35 | [#9570](https://github.com/openova-io/openova/pull/9570) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:27 | [#9567](https://github.com/openova-io/openova/pull/9567) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T16:35 | [#9531](https://github.com/openova-io/openova/pull/9531) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:29 | [#9530](https://github.com/openova-io/openova/pull/9530) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:15 | [#9529](https://github.com/openova-io/openova/pull/9529) | #9528 | refactor(controllers): every controller commits through the  |
-| 2026-12-03T16:21 | [#9527](https://github.com/openova-io/openova/pull/9527) | #7087 | docs(ledger): plan update |
 
 ---
 
