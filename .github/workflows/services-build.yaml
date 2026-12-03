@@ -27,8 +27,10 @@ jobs:
         # for that reason. `alert-relay` (FND-204, ADR-0035 O8) runs in the
         # chart of the metric store, platform/mimir/chart; the job
         # pin-alert-relay below pins its digest there, and the deploy job
-        # skips it too.
-        service: [auth, catalog, gateway, tenant, domain, billing, provisioning, notification, model-meter, alert-relay]
+        # skips it too. `rule-loader` (FND-209, ADR-0035 O9) runs in the same
+        # chart; the job pin-rule-loader pins its digest there, and the deploy
+        # job skips it as well.
+        service: [auth, catalog, gateway, tenant, domain, billing, provisioning, notification, model-meter, alert-relay, rule-loader]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -151,6 +153,104 @@ jobs:
         with:
           paths: platform/mimir/chart/values.yaml
           commit-message: "deploy: bump alert-relay image of bp-mimir to ${{ steps.digest.outputs.tag }}"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+      - name: Dispatch blueprint-release for the chart
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run blueprint-release.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f blueprint=mimir \
+            -f tree=platform
+
+  # The rule loader runs in the chart of the metric store by digest (FND-209,
+  # ADR-0035 O9), pinned the way pin-alert-relay pins the relay: after the
+  # build of a commit of main this job reads the digest of the loader image of
+  # that commit from the registry, writes it into
+  # platform/mimir/chart/values.yaml (ruleLoader.image.digest, the only line it
+  # changes) in a deploy commit, and dispatches blueprint-release.yaml. It runs
+  # after pin-alert-relay, whatever that job did, so the two deploy commits of
+  # one build never race on the values file. The chart test
+  # platform/mimir/chart/tests/rule-loader.sh checks that IMAGE and VALUES name
+  # the chart's image and values file.
+  pin-rule-loader:
+    needs: [build, pin-alert-relay]
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    permissions:
+      # The deploy commit of the digest.
+      contents: write
+      # The read of the image's digest on ghcr.io.
+      packages: read
+      # The dispatch of blueprint-release.yaml.
+      actions: write
+    env:
+      IMAGE: ghcr.io/openova-io/openova/services-rule-loader
+      VALUES: platform/mimir/chart/values.yaml
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Read the digest of the rule loader image of this commit
+        id: digest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_SHA:0:7}"
+          if ! printf '%s\n' "${GH_TOKEN}" | docker login ghcr.io --username "${{ github.actor }}" --password-stdin >/dev/null; then
+            echo "::error::the login to ghcr.io failed: the digest of ${IMAGE}:${tag} cannot be read"
+            exit 1
+          fi
+          if ! manifest="$(docker buildx imagetools inspect "${IMAGE}:${tag}" --format '{{json .Manifest}}')"; then
+            echo "::error::${IMAGE}:${tag} is not on the registry although the build of ${GITHUB_SHA} succeeded"
+            exit 1
+          fi
+          digest="$(printf '%s\n' "${manifest}" | jq -r '.digest' || true)"
+          if ! printf '%s\n' "${digest}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+            echo "::error::${IMAGE}:${tag} has no digest on the registry (got '${digest}')"
+            exit 1
+          fi
+          echo "${IMAGE}:${tag} is ${IMAGE}@${digest}"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Write the digest into the chart values
+        id: write
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [ "$(yq '.ruleLoader.image.digest' "${VALUES}")" = "${DIGEST}" ]; then
+            echo "${VALUES} already pins ${DIGEST}: nothing to write."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Only the digest line of the block ruleLoader: (its one digest line).
+          sed -i -E "/^ruleLoader:/,/^[a-z]/ s|^    digest: sha256:[0-9a-f]{64}\$|    digest: ${DIGEST}|" "${VALUES}"
+          if [ "$(yq '.ruleLoader.image.digest' "${VALUES}")" != "${DIGEST}" ]; then
+            echo "::error::${VALUES}: the write did not set ruleLoader.image.digest to ${DIGEST}"
+            exit 1
+          fi
+          if [ "$(git diff --numstat -- "${VALUES}" | awk '{print $1 " " $2}')" != "1 1" ]; then
+            echo "::error::${VALUES}: the write changed more than one line"
+            git diff -- "${VALUES}"
+            exit 1
+          fi
+          git diff -- "${VALUES}"
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push the digest
+        id: deploy_commit
+        if: steps.write.outputs.changed == 'true'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: platform/mimir/chart/values.yaml
+          commit-message: "deploy: bump rule-loader image of bp-mimir to ${{ steps.digest.outputs.tag }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       - name: Dispatch blueprint-release for the chart

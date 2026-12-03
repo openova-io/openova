@@ -36,26 +36,41 @@ const (
 
 // obsObjective is what this test declares for one objective: its name (the
 // file name without .yaml), its objective, its indicator (the selector of the
-// series of good scrapes) and the entity its alerts name.
+// series of good scrapes), the entity its alerts name, and the label by which
+// the absence of the indicator is told (empty: the indicator as a whole).
 type obsObjective struct {
-	name, objective, sli, namespace, kind, entity string
+	name, objective, sli, namespace, kind, entity, by string
 }
 
 // obsWant are the platform's first objectives.
 var obsWant = []obsObjective{
-	{"catalyst-api-availability", "0.995", "up{job='catalyst-api'}", "catalyst-system", "Deployment", "catalyst-api"},
-	{"telemetry-node-scrape", "0.99", "up{job='kubelet-cadvisor'}", "opentelemetry", "DaemonSet", "opentelemetry-opentelemetry-collector"},
+	{"catalyst-api-availability", "0.995", "up{job='catalyst-api'}", "catalyst-system", "Deployment", "catalyst-api", ""},
+	{"telemetry-node-scrape", "0.99", "up{job='kubelet-cadvisor'}", "opentelemetry", "DaemonSet", "opentelemetry-opentelemetry-collector", "node"},
 }
 
 // obsWindows are the windows of the error ratio; obsBurns the two alerts:
-// name, long window, short window, burn factor, for, severity.
+// name, long window, short window, burn factor, for, severity. obsAbsent is the
+// alert that fires when the indicator, which the region wrote within the
+// look-back, has reached the store for none of the last minutes (FND-209): no
+// ratio has a series then, so no burn alert can fire. Its fields: name,
+// look-back, for, severity, and the words its summary holds.
 var (
 	obsWindows = []string{"5m", "30m", "1h", "6h"}
 	obsBurns   = [][6]string{
 		{"SLOErrorBudgetBurnFast", "1h", "5m", "14.4", "2m", "critical"},
 		{"SLOErrorBudgetBurnSlow", "6h", "30m", "6", "15m", "warning"},
 	}
+	obsAbsent = [5]string{"SLOIndicatorAbsent", "1d", "5m", "critical", "has reached the metric store for 10 minutes"}
 )
+
+// obsAbsentExpr is the expression of the absent alert of objective w.
+func obsAbsentExpr(w obsObjective) string {
+	agg := "count"
+	if w.by != "" {
+		agg = "count by (" + w.by + ") "
+	}
+	return fmt.Sprintf("%s(last_over_time(%s[%s])) unless %s(%s)", agg, w.sli, obsAbsent[1], agg, w.sli)
+}
 
 type obsRuleFile struct {
 	APIVersion string `json:"apiVersion"`
@@ -124,6 +139,7 @@ func checkObjective(w obsObjective, data []byte) error {
 		threshold := fmt.Sprintf("(%s * (1 - %s))", b[3], w.objective)
 		want[b[0]] = fmt.Sprintf("slo:sli_error:ratio_rate%s{slo='%s'} > %s and slo:sli_error:ratio_rate%s{slo='%s'} > %s", b[1], w.name, threshold, b[2], w.name, threshold)
 	}
+	want[obsAbsent[0]] = obsAbsentExpr(w)
 	seen := map[string]bool{}
 	for _, r := range f.Spec.Groups[0].Rules {
 		name := r.Record + r.Alert
@@ -142,6 +158,18 @@ func checkObjective(w obsObjective, data []byte) error {
 		}
 		seen[name] = true
 		b, alert := alerts[name]
+		if name == obsAbsent[0] {
+			wantLabels := map[string]string{"slo": w.name, "severity": obsAbsent[3], "namespace": w.namespace, "entity_kind": w.kind, "entity_name": w.entity}
+			switch {
+			case r.For != obsAbsent[2]:
+				return fmt.Errorf("the alert %s fires after %q, want %s", name, r.For, obsAbsent[2])
+			case !maps.Equal(r.Labels, wantLabels):
+				return fmt.Errorf("the alert %s has the labels %v, want %v", name, r.Labels, wantLabels)
+			case len(r.Annotations) != 1 || !strings.Contains(r.Annotations["summary"], obsAbsent[4]):
+				return fmt.Errorf("the alert %s has the annotations %v, want one summary that says the indicator %s", name, r.Annotations, obsAbsent[4])
+			}
+			continue
+		}
 		if !alert {
 			if len(r.Labels) != 1 || r.For != "" || r.Annotations != nil {
 				return fmt.Errorf("the record %s has more than the label slo", name)
@@ -223,6 +251,22 @@ func TestObservabilityObjectiveCheckFails(t *testing.T) {
 		{"another entity", `"entity_name": "catalyst-api"`, `"entity_name": "catalyst-ui"`, "the alert SLOErrorBudgetBurnFast has the labels"},
 		{"an unknown field", `"for": "15m"`, `"for": "15m", "keep_firing_for": "1h"`, "not JSON once its comment lines are left out"},
 		{"two documents", "}\n}\n", "}\n}\n{}\n", "more than one document"},
+		{"an absent alert without its look-back", "count(last_over_time(up{job='catalyst-api'}[1d])) unless", "count(up{job='catalyst-api'}) unless", "the rule SLOIndicatorAbsent computes"},
+		{"a slow absent alert", `"for": "5m"`, `"for": "15m"`, "the alert SLOIndicatorAbsent fires after \"15m\", want 5m"},
+		{"an absent alert of another severity", `"severity": "critical",
+              "namespace": "catalyst-system",
+              "entity_kind": "Deployment",
+              "entity_name": "catalyst-api"
+            },
+            "annotations": {
+              "summary": "No scrape`, `"severity": "warning",
+              "namespace": "catalyst-system",
+              "entity_kind": "Deployment",
+              "entity_name": "catalyst-api"
+            },
+            "annotations": {
+              "summary": "No scrape`, "the alert SLOIndicatorAbsent has the labels"},
+		{"no absent alert", `"alert": "SLOIndicatorAbsent"`, `"alert": "SLOIndicatorGone"`, `the rule "SLOIndicatorGone" is not one of`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bad := strings.Replace(string(good), tc.old, tc.new, 1)
