@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T19:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-03T19:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T19:22 | [#9555](https://github.com/openova-io/openova/pull/9555) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:31 | [#9550](https://github.com/openova-io/openova/pull/9550) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:18 | [#9549](https://github.com/openova-io/openova/pull/9549) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T15:19 | [#9516](https://github.com/openova-io/openova/pull/9516) | #9502 | refactor(harbor): the sign-on configurer and the setup Jobs  |
 | 2026-12-03T13:04 | [#9514](https://github.com/openova-io/openova/pull/9514) | #9513 | refactor(api): ad-hoc schedules come from Git (CTL-224) |
 | 2026-12-03T12:10 | [#9512](https://github.com/openova-io/openova/pull/9512) | #7087 | docs(ledger): plan update |
-| 2026-12-03T12:51 | [#9511](https://github.com/openova-io/openova/pull/9511) | #9510 | fix(agenity): the workspace Pod passes the baseline pod-secu |
 
 ---
 
