@@ -1,0 +1,46 @@
+{
+  "allow": [
+    {
+      "count": 1,
+      "metric": "git_exec",
+      "owner": "FND",
+      "path": "tests/acceptance/sovereign/internal/suite/registry.go",
+      "reason": "the acceptance suite reads the commit of the checkout under test with git rev-parse; it writes no Git"
+    },
+    {
+      "count": 1,
+      "metric": "git_exec",
+      "owner": "FND",
+      "path": "tests/acceptance/sovereign/internal/suite/runner.go",
+      "reason": "the acceptance suite reads the commit of the checkout under test with git rev-parse; it writes no Git"
+    }
+  ],
+  "counts": {
+    "git_exec": {
+      "products/catalyst/bootstrap/api/internal/handler/marketplace_settings.go": 2
+    },
+    "git_push_templates": {
+      "platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/07-catalyst-api-env-patch-job.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/10-vcluster-registry-pivot-job.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/11-crossplane-provider-pivot-job.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/12-daytwo-harbor-pin-reconciler.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/secondary-mirror-script-configmap.yaml": 1,
+      "platform/self-sovereign-cutover/chart/templates/secondary-pivot-script-configmap.yaml": 1
+    },
+    "gitea_calls": {
+      "core/controllers/application/internal/controller/application_controller.go": 1,
+      "core/controllers/application/internal/controller/region_continuum.go": 1,
+      "core/controllers/application/internal/controller/region_delivery.go": 2,
+      "core/controllers/continuum/internal/controller/store.go": 1,
+      "core/controllers/environment/internal/controller/environment_controller.go": 1,
+      "core/controllers/organization/internal/controller/organization_controller.go": 1,
+      "core/controllers/organization/internal/controller/per_org_flux.go": 4,
+      "core/services/provisioning/github/client.go": 2,
+      "core/services/provisioning/handlers/consumer.go": 4
+    }
+  },
+  "schema": "openova.io/guard-baseline/v1"
+}

@@ -1,11 +1,11 @@
-// bootstrap_test.go — unit coverage for the per-Org IaC repo bootstrap
-// orchestrator (ADR-0009).
+// bootstrap_test.go — unit coverage for the per-Org Gitea Org + robot
+// bootstrap orchestrator. Since ADR-0021 (CTL-250) it creates no `iac`
+// repository: the tests assert the exact Gitea calls it makes.
 package iacbootstrap
 
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -13,8 +13,12 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 )
 
-// fakeGitea is an in-memory GiteaClient that records every mutating
-// call so tests can assert ordering + idempotency.
+// fakeGitea is an in-memory Gitea client that records every call so
+// tests can assert ordering + idempotency. Besides the GiteaClient
+// methods it offers the repository, file, collaborator and
+// branch-protection methods of *gitea.Client, so a bootstrap that used
+// one of them would be recorded and refused by the exact call lists
+// below.
 type fakeGitea struct {
 	mu sync.Mutex
 
@@ -27,14 +31,10 @@ type fakeGitea struct {
 	branchProtections map[string][]string          // key: org/repo → contexts
 
 	// Failure injection knobs.
-	failEnsureOrg              bool
-	failEnsureRepo             bool
-	failPutFile                bool
-	failCreateAdminUser        bool
-	failCreateUserAccessToken  bool
-	tokenAlreadyExistsOnce     bool // returns ErrAccessTokenExists on first call only
-	failAddCollaborator        bool
-	failEnsureBranchProtection bool
+	failEnsureOrg             bool
+	failCreateAdminUser       bool
+	failCreateUserAccessToken bool
+	tokenAlreadyExistsOnce    bool // returns ErrAccessTokenExists on first call only
 
 	calls []string
 }
@@ -72,9 +72,6 @@ func (f *fakeGitea) EnsureOrg(_ context.Context, slug, fullName, description, vi
 
 func (f *fakeGitea) EnsureRepo(_ context.Context, org, name, description string, private bool) (gitea.Repo, error) {
 	f.record("EnsureRepo/" + org + "/" + name)
-	if f.failEnsureRepo {
-		return gitea.Repo{}, errors.New("ensure repo failed")
-	}
 	key := org + "/" + name
 	if existing, ok := f.repos[key]; ok {
 		return existing, nil
@@ -86,9 +83,6 @@ func (f *fakeGitea) EnsureRepo(_ context.Context, org, name, description string,
 
 func (f *fakeGitea) PutFile(_ context.Context, org, repo, branch, path string, data []byte, _ string, _ ...gitea.PutFileOpts) (gitea.File, bool, error) {
 	f.record("PutFile/" + org + "/" + repo + "/" + branch + "/" + path)
-	if f.failPutFile {
-		return gitea.File{}, false, errors.New("put file failed")
-	}
 	key := strings.Join([]string{org, repo, branch, path}, "/")
 	existing, found := f.files[key]
 	if found && string(existing) == string(data) {
@@ -145,9 +139,6 @@ func (f *fakeGitea) DeleteUserAccessToken(_ context.Context, username, tokenName
 
 func (f *fakeGitea) AddCollaborator(_ context.Context, org, repo, user, permission string) error {
 	f.record("AddCollaborator/" + org + "/" + repo + "/" + user)
-	if f.failAddCollaborator {
-		return errors.New("add collaborator failed")
-	}
 	f.collaborators[org+"/"+repo+"/"+user] = permission
 	return nil
 }
@@ -160,9 +151,6 @@ func (f *fakeGitea) RemoveCollaborator(_ context.Context, org, repo, user string
 
 func (f *fakeGitea) EnsureBranchProtection(_ context.Context, org, repo string, statusCheckContexts []string) error {
 	f.record("EnsureBranchProtection/" + org + "/" + repo)
-	if f.failEnsureBranchProtection {
-		return errors.New("branch protection failed")
-	}
 	f.branchProtections[org+"/"+repo] = append([]string(nil), statusCheckContexts...)
 	return nil
 }
@@ -216,6 +204,9 @@ func (s *fakeTokenStore) DeleteToken(_ context.Context, org string) error {
 
 // ------------------------------------------------------------------ tests --
 
+// TestBootstrap_HappyPath_FirstRun: the first run ensures the Gitea Org,
+// creates the robot and mints its token, and nothing else: no `iac`
+// repository, no seeded file, no collaborator row, no branch protection.
 func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 	ctx := context.Background()
 	gc := newFakeGitea()
@@ -229,11 +220,6 @@ func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Bootstrap: unexpected error: %v", err)
 	}
-
-	wantURL := "https://gitea.t01.omani.works/acme/iac"
-	if got.RepoURL != wantURL {
-		t.Errorf("RepoURL: got %q, want %q", got.RepoURL, wantURL)
-	}
 	if got.RobotUsername != "acme-iac-bot" {
 		t.Errorf("RobotUsername: got %q, want %q", got.RobotUsername, "acme-iac-bot")
 	}
@@ -241,53 +227,25 @@ func TestBootstrap_HappyPath_FirstRun(t *testing.T) {
 		t.Errorf("AlreadyBootstrapped: first run should report false")
 	}
 
-	// Assert every step ran.
 	wantCalls := []string{
 		"EnsureOrg/acme",
-		"EnsureRepo/acme/iac",
 		"CreateAdminUser/acme-iac-bot",
 		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
-		"AddCollaborator/acme/iac/acme-iac-bot",
-		"EnsureBranchProtection/acme/iac",
 	}
-	for _, want := range wantCalls {
-		if !contains(gc.calls, want) {
-			t.Errorf("missing call %q in %v", want, gc.calls)
-		}
+	if !sliceEq(gc.calls, wantCalls) {
+		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
-
-	// Tree seeded — including the pre-check workflow that produces the
-	// three branch-protection status checks (ADR-0009 §Consequences;
-	// without it every PR traps in "required status checks have not yet
-	// succeeded").
-	for _, p := range []string{"README.md", "kustomization.yaml", "apps/.gitkeep", "envs/.gitkeep", "policies/.gitkeep", ".gitea/workflows/iac-prechecks.yml"} {
-		if _, ok := gc.files["acme/iac/main/"+p]; !ok {
-			t.Errorf("missing seeded file %q", p)
-		}
+	if len(gc.repos) != 0 || len(gc.files) != 0 || len(gc.collaborators) != 0 || len(gc.branchProtections) != 0 {
+		t.Errorf("Bootstrap made repository state: repos=%v files=%d collaborators=%v branchProtections=%v",
+			gc.repos, len(gc.files), gc.collaborators, gc.branchProtections)
+	}
+	if u, ok := gc.users["acme-iac-bot"]; !ok || u.Email != "acme-iac-bot@gitea.t01.omani.works" {
+		t.Errorf("robot user: got %+v (present=%v), want email acme-iac-bot@gitea.t01.omani.works", u, ok)
 	}
 
-	// The seeded workflow MUST reference all three locked status-check
-	// contexts, otherwise branch protection requires a context the repo
-	// never produces.
-	wf := gc.files["acme/iac/main/.gitea/workflows/iac-prechecks.yml"]
-	for _, ctxName := range StatusCheckContexts {
-		if !strings.Contains(string(wf), ctxName) {
-			t.Errorf("seeded pre-check workflow missing status-check context %q", ctxName)
-		}
-	}
-
-	// Branch protection wired to the three locked status checks.
-	got2 := gc.branchProtections["acme/iac"]
-	sort.Strings(got2)
-	want2 := append([]string{}, StatusCheckContexts...)
-	sort.Strings(want2)
-	if !sliceEq(got2, want2) {
-		t.Errorf("branch protection contexts: got %v, want %v", got2, want2)
-	}
-
-	// Token persisted to the store.
-	if _, ok := ts.values["acme"]; !ok {
-		t.Errorf("token store: expected acme key, got %v", ts.values)
+	// Token persisted to the store: the plaintext the fake minted.
+	if v := ts.values["acme"]; v != "plaintext-acme-iac-bot-iac-bot-token" {
+		t.Errorf("token store: acme = %q, want %q", v, "plaintext-acme-iac-bot-iac-bot-token")
 	}
 }
 
@@ -305,7 +263,6 @@ func TestBootstrap_Idempotent_SecondRun(t *testing.T) {
 	if _, err := Bootstrap(ctx, gc, ts, in); err != nil {
 		t.Fatalf("first run: %v", err)
 	}
-	firstRunCalls := len(gc.calls)
 	gc.calls = nil
 
 	got, err := Bootstrap(ctx, gc, ts, in)
@@ -315,27 +272,11 @@ func TestBootstrap_Idempotent_SecondRun(t *testing.T) {
 	if !got.AlreadyBootstrapped {
 		t.Errorf("AlreadyBootstrapped: second run should report true")
 	}
-	if got.RepoURL == "" {
-		t.Errorf("RepoURL: second run must still return the URL")
-	}
-
-	// Second run MUST NOT mint a fresh token (token already in store).
-	for _, c := range gc.calls {
-		if strings.HasPrefix(c, "CreateUserAccessToken/") {
-			t.Errorf("second run minted a new token: %v", gc.calls)
-		}
-	}
-	// And MUST NOT write any new files (PutFile byte-equal short-circuit).
-	for _, c := range gc.calls {
-		if strings.HasPrefix(c, "PutFile/") {
-			// PutFile is called (probe) but returns committed=false.
-			// We accept the call but assert no file actually changed below.
-		}
-	}
-	// On the second run, gc.calls count should equal the first run
-	// (every call is still made, but only as a verify).
-	if len(gc.calls) != firstRunCalls {
-		t.Logf("call count delta: first=%d second=%d (informational)", firstRunCalls, len(gc.calls))
+	// Second run verifies the Org and the robot and MUST NOT mint a
+	// fresh token (token already in store).
+	wantCalls := []string{"EnsureOrg/acme", "CreateAdminUser/acme-iac-bot"}
+	if !sliceEq(gc.calls, wantCalls) {
+		t.Errorf("second-run Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
 }
 
@@ -353,28 +294,20 @@ func TestBootstrap_TokenAlreadyExistsOnGitea_DeletesAndRemints(t *testing.T) {
 		t.Fatalf("Bootstrap with stale-token recovery: %v", err)
 	}
 
-	// We expect:
-	//   first CreateUserAccessToken (returns ErrAccessTokenExists)
-	//   DeleteUserAccessToken
-	//   CreateUserAccessToken (success)
-	createCount := 0
-	deleteCount := 0
-	for _, c := range gc.calls {
-		switch {
-		case strings.HasPrefix(c, "CreateUserAccessToken/"):
-			createCount++
-		case strings.HasPrefix(c, "DeleteUserAccessToken/"):
-			deleteCount++
-		}
+	// first CreateUserAccessToken (returns ErrAccessTokenExists),
+	// DeleteUserAccessToken, CreateUserAccessToken (success).
+	wantCalls := []string{
+		"EnsureOrg/acme",
+		"CreateAdminUser/acme-iac-bot",
+		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
+		"DeleteUserAccessToken/acme-iac-bot/iac-bot-token",
+		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
 	}
-	if createCount != 2 {
-		t.Errorf("CreateUserAccessToken call count: got %d, want 2", createCount)
+	if !sliceEq(gc.calls, wantCalls) {
+		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
-	if deleteCount != 1 {
-		t.Errorf("DeleteUserAccessToken call count: got %d, want 1", deleteCount)
-	}
-	if _, ok := ts.values["acme"]; !ok {
-		t.Errorf("token store: expected acme key after re-mint, got %v", ts.values)
+	if v := ts.values["acme"]; v != "plaintext-acme-iac-bot-iac-bot-token" {
+		t.Errorf("token store after re-mint: acme = %q, want %q", v, "plaintext-acme-iac-bot-iac-bot-token")
 	}
 }
 
@@ -415,12 +348,8 @@ func TestBootstrap_FailureModes(t *testing.T) {
 		fail func(g *fakeGitea)
 	}{
 		{"ensure-org", func(g *fakeGitea) { g.failEnsureOrg = true }},
-		{"ensure-repo", func(g *fakeGitea) { g.failEnsureRepo = true }},
-		{"put-file", func(g *fakeGitea) { g.failPutFile = true }},
 		{"create-user", func(g *fakeGitea) { g.failCreateAdminUser = true }},
 		{"create-token", func(g *fakeGitea) { g.failCreateUserAccessToken = true }},
-		{"collaborator", func(g *fakeGitea) { g.failAddCollaborator = true }},
-		{"branch-protection", func(g *fakeGitea) { g.failEnsureBranchProtection = true }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -457,7 +386,10 @@ func TestRotateRobotToken(t *testing.T) {
 	}
 }
 
-func TestTeardown_ReversesBootstrapInOrder(t *testing.T) {
+// TestTeardown_RemovesTheRobotAndLeavesRepositories: Teardown deletes the
+// robot's token, the robot and the store path, in that order, and leaves
+// an `iac` repository an earlier version created where it is.
+func TestTeardown_RemovesTheRobotAndLeavesRepositories(t *testing.T) {
 	ctx := context.Background()
 	gc := newFakeGitea()
 	ts := newFakeTokenStore()
@@ -465,36 +397,32 @@ func TestTeardown_ReversesBootstrapInOrder(t *testing.T) {
 	if _, err := Bootstrap(ctx, gc, ts, Input{Slug: "acme", DisplayName: "ACME", SovereignFQDN: "t01.omani.works"}); err != nil {
 		t.Fatalf("bootstrap precondition: %v", err)
 	}
+	gc.repos["acme/iac"] = gitea.Repo{Name: "iac", FullName: "acme/iac"}
 	gc.calls = nil
 
 	if err := Teardown(ctx, gc, ts, "acme"); err != nil {
 		t.Fatalf("Teardown: %v", err)
 	}
 
-	// Order MUST be: branch-protection, collaborator, repo, token, user.
-	wantOrder := []string{
-		"DeleteBranchProtection/acme/iac",
-		"RemoveCollaborator/acme/iac/acme-iac-bot",
-		"DeleteRepo/acme/iac",
+	wantCalls := []string{
 		"DeleteUserAccessToken/acme-iac-bot/iac-bot-token",
 		"DeleteAdminUser/acme-iac-bot",
 	}
-	prevIdx := -1
-	for _, w := range wantOrder {
-		idx := indexOf(gc.calls, w)
-		if idx < 0 {
-			t.Errorf("missing teardown call %q", w)
-			continue
-		}
-		if idx < prevIdx {
-			t.Errorf("teardown ordering violation: %q at idx=%d after later step (prev=%d)", w, idx, prevIdx)
-		}
-		prevIdx = idx
+	if !sliceEq(gc.calls, wantCalls) {
+		t.Errorf("teardown Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
 	}
-
-	// OpenBao path deleted too.
+	if _, ok := gc.repos["acme/iac"]; !ok {
+		t.Errorf("Teardown deleted the legacy repository acme/iac")
+	}
+	if _, ok := gc.users["acme-iac-bot"]; ok {
+		t.Errorf("robot user still present after Teardown")
+	}
+	// OpenBao path deleted too, after the Gitea calls.
 	if _, ok := ts.values["acme"]; ok {
 		t.Errorf("store path should have been deleted; values=%v", ts.values)
+	}
+	if n := len(ts.calls); n == 0 || ts.calls[n-1] != "DeleteToken/acme" {
+		t.Errorf("store calls: got %v, want DeleteToken/acme last", ts.calls)
 	}
 }
 
@@ -505,19 +433,6 @@ func TestTeardown_RejectsEmptySlug(t *testing.T) {
 }
 
 // ----------------------------------------------------------- helpers --
-
-func contains(haystack []string, needle string) bool {
-	return indexOf(haystack, needle) >= 0
-}
-
-func indexOf(haystack []string, needle string) int {
-	for i, h := range haystack {
-		if h == needle {
-			return i
-		}
-	}
-	return -1
-}
 
 func sliceEq(a, b []string) bool {
 	if len(a) != len(b) {

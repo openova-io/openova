@@ -893,10 +893,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// customer can always sign in; a transient failure is folded into the
 	// end-of-Reconcile requeue via consoleServingDegraded.
 
-	// 5c. Per-Org IaC repo bootstrap (G117.3 / W2.C3 — ADR-0009).
-	// Provisions the canonical `<slug>/iac` repo, the `<slug>-iac-bot`
-	// robot user, branch protection on main, and the OpenBao-backed
-	// robot token. Idempotent: a steady-state Org produces zero Gitea
+	// 5c. Per-Org robot bootstrap (G117.3 / W2.C3). Ensures the Gitea
+	// Org, the `<slug>-iac-bot` robot user and the OpenBao-backed robot
+	// token; no `iac` repository since ADR-0021 (CTL-250).
+	// Idempotent: a steady-state Org produces zero Gitea
 	// writes. Failure is non-fatal for the Org's other outputs — we
 	// surface the lastError on status.iacBootstrap and rely on the
 	// 30s requeue (Ready failure path) to retry.
