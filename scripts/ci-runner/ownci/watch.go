@@ -99,7 +99,7 @@ type watcher struct {
 // once more: a job failed in a step of the runner's making (setupStep), no failure was written.
 const exitRunAgain = 75
 
-var setupStepRe = regexp.MustCompile(`(?i)^(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
+var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
 
 // setupStep is true for a step of the runner's making rather than the check itself: a
 // checkout, a setup-* action, a "Set up ..." or "Install ..." step, a "Post ..." step, an image
