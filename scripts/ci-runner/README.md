@@ -37,6 +37,16 @@ on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the i
 `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
 on the machine itself, one at a time.
 
+**Priority, light first (ruling 275).** While `/var/lib/ci/queue/priority` names pull requests,
+only they run: a run of any other is stopped and its head waits behind them. On a machine an
+install starts only when no light workflow waits there; up to 14 light workflows run on a
+machine without an install, 6 beside one. `ci-gate` judges the light jobs alone and names the
+install's state in its description (`ownci gate -exclude`); it is posted when the light
+workflows have ended, and again when the install has. Every run plays its own copy of a
+workflow, named `<name> #<pr> <head> <pid>` (act names its containers after that name), so one
+workflow runs for several pull requests at once; the steps read the original name in
+`GITHUB_WORKFLOW`. `stop-runs.sh` ends every run of a machine by its process trees.
+
 **The light machine.** A line `<name> <address> light` in `/etc/ownci/machines` makes that
 machine run no head and no install: `run-pr.sh` of the install machines hands it their light
 workflows (`light-remote.sh`: the run folder is copied there once per run, the workflow runs in a

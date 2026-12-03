@@ -71,10 +71,20 @@ func (p *poster) latest() ([]commitStatus, error) {
 // gateVerdict judges every status but the gate's own: failure when one is failure or error,
 // pending while one is pending, success when all are success; no other status is a failure.
 func gateVerdict(self string, all []commitStatus) (string, string) {
-	var red, waiting []string
+	return gateVerdictWithout(self, all, nil)
+}
+
+// gateVerdictWithout judges the statuses other than those of the contexts in exclude (the
+// install checks: ruling 275, the install is no gate for a merge), and names their state.
+func gateVerdictWithout(self string, all []commitStatus, exclude map[string]bool) (string, string) {
+	var red, waiting, side []string
 	n := 0
 	for _, s := range all {
 		if s.Context == self {
+			continue
+		}
+		if exclude[s.Context] {
+			side = append(side, s.Context+" "+s.State)
 			continue
 		}
 		n++
@@ -87,15 +97,24 @@ func gateVerdict(self string, all []commitStatus) (string, string) {
 	}
 	sort.Strings(red)
 	sort.Strings(waiting)
+	sort.Strings(side)
+	note := ""
+	if len(exclude) > 0 {
+		if len(side) == 0 {
+			note = " (install: none)"
+		} else {
+			note = " (not judged, install: " + strings.Join(side, ", ") + ")"
+		}
+	}
 	switch {
 	case n == 0:
-		return "failure", "no other status of this commit: nothing was measured"
+		return "failure", "no other status of this commit: nothing was measured" + note
 	case len(red) > 0:
-		return "failure", fmt.Sprintf("%d of %d red: %s", len(red), n, strings.Join(red, ", "))
+		return "failure", fmt.Sprintf("%d of %d red: %s", len(red), n, strings.Join(red, ", ")) + note
 	case len(waiting) > 0:
-		return "pending", fmt.Sprintf("%d of %d not ended: %s", len(waiting), n, strings.Join(waiting, ", "))
+		return "pending", fmt.Sprintf("%d of %d not ended: %s", len(waiting), n, strings.Join(waiting, ", ")) + note
 	default:
-		return "success", fmt.Sprintf("all %d other statuses are success", n)
+		return "success", fmt.Sprintf("all %d other statuses are success", n) + note
 	}
 }
 
@@ -108,18 +127,25 @@ func runGate(args []string) error {
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
 	context := fs.String("context", "ci-gate", "the gate's own context")
 	dry := fs.Bool("dry", false, "print, do not post")
+	exclude := fs.String("exclude", "", "contexts that are not judged, comma-separated (the install checks); their state is named")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if *sha == "" {
 		return fmt.Errorf("gate needs -sha")
 	}
+	ex := map[string]bool{}
+	for _, c := range strings.Split(*exclude, ",") {
+		if c = strings.TrimSpace(c); c != "" {
+			ex[c] = true
+		}
+	}
 	p := newPoster(*repo, *sha, *tokenFile, *dry)
 	all, err := p.latest()
 	if err != nil {
 		return err
 	}
-	state, desc := gateVerdict(*context, all)
+	state, desc := gateVerdictWithout(*context, all, ex)
 	fmt.Println(state + ": " + desc)
 	return p.post(*context, state, desc, "")
 }

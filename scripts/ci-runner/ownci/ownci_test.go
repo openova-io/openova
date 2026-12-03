@@ -160,3 +160,36 @@ func TestReadLimits(t *testing.T) {
 		t.Errorf("limits: %v", w.limits)
 	}
 }
+
+func TestGateWithoutInstall(t *testing.T) {
+	all := []commitStatus{{Context: "lint", State: "success"}, {Context: "conformance-local", State: "failure"}}
+	st, d := gateVerdictWithout("ci-gate", all, map[string]bool{"conformance-local": true})
+	if st != "success" || !strings.Contains(d, "conformance-local failure") {
+		t.Errorf("an install that failed must not fail the gate, and be named: %s %s", st, d)
+	}
+	st, _ = gateVerdictWithout("ci-gate", []commitStatus{{Context: "lint", State: "pending"}, {Context: "conformance-local", State: "success"}}, map[string]bool{"conformance-local": true})
+	if st != "pending" {
+		t.Errorf("a light job still running keeps the gate pending: %s", st)
+	}
+}
+
+func TestOutcomeOfSkippedNeeds(t *testing.T) {
+	w := &watcher{jobs: map[string]*selJob{
+		"candidate": {ID: "candidate"},
+		"gate":      {ID: "gate", Needs: []string{"candidate"}},
+		"report":    {ID: "report", Needs: []string{"gate"}},
+		"build":     {ID: "build"},
+		"after":     {ID: "after", Needs: []string{"build"}},
+	}}
+	done := map[string]string{"build": "failure"}
+	seen := map[string]bool{"build": true}
+	if o := w.outcome("gate", done, seen, map[string]bool{}); o != "skipped" {
+		t.Errorf("a job whose needed job was skipped is skipped, got %s", o)
+	}
+	if o := w.outcome("report", done, seen, map[string]bool{}); o != "skipped" {
+		t.Errorf("skipped in turn, got %s", o)
+	}
+	if o := w.outcome("after", done, seen, map[string]bool{}); o != "failure" {
+		t.Errorf("a job whose needed job failed is a failure, got %s", o)
+	}
+}

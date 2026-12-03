@@ -33,7 +33,7 @@ if [ -n "$LIGHT_MACHINE" ] && [ "$LIGHT_MACHINE" != "$(hostname)" ]; then
   PARALLEL="${OWNCI_PARALLEL:-14}"
   LIGHT_RUNNER="light-remote.sh"
 else
-  PARALLEL="${OWNCI_PARALLEL:-4}"
+  PARALLEL="${OWNCI_PARALLEL:-14}"
   LIGHT_RUNNER="run-workflow.sh"
 fi
 export LIGHT_RUNNER
@@ -192,11 +192,17 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   if sh "$here/$LIGHT_RUNNER" "$@" > "$run/out-${wf%.y*ml}.txt" 2>&1; then r=ok; else r=failed; fi
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" || true
-wait "$host_pid" || true
 
-# 5. ci-gate: success only when every other status of the head is success (ownci gate).
+# 5. ci-gate, from the light workflows alone (ruling 275: the install is judged on main after
+# merges, it is no gate for a merge): success when every other status of the head but the
+# install checks is success; its description names the install's state. Posted when the light
+# workflows have ended, and again when the install has.
+excl="$(awk -F'\t' '$4 == "host" {print $5}' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 [ ! -e "$run/stopped" ] || exit 143
-ownci gate -repo "$REPO" -sha "$head_sha" || log "ci-gate could not be posted"
+ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+wait "$host_pid" || true
+[ ! -e "$run/stopped" ] || exit 143
+ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"

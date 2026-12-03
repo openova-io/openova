@@ -238,6 +238,25 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   fi
 done < "$tmp/prs.tsv"
 
+# While the priority file names pull requests, nothing else runs: a run of any other pull
+# request is stopped (its units, by exact name) and its head queued again, behind them.
+if [ -s "$tmp/priority" ]; then
+  while IFS="$(printf '\t')" read -r pr sha ref _ kind idx; do
+    [ "$kind" = ok ] && [ "$idx" = 0 ] && [ -f "$CI/$pr/$sha/.started" ] || continue
+    m="$(machine_of "$pr" "$sha")"
+    for u in "$(unit_of "$pr" "$sha")" "ownci-install-$pr-$(printf '%.12s' "$sha")"; do
+      grep -q -x -F "$m $u" "$tmp/units" || continue
+      log "pull request $pr ($ref) is not in the priority file: stopping $u on $m; its head waits behind the priority file"
+      [ "$DRY" != 1 ] || continue
+      stop_unit "$m" "$u"
+    done
+    [ "$DRY" != 1 ] || continue
+    if [ ! -f "$CI/$pr/$sha/.done" ] || grep -q -x -F "$m $(unit_of "$pr" "$sha")" "$tmp/units"; then
+      rm -f "$CI/$pr/$sha/.started" "$CI/$pr/$sha/.machine" "$CI/$pr/$sha/.done"
+    fi
+  done < "$tmp/prs.tsv"
+fi
+
 # The queue: the priority file in its order, then fix/, then the oldest. The priority of a run
 # (OWNCI_PRIORITY, the start of its queue tickets): 0.0<index> for the priority file,
 # 0.<created> for fix/, 1.<created> for the others.
@@ -246,10 +265,10 @@ awk -F'\t' -v OFS='\t' '$5 == "ok" {
   else print ($3 ~ /^fix\// ? 0 : 1) "." $4, $4, $1, $2, $3 }' "$tmp/prs.tsv" | sort -k1,1 > "$tmp/queue.tsv"
 
 # The load of each machine that answers: its installs (host workflows queued or running,
-# run-workflow.sh ... host) and its runs. A head goes to the machine with the fewest installs,
-# then the fewest runs: the install (45 minutes, one at a time on a machine) is what a head
-# waits for, and the heads of the priority file, taken first, so land on different machines
-# and their installs run at once. A head started in this poll counts as one install and one run.
+# run-workflow.sh ... host) and its runs. A head goes to the machine with the fewest runs, then
+# the fewest installs: its light workflows (up to 14 at once on a machine) are what a merge
+# waits for (ruling 275: the install runs after them, it is no gate). A head started in this
+# poll counts as one install and one run.
 : > "$tmp/load"
 while read -r m a role; do
   [ "$role" = heads ] || continue
@@ -257,7 +276,7 @@ while read -r m a role; do
   inst="$(on "$a" "ps -eo args | grep -c '[r]un-workflow.sh .* host [0-9]'" < /dev/null 2> /dev/null | head -n 1)"
   echo "$m ${inst:-0} $runs" >> "$tmp/load"
 done < "$tmp/up"
-pick() { sort -k2,2n -k3,3n "$tmp/load" | head -n 1; }
+pick() { sort -k3,3n -k2,2n "$tmp/load" | head -n 1; }
 bump() { awk -v m="$1" '$1 == m {$2 += 1; $3 += 1} {print}' "$tmp/load" > "$tmp/load.new" && mv "$tmp/load.new" "$tmp/load"; }
 
 started=0
@@ -267,6 +286,11 @@ while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
   [ -s "$tmp/load" ] || { waiting=$((waiting + 1)); continue; }
   isprio=0
   [ "${prio#0.0}" = "$prio" ] || isprio=1
+  # While the priority file names pull requests, the others wait.
+  if [ -s "$tmp/priority" ] && [ "$isprio" = 0 ]; then
+    waiting=$((waiting + 1))
+    continue
+  fi
   read -r m _ runs << EOF
 $(pick)
 EOF
@@ -307,6 +331,7 @@ log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d instal
 if [ ! -f "$HOLD_FILE" ]; then
   while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
     h="$CI/$pr/$sha/.install-held"
+    [ ! -s "$tmp/priority" ] || [ "${prio#0.0}" != "$prio" ] || continue
     m="$(machine_of "$pr" "$sha")"
     a="$(addr_of "$m")"
     [ -n "$a" ] && is_up "$m" || continue

@@ -35,9 +35,18 @@ if [ "$EVENT" != pull_request ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print
 maps="$(awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$here/uses-map.txt" | while read -r from to; do
   grep -q -F "uses: $from" "$file" && echo "$from $to"
 done || true)"
-if [ -n "$drops" ] || [ -n "$jdrops" ] || [ -n "$maps" ] || [ "$EVENT" != pull_request ]; then
-  mkdir -p "$run/variants"
-  cp "$file" "$run/variants/$wf"
+# Every run plays its own copy of the workflow, named after the pull request, the head and this
+# process: act names the job containers (and their networks) after the workflow's and the
+# job's names only, so two runs of one workflow under the same name removed each other's
+# containers (exit code 137 on pull request 9475), and a workflow could run only once at a time
+# on a machine. The steps still read the original name: GITHUB_WORKFLOW (play below), and
+# github.workflow is read only in concurrency groups, which act does not apply.
+WF_NAME="$(yq -r '.name // ""' "$file")"
+[ -n "$WF_NAME" ] || WF_NAME=".github/workflows/$wf"
+mkdir -p "$run/variants"
+cp "$file" "$run/variants/$wf"
+N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$" yq -i '.name = strenv(N)' "$run/variants/$wf"
+{
   if [ -n "$maps" ]; then
     printf '%s\n' "$maps" | while read -r from to; do
       F="$from" T="$to" yq -i '(.jobs[].steps[]? | select(.uses == strenv(F)) | .uses) = strenv(T)' "$run/variants/$wf"
@@ -62,8 +71,8 @@ if [ -n "$drops" ] || [ -n "$jdrops" ] || [ -n "$maps" ] || [ "$EVENT" != pull_r
     sed -i -E '/(password: |helm registry login)/s/secrets\.GITHUB_TOKEN/secrets.OWNCI_REGISTRY_TOKEN/' "$run/variants/$wf"
     echo "run-workflow: $wf logs in to the registry with the registry credential at $n place(s); every other use of GITHUB_TOKEN gets the API token"
   fi
-  file="$run/variants/$wf"
-fi
+}
+file="$run/variants/$wf"
 
 # Push mode releases: until main has them, the release signing key of the runner
 # (keys/release-cosign.pub, pull request 9494) and the signing action that signs with it when
@@ -126,7 +135,7 @@ play() {
   # acceptance-gate.py refuses a record without the workflow (pull request 9493).
   ref="refs/pull/$PR/merge"
   [ "$EVENT" = pull_request ] || ref=refs/heads/main
-  set -- --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
+  set -- --env "GITHUB_WORKFLOW=$WF_NAME" --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
     --env "GITHUB_RUN_ID=$(date +%s)$$"
   copts="--label $label"
   if [ "$EVENT" != pull_request ]; then
@@ -172,25 +181,11 @@ play() {
 # The queue of the machine (/var/lib/ci/queue/<mode>): a workflow starts when its ticket is the
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
-# Light: the 1-minute load under OWNCI_MAX_LOAD (20), more than OWNCI_MIN_FREE_GB (16) GB of
-# memory available, at most OWNCI_MAX_LIGHT (8) light workflows running, and 20 seconds since
+# Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
+# memory available, at most OWNCI_MAX_LIGHT (14) light workflows running, and OWNCI_LIGHT_GAP (2) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
-# One run of a workflow on the machine at a time. act names a job's container after the
-# workflow's and the job's names only, so a second run of the same workflow (another head, or
-# the same head again) removes the container of the first: on pull request 9475 two runs of
-# check-release-lockstep-writer.yaml killed each other's job (exit code 137). The second waits.
-# A light workflow waits for that lock BEFORE it queues: a run admitted while another run of its
-# workflow went on kept one of the light places only to wait (three runs of tree-guards.yaml
-# took the three places beside an install, and the release of bp-powerdns waited behind them).
 mkdir -p /var/lib/ci/locks
-if [ "$mode" = light ]; then
-  exec 7> "/var/lib/ci/locks/$stem.lock"
-  if ! flock -n 7; then
-    echo "run-workflow: $wf waits for the run of the same workflow that goes on"
-    flock 7
-  fi
-fi
 q="/var/lib/ci/queue/$mode"
 mkdir -p "$q" /var/lib/ci/queue/running
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
@@ -237,20 +232,25 @@ room() {
     if [ -f /var/lib/ci/queue/host.hold ] && ! grep -q -x -F "$PR" /var/lib/ci/queue/host.hold; then
       return 1
     fi
+    # The light workflows go first (ruling 275: the install is no gate for a merge): an install
+    # starts only when no light workflow waits on this machine.
+    if [ -n "$(ls /var/lib/ci/queue/light 2> /dev/null)" ]; then
+      return 1
+    fi
     exec 6> /var/lib/ci/host.lock
     flock -n 6 || return 1
     return 0
   fi
   # While an install check runs (it holds host.lock), the light workflows leave it room: on
   # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
-  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (3)
-  # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (12).
-  max_load="${OWNCI_MAX_LOAD:-20}"
-  max_light="${OWNCI_MAX_LIGHT:-8}"
+  # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
+  # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
+  max_load="${OWNCI_MAX_LOAD:-32}"
+  max_light="${OWNCI_MAX_LIGHT:-14}"
   exec 4> /var/lib/ci/host.lock
   if ! flock -n 4; then
-    max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-12}"
-    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-3}"
+    max_load="${OWNCI_MAX_LOAD_BESIDE_HOST:-16}"
+    max_light="${OWNCI_MAX_LIGHT_BESIDE_HOST:-6}"
   else
     flock -u 4
   fi
@@ -268,7 +268,7 @@ room() {
     [ "$running" -lt "$max_light" ] || return 1
   fi
   last=/var/lib/ci/queue/light.last
-  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge 20 ] || return 1
+  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge "${OWNCI_LIGHT_GAP:-2}" ] || return 1
   touch "$last"
   return 0
 }
@@ -286,8 +286,8 @@ while :; do
     { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
   if [ "$first" = "${ticket##*/}" ] && room; then break; fi
   [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
-  sleep 10
-  waited=$((waited + 10))
+  sleep 2
+  waited=$((waited + 2))
 done
 rm -f "$ticket"
 admitted=1
@@ -324,12 +324,6 @@ if [ "$mode" = host ]; then
 fi
 echo "run-workflow: $wf starts after ${waited}s in the queue"
 
-# One run of a workflow on the machine at a time (see above): a host workflow takes its lock
-# here, after its admission (a held install must not hold the lock of the one allowed to run).
-if [ "$mode" = host ]; then
-  exec 7> "/var/lib/ci/locks/$stem.lock"
-  flock 7
-fi
 
 # A service container (postgres, gitea) publishes its fixed port on the machine (5432:5432):
 # two such jobs at once collide ("port is already allocated", pull request 9492). A workflow

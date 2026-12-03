@@ -462,9 +462,12 @@ func (w *watcher) finish(code int, rawPath string) error {
 		j := w.jobs[id]
 		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
 		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
+		// A job whose needed job FAILED is a failure; one whose needed jobs were skipped (their
+		// if is false, or they were skipped in turn) is skipped, as GitHub skips it and its
+		// rollup counts it green (pull request 9482, foundation-gate.yaml).
 		var bad []string
 		for _, n := range j.Needs {
-			if done[n] != "success" {
+			if w.outcome(n, done, seen, map[string]bool{}) == "failure" {
 				bad = append(bad, n)
 			}
 		}
@@ -477,9 +480,9 @@ func (w *watcher) finish(code int, rawPath string) error {
 			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d and ran no job)", code))
 		case len(bad) > 0:
 			failed = true
-			w.complete(e, "failure", " (not run: the job it needs, "+strings.Join(bad, ", ")+", did not succeed)")
+			w.complete(e, "failure", " (not run: the job it needs, "+strings.Join(bad, ", ")+", failed)")
 		default:
-			w.complete(e, "skipped", " (its if is false for this event)")
+			w.complete(e, "skipped", " (not run on this event: its if is false, or a job it needs was skipped)")
 		}
 	}
 	if failed || code != 0 {
@@ -576,4 +579,27 @@ func machineName() string {
 		return h
 	}
 	return "ci-runner"
+}
+
+// outcome is what became of a job of this run: success or failure when it ran, failure when
+// it did not run because a job it needs failed, skipped otherwise (its if was false, or a job
+// it needs was skipped).
+func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[string]bool) string {
+	if seen[id] {
+		if done[id] == "success" {
+			return "success"
+		}
+		return "failure"
+	}
+	j := w.jobs[id]
+	if j == nil || visiting[id] {
+		return "skipped"
+	}
+	visiting[id] = true
+	for _, n := range j.Needs {
+		if w.outcome(n, done, seen, visiting) == "failure" {
+			return "failure"
+		}
+	}
+	return "skipped"
 }
