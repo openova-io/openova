@@ -46,7 +46,6 @@ G2	platform/stalwart-tenant/chart/templates/networkpolicy.yaml	1
 G2	platform/stunner/chart/templates/networkpolicy.yaml	1
 G2	platform/temporal/chart/templates/networkpolicy.yaml	1
 G2	platform/vllm/chart/templates/networkpolicy.yaml	1
-G2	platform/vpa/chart/templates/networkpolicy.yaml	1
 G2	platform/wordpress-tenant/chart/templates/cilium-ingress-networkpolicy.yaml	1
 G2	platform/wordpress-tenant/chart/templates/media-migrate-job.yaml	1
 G2	platform/wordpress-tenant/chart/templates/networkpolicy-cnpg-operator-probe.yaml	1

@@ -1,0 +1,36 @@
+{{- /*
+trivy-system: bp-trivy (kit slot 30). The Trivy operator (metrics 8080, probes
+9090) and the Jobs it starts in this namespace (scanJobsInSameNamespace
+false): the scan Jobs, mode Standalone with the command image, and the node
+collector. Written from the charts, not yet from a measured flow report: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
+In: the kubelet probes 9090. Nothing scrapes the metrics (serviceMonitor off).
+Out: the API server (the operator and its Jobs); on 443, the registries a scan
+Job reads: the vulnerability database at .Values.registryHost
+(trivy.dbRegistry of slot 30, LOCAL_REGISTRY_HOST of contract C5), the Java
+database and the checks bundle at mirror.gcr.io (trivy.javaDbRepository,
+policies.bundle.oci.ref), and each scanned image at the registry its name
+holds: harbor.openova.io and ghcr.io name the images of the kit charts
+(ghcr.io serves its blobs from pkg-containers.githubusercontent.com), and the
+few Docker Hub images (docker.io/...) are read from index.docker.io,
+registry-1.docker.io, auth.docker.io and production.cloudflare.docker.com.
+Left denied: an image of another registry (gcr.io, registry.k8s.io, quay.io)
+is not scanned; namespace kube-system is not scanned at all
+(excludeNamespaces).
+*/ -}}
+{{- define "allow.trivy-system.rules" }}
+{{- $registries := list "harbor.openova.io" "ghcr.io" "pkg-containers.githubusercontent.com" "mirror.gcr.io" "index.docker.io" "registry-1.docker.io" "auth.docker.io" "production.cloudflare.docker.com" }}
+{{- with .Values.registryHost }}{{- $registries = append $registries . }}{{- end }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "9090", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toFQDNs:
+      {{- range uniq $registries }}
+      - matchName: {{ . | quote }}
+      {{- end }}
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

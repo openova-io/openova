@@ -142,7 +142,6 @@ RENDER_VALUES: dict[str, list[str]] = {
     "platform/seaweedfs/chart": ["seaweedfsOverlay.networkPolicy.enabled=true"],
     "platform/stunner/chart": ["stunnerOverlay.networkPolicy.enabled=true"],
     "platform/temporal/chart": ["catalystOverlay.networkPolicy.enabled=true"],
-    "platform/vpa/chart": ["vpaOverlay.networkPolicy.enabled=true"],
     "products/agenity/chart": [
         "networkPolicy.enabled=true",
         "sovereignFqdn=t99.omani.works",

@@ -1,0 +1,22 @@
+{{- /*
+loki: bp-loki (kit slot 22). One StatefulSet, loki (single binary): HTTP 3100,
+gRPC 9095 and memberlist 7946 between its own pods. Written from the charts,
+not yet from a measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the collector of namespace opentelemetry writes the logs of the region to
+loki.loki.svc:3100/otlp (exporter otlp_http/loki of
+platform/opentelemetry/chart/values.yaml); Grafana reads them, data source
+loki.loki.svc:3100 (platform/grafana/chart/values.yaml); the kubelet probes
+3100.
+Out: nothing but DNS. The chunks, the index and the rules are on the pod's own
+volume (common.storage.filesystem). Left denied: the usage report of Loki to
+stats.grafana.org (analytics.reporting_enabled is not set, so it is on).
+*/ -}}
+{{- define "allow.loki.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}, {matchLabels: {io.kubernetes.pod.namespace: grafana}}]
+    toPorts: [{ports: [{port: "3100", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "3100", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

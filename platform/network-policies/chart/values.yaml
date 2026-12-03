@@ -24,6 +24,14 @@ enforcedNamespaces: []
 # LOCAL_REGISTRY_HOST), without a scheme or a port. An allow file names it
 # for the pods of its namespace that fetch an artifact from the registry
 # themselves (templates/allow/machine-ops.yaml: the vulnerability database of
-# the match Jobs), on port 443. Empty (the default): no allow file names a
-# registry. Image pulls are made by the node and need no allow rule.
+# the match Jobs; templates/allow/trivy-system.yaml: the vulnerability
+# database of the scan Jobs), on port 443. Empty (the default): no allow file
+# names it. Image pulls are made by the node and need no allow rule.
 registryHost: ""
+
+# The Sovereign's FQDN (SOVEREIGN_FQDN), without a scheme. An allow file
+# names auth.<sovereignFQDN> for the pods of its namespace that call the
+# sign-on endpoints of the realm themselves, on port 443
+# (templates/allow/grafana.yaml: Grafana's token and userinfo requests).
+# Empty (the default): no allow file names it.
+sovereignFQDN: ""

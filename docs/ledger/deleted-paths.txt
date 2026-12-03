@@ -338,3 +338,5 @@ clusters/_template/sovereign-region/multi-region-follower/git-sync-cronjob.yaml
 clusters/_template/sovereign-region/multi-region-follower/git-sync-script.yaml
 clusters/_template/sovereign-region/multi-region-follower/git-sync-egress.yaml
 products/catalyst/bootstrap/api/internal/giteapr
+platform/opentelemetry/chart/templates/kubelet-egress-cnp.yaml
+platform/vpa/chart/templates/networkpolicy.yaml

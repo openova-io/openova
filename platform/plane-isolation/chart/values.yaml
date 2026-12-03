@@ -67,6 +67,11 @@ serviceCIDR: 10.96.0.0/12
 # policies of every entry, and the apply fails, naming the namespace, while one
 # is missing (NET-135). A change that removes a component's kit slot removes its
 # entry here in the same change.
+#
+# A namespace under default deny of bp-network-policies (its enforcedNamespaces,
+# kit slot 26) has its rules in the allow file of that chart and no entry here:
+# loki, mimir, tempo, opentelemetry and grafana left this list with ring 1
+# (NET-162). An entry below may still name them as callers.
 components:
   # ── mgmt-tier platform components ──────────────────────────────────────
   - namespace: keycloak            # SSO IdP — the front door every app's OIDC depends on
@@ -108,15 +113,7 @@ components:
       - cnpg-system                # CNPG operator → harbor-pg
       - external-secrets-system    # ESO reconciles harbor SSO ExternalSecret
       - catalyst-system            # catalyst-api pulls chart artifacts from harbor
-  - namespace: grafana             # dashboards
-    gatewayIngress: true           # grafana.<fqdn> public route
-    allowIngressFrom:
-      - external-secrets-system    # ESO reconciles grafana SSO ExternalSecret
-      - opentelemetry              # otel collector → grafana (optional dashboards)
-      - cnpg-system                # CNPG operator → grafana's own grafana-app PG (slot 25
-                                   # dependsOn bp-cnpg — Postgres backend for dashboard/folder/
-                                   # alert state). De-vcluster'd grafana host ns (Refs #4325).
-  - namespace: openbao             # secrets engine (the ESO ClusterSecretStore backend)
+  - namespace: openbao            # secrets engine (the ESO ClusterSecretStore backend)
     gatewayIngress: true           # bao.<fqdn> public route
     allowIngressFrom:
       - external-secrets-system    # ESO authenticates to openbao:8200 (the vault-region1 store)
@@ -244,41 +241,6 @@ components:
                                    # catalyst.usage.recorded.v1 per answered model request
                                    # (nats-jetstream.nats-system.svc:4222). Without it every
                                    # event stays in the meter's spool and nothing is billed.
-  - namespace: loki                # log store (Grafana backend, no public route)
-    gatewayIngress: false
-    allowIngressFrom:
-      - grafana                    # grafana queries loki
-      - opentelemetry              # the otel collector pushes logs
-  - namespace: mimir               # metrics store
-    gatewayIngress: false
-    allowIngressFrom:
-      - grafana                    # grafana queries mimir
-      - opentelemetry              # otel collector remote-writes metrics
-  - namespace: tempo               # trace store
-    gatewayIngress: false
-    allowIngressFrom:
-      - grafana                    # grafana queries tempo
-      - opentelemetry              # otel collector ships traces
-  - namespace: opentelemetry       # OTLP collector + OTel operator (no public route)
-    gatewayIngress: false
-    # The bp-opentelemetry-operator admission webhook (`minstrumentation.kb.io`,
-    # Service opentelemetry-operator-webhook:443 → pod :9443) is called BACK by
-    # the kube-apiserver when the operator's post-install hook applies the
-    # default Instrumentation CR. The apiserver is host-network → reserved
-    # `kube-apiserver` identity → no namespaceSelector in the default-deny can
-    # admit it → the webhook call is dropped → the hook `context deadline
-    # exceeded` → the HR Stalls (MissingRollbackTarget) → the all-terminal
-    # handover gate can't fire on a fresh prov (stalls at 59/62 HRs). Renders a
-    # companion CiliumNetworkPolicy (apiserver-webhook-ingress-cnp.yaml) that
-    # admits ONLY the apiserver on :9443 — same reserved-entity class as the
-    # gateway `ingress` CNP + the apiserver-egress CNP, additive to the
-    # default-deny. Scoped to the operator pods via apiserverWebhookSelector
-    # (the proven live recovery on kom4dc 00720a7a9c72364d, Refs #4579 #4401).
-    apiserverWebhookPorts: [9443]
-    apiserverWebhookSelector:
-      app.kubernetes.io/name: opentelemetry-operator
-    allowIngressFrom:
-      - catalyst-system            # catalyst-api + app workloads may emit OTLP to the collector
   # ── rtz-tier shared platform components ────────────────────────────────
   - namespace: valkey              # shared cache (no public route)
     gatewayIngress: false

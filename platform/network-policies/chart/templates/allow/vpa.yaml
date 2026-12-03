@@ -1,0 +1,24 @@
+{{- /*
+vpa: bp-vpa (kit slot 29). The recommender (metrics 8942), the updater (8943)
+and the admission controller (webhook 8000, metrics 8944), each probed on its
+metrics port, and the hooks of the release (the CRD Job, the test). Written
+from the charts, not yet from a measured flow report: the 24-hour audit run is
+its proof (platform/network-policies/audit/README.md).
+In: the API server calls the webhook the admission controller registers
+(Service vpa-webhook :443 to the pod's 8000); the kubelet probes 8942, 8943
+and 8944.
+Out: the API server only. The recommender reads usage through the metrics API
+of the API server (the API server, not this namespace, dials metrics-server);
+no Prometheus address is set.
+*/ -}}
+{{- define "allow.vpa.rules" }}
+ingress:
+  - fromEntities: [kube-apiserver, host, remote-node]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8942", protocol: TCP}, {port: "8943", protocol: TCP}, {port: "8944", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}
