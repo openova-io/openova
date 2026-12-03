@@ -59,7 +59,11 @@
 #            available. With two regions it then connects their mesh the way the parent does
 #            after phase 1 (AutoEstablishClusterMesh in
 #            products/catalyst/bootstrap/api/internal/handler/clustermesh.go), which never runs
-#            here because the pack has no parent: in each region the Secret
+#            here because the pack has no parent. The mesh API server of each region runs
+#            because the pack's mesh layer (local.mesh_self_patch of infra/providers/local/main.tf,
+#            NET-131) reaches bp-cilium through the Kustomization sovereign-tls, which builds once
+#            kit slot 12a has written the ConfigMap sovereign-tls-vars (mesh_layer_inputs). In each
+#            region the Secret
 #            kube-system/cilium-clustermesh gets one entry per peer (the peer's endpoint, the CA
 #            of its Secret cilium-ca and the client certificate of its Secret
 #            clustermesh-apiserver-remote-cert), the DaemonSet cilium gets a host alias
@@ -609,6 +613,34 @@ for f in lines:
         bad += 1
         print("%s: not ready %s (reports %s)" % (pod, ",".join(missing), ";".join("%s=%s" % kv for kv in sorted(seen.items())) or "no peer"))
 sys.exit(0 if lines and peers and not bad else 1)' "$@"
+}
+
+# mesh_layer_inputs <tree>: the pack lays its mesh layer, ConfigMap cilium-mesh-values, through
+# the Kustomization sovereign-tls (local.mesh_self_patch of infra/providers/local/main.tf, NET-131),
+# which builds only once every ConfigMap it substitutes from without optional: true exists. For
+# each such ConfigMap that a chart of the tree renders (templates/ of platform/<x>/chart), the
+# reduced kit must hold the slot file of the shared kit whose release installs that chart; a
+# ConfigMap no chart renders comes from the boot template. Prints "<ConfigMap> <slot file>" for
+# each that the kit does not hold; exit 1 when it prints one.
+mesh_layer_inputs() {
+  local tree=$1 cm tpl chart slot miss=0
+  while read -r cm; do
+    while read -r tpl; do
+      grep -q -x 'kind: ConfigMap' "$tpl" || continue
+      chart=$(awk '/^name:/ {print $2; exit}' "${tpl%/templates/*}/Chart.yaml")
+      while read -r slot; do
+        grep -q -x -F "  - ../../../bootstrap-kit/${slot##*/}" "$tree/clusters/_template/providers/local/kit/kustomization.yaml" \
+          || { echo "$cm ${slot##*/}"; miss=1; }
+      done < <(grep -l -x -E " +chart: $chart" "$tree"/clusters/_template/bootstrap-kit/*.yaml)
+    done < <(grep -l -x -F "  name: $cm" "$tree"/platform/*/chart/templates/*.yaml 2> /dev/null)
+  done < <(awk 'function flush() { if (k == "ConfigMap" && o != "true" && n != "") print n; k = n = o = "" }
+      /^ *#/ { next } { match($0, /^ */); ind = RLENGTH }
+      s && NF && ind <= base { flush(); s = 0 }
+      s && /^ *- kind:/ { flush(); k = $3; next }
+      s && /^ *name:/ { n = $2 } s && /^ *optional:/ { o = $2 }
+      /^ *substituteFrom:/ { flush(); s = 1; base = ind }
+      END { flush() }' "$tree/clusters/_template/root/base-primary/sovereign-tls.yaml")
+  return "$miss"
 }
 
 # --- the kit charts of a run (see charts in the header) -------------------------------------
@@ -2189,6 +2221,20 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   expect 1 "mesh: an agent that knows another peer only" mesh_judge sov-region-b <<< 'cilium-1 sov-region-c=true;'
   expect 1 "mesh: no agent" mesh_judge sov-region-b < /dev/null
   expect 1 "mesh: no peer named" mesh_judge <<< 'cilium-1 sov-region-b=true;'
+  # On main 2e6765b77b the reduced kit had no slot 12a: sovereign-tls never built, the pack's mesh
+  # layer never reached bp-cilium, and up waited 600s for Secrets no mesh API server wrote.
+  expect 0 "mesh, the real kit: the kit holds the release of each ConfigMap that sovereign-tls, the carrier of the pack's mesh layer, needs" mesh_layer_inputs "$ROOT"
+  local mt="$t/mt" k=clusters/_template
+  mkdir -p "$mt/$k/root/base-primary" "$mt/$k/bootstrap-kit" "$mt/$k/providers/local/kit" "$mt/platform/a/chart/templates" "$mt/platform/o/chart/templates"
+  printf '    substituteFrom:\n      - kind: ConfigMap\n        name: a-vars\n        optional: false\n      # comment\n      - kind: ConfigMap\n        name: o-vars\n        optional: true\n      - kind: ConfigMap\n        name: boot-vars\n      - kind: Secret\n        name: a-vars\n  wait: false\n' > "$mt/$k/root/base-primary/sovereign-tls.yaml"
+  printf 'name: bp-a\n' > "$mt/platform/a/chart/Chart.yaml"; printf 'kind: ConfigMap\nmetadata:\n  name: a-vars\n' > "$mt/platform/a/chart/templates/cm.yaml"
+  printf 'name: bp-o\n' > "$mt/platform/o/chart/Chart.yaml"; printf 'kind: ConfigMap\nmetadata:\n  name: o-vars\n' > "$mt/platform/o/chart/templates/cm.yaml"
+  printf '      chart: bp-a\n' > "$mt/$k/bootstrap-kit/12a-a.yaml"; printf '      chart: bp-o\n' > "$mt/$k/bootstrap-kit/50-o.yaml"
+  printf 'resources:\n  - ../../../bootstrap-kit/01-x.yaml\n' > "$mt/$k/providers/local/kit/kustomization.yaml"
+  expect 1 "mesh_layer_inputs: a kit without the release of a ConfigMap that sovereign-tls needs is refused" mesh_layer_inputs "$mt"
+  expect 0 "mesh_layer_inputs: it names that ConfigMap and its slot, and no optional one" test "$(mesh_layer_inputs "$mt")" = "a-vars 12a-a.yaml"
+  printf '  - ../../../bootstrap-kit/12a-a.yaml\n' >> "$mt/$k/providers/local/kit/kustomization.yaml"
+  expect 0 "mesh_layer_inputs: the kit holds it" mesh_layer_inputs "$mt"
 
   expect 2 "usage: --regions 3 is refused" bash "${BASH_SOURCE[0]}" up --regions 3 --branch b --commit "$(printf 'a%.0s' $(seq 40))"
   expect 2 "usage: a short commit is refused" bash "${BASH_SOURCE[0]}" up --regions 2 --branch b --commit abc

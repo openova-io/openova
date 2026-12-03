@@ -14,6 +14,7 @@ resources:
   - ../../../bootstrap-kit/08-openbao.yaml
   - ../../../bootstrap-kit/09-keycloak.yaml
   - ../../../bootstrap-kit/10-gitea.yaml
+  - ../../../bootstrap-kit/12a-bp-sovereign-tls-vars.yaml
   - ../../../bootstrap-kit/13-bp-catalyst-platform.yaml
   - ../../../bootstrap-kit/14-crossplane-claims.yaml
   - ../../../bootstrap-kit/15-external-secrets.yaml
