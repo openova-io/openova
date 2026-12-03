@@ -5,11 +5,11 @@
 # A ring is switched off by one entry in spec.patches of the kit's Flux Kustomization object: a
 # strategic-merge "$patch: delete" for kind HelmRelease, targeted by the label selector
 # catalyst.openova.io/ring=<ring>. Spike SVC-210 (docs/ledger/plan/spikes/SVC-210.md) proved that
-# form on Flux v2.4.0, whose kustomize-controller builds with sigs.k8s.io/kustomize/api v0.17.3.
+# form on Flux v2.8.8, whose kustomize-controller builds with sigs.k8s.io/kustomize/api v0.21.1.
 #
 # For each ring this test copies the kit, adds the delete patch to the copy's kustomization.yaml
 # (as the controller adds spec.patches to the kustomization.yaml of its path) and renders both
-# with kustomize v5.4.3, the release built on that api. It passes when the patched render equals
+# with kustomize v5.8.1, the release built on that api. It passes when the patched render equals
 # the kit's render with exactly the HelmReleases of that ring left out, and at least one release
 # carries the ring. Every number comes from the render of the tree. The rings tested are the one
 # given, or else every ring on a HelmRelease of the kit except foundation and provider, which are
@@ -17,7 +17,7 @@
 #
 # It stops (exit 2) before rendering when the pinned Flux is not the one of the record: the Flux
 # release the boot template installs and the kustomize-controller tag of platform/flux/chart must
-# be the versions of its line "Flux version tested", and it must name kustomize api v0.17.3.
+# be the versions of its line "Flux version tested", and it must name kustomize api v0.21.1.
 #
 # Usage: bash scripts/tests/test_ring_switch.sh [ring]
 #        bash scripts/tests/test_ring_switch.sh --self-test    prove that each rule can fail
@@ -40,7 +40,7 @@ pinned_flux() {
   got="$(grep -o 'flux2/releases/download/v[0-9.]*/install.yaml' "$1/$TEMPLATE" | sort -u | cut -d/ -f4 | tr '\n' ' ')"
   got="$got$(grep -A1 -E '^ *image: .*/fluxcd/kustomize-controller$' "$1/$VALUES" | sed -n 's/^ *tag: *//p')"
   echo "Flux pinned: $got; tested by the record: ${want:-none}"
-  [ -n "$want" ] && [ "$got" = "$want" ] && grep -q -F '`sigs.k8s.io/kustomize/api` v0.17.3' "$1/$RECORD"
+  [ -n "$want" ] && [ "$got" = "$want" ] && grep -q -F '`sigs.k8s.io/kustomize/api` v0.21.1' "$1/$RECORD"
 }
 
 # docs FILE DROP: every document of a render, each after a line "---"; with DROP, the
@@ -94,8 +94,8 @@ switch() {
 }
 
 install_kustomize() {
-  GOBIN="$WORK/bin" GOFLAGS= go install sigs.k8s.io/kustomize/kustomize/v5@v5.4.3 || {
-    echo "cannot judge: go install of kustomize v5.4.3 failed"
+  GOTOOLCHAIN=auto GOBIN="$WORK/bin" GOFLAGS= go install sigs.k8s.io/kustomize/kustomize/v5@v5.8.1 || {
+    echo "cannot judge: go install of kustomize v5.8.1 failed"
     exit 2
   }
   KUSTOMIZE="$WORK/bin/kustomize"
@@ -126,21 +126,21 @@ self_test() {
       "apiVersion: helm.toolkit.fluxcd.io/v2" "kind: HelmRelease" "metadata:" "  name: bp-${r%%:*}" "  namespace: flux-system" \
       "  labels:" "    $LABEL: ${r#*:}" "spec:" "  dependsOn:" "    - name: bp-c" > "$f/kit/0$((++n))-${r%%:*}.yaml"
   done
-  printf '%s\n' "Flux version tested: v2.4.0 (kustomize-controller v1.4.0, helm-controller v1.1.0)" \
-    'At tag v1.4.0, the go.mod of kustomize-controller pins `sigs.k8s.io/kustomize/api` v0.17.3' > "$f/root/$RECORD"
-  echo "url: https://github.com/fluxcd/flux2/releases/download/v2.4.0/install.yaml" > "$f/root/$TEMPLATE"
-  printf '%s\n' "kustomizeController:" "  image: x/fluxcd/kustomize-controller" "  tag: v1.4.0" > "$f/root/$VALUES"
+  printf '%s\n' "Flux version tested: v2.8.8 (kustomize-controller v1.8.5, helm-controller v1.5.5)" \
+    'At tag v1.8.5, the go.mod of kustomize-controller pins `sigs.k8s.io/kustomize/api` v0.21.1' > "$f/root/$RECORD"
+  echo "url: https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml" > "$f/root/$TEMPLATE"
+  printf '%s\n' "kustomizeController:" "  image: x/fluxcd/kustomize-controller" "  tag: v1.8.5" > "$f/root/$VALUES"
   expect "the switch of a ring with two releases passes" 0 switch "$f/kit" operations
   expect "a selector that matches no release fails" 1 switch "$f/kit" observability-x
   expect "a patch the build ignores fails" 1 switch "$f/kit" foundation "$LABEL-x"
   cp -R "$f/kit" "$f/patched" && echo "patches: []" >> "$f/patched/kustomization.yaml"
   expect "a kit whose kustomization.yaml has patches cannot be judged" 2 switch "$f/patched" operations
   expect "the Flux of the record passes" 0 pinned_flux "$f/root"
-  sed -i 's#v2.4.0/install#v2.5.0/install#' "$f/root/$TEMPLATE"
+  sed -i 's#v2.8.8/install#v2.9.0/install#' "$f/root/$TEMPLATE"
   expect "another Flux release in the boot template stops" 1 pinned_flux "$f/root"
-  sed -i 's#v2.5.0/install#v2.4.0/install#' "$f/root/$TEMPLATE" && sed -i 's/tag: v1.4.0/tag: v1.5.0/' "$f/root/$VALUES"
+  sed -i 's#v2.9.0/install#v2.8.8/install#' "$f/root/$TEMPLATE" && sed -i 's/tag: v1.8.5/tag: v1.9.0/' "$f/root/$VALUES"
   expect "another kustomize-controller tag stops" 1 pinned_flux "$f/root"
-  sed -i 's/tag: v1.5.0/tag: v1.4.0/' "$f/root/$VALUES" && sed -i 's/v0.17.3/v0.18.0/' "$f/root/$RECORD"
+  sed -i 's/tag: v1.9.0/tag: v1.8.5/' "$f/root/$VALUES" && sed -i 's/v0.21.1/v0.22.0/' "$f/root/$RECORD"
   expect "a record that names another kustomize api stops" 1 pinned_flux "$f/root"
   if [ "$FAILED" -gt 0 ]; then
     echo "test_ring_switch: self-test: $FAILED cases not as expected"

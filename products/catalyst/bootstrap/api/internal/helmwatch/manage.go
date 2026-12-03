@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -38,9 +39,12 @@ var (
 	GitRepositoryGVR = schema.GroupVersionResource{
 		Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "gitrepositories",
 	}
-	// OCIRepositoryGVR — Flux OCIRepository (source-controller).
+	// OCIRepositoryGVR — Flux OCIRepository (source-controller) at v1, the
+	// only version Flux 2.8 serves (CTL-620). Flux 2.4 serves it at v1beta2
+	// only and Flux 2.7 at both, so the list reads it at the version the
+	// cluster serves (servedVersions, servedList).
 	OCIRepositoryGVR = schema.GroupVersionResource{
-		Group: "source.toolkit.fluxcd.io", Version: "v1beta2", Resource: "ocirepositories",
+		Group: "source.toolkit.fluxcd.io", Version: "v1", Resource: "ocirepositories",
 	}
 	// HelmRepositoryGVR — Flux HelmRepository (source-controller).
 	HelmRepositoryGVR = schema.GroupVersionResource{
@@ -86,6 +90,38 @@ var managedGVRByKind = map[string]schema.GroupVersionResource{
 func ManagedGVRForKind(kind string) (schema.GroupVersionResource, bool) {
 	gvr, ok := managedGVRByKind[strings.TrimSpace(kind)]
 	return gvr, ok
+}
+
+// servedVersions names, newest first, every version at which a kind is
+// served by the Flux releases a Sovereign runs on its way in place from 2.4
+// through 2.7 to 2.8 (docs/RUNBOOKS.md, CTL-620). Only OCIRepository moved:
+// v1beta2 on 2.4, both on 2.7, v1 on 2.8. A kind that is not listed has the
+// one version of managedGVRByKind.
+var servedVersions = map[string][]string{
+	ManageKindOCIRepository: {"v1", "v1beta2"},
+}
+
+// servedList lists every object of kind at the version the cluster behind
+// dyn serves. It asks the API server for each version of servedVersions in
+// turn and takes the first that is not answered NotFound (a version the
+// server does not serve answers 404); any other answer, success or error, is
+// returned as it is. When no version is served the last NotFound is returned.
+func servedList(ctx context.Context, dyn dynamic.Interface, kind string) (*unstructured.UnstructuredList, error) {
+	gvr := managedGVRByKind[kind]
+	versions, ok := servedVersions[kind]
+	if !ok {
+		return dyn.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+	}
+	var err error
+	for _, v := range versions {
+		gvr.Version = v
+		var list *unstructured.UnstructuredList
+		list, err = dyn.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+		if err == nil || !apierrors.IsNotFound(err) {
+			return list, err
+		}
+	}
+	return nil, err
 }
 
 // ManagedReconciler is one row in the reconciler-management list — the
@@ -202,7 +238,8 @@ func suspendedFromObject(u *unstructured.Unstructured) bool {
 // reconciler kind via the supplied dynamic client and returns the rich
 // management rows. Best-effort per GVR: a List error on one kind (e.g. the
 // OCIRepository CRD absent on a cluster that uses none) is swallowed so the
-// other kinds still surface. Returns an empty slice (never nil). The result
+// other kinds still surface. OCIRepository is read at the version the
+// cluster serves (servedList). Returns an empty slice (never nil). The result
 // is sorted by (kind, namespace, name) for a stable render + test.
 func ListManagedReconcilers(ctx context.Context, dyn dynamic.Interface) ([]ManagedReconciler, error) {
 	if dyn == nil {
@@ -220,8 +257,7 @@ func ListManagedReconcilers(ctx context.Context, dyn dynamic.Interface) ([]Manag
 		ManageKindHelmChart,
 	}
 	for _, kind := range kinds {
-		gvr := managedGVRByKind[kind]
-		list, err := dyn.Resource(gvr).Namespace("").List(ctx, metav1.ListOptions{})
+		list, err := servedList(ctx, dyn, kind)
 		if err != nil {
 			// CRD absent / RBAC-denied for this kind — skip, keep the rest.
 			continue

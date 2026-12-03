@@ -59,7 +59,7 @@ name: bp-flux
 # bp-external-secrets (#3533). NOTE: the flux2 SUBCHART pin (2.14.1) + cloud-init's
 # v2.4.0 install.yaml are UNCHANGED — the catastrophic version-pin invariant
 # (tests/version-pin-replay.sh) is untouched.
-version: 1.2.11
+version: 1.2.12
 description: |
   Catalyst-curated Blueprint umbrella chart for Flux. Depends on the
   upstream `flux2` chart (fluxcd-community) as a Helm subchart so
@@ -80,7 +80,7 @@ maintainers:
 # CRITICAL VERSION-PIN INVARIANT — DO NOT BUMP IN ISOLATION
 # ----------------------------------------------------------
 # This subchart version MUST match the upstream Flux release that
-# `infra/hetzner/cloudinit-control-plane.tftpl` installs at cluster
+# `infra/providers/_shared/cloudinit-control-plane.tftpl` installs at cluster
 # bootstrap time, otherwise helm-controller's reconcile of bp-flux runs
 # `helm install` on top of an already-installed Flux of a DIFFERENT
 # version. The CRD `status.storedVersions` mismatch fails the install,
@@ -90,8 +90,13 @@ maintainers:
 # docs/RUNBOOK-PROVISIONING.md §"bp-flux double-install").
 #
 # Mapping (community chart -> flux2 appVersion -> cloud-init install.yaml):
-#   flux2 2.14.1  ->  appVersion 2.4.0  ->  cloud-init v2.4.0  <- CURRENT
+#   flux2 2.18.4  ->  appVersion 2.8.8  ->  cloud-init v2.8.8  <- CURRENT (CTL-620)
+#   flux2 2.17.2  ->  appVersion 2.7.5  ->  the in-place step (docs/RUNBOOKS.md)
+#   flux2 2.14.1  ->  appVersion 2.4.0  ->  cloud-init v2.4.0
 #   flux2 2.13.0  ->  appVersion 2.3.0  ->  cloud-init v2.3.0
+# 2.8.8 is the newest 2.8 patch and 2.18.4 the community chart that carries
+# it. The 2.10 line needs Kubernetes 1.35 and the tree installs k3s 1.33, so
+# the move past 2.8 waits for two Kubernetes moves (docs/ledger/plan/found/CTL-620.md).
 #
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the version is
 # operator-bumpable via PR + Blueprint release, but BOTH this dep version
@@ -105,5 +110,5 @@ dependencies:
     version: "0.1.0"
     repository: "file://../../kube-access-lib/chart"
   - name: flux2
-    version: "2.14.1"
+    version: "2.18.4"
     repository: "https://fluxcd-community.github.io/helm-charts"

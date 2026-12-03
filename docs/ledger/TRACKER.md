@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T11:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-03T05:30:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9130](https://github.com/openova-io/openova/issues/9130) | AIP-116 Kit slot 82 and the catalog seed pin bp-axon | Other |
-| [#9132](https://github.com/openova-io/openova/issues/9132) | FND-038 Suite helper: a test Organization and a Blueprint install | Other |
-| [#9133](https://github.com/openova-io/openova/issues/9133) | FND-141 Flight workflow: one fresh installation with pre-flight and leftover swe | Other |
 | [#9136](https://github.com/openova-io/openova/issues/9136) | SVC-185 Conditional: a Blueprint declaration that pins an Application to its reg | Other |
 | [#9138](https://github.com/openova-io/openova/issues/9138) | CTL-242 Catalogue edits are stored as the edited card fields only | Other |
 | [#9139](https://github.com/openova-io/openova/issues/9139) | SVC-261 A request with two reuse bindings of one capability on one instance is r | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
 | [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
 | [#9480](https://github.com/openova-io/openova/issues/9480) | SEC-234 Roll-out: platform/harbor | Other |
+| [#9488](https://github.com/openova-io/openova/issues/9488) | CMP-114 Stability, certificate and delivery checks | Other |
+| [#9489](https://github.com/openova-io/openova/issues/9489) | SOV-723 Kubernetes 1.34 on every cloud and in the local pack | Other |
+| [#9491](https://github.com/openova-io/openova/issues/9491) | NET-131 Mesh layer from Git with the shared authority | Other |
 
 ---
 
@@ -321,6 +321,7 @@ flowchart LR
 | 2026-12-02T08:46 | [#9459](https://github.com/openova-io/openova/pull/9459) | #9442 | fix(hetzner): the region ids of the list are the region labe |
 | 2026-12-02T08:21 | [#9458](https://github.com/openova-io/openova/pull/9458) | #9446 | feat(compliance): configuration audit, secrets in images, ri |
 | 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
+| 2026-12-02T11:45 | [#9456](https://github.com/openova-io/openova/pull/9456) | #9453 | feat(flux): Flux 2.8.8 on a fresh install and in place throu |
 | 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T04:32 | [#9435](https://github.com/openova-io/openova/pull/9435) | #9430 | feat(wordpress-tenant): WordPress runs with its database pas |
 | 2026-12-01T06:50 | [#9434](https://github.com/openova-io/openova/pull/9434) | #9427 | refactor(api): the legacy credential aliases are gone; the w |
 | 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
-| 2026-12-01T05:54 | [#9425](https://github.com/openova-io/openova/pull/9425) | #7087 | docs(ledger): plan update |
 
 ---
 

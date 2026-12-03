@@ -483,10 +483,12 @@ Local-path is correct for solo-Sovereign target. Multi-node migration to hcloud-
 
 **The invariant:** cloud-init's install.yaml URL version and the bp-flux umbrella `flux2` subchart `appVersion` MUST be the same upstream Flux release. Enforced at:
 
-- `infra/hetzner/cloudinit-control-plane.tftpl` — install.yaml URL pin
+- `infra/providers/_shared/cloudinit-control-plane.tftpl` — install.yaml URL pin
 - `platform/flux/chart/Chart.yaml` — `flux2` subchart dep
-- `platform/flux/chart/values.yaml` — `catalystBlueprint.upstream.version`
-- `platform/flux/chart/tests/version-pin-replay.sh` — CI gate; replays the catastrophic precondition
+- `platform/flux/chart/values.yaml` — `catalystBlueprint.upstream.version`, and each controller and CLI `tag:` under `flux2:` (the subchart's own default tags)
+- `.github/workflows/test-bootstrap-kit.yaml`, `.github/workflows/preflight-bootstrap-kit.yaml` — `with.version` of every `fluxcd/flux2/action` step (without it the action installs the newest Flux)
+- `platform/flux/chart/tests/version-pin-replay.sh` — CI gate; replays the catastrophic precondition, and Cases 5a and 5b compare the tags and the action versions with the cloud-init release
+- `docs/ledger/plan/spikes/SVC-210.md` — the Flux the ring switch was tested on; `scripts/tests/test_ring_switch.sh` stops when the pin differs, so a Flux move runs that spike again first (CTL-620 did, for 2.8.8)
 
 To bump Flux safely: pick the target upstream version, find the matching community chart from `https://fluxcd-community.github.io/helm-charts/index.yaml`, update **all four** pin sites in one PR, bump `Chart.yaml` `version`, update every `clusters/<sovereign-fqdn>/bootstrap-kit/03-flux.yaml`, run the replay test locally, push.
 
@@ -506,6 +508,20 @@ flowchart TD
   Fix --> Replay
   Replay -- "Yes" --> Push["Bump Chart.yaml version · push"]
 ```
+
+#### 2.7.1 Flux 2.4 to 2.8 in place on a running Sovereign (CTL-620)
+
+A fresh install from this tree runs Flux **2.8.8** from the start: cloud-init applies the v2.8.8 `install.yaml` and bp-flux carries the `flux2` chart 2.18.4 (appVersion 2.8.8). Flux 2.8 no longer serves the API versions `v1beta2` and `v2beta2`, so a Sovereign installed on Flux 2.4.0 moves in place **through 2.7, never straight to 2.8** (Flux's upgrade procedure for 2.7 and later). Flux 2.8 needs Kubernetes 1.33 or newer; the 2.10 line needs 1.35 and is not reached from this tree (`docs/ledger/plan/found/CTL-620.md`).
+
+1. **Check and record.** `kubectl version` shows a server of 1.33 or newer. No manifest in Git uses a removed version: `git grep -l -E 'toolkit\.fluxcd\.io/v(1beta[12]|2beta[12])' -- clusters platform products ':(exclude,glob)**/tests/**' ':(exclude,glob)**/testdata/**'` lists no manifest (CTL-040 moved them; test fixtures are left out). Record the releases: `helm ls -A -a -o json > /dev/shm/flux-before.json`.
+2. **Hold bp-flux** so helm-controller does not apply the old chart while the controllers move: `flux suspend helmrelease bp-flux -n flux-system`.
+3. **Flux 2.7.5.** `curl -fsSLo /dev/shm/flux-2.7.5.yaml https://github.com/fluxcd/flux2/releases/download/v2.7.5/install.yaml`; `echo "c346a4714b8e3a3bd73bad36d48f3d690df8c7707646633a70851332253d4dbf  /dev/shm/flux-2.7.5.yaml" | sha256sum -c -` (the line `install.yaml` of the release's `flux_2.7.5_checksums.txt`); `kubectl apply -f /dev/shm/flux-2.7.5.yaml`; `kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found` (the install file's NetworkPolicies cut source-controller off the internet on Cilium; cloud-init deletes them the same way and bp-flux does not create them); `kubectl -n flux-system wait deploy --all --for=condition=Available --timeout=5m`; `flux check` with the Flux CLI 2.7.5.
+4. **`flux migrate`** with the Flux CLI 2.7.5, against the cluster. It rewrites every Flux object in storage at its newest version and leaves one version in `status.storedVersions` of each Flux CRD. Check: `kubectl get crd -o json | jq -r '.items[] | select(.spec.group | endswith("toolkit.fluxcd.io")) | "\(.metadata.name) \(.status.storedVersions | join(","))"'` prints one version per CRD (`v1`, or `v2` for HelmRelease). Do not go on while a CRD lists two.
+5. **Flux 2.8.8.** The same as step 3 with `v2.8.8` and sha256 `cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61`, the NetworkPolicies deleted again, and after them `kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found` (the 2.8.8 install file adds source-watcher, which nothing uses; cloud-init deletes it and bp-flux leaves it off), then `flux check` with the Flux CLI 2.8.8. The controllers report helm-controller v1.5.5, kustomize-controller v1.8.5, notification-controller v1.8.4 and source-controller v1.8.5.
+6. **Release bp-flux** once the bp-flux release that carries `flux2` 2.18.4 is in the Sovereign's kit: `flux resume helmrelease bp-flux -n flux-system`. It upgrades onto objects of the same Flux release, so nothing is deleted (§2.7).
+7. **Compare.** Every HelmRelease and Kustomization is Ready, and `helm ls -A -a -o json` lists the releases of step 1 at the same revision, apart from bp-flux, which moved one revision: no release was installed again. Any other revision that moved is a finding.
+
+No step goes back: Flux does not support a CRD downgrade, so after step 4 a Sovereign is rolled forward, not back. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
 ### 2.8 Phase 1 watch shows 0 HelmReleases
 
