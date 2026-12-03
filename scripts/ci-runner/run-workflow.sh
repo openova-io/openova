@@ -164,7 +164,7 @@ play() {
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
     -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -- \
     act "$EVENT" \
-    -C "$run/src" \
+    -C "${SRC:-$run/src}" \
     -W "$file" \
     -e "$run/event.json" \
     --json \
@@ -221,6 +221,7 @@ pack_leftovers() {
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
   rm -f "$ticket" "/var/lib/ci/queue/running/$$" "/var/lib/ci/queue/heavy/$$"
+  [ -z "${SRC:-}" ] || rm -rf "$SRC"
   [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
@@ -328,14 +329,21 @@ if [ "$mode" = host ]; then
   pack_leftovers
   # The registry caches (regcache.sh): the pack's machines pull through them
   # (LOCAL_PACK_REGISTRY_MIRROR). A checkout whose local-pack.sh does not read that input yet
-  # gets the same two-line change in the run folder (pack-mirror-shim.awk), said here.
+  # gets the same one-line change (pack-mirror-shim.awk), said here, in a copy of the checkout
+  # of its own: the light workflows of the run read the run's checkout, and a changed
+  # local-pack.sh there failed TestBornLocalJudgesTheFileByItsContent of the acceptance job
+  # (pull requests 9473 and 9482).
   if sh "$here/regcache.sh" > "$run/regcache-$stem.txt" 2>&1; then
     pack="$run/src/scripts/local-pack.sh"
     if [ -f "$pack" ] && ! grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack"; then
+      rm -rf "$run/src-$stem"
+      cp -a "$run/src" "$run/src-$stem"
+      SRC="$run/src-$stem"
+      pack="$SRC/scripts/local-pack.sh"
       if awk -f "$here/pack-mirror-shim.awk" "$pack" > "$pack.shim" && grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack.shim" \
         && bash -n "$pack.shim"; then
         cat "$pack.shim" > "$pack"
-        echo "run-workflow: scripts/local-pack.sh of this checkout does not read LOCAL_PACK_REGISTRY_MIRROR: the runner's two-line change (pack-mirror-shim.awk) is applied in the run folder"
+        echo "run-workflow: scripts/local-pack.sh of this checkout does not read LOCAL_PACK_REGISTRY_MIRROR: the runner's one-line change (pack-mirror-shim.awk) is applied in the install's own copy of the checkout ($SRC)"
       else
         echo "run-workflow: the shim did not apply to scripts/local-pack.sh: the pack pulls without the caches"
       fi
@@ -427,6 +435,7 @@ if [ "$rc" -eq 75 ]; then
   play || rc=$?
 fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true
+[ -z "${SRC:-}" ] || rm -rf "$SRC"
 if [ "$uses_kind" = true ]; then
   for c in $(kind get clusters 2> /dev/null || true); do
     if ! printf '%s\n' "$before" | grep -q -x -F -- "$c"; then

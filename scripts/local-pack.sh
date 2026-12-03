@@ -206,7 +206,7 @@ MESH_STATUS='jsonpath={range .cluster-mesh.clusters[*]}{.name}={.ready};{end}'
 # the upstream registries, and to harbor.openova.io itself only when every endpoint fails
 # (lab test CLD-055, docs/ledger/plan/spikes/CLD-055.md). The $2 is the registry's, not bash's.
 # shellcheck disable=SC2016
-MIRROR_DEFAULT='mirrors:
+MIRROR='mirrors:
   docker.io:
     endpoint:
       - "https://mirror.gcr.io"
@@ -219,7 +219,9 @@ MIRROR_DEFAULT='mirrors:
       - "https://registry-1.docker.io"
     rewrite:
       "^proxy-(ghcr|quay|k8s|dockerhub|docker)/(.*)": "$2"'
-MIRROR="${LOCAL_PACK_REGISTRY_MIRROR:-$MIRROR_DEFAULT}"
+# The repository's own runner replaces the file (LOCAL_PACK_REGISTRY_MIRROR); the line above
+# stays as it is: tests/acceptance/sovereign reads it (TestBornLocalJudgesTheFileByItsContent).
+MIRROR="${LOCAL_PACK_REGISTRY_MIRROR:-$MIRROR}"
 
 log() { echo "[local-pack $(date -u +%H:%M:%S)] $*"; }
 die() { echo "local-pack: $*" >&2; exit 1; }

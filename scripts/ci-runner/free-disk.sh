@@ -8,9 +8,9 @@ echo "free-disk: before: $(df -h / | awk 'NR == 2 {print $4 " free of " $2}')"
 active="$(mktemp)"
 ps -eo args | grep -o -E '/var/lib/ci/[^ ]*/run-[0-9TZ]+-[0-9]+(-[0-9]+)?' | sort -u > "$active"
 n=0
-for s in /var/lib/ci/*/*/run-*/src /var/lib/ci/push/*/run-*/src; do
+for s in /var/lib/ci/*/*/run-*/src /var/lib/ci/*/*/run-*/src-* /var/lib/ci/push/*/run-*/src; do
   [ -d "$s" ] || continue
-  r="${s%/src}"
+  r="${s%/src*}"
   grep -q -x -F "$r" "$active" && continue
   rm -rf "$s"
   n=$((n + 1))
