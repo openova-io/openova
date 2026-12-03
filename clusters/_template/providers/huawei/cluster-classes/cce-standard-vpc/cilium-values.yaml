@@ -1,0 +1,47 @@
+# The values of the platform's Cilium on class cce-standard-vpc that differ
+# from the reference class or that this class must hold whatever the chart's
+# default is: exactly the fields of ADR-0037 MC1. Every other value is the
+# reference class's (the slot clusters/_template/bootstrap-kit/01-cilium.yaml
+# and platform/cilium/chart/values.yaml).
+#
+#   - cni.exclusive: the agent writes its own CNI file and renames the
+#     service's file, on every node and again after every upgrade that
+#     rewrites it (lab test NET-290, docs/ledger/plan/spikes/NET-290.md).
+#   - routingMode native over the cloud route table, which carries pod
+#     traffic between nodes: no direct node routes, and the chart's per-node
+#     route job (catalystOverlay.vpcPodcidrRouteReconciler) stays off.
+#   - ipam.mode kubernetes: each node's range is Node.spec.podCIDR, which the
+#     pod range copier sets (pod-range-copier.yaml).
+#   - endpointRoutes.enabled, mandatory on this class: the service's node
+#     agent re-adds the node's /24 route on its own device about every 90
+#     seconds; with a /32 route per Pod that route carries no traffic.
+#   - kubeProxyReplacement with the cluster's internal API endpoint; the
+#     service's API server listens on 5443 (managed_api_port of
+#     infra/providers/huawei/managed_cluster.tf).
+#   - encryption off: WireGuard between the nodes of a managed cluster is not
+#     measured (MC5, MC10).
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-cilium
+  namespace: flux-system
+spec:
+  values:
+    cilium:
+      cni:
+        exclusive: true
+      routingMode: native
+      autoDirectNodeRoutes: false
+      ipv4NativeRoutingCIDR: ${CILIUM_NATIVE_ROUTING_CIDR}
+      ipam:
+        mode: kubernetes
+      endpointRoutes:
+        enabled: true
+      kubeProxyReplacement: true
+      k8sServiceHost: ${CILIUM_K8S_SERVICE_HOST}
+      k8sServicePort: 5443
+      encryption:
+        enabled: false
+    catalystOverlay:
+      vpcPodcidrRouteReconciler:
+        enabled: false
