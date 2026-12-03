@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T12:45:06Z` |
+| Last refreshed | `2026-12-03T13:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-03T12:10 | [#9512](https://github.com/openova-io/openova/pull/9512) | #7087 | docs(ledger): plan update |
+| 2026-12-03T12:51 | [#9511](https://github.com/openova-io/openova/pull/9511) | #9510 | fix(agenity): the workspace Pod passes the baseline pod-secu |
 | 2026-12-03T11:56 | [#9509](https://github.com/openova-io/openova/pull/9509) | #7087 | docs(ledger): plan update |
 | 2026-12-03T10:57 | [#9507](https://github.com/openova-io/openova/pull/9507) | #9498 | refactor(api): the Organization record comes from Git (CTL-1 |
 | 2026-12-03T10:16 | [#9505](https://github.com/openova-io/openova/pull/9505) | #9489 | refactor(k3s): Kubernetes 1.34 on every cloud and in the loc |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
 | 2026-12-02T11:45 | [#9456](https://github.com/openova-io/openova/pull/9456) | #9453 | feat(flux): Flux 2.8.8 on a fresh install and in place throu |
 | 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
-| 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
 
 ---
 
