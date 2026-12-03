@@ -240,6 +240,10 @@ components:
                                    # newapi host ns post-#4325 (Refs #4325).
       - mimir                      # FND-204: the alert relay of bp-mimir publishes every alert
                                    # on catalyst.alert.changed.v1 (ADR-0035 O8)
+      - model-gateway              # AIP-141: the meter model-meter of kit slot 81 publishes one
+                                   # catalyst.usage.recorded.v1 per answered model request
+                                   # (nats-jetstream.nats-system.svc:4222). Without it every
+                                   # event stays in the meter's spool and nothing is billed.
   - namespace: loki                # log store (Grafana backend, no public route)
     gatewayIngress: false
     allowIngressFrom:
@@ -304,6 +308,8 @@ components:
     gatewayIngress: false
     allowIngressFrom:
       - newapi                     # the newapi `vllm` channel (default-off)
+      - model-gateway              # AIP-141: the meter's back end selfhosted (vllm.vllm.svc:8000),
+                                   # off in kit slot 81; the switch-over is one commit of that slot
   - namespace: oidc-gate           # host auth proxy (oauth2-proxy) fronting gateway routes
     gatewayIngress: true           # the cilium gateway forwards protected hosts THROUGH oidc-gate
                                    # before the upstream app; the proxy receives the reserved

@@ -892,6 +892,24 @@ slots:
     depends_on: [bp-openbao, bp-keycloak, bp-cnpg]
     wave: present
 
+  # ---- Slots 81 and 81a — bp-model-gateway, the front door of the model plane
+  # (AIP-141): one chart, two releases. 81a renders the agentgateway CRDs and
+  # controller: bp-gateway-api serves the Gateway kinds, bp-cilium the network.
+  # 81 renders the objects of those kinds, so it waits for 81a; bp-cilium
+  # enforces its CiliumNetworkPolicies and publishes the global Service,
+  # bp-nats-jetstream is the bus of the meter, bp-axon the simulation back end,
+  # bp-secrets-store-csi the driver that mounts the parent's key when the back
+  # end upstream is on. Not bp-catalyst-platform: it is suspended outside the
+  # primary region.
+  - slot: 81
+    name: bp-model-gateway
+    depends_on: [bp-cilium, bp-nats-jetstream, bp-axon, bp-model-gateway-controller, bp-secrets-store-csi]
+    wave: present
+  - slot: 81a
+    name: bp-model-gateway-controller
+    depends_on: [bp-gateway-api, bp-cilium]
+    wave: present
+
   # ---- Slot 82 — bp-axon, the simulation back end of the model plane
   # (AIP-116). bp-openbao holds the credential's mount and roles,
   # bp-secrets-store-csi mounts it as a file, bp-cilium enforces the chart's

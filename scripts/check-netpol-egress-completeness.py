@@ -192,9 +192,7 @@ POLICY_OFF_BY_DESIGN: dict[str, str] = {
 # Keyed by "<chart>::<policy names, sorted, +-joined>". Every entry states WHY
 # the selected endpoints legitimately need no DNS egress of their own. Anything
 # not listed here and not in an open-egress namespace FAILS.
-EXEMPT: dict[str, str] = {
-    **{f"platform/model-gateway/chart::{p}": "ingress-only; kit slot 81 installs it into namespace model-gateway, never per Organization (the slot joins the kit in the second piece of AIP-140), where no policy constrains its egress" for p in ("model-gateway", "model-stub")},
-}
+EXEMPT: dict[str, str] = {}
 
 
 # ─────────────────────────────────────────────────────────────────────────

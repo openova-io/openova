@@ -50,7 +50,11 @@
 // (exit 2) when a render cannot be read, when the primary render holds no
 // route with a hostname, or when a listener value is not a JSON list.
 //
-// Not covered, by design: a route without hostnames (it names no public
+// Not covered, by design: a Gateway of the class agentgateway (the model
+// plane's gateway, platform/model-gateway/chart templates/gateway.yaml: its
+// Service is ClusterIP, no load balancer of the edge reaches it, and it runs in
+// the primary region only; the other regions reach it through the global
+// Service model-gateway, kit slot 81); a route without hostnames (it names no public
 // hostname and is not compared); the routes that a controller writes at run
 // time and no chart of the kit renders: the console of each Organization
 // (core/controllers/organization tenant_route.go and the hand-over handler
@@ -82,6 +86,8 @@ import (
 const (
 	edgeSlot  = "clusters/_template/bootstrap-kit/13e-bp-catalyst-secondary-edge-routes.yaml"
 	edgeChart = "platform/catalyst-edge-routes/chart"
+	// meshOnlyClass is the class of the model plane's gateway, which the edge never serves.
+	meshOnlyClass = "agentgateway"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -129,7 +135,8 @@ type object struct {
 			Name      string `json:"name"`
 			Namespace string `json:"namespace"`
 		} `json:"parentRefs"`
-		Listeners []listener `json:"listeners"`
+		Listeners        []listener `json:"listeners"`
+		GatewayClassName string     `json:"gatewayClassName"`
 	} `json:"spec"`
 	Data map[string]string `json:"data"`
 }
@@ -214,7 +221,7 @@ func readFile(f, chart, releaseNS string, r *render) error {
 					add(r.routes, pns+"/"+p.Name, strings.ToLower(h), at)
 				}
 			}
-		case o.Kind == "Gateway":
+		case o.Kind == "Gateway" && o.Spec.GatewayClassName != meshOnlyClass:
 			for _, l := range o.Spec.Listeners {
 				add(r.listeners, "Gateway "+ns+"/"+o.Metadata.Name, l.key(), at)
 			}

@@ -46,7 +46,7 @@ var reservedSlugs = func() map[string]bool {
 		alloy axon catalyst-infra catalyst-system cert-manager chargeback cluster-autoscaler
 		cnpg cnpg-system coraza crossplane-system dragonfly external-dns
 		external-secrets-system falco flux-system grafana guacamole harbor
-		keycloak kube-system kyverno loki machine-ops mimir nats-system newapi
+		keycloak kube-system kyverno loki machine-ops mimir model-gateway nats-system newapi
 		oidc-gate openbao opentelemetry powerdns powerdns-admin reflector
 		reloader seaweedfs shared-data sigstore-system sso-bridge
 		tempo trivy-system valkey velero vllm vpa
