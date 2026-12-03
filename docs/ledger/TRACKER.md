@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T18:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-03T18:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T18:18 | [#9549](https://github.com/openova-io/openova/pull/9549) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:09 | [#9546](https://github.com/openova-io/openova/pull/9546) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:52 | [#9541](https://github.com/openova-io/openova/pull/9541) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T10:57 | [#9507](https://github.com/openova-io/openova/pull/9507) | #9498 | refactor(api): the Organization record comes from Git (CTL-1 |
 | 2026-12-03T10:16 | [#9505](https://github.com/openova-io/openova/pull/9505) | #9489 | refactor(k3s): Kubernetes 1.34 on every cloud and in the loc |
 | 2026-12-03T09:41 | [#9504](https://github.com/openova-io/openova/pull/9504) | #9501 | refactor(gitea): the sign-on reconciler reads the OAuth clie |
-| 2026-12-03T12:31 | [#9503](https://github.com/openova-io/openova/pull/9503) | #6114 | fix(local-pack): the shared database becomes Ready in the pr |
 
 ---
 
