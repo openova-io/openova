@@ -106,6 +106,11 @@ while read -r m a role; do
       done
     fi
   fi
+  # Under 40 GB free, the checkouts of the runs that ended go (free-disk.sh): a full disk
+  # failed jobs with "No space left on device" on ci-runner-1 (3 December).
+  if [ "$DRY" != 1 ]; then
+    on "$a" "[ \$(df --output=avail -B1G / | tail -n 1) -ge 40 ] || sh /opt/ownci/src/free-disk.sh" < /dev/null 2> /dev/null | sed "s/^/$m /" || true
+  fi
   on "$a" "systemctl list-units 'ownci-run-*' 'ownci-install-*' --state=active --no-legend --plain" < /dev/null 2> /dev/null |
     awk -v m="$m" '{u = $1; sub(/\.service$/, "", u); print m, u}' >> "$tmp/units"
   echo "$m $a $role" >> "$tmp/up"
