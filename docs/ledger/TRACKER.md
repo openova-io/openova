@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T13:30:06Z` |
+| Last refreshed | `2026-12-03T13:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T13:40 | [#9518](https://github.com/openova-io/openova/pull/9518) | #7087 | docs(ledger): plan update |
 | 2026-12-03T13:04 | [#9514](https://github.com/openova-io/openova/pull/9514) | #9513 | refactor(api): ad-hoc schedules come from Git (CTL-224) |
 | 2026-12-03T12:10 | [#9512](https://github.com/openova-io/openova/pull/9512) | #7087 | docs(ledger): plan update |
 | 2026-12-03T12:51 | [#9511](https://github.com/openova-io/openova/pull/9511) | #9510 | fix(agenity): the workspace Pod passes the baseline pod-secu |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T06:06 | [#9460](https://github.com/openova-io/openova/pull/9460) | #9455 | docs(security): SECURITY.md sections 3, 5 and 8 describe the |
 | 2026-12-02T08:46 | [#9459](https://github.com/openova-io/openova/pull/9459) | #9442 | fix(hetzner): the region ids of the list are the region labe |
 | 2026-12-02T08:21 | [#9458](https://github.com/openova-io/openova/pull/9458) | #9446 | feat(compliance): configuration audit, secrets in images, ri |
-| 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
 
 ---
 
