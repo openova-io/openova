@@ -28209,6 +28209,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/handler.go
   - products/catalyst/bootstrap/api/internal/handler/rbac_assign.go
   - products/catalyst/bootstrap/api/internal/handler/rbac_assign_test.go
+  - products/catalyst/bootstrap/api/internal/handler/rbac_assign_validation_test.go
   - products/catalyst/bootstrap/api/internal/handler/rbac_audit_test.go
   - products/catalyst/bootstrap/api/internal/handler/user_access.go
   - products/catalyst/bootstrap/api/internal/handler/user_access_intent_sim_test.go
@@ -28245,7 +28246,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The access routes of catalyst-api (POST, PUT and DELETE /api/v1/deployments/{depId}/admin/user-access and POST /api/v1/sovereign/rbac/assign and /api/v1/sovereigns/{id}/rbac/assign) and the owner's seed commit each grant as the file clusters/<fqdn>/intent/access/<name>.yaml of openova/sovereign-regions through package intent (scope fleet-intent) instead of writing the UserAccess to the cluster; catalyst-api adopts its live grants into files in one commit at start, leaves the grants of the organization-controller and of charts out and refuses to change them, keeps publishing the access audit event, and journey J11 is the check CTL-G11.
 - id: CTL-212
