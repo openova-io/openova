@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T18:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-03T19:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:31 | [#9550](https://github.com/openova-io/openova/pull/9550) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:18 | [#9549](https://github.com/openova-io/openova/pull/9549) | #7087 | docs(ledger): plan update |
+| 2026-12-03T18:45 | [#9548](https://github.com/openova-io/openova/pull/9548) | #9547 | feat(observability): the ruler evaluates every declared obje |
 | 2026-12-03T18:09 | [#9546](https://github.com/openova-io/openova/pull/9546) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:44 | [#9542](https://github.com/openova-io/openova/pull/9542) | #9517 | fix(network): the transit-encryption script reads each agent |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T12:10 | [#9512](https://github.com/openova-io/openova/pull/9512) | #7087 | docs(ledger): plan update |
 | 2026-12-03T12:51 | [#9511](https://github.com/openova-io/openova/pull/9511) | #9510 | fix(agenity): the workspace Pod passes the baseline pod-secu |
 | 2026-12-03T11:56 | [#9509](https://github.com/openova-io/openova/pull/9509) | #7087 | docs(ledger): plan update |
-| 2026-12-03T14:04 | [#9508](https://github.com/openova-io/openova/pull/9508) | #9499 | refactor(controllers): retire giteapr and the iac repository |
 
 ---
 
