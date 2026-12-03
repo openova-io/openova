@@ -74,6 +74,14 @@ N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$" yq -i '.name = strenv(N)' "$ru
     # OWNCI_REGISTRY_TOKEN; GITHUB_TOKEN is the API token of push-secrets.txt.
     n="$(grep -c -E '(password: |helm registry login).*secrets\.GITHUB_TOKEN|secrets\.GITHUB_TOKEN.*helm registry login' "$run/variants/$wf" || true)"
     sed -i -E '/(password: |helm registry login)/s/secrets\.GITHUB_TOKEN/secrets.OWNCI_REGISTRY_TOKEN/' "$run/variants/$wf"
+    # A step that logs in itself (docker login ... --password-stdin from an env variable that
+    # holds GITHUB_TOKEN) gets the registry credential in that variable: services-build.yaml's
+    # pin-alert-relay read its image with the API token, "403 Forbidden" (3 December).
+    e="$(yq '[.jobs[] | select(has("steps")) | .steps[] | select((.run // "") | test("(docker|helm registry|oras|skopeo|crane auth) login")) | .env[] | select(test("secrets\.GITHUB_TOKEN"))] | length' "$run/variants/$wf" 2> /dev/null || echo 0)"
+    if [ "${e:-0}" != 0 ]; then
+      yq -i '(.jobs[] | select(has("steps")) | .steps[] | select((.run // "") | test("(docker|helm registry|oras|skopeo|crane auth) login")) | .env[] | select(test("secrets\.GITHUB_TOKEN"))) |= sub("secrets\.GITHUB_TOKEN"; "secrets.OWNCI_REGISTRY_TOKEN")' "$run/variants/$wf"
+      n=$((n + e))
+    fi
     echo "run-workflow: $wf logs in to the registry with the registry credential at $n place(s); every other use of GITHUB_TOKEN gets the API token"
   fi
 }
@@ -83,6 +91,14 @@ file="$run/variants/$wf"
 # (keys/release-cosign.pub, pull request 9494) and the signing action that signs with it when
 # there is no Actions identity token (pull request 9492) go into this run's checkout, said here.
 if [ "$EVENT" != pull_request ]; then
+  # GitHub's checkout of a push to main (or a dispatch on main) is the branch main at that
+  # commit, tracking origin/main: a release step that commits and runs a plain "git push"
+  # (services-build.yaml's deploy job) failed on a detached head, "You are not currently on a
+  # branch" (3 December).
+  if ! git -C "$run/src" symbolic-ref -q HEAD > /dev/null; then
+    git -C "$run/src" checkout -q -B main HEAD
+    git -C "$run/src" branch -q --set-upstream-to=origin/main main 2> /dev/null || true
+  fi
   if ! cmp -s /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"; then
     cp /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"
     echo "run-workflow: keys/release-cosign.pub of this checkout is not the runner's release key: the rotated public half (pull request 9494) is put in the run folder's checkout"
