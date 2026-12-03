@@ -367,6 +367,53 @@ EOF
     log "pull request $pr ($ref): $u could not be started on $m"
   fi
 done < "$tmp/queue.tsv"
+# Main's head moved: the release side runs as GitHub's push workflows would (run-push.sh), here
+# (releases stay on this machine), one chain at a time (unit ownci-push-<commit>). The chain
+# runs the newest commit GitHub would start workflows for, with the paths every push since the
+# last chain changed (OWNCI_PUSH_BEFORE; GitHub's run of each older push would have been
+# superseded by the newer one). It starts when one of those pushes has not run yet: a commit
+# whose message holds [skip ci] starts nothing, and a chain marks each push it ran
+# (/var/lib/ci/push/<commit>/.pushed: the release commits a chain makes and runs itself).
+# /var/lib/ci/push/last-main holds the main the last chain started from.
+LAST_MAIN="$CI/push/last-main"
+main_head="$(git ls-remote "https://github.com/$REPO.git" refs/heads/main 2> /dev/null | cut -f 1)"
+last_main="$(cat "$LAST_MAIN" 2> /dev/null || true)"
+if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
+  ! systemctl list-units 'ownci-push-*' --state=active,activating --no-legend --plain 2> /dev/null | grep -q .; then
+  mkdir -p "$CI/push"
+  if [ -z "$last_main" ]; then
+    echo "$main_head" > "$LAST_MAIN"
+    log "main at $main_head: the release side runs from the next push"
+  else
+    api "repos/$REPO/compare/$last_main...$main_head?per_page=100" |
+      jq -r '.commits[] | [.sha, (.commit.message | test("\\[(skip ci|ci skip|no ci|skip actions|actions skip)\\]") | tostring)] | @tsv' > "$tmp/pushes" || : > "$tmp/pushes"
+    target=""
+    new=0
+    while IFS="$(printf '\t')" read -r c skip; do
+      [ "$skip" = false ] || continue
+      target="$c"
+      [ -e "$CI/push/$c/.pushed" ] || new=1
+    done < "$tmp/pushes"
+    [ "$new" = 1 ] || target=""
+    if [ ! -s "$tmp/pushes" ]; then
+      log "main moved $last_main -> $main_head and the comparison could not be read: the next poll tries again"
+    elif [ -z "$target" ]; then
+      echo "$main_head" > "$LAST_MAIN"
+      log "main moved to $main_head: no push since the last chain starts a workflow"
+    else
+      u="ownci-push-$(printf '%.8s' "$target")-auto"
+      systemctl reset-failed "$u" > /dev/null 2>&1 || true
+      if systemd-run --quiet --unit="$u" --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+        --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \
+        --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+        --setenv=OWNCI_PUSH_BEFORE="$last_main" /bin/sh "$here/run-push.sh" "$target"; then
+        echo "$main_head" > "$LAST_MAIN"
+        log "main moved $last_main -> $main_head: the release chain of $target starts ($u, the paths since $last_main)"
+      fi
+    fi
+  fi
+fi
+
 log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d installs; ", $1, $3, $2}' "$tmp/load")$waiting head(s) wait for a free run"
 
 # Installs held while the hold stood: once it is lifted, each current head whose run left its

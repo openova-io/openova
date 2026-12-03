@@ -417,6 +417,44 @@ sweep_services() {
   for n in $(docker network ls --filter name=act- -q 2> /dev/null); do docker network rm "$n" > /dev/null 2>&1 || true; done
 }
 
+# take_lock <name> <what>: waits for the lock /var/lib/ci/locks/<name>.d of this machine (a
+# directory with the pid of its holder; a holder that is gone frees it) and adds it to the
+# locks cleanup frees. Locks are taken in a fixed order (ports by number, then names), so two
+# runs never wait for each other's.
+port_locks=""
+take_lock() {
+  d="/var/lib/ci/locks/$1.d"
+  said=0
+  while ! mkdir "$d" 2> /dev/null; do
+    o="$(cat "$d/pid" 2> /dev/null)"
+    if [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; then rm -rf "$d"; continue; fi
+    [ "$said" = 1 ] || echo "run-workflow: $wf waits for $2 on this machine"
+    said=1
+    sleep 3
+  done
+  echo "$$" > "$d/pid"
+  port_locks="$port_locks $d"
+}
+
+# sweep_leftovers: before each attempt, the containers no running job can own go: neither an
+# act job container nor a registry cache (ownci-regcache-*), and created before the oldest job
+# that runs on this machine (an ownci watch) started; and a container of a fixed name of this
+# workflow (cnames), whose lock this run holds.
+sweep_leftovers() {
+  oldest="$(ps -eo etimes=,args= | awk '$2 ~ /(^|\/)ownci$/ && $3 == "watch" {print $1}' | sort -n | tail -n 1)"
+  cutoff=$(($(date +%s) - ${oldest:-0} - 60))
+  docker ps -a --format '{{.ID}} {{.Names}} {{.CreatedAt}}' | awk '$2 !~ /^act-/ && $2 !~ /^ownci-regcache-/' |
+    while read -r id name created; do
+      c="$(date -d "$(printf '%s' "$created" | awk '{print $1, $2, $3}')" +%s 2> /dev/null)" || continue
+      [ "$c" -lt "$cutoff" ] || continue
+      docker rm -f "$id" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $name (created $created, before every job that runs here)"
+    done
+  for c in $cnames; do
+    docker rm -f "$c" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $c (a fixed name of $wf)"
+  done
+  return 0
+}
+
 # A workflow that binds a fixed port of the machine (job containers share the host's network,
 # as GitHub's runner does) runs alone among the workflows that bind that port, and its jobs one
 # after another: with unique names, two runs of playwright-e2e.yml (vite on localhost:5173)
@@ -444,21 +482,17 @@ if [ -n "$ports" ]; then
   # One lock per port (a directory, taken in the order of the port numbers, so two runs never
   # wait for each other's): one lock for all workflows of several ports made 9507's
   # foundation-gate.yaml wait 38 minutes behind an unrelated workflow.
-  port_locks=""
-  for p in $(printf '%s\n' $ports | sort -n); do
-    d="/var/lib/ci/locks/port-$p.d"
-    said=0
-    while ! mkdir "$d" 2> /dev/null; do
-      o="$(cat "$d/pid" 2> /dev/null)"
-      if [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; then rm -rf "$d"; continue; fi
-      [ "$said" = 1 ] || echo "run-workflow: $wf waits for the port $p of this machine"
-      said=1
-      sleep 3
-    done
-    echo "$$" > "$d/pid"
-    port_locks="$port_locks $d"
-  done
+  for p in $(printf '%s\n' $ports | sort -n); do take_lock "port-$p" "the port $p"; done
 fi
+
+# A workflow that starts a container under a fixed name (docker run --name lock-k3s in
+# intent-lock-apiserver.yaml) runs alone among the workflows that use that name on this
+# machine, and a container of that name found before an attempt is a leftover: a stopped run
+# left lock-k3s on ci-runner-1 for 7 hours and every later run failed "container name already
+# in use" (9517, 3 December).
+cnames="$(grep -E 'docker( container)? (run|create)[^#]*--name[ =]' "$file" |
+  sed -n -E 's/.*--name[ =]"?([A-Za-z0-9][A-Za-z0-9_.-]*).*/\1/p' | sort -u)"
+for c in $cnames; do take_lock "name-$c" "the container name $c"; done
 
 uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
@@ -474,6 +508,7 @@ names_file="$run/containers-$stem.$$"
 docker events --filter type=container --filter event=create --filter "label=$label" --format '{{.Actor.Attributes.name}}' > "$names_file" 2> /dev/null &
 events_pid=$!
 sweep_services
+sweep_leftovers
 play || rc=$?
 # A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
 # pull, a download) wrote no failure: the workflow runs once more, and only that run's
@@ -488,6 +523,7 @@ if [ "$rc" -eq 75 ]; then
     done
   fi
   sweep_services
+  sweep_leftovers
   play || rc=$?
 fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true

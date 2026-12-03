@@ -6,7 +6,8 @@
 # to main, under act, on this machine, as the release workflows of the repository. GitHub
 # Actions is disabled for the organization, so this is how main is released.
 #
-#   1. lists the paths the commit changed (its first parent to it) and selects the workflows
+#   1. lists the paths the commit changed (its first parent to it, or OWNCI_PUSH_BEFORE to it:
+#      poll.sh runs main's newest commit for every push since the last chain) and selects the workflows
 #      with a push trigger whose branch and path filters match (ownci select -event push);
 #   2. runs those named in push-run.txt, in that file's order (blueprint-release.yaml first,
 #      then the image builds), one at a time, from a checkout of the commit, with the event a
@@ -214,7 +215,13 @@ while [ -s "$chain" ]; do
         ;;
     esac
     before="$(git -C "$CI/repo.git" rev-parse "$sha^1")"
+    # The poller runs the newest of several pushes with the paths all of them changed
+    # (OWNCI_PUSH_BEFORE, the main it last released): the release commits a chain makes are
+    # pushes of their own (their parent).
+    if [ "$n" = 1 ] && [ -n "${OWNCI_PUSH_BEFORE:-}" ]; then before="$OWNCI_PUSH_BEFORE"; fi
     new_run "$sha" "$n"
+    # .pushed: a chain ran this push (poll.sh starts none for it again); a dry run leaves none.
+    [ "$DRY" = 1 ] || : > "$CI/push/$sha/.pushed"
     git -C "$run/src" diff --name-only --no-renames "$before" "$sha" > "$run/changed.txt"
     ownci select -repo "$run/src" -changed "$run/changed.txt" -event push -base-ref main \
       -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
