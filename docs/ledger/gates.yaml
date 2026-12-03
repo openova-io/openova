@@ -1638,12 +1638,13 @@ checks:
 - id: INF-G12
   title: Machine pages in the console
   owner: INF
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Machine pages in the console
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/machines
   delivered_by: INF-175
 - id: INF-G13
   title: A Windows Server 2022 machine reports facts and pending updates and takes a patch run
