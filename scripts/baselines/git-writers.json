@@ -31,13 +31,6 @@
       "platform/self-sovereign-cutover/chart/templates/secondary-pivot-script-configmap.yaml": 1
     },
     "gitea_calls": {
-      "core/controllers/application/internal/controller/application_controller.go": 1,
-      "core/controllers/application/internal/controller/region_continuum.go": 1,
-      "core/controllers/application/internal/controller/region_delivery.go": 2,
-      "core/controllers/continuum/internal/controller/store.go": 1,
-      "core/controllers/environment/internal/controller/environment_controller.go": 1,
-      "core/controllers/organization/internal/controller/organization_controller.go": 1,
-      "core/controllers/organization/internal/controller/per_org_flux.go": 4,
       "core/services/provisioning/github/client.go": 2,
       "core/services/provisioning/handlers/consumer.go": 4
     }

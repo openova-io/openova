@@ -46,8 +46,9 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	envv1 "github.com/openova-io/openova/core/controllers/environment/api/v1"
-	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/environment/internal/gitops"
+	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // GiteaClient is the subset of the gitea.Client surface the
@@ -71,19 +72,12 @@ type GiteaClient interface {
 		private bool,
 	) (gitea.Repo, error)
 	// EnsureBranch was added in Fix #42 follow-up — Gitea returns 404
-	// on PutFile when the target branch doesn't exist (only `main` exists
+	// on a write when the target branch doesn't exist (only `main` exists
 	// after EnsureRepo's auto_init), AND the 404 body contains the word
 	// "repository" so the gitea client maps it to ErrRepoNotFound rather
 	// than a benign branch-missing error. EnsureBranch creates the branch
 	// from `main` if absent; idempotent (409/422 → success).
 	EnsureBranch(ctx context.Context, org, repo, branch string) error
-	PutFile(
-		ctx context.Context,
-		org, repo, branch, path string,
-		content []byte,
-		message string,
-		opts ...gitea.PutFileOpts,
-	) (file gitea.File, committed bool, err error)
 }
 
 // Config holds the reconciler's runtime configuration. Per Inviolable
@@ -162,7 +156,10 @@ type EnvironmentReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 	Gitea  GiteaClient
-	Cfg    Config
+	// Git is the commit library the manifests are committed through
+	// (production: gitwrite.Client with the shared token).
+	Git gitwrite.Writer
+	Cfg Config
 }
 
 // SetupWithManager registers the reconciler with the controller-runtime
@@ -268,7 +265,7 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 
 	// 3b. Ensure the env-type-mapped branch exists (`develop`/`staging`/`main`
 	//     per BranchForEnvType + NAMING §11.2 item 1). EnsureRepo's auto_init
-	//     created `main` only; PutFile to a missing branch returns
+	//     created `main` only; a write to a missing branch returns
 	//     ErrRepoNotFound (Gitea API quirk: 404 body contains "repository"
 	//     when the branch is missing on an existing repo). qa-loop iter-8
 	//     Fix #42 follow-up.
@@ -284,9 +281,20 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 	now := metav1.Now()
 	allReady := true
 
+	// 3c. Render every region's manifest, then commit them all in one
+	//     commit of the commit library. A region whose host the commit
+	//     already holds adds no second file.
+	hosts := make([]string, 0, len(env.Spec.Regions))
+	files := make([]gitwrite.FileChange, 0, len(env.Spec.Regions))
+	seen := map[string]bool{}
 	for _, region := range env.Spec.Regions {
 		host := gitops.HostClusterName(region, env.Spec.EnvType)
+		hosts = append(hosts, host)
 		path := gitops.GitRepositoryPath(host, envName)
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
 
 		manifest, err := gitops.RenderGitRepository(gitops.RenderInputs{
 			EnvName:         envName,
@@ -301,49 +309,42 @@ func (r *EnvironmentReconciler) Reconcile(ctx context.Context, req ctrl.Request)
 		if err != nil {
 			return r.markDegraded(ctx, &env, branch, subjectPrefix, "RenderError", err.Error(), cfg.RequeueAfter)
 		}
+		files = append(files, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: manifest})
+	}
 
-		message := fmt.Sprintf("environment-controller: reconcile %s on %s", envName, host)
-		_, committed, err := r.Gitea.PutFile(
-			ctx,
-			env.Spec.OrganizationRef,
-			repo,
-			branch,
-			path,
-			manifest,
-			message,
-			gitea.PutFileOpts{
-				AuthorName:  cfg.CommitAuthorName,
-				AuthorEmail: cfg.CommitAuthorEmail,
-			},
+	vcPhase := "Provisioning" // Flux still has to apply it
+	res, err := r.Git.Commit(ctx, gitwrite.Change{
+		Scope:    gitwrite.ClusterRendered("environments", envName, hosts),
+		Repo:     gitwrite.Repo{Owner: env.Spec.OrganizationRef, Name: repo, Branch: branch},
+		Files:    files,
+		Summary:  gitwrite.Summary("environment-controller: reconcile " + envName),
+		Author:   gitwrite.Identity{Name: cfg.CommitAuthorName, Email: cfg.CommitAuthorEmail},
+		ChangeID: gitwrite.NewChangeID(),
+		Via:      gitwrite.ViaController,
+	})
+	switch {
+	case errors.Is(err, gitea.ErrRepoNotFound):
+		logger.Info("gitea repo not found — re-queueing",
+			"org", env.Spec.OrganizationRef, "repo", repo)
+		return r.markPending(ctx, &env, branch, subjectPrefix,
+			"GiteaRepoMissing",
+			fmt.Sprintf("Gitea repo %q does not yet exist under org %q; organization-controller (C1) creates it",
+				repo, env.Spec.OrganizationRef),
+			cfg.RequeueAfter,
 		)
-		if err != nil {
-			if errors.Is(err, gitea.ErrRepoNotFound) {
-				logger.Info("gitea repo not found — re-queueing",
-					"org", env.Spec.OrganizationRef, "repo", repo)
-				return r.markPending(ctx, &env, branch, subjectPrefix,
-					"GiteaRepoMissing",
-					fmt.Sprintf("Gitea repo %q does not yet exist under org %q; organization-controller (C1) creates it",
-						repo, env.Spec.OrganizationRef),
-					cfg.RequeueAfter,
-				)
-			}
-			allReady = false
-			vclusters = append(vclusters, envv1.EnvironmentVClusterStatus{
-				Host:               host,
-				Name:               env.Spec.OrganizationRef,
-				Phase:              "Failed",
-				LastTransitionTime: now,
-			})
-			logger.Error(err, "upsert gitrepository.yaml failed", "host", host, "path", path)
-			continue
-		}
-		if committed {
-			logger.Info("wrote gitrepository.yaml", "host", host, "path", path)
-		}
+	case err != nil:
+		// One commit holds every region's file: none of them landed.
+		allReady = false
+		vcPhase = "Failed"
+		logger.Error(err, "commit gitrepository.yaml failed", "hosts", hosts)
+	case res.Committed:
+		logger.Info("wrote gitrepository.yaml", "hosts", hosts)
+	}
+	for _, host := range hosts {
 		vclusters = append(vclusters, envv1.EnvironmentVClusterStatus{
 			Host:               host,
 			Name:               env.Spec.OrganizationRef,
-			Phase:              "Provisioning", // Flux still has to apply it
+			Phase:              vcPhase,
 			LastTransitionTime: now,
 		})
 	}

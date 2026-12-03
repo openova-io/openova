@@ -106,3 +106,55 @@ func TestPerOrgFlux_ADR0015_EmptyRegistryRefuses(t *testing.T) {
 		t.Fatal("an empty region registry must fail, never guess a region")
 	}
 }
+
+// TestPerOrgFlux_OneCommitPerRepository: every region's README and Flux
+// objects reach the Sovereign region repo in ONE commit, every region's apps
+// folder README the Org repo in one more; a second reconcile commits nothing,
+// and the teardown removes every region's file in one commit.
+func TestPerOrgFlux_OneCommitPerRepository(t *testing.T) {
+	cl := fake.NewClientBuilder().WithScheme(fluxScheme(t)).Build()
+	fg := newFakeRegionGit()
+	r := &Reconciler{
+		Log:                logr.Discard(),
+		GiteaInClusterURL:  "http://gitea-http.gitea.svc.cluster.local:3000",
+		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
+		Regions:            testRegions,
+		RegionGit:          fg,
+	}
+	r.Client = cl
+	org := newTestOrg("acme")
+	ctx := context.Background()
+	if err := r.reconcilePerOrgFlux(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if fg.commits != 2 {
+		t.Fatalf("%d commits for 2 regions, want 2 (one per repository)", fg.commits)
+	}
+	for _, key := range []string{
+		"openova/sovereign-regions/clusters/t99.omani.works/regions/" + testRegionA + "/README.md",
+		"openova/sovereign-regions/clusters/t99.omani.works/regions/" + testRegionB + "/README.md",
+		"acme/catalyst-tenant/regions/" + testRegionA + "/apps/README.md",
+		"acme/catalyst-tenant/regions/" + testRegionB + "/apps/README.md",
+	} {
+		if _, ok := fg.get(key); !ok {
+			t.Errorf("%s not committed", key)
+		}
+	}
+	if err := r.reconcilePerOrgFlux(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if fg.commits != 2 {
+		t.Fatalf("a steady-state reconcile made %d more commits", fg.commits-2)
+	}
+	if err := r.teardownPerOrgFlux(ctx, org); err != nil {
+		t.Fatal(err)
+	}
+	if fg.commits != 3 {
+		t.Fatalf("teardown: %d commits, want one more", fg.commits-2)
+	}
+	for _, region := range []string{testRegionA, testRegionB} {
+		if _, ok := fg.get("openova/sovereign-regions/" + perOrgRegionFilePath("t99.omani.works", region, "acme")); ok {
+			t.Errorf("region %s: the Org's file survived the teardown", region)
+		}
+	}
+}

@@ -56,7 +56,7 @@ func TestFakeSameRules(t *testing.T) {
 		t.Errorf("outside the scope: got %v", err)
 	}
 	secret := base
-	secret.Files = []gitwrite.FileChange{{Path: "intent/s.yaml", Op: gitwrite.OpUpsert, Content: []byte("apiVersion: v1\nkind: Secret\n")}}
+	secret.Files = []gitwrite.FileChange{{Path: "intent/s.yaml", Op: gitwrite.OpUpsert, Content: []byte("apiVersion: v1\nkind: Secret\ndata:\n  k: dg==\n")}}
 	if _, err := w.Commit(ctx, secret); !errors.Is(err, gitwrite.ErrSecretContent) {
 		t.Errorf("secret: got %v", err)
 	}

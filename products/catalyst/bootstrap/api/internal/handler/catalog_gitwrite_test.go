@@ -40,7 +40,7 @@ func TestCommitCatalogFile_RealLibrary(t *testing.T) {
 	if err != nil || committed {
 		t.Errorf("unchanged file: want no commit and no error; committed=%v err=%v", committed, err)
 	}
-	_, _, err = commitCatalogFile(ctx, w, repo, "s.yaml", []byte("apiVersion: v1\nkind: Secret\n"), "s", gitwrite.Identity{})
+	_, _, err = commitCatalogFile(ctx, w, repo, "s.yaml", []byte("apiVersion: v1\nkind: Secret\ndata:\n  k: dg==\n"), "s", gitwrite.Identity{})
 	if !errors.Is(err, gitwrite.ErrSecretContent) {
 		t.Errorf("a Secret must be refused with ErrSecretContent; got %v", err)
 	}

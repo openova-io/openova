@@ -70,6 +70,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/internal/semver"
 	bpv1alpha1 "github.com/openova-io/openova/core/controllers/pkg/apis/blueprint/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
@@ -263,22 +264,20 @@ const (
 	LabelHostFluxAppNamespace = "catalyst.openova.io/app-namespace"
 )
 
-// Gitea is the subset of the gitea.Client surface the reconciler needs.
-// Defining it as an interface here lets tests swap in a fake without a
-// real HTTP server. The production gitea.Client satisfies this
-// interface byte-for-byte.
+// Gitea is the subset of the gitea.Client surface the reconciler reads
+// through. Defining it as an interface here lets tests swap in a fake
+// without a real HTTP server. The production gitea.Client satisfies this
+// interface byte-for-byte. Every write goes through Reconciler.Git, the
+// commit library.
 //
-// GetFile + PutFileIfMatch serve the region files of a Continuum-governed
-// Application (ADR-0015 D8, region_continuum.go): the controller reads the
-// transition fields Continuum committed and writes back with Git
-// compare-and-swap so it never reverts them.
+// GetFile serves the region files of a Continuum-governed Application
+// (ADR-0015 D8, region_continuum.go): the controller reads the transition
+// fields Continuum committed and writes back with Git compare-and-swap so
+// it never reverts them.
 type Gitea interface {
 	EnsureRepo(ctx context.Context, org, name, description string, private bool) (gitea.Repo, error)
 	EnsureBranch(ctx context.Context, org, repo, branch string) error
 	GetFile(ctx context.Context, org, repo, branch, path string) (gitea.File, error)
-	PutFile(ctx context.Context, org, repo, branch, path string, content []byte, message string, opts ...gitea.PutFileOpts) (file gitea.File, committed bool, err error)
-	PutFileIfMatch(ctx context.Context, org, repo, branch, path string, data []byte, message, expectSHA string) (gitea.File, error)
-	DeleteFile(ctx context.Context, org, repo, branch, path, message string) (bool, error)
 }
 
 // IsGiteaNotFound reports whether err signals a missing-file or
@@ -572,6 +571,11 @@ type Reconciler struct {
 	// Gitea is the Gitea HTTP client (production: gitea.Client).
 	// Tests inject a fake.
 	Gitea Gitea
+
+	// Git is the commit library every Git write of the reconciler goes
+	// through (production: gitwrite.Client with the shared token). Tests
+	// inject a fake.
+	Git gitwrite.Writer
 
 	// GiteaErrors classifies error kinds so the reconciler can
 	// distinguish "file not found" from "org not found" from
@@ -1369,8 +1373,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 
 	// 9b. Commit one file per region to the Org repo (ADR-0015 D1). Every
 	//     region of the Sovereign is visited: a region in the placement gets
-	//     its file (PutFile is byte-equal idempotent), a region outside it
-	//     has any earlier file removed — so a placement change moves an
+	//     its file, a region outside it has any earlier file removed, in one
+	//     commit that is byte-equal idempotent — so a placement change moves an
 	//     Application between regions by Git alone, and each region's Flux
 	//     prunes what left it.
 	files, ferr := topo.RegionFiles(deliveries)
@@ -2105,15 +2109,21 @@ func (r *Reconciler) uninstall(ctx context.Context, app *unstructured.Unstructur
 	}
 	commitMsg := fmt.Sprintf("application-controller: cascade-delete %s (gen %d)",
 		app.GetName(), app.GetGeneration())
+	var files []gitwrite.FileChange
+	regionNames := make([]string, 0, len(plan.Regions))
+	seen := map[string]bool{}
 	for _, rp := range plan.Regions {
+		regionNames = append(regionNames, rp.Name)
 		for _, path := range render.AllPaths(rp.Name, app.GetName()) {
-			if _, err := r.Gitea.DeleteFile(ctx, envSpec.OrganizationRef, app.GetName(), branch, path, commitMsg); err != nil {
-				if r.GiteaErrors != nil && r.GiteaErrors.IsNotFound(err) {
-					continue
-				}
-				return fmt.Errorf("delete %s: %w", path, err)
+			if !seen[path] {
+				seen[path] = true
+				files = append(files, gitwrite.FileChange{Path: path, Op: gitwrite.OpDelete})
 			}
 		}
+	}
+	if err := r.commitFiles(ctx, gitwrite.ClusterRendered("applications", app.GetName(), regionNames),
+		envSpec.OrganizationRef, app.GetName(), branch, commitMsg, files); err != nil {
+		return fmt.Errorf("delete the per-Application repository files: %w", err)
 	}
 
 	// #3375 DoD-3 — cascade-delete the per-app Continuum DR contract (the

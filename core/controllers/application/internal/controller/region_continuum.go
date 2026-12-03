@@ -17,9 +17,9 @@ package controller
 // `database.topology.promotionToken` of the HelmReleases once a file exists —
 // those are committed by Continuum, phase by phase. A file being created for
 // the first time takes the primary every existing file already names (or, on
-// first install, the placement primary). Writes are compare-and-swapped
-// (gitea.PutFileIfMatch), so a render based on a stale read never reverts a
-// Continuum commit.
+// first install, the placement primary). The region files are written in one
+// commit of the commit library with compare-and-swap (gitwrite IfMatch), so a
+// render based on a stale read never reverts a Continuum commit.
 
 import (
 	"context"
@@ -32,6 +32,7 @@ import (
 
 	topo "github.com/openova-io/openova/core/controllers/application/internal/render"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 )
 
@@ -249,15 +250,14 @@ func (r *Reconciler) commitGovernedRegionFiles(
 
 	msg := fmt.Sprintf("application-controller: placement of %s/%s (gen %d)",
 		app.GetNamespace(), app.GetName(), app.GetGeneration())
+	var changes []gitwrite.FileChange
 	for _, region := range r.Cfg.Regions.IDs() {
 		path := layout.AppPath(region, app.GetName())
 		data, want := files[region]
 		e, have := cur[region]
 		if !want {
 			if have {
-				if err := r.deleteRepoFile(ctx, org, repo, branch, path, msg); err != nil {
-					return err
-				}
+				changes = append(changes, gitwrite.FileChange{Path: path, Op: gitwrite.OpDelete})
 			}
 			continue
 		}
@@ -282,16 +282,33 @@ func (r *Reconciler) commitGovernedRegionFiles(
 		if have && string(out) == string(e.data) {
 			continue
 		}
-		sha := ""
+		ifMatch := gitwrite.AbsentSHA
 		if have {
-			sha = e.file.SHA
+			ifMatch = e.file.SHA
 		}
-		if _, err := r.Gitea.PutFileIfMatch(ctx, org, repo, branch, path, out, msg, sha); err != nil {
-			if errors.Is(err, gitea.ErrConflict) {
-				return errRegionFileMoved
-			}
-			return fmt.Errorf("PutFileIfMatch %s: %w", path, err)
+		changes = append(changes, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: out, IfMatch: ifMatch})
+	}
+	if err := r.commitFiles(ctx, renderedScope(layout), org, repo, branch, msg, changes); err != nil {
+		if gitwrite.IsConflict(err) {
+			return errRegionFileMoved
 		}
+		return fmt.Errorf("commit the region files of %s: %w", app.GetName(), err)
 	}
 	return nil
+}
+
+// renderedScope is the gitwrite scope of the region files of layout: an
+// Organization repository (no root) is org-rendered, the Sovereign region
+// repo (root "clusters/<fqdn>") fleet-rendered. Another root gives a scope
+// that refuses every write.
+func renderedScope(layout regionfile.Layout) gitwrite.Scope {
+	root := strings.TrimSuffix(layout.Root, "/")
+	if root == "" {
+		return gitwrite.OrgRendered()
+	}
+	fqdn, ok := strings.CutPrefix(root, "clusters/")
+	if !ok {
+		fqdn = ""
+	}
+	return gitwrite.FleetRendered(fqdn)
 }

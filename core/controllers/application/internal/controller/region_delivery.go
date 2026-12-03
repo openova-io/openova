@@ -23,6 +23,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +31,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	topo "github.com/openova-io/openova/core/controllers/application/internal/render"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // fluxKustomizeNameLabel is the label kustomize-controller stamps on every
@@ -39,7 +41,8 @@ const fluxKustomizeNameLabel = "kustomize.toolkit.fluxcd.io/name"
 
 // commitRegionFiles writes files[region] to RegionAppPath(region, app) for
 // every region of the Sovereign that has one, and deletes the file of every
-// region that has none. Regions outside the registry are never written.
+// region that has none, in one commit. Regions outside the registry are
+// never written.
 func (r *Reconciler) commitRegionFiles(
 	ctx context.Context,
 	app *unstructured.Unstructured,
@@ -53,41 +56,66 @@ func (r *Reconciler) commitRegionFiles(
 	}
 	msg := fmt.Sprintf("application-controller: placement of %s/%s (gen %d)",
 		app.GetNamespace(), app.GetName(), app.GetGeneration())
+	var changes []gitwrite.FileChange
 	for _, region := range r.Cfg.Regions.IDs() {
 		path := topo.RegionAppPath(region, app.GetName())
 		if data, ok := files[region]; ok {
-			if _, _, err := r.Gitea.PutFile(ctx, org, repo, branch, path, data, msg); err != nil {
-				return fmt.Errorf("PutFile %s: %w", path, err)
-			}
+			changes = append(changes, gitwrite.FileChange{Path: path, Op: gitwrite.OpUpsert, Content: data})
 			continue
 		}
-		if err := r.deleteRepoFile(ctx, org, repo, branch, path, msg); err != nil {
-			return err
-		}
+		changes = append(changes, gitwrite.FileChange{Path: path, Op: gitwrite.OpDelete})
+	}
+	if err := r.commitFiles(ctx, gitwrite.OrgRendered(), org, repo, branch, msg, changes); err != nil {
+		return fmt.Errorf("commit the region files of %s: %w", app.GetName(), err)
 	}
 	return nil
 }
 
 // deleteRegionFiles removes the Application's file from every region folder
-// (Application deletion). Absent files are success.
+// (Application deletion), in one commit. Absent files are success.
 func (r *Reconciler) deleteRegionFiles(ctx context.Context, app *unstructured.Unstructured, org, repo, branch string) error {
 	msg := fmt.Sprintf("application-controller: remove %s/%s from every region", app.GetNamespace(), app.GetName())
+	var changes []gitwrite.FileChange
 	for _, region := range r.Cfg.Regions.IDs() {
-		if err := r.deleteRepoFile(ctx, org, repo, branch, topo.RegionAppPath(region, app.GetName()), msg); err != nil {
-			return err
-		}
+		changes = append(changes, gitwrite.FileChange{Path: topo.RegionAppPath(region, app.GetName()), Op: gitwrite.OpDelete})
+	}
+	if err := r.commitFiles(ctx, gitwrite.OrgRendered(), org, repo, branch, msg, changes); err != nil {
+		return fmt.Errorf("delete the region files of %s: %w", app.GetName(), err)
 	}
 	return nil
 }
 
-func (r *Reconciler) deleteRepoFile(ctx context.Context, org, repo, branch, path, msg string) error {
-	if _, err := r.Gitea.DeleteFile(ctx, org, repo, branch, path, msg); err != nil {
-		if r.GiteaErrors != nil && r.GiteaErrors.IsNotFound(err) {
-			return nil
-		}
-		return fmt.Errorf("DeleteFile %s: %w", path, err)
+// commitFiles commits files to org/repo on branch in one commit through the
+// commit library, Via controller, with the summary msg cut to 72
+// characters. No files is no commit. A change that only deletes succeeds
+// when the repository or the branch is missing: there is nothing to delete.
+func (r *Reconciler) commitFiles(ctx context.Context, scope gitwrite.Scope, org, repo, branch, msg string, files []gitwrite.FileChange) error {
+	if len(files) == 0 {
+		return nil
 	}
-	return nil
+	if r.Git == nil {
+		return errors.New("no commit library configured (Reconciler.Git)")
+	}
+	_, err := r.Git.Commit(ctx, gitwrite.Change{
+		Scope:    scope,
+		Repo:     gitwrite.Repo{Owner: org, Name: repo, Branch: branch},
+		Files:    files,
+		Summary:  gitwrite.Summary(msg),
+		ChangeID: gitwrite.NewChangeID(),
+		Via:      gitwrite.ViaController,
+	})
+	if err == nil {
+		return nil
+	}
+	for _, f := range files {
+		if f.Op != gitwrite.OpDelete {
+			return err
+		}
+	}
+	if errors.Is(err, gitwrite.ErrNotFound) || (r.GiteaErrors != nil && r.GiteaErrors.IsNotFound(err)) {
+		return nil
+	}
+	return err
 }
 
 // retireImperativeDelivery removes, for ONE Application, what the
