@@ -10,7 +10,14 @@
 #     workers and the network registry;
 #   - kustomize build of clusters/_template/providers/local/kit, the reduced kit that
 #     scripts/generators/local-kit.py writes. Its slot files lie outside its folder, so the
-#     build lifts the load restriction, as Flux does.
+#     build lifts the load restriction, as Flux does;
+#   - the self-test of scripts/local-pack.sh. Among its cases, mesh_layer_inputs on the real
+#     tree: every ConfigMap that the Kustomization sovereign-tls (clusters/_template/root)
+#     substitutes from without optional: true comes from a slot the reduced kit holds or from
+#     the shared boot template. sovereign-tls carries the pack's mesh layer: a kit without slot
+#     12a (bp-sovereign-tls-vars, a root in infra/providers/local/kit-roots.txt) never connects
+#     the two regions. The install itself is judged on main (conformance-local), so this check
+#     is what a pull request on these paths runs before its merge.
 # The generator's --check runs in check-generated-docs.yaml with every other generator.
 name: infra-local-tofu
 
@@ -22,6 +29,9 @@ on:
       - 'infra/providers/_contract/**'
       - 'clusters/_template/bootstrap-kit/**'
       - 'clusters/_template/providers/local/**'
+      - 'clusters/_template/root/**'
+      - 'platform/sovereign-tls-vars/**'
+      - 'scripts/local-pack.sh'
       - '.github/workflows/infra-local-tofu.yaml'
   push:
     branches: [main]
@@ -31,6 +41,9 @@ on:
       - 'infra/providers/_contract/**'
       - 'clusters/_template/bootstrap-kit/**'
       - 'clusters/_template/providers/local/**'
+      - 'clusters/_template/root/**'
+      - 'platform/sovereign-tls-vars/**'
+      - 'scripts/local-pack.sh'
       - '.github/workflows/infra-local-tofu.yaml'
   workflow_dispatch:
 
@@ -84,3 +97,22 @@ jobs:
           set -euo pipefail
           kustomize build --load-restrictor=LoadRestrictionsNone clusters/_template/providers/local/kit > "$RUNNER_TEMP/kit.yaml"
           echo "documents: $(grep -c '^kind: ' "$RUNNER_TEMP/kit.yaml")"
+
+  pack:
+    name: local pack self-test (the mesh layer's inputs in the kit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # The self-test needs bash, timeout, python3, kubectl (its kustomize) and yq (the header of
+      # scripts/local-pack.sh); docker and tofu are stand-ins on PATH in its cases, nothing starts.
+      # kubectl as in test-mesh-hermetic.yaml; python3 and yq are the runner's.
+      - name: Install kubectl
+        uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
+        with:
+          version: v1.31.4
+
+      - name: Self-test of the pack script
+        run: bash scripts/local-pack.sh --self-test
