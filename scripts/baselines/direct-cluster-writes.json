@@ -112,8 +112,6 @@
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_put_apply.go": 6,
       "products/catalyst/bootstrap/api/internal/handler/org_console_tls.go": 2,
       "products/catalyst/bootstrap/api/internal/handler/org_console_tls_reap.go": 2,
-      "products/catalyst/bootstrap/api/internal/handler/org_overage_stop_internal.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/org_suspend.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/org_users.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/policy_mode.go": 2,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go": 1,

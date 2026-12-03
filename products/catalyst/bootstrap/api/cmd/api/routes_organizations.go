@@ -24,8 +24,8 @@ func registerSessionOrganizations(rg chi.Router, d routeDeps) {
 	rg.Post("/api/v1/organizations/{id}/reconcile", h.HandleReconcileOrganization)
 	rg.Delete("/api/v1/organizations/{id}", h.HandleDeleteOrganization)
 	// Billing enforcement (products/chargeback DESIGN.md §9.7): the
-	// NARROWEST reverse seam from a billing decision to the platform —
-	// stamp spec.suspended on the Organization CR, which the
+	// reverse seam from a billing decision to the platform — commit
+	// spec.suspended to the Organization's file (CTL-190), which the
 	// org-controller honours by parking the per-Org Flux reconciliation
 	// and surfacing a Suspended condition. Operator-only (RequireSession
 	// + OrgScopeGuard above); the chargeback application calls it with a

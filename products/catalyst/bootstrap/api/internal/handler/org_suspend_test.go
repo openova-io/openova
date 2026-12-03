@@ -1,7 +1,8 @@
 // org_suspend_test.go — the billing-enforcement routes (products/chargeback
-// DESIGN.md §9.7) stamp spec.suspended on the canonical Organization CR and
-// answer with the apiserver's truth: 200 with the stamped state, 404 for an
-// Organization that does not exist, 503 without an in-cluster client.
+// DESIGN.md §9.7) commit spec.suspended to the Organization's file
+// (CTL-190); orgFluxSim applies the commit to a fake cluster as Flux does.
+// They answer 200 with the state the cluster then holds, 404 for an
+// Organization that does not exist, 503 without the intent dependencies.
 package handler
 
 import (
@@ -15,12 +16,14 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -35,7 +38,7 @@ func newOrgSuspendHarness(t *testing.T) (*Handler, *dynamicfake.FakeDynamicClien
 	h.SetOrganizationDeps(OrganizationDeps{Store: tenantStore, OTECHFQDN: "otech.example"})
 	scheme := runtime.NewScheme()
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{organizationGVR(): "OrganizationList"})
-	h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return &sovereignDeps{dyn: dyn}, nil })
+	wireOrgFluxSim(t, h, dyn)
 	return h, dyn
 }
 
@@ -44,7 +47,8 @@ func callOrgSuspend(t *testing.T, h *Handler, id, action, body string) *httptest
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations/"+id+"/"+action, strings.NewReader(body))
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
-	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
+	ctx := context.WithValue(req.Context(), chi.RouteCtxKey, rctx)
+	req = req.WithContext(context.WithValue(ctx, middleware.RequestIDKey, "req-"+action))
 	rec := httptest.NewRecorder()
 	if action == "suspend" {
 		h.HandleSuspendOrganization(rec, req)
@@ -77,9 +81,21 @@ func TestOrgSuspend_StampsAndClearsSpecSuspendedOnTheCR(t *testing.T) {
 	if s, _, _ := unstructured.NestedBool(cr.Object, "spec", "suspended"); !s {
 		t.Fatalf("spec.suspended not stamped: %v", cr.Object["spec"])
 	}
-	// The rest of the spec survived the merge patch.
+	// The rest of the spec survived the commit.
 	if slug, _, _ := unstructured.NestedString(cr.Object, "spec", "slug"); slug != "acme" {
-		t.Fatalf("merge patch must leave the spec intact: %v", cr.Object["spec"])
+		t.Fatalf("the commit must leave the spec intact: %v", cr.Object["spec"])
+	}
+	// The decision is a commit of the file, Via api, numbered by the route.
+	sim := orgSim(t, h)
+	file := sim.orgFile(t, "acme")
+	commits := sim.Commits()
+	if len(commits) == 0 {
+		t.Fatal("the suspend made no commit")
+	}
+	last := commits[len(commits)-1].Message
+	if file.GetAnnotations()[intent.DecisionIDAnnotation] != "suspend-acme-req-suspend" || file.GetAnnotations()[intent.DecisionSeqAnnotation] == "" ||
+		!strings.Contains(last, "\nDecision-Id: suspend-acme-req-suspend") || !strings.Contains(last, "\nRequested-Via: api\n") {
+		t.Fatalf("the file's annotations %v and the commit %q; want the decision suspend-acme-req-suspend, Via api", file.GetAnnotations(), last)
 	}
 	// Idempotent.
 	if w := callOrgSuspend(t, h, "acme", "suspend", `{"reason":"still overdue"}`); w.Code != http.StatusOK {
@@ -109,14 +125,17 @@ func TestOrgSuspend_AnswersTheApiserversTruth(t *testing.T) {
 	if w := callOrgSuspend(t, h, "9abc", "suspend", `{}`); w.Code != http.StatusNotFound {
 		t.Fatalf("bad slug = %d", w.Code)
 	}
-	// A malformed body is refused before the apiserver is touched.
+	// A malformed body is refused before anything is committed.
 	if w := callOrgSuspend(t, h, "acme", "suspend", `{"reason":`); w.Code != http.StatusBadRequest {
 		t.Fatalf("bad body = %d", w.Code)
 	}
-	// No in-cluster client: 503, named.
-	h.SetSovereignDepsFactory(func() (*sovereignDeps, error) { return nil, io.ErrUnexpectedEOF })
-	if w := callOrgSuspend(t, h, "acme", "suspend", `{"reason":"x"}`); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("no client = %d %s", w.Code, w.Body.String())
+	if n := len(orgSim(t, h).Commits()); n != 0 {
+		t.Fatalf("%d commits; want none", n)
+	}
+	// No intent dependencies: 503, named.
+	h.SetOrganizationIntent(nil)
+	if w := callOrgSuspend(t, h, "acme", "suspend", `{"reason":"x"}`); w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "intent-not-configured") {
+		t.Fatalf("no intent = %d %s", w.Code, w.Body.String())
 	}
 }
 

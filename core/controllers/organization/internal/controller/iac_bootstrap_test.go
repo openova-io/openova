@@ -1,5 +1,6 @@
 // iac_bootstrap_test.go — controller-level coverage for the per-Org
-// IaC repo bootstrap hook (ADR-0009 + G117.3 / W2.C3 #2742).
+// Gitea Org + robot bootstrap hook (G117.3 / W2.C3 #2742; no `iac`
+// repository since ADR-0021, CTL-250).
 //
 // These tests exercise the integration seam between the Reconciler and
 // the iacbootstrap orchestrator. The orchestrator's own happy-path /
@@ -19,6 +20,7 @@ package controller
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 
@@ -252,16 +254,26 @@ func TestReconcileIacBootstrap_ReadyState(t *testing.T) {
 	if got.State != "Ready" {
 		t.Fatalf("state: got %q, want %q (lastError=%q)", got.State, "Ready", got.LastError)
 	}
-	if got.RepoURL != "https://gitea.t01.omani.works/acme/iac" {
-		t.Errorf("repoURL: got %q", got.RepoURL)
+	// ADR-0021 (CTL-250): no `iac` repository, so no repository URL.
+	if got.RepoURL != "" {
+		t.Errorf("repoURL: got %q, want empty", got.RepoURL)
 	}
 	if got.RobotUsername != "acme-iac-bot" {
 		t.Errorf("robotUsername: got %q", got.RobotUsername)
 	}
 
-	// Sanity: orchestrator calls hit the fake Gitea client.
-	if len(gc.calls) < 5 {
-		t.Errorf("expected >=5 Gitea calls, got %d: %v", len(gc.calls), gc.calls)
+	// The orchestrator ensures the Gitea Org, the robot and its token,
+	// and makes no repository, file, collaborator or branch-protection call.
+	wantCalls := []string{
+		"EnsureOrg/acme",
+		"CreateAdminUser/acme-iac-bot",
+		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
+	}
+	if strings.Join(gc.calls, " ") != strings.Join(wantCalls, " ") {
+		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
+	}
+	if c := iacBootstrapCondition(got); c.Status != "True" || c.Message != "per-Org Gitea Org and robot acme-iac-bot bootstrapped" {
+		t.Errorf("condition: got status %q message %q", c.Status, c.Message)
 	}
 	// And the token landed in the store.
 	if _, ok := ts.values["acme"]; !ok {

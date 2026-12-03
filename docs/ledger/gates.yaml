@@ -1181,12 +1181,13 @@ checks:
 - id: CTL-G06
   title: A database decision reaches the cluster by commit
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A database decision reaches the cluster by commit
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_decision_by_commit.go
   delivered_by: CTL-190
 - id: CTL-G07
   title: Audit survives a restart
