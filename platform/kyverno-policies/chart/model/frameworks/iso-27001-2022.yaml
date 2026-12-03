@@ -1,0 +1,50 @@
+# A mapped framework (CMP-121), a DRAFT: the Annex A identifiers that match the
+# controls of nist-sp-800-53-r5.yaml, with the same checks (a control of Annex A
+# that matches two of them takes the checks of both). Only the publisher's
+# identifiers are used; every title is the platform's own wording. It stays
+# draft, shown only to a sovereign-admin who asks for drafts, until a named
+# reviewer signs it (reviewedBy, reviewedOn) and sets status reviewed.
+# controlCount is the number of controls of Annex A: the controls the
+# platform does not assess are controlCount less the controls below.
+id: iso-27001-2022
+title: ISO/IEC 27001:2022 Annex A
+type: mapped
+status: draft
+source: ISO/IEC 27001:2022, Annex A; identifiers only
+reviewedBy: ""
+reviewedOn: ""
+controlCount: 93
+controls:
+  - id: A.5.17
+    title: Credentials are not kept in plain text in workloads or images
+    checks: [secret-not-in-env, exposed-secret-none]
+  - id: A.8.2
+    title: Workloads and roles hold no more privilege than they need
+    checks: [rbac-no-critical, runasnonroot-readonlyrootfs, useraccess-boundary]
+  - id: A.8.8
+    title: Vulnerabilities of images are tracked and fixed within their deadlines
+    checks: [vuln-critical-within-deadline, vuln-high-within-deadline]
+  - id: A.8.9
+    title: Configuration is declared in Git, pinned, set and audited
+    checks: [flux-managed, image-tag-pinned, resource-requests, resource-limits, runasnonroot-readonlyrootfs, config-audit-critical, config-audit-high]
+  - id: A.8.13
+    title: Data of workloads is backed up on a schedule
+    checks: [backup-schedule-declared, backup-recent]
+  - id: A.8.14
+    title: Workloads run with redundancy and survive the loss of an instance
+    checks: [multi-replica-drainability, pdb-permits-eviction, topology-spread]
+  - id: A.8.15
+    title: Workloads emit records of their activity
+    checks: [otel-injected, prometheus-scrape]
+  - id: A.8.16
+    title: Workloads are observed and their health is checked
+    checks: [prometheus-scrape, probes-present]
+  - id: A.8.19
+    title: Only images from the platform's registry run
+    checks: [harbor-proxy-pull]
+  - id: A.8.20
+    title: Network boundaries limit traffic to and between workloads
+    checks: [networkpolicy-present, forbid-nodeport-service]
+  - id: A.8.24
+    title: Traffic between workloads is encrypted and authenticated
+    checks: [cilium-l7-mtls]
