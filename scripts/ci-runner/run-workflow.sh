@@ -25,6 +25,7 @@ file="$run/src/.github/workflows/$wf"
 # The event act plays: pull_request (run-pr.sh), push or workflow_dispatch (run-push.sh, the
 # runner's push mode, which releases).
 EVENT="${OWNCI_EVENT:-pull_request}"
+heavy_others="$(awk -v wf="$wf" '$1 == wf {print $2; exit}' "$here/heavy-workflows.txt" 2> /dev/null)"
 case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workflow: unknown event $EVENT"; exit 2 ;; esac
 
 # Steps left out (step-drop.txt), and in push mode whole jobs (job-drop-push.txt): the workflow
@@ -219,7 +220,7 @@ pack_leftovers() {
 # A stop (a new head supersedes this one, poll.sh) or an end: the ticket goes, the containers
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
-  rm -f "$ticket" "/var/lib/ci/queue/running/$$"
+  rm -f "$ticket" "/var/lib/ci/queue/running/$$" "/var/lib/ci/queue/heavy/$$"
   [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
@@ -270,6 +271,27 @@ room() {
     [ -e "$f" ] || continue
     if kill -0 "${f##*/}" 2> /dev/null; then running=$((running + 1)); else rm -f "$f"; fi
   done
+  # A heavy workflow (heavy-workflows.txt: <workflow> <others>) runs with at most <others>
+  # other light workflows on the machine: it waits until no more run, and while it runs the
+  # machine takes no more (test-bootstrap-api-integration.yaml runs "go test -timeout=10m" on a
+  # package of about 610 s on 8 loaded cores: our own load timed it out).
+  mkdir -p /var/lib/ci/queue/heavy
+  cap=""
+  for h in /var/lib/ci/queue/heavy/*; do
+    [ -e "$h" ] || continue
+    if kill -0 "${h##*/}" 2> /dev/null; then
+      c="$(cat "$h")"
+      if [ -z "$cap" ] || [ "$c" -lt "$cap" ]; then cap="$c"; fi
+    else
+      rm -f "$h"
+    fi
+  done
+  if [ -n "$heavy_others" ]; then
+    [ -z "$cap" ] || return 1
+    [ "$running" -le "$heavy_others" ] || return 1
+  elif [ -n "$cap" ]; then
+    max_light=$((cap + 1))
+  fi
   # A release (push mode, run-push.sh) runs one workflow at a time on the machine: it is not
   # counted against the light places, only against the load and the memory.
   if [ "$EVENT" = pull_request ]; then
@@ -299,6 +321,7 @@ while :; do
 done
 rm -f "$ticket"
 admitted=1
+[ -z "$heavy_others" ] || [ "$mode" != light ] || echo "$heavy_others" > "/var/lib/ci/queue/heavy/$$"
 : > "/var/lib/ci/queue/running/$$"
 metrics_pid=""
 if [ "$mode" = host ]; then
@@ -336,11 +359,28 @@ echo "run-workflow: $wf starts after ${waited}s in the queue"
 # A service container (postgres, gitea) publishes its fixed port on the machine (5432:5432):
 # two such jobs at once collide ("port is already allocated", pull request 9492). A workflow
 # with services runs alone among those, and its jobs one after another.
+# A service container is created by act without this run's label, so a run that was stopped
+# left its service behind, holding the port: the gitea service of a stopped run of pull request
+# 9495 held 0.0.0.0:3000 for two hours and every later run failed in "Set up job" ("Bind for
+# 0.0.0.0:3000 failed: port is already allocated", 9473, 9482, 9505). Holding the services
+# lock, no other workflow with services runs on this machine: every act container that
+# publishes a port of the machine is a leftover, and goes, with the act networks no container
+# uses (sweep_services, before each attempt).
+uses_services=false
 if grep -q -E '^[[:space:]]+services:' "$file"; then
+  uses_services=true
   exec 5> /var/lib/ci/services.lock
   flock 5
   OWNCI_CONCURRENT_JOBS=1
 fi
+sweep_services() {
+  [ "$uses_services" = true ] || return 0
+  docker ps -a --format '{{.ID}} {{.Names}} {{.Ports}}' | awk '$2 ~ /^act-/ && /0\.0\.0\.0:|\[::\]:/ {print $1, $2}' |
+    while read -r id name; do
+      docker rm -f "$id" > /dev/null 2>&1 && echo "run-workflow: removed the leftover service container $name"
+    done
+  for n in $(docker network ls --filter name=act- -q 2> /dev/null); do docker network rm "$n" > /dev/null 2>&1 || true; done
+}
 
 # A workflow that binds a fixed port of the machine (job containers share the host's network,
 # as GitHub's runner does) runs alone among the workflows that bind that port, and its jobs one
@@ -369,6 +409,7 @@ if [ "$uses_kind" = true ]; then
 fi
 rc=0
 attempt=1
+sweep_services
 play || rc=$?
 # A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
 # pull, a download) wrote no failure: the workflow runs once more, and only that run's
@@ -382,6 +423,7 @@ if [ "$rc" -eq 75 ]; then
       printf '%s\n' "$before" | grep -q -x -F -- "$c" || kind delete cluster --name "$c" > /dev/null 2>&1 || true
     done
   fi
+  sweep_services
   play || rc=$?
 fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true
