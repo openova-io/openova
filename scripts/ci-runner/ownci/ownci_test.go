@@ -183,17 +183,24 @@ func TestOutcomeOfSkippedNeeds(t *testing.T) {
 		"report":    {ID: "report", Needs: []string{"gate"}},
 		"build":     {ID: "build"},
 		"after":     {ID: "after", Needs: []string{"build"}},
+		"lone":      {ID: "lone"},
 	}}
-	done := map[string]string{"build": "failure"}
-	seen := map[string]bool{"build": true}
-	if o := w.outcome("gate", done, seen, map[string]bool{}); o != "skipped" {
-		t.Errorf("a job whose needed job was skipped is skipped, got %s", o)
+	done := map[string]string{"build": "failure", "candidate": "skipped"}
+	seen := map[string]bool{"build": true, "candidate": true}
+	if o := w.outcome("gate", done, seen, map[string]bool{}, 0); o != "skipped" {
+		t.Errorf("a job whose needed job act skipped is skipped, got %s", o)
 	}
-	if o := w.outcome("report", done, seen, map[string]bool{}); o != "skipped" {
+	if o := w.outcome("report", done, seen, map[string]bool{}, 0); o != "skipped" {
 		t.Errorf("skipped in turn, got %s", o)
 	}
-	if o := w.outcome("after", done, seen, map[string]bool{}); o != "failure" {
+	if o := w.outcome("report", done, seen, map[string]bool{}, 1); o != "unknown" {
+		t.Errorf("after an act exit other than 0 a job without its own line is unknown, got %s", o)
+	}
+	if o := w.outcome("after", done, seen, map[string]bool{}, 0); o != "failure" {
 		t.Errorf("a job whose needed job failed is a failure, got %s", o)
+	}
+	if o := w.outcome("lone", done, seen, map[string]bool{}, 0); o != "unknown" {
+		t.Errorf("a job act neither started nor skipped is unknown, got %s", o)
 	}
 }
 

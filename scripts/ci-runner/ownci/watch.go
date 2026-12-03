@@ -56,6 +56,7 @@ type actLine struct {
 	Msg       string         `json:"msg"`
 	Raw       bool           `json:"raw_output"`
 	JobResult string         `json:"jobResult"`
+	Level     string         `json:"level"`
 	Stage     string         `json:"stage"`
 	Step      string         `json:"step"`
 }
@@ -89,6 +90,9 @@ type watcher struct {
 	limits   map[string]time.Duration
 	timedOut string // the context of the job that ran past its limit; "" while none did
 	stopAct  func()
+	// actErr is the last error act logged (level error or fatal): what a job that did not run
+	// is written with.
+	actErr string
 	// attempt is 1 for the first run of the workflow, 2 for the run again after a job failed
 	// in a setup or teardown step (retry lists those jobs; finish asks for the run again).
 	attempt int
@@ -278,6 +282,9 @@ func runWatch(args []string) error {
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
 	for sc.Scan() {
 		line := sc.Bytes()
+		if !w.keep(line) {
+			continue
+		}
 		_, _ = raw.Write(line)
 		_, _ = raw.Write([]byte("\n"))
 		w.handle(line)
@@ -362,6 +369,56 @@ func (w *watcher) checkLimits(stop chan struct{}) {
 	}
 }
 
+// keep is false for a line of act's debug log (act runs with --verbose) other than the one that
+// says act skipped a job: act logs that decision (its job-level if is false) only at debug level,
+// and it is the only evidence that a job without a run was skipped. The rest of the debug log is
+// neither kept nor read. An error act logs is kept as actErr.
+func (w *watcher) keep(b []byte) bool {
+	var l actLine
+	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &l) != nil {
+		return true
+	}
+	switch l.Level {
+	case "debug", "trace":
+		return l.JobResult == "skipped"
+	case "error", "fatal":
+		w.em.Lock()
+		w.actErr = strings.TrimSpace(l.Msg)
+		w.em.Unlock()
+	}
+	return true
+}
+
+// entryOf is the entry of a job, or of one combination of its matrix, made at its first line;
+// announce posts it pending.
+func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entry {
+	key := j.ID
+	if len(matrix) > 0 {
+		mb, _ := json.Marshal(matrix) // keys sorted by encoding/json
+		key += " " + string(mb)
+	}
+	if e := w.entries[key]; e != nil {
+		return e
+	}
+	ctx := contextName(j.Name, j.MatrixKeys, matrix)
+	e := &entry{job: j, context: ctx, start: time.Now()}
+	name := fileName(ctx)
+	if w.dupNames[j.Name] {
+		name += "--" + fileName(stem(w.workflow))
+	}
+	f, path, err := createAttempt(w.logdir, name, ".log")
+	e.logPath = path
+	if err == nil {
+		e.log = f
+	}
+	w.entries[key] = e
+	w.order = append(w.order, key)
+	if announce {
+		w.report(e, "pending", fmt.Sprintf("running on %s since %s UTC (act, %s)", w.runner, time.Now().UTC().Format("15:04"), j.Mode))
+	}
+	return e
+}
+
 func (w *watcher) handle(b []byte) {
 	var l actLine
 	if len(b) == 0 || b[0] != '{' || json.Unmarshal(b, &l) != nil || l.JobID == "" {
@@ -373,28 +430,19 @@ func (w *watcher) handle(b []byte) {
 	if j == nil {
 		return
 	}
-	key := l.JobID
-	if len(l.Matrix) > 0 {
-		mb, _ := json.Marshal(l.Matrix) // keys sorted by encoding/json
-		key += " " + string(mb)
-	}
-	e := w.entries[key]
-	if e == nil {
-		ctx := contextName(j.Name, j.MatrixKeys, l.Matrix)
-		e = &entry{job: j, context: ctx, start: time.Now()}
-		name := fileName(ctx)
-		if w.dupNames[j.Name] {
-			name += "--" + fileName(stem(w.workflow))
+	// act's own decision that it skipped the job (its if is false for this event, or a job it
+	// needs did not succeed): the one evidence on which a job is written skipped.
+	if l.JobResult == "skipped" {
+		e := w.entryOf(j, l.Matrix, false)
+		if e.result == "" {
+			if e.log != nil {
+				_, _ = e.log.WriteString("[act] " + strings.TrimSpace(l.Msg) + "\n")
+			}
+			w.complete(e, "skipped", " (act: "+strings.TrimSpace(l.Msg)+")")
 		}
-		f, path, err := createAttempt(w.logdir, name, ".log")
-		e.logPath = path
-		if err == nil {
-			e.log = f
-		}
-		w.entries[key] = e
-		w.order = append(w.order, key)
-		w.report(e, "pending", fmt.Sprintf("running on %s since %s UTC (act, %s)", w.runner, time.Now().UTC().Format("15:04"), j.Mode))
+		return
 	}
+	e := w.entryOf(j, l.Matrix, true)
 	if e.log != nil {
 		msg := l.Msg
 		if !l.Raw {
@@ -414,9 +462,11 @@ func (w *watcher) handle(b []byte) {
 	}
 	if l.JobResult != "" && e.result == "" {
 		res := l.JobResult
-		// act keeps one result for all combinations of a matrix: a combination whose own
-		// steps did not fail reports the failure of another. Its own steps decide.
-		if len(l.Matrix) > 0 && res == "failure" && e.failedStep == "" {
+		// act keeps one result for all combinations of a matrix: a combination that succeeded
+		// after another failed reports "failure", but act's message of its end names its own
+		// outcome ("🏁  Job succeeded"). Only that message makes such a combination a success;
+		// a combination act ended as failed is a failure whatever its log lacks.
+		if len(l.Matrix) > 0 && res == "failure" && strings.Contains(l.Msg, "🏁  Job succeeded") {
 			res = "success"
 		}
 		w.complete(e, res, "")
@@ -469,6 +519,9 @@ func (w *watcher) complete(e *entry, res, note string) {
 	case "ended":
 		state = "error"
 		d = fmt.Sprintf("ended after %s", (time.Duration(e.seconds) * time.Second).String())
+	case "notrun":
+		state = "error"
+		d = "did not run"
 	}
 	if e.failedStep != "" && state == "failure" {
 		fs := e.failedStep
@@ -485,7 +538,12 @@ func (w *watcher) complete(e *entry, res, note string) {
 	w.result(e.context, state, e.seconds, e.logPath)
 }
 
-// finish decides the jobs act never started and the runs it never ended.
+// finish decides the jobs act never started and the runs it never ended. A job is written
+// skipped only on evidence: act's own line that it skipped it (keep, handle), or, when act ended
+// with exit code 0, a job it needs that ended skipped. A job act neither started nor skipped has
+// no such evidence (act stops a workflow's later stages when it cannot evaluate an if, build a
+// job or remove a job's container): the workflow runs once more, and then the job is written
+// error "did not run" with act's exit code and its last error.
 func (w *watcher) finish(code int, rawPath string) error {
 	w.em.Lock()
 	defer w.em.Unlock()
@@ -498,30 +556,26 @@ func (w *watcher) finish(code int, rawPath string) error {
 		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
 		return errRunAgain
 	}
+	// done: the outcome of each job act started or skipped: failure when a run of it (a
+	// combination of its matrix) failed or did not end, skipped when act skipped every run of
+	// it, else success.
+	done := map[string]string{}
 	seen := map[string]bool{}
 	for _, k := range w.order {
 		e := w.entries[k]
-		seen[e.job.ID] = true
-		if e.result == "" {
-			if w.timedOut != "" {
-				w.complete(e, "ended", " (the run was ended: "+w.timedOut+" timed out on the runner)")
-				continue
-			}
-			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d before the job ended)", code))
-		}
-	}
-	// A job succeeded when every run of it (each combination of its matrix) succeeded.
-	done := map[string]string{}
-	failed := false
-	for _, k := range w.order {
-		e := w.entries[k]
+		id := e.job.ID
+		seen[id] = true
+		r := "failure"
 		if e.result == "success" || e.result == "skipped" {
-			if done[e.job.ID] == "" {
-				done[e.job.ID] = "success"
-			}
-		} else {
-			done[e.job.ID] = "failure"
-			failed = true
+			r = e.result
+		}
+		switch {
+		case r == "failure" || done[id] == "failure":
+			done[id] = "failure"
+		case r == "success" || done[id] == "success":
+			done[id] = "success"
+		default:
+			done[id] = "skipped"
 		}
 	}
 	ids := make([]string, 0, len(w.jobs))
@@ -529,6 +583,31 @@ func (w *watcher) finish(code int, rawPath string) error {
 		ids = append(ids, id)
 	}
 	sort.Strings(ids)
+	var unknown []string
+	for _, id := range ids {
+		if !seen[id] && w.outcome(id, done, seen, map[string]bool{}, code) == "unknown" {
+			unknown = append(unknown, id)
+		}
+	}
+	if len(unknown) > 0 && w.attempt < 2 && w.timedOut == "" {
+		fmt.Fprintf(os.Stderr, "ownci: %s: act neither started nor skipped %s (exit code %d%s): the workflow runs once more\n",
+			w.workflow, strings.Join(unknown, ", "), code, w.errNote())
+		return errRunAgain
+	}
+	failed := false
+	for _, k := range w.order {
+		e := w.entries[k]
+		if e.result == "" {
+			if w.timedOut != "" {
+				w.complete(e, "ended", " (the run was ended: "+w.timedOut+" timed out on the runner)")
+			} else {
+				w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d before the job ended%s)", code, w.errNote()))
+			}
+		}
+		if e.result != "success" && e.result != "skipped" {
+			failed = true
+		}
+	}
 	for _, id := range ids {
 		if seen[id] {
 			continue
@@ -536,27 +615,24 @@ func (w *watcher) finish(code int, rawPath string) error {
 		j := w.jobs[id]
 		// A matrix job that never ran keeps the expression in its name, as GitHub shows it.
 		e := &entry{job: j, context: j.Name, start: time.Now(), logPath: rawPath}
-		// A job whose needed job FAILED is a failure; one whose needed jobs were skipped (their
-		// if is false, or they were skipped in turn) is skipped, as GitHub skips it and its
-		// rollup counts it green (pull request 9482, foundation-gate.yaml).
 		var bad []string
 		for _, n := range j.Needs {
-			if w.outcome(n, done, seen, map[string]bool{}) == "failure" {
+			if w.outcome(n, done, seen, map[string]bool{}, code) == "failure" {
 				bad = append(bad, n)
 			}
 		}
-		switch {
+		switch o := w.outcome(id, done, seen, map[string]bool{}, code); {
 		case w.timedOut != "":
 			failed = true
 			w.complete(e, "ended", " (not run: the run was ended, "+w.timedOut+" timed out on the runner)")
-		case len(w.order) == 0 && code != 0:
-			failed = true
-			w.complete(e, "failure", fmt.Sprintf(" (act ended with exit code %d and ran no job)", code))
 		case len(bad) > 0:
 			failed = true
 			w.complete(e, "failure", " (not run: the job it needs, "+strings.Join(bad, ", ")+", failed)")
+		case o == "skipped":
+			w.complete(e, "skipped", " (not run: a job it needs was skipped)")
 		default:
-			w.complete(e, "skipped", " (not run on this event: its if is false, or a job it needs was skipped)")
+			failed = true
+			w.complete(e, "notrun", fmt.Sprintf(" (act exit code %d; act neither started nor skipped it%s)", code, w.errNote()))
 		}
 	}
 	if len(w.diskFull) > 0 {
@@ -564,9 +640,21 @@ func (w *watcher) finish(code int, rawPath string) error {
 		return errDiskFull
 	}
 	if failed || code != 0 {
-		return fmt.Errorf("%s: a job failed (act exit code %d)", w.workflow, code)
+		return fmt.Errorf("%s: a job failed or did not run (act exit code %d)", w.workflow, code)
 	}
 	return nil
+}
+
+// errNote is act's last error for a description, or "".
+func (w *watcher) errNote() string {
+	if w.actErr == "" {
+		return ""
+	}
+	r := []rune(w.actErr)
+	if len(r) > 90 {
+		r = append(r[:89], '…')
+	}
+	return "; act: " + string(r)
 }
 
 // report posts the status of a context. Two workflows can have a job of the same name; their
@@ -659,27 +747,31 @@ func machineName() string {
 	return "ci-runner"
 }
 
-// outcome is what became of a job of this run: success or failure when it ran, failure when
-// it did not run because a job it needs failed, skipped otherwise (its if was false, or a job
-// it needs was skipped).
-func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[string]bool) string {
+// outcome is what is known of a job: success, failure or skipped for a job act started or
+// skipped (done); for one it did not, failure when a job it needs failed, skipped when one it
+// needs was skipped and act ended with exit code 0, and unknown otherwise: no evidence.
+func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[string]bool, code int) string {
 	if seen[id] {
-		if done[id] == "success" {
-			return "success"
-		}
-		return "failure"
+		return done[id]
 	}
 	j := w.jobs[id]
 	if j == nil || visiting[id] {
-		return "skipped"
+		return "unknown"
 	}
 	visiting[id] = true
+	skipped := false
 	for _, n := range j.Needs {
-		if w.outcome(n, done, seen, visiting) == "failure" {
+		switch w.outcome(n, done, seen, visiting, code) {
+		case "failure":
 			return "failure"
+		case "skipped":
+			skipped = true
 		}
 	}
-	return "skipped"
+	if skipped && code == 0 {
+		return "skipped"
+	}
+	return "unknown"
 }
 
 // errRunAgain makes ownci watch exit with exitRunAgain.

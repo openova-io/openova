@@ -184,7 +184,9 @@ play() {
   mkdir -p "$run/artifacts/$stem"
   cd "$run"
   # The files act reads from its working folder (.env, .secrets, .vars, .input, .actrc) are
-  # named explicitly, so that a pull request cannot hand act its own.
+  # named explicitly, so that a pull request cannot hand act its own. --verbose: act logs its
+  # decision to skip a job (its if is false) only at debug level; ownci watch keeps that line,
+  # the one evidence of a skip, and drops the rest of the debug log.
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
@@ -194,6 +196,7 @@ play() {
     -W "$file" \
     -e "${EVENT_FILE:-$run/event.json}" \
     --json \
+    --verbose \
     --pull=false \
     --rm \
     $platforms \
