@@ -139,6 +139,14 @@
 #            started, or when after that no container, volume or network of the pack is left;
 #            otherwise exit 1 naming what is left.
 #
+# LOCAL_PACK_REGISTRY_MIRROR, when set and not empty, is the body of the machines' registry file
+# instead of MIRROR below (write_tfvars): the repository's own runner passes MIRROR's mirrors with
+# its pull-through caches before the same upstreams, and adds entries for ghcr.io, quay.io and
+# registry.k8s.io, which MIRROR does not have, for the images the kit pulls by those names; every
+# image keeps its name and digest and only its bytes come from a cache that lasts between runs. The runner gives it to act as an
+# environment variable, so it reaches the pack in any checkout of the tree, also in the fresh one
+# the step Checkout of conformance-local.yaml makes since it names a ref. Unset or empty (act's
+# --env NAME without a value), the file is MIRROR. up logs which of the two the machines got.
 # LOCAL_PACK_DIR defaults to $RUNNER_TEMP/local-pack (CI) or /tmp/local-pack. Requires bash,
 # python3 with PyYAML, docker with BuildKit (buildx), timeout, tofu, kubectl, yq (v4), curl and go;
 # charts needs kubectl and yq; --self-test needs bash, timeout, python3, kubectl (its kustomize)
@@ -232,9 +240,10 @@ usage() { sed -n '9,16p' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 # values of this script; every region keeps its code and role. The primary region gets one
 # worker, the others none: catalyst-api must not run on a control-plane node
 # (catalystApi.avoidControlPlane in slot 13 of the kit), and the console runs only in the
-# primary region. A machine image given is the module input machine_image.
+# primary region. A machine image given is the module input machine_image. The machines'
+# registry file is LOCAL_PACK_REGISTRY_MIRROR when it is set and not empty, MIRROR otherwise.
 write_tfvars() {
-  MIRROR="$MIRROR" python3 - "$1" "$2" "$3" "$4" "$REPO_URL" "$STORAGE_CLASS" "${5:-}" <<'PY'
+  MIRROR="${LOCAL_PACK_REGISTRY_MIRROR:-$MIRROR}" python3 - "$1" "$2" "$3" "$4" "$REPO_URL" "$STORAGE_CLASS" "${5:-}" <<'PY'
 import json, os, sys
 fixture, out, dep, branch, repo, sc, image = sys.argv[1:8]
 v = json.load(open(fixture))
@@ -1406,6 +1415,12 @@ cmd_up() {
     echo "  image $api_ref of the tree at $api_commit, docker image id $(docker image inspect --format '{{.Id}}' "$api_ref"), ready after $(( $(date +%s) - t0 ))s, never pushed" >> "$DIR/api-image.txt"
   fi
   write_tfvars "$fixture" "$vars" "$dep" "$branch" "$image"
+  # The kit's images are pulled within CORE_LIMIT: say where from, so a run without the caches shows.
+  if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
+    log "machines: their registry file is the one LOCAL_PACK_REGISTRY_MIRROR gives (set by the caller; not whether its endpoints answer)"
+  else
+    log "machines: their registry file is the pack's own (MIRROR: the upstream registries, no cache)"
+  fi
   local codes
   mapfile -t codes < <(region_codes "$vars")
   pcode=$(primary_code "$vars")
@@ -1763,6 +1778,9 @@ self_test() {
   # expect <exit code> <name> <command>...: the command must exit with exactly that code.
   expect() { local want=$1 name=$2 got; shift 2; if "$@" > "$t/out" 2>&1; then got=0; else got=$?; fi
     if [ "$got" = "$want" ]; then ok "$name"; else bad "$name (exit $got, want $want)"; cat "$t/out"; fi; }
+  # The runner gives every step of the job its registry file; the cases judge the pack's own one
+  # and set LOCAL_PACK_REGISTRY_MIRROR themselves where they need it.
+  unset LOCAL_PACK_REGISTRY_MIRROR
 
   write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/v2.json" 0123456789abcdef wp/X
   expect 0 "tfvars: two regions, one worker in the primary only, the pack's values" python3 -c '
@@ -1791,6 +1809,21 @@ assert [(r["role"], r["worker_count"]) for r in json.load(open(sys.argv[1]))["re
 import json, sys
 assert json.load(open(sys.argv[1]))["machine_image"] == "catalyst-local-machine:0123456789abcdef"
 assert "machine_image" not in json.load(open(sys.argv[2]))' "$t/v2i.json" "$t/v2.json"
+  # The runner's registry file (LOCAL_PACK_REGISTRY_MIRROR) replaces MIRROR byte for byte; empty
+  # (act's --env NAME without a value) or unset (v2.json above), the file is MIRROR as the source
+  # writes it: the literal the Go check reads, not $MIRROR, which an assignment from the variable
+  # when the script loads would make the runner's file on both sides.
+  local own_mirror
+  own_mirror=$(sed -n "/^MIRROR='/,/'\$/{s/^MIRROR='//;s/'\$//;p;}" "${BASH_SOURCE[0]}")
+  expect 0 "tfvars: unset, the file is the source's MIRROR, byte for byte" \
+    test "$(tfvar "$t/v2.json" registry_mirror_yaml)" = "${own_mirror:-the source has no line MIRROR=}"
+  local rm_body=$'mirrors:\n  quay.io:\n    endpoint:\n      - http://cache.test:5002\n      - https://quay.io'
+  LOCAL_PACK_REGISTRY_MIRROR="$rm_body" write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/v2m.json" 0123456789abcdef wp/X
+  expect 0 "tfvars: a set LOCAL_PACK_REGISTRY_MIRROR is the machines' registry file, byte for byte" \
+    grep -q -F '"registry_mirror_yaml": "mirrors:\n  quay.io:\n    endpoint:\n      - http://cache.test:5002\n      - https://quay.io"' "$t/v2m.json"
+  expect 1 "tfvars: ... and nothing of MIRROR is left in it" grep -q -F harbor.openova.io "$t/v2m.json"
+  LOCAL_PACK_REGISTRY_MIRROR="" write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/v2e.json" 0123456789abcdef wp/X
+  expect 0 "tfvars: an empty LOCAL_PACK_REGISTRY_MIRROR leaves the pack's own file" cmp "$t/v2e.json" "$t/v2.json"
 
   # image, against a stand-in docker on PATH: image inspect answers whether $t/img/present
   # exists; each build logs a call and takes the next word of $t/img/plan: hang (never ends),
