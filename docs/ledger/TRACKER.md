@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T22:00:05Z` |
+| Last refreshed | `2026-12-03T22:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-03T21:37 | [#9571](https://github.com/openova-io/openova/pull/9571) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:35 | [#9570](https://github.com/openova-io/openova/pull/9570) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:27 | [#9567](https://github.com/openova-io/openova/pull/9567) | #7087 | docs(ledger): plan update |
+| 2026-12-03T22:11 | [#9566](https://github.com/openova-io/openova/pull/9566) | #9557 | feat(openbao): the database engine: one binder for every dat |
 | 2026-12-03T21:00 | [#9565](https://github.com/openova-io/openova/pull/9565) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:36 | [#9563](https://github.com/openova-io/openova/pull/9563) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:20 | [#9561](https://github.com/openova-io/openova/pull/9561) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T16:52 | [#9532](https://github.com/openova-io/openova/pull/9532) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:35 | [#9531](https://github.com/openova-io/openova/pull/9531) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:29 | [#9530](https://github.com/openova-io/openova/pull/9530) | #7087 | docs(ledger): plan update |
-| 2026-12-03T17:15 | [#9529](https://github.com/openova-io/openova/pull/9529) | #9528 | refactor(controllers): every controller commits through the  |
 
 ---
 
