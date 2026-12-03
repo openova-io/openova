@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T18:00:05Z` |
+| Last refreshed | `2026-12-03T18:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
 | [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
 | [#9216](https://github.com/openova-io/openova/issues/9216) | SVC-140 Applications get the test stanza (after the topology freeze) | Other |
 | [#9218](https://github.com/openova-io/openova/issues/9218) | AIP-107 Images and structured output in Axon | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9535](https://github.com/openova-io/openova/issues/9535) | NET-161 Audit run and flow report | Other |
 | [#9537](https://github.com/openova-io/openova/issues/9537) | CTL-126 One robot per Organization as committer | Other |
 | [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
+| [#9547](https://github.com/openova-io/openova/issues/9547) | FND-209 The ruler evaluates every declared objective | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T18:09 | [#9546](https://github.com/openova-io/openova/pull/9546) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:52 | [#9541](https://github.com/openova-io/openova/pull/9541) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:48 | [#9539](https://github.com/openova-io/openova/pull/9539) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T10:16 | [#9505](https://github.com/openova-io/openova/pull/9505) | #9489 | refactor(k3s): Kubernetes 1.34 on every cloud and in the loc |
 | 2026-12-03T09:41 | [#9504](https://github.com/openova-io/openova/pull/9504) | #9501 | refactor(gitea): the sign-on reconciler reads the OAuth clie |
 | 2026-12-03T12:31 | [#9503](https://github.com/openova-io/openova/pull/9503) | #6114 | fix(local-pack): the shared database becomes Ready in the pr |
-| 2026-12-03T08:29 | [#9496](https://github.com/openova-io/openova/pull/9496) | #7087 | docs(ledger): plan update |
 
 ---
 
