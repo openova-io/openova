@@ -14,7 +14,8 @@
 #   4. a follower (platformRepos.follower true): empty, no Job
 #   5. a region that is not the writer (writerRegionId names another): no Job
 #   6. the Gitea container reads ALLOWED_DOMAINS from the ConfigMap, optional
-#   7. the admin credential is not reflected into catalyst-system: the
+#   7. the admin credential (the Secret that ExternalSecret gitea-admin-secret
+#      writes, SEC-233) is not reflected into catalyst-system: the
 #      controllers and the API read the copy bp-catalyst-platform writes there
 #      (products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml, keys admin-username and admin-password)
 #   8. the Gitea Deployment restarts when ConfigMap gitea-mirror changes, so a
@@ -100,8 +101,8 @@ yq 'select(.kind == "Deployment" or .kind == "StatefulSet") | (.spec.template.sp
 [ "$(cat "$TMP/ref.txt")" = "gitea-mirror/allowedDomains/true" ] || fail "the Gitea pod does not read GITEA__migrations__ALLOWED_DOMAINS from gitea-mirror/allowedDomains (optional): $(cat "$TMP/ref.txt")"
 
 echo "[mirror] Case 7: no reflection of the admin credential into catalyst-system"
-render "$TMP/admin.yaml" --show-only templates/admin-secret.yaml
-ns=$(yq '.metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"]' "$TMP/admin.yaml")
+render "$TMP/admin.yaml" --show-only templates/generated-secrets.yaml
+ns=$(yq 'select(.kind == "ExternalSecret" and .metadata.name == "gitea-admin-secret") | .spec.target.template.metadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"]' "$TMP/admin.yaml")
 [ "$ns" = "catalyst" ] || fail "gitea-admin-secret is auto-reflected into $ns, want catalyst only (catalyst-system reads the copy of bp-catalyst-platform)"
 
 echo "[mirror] Case 8: Gitea restarts when the follower list changes"
