@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T12:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T12:45:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-03T10:57 | [#9507](https://github.com/openova-io/openova/pull/9507) | #9498 | refactor(api): the Organization record comes from Git (CTL-1 |
 | 2026-12-03T10:16 | [#9505](https://github.com/openova-io/openova/pull/9505) | #9489 | refactor(k3s): Kubernetes 1.34 on every cloud and in the loc |
 | 2026-12-03T09:41 | [#9504](https://github.com/openova-io/openova/pull/9504) | #9501 | refactor(gitea): the sign-on reconciler reads the OAuth clie |
+| 2026-12-03T12:31 | [#9503](https://github.com/openova-io/openova/pull/9503) | #6114 | fix(local-pack): the shared database becomes Ready in the pr |
 | 2026-12-03T08:29 | [#9496](https://github.com/openova-io/openova/pull/9496) | #7087 | docs(ledger): plan update |
 | 2026-12-03T09:10 | [#9495](https://github.com/openova-io/openova/pull/9495) | #8303 | fix(api): the handler tests no longer race with the goroutin |
 | 2026-12-03T08:29 | [#9494](https://github.com/openova-io/openova/pull/9494) | #9492 | chore(security): rotate the release signing key to a key of  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T11:45 | [#9456](https://github.com/openova-io/openova/pull/9456) | #9453 | feat(flux): Flux 2.8.8 on a fresh install and in place throu |
 | 2026-12-02T03:56 | [#9454](https://github.com/openova-io/openova/pull/9454) | #7087 | docs(ledger): plan update |
 | 2026-12-02T03:42 | [#9452](https://github.com/openova-io/openova/pull/9452) | #7087 | docs(ledger): plan update |
-| 2026-12-02T03:04 | [#9450](https://github.com/openova-io/openova/pull/9450) | #7087 | docs(ledger): plan update |
 
 ---
 
