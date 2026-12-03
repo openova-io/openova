@@ -37,6 +37,15 @@ on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the i
 `conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
 on the machine itself, one at a time.
 
+**The light machine.** A line `<name> <address> light` in `/etc/ownci/machines` makes that
+machine run no head and no install: `run-pr.sh` of the install machines hands it their light
+workflows (`light-remote.sh`: the run folder is copied there once per run, the workflow runs in a
+unit of its own in that machine's queue, the priority file first, and its output, job logs and
+results come back; when it does not answer, the workflow runs where its head runs). Its limits
+are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
+memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
+not started yet to it.
+
 **Time limits.** A job that runs longer than its `timeout-minutes` (90 minutes when its workflow
 sets none, or an expression) is ended by `ownci watch`: its status becomes `error` "timed out on
 the runner", the run of its workflow is stopped and its other unfinished jobs get `error` too;

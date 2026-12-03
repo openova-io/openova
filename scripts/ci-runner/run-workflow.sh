@@ -17,6 +17,8 @@ mode="$3"
 port="$4"
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
+# This machine's own limits (for example the light machine: OWNCI_MAX_LIGHT=14).
+if [ -f /etc/ownci/machine.env ]; then . /etc/ownci/machine.env; fi
 . "$run/head.env"
 stem="${wf%.y*ml}"
 file="$run/src/.github/workflows/$wf"

@@ -65,11 +65,13 @@ api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.githu
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# The machines: name and address ("local" for this one).
+# The machines: name and address ("local" for this one). A machine whose line has a third
+# word "light" runs no head (no install): it runs the light workflows of the others
+# (light-remote.sh).
 if [ -s "$MACHINES_FILE" ]; then
-  awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$MACHINES_FILE" > "$tmp/machines"
+  awk '$1 !~ /^#/ && NF >= 2 {print $1, $2, ($3 == "light" ? "light" : "heads")}' "$MACHINES_FILE" > "$tmp/machines"
 else
-  echo "$(hostname) local" > "$tmp/machines"
+  echo "$(hostname) local heads" > "$tmp/machines"
 fi
 SSH="ssh -i $WORKER_KEY -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10"
 # on <address> <command>: runs a command on a machine (here when the address is "local").
@@ -83,7 +85,7 @@ addr_of() { awk -v m="$1" '$1 == m {print $2; exit}' "$tmp/machines"; }
 # Which machines answer, and the runs each one has (active units ownci-run-*). The others get
 # the scripts, ownci, and the priority and hold files of this machine.
 : > "$tmp/up"
-while read -r m a; do
+while read -r m a role; do
   if [ "$a" != local ]; then
     if ! $SSH "root@$a" true < /dev/null 2> /dev/null; then
       log "machine $m ($a) does not answer"
@@ -97,6 +99,8 @@ while read -r m a; do
       $SSH "root@$a" "mkdir -p /var/lib/ci/queue /opt/ownci/src" < /dev/null || true
       rsync -a --delete -e "$SSH" "$here/" "root@$a:/opt/ownci/src/" < /dev/null || log "machine $m: the scripts could not be copied"
       rsync -a -e "$SSH" /usr/local/bin/ownci "root@$a:/usr/local/bin/ownci" < /dev/null || log "machine $m: ownci could not be copied"
+      rsync -a -e "$SSH" "$MACHINES_FILE" "root@$a:$MACHINES_FILE" < /dev/null || true
+      [ "$role" != heads ] || rsync -a -e "$SSH" "$WORKER_KEY" "root@$a:$WORKER_KEY" < /dev/null || true
       for f in "$PRIORITY_FILE" "$HOLD_FILE"; do
         if [ -f "$f" ]; then rsync -a -e "$SSH" "$f" "root@$a:$f" < /dev/null || true; else $SSH "root@$a" "rm -f '$f'" < /dev/null || true; fi
       done
@@ -104,7 +108,7 @@ while read -r m a; do
   fi
   on "$a" "systemctl list-units 'ownci-run-*' 'ownci-install-*' --state=active --no-legend --plain" < /dev/null 2> /dev/null |
     awk -v m="$m" '{u = $1; sub(/\.service$/, "", u); print m, u}' >> "$tmp/units"
-  echo "$m $a" >> "$tmp/up"
+  echo "$m $a $role" >> "$tmp/up"
 done < "$tmp/machines"
 touch "$tmp/units"
 is_up() { awk -v m="$1" '$1 == m {f = 1} END {exit !f}' "$tmp/up"; }
@@ -247,7 +251,8 @@ awk -F'\t' -v OFS='\t' '$5 == "ok" {
 # waits for, and the heads of the priority file, taken first, so land on different machines
 # and their installs run at once. A head started in this poll counts as one install and one run.
 : > "$tmp/load"
-while read -r m a; do
+while read -r m a role; do
+  [ "$role" = heads ] || continue
   runs="$(awk -v m="$m" '$1 == m && index($2, "ownci-run-") == 1' "$tmp/units" | wc -l)"
   inst="$(on "$a" "ps -eo args | grep -c '[r]un-workflow.sh .* host [0-9]'" < /dev/null 2> /dev/null | head -n 1)"
   echo "$m ${inst:-0} $runs" >> "$tmp/load"

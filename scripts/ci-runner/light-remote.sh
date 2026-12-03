@@ -1,0 +1,83 @@
+#!/bin/sh
+# light-remote.sh <run dir> <workflow file> <port>
+# Runs one light workflow of a pull request head on the light machine (the line of
+# /etc/ownci/machines whose third word is "light"), for run-pr.sh of an install machine.
+# The run folder (checkout, event, selection) is copied there once per run, at the same path;
+# the workflow runs there in its own systemd unit, in that machine's queue (its places, the
+# priority file first), and writes its statuses there; this script waits for the unit, then
+# copies the workflow's output, its job logs and its results back here. When the light machine
+# cannot be reached, or stops answering for OWNCI_LIGHT_LOST (180) seconds, the workflow runs
+# here instead (run-workflow.sh). A stop (TERM) stops the unit there.
+set -u
+run="$1"
+wf="$2"
+port="$3"
+here="$(cd "$(dirname "$0")" && pwd)"
+work="$(dirname "$run")"
+stem="${wf%.y*ml}"
+. "$run/head.env"
+key=/root/.ssh/ownci_workers
+SSH="ssh -i $key -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10"
+lm="$(awk '$1 !~ /^#/ && $3 == "light" {print $1, $2; exit}' /etc/ownci/machines 2> /dev/null)"
+name="${lm%% *}"
+addr="${lm#* }"
+local_run() { exec sh "$here/run-workflow.sh" "$run" "$wf" light "$port"; }
+if [ -z "$lm" ] || [ "$name" = "$(hostname)" ] || [ ! -s "$key" ]; then local_run; fi
+if ! $SSH "root@$addr" "test -f /var/lib/ci/.installed" < /dev/null 2> /dev/null; then
+  echo "light-remote: $name does not answer: $wf runs here"
+  local_run
+fi
+
+# The run folder, once per run (without other workflows' output).
+(
+  flock 8
+  if [ ! -f "$run/.copied-$name" ]; then
+    $SSH "root@$addr" "mkdir -p '$run'" < /dev/null &&
+      rsync -a --exclude 'out-*' --exclude 'artifacts' --exclude 'variants' -e "$SSH" "$run/" "root@$addr:$run/" < /dev/null &&
+      : > "$run/.copied-$name"
+  fi
+) 8> "$run/.copy.lock"
+if [ ! -f "$run/.copied-$name" ]; then
+  echo "light-remote: the run folder could not be copied to $name: $wf runs here"
+  local_run
+fi
+
+u="ownci-wf-${PR}-$(printf '%.12s' "$HEAD_SHA")-$(printf '%s' "$stem" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
+if ! $SSH "root@$addr" "systemd-run --quiet --unit='$u' --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+  --property=StandardOutput='file:$run/out-$stem.txt' --property=StandardError='file:$run/out-$stem.txt' \
+  --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
+  --setenv=OWNCI_PRIORITY='${OWNCI_PRIORITY:-1.9999999999}' \
+  /bin/sh /opt/ownci/src/run-workflow.sh '$run' '$wf' light '$port'" < /dev/null; then
+  echo "light-remote: $u could not be started on $name: $wf runs here"
+  local_run
+fi
+echo "light-remote: $wf runs on $name ($u)"
+trap '$SSH "root@$addr" "systemctl stop '"'$u'"'" < /dev/null; exit 143' TERM INT
+
+lost=0
+while :; do
+  sleep 15
+  st="$($SSH "root@$addr" "systemctl is-active '$u'" < /dev/null 2> /dev/null)"
+  rc=$?
+  if [ "$rc" -eq 255 ] || [ -z "$st" ]; then
+    lost=$((lost + 15))
+    if [ "$lost" -ge "${OWNCI_LIGHT_LOST:-180}" ]; then
+      echo "light-remote: $name stopped answering: $wf runs here"
+      local_run
+    fi
+    continue
+  fi
+  lost=0
+  case "$st" in active | activating | deactivating | reloading) continue ;; esac
+  break
+done
+code="$($SSH "root@$addr" "systemctl show -p ExecMainStatus --value '$u' 2> /dev/null || echo 1" < /dev/null)"
+# The output, the job logs and the results of this workflow come back here.
+rsync -a -e "$SSH" "root@$addr:$run/out-$stem.txt" "$run/out-$stem.txt.remote" < /dev/null && {
+  cat "$run/out-$stem.txt.remote"
+  rm -f "$run/out-$stem.txt.remote"
+}
+rsync -a --exclude 'run-*' --exclude 'state' --exclude 'results.tsv' -e "$SSH" "root@$addr:$work/" "$work/" < /dev/null || true
+$SSH "root@$addr" "awk -F'\t' -v wf='$wf' '\$1 == wf' '$run/results.tsv' 2> /dev/null" < /dev/null >> "$run/results.tsv" || true
+echo "light-remote: $wf ended on $name (exit ${code:-1})"
+[ "${code:-1}" = 0 ]

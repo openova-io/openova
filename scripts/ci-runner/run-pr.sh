@@ -26,7 +26,17 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 TOKEN_FILE=/root/.config/ownci/token
 HEADER_FILE=/root/.config/ownci/auth.header
-PARALLEL="${OWNCI_PARALLEL:-4}"
+# A light machine (a line "<name> <address> light" of /etc/ownci/machines) runs the light
+# workflows of the install machines (light-remote.sh): then a run hands it up to 14 at once.
+LIGHT_MACHINE="$(awk '$1 !~ /^#/ && $3 == "light" {print $1; exit}' /etc/ownci/machines 2> /dev/null)"
+if [ -n "$LIGHT_MACHINE" ] && [ "$LIGHT_MACHINE" != "$(hostname)" ]; then
+  PARALLEL="${OWNCI_PARALLEL:-14}"
+  LIGHT_RUNNER="light-remote.sh"
+else
+  PARALLEL="${OWNCI_PARALLEL:-4}"
+  LIGHT_RUNNER="run-workflow.sh"
+fi
+export LIGHT_RUNNER
 
 pr="${1:?usage: run-pr.sh <pull request number> [workflow file ...]}"
 shift
@@ -178,7 +188,8 @@ while read -r wf; do
 done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   run="$1"; here="$2"; wf="$3"; port="$4"
   printf "%s start %s\n" "$(date -u +%H:%M:%S)" "$wf"
-  if sh "$here/run-workflow.sh" "$run" "$wf" light "$port" > "$run/out-${wf%.y*ml}.txt" 2>&1; then r=ok; else r=failed; fi
+  if [ "$LIGHT_RUNNER" = run-workflow.sh ]; then set -- "$run" "$wf" light "$port"; else set -- "$run" "$wf" "$port"; fi
+  if sh "$here/$LIGHT_RUNNER" "$@" > "$run/out-${wf%.y*ml}.txt" 2>&1; then r=ok; else r=failed; fi
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" || true
 wait "$host_pid" || true
