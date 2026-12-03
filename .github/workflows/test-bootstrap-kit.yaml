@@ -440,7 +440,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          # The module's go line (1.25: the fixed golang.org/x/text that its
+          # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
+          go-version-file: tests/e2e/bootstrap-kit/go.mod
           cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
 
       - name: Run static validation
@@ -474,15 +476,19 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          # The module's go line (1.25: the fixed golang.org/x/text that its
+          # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
+          go-version-file: tests/e2e/bootstrap-kit/go.mod
           cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
 
       - name: Set up kind
         uses: helm/kind-action@v1
+        # The minor of the kit's k3s (k3s_version, infra/providers/*/variables.tf): 1.34.
+        # kind v0.33.0 lists kindest/node:v1.34.11 with this digest in its release notes.
         with:
           cluster_name: bootstrap-kit-test
-          version: v0.25.0
-          node_image: kindest/node:v1.30.6
+          version: v0.33.0
+          node_image: kindest/node:v1.34.11@sha256:44e222ee2132dab25ff87301682f89eb82c7880ea3a1bf543bfe9708fd08d67d
 
       - name: Install Flux CLI
         uses: fluxcd/flux2/action@3fa784edd773d56630bb9f62645e08f70c2cff0a # v2.10.0

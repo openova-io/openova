@@ -153,6 +153,13 @@ spec:
     # false) are the byte-identical 1:1 legacy path.
     - name: bp-postgres-shared
       namespace: flux-system
+    # bp-external-secrets-stores (SEC-234): the chart renders SecretStore
+    # openbao, ExternalSecret harbor-admin, in the primary of several regions
+    # a PushSecret to the peer stores of 15a, and a seed Job that writes into
+    # bp-openbao; this release waits for them. Before them the seed Job's
+    # login fails and Secret harbor-admin is never written on a fresh install.
+    - name: bp-external-secrets-stores
+      namespace: flux-system
   chart:
     spec:
       chart: bp-harbor
@@ -386,6 +393,19 @@ spec:
       # 16d) + bp-cnpg-pair (16b) consume for their cross-region DR CNP. EMPTY
       # (single-region) → no CiliumNetworkPolicy rendered.
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
+    # SEC-234: where the admin password is born. The regions share Harbor's
+    # database, so it is one value in every region: the primary
+    # (crossRegion.role above) births it in its own store and the library's
+    # PushSecret harbor-admin-e<epoch> writes it into each peer's store; a
+    # secondary reads it there and births nothing (bp-harbor.secretRegions,
+    # the library's pushToPeers). No Job logs in at a peer: its OpenBao is
+    # reached over the cluster mesh alone, which the parent connects after the
+    # primary's kit is Ready. The same registry inputs slot 15a gives
+    # bp-external-secrets-stores, which names the peer stores from them.
+    # MUST stay quoted: SOVEREIGN_REGIONS_JSON is a JSON array string.
+    secretRegions:
+      selfRegion: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+      regions: '${SOVEREIGN_REGIONS_JSON:-}'
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for harbor (the canonical
     # instance representation every console surface reads), marked

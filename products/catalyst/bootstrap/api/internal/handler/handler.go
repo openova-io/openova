@@ -446,6 +446,8 @@ type Handler struct {
 	// of catalyst-api which sets X-Forwarded-User. Tests inject
 	// directly via this field.
 	k8sUserHeader string
+	// scheduleIntent: the intent dependencies of the schedule routes (CTL-224).
+	scheduleIntent func(context.Context) (intent.Deps, error)
 
 	// openbao — KV-v2 client the handover-archive receiver endpoint
 	// (issue #317) uses to seal `secret/catalyst/tofu-phase0-archive`
@@ -711,6 +713,8 @@ type Handler struct {
 
 	// appIntent: the intent dependencies of an adopted Organization (CTL-162).
 	appIntent intent.DepsFunc
+	// orgIntent: the intent dependencies of the Organization routes (CTL-180).
+	orgIntent func(context.Context) (intent.Deps, error)
 
 	// ── Mimir-backed Pod sparkline (issue #1753, slice G3b) ────────
 	// mimirURL — base URL of the bp-mimir (slot 23) query-frontend

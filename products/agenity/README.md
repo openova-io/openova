@@ -54,6 +54,7 @@ Organization / Application / Blueprint canon.
 | **Model credential** | None in the chart. A person signs in inside the workspace; Claude Code keeps the sign-in in `~/.claude/.credentials.json` on the persistent volume and refreshes it there itself. No Secret, no ExternalSecret, no `ANTHROPIC_API_KEY`, nothing copied from the Sovereign. |
 | **Daemon lookup** | `CHEPHERD_CLAUDE_CREDS_PATH` points the daemon at a placeholder with no refresh token, so the daemon never refreshes the sign-in itself (see below). |
 | **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd` — a single worker agent the User chats 1:1 with. |
+| **Where a session runs** | A child process of the `chepherd` container. `agent.forceLocalSpawner: true` blanks the in-cluster API host, so the runtime takes its local spawner; no agent image is loaded for a container runtime in the Pod, so the spawner forks the agent directly (BareExec). That needs no added capability, no host path and no Unconfined seccomp profile. |
 | **openova MCP** | `CHEPHERD_EXTRA_MCP_JSON` (set by the chart) merges an `openova` MCP-server stanza into **every** spawned agent's `.mcp.json` (chepherd #4010 merge seam). A small launcher hands the tool server catalyst-api's signer key set and starts the bundled `/usr/local/bin/openova-mcp`. |
 | **Tool identity** | The tool server reads its bearer from `/var/run/agenity-tools/bearer` (`OPENOVA_MCP_BEARER_FILE`) at every call; the `tool-identity` sidecar renews that file. |
 | **Tool search** | `agent.toolSearch: false` sets `ENABLE_TOOL_SEARCH=false`, so the model is offered the openova tools up front, not only a search tool. |
@@ -109,6 +110,10 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
 - **Backups**: the state PVC holds session history and the Organization's
   sign-in; back it up with the Org's standard PVC backup policy, and treat the
   backup as holding a credential.
+- **Pod security**: every Pod of the chart (the workspace and its sign-in
+  gate) passes the `baseline` pod-security level: no added capability, no
+  hostPath volume, no Unconfined seccomp profile, no host namespace or port.
+  `chart/tests/baseline-pod-security.sh` checks each control of the level.
 - **Multi-region**: single-region `singleton` only — Agenity is a
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the

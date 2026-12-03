@@ -155,6 +155,7 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 		OTECHIngressIPv4: "192.0.2.10",
 		MaxRetryCount:    5,
 	})
+	wireOrgFluxSim(t, h, nil)
 	return h, gitops, dns, kc, emitter, registry
 }
 
@@ -1677,6 +1678,7 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 		ParentDomains:    pool,
 		MaxRetryCount:    5,
 	})
+	wireOrgFluxSim(t, h, nil)
 	return h, gitops, dns, kc, emitter, registry
 }
 

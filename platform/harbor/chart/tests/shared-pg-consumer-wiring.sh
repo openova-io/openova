@@ -13,7 +13,7 @@
 # harbor's externalDatabase already reads `harbor-database-secret` in BOTH
 # modes (the umbrella default), so the consumer-side delta is small:
 #   - skip the bundled CNPG Cluster (postgres.cluster.enabled gate, already
-#     on cnpg-cluster.yaml + database-secret.yaml)
+#     on cnpg-cluster.yaml)
 #   - skip the un-gated sync Job (the #3285 change)
 #   - flip the DB host via the slot-19 SOVEREIGN_HARBOR_PG_HOST seam.
 #
@@ -89,9 +89,10 @@ echo "  PASS"
 # in-vc sync Job. databaseSecretSync.enabled stays true (own cluster). The
 # renamer being skipped here was the hw172/hw173 harbor-core
 # CreateContainerConfigError → registry 502 / harbor 404. This case locks it:
-# Cluster CR OFF (host renders it) but BOTH the renamer Job AND its placeholder
-# Secret MUST render.
-echo "[shared-pg] Case 3: host-bridge → no in-vc Cluster CR, but renamer Job + placeholder Secret PRESENT (#4059)"
+# Cluster CR OFF (host renders it) but the renamer Job MUST render. SEC-234:
+# the chart renders no placeholder Secret; the Job creates harbor-database-secret
+# (tests/admin-password-store.sh Case 5 runs its script).
+echo "[shared-pg] Case 3: host-bridge → no in-vc Cluster CR, renamer Job PRESENT (#4059), no placeholder Secret (SEC-234)"
 "$helm" template smoke "$chart_dir" \
   --set postgres.cluster.enabled=false \
   --set postgres.databaseSecretSync.enabled=true \
@@ -104,9 +105,9 @@ grep -q 'name: harbor-database-secret-sync$' "$tmp/hostbridge.yaml" \
   || fail "host-bridge: renamer sync Job MUST render (#4059 — harbor-pg-app→harbor-database-secret)"
 grep -q 'value: "harbor-pg-app"' "$tmp/hostbridge.yaml" \
   || fail "host-bridge: sync Job SOURCE_SECRET must be harbor-pg-app"
-# placeholder harbor-database-secret Secret MUST render so harbor-core can mount it.
-if ! awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/hostbridge.yaml" | grep -q x; then
-  fail "host-bridge: placeholder harbor-database-secret Secret MUST render (#4059)"
+# SEC-234: the Job is the one writer of harbor-database-secret; no placeholder.
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/hostbridge.yaml" | grep -q x; then
+  fail "host-bridge: the chart renders a Secret harbor-database-secret; since SEC-234 the sync Job creates it"
 fi
 echo "  PASS"
 

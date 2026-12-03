@@ -2319,6 +2319,46 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-model-gateway
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.12
+  card:
+    title: Model Gateway
+    summary: The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.
+    description: One model gateway per Sovereign (agentgateway), in its primary region, serves the model contract on port 8080 to every Pod of the mesh at one address, model-gateway.model-gateway.svc. It verifies the caller's agent token against the signer key set of catalyst-api or a virtual key, sets the identity headers and sends each request through the meter, which publishes one usage event per answered request on the bus. ClusterIP only; the chart renders no Secret object.
+    license: Apache-2.0
+    tags: [ai, model-plane, gateway, metering]
+  visibility: unlisted
+  class: ai-service
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-model-gateway
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-model-gateway
+    version: 0.1.12
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-nats-jetstream
   labels:
     catalyst.openova.io/managed-by: catalog-seed

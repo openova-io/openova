@@ -78,11 +78,19 @@ func newNetworkRegistry(log *slog.Logger, h *handler.Handler) *lifecycle.Network
 // network registry's start pass: from here on the parent holds both its
 // restored records and the cache (#7938). It also opens the Application
 // routes to Git and adopts the existing Applications once the cache has
-// synced, on the process context main starts the factory with (CTL-162).
+// synced, on the process context main starts the factory with (CTL-162),
+// and does the same for the Organization routes and the live Organizations
+// with the same intent dependencies (CTL-180).
 func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar *k8scache.SARCache, userHeader string) {
 	h.SetK8sCache(f, sar, userHeader)
 	go newNetworkRegistry(log, h).ReconcileReady(context.Background())
 	apps := newApplicationIntent(log, f, os.Getenv)
 	h.SetApplicationIntent(apps.get)
+	sched := newScheduleIntent(log, f, apps.deps)
+	h.SetScheduleIntent(sched.get)
+	go sched.start(context.Background())
 	go apps.start(context.Background())
+	orgs := newOrganizationIntent(log, f, apps.deps)
+	h.SetOrganizationIntent(orgs.get)
+	go orgs.start(context.Background())
 }

@@ -43,7 +43,7 @@ fi
 for t in helm yq openssl curl; do
   command -v "$t" > /dev/null || { echo "FAIL: $t is not on PATH" >&2; exit 1; }
 done
-SLOT="$CHART_DIR/tests/kit/81-bp-model-gateway.yaml"
+SLOT="$(cd "$CHART_DIR/../../.." && pwd)/clusters/_template/bootstrap-kit/81-bp-model-gateway.yaml"
 [ -f "$SLOT" ] || { echo "FAIL: the slot file $SLOT must exist" >&2; exit 1; }
 TMP="$(mktemp -d)"
 PID=""

@@ -284,6 +284,35 @@ spec:
     timeout: 15m
     remediation:
       retries: 3
+  # The wait above does not wait on what only the peer region can make ready.
+  # Flux 2.8 (helm-controller 1.5) judges every object of a release with
+  # kstatus (the default `poller` wait strategy; the Helm v3 wait of Flux 2.4
+  # read no custom resource), so the objects of SEC-231 count: in the primary
+  # of two regions each PushSecret <role Secret>-e<epoch> writes only into a
+  # peer's store (ClusterSecretStore vault-<peer>), and in a secondary each
+  # ExternalSecret reads a value the primary pushes there. Both succeed only
+  # over the cluster mesh, which the parent connects after the primary's kit
+  # is Ready (phase1_watch.go everyRegionInstalled; the local pack does the
+  # same), so the install waited on itself until it timed out, in both
+  # regions (pre-merge install on main, 3 December 2026). The two expressions
+  # take exactly those objects out of the wait; the region's own
+  # ExternalSecrets, the Cluster and every other object are still waited on.
+  # External Secrets retries the push until the peer answers, and its state
+  # stays on the PushSecret (Ready) and on the secondary's ExternalSecrets.
+  # The side is the one topology.side below reads (anything but primary is
+  # the replica side). Lockstep 16a/16c/16d; evaluated on the chart's render
+  # by tests/e2e/bootstrap-kit/shared_pg_peer_wait_test.go.
+  healthCheckExprs:
+    - apiVersion: external-secrets.io/v1alpha1
+      kind: PushSecret
+      current: >-
+        spec.secretStoreRefs.all(r, r.kind == 'ClusterSecretStore' && r.name.startsWith('vault-'))
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: external-secrets.io/v1beta1
+      kind: ExternalSecret
+      current: >-
+        '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 — NOT Git-delivered, deliberately: shared-pg hosts the GITEA
   # database (and keycloak's / harbor's). A topology transition is a series of
   # Gitea commits, and after its traffic-off phase demotes this pair no Gitea
