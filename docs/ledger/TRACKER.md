@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T16:30:06Z` |
+| Last refreshed | `2026-12-03T16:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T16:35 | [#9531](https://github.com/openova-io/openova/pull/9531) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:29 | [#9530](https://github.com/openova-io/openova/pull/9530) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:21 | [#9527](https://github.com/openova-io/openova/pull/9527) | #7087 | docs(ledger): plan update |
 | 2026-12-03T15:34 | [#9526](https://github.com/openova-io/openova/pull/9526) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
 | 2026-12-03T08:28 | [#9475](https://github.com/openova-io/openova/pull/9475) | #9472 | refactor(gitea): the admin credential is a seeded value of t |
 | 2026-12-03T13:23 | [#9474](https://github.com/openova-io/openova/pull/9474) | #9442 | feat(model-gateway): kit slots 81a and 81 install bp-model-g |
-| 2026-12-03T09:55 | [#9473](https://github.com/openova-io/openova/pull/9473) | #9468 | refactor(api): the Application routes commit their intent to |
 
 ---
 
