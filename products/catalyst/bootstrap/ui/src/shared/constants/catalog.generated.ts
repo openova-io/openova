@@ -3203,7 +3203,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.38",
+    "version": "1.2.40",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
