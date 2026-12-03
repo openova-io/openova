@@ -29272,7 +29272,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/lib/liveStream.test.ts src/lib/useLiveQuery.test.tsx src/lib/liveApps.test.ts --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/lib/(liveStream|useLiveQuery|liveApps)\\.test\\.tsx? > ' \"$out\")\" = 22"
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/lib/liveStream.test.ts src/lib/useLiveQuery.test.tsx src/lib/liveApps.test.ts --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/lib/(liveStream|useLiveQuery|liveApps)\\.test\\.tsx? > ' \"$out\")\" = 23"
   - id: A2
     run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/AppsPage.live-360.test.tsx src/components/ExecutionLogs.test.tsx src/pages/sovereign/useLiveJobsBackfill.test.tsx src/pages/sovereign/useJobDetail.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/(pages/sovereign/(AppsPage\\.live-360|useLiveJobsBackfill|useJobDetail)|components/ExecutionLogs)\\.test\\.tsx > (CTL-360 — the Applications grid is pushed|ExecutionLogs — CTL-360 tail by push|useLiveJobsBackfill — CTL-360 jobs stream|useJobDetail — CTL-360 jobs stream) > ' \"$out\")\" = 7"
   - id: A3
@@ -29284,7 +29284,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: useLiveQuery and one shared EventSource per stream endpoint and Sovereign (or deployment) keep the Applications grid, the Catalog, the application console route, the Jobs page, the Dashboard treemap, the job detail and the execution log tail current by push, with a 60-second poll only while a stream is disconnected; a 202 from an Application route shows its row with the chip Committed until the object arrives, and an intent Kustomization with Ready=False raises Git apply failed; gate check CTL-G05 is entered as expected-fail with its browser specification.
 - id: CTL-370
