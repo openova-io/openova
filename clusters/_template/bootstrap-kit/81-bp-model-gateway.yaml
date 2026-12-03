@@ -1,5 +1,5 @@
 # bp-model-gateway — bootstrap-kit slot 81, the model gateway: the one front
-# door of the model plane (chart platform/model-gateway/chart, AIP-140;
+# door of the model plane (chart platform/model-gateway/chart, AIP-140, slot AIP-141;
 # docs/contracts/model-contract.md). The gateway verifies the caller's agent
 # token, maps the alias to its back end, sets the identity headers and sends
 # the request through the meter model-meter, which publishes one usage event
@@ -20,9 +20,11 @@
 #
 # dependsOn: bp-cilium (the CiliumNetworkPolicies and the global Service),
 # bp-nats-jetstream (the bus the meter publishes to), bp-axon (the simulation
-# back end) and bp-model-gateway-controller (slot 81a: the CRDs, the
-# controller and the Namespace), each pinned to flux-system. Every one of
-# them is Ready in every region. Not bp-catalyst-platform, although
+# back end), bp-model-gateway-controller (slot 81a: the CRDs, the
+# controller and the Namespace) and bp-secrets-store-csi (slot 15b: the
+# driver that mounts the parent's key from OpenBao into the meter when the
+# back end upstream is on; this slot leaves it off and sets no value of it),
+# each pinned to flux-system. Every one of them is Ready in every region. Not bp-catalyst-platform, although
 # catalyst-api serves the signer key set: that release is suspended in every
 # other region (SECONDARY_HR_SUSPEND), so this one would never be Ready there
 # and the global Service model-gateway would never be made (the trap
@@ -54,10 +56,12 @@ spec:
       namespace: flux-system
     - name: bp-model-gateway-controller
       namespace: flux-system
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-model-gateway
-      version: 0.1.0
+      version: 0.1.12
       sourceRef:
         kind: HelmRepository
         name: bp-flux

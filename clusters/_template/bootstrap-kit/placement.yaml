@@ -430,6 +430,11 @@ spec:
     # CNPG Cluster already lived host-side so the DB is undisturbed).
     - {file: 80-newapi.yaml, hr: bp-newapi, vcluster: host, target: host, namespace: newapi,
        justification: "#4291 DE-VCLUSTER §C — LLM gateway is a platform plane, not a tenant boundary; native host ns renders its own route/CNPG/seams (split collapsed, 80a retired) + per-component default-deny CNP (Refs #4293)"}
+    # ── bp-model-gateway (81 and 81a, AIP-141) — the front door of the model plane ──
+    - {file: 81-bp-model-gateway.yaml, hr: bp-model-gateway, vcluster: host, target: host, namespace: model-gateway,
+       justification: "AIP-141 — the model plane's one front door is a platform plane, not a tenant boundary: every Organization's agents reach it through one host Service; its own host namespace, fenced by the chart's CiliumNetworkPolicy"}
+    - {file: 81a-bp-model-gateway-controller.yaml, hr: bp-model-gateway-controller, vcluster: host, target: host, namespace: model-gateway,
+       justification: "AIP-141 — the agentgateway CRDs and controller of the model gateway are cluster-scoped substrate of slot 81, in the same host namespace"}
     # ── bp-axon (82, AIP-116) — the simulation back end of the model plane ──
     - {file: 82-bp-axon.yaml, hr: bp-axon, vcluster: host, target: host, namespace: axon,
        justification: "AIP-116 — the model plane's simulation back end is a platform plane, not a tenant boundary; its own host namespace, fenced by the chart's CiliumNetworkPolicy (meter to 3000, catalyst-api to 3001)"}

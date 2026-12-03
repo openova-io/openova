@@ -20,7 +20,7 @@ The model gateway: the one front door of the model plane of a Sovereign, built o
 
 The upstream CRDs chart keeps its CRDs in `templates/`, and one Helm release cannot render a CRD and an object of its kind, so the chart is installed twice; slot 81 depends on slot 81a. The default values render the part of slot 81a.
 
-**Not installed yet.** The chart has never been published, so its slots, its Blueprint file and its catalogue entry follow the release that first publishes it, as bp-axon's did. Until then the two slot files live, exactly as they will be in `clusters/_template/bootstrap-kit/`, in `chart/tests/kit/`, where the render test reads them.
+**Installed by the kit.** The slot files are `clusters/_template/bootstrap-kit/81a-bp-model-gateway-controller.yaml` and `81-bp-model-gateway.yaml` (AIP-141), listed in the kit and placed on the host in namespace `model-gateway`; each pins the published chart version, which the release writer moves. The Blueprint file `blueprint.yaml` is `unlisted`: the catalogue shows the chart, never as an install. Slot 81 waits for `bp-cilium`, `bp-nats-jetstream`, `bp-axon`, slot 81a and `bp-secrets-store-csi` (the driver of the back end `upstream`'s key), all Ready in every region, and leaves `upstream` off. The plane isolation admits namespace `model-gateway` to the bus (`nats-system`) and to the back end `selfhosted` (`vllm`), and an Organization cannot take the slug `model-gateway`.
 
 ## Configuration (values; the alias document)
 

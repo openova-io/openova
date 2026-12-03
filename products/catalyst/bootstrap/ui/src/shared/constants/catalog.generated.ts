@@ -2408,6 +2408,36 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-model-gateway",
+    "slug": "model-gateway",
+    "title": "Model Gateway",
+    "summary": "The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "ai",
+      "model-plane",
+      "gateway",
+      "metering"
+    ],
+    "visibility": "unlisted",
+    "class": "ai-service",
+    "lifecycle": "experimental",
+    "version": "0.1.12",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {}
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-nats-jetstream",
     "slug": "nats-jetstream",
     "title": "NATS JetStream",
@@ -4583,6 +4613,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/machine-operations/blueprint.yaml",
   "platform/matrix/blueprint.yaml",
   "platform/mimir/blueprint.yaml",
+  "platform/model-gateway/blueprint.yaml",
   "platform/nats-jetstream/blueprint.yaml",
   "platform/nemo-guardrails/blueprint.yaml",
   "platform/netbird/blueprint.yaml",
@@ -4982,6 +5013,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "label": "newapi",
     "file": "80-newapi.yaml",
     "order": 80,
+    "ring": "ai"
+  },
+  {
+    "id": "bp-model-gateway",
+    "slug": "model-gateway",
+    "label": "model-gateway",
+    "file": "81-bp-model-gateway.yaml",
+    "order": 81,
     "ring": "ai"
   },
   {
