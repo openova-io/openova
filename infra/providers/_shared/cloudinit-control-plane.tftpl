@@ -26,6 +26,9 @@
 #   - crossplane_provider_yaml   Crossplane Provider+ProviderConfig (or "")
 #   - kubeconfig_put_block       PUT-back runcmd (metadata-IP vs hostname-gated)
 #   - provider_substitutes_yaml  extra Flux substitute keys of the pack
+#   - mesh_peers_json            the region's mesh peers (JSON array of
+#                                {name, port, ips}, from the pack's network
+#                                registry) or "" for no mesh layer (NET-131)
 #   - node_ipv4_only             IPv6 off and the IPv4 pins of an IPv4-only VPC
 #   - fail_mark_cmd              prefix that records a failure marker; the
 #                                template appends the marker name
@@ -680,6 +683,17 @@ CILIUMVALUES
             CONTINUUM_ENABLED: "${continuum_enabled}"
             CLUSTER_MESH_NAME: "${cluster_mesh_name}"
             CLUSTER_MESH_ID: "${cluster_mesh_id}"
+            # NET-131 — the three keys of the mesh layer
+            # (clusters/_template/sovereign-tls/cilium-mesh-values.yaml), set
+            # only on a Sovereign with more than one region and only when the
+            # pack gives its peer list (mesh_peers_json: one item per other
+            # region, from the module's network registry). Otherwise no key is
+            # set and the layer's defaults keep the mesh off.
+%{ if replica_region_canonical_label != "" && mesh_peers_json != "" ~}
+            CILIUM_MESH_ENABLED: "true"
+            CILIUM_MESH_PEERS_JSON: '${mesh_peers_json}'
+            CILIUM_MESH_AUTH_MODE: "migration"
+%{ endif ~}
             # Runtime-substituted from NODE_IP_PLACEHOLDER (see cilium-values).
             CILIUM_K8S_SERVICE_HOST: "NODE_IP_PLACEHOLDER"
             # NET-110: the pod supernet; slot 01 routes it natively.

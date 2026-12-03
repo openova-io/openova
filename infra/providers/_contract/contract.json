@@ -82,6 +82,7 @@
     "node_ipv4_only",
     "fail_mark_cmd",
     "render_region_kustomization",
-    "gateway_host_network"
+    "gateway_host_network",
+    "mesh_peers_json"
   ]
 }

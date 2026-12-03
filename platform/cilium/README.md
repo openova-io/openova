@@ -578,19 +578,28 @@ across regions. Per ADR-0001 §9 ClusterMesh is the canonical inter-region
 transport for OpenOva Sovereigns; replication / failover traffic
 (EPIC-6 #1101) flows over the private mesh, never public TLS.
 
-The chart's default `values.yaml` keeps ClusterMesh off. The bootstrap-kit
-slot `clusters/_template/bootstrap-kit/01-cilium.yaml` turns it on by
-setting:
+The chart's default `values.yaml` keeps ClusterMesh off (`useAPIServer:
+false`, and a `ClusterIP` Service whenever the mesh API server runs). The
+bootstrap-kit slot `clusters/_template/bootstrap-kit/01-cilium.yaml` sets only
+the peer identity:
 
-- `spec.values.cilium.cluster.name` — peer name (e.g. `omantel-me-east-215-a`)
-- `spec.values.cilium.cluster.id` — peer ID (1..255, unique per mesh)
-- `spec.values.cilium.clustermesh.useAPIServer: true`
-- `spec.values.cilium.clustermesh.apiserver.service.type: LoadBalancer`
-  (**never** `NodePort` — NodePorts are forbidden platform-wide; see
-  [`docs/SECURITY.md`](../../docs/SECURITY.md) §854). On no-CCM substrates
-  (Huawei kom4dc) also set
-  `spec.values.cilium.clustermesh.apiserver.service.lbIpam.enabled: true` so
-  Cilium LB-IPAM allocates the ExternalIP from a per-region control-plane-node pool.
+- `spec.values.cilium.cluster.name` — peer name, from `CLUSTER_MESH_NAME`
+- `spec.values.cilium.cluster.id` — peer ID (1..255, unique per mesh), from `CLUSTER_MESH_ID`
+
+The mesh itself comes from Git (NET-131): ConfigMap
+`flux-system/cilium-mesh-values`
+(`clusters/_template/sovereign-tls/cilium-mesh-values.yaml`), which the slot
+reads through `spec.valuesFrom`. The slot sets no `clustermesh` key inline,
+because inline values override `valuesFrom`. First boot sets three keys only
+on a Sovereign with more than one region: `CILIUM_MESH_ENABLED`,
+`CILIUM_MESH_PEERS_JSON` (one item per other region, `{name, port, ips}`,
+from the provider module's network registry) and `CILIUM_MESH_AUTH_MODE`.
+Every mesh certificate comes from the cert-manager ClusterIssuer
+`sovereign-mesh-ca`; KVStoreMesh dials each peer at the host alias
+`<name>.mesh.cilium.io` of its `ips`, on the peer's `clustermesh-proxy` host
+port. **Never** a `NodePort` (forbidden platform-wide; see
+[`docs/SECURITY.md`](../../docs/SECURITY.md) §854). catalyst-api only reads
+the mesh (`CATALYST_CLUSTERMESH_MODE=observe`).
 
 The cluster.id allocation across the OpenOva fleet is tracked in
 [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md) §8.7 (ClusterMesh ID

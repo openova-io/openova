@@ -191,29 +191,6 @@ spec:
     disableWait: true
     remediation:
       retries: 3
-  # #4765 — suppress the clustermesh-apiserver Service NodePort. The Service
-  # is type=LoadBalancer (rides the sovereign-vip VIP on :2379), but Kubernetes
-  # auto-allocates a NodePort for EVERY LoadBalancer Service unless told not to
-  # (that is the `…mesh.cilium.io:30868` NodePort the pre-#4765 dial fell back
-  # to). The upstream cilium 1.19.3 clustermesh-apiserver Service template does
-  # NOT expose allocateLoadBalancerNodePorts, so patch it here via a
-  # postRenderer. NodePorts are ABSOLUTELY FORBIDDEN (founder 2026-07-03).
-  postRenderers:
-    - kustomize:
-        patches:
-          - target:
-              version: v1
-              kind: Service
-              name: clustermesh-apiserver
-              namespace: kube-system
-            patch: |
-              apiVersion: v1
-              kind: Service
-              metadata:
-                name: clustermesh-apiserver
-                namespace: kube-system
-              spec:
-                allocateLoadBalancerNodePorts: false
   values:
     cilium:
       # Each region's k3s is a cluster of its own, so each region's Cilium
@@ -336,13 +313,10 @@ spec:
       # bp-cilium 1.4.9's templates/sovereign-vip-lb-ipam-pool.yaml renders a
       # SINGLE CiliumLoadBalancerIPPool `sovereign-vip` (no serviceSelector)
       # when enabled. Every type=LoadBalancer Service that must ride the
-      # shared Sovereign EIP — clustermesh-apiserver (:2379), powerdns anycast
-      # (:53) — co-locates on this one /32 via the
-      # `lbipam.cilium.io/sharing-key: sovereign-vip` annotation. This REPLACES
-      # the pre-#4765 TWO pools (clustermesh-apiserver + sovereign-gateway),
-      # which claimed the SAME CP-node /32 → the second went Conflicting=True →
-      # the clustermesh Service never got its VIP → forbidden NodePort fallback
-      # (hw224 `…mesh.cilium.io:30868`). One pool + one CIDR = no overlap.
+      # shared Sovereign EIP (powerdns anycast, :53) co-locates on this one /32
+      # via the `lbipam.cilium.io/sharing-key: sovereign-vip` annotation. The
+      # mesh API server's Service is ClusterIP since NET-131 and takes no
+      # address from this pool. One pool + one CIDR = no overlap.
       #   no-CCM Huawei cloud-init: CILIUM_LB_IPAM_ENABLED=true +
       #     CILIUM_LB_IPAM_CIDRS=<this-region-cp-public-ipv4>/32.
       #   Hetzner leaves both unset → pool CR not rendered → hcloud-ccm
@@ -358,9 +332,10 @@ spec:
       # EIP is the CP-node IP (1:1 NAT) AND the CP node runs k3s' own etcd on
       # host :2379 → <EIP>:2379 lands on k3s etcd, never Cilium's
       # clustermesh-apiserver (proven live hw225, #4784). hostPort MUST equal
-      # catalyst-api CLUSTERMESH_APISERVER_DIAL_PORT + infra
-      # clustermesh_proxy_port (SG rule). Hetzner leaves it disabled
-      # (hcloud-ccm LB IP has no k3s-etcd host collision → canonical :2379).
+      # the port of the region's meshEndpoint in the provider module's
+      # network registry (infra clustermesh_proxy_port, SG rule), which is
+      # the port every peer item of the mesh layer names (NET-131,
+      # clusters/_template/sovereign-tls/cilium-mesh-values.yaml).
       clustermeshProxy:
         enabled: ${CILIUM_CLUSTERMESH_PROXY_ENABLED:=false}
         hostPort: ${CILIUM_CLUSTERMESH_PROXY_PORT:=12379}
@@ -372,135 +347,26 @@ spec:
       # and Service-of-type-global traffic between Sovereign peer clusters.
       #
       # cluster.name + cluster.id are PER-SOVEREIGN anchors; per
-      # docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), they MUST come
-      # from the Flux Kustomization's postBuild.substitute block — which
-      # in turn flows from infra/hetzner/cloudinit-control-plane.tftpl
-      # (CLUSTER_MESH_NAME, CLUSTER_MESH_ID) and ultimately from the
-      # operator-supplied request.cluster_mesh_name + cluster_mesh_id at
-      # provision time. Mesh registry: docs/CLUSTERMESH-CLUSTER-IDS.md
-      # tracks the cluster.id allocation across the OpenOva fleet.
+      # docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), they come from the
+      # substitutes CLUSTER_MESH_NAME and CLUSTER_MESH_ID, which first boot
+      # writes into ConfigMap sovereign-variables; the provider module
+      # records the same values in its network registry (clusterName,
+      # clusterID).
       #
-      # Cross-region reachability (#4765 — ZERO NodePorts, ever): peers
-      # reach the clustermesh-apiserver etcd (:2379) over the DIRECT
-      # LoadBalancer path — never a NodePort. On no-CCM Huawei the single
-      # `sovereign-vip` LB-IPAM pool (cilium.lbIpam above) hands the
-      # clustermesh-apiserver Service the shared Sovereign EIP via the
-      # `lbipam.cilium.io/sharing-key: sovereign-vip` annotation, and the
-      # #4784 `clustermeshProxy` hostNetwork shim (hostPort :12379) fronts
-      # the etcd where <EIP>:2379 would otherwise collide with the CP
-      # node's own k3s etcd. On Hetzner hcloud-ccm allocates a public-IPv4
-      # LB per peer region. The retired pre-#4765 `node:32379` NodePort
-      # exposure is FORBIDDEN and no longer rendered.
+      # NET-131 — the mesh itself (cilium.clustermesh) is NOT set here. It is
+      # the mesh layer, ConfigMap flux-system/cilium-mesh-values
+      # (clusters/_template/sovereign-tls/cilium-mesh-values.yaml), read by
+      # spec.valuesFrom below. Inline values override valuesFrom, so no
+      # clustermesh key may come back here. The chart default is
+      # useAPIServer: false; a single-region Sovereign stays at it.
       #
       # A Sovereign that does NOT join a mesh leaves CLUSTER_MESH_NAME
       # empty (Flux envsubst rule: ${VAR:=default} -> "default" when
       # unset/empty). The cilium subchart accepts an empty cluster.name
-      # provided cluster.id stays 0; the clustermesh-apiserver Pod still
-      # runs but no peer connects (single-cluster no-op).
+      # provided cluster.id stays 0.
       cluster:
         name: ${CLUSTER_MESH_NAME:=}
         id: ${CLUSTER_MESH_ID:=0}
-      clustermesh:
-        useAPIServer: true
-        apiserver:
-          # #4765 follow-up (hw224 live, 2026-07-05): cilium 1.19.3 defaults
-          # tls.authMode=migration, which mounts `etcd-users-config` from
-          # ConfigMap `clustermesh-remote-users` — a CM only rendered when
-          # helm itself manages the mesh peer list (clustermesh.config.enabled).
-          # Catalyst establishes the mesh EXTERNALLY (catalyst-api
-          # AutoEstablishClusterMesh distributes CA-signed client certs), so
-          # that CM never exists and the 1.4.9 roll wedged BOTH hw224 regions'
-          # apiserver pods Init:0/1 on FailedMount -> mesh down. legacy =
-          # plain CA-signed client-cert etcd auth, no users CM, matching the
-          # external establish flow exactly.
-          tls:
-            authMode: legacy
-          service:
-            # #4765 (founder 2026-07-03, "FUCK THE NODEPORTS!!!"): the
-            # clustermesh-apiserver Service is LoadBalancer ALWAYS — NodePort
-            # is ABSOLUTELY FORBIDDEN (no `type: NodePort`, no `nodePort:`
-            # field, no operator escape hatch). The former
-            # ${CLUSTERMESH_SERVICE_TYPE}/${CLUSTERMESH_NODE_PORT} substitutes
-            # and the per-service `lbIpam` block are RETIRED here.
-            #
-            # On no-CCM Huawei the single sovereign-vip LB-IPAM pool
-            # (cilium.lbIpam below) hands this Service the shared EIP; on
-            # Hetzner hcloud-ccm allocates a public-IPv4 LB per peer region.
-            # AutoEstablishClusterMesh (handler/clustermesh.go) hard-fails on
-            # type != LoadBalancer and reads the LB ingress IP for the peer
-            # endpoint (dialing VIP:2379 — never a NodePort). Cilium WG node
-            # encryption secures the LB→node→pod path end-to-end.
-            type: LoadBalancer
-            # Hetzner CCM requires location OR network-zone annotation
-            # to allocate the LB. ${HCLOUD_LB_LOCATION} flows from the
-            # bootstrap-kit Kustomization substitute, set by the
-            # cloud-init template for EVERY region (primary CP renders
-            # var.region; secondary CPs render each.value.cloudRegion).
-            # No default fallback: a missing substitute is a tofu
-            # rendering bug, not a runtime fallback opportunity. The
-            # previous `:=hel1` default silently masked the 2026-05-16
-            # multi-region rendering regression (t114-omani-works
-            # primary=hel1 — fallback APPEARED correct but every
-            # secondary also rendered hel1; an explicit empty render
-            # would have failed cilium chart admission and surfaced
-            # the bug at provision time instead of at clustermesh-
-            # apiserver LB allocation time).
-            annotations:
-              # #4765 — ride the ONE shared Sovereign EIP served by the
-              # sovereign-vip LB-IPAM pool (no serviceSelector). Distinct L4
-              # port (:2379) makes the share with powerdns :53 collision-free.
-              # Load-bearing on no-CCM Huawei; inert on Hetzner (LB-IPAM
-              # disabled → hcloud-ccm reads its own annotations below).
-              lbipam.cilium.io/sharing-key: sovereign-vip
-              # #4765 residue (live-proven hw255, 2026-07-15): the sharing-key
-              # alone is NOT sufficient across namespaces — Cilium LB-IPAM
-              # (≥1.16) only co-locates two Services on one VIP when BOTH carry
-              # `lbipam.cilium.io/sharing-cross-namespace` allowing the peer's
-              # namespace (docs.cilium.io lb-ipam). Without this, THIS Service
-              # (kube-system) takes the single sovereign-vip /32 and
-              # powerdns-anycast (ns powerdns, :53) starves forever:
-              # IPAMRequestSatisfied=False reason=out_of_ips, EXTERNAL-IP
-              # <pending>. Explicit peer namespace, never "*", so tenant/Org
-              # LB Services can never hijack the sovereign EIP by annotation.
-              lbipam.cilium.io/sharing-cross-namespace: "powerdns"
-              load-balancer.hetzner.cloud/location: "${HCLOUD_LB_LOCATION}"
-              load-balancer.hetzner.cloud/type: "lb11"
-              # use-private-ip: false — LB→backend connection transits
-              # the PUBLIC IP. PR #1537 had set this to "true" attempting
-              # to bypass the firewall NodePort block; that approach was
-              # NOT viable because the per-region Hetzner LB has no
-              # private-network attachment by default. CCM rejected:
-              #     "ReconcileHCLBTargets: use private ip: missing network id"
-              # → LB never allocated → clustermesh apiserver Service
-              # stayed `<pending>` → clustermesh orchestrator waited 5min
-              # for LB IP then bailed with empty peerEntries.
-              #
-              # PR #1538's canonical fix opens TCP 30000-32767 in the
-              # Hetzner firewall so the public-IP LB health checks pass.
-              # This file reverts to use-private-ip=false to align with
-              # that approach. Caught on t130 (30463cd0a5a931be, 2026-05-16).
-              load-balancer.hetzner.cloud/use-private-ip: "false"
-              # 2026-05-16: per-region LB name suffix. Without
-              # ${SOVEREIGN_REGION_KEY} interpolated, all 3 regions'
-              # clustermesh-apiserver Services adopted the FIRST LB
-              # CCM-created (Hetzner LBs are unique by name; second
-              # creation just reuses the first). Caught on t121
-              # (48d8fe77...): primary + nbg1 both reported external_ip
-              # 167.233.14.208 (nbg1 LB), sin stayed <pending>.
-              load-balancer.hetzner.cloud/name: "${SOVEREIGN_FQDN_SLUG:=catalyst}-${SOVEREIGN_REGION_KEY:=primary}-clustermesh"
-              # #4765 — the sharing-key annotation above co-locates THIS
-              # Service on the single sovereign-vip pool CIDR (the CP-node
-              # EIP). On no-CCM Huawei that EIP is a 1:1 NAT, but the remote
-              # peer reaches the clustermesh VIP over the WG-encrypted node
-              # path (NOT via the NAT), so 2379-on-the-VIP is served by
-              # Cilium's kube-proxy-replacement LB frontend — no NodePort.
-              # The gateway rides its OWN §854-clean path (gateway-api
-              # hostNetwork, node:443/:80 direct — see gatewayAPI.hostNetwork
-              # below + infra/providers/huawei/main.tf elb_primary members),
-              # so it does NOT need its own LB-IPAM pool; the pre-#4765
-              # cilium.gateway.lbIpam block + CILIUM_GATEWAY_LB_IPAM_*
-              # substitutes are RETIRED (a second pool on the same CIDR was
-              # the Conflicting=True defect #4765 eradicated).
 
       # ── #4706 — gateway-api hostNetwork, PER-PROVIDER ──────────────────
       # cilium 1.19.3 (bp-cilium 1.4.8) fixed the 1.16.x hostNetwork bind
@@ -645,6 +511,15 @@ spec:
       name: cloud-credentials
       valuesKey: huawei-region
       targetPath: catalystOverlay.vpcPodcidrRouteReconciler.huaweiRegion
+      optional: true
+    # NET-131 — the mesh layer (cilium.clustermesh), the whole document under
+    # values.yaml of ConfigMap flux-system/cilium-mesh-values
+    # (clusters/_template/sovereign-tls/cilium-mesh-values.yaml). optional:
+    # until the Kustomization sovereign-tls applies it, the release installs
+    # with the chart default, mesh off.
+    - kind: ConfigMap
+      name: cilium-mesh-values
+      valuesKey: values.yaml
       optional: true
 ---
 # ─── Per-Sovereign Gateway API resources (issue #387) ────────────────────

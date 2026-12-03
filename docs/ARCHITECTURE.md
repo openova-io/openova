@@ -1281,30 +1281,32 @@ This subsection is the source of truth for ClusterMesh peer identity across the 
 
 #### §8.7.1 The chart shape
 
-The default `values.yaml` of the `bp-cilium` umbrella chart at `platform/cilium/chart/` has no ClusterMesh block. The ClusterMesh values are set by the bootstrap-kit slot `clusters/_template/bootstrap-kit/01-cilium.yaml`.
+The default `values.yaml` of the `bp-cilium` umbrella chart at `platform/cilium/chart/` keeps ClusterMesh off (`clustermesh.useAPIServer: false`) and gives the mesh API server a `ClusterIP` Service. The bootstrap-kit slot `clusters/_template/bootstrap-kit/01-cilium.yaml` sets the peer identity, `cilium.cluster.name` and `cilium.cluster.id`, from the substitutes `CLUSTER_MESH_NAME` and `CLUSTER_MESH_ID`, and no `clustermesh` key: inline values override `valuesFrom`.
 
-When a Sovereign joins a mesh, its overlay merges these values on top of the chart defaults:
+The mesh comes from Git (NET-131): ConfigMap `flux-system/cilium-mesh-values` (`clusters/_template/sovereign-tls/cilium-mesh-values.yaml`), which the slot reads through `valuesFrom`:
 
 ```yaml
-values:
+values.yaml: |
   cilium:
-    cluster:
-      name: <one of the names in §8.7.3 below>
-      id:   <matching id>
     clustermesh:
-      useAPIServer: true
+      useAPIServer: ${CILIUM_MESH_ENABLED:=false}
+      config:
+        enabled: ${CILIUM_MESH_ENABLED:=false}
+        domain: mesh.cilium.io
+        clusters: ${CILIUM_MESH_PEERS_JSON:=[]}   # [{name, port, ips}] of the other regions
       apiserver:
+        kvstoremesh: {enabled: true}
+        tls:
+          authMode: ${CILIUM_MESH_AUTH_MODE:=migration}
+          auto: {enabled: true, method: certmanager, certManagerIssuerRef: {group: cert-manager.io, kind: ClusterIssuer, name: sovereign-mesh-ca}}
         service:
-          # LoadBalancer via Cilium LB-IPAM (shared-EIP / VIP) — the
-          # canonical direct-gateway path (§8.1). NodePort is ABSOLUTELY
-          # FORBIDDEN, including for on-prem or quota-constrained providers;
-          # use LB-IPAM or a hostPort-direct stand-in instead.
-          type: LoadBalancer
+          type: ClusterIP
+          externalTrafficPolicy: null   # the API server refuses one on a ClusterIP Service
 ```
 
-> **Note on Service type.** The ClusterMesh apiserver is exposed as a **`LoadBalancer`** Service allocated by Cilium LB-IPAM (shared-EIP / VIP) on every provider — see §8.1 for the canonical multi-region invariants. **NodePort is ABSOLUTELY FORBIDDEN** (no exceptions, including on-prem or quota-constrained projects); where a provider lacks a cloud LB, use LB-IPAM or a hostPort-direct stand-in on the hostNetwork cilium-envoy pods, never a nodePort.
+First boot sets the three keys only on a Sovereign with more than one region, from the provider module's network registry; a single-region Sovereign keeps the mesh off. **NodePort is ABSOLUTELY FORBIDDEN** (no exceptions): peers never reach a node port.
 
-On the reference provider the apiserver `LoadBalancer` listens on port `2379` of the shared address `sovereign-vip`. Peers do not dial 2379: on the control-plane node that host port belongs to the etcd of k3s, so peers dial host port 12379 of the DaemonSet `clustermesh-proxy` (ADR-0026). The security group of the reference provider opens 12379 only to the Sovereign's own public addresses and to the node and pod ranges of its regions, and has no rule for 2379 (`infra/providers/huawei/main.tf`). Security groups are one of the means of separation of ADR-0019 point 3.
+The mesh API server listens on port `2379` of its `ClusterIP` Service. Peers do not dial 2379: on the control-plane node that host port belongs to the etcd of k3s, so peers dial host port 12379 of the DaemonSet `clustermesh-proxy` (ADR-0026). The security group of the reference provider opens 12379 only to the Sovereign's own public addresses and to the node and pod ranges of its regions, and has no rule for 2379 (`infra/providers/huawei/main.tf`). Security groups are one of the means of separation of ADR-0019 point 3.
 
 #### §8.7.2 Convention: cluster.name format
 

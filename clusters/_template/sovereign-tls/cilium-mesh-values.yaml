@@ -1,0 +1,70 @@
+# NET-131 — the mesh layer: the Cilium ClusterMesh values of this region, from Git.
+#
+# The HelmRelease flux-system/bp-cilium (bootstrap-kit slot 01) reads this
+# ConfigMap through spec.valuesFrom with optional: true. The slot's inline
+# values hold no clustermesh key, because in a HelmRelease the inline values
+# override valuesFrom: this document is the one writer of cilium.clustermesh.
+#
+# It lives in the Flux Kustomization sovereign-tls, which also holds a
+# cert-manager Certificate. Flux applies that Kustomization as one dry-run, so
+# this ConfigMap cannot reach the cluster before cert-manager's kinds exist,
+# and the mesh certificates below can be issued once it does.
+#
+# Three substitution keys, from ConfigMap flux-system/sovereign-variables,
+# which first boot writes (infra/providers/_shared/cloudinit-control-plane.tftpl).
+# The template sets them only on a Sovereign with more than one region; a
+# single-region Sovereign sets none and gets the defaults here, mesh off:
+#   CILIUM_MESH_ENABLED     "true" or "false". Turns the mesh API server and
+#                           the peer configuration on.
+#   CILIUM_MESH_PEERS_JSON  JSON array, one item per other region of the
+#                           Sovereign: {"name": <cluster name>, "port":
+#                           <mesh endpoint port>, "ips": [<mesh endpoint
+#                           addresses>]}, from the provider module's network
+#                           registry. No item carries tls: every peer uses the
+#                           shared authority. The chart writes the host alias
+#                           <name>.mesh.cilium.io from ips; an item without ips
+#                           fails the render (templates/clustermesh-proxy-daemonset.yaml).
+#   CILIUM_MESH_AUTH_MODE   migration or cluster. migration until NET-132.
+#
+# Every mesh certificate comes from the cert-manager ClusterIssuer
+# sovereign-mesh-ca (contract: one root per Sovereign, held in OpenBao). The
+# mesh API server's Service is ClusterIP: peers dial the region's mesh
+# endpoint, the host port of the chart's clustermesh-proxy, which forwards to
+# this Service on port 2379. Never a node port. The Service carries no
+# externalTrafficPolicy (null removes the upstream default Cluster): the API
+# server refuses one on a ClusterIP Service.
+#
+# The label reconcile.fluxcd.io/watch: Enabled makes helm-controller (Flux
+# 2.8, CTL-620) upgrade the release as soon as this ConfigMap changes, not at
+# the release's next interval (15 minutes).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cilium-mesh-values
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    cilium:
+      clustermesh:
+        useAPIServer: ${CILIUM_MESH_ENABLED:=false}
+        config:
+          enabled: ${CILIUM_MESH_ENABLED:=false}
+          domain: mesh.cilium.io
+          clusters: ${CILIUM_MESH_PEERS_JSON:=[]}
+        apiserver:
+          kvstoremesh:
+            enabled: true
+          tls:
+            authMode: ${CILIUM_MESH_AUTH_MODE:=migration}
+            auto:
+              enabled: true
+              method: certmanager
+              certManagerIssuerRef:
+                group: cert-manager.io
+                kind: ClusterIssuer
+                name: sovereign-mesh-ca
+          service:
+            type: ClusterIP
+            externalTrafficPolicy: null

@@ -25,7 +25,7 @@ catalystBlueprint:
 # Catalyst-curated Cilium values per platform/cilium/README.md.
 #
 # Defaults assume a Catalyst Sovereign on bare-metal/VM Kubernetes (k3s on
-# Hetzner is the canonical target). Cilium replaces both flannel and
+# the provider pack's machines). Cilium replaces both flannel and
 # kube-proxy; k3s must be started with --flannel-backend=none and
 # --disable-network-policy.
 
@@ -35,7 +35,7 @@ cilium:
   # the BPF masquerade datapath without NodePort enabled, and Cilium only
   # auto-enables NodePort when kubeProxyReplacement is true:
   #   "BPF masquerade requires NodePort (--enable-node-port=\"true\")"
-  # The Sovereign cloud-init pre-Flux Cilium install (infra/hetzner/
+  # The Sovereign cloud-init pre-Flux Cilium install (infra/providers/_shared/
   # cloudinit-control-plane.tftpl `/var/lib/catalyst/cilium-values.yaml`)
   # already uses kubeProxyReplacement: true, so this aligns the Flux HR
   # overlay with the pre-Flux bootstrap. Symptom when divergent: CP
@@ -148,6 +148,39 @@ cilium:
   routingMode: native
   autoDirectNodeRoutes: true
 
+  # ClusterMesh — off by default (NET-131). A Sovereign turns it on only
+  # through the mesh layer: ConfigMap flux-system/cilium-mesh-values
+  # (clusters/_template/sovereign-tls/cilium-mesh-values.yaml), which the
+  # bootstrap-kit slot 01 reads through spec.valuesFrom. That layer names the
+  # peers, KVStoreMesh and the cert-manager issuer of every mesh certificate.
+  # The Service of the mesh API server is ClusterIP whenever the server runs:
+  # peers reach it through the clustermesh-proxy host port below, never a
+  # node port (the upstream default type is NodePort). externalTrafficPolicy
+  # is removed (null): the upstream chart writes its default Cluster, and the
+  # API server refuses a ClusterIP Service that carries one ("may only be set
+  # for externally-accessible services").
+  clustermesh:
+    useAPIServer: false
+    apiserver:
+      service:
+        type: ClusterIP
+        externalTrafficPolicy: null
+
+  # clustermesh-proxy (templates/clustermesh-proxy-daemonset.yaml): a
+  # hostNetwork socket on hostPort that forwards to Service
+  # clustermesh-apiserver port 2379. Off by default; a provider pack whose
+  # mesh endpoint is the host port turns it on through the slot substitute
+  # CILIUM_CLUSTERMESH_PROXY_ENABLED. hostPort equals the port of the
+  # region's meshEndpoint in the provider module's network registry. The
+  # image is pulled through the platform registry mirror harbor.openova.io
+  # (the same proxy path as the other images of this chart, which the
+  # cutover's registry pivot moves to the Sovereign's own registry), never
+  # by a bare public name.
+  clustermeshProxy:
+    enabled: false
+    hostPort: 12379
+    image: harbor.openova.io/proxy-dockerhub/alpine/socat:1.8.0.0
+
   # Hubble — network observability (L3/L4/L7 flows, DNS, drop, http metrics).
   #
   # DEFAULT OFF per docs/BLUEPRINT-AUTHORING.md §11.2 (Observability toggles
@@ -204,8 +237,8 @@ cilium:
     # auto-creates a `cilium-gateway-<name>` Service of type=LoadBalancer,
     # envoy binds its normal UNPRIVILEGED proxy port inside the pod, and
     # the LoadBalancer Service owns the public :443/:80 contract. The LB
-    # ExternalIP is materialised by hcloud-ccm (Hetzner) or a
-    # CiliumLoadBalancerIPPool (Huawei, no-CCM — see gateway-lb-ipam-pool.yaml).
+    # ExternalIP is materialised by the provider's cloud controller manager
+    # or, without one, by a CiliumLoadBalancerIPPool.
     #
     # Why hostNetwork MUST stay off: with hostNetwork ON, cilium-agent's
     # BPF socket-LB program intercepts envoy's bind() on privileged ports
@@ -222,19 +255,20 @@ cilium:
     # #4706 — PER-PROVIDER with the cilium 1.16.5 → 1.19.3 bump. The bind
     # rejection above was a 1.16.x gateway-api-hostNetwork bug (cilium-envoy
     # NACK'd "cannot bind 0.0.0.0:80"); 1.19 graduated hostNetwork out of
-    # beta and fixes it, so envoy CAN bind node:443/:80 directly. On the
-    # no-CCM Huawei provider this is the ONLY §854-clean gateway path: the
-    # LoadBalancer VIP can't route through Huawei's 1:1-NAT'd EIP (hw208)
-    # and nodePorts are forbidden — so the Huawei ELB targets
+    # beta and fixes it, so envoy CAN bind node:443/:80 directly. On a
+    # provider without a cloud controller manager this is the ONLY
+    # §854-clean gateway path: the LoadBalancer VIP can't route through a
+    # public address that is translated one to one to the node (hw208) and
+    # nodePorts are forbidden — so the provider's load balancer targets
     # node-IP:443/:80 (a direct host bind, NOT a nodePort). Companion: the
     # gateway-elb member reconciler + tofu members target :443/:80.
     #
-    # DEFAULT stays FALSE: on Hetzner the front door IS the hcloud-ccm-
-    # materialised LoadBalancer Service — flipping hostNetwork there would
-    # drop the CCM LB and break the Hetzner gateway. The bootstrap-kit
-    # slot-01 HR wires this per-provider via the
-    # CILIUM_GATEWAY_HOSTNETWORK_ENABLED substitute (huawei cloud-init sets
-    # "true"; hetzner leaves it unset → default false).
+    # DEFAULT stays FALSE: where the front door IS a LoadBalancer Service
+    # materialised by the provider's cloud controller manager, flipping
+    # hostNetwork would drop that load balancer and break the gateway. The
+    # bootstrap-kit slot-01 HR wires this per provider pack via the
+    # CILIUM_GATEWAY_HOSTNETWORK_ENABLED substitute (a pack whose gateway
+    # binds the host ports sets "true"; the others leave it unset → false).
     hostNetwork:
       enabled: false
 
@@ -250,7 +284,7 @@ cilium:
     #      caps at exec unless told to keep NET_BIND_SERVICE; without it the
     #      container cap alone still yields "cannot bind '0.0.0.0:80':
     #      Permission denied" (observed live).
-    # Inert on Hetzner (hostNetwork off → no privileged host bind attempted).
+    # Inert where hostNetwork is off (no privileged host bind attempted).
     securityContext:
       capabilities:
         envoy:
@@ -261,7 +295,7 @@ cilium:
 
   # L2 LoadBalancer announcements (alternative to MetalLB for bare-metal)
   l2announcements:
-    enabled: false  # Catalyst uses Hetzner LB on cloud Sovereigns; flip true for bare-metal
+    enabled: false  # Catalyst uses the provider's load balancer on cloud Sovereigns; flip true for bare-metal
 
   # Operator HA — single replica is fine for solo, bump to 2-3 for HA
   operator:
