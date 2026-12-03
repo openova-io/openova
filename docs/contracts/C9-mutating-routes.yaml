@@ -142,9 +142,9 @@ routes:
   - {component: catalyst-api, method: PUT, path: "/api/v1/sovereigns/{id}/keycloak/groups/{groupId}", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/marketplace", today: G-no-reader, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-220, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/rbac/assign", today: C, writeClass: git, operation: "", disposition: migrate, batch: C, package: CTL-210, done: false}
-  - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/schedules", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: false}
-  - {component: catalyst-api, method: DELETE, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: false}
-  - {component: catalyst-api, method: PATCH, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: false}
+  - {component: catalyst-api, method: POST, path: "/api/v1/sovereigns/{id}/schedules", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: true}
+  - {component: catalyst-api, method: DELETE, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: true}
+  - {component: catalyst-api, method: PATCH, path: "/api/v1/sovereigns/{id}/schedules/{ns}/{name}", today: K, writeClass: git, operation: "", disposition: migrate, batch: D, package: CTL-224, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/sshkey/generate", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/subdomains/check", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/catalyst/v1/apps/instances", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
