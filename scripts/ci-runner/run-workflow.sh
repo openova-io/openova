@@ -30,9 +30,18 @@ case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workfl
 drops="$(awk -v wf="$wf" '$1 == wf {print}' "$here/step-drop.txt")"
 jdrops=""
 if [ "$EVENT" != pull_request ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print $2}' "$here/job-drop-push.txt")"; fi
-if [ -n "$drops" ] || [ -n "$jdrops" ] || [ "$EVENT" != pull_request ]; then
+maps="$(awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$here/uses-map.txt" | while read -r from to; do
+  grep -q -F "uses: $from" "$file" && echo "$from $to"
+done || true)"
+if [ -n "$drops" ] || [ -n "$jdrops" ] || [ -n "$maps" ] || [ "$EVENT" != pull_request ]; then
   mkdir -p "$run/variants"
   cp "$file" "$run/variants/$wf"
+  if [ -n "$maps" ]; then
+    printf '%s\n' "$maps" | while read -r from to; do
+      F="$from" T="$to" yq -i '(.jobs[].steps[]? | select(.uses == strenv(F)) | .uses) = strenv(T)' "$run/variants/$wf"
+      echo "run-workflow: $wf runs $to where it names $from (uses-map.txt)"
+    done
+  fi
   if [ -n "$drops" ]; then
     printf '%s\n' "$drops" | while read -r _ job match; do
       J="$job" M="$match" yq -i 'del(.jobs[strenv(J)].steps[] | select(.uses == strenv(M) or .name == strenv(M)))' "$run/variants/$wf"

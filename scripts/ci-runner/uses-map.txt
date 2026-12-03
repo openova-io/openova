@@ -1,0 +1,6 @@
+# Actions the runner replaces in every workflow it runs, one per line: <action> <replacement>.
+# act's artifact server (act v0.2.98) answers actions/upload-artifact@v4 and not @v7, whose
+# CreateArtifact request fails with "Unexpected end of JSON input" (measured: the release of
+# bp-flux, 3 December). The repository's @v7 steps use the inputs name, path, retention-days
+# and if-no-files-found only, which @v4 has with the same meaning.
+actions/upload-artifact@v7 actions/upload-artifact@v4

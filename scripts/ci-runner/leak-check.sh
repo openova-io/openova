@@ -22,6 +22,7 @@ trap 'rm -rf "$tmp"' EXIT
 awk -F'\t' -v wf="$wf" '$1 == wf {print $5}' "$run/results.tsv" 2> /dev/null >> "$tmp/files"
 for f in "$work/act-$stem.jsonl" "$run/out-$stem.txt"; do [ -f "$f" ] && echo "$f" >> "$tmp/files"; done
 [ -d "$run/artifacts/$stem" ] && find "$run/artifacts/$stem" -type f >> "$tmp/files"
+sort -u -o "$tmp/files" "$tmp/files"
 
 hits=0
 for pair in "$@"; do
@@ -35,6 +36,13 @@ for pair in "$@"; do
     *) if [ "$(wc -l < "$src")" -gt 1 ]; then grep -v -e '^-----' "$src" | awk 'length >= 16' > "$tmp/pat"; else cat "$src" > "$tmp/pat"; fi ;;
   esac
   printf '\n' >> "$tmp/pat"
+  # An empty line would be a pattern that matches every file.
+  sed -i '/^$/d' "$tmp/pat"
+  if [ ! -s "$tmp/pat" ]; then
+    echo "LEAK-CHECK FAILED: no pattern could be made from the secret $name of $wf"
+    hits=$((hits + 1))
+    continue
+  fi
   while read -r f; do
     [ -f "$f" ] || continue
     case "$f" in

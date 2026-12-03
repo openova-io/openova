@@ -1,5 +1,6 @@
 #!/bin/sh
 # run-push.sh <commit on main> [workflow file ...]
+# run-push.sh -dispatch <workflow file> [input=value ...]
 #
 # Push mode: runs the workflows of .github/workflows that GitHub ran on a push of one commit
 # to main, under act, on this machine, as the release workflows of the repository. GitHub
@@ -14,6 +15,10 @@
 #      workflow_dispatch on main's head, and a release commit on main without [skip ci] as a
 #      push of that commit: the follow-ons GitHub started, the runner starts in turn;
 #   4. stops at the first workflow that fails, and says what the chain had done.
+# A commit whose message holds [skip ci] (or [ci skip], [no ci], [skip actions], [actions skip])
+# starts no workflow, as on GitHub. With -dispatch the chain starts with that workflow as a
+# workflow_dispatch on main's head (what `gh workflow run <workflow> --ref main -f ...` started):
+# the way the pipeline releases a chart of main again (blueprint=<name> tree=<platform|products>).
 # One release chain at a time on this machine (/var/lib/ci/push.lock). Logs go to
 # /var/lib/ci/push/<commit>/ (one log per job, results.tsv) and the run folders below it.
 # Commit statuses are not written for main's commits.
@@ -29,10 +34,16 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 HEADER_FILE=/root/.config/ownci/auth.header
 DRY="${OWNCI_PUSH_DRY:-0}"
-first="${1:?usage: run-push.sh <commit on main> [workflow file ...]}"
+first="${1:?usage: run-push.sh <commit on main> [workflow file ...] | -dispatch <workflow file> [input=value ...]}"
 shift
 only="$*"
+if [ "$first" = -dispatch ]; then
+  only=""
+fi
 
+# A systemd unit starts this without HOME, and act refuses to run without one.
+HOME="${HOME:-/root}"
+export HOME
 log() { printf '%s run-push: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
 
@@ -58,15 +69,18 @@ fetch_main() {
 
 fetch_main
 api "repos/$REPO" > "$CI/push/repo.json"
-start="$(git -C "$CI/repo.git" rev-parse --verify "$first^{commit}")"
-git -C "$CI/repo.git" merge-base --is-ancestor "$start" refs/heads/main || {
-  log "$start is not on main"
-  exit 1
-}
-
 chain="$(mktemp)"
 trap 'rm -f "$chain"' EXIT
-echo "push $start" > "$chain"
+if [ "$first" = -dispatch ]; then
+  echo "dispatch $*" > "$chain"
+else
+  start="$(git -C "$CI/repo.git" rev-parse --verify "$first^{commit}")"
+  git -C "$CI/repo.git" merge-base --is-ancestor "$start" refs/heads/main || {
+    log "$start is not on main"
+    exit 1
+  }
+  echo "push $start" > "$chain"
+fi
 done_items=0
 failed=""
 
@@ -145,6 +159,40 @@ plan_release() {
   )
 }
 
+# plan_dispatch <run> <inputs json>: what a dispatch of blueprint-release.yaml would publish
+# (dry mode): without a push before it, the chart's version is compared with the registry.
+plan_dispatch() {
+  (
+    cd "$1/src"
+    bp="$(printf '%s' "$2" | jq -r '.blueprint // empty')"
+    tree="$(printf '%s' "$2" | jq -r '.tree // "platform"')"
+    [ -n "$bp" ] || { echo "  no blueprint input: the release set of the last push"; return 0; }
+    cy="$tree/$bp/chart/Chart.yaml"
+    name="$(awk '/^name:/{print $2; exit}' "$cy" | tr -d '"')"
+    cur="$(awk '/^version:/{print $2; exit}' "$cy" | tr -d '"')"
+    t="$(mktemp -d)"
+    mkdir -p "$t/pub" "$t/pkg"
+    if ! helm pull "oci://ghcr.io/openova-io/$name" --version "$cur" --destination "$t/pub" > /dev/null 2>&1; then
+      echo "  $name: the registry does not hold $cur: $cur would be published as it stands"
+    else
+      bash -c '. scripts/lib/helm-dep-repos.sh; add_dep_repos "$0/chart"' "$tree/$bp" > /dev/null 2>&1
+      helm dependency build "$tree/$bp/chart" > /dev/null 2>&1
+      helm package "$tree/$bp/chart" --destination "$t/pkg" > /dev/null 2>&1
+      if python3 scripts/chart-package-diff.py "$t/pub/$name-$cur.tgz" "$t/pkg/$name-$cur.tgz" > "$t/diff" 2>&1; then
+        echo "  $name: the registry holds $cur with the same files: nothing is published"
+      else
+        next="${cur%.*}.$((${cur##*.} + 1))"
+        while helm show chart "oci://ghcr.io/openova-io/$name" --version "$next" > /dev/null 2>&1; do
+          echo "  $name: the registry holds $next already: skipped"
+          next="${next%.*}.$((${next##*.} + 1))"
+        done
+        echo "  $name: the registry holds $cur with other files ($(grep -c . "$t/diff") line(s) of difference): the release writer would publish $next from main"
+      fi
+    fi
+    rm -rf "$t"
+  )
+}
+
 # run_item <kind> <commit or workflow> [inputs]: one item of the chain.
 n=0
 while [ -s "$chain" ]; do
@@ -158,6 +206,13 @@ while [ -s "$chain" ]; do
   main_before="$(git -C "$CI/repo.git" rev-parse refs/heads/main)"
   if [ "$kind" = push ]; then
     sha="$1"
+    case "$(git -C "$CI/repo.git" log -1 --format=%B "$sha")" in
+      *"[skip ci]"* | *"[ci skip]"* | *"[no ci]"* | *"[skip actions]"* | *"[actions skip]"*)
+        log "push of $sha: its message holds [skip ci], so GitHub starts no workflow for it: nothing runs"
+        done_items=$((done_items + 1))
+        continue
+        ;;
+    esac
     before="$(git -C "$CI/repo.git" rev-parse "$sha^1")"
     new_run "$sha" "$n"
     git -C "$run/src" diff --name-only --no-renames "$before" "$sha" > "$run/changed.txt"
@@ -218,10 +273,15 @@ while [ -s "$chain" ]; do
       echo "    not run here: $wf ($reason)${why:+: $why}"
     fi
   done < "$run/selected.txt"
-  awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
+  # The jobs of job-drop-push.txt are not run, so they are not waited for either.
+  awk -F'\t' 'NR == FNR { if ($1 !~ /^#/ && NF >= 2) drop[$1 " " $2] = 1; next }
+    $1 == "run" && !(($2 " " $3) in drop)' FS=' ' "$here/job-drop-push.txt" FS='\t' "$run/selection-all.tsv" > "$run/selection.tsv"
 
   if [ "$DRY" = 1 ]; then
-    if grep -q -x blueprint-release.yaml "$run/workflows.txt"; then
+    if [ "$event" = workflow_dispatch ] && grep -q -x blueprint-release.yaml "$run/workflows.txt"; then
+      echo "  blueprint-release.yaml would publish:"
+      plan_dispatch "$run" "$inputs"
+    elif grep -q -x blueprint-release.yaml "$run/workflows.txt"; then
       echo "  blueprint-release.yaml would publish:"
       plan_release "$run" "$before"
     fi

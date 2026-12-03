@@ -108,7 +108,12 @@ to `main` (the releases) run here, by hand, one chain at a time (`/var/lib/ci/pu
 ```sh
 OWNCI_PUSH_DRY=1 sh scripts/ci-runner/run-push.sh <commit on main>   # what it would run and publish
 sh scripts/ci-runner/run-push.sh <commit on main>                    # the release chain
+sh scripts/ci-runner/run-push.sh -dispatch blueprint-release.yaml blueprint=powerdns tree=platform
 ```
+
+A commit whose message holds `[skip ci]` starts nothing, as on GitHub. `-dispatch` starts the
+chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to release a chart of
+`main` again when its release commit was lost ("Start its release again: gh workflow run ...").
 
 - **Selection.** The paths the commit changed (first parent to it) against each workflow's
   `on.push` branches and paths (`ownci select -event push`). Those named in `push-run.txt` run, in
@@ -137,6 +142,9 @@ sh scripts/ci-runner/run-push.sh <commit on main>                    # the relea
   the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
   the rotated public half and that action, the runner puts them in each push run's checkout and
   says so in the run's output.
+- **Actions replaced (`uses-map.txt`, every mode).** act's artifact server answers
+  `actions/upload-artifact@v4` and not `@v7` ("Unexpected end of JSON input"); the runner runs
+  `@v4` where a workflow names `@v7` (the inputs the repository uses mean the same in both).
 - **Logs.** `/var/lib/ci/push/<commit>/`: one log per job, `results.tsv`, the run folders
   (checkout, event, selection, `out-<workflow>.txt`).
 
