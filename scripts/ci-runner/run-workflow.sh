@@ -192,7 +192,7 @@ play() {
 # first one and the machine has room. A ticket's name sorts by OWNCI_PRIORITY (poll.sh gives
 # branches fix/ 0, others 1, then the pull request's creation time), then the pull request.
 # Light: the 1-minute load under OWNCI_MAX_LOAD (32), more than OWNCI_MIN_FREE_GB (16) GB of
-# memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (2) seconds since
+# memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (20) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
 mkdir -p /var/lib/ci/locks
@@ -272,6 +272,13 @@ room() {
   exec 4>&-
   load="$(awk '{print int($1)}' /proc/loadavg)"
   [ "$load" -lt "$max_load" ] || return 1
+  # A machine being kept free (/var/lib/ci/queue/drain, for a measured install) takes no light
+  # workflow; and no new one while its running job containers (act-*) reach its cores: one
+  # admitted workflow can start a whole matrix at once, before the load shows it (12:31:
+  # load 50 on 16 cores).
+  [ ! -e /var/lib/ci/queue/drain ] || return 1
+  jobs_now="$(docker ps -q --filter name=^act- 2> /dev/null | wc -l)"
+  [ "$jobs_now" -lt "${OWNCI_MAX_JOBS:-$(nproc)}" ] || return 1
   running=0
   for f in /var/lib/ci/queue/running/*; do
     [ -e "$f" ] || continue
@@ -304,7 +311,7 @@ room() {
     [ "$running" -lt "$max_light" ] || return 1
   fi
   last=/var/lib/ci/queue/light.last
-  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge "${OWNCI_LIGHT_GAP:-2}" ] || return 1
+  [ ! -e "$last" ] || [ $(( $(date +%s) - $(stat -c %Y "$last") )) -ge "${OWNCI_LIGHT_GAP:-20}" ] || return 1
   touch "$last"
   return 0
 }

@@ -91,6 +91,10 @@ while read -r m a role; do
       log "machine $m ($a) does not answer"
       continue
     fi
+    if $SSH "root@$a" "test -e /var/lib/ci/queue/drain" < /dev/null 2> /dev/null; then
+      log "machine $m ($a) is kept free (/var/lib/ci/queue/drain): no head goes there"
+      role=drain
+    fi
     if ! $SSH "root@$a" "test -f /var/lib/ci/.installed" < /dev/null 2> /dev/null; then
       log "machine $m ($a) answers, but install.sh has not ended there"
       continue

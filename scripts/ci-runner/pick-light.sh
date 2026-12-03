@@ -6,7 +6,7 @@
 # light workflows of a head spread over the three machines and none sits idle while one waits.
 me="$(hostname)"
 key=/root/.ssh/ownci_workers
-probe='l=$(awk "{print int(\$1 * 100 / $(nproc))}" /proc/loadavg); r=$(ls /var/lib/ci/queue/running 2> /dev/null | wc -l); w=$(ls /var/lib/ci/queue/light 2> /dev/null | wc -l); test -f /var/lib/ci/.installed || l=99999; echo $((l * 1000 + r + w))'
+probe='l=$(awk "{print int(\$1 * 100 / $(nproc))}" /proc/loadavg); j=$(docker ps -q --filter name=^act- 2> /dev/null | wc -l); w=$(ls /var/lib/ci/queue/light 2> /dev/null | wc -l); test -f /var/lib/ci/.installed || l=99999; test -e /var/lib/ci/queue/drain && l=99999; echo $((l * 1000 + j * 10 + w))'
 best="$me"
 bestn="$(sh -c "$probe")"
 [ -s /etc/ownci/machines ] || { echo "$best"; exit 0; }
