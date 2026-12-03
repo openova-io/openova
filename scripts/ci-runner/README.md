@@ -100,6 +100,46 @@ Every job on this machine can reach every file on it (light jobs have the Docker
 jobs run as root), so a secret on the machine is as safe as the code of the pull requests that
 run: only heads of branches of this repository run (`run-pr.sh` refuses a fork).
 
+## Push mode: releasing main (`run-push.sh`)
+
+GitHub Actions is disabled for the organization, so the workflows that GitHub started on a push
+to `main` (the releases) run here, by hand, one chain at a time (`/var/lib/ci/push.lock`):
+
+```sh
+OWNCI_PUSH_DRY=1 sh scripts/ci-runner/run-push.sh <commit on main>   # what it would run and publish
+sh scripts/ci-runner/run-push.sh <commit on main>                    # the release chain
+```
+
+- **Selection.** The paths the commit changed (first parent to it) against each workflow's
+  `on.push` branches and paths (`ownci select -event push`). Those named in `push-run.txt` run, in
+  that order: `blueprint-release.yaml`, then the image builds with their deploy jobs. Every other
+  selected workflow is listed with its reason; a workflow that writes nothing (a check) is not
+  run in push mode.
+- **The run.** act plays the push event from a checkout of the commit (`GITHUB_REF`
+  `refs/heads/main`); no commit status is written on `main`. Jobs listed in `job-drop-push.txt`
+  are left out: `warmup-bastion-harbor` (it writes to the bastion's Harbor; never run here).
+- **Follow-ons.** In push mode the job image's `gh` (`image/gh-dispatch.sh`) records
+  `gh workflow run ...` instead of calling GitHub, and the runner starts that workflow next, as a
+  `workflow_dispatch` on `main`'s head (umbrella-follow's release of `bp-catalyst-platform`, the
+  deploy job's chart bump). A release commit on `main` without `[skip ci]` is queued as a push.
+  The same `gh` answers the Actions runs API from the runner (this run, its one job, no other
+  run of the workflow), which the umbrella's sibling-build gate reads; its hard check, that
+  every catalogue pin is in the registry (`check-catalog-seed-lockstep.sh --check-ghcr`), runs
+  unchanged. The chain stops at the first workflow that fails and names what it did not start.
+- **Secrets (`push-secrets.txt`).** The registry credential is only the registry login:
+  `run-workflow.sh` points the workflows' ghcr.io logins (`docker/login-action`,
+  `helm registry login`) at `OWNCI_REGISTRY_TOKEN`; `GITHUB_TOKEN` (what `github.token` is) is
+  the runner's API token. `RELEASE_WRITER_KEY` is the runner's own deploy key
+  `release-writer (ci-runner-1)`; `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD` are the
+  runner's release signing key (rotated by pull request 9494). The leak check runs on every
+  workflow's output: a token by its first 8 characters, a key file by each line of its body.
+- **Signing.** There is no Actions identity token, so `sign-and-attest` signs and attests with
+  the release key only and verifies both against `keys/release-cosign.pub`. Until `main` has
+  the rotated public half and that action, the runner puts them in each push run's checkout and
+  says so in the run's output.
+- **Logs.** `/var/lib/ci/push/<commit>/`: one log per job, `results.tsv`, the run folders
+  (checkout, event, selection, `out-<workflow>.txt`).
+
 ## Install on a fresh machine (Ubuntu 24.04)
 
 ```sh
@@ -107,6 +147,8 @@ run: only heads of branches of this repository run (`run-pr.sh` refuses a fork).
 umask 077; mkdir -p /root/.config/ownci /etc/ownci
 printf '%s' "<statuses token>" > /root/.config/ownci/token
 printf '%s' "<registry pull credential>" > /etc/ownci/ghcr-pull.token
+# push mode: the deploy key and the release signing key, made on the machine (never printed)
+ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
 sh scripts/ci-runner/install.sh               # tools, image, ownci, registry login, units
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
@@ -126,11 +168,12 @@ Kubernetes Service of type NodePort.
 - **`mirror-tofu-providers.yaml`** is not run: its job `publish` pushes absent provider
   packages to ghcr.io on a pull request (no condition on the event), so its `test` and
   `regenerate` jobs do not run here either.
-- **merge_group, push, workflow_dispatch, schedule.** Only the `pull_request` event is played;
-  the merge queue's own checks are not.
-- **Secrets** other than those of `job-secrets.txt` are absent (the cosign keys, the release
-  writer key, the Harbor robot token): every step that uses them is conditioned on another
-  event, except where noted in a workflow's own log.
+- **merge_group, schedule.** The `pull_request` event is played by the timer, `push` and
+  `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
+  workflows are not.
+- **Secrets** other than those of `job-secrets.txt` are absent from pull request runs (the
+  release keys are only in push mode; the Harbor robot token nowhere): every step that uses
+  them is conditioned on another event, except where noted in a workflow's own log.
 - **GitHub does not enforce the statuses.** The live `main` has no branch protection and no
   active ruleset (`GET rules/branches/main` is empty), so whatever merges must read them.
 - **`concurrency:`** of a workflow is not applied by act; the timer's superseding takes its

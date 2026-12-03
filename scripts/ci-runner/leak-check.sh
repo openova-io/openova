@@ -3,7 +3,7 @@
 # After a workflow ran with secrets, looks for each secret's value in what the run keeps: the
 # job logs of the workflow (results.tsv of the run), act's raw log, the run's output and the
 # artifacts (zip files read entry by entry). A token is looked for by its first 8 characters,
-# any other secret by its whole value. The value is read here from its file and handed to grep
+# a key file by every line of its body, any other secret by its whole value. The value is read here from its file and handed to grep
 # as a pattern file, never on a command line, and never printed. A hit is reported by the
 # secret's NAME and the file, loudly, and as a failure status "ownci secret-leak".
 set -u
@@ -28,9 +28,11 @@ for pair in "$@"; do
   name="${pair%%=*}"
   src="${pair#*=}"
   [ -s "$src" ] || continue
+  # A key file (several lines) is looked for by each line of its body, not by its BEGIN and
+  # END lines, which every key of the kind has.
   case "$name" in
     *TOKEN*) head -c 8 "$src" > "$tmp/pat" ;;
-    *) cat "$src" > "$tmp/pat" ;;
+    *) if [ "$(wc -l < "$src")" -gt 1 ]; then grep -v -e '^-----' "$src" | awk 'length >= 16' > "$tmp/pat"; else cat "$src" > "$tmp/pat"; fi ;;
   esac
   printf '\n' >> "$tmp/pat"
   while read -r f; do

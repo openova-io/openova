@@ -124,3 +124,25 @@ func TestGateVerdict(t *testing.T) {
 		t.Errorf("the description names the red status: %s", desc)
 	}
 }
+
+func TestSelectPush(t *testing.T) {
+	defer func() { eventName = "pull_request" }()
+	eventName = "push"
+	wf := `{"on":{"push":{"branches":["main"],"paths":["platform/*/chart/**"]},"pull_request":null},"jobs":{"a":{}}}`
+	got, _ := selectWorkflow("r.yaml", []byte(wf), []string{"platform/flux/chart/values.yaml"}, "main", "", nil)
+	if len(got) != 1 || got[0].Decision != "run" {
+		t.Errorf("a push to main that changes a chart must select: %+v", got)
+	}
+	got, _ = selectWorkflow("r.yaml", []byte(wf), []string{"platform/flux/chart/values.yaml"}, "wp/x", "", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("a push to another branch must not select: %+v", got)
+	}
+	got, _ = selectWorkflow("t.yaml", []byte(`{"on":{"push":{"tags":["v*"]}},"jobs":{"a":{}}}`), nil, "main", "", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("a tags-only push filter must not select a branch: %+v", got)
+	}
+	got, _ = selectWorkflow("p.yaml", []byte(`{"on":{"pull_request":null},"jobs":{"a":{}}}`), nil, "main", "", nil)
+	if len(got) != 1 || got[0].Decision != "skip" {
+		t.Errorf("a workflow without a push trigger must not select on a push: %+v", got)
+	}
+}

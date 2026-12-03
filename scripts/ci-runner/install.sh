@@ -113,6 +113,12 @@ if ! has_version "$KIND_VERSION" kind version; then
   install -m 0755 "$tmp/kind" /usr/local/bin/kind
 fi
 
+if ! has_version "${COSIGN_VERSION#v}" cosign version; then
+  log "cosign $COSIGN_VERSION"
+  fetch "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" "$tmp/cosign" "$COSIGN_SHA256"
+  install -m 0755 "$tmp/cosign" /usr/local/bin/cosign
+fi
+
 if ! has_version "$NODE_VERSION" node --version; then
   log "node $NODE_VERSION (the JavaScript actions of the jobs that run on the machine)"
   fetch "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" "$tmp/node.txz" "$NODE_SHA256"

@@ -20,17 +20,54 @@ here="$(cd "$(dirname "$0")" && pwd)"
 . "$run/head.env"
 stem="${wf%.y*ml}"
 file="$run/src/.github/workflows/$wf"
+# The event act plays: pull_request (run-pr.sh), push or workflow_dispatch (run-push.sh, the
+# runner's push mode, which releases).
+EVENT="${OWNCI_EVENT:-pull_request}"
+case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workflow: unknown event $EVENT"; exit 2 ;; esac
 
-# Steps left out (step-drop.txt): the workflow runs from a copy without them.
+# Steps left out (step-drop.txt), and in push mode whole jobs (job-drop-push.txt): the workflow
+# runs from a copy without them.
 drops="$(awk -v wf="$wf" '$1 == wf {print}' "$here/step-drop.txt")"
-if [ -n "$drops" ]; then
+jdrops=""
+if [ "$EVENT" != pull_request ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print $2}' "$here/job-drop-push.txt")"; fi
+if [ -n "$drops" ] || [ -n "$jdrops" ] || [ "$EVENT" != pull_request ]; then
   mkdir -p "$run/variants"
   cp "$file" "$run/variants/$wf"
-  printf '%s\n' "$drops" | while read -r _ job match; do
-    J="$job" M="$match" yq -i 'del(.jobs[strenv(J)].steps[] | select(.uses == strenv(M) or .name == strenv(M)))' "$run/variants/$wf"
-    echo "run-workflow: $wf runs without the step '$match' of job $job (step-drop.txt)"
+  if [ -n "$drops" ]; then
+    printf '%s\n' "$drops" | while read -r _ job match; do
+      J="$job" M="$match" yq -i 'del(.jobs[strenv(J)].steps[] | select(.uses == strenv(M) or .name == strenv(M)))' "$run/variants/$wf"
+      echo "run-workflow: $wf runs without the step '$match' of job $job (step-drop.txt)"
+    done
+  fi
+  for job in $jdrops; do
+    J="$job" yq -i 'del(.jobs[strenv(J)])' "$run/variants/$wf"
+    echo "run-workflow: $wf runs without its job $job (job-drop-push.txt)"
   done
+  if [ "$EVENT" != pull_request ]; then
+    # The registry credential is the registry login of the release workflows only: the logins
+    # to ghcr.io (docker/login-action's password, helm registry login) read it as
+    # OWNCI_REGISTRY_TOKEN; GITHUB_TOKEN is the API token of push-secrets.txt.
+    n="$(grep -c -E '(password: |helm registry login).*secrets\.GITHUB_TOKEN|secrets\.GITHUB_TOKEN.*helm registry login' "$run/variants/$wf" || true)"
+    sed -i -E '/(password: |helm registry login)/s/secrets\.GITHUB_TOKEN/secrets.OWNCI_REGISTRY_TOKEN/' "$run/variants/$wf"
+    echo "run-workflow: $wf logs in to the registry with the registry credential at $n place(s); every other use of GITHUB_TOKEN gets the API token"
+  fi
   file="$run/variants/$wf"
+fi
+
+# Push mode releases: until main has them, the release signing key of the runner
+# (keys/release-cosign.pub, pull request 9494) and the signing action that signs with it when
+# there is no Actions identity token (pull request 9492) go into this run's checkout, said here.
+if [ "$EVENT" != pull_request ]; then
+  if ! cmp -s /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"; then
+    cp /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"
+    echo "run-workflow: keys/release-cosign.pub of this checkout is not the runner's release key: the rotated public half (pull request 9494) is put in the run folder's checkout"
+  fi
+  act_action="$run/src/.github/actions/sign-and-attest/action.yaml"
+  if [ -f "$act_action" ] && ! grep -q 'ACTIONS_ID_TOKEN_REQUEST_URL' "$act_action"; then
+    cp "$here/shims/sign-and-attest.action.yaml" "$act_action"
+    echo "run-workflow: the signing action of this checkout has no release-key-only path: the action of pull request 9492 is put in the run folder's checkout"
+  fi
+  mkdir -p "$run/dispatch"
 fi
 
 if [ "$mode" = host ]; then
@@ -39,7 +76,7 @@ else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"
 fi
 
-# The secrets of this workflow (job-secrets.txt): act reads each one named by -s NAME from its
+# The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
 # own environment, so a value never passes through a dotenv file (a regex would be mangled)
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
 # for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token.
@@ -48,7 +85,7 @@ leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
 while read -r w name src; do
   case "$w" in "" | "#"*) continue ;; esac
-  [ "$w" = "$wf" ] || continue
+  [ "$w" = "$wf" ] || [ "$w" = "*" ] || continue
   case "$name" in *[!A-Z0-9_]* | "") echo "run-workflow: bad secret name '$name' in job-secrets.txt"; exit 2 ;; esac
   if [ "$name" = GITHUB_TOKEN ]; then
     token_src="$src"
@@ -58,7 +95,7 @@ while read -r w name src; do
   eval "$name=\$(cat \"\$src\"); export $name"
   secret_flags="$secret_flags -s $name"
   leak_pairs="$leak_pairs $name=$src"
-done < "$here/job-secrets.txt"
+done < "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )"
 if [ "$token_src" != - ]; then
   GITHUB_TOKEN="$(cat "$token_src")"
   export GITHUB_TOKEN
@@ -72,8 +109,16 @@ play() {
   # GitHub sets GITHUB_WORKFLOW_REF and a unique GITHUB_RUN_ID; act leaves the first empty and
   # gives every run the id 1. The acceptance suite names its record's producer from them, and
   # acceptance-gate.py refuses a record without the workflow (pull request 9493).
-  set -- --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@refs/pull/$PR/merge" \
+  ref="refs/pull/$PR/merge"
+  [ "$EVENT" = pull_request ] || ref=refs/heads/main
+  set -- --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
     --env "GITHUB_RUN_ID=$(date +%s)$$"
+  copts="--label $label"
+  if [ "$EVENT" != pull_request ]; then
+    # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
+    set -- "$@" --env OWNCI_DISPATCH_DIR=/ownci-dispatch
+    copts="$copts -v $run/dispatch:/ownci-dispatch"
+  fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
@@ -84,7 +129,7 @@ play() {
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" -- \
-    act pull_request \
+    act "$EVENT" \
     -C "$run/src" \
     -W "$file" \
     -e "$run/event.json" \
@@ -105,7 +150,7 @@ play() {
     --cache-server-path /var/lib/ci/cache \
     --action-cache-path /var/lib/ci/actions \
     --use-new-action-cache \
-    --container-options "--label $label"
+    --container-options "$copts"
 }
 
 # The queue of the machine (/var/lib/ci/queue/<mode>): a workflow starts when its ticket is the

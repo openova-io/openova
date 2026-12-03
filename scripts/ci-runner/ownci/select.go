@@ -41,7 +41,13 @@ type prFilter struct {
 	Paths          []string `json:"paths"`
 	PathsIgnore    []string `json:"paths-ignore"`
 	Types          []string `json:"types"`
+	Tags           []string `json:"tags"`
+	TagsIgnore     []string `json:"tags-ignore"`
 }
+
+// eventName is the event the selection plays: pull_request (the default), push (a commit on a
+// branch; -base-ref names the branch) or workflow_dispatch (no filters).
+var eventName = "pull_request"
 
 // selection is one line of the output of `ownci select`.
 type selection struct {
@@ -59,7 +65,8 @@ func runSelect(args []string) error {
 	fs := flag.NewFlagSet("select", flag.ContinueOnError)
 	repo := fs.String("repo", ".", "checkout of the repository")
 	changedFile := fs.String("changed", "", "file with the changed paths, one per line")
-	baseRef := fs.String("base-ref", "main", "base branch of the pull request")
+	baseRef := fs.String("base-ref", "main", "base branch of the pull request; with -event push, the branch pushed")
+	event := fs.String("event", "pull_request", "pull_request, push or workflow_dispatch")
 	action := fs.String("action", "synchronize", "activity type of the pull_request event")
 	hostFile := fs.String("host-jobs", "", "file of '<workflow file> <job id>' lines that run on the machine itself")
 	skipFile := fs.String("not-run", "", "file of '<workflow file> <reason>' lines of workflows this machine does not run")
@@ -67,6 +74,10 @@ func runSelect(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if *event != "pull_request" && *event != "push" && *event != "workflow_dispatch" {
+		return fmt.Errorf("-event must be pull_request, push or workflow_dispatch")
+	}
+	eventName = *event
 	changed, err := readLines(*changedFile)
 	if err != nil {
 		return err
@@ -178,28 +189,33 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 	if err != nil {
 		return nil, err
 	}
-	prRaw, ok := triggers["pull_request"]
+	prRaw, ok := triggers[eventName]
 	if !ok {
-		return skip("no pull_request trigger"), nil
+		return skip("no " + eventName + " trigger"), nil
 	}
 	var pf prFilter
 	if len(prRaw) > 0 && string(prRaw) != "null" {
 		if err := json.Unmarshal(prRaw, &pf); err != nil {
-			return nil, fmt.Errorf("on.pull_request: %w", err)
+			return nil, fmt.Errorf("on.%s: %w", eventName, err)
 		}
 	}
-	types := pf.Types
-	if len(types) == 0 {
-		types = []string{"opened", "synchronize", "reopened"}
-	}
-	if !contains(types, action) {
-		return skip("activity type " + action + " is not in on.pull_request.types"), nil
+	if eventName == "pull_request" {
+		types := pf.Types
+		if len(types) == 0 {
+			types = []string{"opened", "synchronize", "reopened"}
+		}
+		if !contains(types, action) {
+			return skip("activity type " + action + " is not in on.pull_request.types"), nil
+		}
+	} else if (len(pf.Tags) > 0 || len(pf.TagsIgnore) > 0) && len(pf.Branches) == 0 && len(pf.BranchesIgnore) == 0 {
+		// A push filter that names only tags does not run for a branch.
+		return skip("on.push names tags only"), nil
 	}
 	if len(pf.Branches) > 0 && !matchList(pf.Branches, baseRef) {
-		return skip("base branch " + baseRef + " is not in on.pull_request.branches"), nil
+		return skip("branch " + baseRef + " is not in on." + eventName + ".branches"), nil
 	}
 	if len(pf.BranchesIgnore) > 0 && matchList(pf.BranchesIgnore, baseRef) {
-		return skip("base branch " + baseRef + " is in on.pull_request.branches-ignore"), nil
+		return skip("branch " + baseRef + " is in on." + eventName + ".branches-ignore"), nil
 	}
 	pathReason := ""
 	switch {
@@ -212,7 +228,7 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 			}
 		}
 		if hit == "" {
-			return skip("no changed path matches on.pull_request.paths"), nil
+			return skip("no changed path matches on." + eventName + ".paths"), nil
 		}
 		pathReason = "paths: " + hit
 	case len(pf.PathsIgnore) > 0:
@@ -224,7 +240,7 @@ func selectWorkflow(file string, raw []byte, changed []string, baseRef, action s
 			}
 		}
 		if hit == "" && len(changed) > 0 {
-			return skip("every changed path matches on.pull_request.paths-ignore"), nil
+			return skip("every changed path matches on." + eventName + ".paths-ignore"), nil
 		}
 		pathReason = "paths-ignore leaves " + hit
 	default:

@@ -1,0 +1,7 @@
+# Jobs the runner leaves out of a workflow it runs in push mode, one per line:
+# <workflow file> <job id>. Each needs a secret the runner does not have and does not make main
+# installable.
+# warmup-bastion-harbor: copies the released images into the bastion's Harbor with
+# BASTION_HARBOR_ROBOT_TOKEN. The runner never touches the bastion.
+blueprint-release.yaml warmup-bastion-harbor
+catalyst-build.yaml warmup-bastion-harbor

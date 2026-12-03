@@ -24,7 +24,7 @@ ARG GH_SHA256
 RUN set -eu; t="$(mktemp -d)"; \
     curl -fsSL --retry 5 -o "$t/gh.tgz" "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"; \
     echo "${GH_SHA256}  $t/gh.tgz" | sha256sum -c -; tar -xzf "$t/gh.tgz" -C "$t"; \
-    install -m 0755 "$t/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh; \
+    install -m 0755 "$t/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh.real; \
     printf '[global]\nbreak-system-packages = true\n' > /etc/pip.conf; \
     curl -fsSL --retry 5 -o "$t/go.tgz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
     echo "${GO_SHA256}  $t/go.tgz" | sha256sum -c -; tar -xzf "$t/go.tgz" -C /usr/local; \
@@ -43,3 +43,6 @@ RUN set -eu; t="$(mktemp -d)"; \
       netcat-openbsd rsync bc xxd postgresql-client sqlite3 skopeo lsof iproute2 dnsutils parallel \
       gettext-base socat iputils-ping psmisc tree; \
     rm -rf /var/lib/apt/lists/*
+# gh: the GitHub CLI behind a wrapper that, in the runner's push mode only, records
+# `gh workflow run` for the runner to start (gh-dispatch.sh).
+COPY gh-dispatch.sh /usr/local/bin/gh
