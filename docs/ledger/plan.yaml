@@ -17459,7 +17459,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-196, SEC-197, SEC-228]
-  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-290, SEC-310, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
+  after: [FND-011, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-290, SEC-310, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/**
@@ -18279,7 +18279,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-251, NET-184]
-  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-225, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172, CTL-174, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
+  after: [SEC-250, FND-011, SOV-151, SEC-080, SEC-163, SEC-180, SEC-181, SEC-192, SEC-196, SEC-200, SEC-211, SEC-225, SEC-233, SEC-234, SEC-237, SEC-254, SEC-257, SEC-259, SEC-290, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/values.yaml
@@ -19141,7 +19141,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SEC-162, SEC-211, SEC-252]
-  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-290, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-172, CTL-174, CTL-176, AIP-270, INF-410]
+  after: [FND-011, SOV-151, SEC-080, SEC-180, SEC-181, SEC-192, SEC-200, SEC-201, SEC-217, SEC-219, SEC-225, SEC-226, SEC-228, SEC-233, SEC-234, SEC-237, SEC-254, SEC-256, SEC-257, SEC-259, SEC-264, SEC-290, SEC-310, SEC-341, SEC-344, SVC-040, SVC-041, SVC-130, SVC-137, SVC-139, SVC-220, SVC-270, CTL-041, CTL-126, CTL-172, CTL-174, CTL-176, AIP-270, INF-410]
   touches:
   - platform/openbao/chart/templates/listener-certificate.yaml
   - platform/openbao/chart/values.yaml
@@ -27148,6 +27148,8 @@ packages:
   - core/controllers/organization/internal/iacbootstrap/openbao_store.go
   - core/controllers/organization/internal/iacbootstrap/openbao_store_test.go
   - core/controllers/organization/internal/orgapi/types.go
+  - platform/openbao/chart/tests/config-desired-render.sh
+  - platform/openbao/chart/values.yaml
   - products/catalyst/bootstrap/api/cmd/api/commerce_wire.go
   - products/catalyst/bootstrap/api/cmd/api/commerce_wire_test.go
   - products/catalyst/bootstrap/api/cmd/api/environments_intent_wire_test.go
@@ -27174,19 +27176,21 @@ packages:
   - id: A2
     run: "m=core/controllers/organization/cmd/main.go && s=core/controllers/organization/internal/iacbootstrap/openbao_store.go && b=core/controllers/organization/internal/iacbootstrap/bootstrap.go && test \"$(grep -c -E 'CATALYST_OPENBAO_(ADDR|TOKEN|KV_MOUNT)' \"$m\")\" = 0 && test \"$(grep -c -F 'iacbootstrap.EnsureFleetRobot(' \"$m\")\" = 1 && test \"$(grep -c -F 'Role = \"producer-organization-controller\"' \"$s\")\" = 1 && test \"$(grep -c -F '\"/v1/auth/kubernetes/login\"' \"$s\")\" = 1 && test \"$(grep -c -F '\"/v1/mounted/\"' \"$s\")\" = 1 && test \"$(grep -c -F 'TenantRepoName = \"catalyst-tenant\"' \"$b\")\" = 1 && test \"$(grep -c -F 'c.AddCollaborator(ctx, owner, repo, robotUser, \"write\")' \"$b\")\" = 1 && test \"$(grep -c -F 'func TestEnsureFleetRobot(' core/controllers/organization/internal/iacbootstrap/bootstrap_test.go)\" = 1 && test \"$(grep -c -F 'func TestOpenBaoStore_RefusedLoginStopsBeforeMounted(' core/controllers/organization/internal/iacbootstrap/openbao_store_test.go)\" = 1 && cd core/controllers && go vet ./organization/cmd/ ./organization/internal/iacbootstrap/ && go test -count=1 ./organization/internal/iacbootstrap/ && go test -count=1 -run IacBootstrap ./organization/internal/controller/"
   - id: A3
-    run: "p='return \"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-\" + robot + \"/e1\"' && test \"$(grep -c -F \"$p\" products/catalyst/bootstrap/api/internal/intent/tokens.go)\" = 1 && test \"$(grep -c -F \"$p\" core/controllers/organization/internal/iacbootstrap/openbao_store.go)\" = 1 && test \"$(grep -c -F '      - \"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*\"' platform/openbao/chart/values.yaml)\" -ge 1"
+    run: "p='return \"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-\" + robot + \"/e1\"' && test \"$(grep -c -F \"$p\" products/catalyst/bootstrap/api/internal/intent/tokens.go)\" = 1 && test \"$(grep -c -F \"$p\" core/controllers/organization/internal/iacbootstrap/openbao_store.go)\" = 1 && test \"$(grep -c -x -F '      - \"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*\"' platform/openbao/chart/values.yaml)\" = 2"
   - id: A4
     run: "s=core/controllers/organization/internal/iacbootstrap && c=core/controllers/organization/internal/controller && test \"$(grep -c -F 'func TestOpenBaoStore_DeleteTokenAfterARefusedLogin(' \"$s/openbao_store_test.go\")\" = 1 && test \"$(grep -c -F 'func TestTeardown_AfterARefusedLogin(' \"$s/bootstrap_test.go\")\" = 1 && test \"$(grep -c -E '^func Test(Reconcile_TeardownAfterARefusedLogin|TeardownWait)[(]' \"$c/iac_bootstrap_test.go\")\" = 2 && test \"$(grep -c -F 'TeardownTries   int    `json:\"teardownTries,omitempty\"`' core/controllers/organization/internal/orgapi/types.go)\" = 1 && test \"$(grep -c -F 'NextTeardownTry string `json:\"nextTeardownTry,omitempty\"`' core/controllers/organization/internal/orgapi/types.go)\" = 1 && test \"$(grep -c -F 'return ctrl.Result{RequeueAfter: r.iacTeardownRequeue(&org)}, nil' \"$c/organization_controller.go\")\" = 1 && cd core/controllers && go vet ./organization/internal/controller/ ./organization/internal/orgapi/ && go test -count=1 -run '^(TestOpenBaoStore_DeleteTokenAfterARefusedLogin|TestTeardown_AfterARefusedLogin)$' ./organization/internal/iacbootstrap/ && go test -count=1 -run '^(TestReconcile_TeardownAfterARefusedLogin|TestTeardownWait)$' ./organization/internal/controller/"
   - id: A5
     run: "set -o pipefail; bash scripts/helm-dep.sh build products/catalyst/chart > /dev/null && c=\"$(helm template t products/catalyst/chart --namespace catalyst-system --show-only templates/controllers/organization-controller-deployment.yaml)\" && a=\"$(helm template t products/catalyst/chart --namespace catalyst-system --show-only templates/api-deployment.yaml)\" && x='$0 == \"        - name: openbao-token\" {f = 7} f > 0 {printf \"%s|\", $0; f--}' && y='$0 == \"            - name: openbao-token\" {f = 3} f > 0 {printf \"%s|\", $0; f--}' && v='        - name: openbao-token|          projected:|            sources:|              - serviceAccountToken:|                  audience: openbao|                  expirationSeconds: 3600|                  path: token|' && w='            - name: openbao-token|              mountPath: /var/run/secrets/openova-token|              readOnly: true|' && test \"$(printf '%s\\n' \"$c\" | awk \"$x\")\" = \"$v\" && test \"$(printf '%s\\n' \"$a\" | awk \"$x\")\" = \"$v\" && test \"$(printf '%s\\n' \"$c\" | awk \"$y\")\" = \"$w\" && test \"$(printf '%s\\n' \"$a\" | awk \"$y\")\" = \"$w\""
+  - id: A6
+    run: "c=platform/openbao/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && d=\"$(mktemp -d)\" && helm template openbao \"$c\" --namespace openbao > \"$d/o.yaml\" && test \"$(grep -c -x -F '    write sys/policies/acl/producer-organization-controller' \"$d/o.yaml\")\" = 1 && test \"$(grep -c -x -F '    write auth/kubernetes/role/producer-organization-controller' \"$d/o.yaml\")\" = 1 && test \"$(grep -c -x -F '  sys.policies.acl.producer-organization-controller.json: \"{\\\"policy\\\":\\\"path \\\\\\\"mounted/data/catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*\\\\\\\" {\\\\n  capabilities = [\\\\\\\"create\\\\\\\", \\\\\\\"update\\\\\\\"]\\\\n}\\\\npath \\\\\\\"mounted/metadata/catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*\\\\\\\" {\\\\n  capabilities = [\\\\\\\"read\\\\\\\", \\\\\\\"delete\\\\\\\"]\\\\n}\\\\n\\\"}\"' \"$d/o.yaml\")\" = 1 && test \"$(grep -c -x -F '  auth.kubernetes.role.producer-organization-controller.json: \"{\\\"audience\\\":\\\"openbao\\\",\\\"bound_service_account_names\\\":[\\\"catalyst-organization-controller\\\"],\\\"bound_service_account_namespaces\\\":[\\\"catalyst-system\\\"],\\\"max_ttl\\\":\\\"1h\\\",\\\"policies\\\":[\\\"producer-organization-controller\\\"],\\\"ttl\\\":\\\"15m\\\"}\"' \"$d/o.yaml\")\" = 1 && cd core/controllers && go test -count=1 -run '^TestRoleIsAProducerOfBpOpenbao$' ./organization/internal/iacbootstrap/"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
-  delivers: catalyst-api builds the commit library of package intent with intent.RobotTokens, which reads the Gitea token of each robot from OpenBao at run time (Kubernetes auth, role workload) and keeps it five minutes, so the committer is <slug>-iac-bot or catalyst-fleet-bot and never the shared robot; the organization-controller gives <slug>-iac-bot write access to <slug>/catalyst-tenant, creates catalyst-fleet-bot once with write access to the fleet repository, and its OpenBao store logs in with Kubernetes auth (role producer-organization-controller) and writes each robot token under mounted/catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-<robot>/e1; the catalyst-api and organization-controller pods carry their own service-account token of audience openbao; a teardown whose login is refused keeps the finalizer and the stored token, says so in the Organization's status and is tried again after a wait that doubles from 30 seconds up to 10 minutes; the controller reads none of CATALYST_OPENBAO_ADDR, CATALYST_OPENBAO_TOKEN and CATALYST_OPENBAO_KV_MOUNT, and the intent configuration no longer reads CATALYST_GITEA_TOKEN.
+  delivers: 'catalyst-api builds the commit library of package intent with intent.RobotTokens, which reads the Gitea token of each robot from OpenBao at run time (Kubernetes auth, role workload) and keeps it five minutes, so the committer is <slug>-iac-bot or catalyst-fleet-bot and never the shared robot; the organization-controller gives <slug>-iac-bot write access to <slug>/catalyst-tenant, creates catalyst-fleet-bot once with write access to the fleet repository, and its OpenBao store logs in with Kubernetes auth (role producer-organization-controller) and writes each robot token under mounted/catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-<robot>/e1; bp-openbao declares that role (entry organization-controller of producers: service account catalyst-organization-controller of catalyst-system, create and update on the robot tokens alone); the catalyst-api and organization-controller pods carry their own service-account token of audience openbao; a teardown whose login is refused keeps the finalizer and the stored token, says so in the Organization''s status and is tried again after a wait that doubles from 30 seconds up to 10 minutes; the controller reads none of CATALYST_OPENBAO_ADDR, CATALYST_OPENBAO_TOKEN and CATALYST_OPENBAO_KV_MOUNT, and the intent configuration no longer reads CATALYST_GITEA_TOKEN.'
 - id: CTL-130
   title: Receiver and system webhook
   area: CTL
@@ -37935,7 +37939,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-141, AIP-320]
-  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-231, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-290, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-323, SVC-270, SVC-275, CTL-041, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
+  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-231, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-290, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-323, SVC-270, SVC-275, CTL-041, CTL-126, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
   touches:
   - products/catalyst/bootstrap/api/internal/modelkeys/**
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
