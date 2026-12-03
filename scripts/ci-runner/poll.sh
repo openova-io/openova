@@ -1,5 +1,6 @@
 #!/bin/sh
-# poll.sh - the trigger of the runner: ownci-poll.timer starts it every 2 minutes.
+# poll.sh - the trigger and the one queue of the runner: ownci-poll.timer starts it every
+# 2 minutes, on the first machine (ci-runner-1) only.
 #
 # It lists the open pull requests of the repository and:
 #   - checks only a pull request whose head branch is wp/<ID>, fix/..., plan/update-...,
@@ -15,13 +16,25 @@
 #     beyond OWNCI_MAX_ACTIVE. A pull request the file names is checked whatever its branch or
 #     age (not from a fork);
 #   - stops the run of an older head of a pull request that has a new head (its systemd unit
-#     ownci-run-<pr>-<sha>), then marks every status of that old head that had not ended as
-#     error "superseded" (ownci supersede); nothing is written on the new head;
+#     ownci-run-<pr>-<sha>, on the machine that runs it), then marks every status of that old
+#     head that had not ended as error "superseded" (ownci supersede); nothing is written on
+#     the new head;
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
-#     OWNCI_MAX_ACTIVE (12) runs at once, in this order: the priority file, branches fix/,
-#     then the oldest pull request first. The order goes on inside the runs: each workflow waits in the
-#     machine's queue (run-workflow.sh) for its turn and for room (load, memory).
-# A head counts as having a run once /var/lib/ci/<pr>/<sha>/.started exists.
+#     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
+#     branches fix/, then the oldest pull request first.
+#
+# Machines (/etc/ownci/machines, lines "<name> <private address>", "local" for this one; this
+# machine alone without the file). A head runs whole on ONE machine: its light workflows and its
+# install, its statuses written there, once per job. The head goes to the reachable machine with
+# the fewest runs of the priority file, then the fewest runs: so the installs of the priority
+# pull requests run on different machines at once. ci-runner-1 starts the run on another
+# machine over ssh (the key /root/.ssh/ownci_workers, the private network), keeps the scripts,
+# ownci and the priority and hold files of the others the same as its own, and copies the logs
+# of a run that ended back into /var/lib/ci/<pr>/<sha>/ here (without the checkouts).
+# A run that is lost (its machine was rebooted, or is unreachable for OWNCI_LOST_POLLS (3)
+# polls) is queued again: its head starts again on a reachable machine. A head counts as
+# having a run once /var/lib/ci/<pr>/<sha>/.started exists here; .machine names its machine;
+# run-pr.sh writes .done there when it ends.
 # OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -29,9 +42,14 @@ REPO="${OWNCI_REPO:-openova-io/openova}"
 CI=/var/lib/ci
 MAX_ACTIVE="${OWNCI_MAX_ACTIVE:-12}"
 MAX_AGE_DAYS="${OWNCI_MAX_AGE_DAYS:-3}"
+LOST_POLLS="${OWNCI_LOST_POLLS:-3}"
 PRIORITY_FILE=/var/lib/ci/queue/priority
+HOLD_FILE=/var/lib/ci/queue/host.hold
+MACHINES_FILE=/etc/ownci/machines
+WORKER_KEY=/root/.ssh/ownci_workers
 HEADER_FILE=/root/.config/ownci/auth.header
 TOKEN_FILE=/root/.config/ownci/token
+DRY="${OWNCI_POLL_DRY:-}"
 
 log() { printf '%s poll: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 
@@ -46,6 +64,58 @@ api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.githu
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
+
+# The machines: name and address ("local" for this one).
+if [ -s "$MACHINES_FILE" ]; then
+  awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$MACHINES_FILE" > "$tmp/machines"
+else
+  echo "$(hostname) local" > "$tmp/machines"
+fi
+SSH="ssh -i $WORKER_KEY -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10"
+# on <address> <command>: runs a command on a machine (here when the address is "local").
+on() {
+  a="$1"
+  shift
+  if [ "$a" = local ]; then sh -c "$*"; else $SSH "root@$a" "$*"; fi
+}
+addr_of() { awk -v m="$1" '$1 == m {print $2; exit}' "$tmp/machines"; }
+
+# Which machines answer, and the runs each one has (active units ownci-run-*). The others get
+# the scripts, ownci, and the priority and hold files of this machine.
+: > "$tmp/up"
+while read -r m a; do
+  if [ "$a" != local ]; then
+    if ! $SSH "root@$a" true < /dev/null 2> /dev/null; then
+      log "machine $m ($a) does not answer"
+      continue
+    fi
+    if ! $SSH "root@$a" "test -f /var/lib/ci/.installed" < /dev/null 2> /dev/null; then
+      log "machine $m ($a) answers, but install.sh has not ended there"
+      continue
+    fi
+    if [ "$DRY" != 1 ]; then
+      $SSH "root@$a" "mkdir -p /var/lib/ci/queue /opt/ownci/src" < /dev/null || true
+      rsync -a --delete -e "$SSH" "$here/" "root@$a:/opt/ownci/src/" < /dev/null || log "machine $m: the scripts could not be copied"
+      rsync -a -e "$SSH" /usr/local/bin/ownci "root@$a:/usr/local/bin/ownci" < /dev/null || log "machine $m: ownci could not be copied"
+      for f in "$PRIORITY_FILE" "$HOLD_FILE"; do
+        if [ -f "$f" ]; then rsync -a -e "$SSH" "$f" "root@$a:$f" < /dev/null || true; else $SSH "root@$a" "rm -f '$f'" < /dev/null || true; fi
+      done
+    fi
+  fi
+  on "$a" "systemctl list-units 'ownci-run-*' 'ownci-install-*' --state=active --no-legend --plain" < /dev/null 2> /dev/null |
+    awk -v m="$m" '{u = $1; sub(/\.service$/, "", u); print m, u}' >> "$tmp/units"
+  echo "$m $a" >> "$tmp/up"
+done < "$tmp/machines"
+touch "$tmp/units"
+is_up() { awk -v m="$1" '$1 == m {f = 1} END {exit !f}' "$tmp/up"; }
+# stop_unit <machine> <unit>: stops one unit of a run on its machine, by its exact name.
+stop_unit() {
+  a="$(addr_of "$1")"
+  [ -n "$a" ] && is_up "$1" || return 0
+  on "$a" "systemctl is-active --quiet '$2' && systemctl stop '$2'" < /dev/null || true
+}
+machine_of() { cat "$CI/$1/$2/.machine" 2> /dev/null || hostname; }
+
 page=1
 : > "$tmp/prs.ndjson"
 while :; do
@@ -64,7 +134,7 @@ fi
 
 # number, head sha, branch, creation time (epoch), ok | fork | draft | ignored, priority index
 # (0 = not in the priority file)
-jq -r --arg repo "$REPO" --argjson since "$(( $(date +%s) - MAX_AGE_DAYS * 86400 ))" \
+jq -r --arg repo "$REPO" --argjson since "$(($(date +%s) - MAX_AGE_DAYS * 86400))" \
   --rawfile prio "$tmp/priority" '
   ($prio | split("\n") | map(select(length > 0))) as $p
   | ((.number | tostring) as $n | ($p | index($n))) as $i
@@ -78,31 +148,34 @@ jq -r --arg repo "$REPO" --argjson since "$(( $(date +%s) - MAX_AGE_DAYS * 86400
      or (.title | ascii_downcase | test("^\\s*\\[?(draft|wip)\\b"))
    then "draft" else "ok" end),
   (if $i == null then 0 else $i + 1 end)] | @tsv' "$tmp/prs.ndjson" > "$tmp/prs.tsv"
-log "$(wc -l < "$tmp/prs.tsv") open pull requests: $(awk -F'\t' '$5 == "ok"' "$tmp/prs.tsv" | wc -l) checked ($(awk -F'\t' '$6 > 0' "$tmp/prs.tsv" | wc -l) in the priority file), $(awk -F'\t' '$5 == "ignored"' "$tmp/prs.tsv" | wc -l) ignored (branch or age), $(awk -F'\t' '$5 == "fork"' "$tmp/prs.tsv" | wc -l) from forks, $(awk -F'\t' '$5 == "draft"' "$tmp/prs.tsv" | wc -l) drafts"
+log "$(wc -l < "$tmp/prs.tsv") open pull requests: $(awk -F'\t' '$5 == "ok"' "$tmp/prs.tsv" | wc -l) checked ($(awk -F'\t' '$6 > 0' "$tmp/prs.tsv" | wc -l) in the priority file), $(awk -F'\t' '$5 == "ignored"' "$tmp/prs.tsv" | wc -l) ignored (branch or age), $(awk -F'\t' '$5 == "fork"' "$tmp/prs.tsv" | wc -l) from forks, $(awk -F'\t' '$5 == "draft"' "$tmp/prs.tsv" | wc -l) drafts; machines up: $(awk '{print $1}' "$tmp/up" | tr '\n' ' ')"
+
+# The install hold (run-workflow.sh) names pull requests; one that is no longer open leaves it,
+# and an empty hold is removed: the installs of every pull request start again.
+if [ -f "$HOLD_FILE" ]; then
+  cut -f1 "$tmp/prs.tsv" | grep -x -F -f - "$HOLD_FILE" > "$HOLD_FILE.new" || true
+  if [ -s "$HOLD_FILE.new" ]; then mv "$HOLD_FILE.new" "$HOLD_FILE"; else
+    rm -f "$HOLD_FILE" "$HOLD_FILE.new"
+    log "the install hold is lifted"
+  fi
+fi
+
+unit_of() { printf 'ownci-run-%s-%.12s' "$1" "$2"; }
 
 # A run of an ignored pull request that goes on is stopped: its own units, by exact name.
 while IFS="$(printf '\t')" read -r pr _ ref _ kind _; do
   [ "$kind" = ignored ] && [ -d "$CI/$pr" ] || continue
   for d in "$CI/$pr"/*/; do
     h="$(basename "$d")"
-    for u in "ownci-run-$pr-$(printf '%.12s' "$h")" "ownci-install-$pr-$(printf '%.12s' "$h")"; do
-      systemctl is-active --quiet "$u" || continue
-      log "pull request $pr ($ref) is not checked (branch or age): stopping $u"
-      [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
-      systemctl stop "$u" || true
+    m="$(machine_of "$pr" "$h")"
+    for u in "$(unit_of "$pr" "$h")" "ownci-install-$pr-$(printf '%.12s' "$h")"; do
+      grep -q -x -F "$m $u" "$tmp/units" || continue
+      log "pull request $pr ($ref) is not checked (branch or age): stopping $u on $m"
+      [ "$DRY" != 1 ] || continue
+      stop_unit "$m" "$u"
     done
   done
 done < "$tmp/prs.tsv"
-
-# The install hold (run-workflow.sh) names pull requests; one that is no longer open leaves it,
-# and an empty hold is removed: the installs of every pull request start again.
-hold=/var/lib/ci/queue/host.hold
-if [ -f "$hold" ]; then
-  cut -f1 "$tmp/prs.tsv" | grep -x -F -f - "$hold" > "$hold.new" || true
-  if [ -s "$hold.new" ]; then mv "$hold.new" "$hold"; else rm -f "$hold" "$hold.new"; log "the install hold is lifted"; fi
-fi
-
-unit_of() { printf 'ownci-run-%s-%.12s' "$1" "$2"; }
 
 # A new head supersedes the run of an older one.
 while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
@@ -111,76 +184,137 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   for d in "$CI/$pr"/*/; do
     old="$(basename "$d")"
     [ "$old" != "$sha" ] || continue
+    m="$(machine_of "$pr" "$old")"
     stopped=0
     for u in "$(unit_of "$pr" "$old")" "ownci-install-$pr-$(printf '%.12s' "$old")"; do
-      systemctl is-active --quiet "$u" || continue
-      log "pull request $pr: the head $sha supersedes $old: stopping $u"
-      [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
-      systemctl stop "$u" || true
+      grep -q -x -F "$m $u" "$tmp/units" || continue
+      log "pull request $pr: the head $sha supersedes $old: stopping $u on $m"
+      [ "$DRY" != 1 ] || continue
+      stop_unit "$m" "$u"
       stopped=1
     done
     if [ "$stopped" = 1 ] || [ -f "$CI/$pr/$old/.install-held" ] && [ ! -f "$CI/$pr/$old/.superseded" ]; then
-      [ "${OWNCI_POLL_DRY:-}" != 1 ] || continue
+      [ "$DRY" != 1 ] || continue
       ownci supersede -repo "$REPO" -sha "$old" -by "$sha" || log "pull request $pr: the statuses of $old could not be marked"
       : > "$CI/$pr/$old/.superseded"
     fi
   done
 done < "$tmp/prs.tsv"
 
-active="$(systemctl list-units 'ownci-run-*' --state=active --no-legend --plain 2> /dev/null | wc -l)"
+# The runs on the other machines: one that ended has its logs copied back here; one that is
+# lost is queued again.
+while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
+  [ "$kind" = ok ] || continue
+  h="$CI/$pr/$sha"
+  [ -f "$h/.machine" ] && [ -f "$h/.started" ] && [ ! -f "$h/.done" ] || continue
+  m="$(cat "$h/.machine")"
+  a="$(addr_of "$m")"
+  u="$(unit_of "$pr" "$sha")"
+  if [ -z "$a" ] || ! is_up "$m"; then
+    n=$(($(cat "$h/.unanswered" 2> /dev/null || echo 0) + 1))
+    echo "$n" > "$h/.unanswered"
+    if [ "$n" -ge "$LOST_POLLS" ] && [ "$DRY" != 1 ]; then
+      log "pull request $pr: $m did not answer $n polls: its run of $sha is queued again"
+      rm -f "$h/.started" "$h/.machine" "$h/.unanswered"
+    fi
+    continue
+  fi
+  rm -f "$h/.unanswered"
+  grep -q -x -F "$m $u" "$tmp/units" && continue
+  if on "$a" "test -f '$h/.done'" < /dev/null; then
+    [ "$DRY" != 1 ] || continue
+    if [ "$a" != local ]; then
+      rsync -a --exclude 'run-*/src' --exclude 'run-*/variants' -e "$SSH" "root@$a:$h/" "$h/" < /dev/null || log "pull request $pr: the logs of $sha could not be copied from $m"
+    fi
+    : > "$h/.done"
+    log "pull request $pr: the run of $sha on $m ended; its logs are here"
+  elif [ "$DRY" != 1 ]; then
+    log "pull request $pr: the run of $sha on $m was lost (its unit is gone without an end): queued again"
+    rm -f "$h/.started" "$h/.machine"
+  fi
+done < "$tmp/prs.tsv"
+
 # The queue: the priority file in its order, then fix/, then the oldest. The priority of a run
 # (OWNCI_PRIORITY, the start of its queue tickets): 0.0<index> for the priority file,
 # 0.<created> for fix/, 1.<created> for the others.
 awk -F'\t' -v OFS='\t' '$5 == "ok" {
   if ($6 > 0) print sprintf("0.0%04d", $6), 0, $1, $2, $3
   else print ($3 ~ /^fix\// ? 0 : 1) "." $4, $4, $1, $2, $3 }' "$tmp/prs.tsv" | sort -k1,1 > "$tmp/queue.tsv"
+
+# The load of each machine that answers: its installs (host workflows queued or running,
+# run-workflow.sh ... host), its runs. A head of the priority file goes to the machine with
+# the fewest installs, then the fewest runs, so that their installs run on different machines
+# at once; any other head to the machine with the fewest runs.
+: > "$tmp/load"
+while read -r m a; do
+  runs="$(awk -v m="$m" '$1 == m && index($2, "ownci-run-") == 1' "$tmp/units" | wc -l)"
+  inst="$(on "$a" "ps -eo args | grep -c '[r]un-workflow.sh .* host [0-9]'" < /dev/null 2> /dev/null | head -n 1)"
+  echo "$m ${inst:-0} $runs" >> "$tmp/load"
+done < "$tmp/up"
+pick() {
+  if [ "$1" = 1 ]; then sort -k2,2n -k3,3n "$tmp/load"; else sort -k3,3n -k2,2n "$tmp/load"; fi | head -n 1
+}
+bump() { awk -v m="$1" -v p="$2" '$1 == m {$2 += p; $3 += 1} {print}' "$tmp/load" > "$tmp/load.new" && mv "$tmp/load.new" "$tmp/load"; }
+
 started=0
 waiting=0
 while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
   [ ! -e "$CI/$pr/$sha/.started" ] || continue
+  [ -s "$tmp/load" ] || { waiting=$((waiting + 1)); continue; }
+  isprio=0
+  [ "${prio#0.0}" = "$prio" ] || isprio=1
+  read -r m _ runs << EOF
+$(pick "$isprio")
+EOF
   # A pull request of the priority file starts at once, beyond the limit.
-  if [ "$active" -ge "$MAX_ACTIVE" ] && [ "${prio#0.0}" = "$prio" ]; then
+  if [ "$runs" -ge "$MAX_ACTIVE" ] && [ "$isprio" = 0 ]; then
     waiting=$((waiting + 1))
     continue
   fi
+  a="$(addr_of "$m")"
   u="$(unit_of "$pr" "$sha")"
-  if [ "${OWNCI_POLL_DRY:-}" = 1 ]; then
-    log "would start $u (priority $prio, $ref)"
-    active=$((active + 1))
+  if [ "$DRY" = 1 ]; then
+    log "would start $u on $m (priority $prio, $ref)"
+    bump "$m" "$isprio"
     started=$((started + 1))
     continue
   fi
   mkdir -p "$CI/$pr/$sha"
-  : > "$CI/$pr/$sha/.started"
-  systemd-run --quiet --unit="$u" --collect \
+  if on "$a" "mkdir -p '$CI/$pr/$sha' && rm -f '$CI/$pr/$sha/.done' && systemd-run --quiet --unit='$u' --collect \
     --property=TimeoutStopSec=180 --property=KillMode=control-group \
-    --property=StandardOutput="append:$CI/$pr/$sha/run-pr.out" --property=StandardError="append:$CI/$pr/$sha/run-pr.out" \
+    --property=StandardOutput='append:$CI/$pr/$sha/run-pr.out' --property=StandardError='append:$CI/$pr/$sha/run-pr.out' \
     --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-    --setenv=OWNCI_PRIORITY="$prio" --setenv=OWNCI_EXPECT_SHA="$sha" \
-    /bin/sh "$here/run-pr.sh" "$pr"
-  log "pull request $pr ($ref): started $u (priority $prio)"
-  active=$((active + 1))
-  started=$((started + 1))
+    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' \
+    /bin/sh /opt/ownci/src/run-pr.sh '$pr'" < /dev/null; then
+    echo "$m" > "$CI/$pr/$sha/.machine"
+    : > "$CI/$pr/$sha/.started"
+    log "pull request $pr ($ref): started $u on $m (priority $prio)"
+    bump "$m" "$isprio"
+    started=$((started + 1))
+  else
+    log "pull request $pr ($ref): $u could not be started on $m"
+  fi
 done < "$tmp/queue.tsv"
-log "started $started run(s); $active running; $waiting head(s) wait for a free run"
+log "started $started run(s); per machine: $(awk '{printf "%s %d runs, %d installs; ", $1, $3, $2}' "$tmp/load")$waiting head(s) wait for a free run"
 
 # Installs held while the hold stood: once it is lifted, each current head whose run left its
-# install out gets a run of the install alone (systemd unit ownci-install-<pr>-<sha>), in the
-# same order; the machine's host queue runs them one at a time.
-if [ ! -f "$hold" ]; then
+# install out gets a run of the install alone (systemd unit ownci-install-<pr>-<sha>), on the
+# machine of its head, in the same order; each machine's host queue runs them one at a time.
+if [ ! -f "$HOLD_FILE" ]; then
   while IFS="$(printf '\t')" read -r prio _ pr sha ref; do
     h="$CI/$pr/$sha/.install-held"
-    [ -s "$h" ] && [ ! -e "$CI/$pr/$sha/.install-started" ] || continue
+    m="$(machine_of "$pr" "$sha")"
+    a="$(addr_of "$m")"
+    [ -n "$a" ] && is_up "$m" || continue
+    on "$a" "test -s '$h' && test ! -e '$CI/$pr/$sha/.install-started'" < /dev/null || continue
     u="ownci-install-$pr-$(printf '%.12s' "$sha")"
-    if [ "${OWNCI_POLL_DRY:-}" = 1 ]; then log "would start $u"; continue; fi
-    : > "$CI/$pr/$sha/.install-started"
-    # shellcheck disable=SC2046 # the workflow files, one word each
-    systemd-run --quiet --unit="$u" --collect \
+    if [ "$DRY" = 1 ]; then log "would start $u on $m"; continue; fi
+    on "$a" ": > '$CI/$pr/$sha/.install-started' && systemd-run --quiet --unit='$u' --collect \
       --property=TimeoutStopSec=180 --property=KillMode=control-group \
-      --property=StandardOutput="append:$CI/$pr/$sha/run-pr.out" --property=StandardError="append:$CI/$pr/$sha/run-pr.out" \
+      --property=StandardOutput='append:$CI/$pr/$sha/run-pr.out' --property=StandardError='append:$CI/$pr/$sha/run-pr.out' \
       --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-      --setenv=OWNCI_PRIORITY="$prio" --setenv=OWNCI_EXPECT_SHA="$sha" \
-      /bin/sh "$here/run-pr.sh" "$pr" $(cat "$h")
-    log "pull request $pr ($ref): the held install starts: $u"
+      --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' \
+      /bin/sh /opt/ownci/src/run-pr.sh '$pr' \$(cat '$h')" < /dev/null || continue
+    log "pull request $pr ($ref): the held install starts on $m: $u"
   done < "$tmp/queue.tsv"
 fi

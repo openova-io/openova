@@ -174,4 +174,7 @@ kind version
 docker version --format 'docker {{.Server.Version}}'
 python3 --version
 printf 'node %s\n' "$(node --version)"
+# The marker poll.sh of the first machine reads before it gives this machine a run.
+mkdir -p /var/lib/ci
+date -u +%Y-%m-%dT%H:%M:%SZ > /var/lib/ci/.installed
 log "done"

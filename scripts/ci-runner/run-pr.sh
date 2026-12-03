@@ -64,7 +64,9 @@ run="$work/run-$(date -u +%Y%m%dT%H%M%SZ)-$$"
 mkdir -p "$run"
 # The pid of this run (poll.sh stops a run whose head was superseded, by its process group).
 echo "$$" > "$work/run-pr.pid"
-trap 'rm -rf "$tmp"; [ "$(cat "$work/run-pr.pid" 2> /dev/null)" != "$$" ] || rm -f "$work/run-pr.pid"' EXIT
+# .done tells poll.sh that this run ended (a run whose unit is gone without it was lost, for
+# example in a reboot, and is queued again).
+trap 'rm -rf "$tmp"; : > "$work/.done"; [ "$(cat "$work/run-pr.pid" 2> /dev/null)" != "$$" ] || rm -f "$work/run-pr.pid"' EXIT
 trap 'log "stopped"; : > "$run/stopped"; exit 143' TERM INT
 cp "$tmp/pr.json" "$run/pr.json"
 api "repos/$REPO" > "$run/repo.json"

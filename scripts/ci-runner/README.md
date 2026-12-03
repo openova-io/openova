@@ -172,16 +172,39 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 ## Install on a fresh machine (Ubuntu 24.04)
 
 ```sh
-# from a checkout of the repository, on the machine, as root
+# on the machine, as root, from a checkout of the branch or of main
+git clone --depth 1 https://github.com/openova-io/openova.git /opt/ownci/repo && cd /opt/ownci/repo
 umask 077; mkdir -p /root/.config/ownci /etc/ownci
 printf '%s' "<statuses token>" > /root/.config/ownci/token
 printf '%s' "<registry pull credential>" > /etc/ownci/ghcr-pull.token
+printf '%s' "<partner pattern>" > /etc/ownci/partner-redact.regex   # redact-guard (job-secrets.txt)
+sh scripts/ci-runner/install.sh               # tools, image, ownci, registry login, units
+```
+
+**The first machine** (ci-runner-1) also polls and releases:
+
+```sh
 # push mode: the deploy key and the release signing key, made on the machine (never printed)
 ssh-keygen -q -t ed25519 -N '' -C 'release-writer (ci-runner-1)' -f /etc/ownci/release-writer
-sh scripts/ci-runner/install.sh               # tools, image, ownci, registry login, units
 sh scripts/ci-runner/run-pr.sh 9475           # one pull request by hand
 systemctl enable --now ownci-poll.timer       # then every open pull request
 ```
+
+**More machines** (ci-runner-2, ci-runner-3: same size, image, network and security group).
+One queue, on the first machine: `poll.sh` gives each head to one machine, whole (its light
+workflows and its install; its statuses written there, once per job), starts it there over
+ssh on the private network and copies its logs back when it ends; a run lost with its machine
+is queued again (see the header of `poll.sh`). For each new machine:
+
+1. On it: the install above, without the first machine's steps; its `ownci-poll.timer` stays
+   disabled. `install.sh` ends by writing `/var/lib/ci/.installed`, and no run is given to a
+   machine without it.
+2. On the first machine: a key for the others (`ssh-keygen -t ed25519 -f /root/.ssh/ownci_workers`,
+   its public half in the new machine's `/root/.ssh/authorized_keys`), a line
+   `<name> <private address>` in `/etc/ownci/machines` (and `<own name> local` for itself), and
+   `sh scripts/ci-runner/worker-files.sh <private address>`: it copies the three root-only files
+   above and fills the new machine's registry caches and act's caches from its own, over the
+   private network. The release keys never leave the first machine: releases run there alone.
 
 `install.sh` installs Docker, act, Go, Helm, yq, kubectl, OpenTofu, kind, Node at the versions
 of `versions.env` (each checked against its published checksum), sets the DNS resolvers and
