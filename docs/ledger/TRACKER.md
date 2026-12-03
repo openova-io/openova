@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-02T12:45:05Z` |
+| Last refreshed | `2026-12-03T09:00:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,15 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9130](https://github.com/openova-io/openova/issues/9130) | AIP-116 Kit slot 82 and the catalog seed pin bp-axon | Other |
-| [#9132](https://github.com/openova-io/openova/issues/9132) | FND-038 Suite helper: a test Organization and a Blueprint install | Other |
-| [#9133](https://github.com/openova-io/openova/issues/9133) | FND-141 Flight workflow: one fresh installation with pre-flight and leftover swe | Other |
-| [#9136](https://github.com/openova-io/openova/issues/9136) | SVC-185 Conditional: a Blueprint declaration that pins an Application to its reg | Other |
-| [#9138](https://github.com/openova-io/openova/issues/9138) | CTL-242 Catalogue edits are stored as the edited card fields only | Other |
-| [#9139](https://github.com/openova-io/openova/issues/9139) | SVC-261 A request with two reuse bindings of one capability on one instance is r | Other |
-| [#9145](https://github.com/openova-io/openova/issues/9145) | SEC-061 A sign-in succeeds while the node that runs a region's Keycloak is drain | Other |
-| [#9164](https://github.com/openova-io/openova/issues/9164) | SEC-246 Roll-out: products/chargeback master key | Other |
-| [#9166](https://github.com/openova-io/openova/issues/9166) | SEC-254 A synced value of the library is seeded from the Secret that holds it to | Other |
 | [#9173](https://github.com/openova-io/openova/issues/9173) | SEC-225 A value read in another namespace is written through by its producer | Other |
 | [#9175](https://github.com/openova-io/openova/issues/9175) | SEC-258 The guard of the kit's birth namespaces counts shared synced values that | Other |
 | [#9178](https://github.com/openova-io/openova/issues/9178) | SEC-255 The secrets-store driver's Blueprint proves its function: a mounted valu | Other |
@@ -300,6 +291,15 @@ flowchart LR
 | [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
 | [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
 | [#9480](https://github.com/openova-io/openova/issues/9480) | SEC-234 Roll-out: platform/harbor | Other |
+| [#9488](https://github.com/openova-io/openova/issues/9488) | CMP-114 Stability, certificate and delivery checks | Other |
+| [#9489](https://github.com/openova-io/openova/issues/9489) | SOV-723 Kubernetes 1.34 on every cloud and in the local pack | Other |
+| [#9491](https://github.com/openova-io/openova/issues/9491) | NET-131 Mesh layer from Git with the shared authority | Other |
+| [#9497](https://github.com/openova-io/openova/issues/9497) | CTL-174 Platform placement is committed, not patched | Other |
+| [#9498](https://github.com/openova-io/openova/issues/9498) | CTL-180 Batch B1: Organization record from Git | Other |
+| [#9499](https://github.com/openova-io/openova/issues/9499) | CTL-250 Retire giteapr and the iac repository; guard for Git writers | Other |
+| [#9500](https://github.com/openova-io/openova/issues/9500) | CTL-360 Live-query hook and removal of the first-rank polls | Other |
+| [#9501](https://github.com/openova-io/openova/issues/9501) | SEC-342 Upstream pods to injection: Gitea | Other |
+| [#9502](https://github.com/openova-io/openova/issues/9502) | SEC-343 Upstream pods to injection: Harbor | Other |
 
 ---
 
@@ -307,11 +307,15 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T08:29 | [#9496](https://github.com/openova-io/openova/pull/9496) | #7087 | docs(ledger): plan update |
+| 2026-12-03T08:29 | [#9494](https://github.com/openova-io/openova/pull/9494) | #9492 | chore(security): rotate the release signing key to a key of  |
 | 2026-12-02T10:36 | [#9483](https://github.com/openova-io/openova/pull/9483) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:50 | [#9479](https://github.com/openova-io/openova/pull/9479) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
+| 2026-12-03T08:28 | [#9475](https://github.com/openova-io/openova/pull/9475) | #9472 | refactor(gitea): the admin credential is a seeded value of t |
 | 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
 | 2026-12-02T10:27 | [#9470](https://github.com/openova-io/openova/pull/9470) | #9383 | refactor(flux): ten-minute safety interval with a one-minute |
+| 2026-12-03T08:29 | [#9469](https://github.com/openova-io/openova/pull/9469) | #9459 | fix(local-pack): the platform API starts in the pre-merge in |
 | 2026-12-02T07:50 | [#9466](https://github.com/openova-io/openova/pull/9466) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:35 | [#9465](https://github.com/openova-io/openova/pull/9465) | #9435 | fix(provisioning): marketplace Organization databases and ap |
 | 2026-12-02T09:36 | [#9464](https://github.com/openova-io/openova/pull/9464) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-02T01:29 | [#9441](https://github.com/openova-io/openova/pull/9441) | #7087 | docs(ledger): plan update |
 | 2026-12-02T00:32 | [#9440](https://github.com/openova-io/openova/pull/9440) | #7087 | docs(ledger): plan update |
 | 2026-12-01T13:30 | [#9438](https://github.com/openova-io/openova/pull/9438) | #7087 | docs(ledger): plan update |
-| 2026-12-01T07:19 | [#9437](https://github.com/openova-io/openova/pull/9437) | #7087 | docs(ledger): plan update |
-| 2026-12-02T04:32 | [#9435](https://github.com/openova-io/openova/pull/9435) | #9430 | feat(wordpress-tenant): WordPress runs with its database pas |
-| 2026-12-01T06:50 | [#9434](https://github.com/openova-io/openova/pull/9434) | #9427 | refactor(api): the legacy credential aliases are gone; the w |
-| 2026-12-01T06:06 | [#9429](https://github.com/openova-io/openova/pull/9429) | #7087 | docs(ledger): plan update |
 
 ---
 
