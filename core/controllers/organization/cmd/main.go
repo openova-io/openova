@@ -318,6 +318,18 @@ func main() {
 		log.Info("iac-bootstrap: disabled (CATALYST_OPENBAO_ADDR/TOKEN unset)")
 	}
 
+	// The commit library: every Git write of the reconciler and the intent
+	// root below go through it, with the same token (the shared robot).
+	gitWriter, err := gitwrite.New(gitwrite.Config{
+		BaseURL:     giteaURL,
+		Tokens:      gitwrite.SharedTokenSource(giteaToken),
+		RobotDomain: "robots." + sovereignFQDN,
+	})
+	if err != nil {
+		log.Error(err, "commit library")
+		os.Exit(1)
+	}
+
 	r := &controller.Reconciler{
 		Client:                            mgr.GetClient(),
 		PodReader:                         mgr.GetAPIReader(),
@@ -327,6 +339,7 @@ func main() {
 		Keycloak:                          controller.NewLiveKeycloak(kcAddr, kcRealm, kcSAID, kcSASecret),
 		PerOrgRealmEnabled:                perOrgRealmEnabled,
 		GiteaClient:                       giteaClient,
+		GitWriter:                         gitWriter,
 		HostCluster:                       hostCluster,
 		EnvRegionProvider:                 envRegionProvider,
 		EnvRegionCode:                     envRegionCode,
@@ -503,18 +516,9 @@ func main() {
 	// repository may not exist yet, so a failed try is logged and tried again
 	// until it lands or the process stops.
 	ctx := ctrl.SetupSignalHandler()
-	fleetWriter, err := gitwrite.New(gitwrite.Config{
-		BaseURL:     giteaURL,
-		Tokens:      gitwrite.SharedTokenSource(giteaToken),
-		RobotDomain: "robots." + sovereignFQDN,
-	})
-	if err != nil {
-		log.Error(err, "fleet intent writer")
-		os.Exit(1)
-	}
 	intentRepo := gitwrite.Repo{Owner: sovereignRegionRepoOwner, Name: sovereignRegionRepo, Branch: branch}
 	go func() {
-		if err := intentroot.EnsureRetrying(ctx, fleetWriter, intentRepo, sovereignFQDN, intentroot.DefaultRetry, log.WithName("intent-root")); err != nil && ctx.Err() == nil {
+		if err := intentroot.EnsureRetrying(ctx, gitWriter, intentRepo, sovereignFQDN, intentroot.DefaultRetry, log.WithName("intent-root")); err != nil && ctx.Err() == nil {
 			log.Error(err, "intent-root: the placeholder of the fleet intent path cannot be committed; the Kustomization sovereign-intent stays not Ready",
 				"path", intentroot.Path(sovereignFQDN))
 		}

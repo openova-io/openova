@@ -28,6 +28,7 @@ package controller
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"strings"
@@ -46,11 +47,13 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/internal/placement"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 // fakeGitea is a deterministic test double for the Gitea interface.
-// Records every PutFile / DeleteFile call so tests can assert
-// idempotency, fan-out, drift handling, and cascade-delete.
+// It is also the reconciler's gitwrite.Writer (Commit) and counts every
+// file written and deleted, so tests can assert idempotency, fan-out,
+// drift handling, and cascade-delete.
 type fakeGitea struct {
 	mu sync.Mutex
 
@@ -63,14 +66,19 @@ type fakeGitea struct {
 
 	puts    int
 	deletes int
+	// commits holds every change that changed a file, in order.
+	commits []gitwrite.Change
+	// beforeCommit, when set, runs once at the start of the next Commit,
+	// after the reconciler's reads: another writer committing first.
+	beforeCommit func()
 
-	// failOnPath: if non-empty, PutFile to this path returns
+	// failOnPath: if non-empty, a commit that writes this path returns
 	// failPathErr.
 	failOnPath  string
 	failPathErr error
 
-	// failDeleteErr: if non-nil, every DeleteFile returns it (Gitea down,
-	// token refused).
+	// failDeleteErr: if non-nil, every commit that deletes returns it
+	// (Gitea down, token refused).
 	failDeleteErr error
 }
 
@@ -120,6 +128,8 @@ func (f *fakeGitea) EnsureBranch(_ context.Context, org, repo, branch string) er
 	return nil
 }
 
+// PutFile writes a file as another writer would (test set-up); the
+// reconciler writes through Commit.
 func (f *fakeGitea) PutFile(_ context.Context, org, repo, branch, path string, content []byte, _ string, _ ...gitea.PutFileOpts) (gitea.File, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -159,45 +169,91 @@ func (f *fakeGitea) GetFile(_ context.Context, org, repo, branch, path string) (
 	return gitea.File{Path: path, SHA: fakeSHA(d), Type: "file", ContentBase64: base64.StdEncoding.EncodeToString(d)}, nil
 }
 
-func (f *fakeGitea) PutFileIfMatch(_ context.Context, org, repo, branch, path string, data []byte, _ string, expectSHA string) (gitea.File, error) {
+// Commit is the fake's gitwrite.Writer: the library's own checks first
+// (gitwrite.Check: fields, scope paths, Secret content), then, as the
+// library does, a change whose every file already has its wanted state
+// commits nothing, an IfMatch that does not hold is a *gitwrite.ConflictError,
+// and otherwise every file is applied. failOnPath fails a change that
+// upserts that path, failDeleteErr every change that deletes.
+func (f *fakeGitea) Commit(_ context.Context, ch gitwrite.Change) (gitwrite.Result, error) {
+	if err := gitwrite.Check(ch); err != nil {
+		return gitwrite.Result{}, err
+	}
+	if hook := f.beforeCommit; hook != nil {
+		f.beforeCommit = nil
+		hook()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	key := f.repoKey(org, repo)
+	branch := ch.Repo.Branch
+	if branch == "" {
+		branch = "main"
+	}
+	key := f.repoKey(ch.Repo.Owner, ch.Repo.Name)
+	for _, fc := range ch.Files {
+		if fc.Op == gitwrite.OpUpsert && f.failOnPath != "" && fc.Path == f.failOnPath {
+			return gitwrite.Result{}, f.failPathErr
+		}
+		if fc.Op == gitwrite.OpDelete && f.failDeleteErr != nil {
+			return gitwrite.Result{}, f.failDeleteErr
+		}
+	}
+	files := f.repos[key][branch]
+	changed := false
+	for _, fc := range ch.Files {
+		cur, exists := files[fc.Path]
+		if (fc.Op == gitwrite.OpUpsert && (!exists || string(cur) != string(fc.Content))) || (fc.Op == gitwrite.OpDelete && exists) {
+			changed = true
+		}
+	}
+	if !changed {
+		return gitwrite.Result{Committed: false}, nil
+	}
+	for _, fc := range ch.Files {
+		cur, exists := files[fc.Path]
+		switch {
+		case fc.IfMatch == gitwrite.AbsentSHA && exists,
+			fc.IfMatch != "" && fc.IfMatch != gitwrite.AbsentSHA && (!exists || fakeSHA(cur) != fc.IfMatch):
+			return gitwrite.Result{}, &gitwrite.ConflictError{Path: fc.Path, Want: fc.IfMatch}
+		}
+	}
 	if _, ok := f.repos[key]; !ok {
 		f.repos[key] = map[string]map[string][]byte{}
 	}
 	if _, ok := f.repos[key][branch]; !ok {
 		f.repos[key][branch] = map[string][]byte{}
 	}
-	cur, exists := f.repos[key][branch][path]
-	switch {
-	case expectSHA == "" && exists, expectSHA != "" && (!exists || fakeSHA(cur) != expectSHA):
-		return gitea.File{}, gitea.ErrConflict
+	for _, fc := range ch.Files {
+		cur, exists := f.repos[key][branch][fc.Path]
+		switch {
+		case fc.Op == gitwrite.OpUpsert && (!exists || string(cur) != string(fc.Content)):
+			f.repos[key][branch][fc.Path] = append([]byte(nil), fc.Content...)
+			f.puts++
+		case fc.Op == gitwrite.OpDelete && exists:
+			delete(f.repos[key][branch], fc.Path)
+			f.deletes++
+		}
 	}
-	f.repos[key][branch][path] = append([]byte(nil), data...)
-	f.puts++
-	return gitea.File{Path: path, SHA: fakeSHA(data)}, nil
+	f.commits = append(f.commits, ch)
+	return gitwrite.Result{Committed: true}, nil
 }
 
-func (f *fakeGitea) DeleteFile(_ context.Context, org, repo, branch, path, _ string) (bool, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.failDeleteErr != nil {
-		return false, f.failDeleteErr
+// Read is the fake's gitwrite.Writer read: content and fakeSHA.
+func (f *fakeGitea) Read(_ context.Context, _ gitwrite.Scope, r gitwrite.Repo, path string) ([]byte, string, error) {
+	branch := r.Branch
+	if branch == "" {
+		branch = "main"
 	}
-	key := f.repoKey(org, repo)
-	if _, ok := f.repos[key]; !ok {
-		return true, nil
+	d, ok := f.get(r.Owner, r.Name, branch, path)
+	if !ok {
+		return nil, "", gitwrite.ErrNotFound
 	}
-	if _, ok := f.repos[key][branch]; !ok {
-		return true, nil
-	}
-	if _, ok := f.repos[key][branch][path]; !ok {
-		return true, nil
-	}
-	delete(f.repos[key][branch], path)
-	f.deletes++
-	return true, nil
+	return d, fakeSHA(d), nil
+}
+
+// List is the fake's gitwrite.Writer listing; the reconciler lists nothing.
+func (f *fakeGitea) List(context.Context, gitwrite.Scope, gitwrite.Repo, string) ([]gitwrite.Entry, error) {
+	return nil, errors.New("fake gitea: List is not modelled")
 }
 
 func (f *fakeGitea) get(org, repo, branch, path string) ([]byte, bool) {
@@ -399,7 +455,7 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...*unstructured.Unstructur
 		objsAny[i] = o
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, listKinds, objsAny...)
-	return New(dyn, fg, fakeClassifier{}, Config{
+	r := New(dyn, fg, fakeClassifier{}, Config{
 		// ADR-0015 D3 — the test Sovereign's region registry: cluster IDs
 		// *-A map to the first region, *-B to the second.
 		Regions:                    testRegions,
@@ -417,6 +473,8 @@ func newReconciler(t *testing.T, fg *fakeGitea, objs ...*unstructured.Unstructur
 		// mandatory (bp-gitea REQUIRE_SIGNIN_VIEW=true → anonymous clone 401).
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
 	}, nil)
+	r.Git = fg
+	return r
 }
 
 func appStatus(t *testing.T, dyn interface {
@@ -1285,5 +1343,43 @@ func TestObserveRegionHelmReleases_FanoutHRNames(t *testing.T) {
 	phaseBare, _, _, _ := r.observeRegionHelmReleases(context.Background(), app, plan, nil)
 	if phaseBare != PhaseProvisioning {
 		t.Errorf("bare-name fallback with no <app> HR: phase=%q, want %q", phaseBare, PhaseProvisioning)
+	}
+}
+
+// TestReconcile_RegionFilesAreOneCommit: the files of every region of a
+// multi-region Application reach the Org repo in ONE commit of the commit
+// library, scope org-rendered, requested by the controller; a steady-state
+// reconcile commits nothing.
+func TestReconcile_RegionFilesAreOneCommit(t *testing.T) {
+	bp := makeBlueprint("bp-api", "2.0.0", nil, []string{"active-active"})
+	env := makeEnv("acme-prod", "acme", "prod")
+	org := makeOrg("acme")
+	app := makeApp("acme", "api", "acme-prod", "bp-api", "2.0.0", "active-active",
+		[]string{"hetzner-fsn-rtz-prod", "hetzner-nbg-rtz-prod"},
+		map[string]interface{}{"replicas": int64(2)})
+	fg := newFakeGitea()
+	fg.orgsExist["acme"] = true
+	r := newReconciler(t, fg, app, env, org, bp)
+
+	reconcileFromCluster(t, r, "acme", "api")
+	if len(fg.commits) != 1 {
+		t.Fatalf("%d commits, want 1 for both regions' files", len(fg.commits))
+	}
+	ch := fg.commits[0]
+	var paths []string
+	for _, f := range ch.Files {
+		if f.Op == gitwrite.OpUpsert {
+			paths = append(paths, f.Path)
+		}
+	}
+	if strings.Join(paths, ",") != "regions/hetzner-fsn-rtz-prod/apps/api.yaml,regions/hetzner-nbg-rtz-prod/apps/api.yaml" ||
+		ch.Scope.Name != "org-rendered" || ch.Via != gitwrite.ViaController ||
+		ch.Repo != (gitwrite.Repo{Owner: "acme", Name: "catalyst-tenant", Branch: "main"}) {
+		t.Fatalf("commit: paths %v, scope %s, via %s, repo %+v", paths, ch.Scope.Name, ch.Via, ch.Repo)
+	}
+
+	reconcileFromCluster(t, r, "acme", "api")
+	if len(fg.commits) != 1 {
+		t.Fatalf("a steady-state reconcile made %d more commits", len(fg.commits)-1)
 	}
 }

@@ -3,8 +3,10 @@ package controller
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
 )
 
@@ -37,31 +39,67 @@ type Store interface {
 	Write(ctx context.Context, repo Repo, path string, data []byte, sha, message string) error
 }
 
-// GiteaStore is Store over the writer region's Gitea.
+// GiteaStore is Store over the writer region's Gitea, through the commit
+// library gitwrite: an Organization repository (no Path) with the scope
+// org-rendered, the Sovereign region repo (Path "clusters/<fqdn>") with
+// fleet-rendered.
 type GiteaStore struct {
-	Client *gitea.Client
+	Writer gitwrite.Writer
 }
 
-// Read implements Store.
+// scope is the gitwrite scope of the files of repo. A Path that is not
+// "clusters/<fqdn>" gives a scope that refuses every write.
+func (r Repo) scope() gitwrite.Scope {
+	root := strings.TrimSuffix(r.Path, "/")
+	if root == "" {
+		return gitwrite.OrgRendered()
+	}
+	fqdn, ok := strings.CutPrefix(root, "clusters/")
+	if !ok {
+		fqdn = ""
+	}
+	return gitwrite.FleetRendered(fqdn)
+}
+
+func (r Repo) gitRepo() gitwrite.Repo {
+	return gitwrite.Repo{Owner: r.Owner, Name: r.Name, Branch: r.Branch}
+}
+
+// Read implements Store. A missing file is not found; a missing repository
+// is an error.
 func (g GiteaStore) Read(ctx context.Context, repo Repo, path string) ([]byte, string, bool, error) {
-	f, err := g.Client.GetFile(ctx, repo.Owner, repo.Name, repo.Branch, path)
-	if err != nil {
-		if errors.Is(err, gitea.ErrFileNotFound) {
-			return nil, "", false, nil
-		}
-		return nil, "", false, err
+	data, sha, err := g.Writer.Read(ctx, repo.scope(), repo.gitRepo(), path)
+	if errors.Is(err, gitwrite.ErrNotFound) && !errors.Is(err, gitea.ErrRepoNotFound) {
+		return nil, "", false, nil
 	}
-	data, err := f.Decoded()
 	if err != nil {
 		return nil, "", false, err
 	}
-	return data, f.SHA, true, nil
+	return data, sha, true, nil
 }
 
-// Write implements Store.
+// Write implements Store: one commit of the one file, with compare-and-swap
+// on sha ("" means the file must not exist). The commit summary is the
+// message cut to 72 characters; a message that was cut is kept in the
+// trailer Detail, on one line.
 func (g GiteaStore) Write(ctx context.Context, repo Repo, path string, data []byte, sha, message string) error {
-	_, err := g.Client.PutFileIfMatch(ctx, repo.Owner, repo.Name, repo.Branch, path, data, message, sha)
-	if errors.Is(err, gitea.ErrConflict) {
+	ifMatch := sha
+	if ifMatch == "" {
+		ifMatch = gitwrite.AbsentSHA
+	}
+	ch := gitwrite.Change{
+		Scope:    repo.scope(),
+		Repo:     repo.gitRepo(),
+		Files:    []gitwrite.FileChange{{Path: path, Op: gitwrite.OpUpsert, Content: data, IfMatch: ifMatch}},
+		Summary:  gitwrite.Summary(message),
+		ChangeID: gitwrite.NewChangeID(),
+		Via:      gitwrite.ViaController,
+	}
+	if ch.Summary != message {
+		ch.Trailers = map[string]string{"Detail": strings.Join(strings.Fields(message), " ")}
+	}
+	_, err := g.Writer.Commit(ctx, ch)
+	if gitwrite.IsConflict(err) {
 		return ErrConflict
 	}
 	return err

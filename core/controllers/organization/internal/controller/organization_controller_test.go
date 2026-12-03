@@ -4,8 +4,8 @@
 //   1. Happy-path reconcile: clean CR → all four downstream artifacts
 //      materialize + status surfaces Ready=True.
 //   2. Idempotency: a second reconcile on the steady-state CR makes
-//      ZERO net writes (every find-or-create short-circuits, PutFile
-//      byte-equal short-circuits).
+//      ZERO net writes (every find-or-create short-circuits, the commit
+//      library makes no commit on byte-equal files).
 //   3. Keycloak group already exists: EnsureGroup returns the existing
 //      ID without calling create.
 //   4. Gitea Org already exists: EnsureOrg returns the existing Org
@@ -40,6 +40,7 @@ import (
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -278,6 +279,65 @@ func (g *giteaServer) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// GET /api/v1/repos/{owner}/{repo}/branches/{branch} — the head the
+	// commit library reads when a change commits nothing.
+	if r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/repos/") && strings.Contains(p, "/branches/") {
+		writeJSON(w, http.StatusOK, map[string]any{"commit": map[string]string{"id": fmt.Sprintf("head-%d", g.createFiles+g.updateFiles)}})
+		return
+	}
+
+	// POST /api/v1/repos/{owner}/{repo}/contents — the batch commit of the
+	// commit library: every file, or none. A file of the batch flagged in
+	// collideOnce refuses the whole commit with a 409 git-ref-lock (#5305);
+	// a create of an existing file or an update whose sha is not the
+	// current one refuses it with a 422, as Gitea does.
+	if r.Method == http.MethodPost && strings.HasPrefix(p, "/api/v1/repos/") && strings.HasSuffix(p, "/contents") {
+		ownerRepo := strings.TrimSuffix(p[len("/api/v1/repos/"):], "/contents")
+		var body gitea.ChangeFilesRequest
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for _, f := range body.Files {
+			key := ownerRepo + "/" + f.Path
+			if g.collideOnce[key] {
+				delete(g.collideOnce, key)
+				http.Error(w, "cannot lock ref 'refs/heads/main': is at aaaa but expected bbbb", http.StatusConflict)
+				return
+			}
+			cur, exists := g.files[key]
+			if (f.Operation == "create" && exists) || (f.Operation != "create" && (!exists || cur.sha != f.SHA)) {
+				http.Error(w, "sha does not match", http.StatusUnprocessableEntity)
+				return
+			}
+		}
+		var written []map[string]string
+		for _, f := range body.Files {
+			key := ownerRepo + "/" + f.Path
+			switch f.Operation {
+			case "delete":
+				delete(g.files, key)
+				continue
+			case "create":
+				g.createFiles++
+			default:
+				g.updateFiles++
+			}
+			data, err := base64.StdEncoding.DecodeString(f.ContentBase64)
+			if err != nil {
+				http.Error(w, "bad b64", http.StatusBadRequest)
+				return
+			}
+			g.files[key] = fileEntry{sha: fmt.Sprintf("sha-%d", g.createFiles+g.updateFiles), content: data}
+			written = append(written, map[string]string{"path": f.Path, "sha": g.files[key].sha})
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"files":  written,
+			"commit": map[string]string{"sha": fmt.Sprintf("commit-%d", g.createFiles+g.updateFiles)},
+		})
+		return
+	}
+
 	// GET /api/v1/repos/{owner}/{repo}
 	if r.Method == http.MethodGet && strings.HasPrefix(p, "/api/v1/repos/") && !strings.Contains(p[len("/api/v1/repos/"):], "/contents/") {
 		key := p[len("/api/v1/repos/"):]
@@ -472,12 +532,17 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 
 	gs := newGiteaServer(t)
 	kc := &fakeKeycloak{}
+	gw, err := gitwrite.New(gitwrite.Config{BaseURL: gs.URL(), Tokens: gitwrite.SharedTokenSource("test-token"), RobotDomain: "robots.omantel.omani.works"})
+	if err != nil {
+		t.Fatalf("commit library: %v", err)
+	}
 
 	r := &Reconciler{
 		Client:                    cl,
 		Log:                       logr.Discard(),
 		Keycloak:                  kc,
 		GiteaClient:               gitea.New(gs.URL(), "test-token"),
+		GitWriter:                 gw,
 		HostCluster:               "ct-eu-mgt-prod",
 		VClusterChartVersion:      "0.33.*",
 		VClusterHelmRepoName:      "loft",

@@ -6,9 +6,9 @@
 //
 // A Change is one atomic commit: every file of it is applied in one call
 // to Gitea, or none is. Before any network call, Commit checks the fields,
-// the paths against the Scope, and refuses every Secret document. The
-// package gitwrite/fake gives tests an in-memory Writer with the same
-// behaviour.
+// the paths against the Scope, and refuses every Secret that holds a
+// value. The package gitwrite/fake gives tests an in-memory Writer with the
+// same behaviour.
 package gitwrite
 
 import (
@@ -122,7 +122,7 @@ type Writer interface {
 
 // Scope binds a robot identity to the path prefixes it may write.
 type Scope struct {
-	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "region-platform"
+	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform"
 	Robot    string   // Gitea user whose token is used and who is the committer
 	Prefixes []string // a Change may only touch paths under one of these; "" allows every path
 }
@@ -166,10 +166,46 @@ func Catalog() Scope {
 }
 
 // FleetRendered is the scope of the files controllers render into the
-// region folders of the fleet repository: robot SharedRobot, prefix
-// "clusters/<fqdn>/regions/".
+// fleet repository: robot SharedRobot, prefixes "clusters/<fqdn>/regions/"
+// (the region folders) and "clusters/<fqdn>/continuum/" (the leases of
+// topology transitions). A Sovereign FQDN that is empty, ".", "..", or
+// holds a "/" gives no prefix, so the scope refuses every commit.
 func FleetRendered(sovereignFQDN string) Scope {
-	return Scope{Name: "fleet-rendered", Robot: SharedRobot, Prefixes: []string{"clusters/" + sovereignFQDN + "/regions/"}}
+	s := Scope{Name: "fleet-rendered", Robot: SharedRobot}
+	if validName(sovereignFQDN) {
+		s.Prefixes = []string{"clusters/" + sovereignFQDN + "/regions/", "clusters/" + sovereignFQDN + "/continuum/"}
+	}
+	return s
+}
+
+// ClusterRendered is the scope of the files controllers render into the
+// cluster folders of an Organization's per-Environment and
+// per-Application repositories: robot SharedRobot, and one prefix
+// "clusters/<cluster>/<folder>/<name>/" for each listed cluster, sorted.
+// A folder, name or cluster that is empty, ".", "..", or holds a "/"
+// gives no prefix: a name never widens the scope.
+func ClusterRendered(folder, name string, clusters []string) Scope {
+	s := Scope{Name: "cluster-rendered", Robot: SharedRobot}
+	if !validName(folder) || !validName(name) {
+		return s
+	}
+	for _, c := range sortedNames(clusters) {
+		s.Prefixes = append(s.Prefixes, "clusters/"+c+"/"+folder+"/"+name+"/")
+	}
+	return s
+}
+
+// Summary returns the first line of text cut to 72 characters, the
+// longest Change.Summary. A caller whose summary holds a name of any
+// length passes it through Summary.
+func Summary(text string) string {
+	if i := strings.IndexAny(text, "\r\n"); i >= 0 {
+		text = text[:i]
+	}
+	if r := []rune(text); len(r) > 72 {
+		return string(r[:72])
+	}
+	return text
 }
 
 // OrgRendered is the scope of the files controllers render into an

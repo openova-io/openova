@@ -106,7 +106,7 @@ type Writer interface {
 
 // Scope binds a robot identity to the path prefixes it may write.
 type Scope struct {
-	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "region-platform"
+	Name     string   // "fleet-intent", "fleet-evidence", "org-intent", "catalog", "fleet-rendered", "org-rendered", "cluster-rendered", "region-platform"
 	Robot    string   // Gitea user whose token is used and who is the committer
 	Prefixes []string // a Change may only touch paths under one of these; "" allows every path
 }
@@ -115,8 +115,11 @@ func FleetIntent(sovereignFQDN string) Scope   // robot "catalyst-fleet-bot", pr
 func FleetEvidence(sovereignFQDN string) Scope // robot "catalyst-fleet-bot", prefix "clusters/<fqdn>/evidence/"  (CMP-071)
 func OrgIntent(slug string) Scope              // robot "<slug>-iac-bot",     prefix "intent/"
 func Catalog() Scope                           // robot "catalyst-fleet-bot", prefix ""
-func FleetRendered(sovereignFQDN string) Scope // robot SharedRobot, prefix "clusters/<fqdn>/regions/"  (first used by CTL-260)
-func OrgRendered() Scope                       // robot SharedRobot, prefixes "regions/", "vcluster/", "continuum/"  (first used by CTL-260)
+func FleetRendered(sovereignFQDN string) Scope // robot SharedRobot, prefixes "clusters/<fqdn>/regions/", "clusters/<fqdn>/continuum/"  (CTL-260)
+func OrgRendered() Scope                       // robot SharedRobot, prefixes "regions/", "vcluster/", "continuum/"  (CTL-260)
+func ClusterRendered(folder, name string, clusters []string) Scope // robot SharedRobot, prefix "clusters/<cluster>/<folder>/<name>/" per cluster  (CTL-260)
+func Summary(text string) string               // the first line of text, cut to 72 characters
+func Check(c Change) error                     // what Commit refuses before any network call (items 4 to 6); for test doubles
 
 // SharedRobot names the identity behind the token the controllers use today (CATALYST_GITEA_TOKEN).
 const SharedRobot = "catalyst-shared"
@@ -174,13 +177,23 @@ Record scope (CMP-071): `FleetEvidence(fqdn)` has robot `catalyst-fleet-bot` and
 `clusters/<fqdn>/evidence/**`. A Sovereign FQDN that is empty, `.`, `..` or holds a `/` gives no
 prefix, so the scope refuses every commit.
 
+Rendered scopes (CTL-260): the controllers commit the files they render through these, `Via:
+controller`, one commit per repository where a loop of single-file writes stood before.
+`FleetRendered(fqdn)` covers the region folders and the transition leases of the fleet
+repository (an FQDN that is not a valid name gives no prefix); `OrgRendered()` the same places
+of an Organization repository and its `vcluster/` tree. `ClusterRendered("environments", env,
+hosts)` covers the per-Environment repository `<org><suffix>` of the environment-controller,
+`ClusterRendered("applications", app, regions)` the pre-ADR-0015 per-Application repository
+`<org>/<app>`, whose files the application-controller only deletes. The organization-controller
+commits the placeholder `intent/.keep.yaml` with `OrgIntent(slug)`.
+
 Semantics:
 
 1. **Atomic.** One call to `POST /api/v1/repos/{owner}/{repo}/contents` with a `files` array (`operation` `create`, `update` or `delete`; `path`; base64 `content`; `sha`). The library reads each file's current blob SHA first to choose `create` or `update`. If the spike CTL-050 shows that this call is not all-or-nothing, the library uses the Git data sequence of `commitOnceGitData` in `core/services/provisioning/github/client.go` behind the same interface.
 2. **No-op.** If every upsert equals the current content byte for byte and every delete targets an absent file, no commit is made and `Committed` is false.
 3. **Compare-and-swap.** A non-empty `IfMatch` is checked against the blob SHA read in item 1 and is also sent as `sha`. A mismatch at either point returns `*ConflictError`. With no `IfMatch` on any file, a server-side mismatch is retried up to `MaxRetries` times from item 1.
 4. **Path policy.** A path outside `Scope.Prefixes`, or with a `..` element, returns `ErrForbiddenPath` before any network call.
-5. **No secrets.** Each upsert whose path ends in `.yaml`, `.yml` or `.json` is parsed as a stream of documents. A document with `apiVersion: v1` and `kind: Secret` returns `ErrSecretContent`, whatever fields it has. A file that does not parse is committed as it is (the caller validated it).
+5. **No secrets.** Each upsert whose path ends in `.yaml`, `.yml` or `.json` is parsed as a stream of documents. A document with `apiVersion: v1`, `kind: Secret` and a value (a `data` or `stringData` that is present and not an empty map) returns `ErrSecretContent`, whatever else it has. A Secret with neither holds no value and is committed: it is a shell another writer fills, such as the kubeconfig shells of the organization-controller (`vcluster/kubeconfig-mirror.yaml`, CTL-260; the rule is the one of guard G1, no Secret value in Git). A file that does not parse is committed as it is (the caller validated it).
 6. **Field checks.** A missing required field, an empty `Files`, more than 200 files, a duplicate path, or a summary outside 1 to 72 characters returns `ErrInvalid`.
 7. **Message.** Exactly the lines below; the extra trailers are sorted by key, one per line.
 8. **Identity.** `author` is `Change.Author` when set, otherwise the committer. `committer` is `{Name: <robot>, Email: <robot> + "@" + RobotDomain}`, where `<robot>` is `Scope.Robot`, or `SharedRobot` when the token source is `SharedTokenSource`.

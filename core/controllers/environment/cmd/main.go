@@ -16,6 +16,7 @@ import (
 	"flag"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -29,6 +30,7 @@ import (
 	envv1 "github.com/openova-io/openova/core/controllers/environment/api/v1"
 	"github.com/openova-io/openova/core/controllers/environment/internal/controller"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
 
 var (
@@ -82,10 +84,26 @@ func main() {
 		os.Getenv, // decision record 0027 R2: every repository on each follower region too
 	)
 
+	// The manifests are committed through the commit library, with the same
+	// token (the shared robot). The chart gives this process no Sovereign
+	// FQDN, so the e-mail domain of its committer is the one of the
+	// configured commit author.
+	_, authorDomain, _ := strings.Cut(cfg.CommitAuthorEmail, "@")
+	gitWriter, err := gitwrite.New(gitwrite.Config{
+		BaseURL:     getEnvDefault("GITEA_API_URL", "http://gitea-http.gitea.svc.cluster.local:3000"),
+		Tokens:      gitwrite.SharedTokenSource(os.Getenv("GITEA_TOKEN")),
+		RobotDomain: authorDomain,
+	})
+	if err != nil {
+		setupLog.Error(err, "unable to set up the commit library")
+		os.Exit(1)
+	}
+
 	if err := (&controller.EnvironmentReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
 		Gitea:  giteaClient,
+		Git:    gitWriter,
 		Cfg:    cfg,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to set up reconciler")

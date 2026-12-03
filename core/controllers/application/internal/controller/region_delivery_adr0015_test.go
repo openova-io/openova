@@ -7,6 +7,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -190,5 +191,58 @@ func TestReconcile_ADR0015_SingletonOutsideRegionLeavesNoFile(t *testing.T) {
 	b := topologyIn(t, regionFileObjs(t, fg, "acme", testRegionB, "obs"))
 	if b["self"] != testRegionB || len(b["peers"].([]interface{})) != 0 {
 		t.Fatalf("singleton contract = %v", b)
+	}
+}
+
+// TestReconcile_ADR0015_ContinuumCommitBetweenReadAndWriteIsKept: Continuum
+// commits region A's file after the controller read it and before the
+// controller's own commit. The commit loses the compare-and-swap, nothing
+// of it lands, and Continuum's fields stay; the next reconcile keeps them.
+func TestReconcile_ADR0015_ContinuumCommitBetweenReadAndWriteIsKept(t *testing.T) {
+	bp := makeBlueprintNoTopology("bp-grafana", "1.0.6", "primary+standby")
+	env := makeMultiRegionEnv("acme-prod", "acme", "prod")
+	org := makeOrg("acme")
+	fg := newFakeGitea()
+	fg.orgsExist["acme"] = true
+	r := newReconciler(t, fg, hotStandbyApp("mgmt-A", "mgmt-B"), env, org, bp)
+	reconcileFromCluster(t, r, "acme", "obs")
+
+	// A placement edit makes the controller re-render both files.
+	cur := readApp(t, r, "acme", "obs")
+	moved := hotStandbyApp("mgmt-B", "mgmt-A")
+	cur.Object["spec"].(map[string]interface{})["placement"] = moved.Object["spec"].(map[string]interface{})["placement"]
+	if _, err := r.Dynamic.Resource(ApplicationGVR).Namespace("acme").Update(context.Background(), cur, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	path := "regions/" + testRegionA + "/apps/obs.yaml"
+	raw, _ := fg.get("acme", "catalyst-tenant", "main", path)
+	objs, err := regionfile.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := regionfile.SetTransitionFields(objs, regionfile.TransitionFields{Primary: testRegionB}); err != nil {
+		t.Fatal(err)
+	}
+	continuumCommit, _ := regionfile.Marshal(objs)
+	fg.beforeCommit = func() {
+		_, _, _ = fg.PutFile(context.Background(), "acme", "catalyst-tenant", "main", path, continuumCommit, "continuum: traffic-off")
+	}
+	puts := fg.puts
+	got, err := r.Dynamic.Resource(ApplicationGVR).Namespace("acme").Get(context.Background(), "obs", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Reconcile(context.Background(), got); !errors.Is(err, errRegionFileMoved) {
+		t.Fatalf("reconcile = %v, want errRegionFileMoved", err)
+	}
+	if fg.puts != puts+1 {
+		t.Fatalf("%d files written besides Continuum's commit; the lost commit must write none", fg.puts-puts-1)
+	}
+	if a, _ := fg.get("acme", "catalyst-tenant", "main", path); string(a) != string(continuumCommit) {
+		t.Fatalf("the lost commit changed region A's file:\n%s", a)
+	}
+	reconcileFromCluster(t, r, "acme", "obs")
+	if a := topologyIn(t, regionFileObjs(t, fg, "acme", testRegionA, "obs")); a["primary"] != testRegionB {
+		t.Fatalf("the application-controller reverted Continuum's commit: A=%v", a)
 	}
 }
