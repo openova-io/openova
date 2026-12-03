@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T17:45:04Z` |
+| Last refreshed | `2026-12-03T18:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9202](https://github.com/openova-io/openova/issues/9202) | SEC-264 A library value is named per release where a Blueprint has several insta | Other |
 | [#9208](https://github.com/openova-io/openova/issues/9208) | SEC-265 An Organization's namespace may dial the secrets store on its API port | Other |
 | [#9212](https://github.com/openova-io/openova/issues/9212) | NET-323 Managed cluster on the reference cloud: the cluster and its node pools f | Other |
 | [#9216](https://github.com/openova-io/openova/issues/9216) | SVC-140 Applications get the test stanza (after the topology freeze) | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9533](https://github.com/openova-io/openova/issues/9533) | NET-127 Mesh and encryption evidence without exec | Other |
 | [#9535](https://github.com/openova-io/openova/issues/9535) | NET-161 Audit run and flow report | Other |
 | [#9537](https://github.com/openova-io/openova/issues/9537) | CTL-126 One robot per Organization as committer | Other |
+| [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
 
 ---
 
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
+| 2026-12-03T17:52 | [#9541](https://github.com/openova-io/openova/pull/9541) | #7087 | docs(ledger): plan update |
+| 2026-12-03T17:48 | [#9539](https://github.com/openova-io/openova/pull/9539) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:27 | [#9536](https://github.com/openova-io/openova/pull/9536) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:23 | [#9534](https://github.com/openova-io/openova/pull/9534) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:52 | [#9532](https://github.com/openova-io/openova/pull/9532) | #7087 | docs(ledger): plan update |
@@ -322,6 +325,7 @@ flowchart LR
 | 2026-12-03T14:10 | [#9520](https://github.com/openova-io/openova/pull/9520) | #7087 | docs(ledger): plan update |
 | 2026-12-03T17:06 | [#9519](https://github.com/openova-io/openova/pull/9519) | #9497 | refactor(api): platform placement is committed, not patched  |
 | 2026-12-03T13:40 | [#9518](https://github.com/openova-io/openova/pull/9518) | #7087 | docs(ledger): plan update |
+| 2026-12-03T17:59 | [#9517](https://github.com/openova-io/openova/pull/9517) | #8567 | feat(network): the mesh comes from Git, a values layer with  |
 | 2026-12-03T15:19 | [#9516](https://github.com/openova-io/openova/pull/9516) | #9502 | refactor(harbor): the sign-on configurer and the setup Jobs  |
 | 2026-12-03T13:04 | [#9514](https://github.com/openova-io/openova/pull/9514) | #9513 | refactor(api): ad-hoc schedules come from Git (CTL-224) |
 | 2026-12-03T12:10 | [#9512](https://github.com/openova-io/openova/pull/9512) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-03T09:41 | [#9504](https://github.com/openova-io/openova/pull/9504) | #9501 | refactor(gitea): the sign-on reconciler reads the OAuth clie |
 | 2026-12-03T12:31 | [#9503](https://github.com/openova-io/openova/pull/9503) | #6114 | fix(local-pack): the shared database becomes Ready in the pr |
 | 2026-12-03T08:29 | [#9496](https://github.com/openova-io/openova/pull/9496) | #7087 | docs(ledger): plan update |
-| 2026-12-03T09:10 | [#9495](https://github.com/openova-io/openova/pull/9495) | #8303 | fix(api): the handler tests no longer race with the goroutin |
-| 2026-12-03T08:29 | [#9494](https://github.com/openova-io/openova/pull/9494) | #9492 | chore(security): rotate the release signing key to a key of  |
-| 2026-12-03T11:22 | [#9484](https://github.com/openova-io/openova/pull/9484) | #9496 | refactor(harbor): the admin password is a seeded value of th |
-| 2026-12-02T10:36 | [#9483](https://github.com/openova-io/openova/pull/9483) | #7087 | docs(ledger): plan update |
 
 ---
 
