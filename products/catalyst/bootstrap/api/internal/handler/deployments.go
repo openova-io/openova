@@ -599,7 +599,8 @@ func (h *Handler) persistDeployment(d *Deployment) {
 
 // restoreFromStore registers every record of h.store in h.deployments (from New()),
 // so after a Pod restart /api/v1/deployments/<id> answers for every deployment the
-// previous Pod knew. A record that fails to decode is logged and skipped.
+// previous Pod knew. A record that fails to decode is logged and skipped. The
+// background work of the records starts through h.restored, which New() holds.
 func (h *Handler) restoreFromStore() {
 	if h.store == nil {
 		return
@@ -624,7 +625,7 @@ func (h *Handler) restoreFromStore() {
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
-		go deliverRetryCalls(h, dep) // FND-G02: send the retry calls the Sovereign never confirmed
+		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
 		if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped" {
 			startDelegation(h, dep, dep.Result) // SOV-310: a delegation decided and not completed is taken up again
 		}
@@ -659,16 +660,11 @@ func (h *Handler) restoreFromStore() {
 			if dep.Status == "failed" && rec.PDMReservationToken != "" &&
 				rec.PDMPoolDomain != "" && rec.PDMSubdomain != "" &&
 				dep.AdoptedAt == nil && h.pdm != nil {
-				// Tracked on orphanReleaseWG so callers can join the
-				// goroutine's FULL body — including the trailing
-				// persistDeployment write (#5765). Add before the `go`,
-				// never inside it, or Wait can return before the
-				// goroutine has even been scheduled.
-				h.orphanReleaseWG.Add(1)
-				go func(id, pool, sub string) {
-					defer h.orphanReleaseWG.Done()
-					h.releaseOrphanedReservation(id, pool, sub)
-				}(dep.ID, rec.PDMPoolDomain, rec.PDMSubdomain)
+				// Joined (GoJoined) so callers can wait for the goroutine's
+				// FULL body — including the trailing persistDeployment
+				// write (#5765). It counts from this call, before the `go`,
+				// or Wait could return before the goroutine is scheduled.
+				h.restored.GoJoined(func() { h.releaseOrphanedReservation(dep.ID, rec.PDMPoolDomain, rec.PDMSubdomain) })
 			}
 		}
 
@@ -704,7 +700,7 @@ func (h *Handler) restoreFromStore() {
 			// the loop itself on termination. Deployments with missing
 			// kubeconfigs are warn-and-skipped inside the should-helper.
 			meshReconciles++
-			go h.runAutoEstablishClusterMesh(dep)
+			h.restored.Go(func() { h.runAutoEstablishClusterMesh(dep) })
 		} else if h.clusterMeshReconcileStatusGate(dep) {
 			// #4811 — the deployment IS a ready multi-region mesh candidate but
 			// shouldStartupClusterMeshReconcile returned false ONLY because the
@@ -720,7 +716,7 @@ func (h *Handler) restoreFromStore() {
 			// establish the moment the kubeconfig resolves; it self-bounds so a
 			// genuinely-lost kubeconfig still stops.
 			meshRetries++
-			go h.retryStartupClusterMeshReconcile(dep)
+			h.restored.Go(func() { h.retryStartupClusterMeshReconcile(dep) })
 		}
 		// #6015 — secondary-kubeconfig delivery resumes on EVERY restore of a
 		// multi-region deployment, independent of the three mesh branches
@@ -729,7 +725,7 @@ func (h *Handler) restoreFromStore() {
 		// chroot's kubeconfigs dir empty forever. The loop self-guards on
 		// region count, FQDN and a torn-down status, and de-duplicates against
 		// the markPhase1Done trigger.
-		go h.runSecondaryKubeconfigDelivery(dep)
+		h.restored.Go(func() { h.runSecondaryKubeconfigDelivery(dep) })
 		// #3319 (founder, 2026-06-12) — converged-late handover. MUST be
 		// an INDEPENDENT hook, not the else-arm above: #3317 made the
 		// mesh branch accept failed+TIMEOUT records too, so as an
@@ -738,7 +734,7 @@ func (h *Handler) restoreFromStore() {
 		// two are complementary — mesh reconcile AND rescue both fire
 		// for a converged-late record; each is idempotent.
 		if h.shouldConvergedLateRescue(dep) {
-			go h.runConvergedLateRescue(dep)
+			h.restored.Go(func() { h.runConvergedLateRescue(dep) })
 		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
@@ -754,7 +750,7 @@ func (h *Handler) restoreFromStore() {
 		// unenrolled forever. No-op on an already-enrolled Sovereign.
 		if h.shouldStartupSpineReconcile(dep) {
 			spineReconciles++
-			go h.runPostHandoverSpineApplications(dep)
+			h.restored.Go(func() { h.runPostHandoverSpineApplications(dep) })
 		}
 
 		// #1907 — bake-time top-up of the canonical .omani.X org-pool.
@@ -791,7 +787,10 @@ func (h *Handler) restoreFromStore() {
 // reservation that no longer exists in PDM — the exact #489 subdomain-lock
 // symptom this goroutine was written to prevent. Call it AFTER
 // http.Server.Shutdown returns, so no new work can arrive while draining.
-func (h *Handler) WaitOrphanReleases() { h.orphanReleaseWG.Wait() }
+func (h *Handler) WaitOrphanReleases() { h.restored.Wait() }
+
+// StartRestored starts the work restoreFromStore queued in New; main calls it once every option of h is set.
+func StartRestored(h *Handler) { h.restored.Open() }
 
 // releaseOrphanedReservation calls pdm.Release for a deployment whose
 // status was rewritten to "failed" because the catalyst-api Pod died
@@ -931,20 +930,19 @@ func (h *Handler) resumePhase1Watch(dep *Deployment) {
 	)
 
 	// phase1WatchWG (test-only; nil in production) lets a test await this
-	// resumed watch before returning, exactly as PutKubeconfig does for the
-	// first-launch spawn (#4932). restoreFromStore fires this on a
-	// rehydrated phase1-watching record, and its terminal markPhase1Done →
-	// persistDeployment write into the store dir races Go's testing
-	// RemoveAll cleanup when the store is a t.TempDir() (the #4934 restore
-	// leak, e.g. TestPodRestart_Phase1WatchingResumesWithKubeconfig). Add(1)
-	// runs before `go` (the WaitGroup contract); Done fires when the
-	// goroutine fully unwinds.
-	if h.phase1WatchWG != nil {
-		h.phase1WatchWG.Add(1)
+	// resumed watch, as PutKubeconfig does for the first-launch spawn (#4932):
+	// its terminal markPhase1Done → persistDeployment write into the store dir
+	// races Go's testing RemoveAll cleanup when the store is a t.TempDir() (the
+	// #4934 restore leak). Add(1) runs before the goroutine is queued (the
+	// WaitGroup contract) and the same WaitGroup gets the Done. The goroutine
+	// starts through h.restored: New() holds it until main has set every option.
+	wg := h.phase1WatchWG
+	if wg != nil {
+		wg.Add(1)
 	}
-	go func() {
-		if h.phase1WatchWG != nil {
-			defer h.phase1WatchWG.Done()
+	h.restored.Go(func() {
+		if wg != nil {
+			defer wg.Done()
 		}
 		h.runPhase1Watch(dep)
 		// runPhase1Watch -> markPhase1Done flips Status terminal,
@@ -975,7 +973,7 @@ func (h *Handler) resumePhase1Watch(dep *Deployment) {
 				close(doneCh)
 			}
 		}
-	}()
+	})
 }
 
 // State returns a JSON-safe snapshot for the GET endpoint.
