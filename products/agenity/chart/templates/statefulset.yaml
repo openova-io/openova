@@ -283,21 +283,15 @@ spec:
               mountPath: {{ include "agenity.toolsDir" . }}
               readOnly: true
             {{- end }}
-            {{- if .Values.podman.inPod }}
-            - name: fuse
-              mountPath: /dev/fuse
-            {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if .Values.podman.inPod }}
-          securityContext:
-            # rootless podman-in-pod needs the SYS_ADMIN cap + device access
-            # for the ContainerRuntime that hosts per-agent claude REPLs.
-            seccompProfile:
-              type: Unconfined
-            capabilities:
-              add: ["SYS_ADMIN"]
-          {{- end }}
+          # No added capability, no host path and no Unconfined seccomp
+          # profile, so the Pod passes the baseline pod-security level
+          # (chart/tests/baseline-pod-security.sh). An agent session starts
+          # as a child process of this container: the runtime's local
+          # spawner finds no agent image for a container runtime in the Pod
+          # and forks the agent directly (BareExec), which needs none of the
+          # three.
           readinessProbe:
             httpGet:
               path: /healthz
@@ -392,12 +386,6 @@ spec:
               - serviceAccountToken:
                   path: token
                   expirationSeconds: 3600
-        {{- end }}
-        {{- if .Values.podman.inPod }}
-        - name: fuse
-          hostPath:
-            path: /dev/fuse
-            type: CharDevice
         {{- end }}
   {{- if .Values.persistence.enabled }}
   volumeClaimTemplates:

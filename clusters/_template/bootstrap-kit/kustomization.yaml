@@ -389,6 +389,13 @@ resources:
   # CNPG Cluster + DSN-sync + admin-sso-seed + AppRegistration + both
   # ExternalSecrets). Slot 80a (bp-newapi-host-seams) is RETIRED.
   - 80-newapi.yaml
+  # bp-model-gateway (slots 81 and 81a, AIP-141) — the model gateway, the one
+  # front door of the model plane. One chart, two releases in every region:
+  # 81a the agentgateway CRDs, controller and Namespace model-gateway; 81 the
+  # gateway, meter and stub in the primary region and the global Service
+  # model-gateway alone elsewhere. Slot 81 depends on 81a.
+  - 81-bp-model-gateway.yaml
+  - 81a-bp-model-gateway-controller.yaml
   # bp-axon (slot 82) — Axon, the simulation back end of the model plane: one
   # replica in the primary region, zero elsewhere. The release does not wait
   # for its Pod, which waits for the credential placeholder of the birth Job;

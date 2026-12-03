@@ -411,7 +411,7 @@ persistence:
 
 # ── Resources ─────────────────────────────────────────────────────────────
 # chepherd itself is a light coordinator; the per-agent claude REPLs are the
-# heavy users and run as sidecar/podman children inside the pod.
+# heavy users and run as child processes of the workspace container.
 #
 # requests == limits (Guaranteed QoS, 1:1 ratio). A per-Org namespace carries
 # the plan `plan-limits` LimitRange with maxLimitRequestRatio cpu:1/memory:1
@@ -447,8 +447,3 @@ podSecurityContext:
   runAsUser: 1000
   runAsGroup: 1000
   fsGroup: 1000
-
-# rootless podman-in-pod needs /dev/fuse + relaxed seccomp; gated so a
-# locked-down cluster can disable the in-pod spawner and use an external one.
-podman:
-  inPod: true

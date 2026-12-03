@@ -440,7 +440,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          # The module's go line (1.25: the fixed golang.org/x/text that its
+          # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
+          go-version-file: tests/e2e/bootstrap-kit/go.mod
           cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
 
       - name: Run static validation
@@ -474,7 +476,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          # The module's go line (1.25: the fixed golang.org/x/text that its
+          # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
+          go-version-file: tests/e2e/bootstrap-kit/go.mod
           cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
 
       - name: Set up kind
