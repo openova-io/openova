@@ -209,6 +209,16 @@ spec:
   # infra/hetzner/cloudinit-control-plane.tftpl) — `${SOVEREIGN_FQDN}`
   # below is replaced with the concrete sovereign FQDN before the HR
   # bytes land in the cluster.
+  #
+  # CTL-174: the placement of the Application this chart seeds, committed to
+  # Git: key bp-guacamole.yaml of ConfigMap flux-system/platform-placement,
+  # which catalyst-api writes in the fleet intent of the writer region.
+  # optional: a follower region has no such ConfigMap.
+  valuesFrom:
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-guacamole.yaml
+      optional: true
   values:
     # #4885 / #4892: global.imageRegistry override seam for the step-07 cutover
     # image-registry pivot (imageRegistryPivot.additionalHRs). step-07 patches

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
@@ -198,5 +199,132 @@ func TestApplicationIntentAdoptsAnOrganizationOnceItsRepositoryExists(t *testing
 	}
 	if c := w.Commits(); len(c) != 2 || c[1].Repo.Owner != "globex" || !reflect.DeepEqual(c[1].Paths, []string{"intent/applications/shop.yaml"}) {
 		t.Fatalf("commits %+v; want the adoption of acme, then that of globex", c)
+	}
+}
+
+// ── CTL-174: the platform placement ───────────────────────────────────
+
+// slotRelease is a HelmRelease of the kit in flux-system; with key it reads
+// that key of the platform placement.
+func slotRelease(name, key string) *unstructured.Unstructured {
+	u := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+		"metadata": map[string]interface{}{"name": name, "namespace": "flux-system"}, "spec": map[string]interface{}{}}}
+	if key != "" {
+		u.Object["spec"] = map[string]interface{}{"valuesFrom": []interface{}{
+			map[string]interface{}{"kind": "Secret", "name": "object-storage", "valuesKey": "s3-bucket", "targetPath": "backup.bucket"},
+			map[string]interface{}{"kind": "ConfigMap", "name": "platform-placement", "valuesKey": key, "optional": true}}}
+	}
+	return u
+}
+
+// platformFixture is adoptionFixture whose cache also holds the chart-seeded
+// Application harbor/harbor of HelmRelease bp-harbor and the HelmReleases
+// bp-harbor and bp-gitea, which read the platform placement, and bp-kyverno,
+// which does not.
+func platformFixture(t *testing.T) (*applicationIntent, *fake.Writer) {
+	t.Helper()
+	a, w, _ := adoptionFixture(t, true)
+	harbor := liveApp("harbor", "harbor", map[string]string{intent.BootstrapOwnedLabel: "true"})
+	_ = unstructured.SetNestedField(harbor.Object, map[string]interface{}{"name": "bp-harbor", "namespace": "flux-system"}, "spec", "helmRelease")
+	_ = unstructured.SetNestedField(harbor.Object, "singleton", "spec", "placement")
+	list := a.list
+	a.list = func(clusterID, kind string) ([]*unstructured.Unstructured, error) {
+		items, err := list(clusterID, kind)
+		switch kind {
+		case "application":
+			items = append(items, harbor)
+		case "helmrelease":
+			items = append(items, slotRelease("bp-harbor", "bp-harbor.yaml"), slotRelease("bp-gitea", "bp-gitea.yaml"), slotRelease("bp-kyverno", ""))
+		}
+		return items, err
+	}
+	return a, w
+}
+
+// The start exports the platform placement after the adoption: the key of
+// each HelmRelease that reads one, the live chart-seeded Application's
+// placement in the key of the HelmRelease that renders it. A request for the
+// platform's dependencies adopts no Organization.
+func TestApplicationIntentExportsThePlatformPlacementAfterAdoption(t *testing.T) {
+	a, w := platformFixture(t)
+	if d, err := a.get(context.Background(), intent.PlatformOrg); err != nil || d.ClusterID != "c1" || len(w.Commits()) != 0 {
+		t.Fatalf("the platform's dependencies: %v, %d commits; want them, and no Organization adopted", err, len(w.Commits()))
+	}
+	a.start(context.Background())
+	c := w.Commits()
+	if len(c) != 3 || c[0].Repo.Owner != "acme" || c[1].Repo.Owner != "globex" || c[2].Repo.Owner+"/"+c[2].Repo.Name != "openova/sovereign-regions" ||
+		!reflect.DeepEqual(c[2].Paths, []string{"clusters/t1.omani.works/intent/platform/placement.yaml"}) {
+		t.Fatalf("commits %+v; want the two adoptions, then the platform placement", c)
+	}
+	b, _, err := w.Read(context.Background(), gitwrite.FleetIntent("t1.omani.works"), intent.OfferRepo, intent.PlacementPath("t1.omani.works"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm := map[string]interface{}{}
+	if err := yaml.Unmarshal(b, &cm); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]interface{}{
+		"bp-harbor.yaml": "bootstrapOwned:\n  intent:\n    placement: singleton\n    regions:\n    - rgn-a\n",
+		"bp-gitea.yaml":  "bootstrapOwned:\n  intent: {}\n",
+	}
+	if !reflect.DeepEqual(cm["data"], want) {
+		t.Fatalf("data %v; want %v", cm["data"], want)
+	}
+}
+
+// The platform's dependencies wait for the HelmReleases of the cache too:
+// which HelmRelease reads which key is read there.
+func TestApplicationIntentPlatformWaitsForTheHelmReleases(t *testing.T) {
+	a, _ := platformFixture(t)
+	a.synced = func(_, kind string) bool { return kind != "helmrelease" }
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	if _, err := a.get(ctx, intent.PlatformOrg); !errors.Is(err, intent.ErrNotReady) {
+		t.Fatalf("the platform's dependencies before the HelmReleases synced: %v; want intent.ErrNotReady", err)
+	}
+	if _, err := a.get(context.Background(), "acme"); err != nil {
+		t.Fatalf("an Organization's dependencies: %v; want them without the HelmReleases", err)
+	}
+}
+
+// flakyGit fails the first fails commits with gitwrite.ErrUnavailable.
+type flakyGit struct {
+	*fake.Writer
+	fails *atomic.Int32
+}
+
+func (g flakyGit) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
+	if g.fails.Add(-1) >= 0 {
+		return gitwrite.Result{}, gitwrite.ErrUnavailable
+	}
+	return g.Writer.Commit(ctx, c)
+}
+
+// The export is tried again while Git is unavailable, stops at once on a
+// refusal no new try can change, and ends with the context.
+func TestApplicationIntentExportTriesAgainUntilGitTakesIt(t *testing.T) {
+	a, w := platformFixture(t)
+	fails := &atomic.Int32{}
+	fails.Store(2)
+	d, _ := a.deps()
+	d.Git = flakyGit{w, fails}
+	a.deps = func() (intent.Deps, error) { return d, nil }
+	if err := a.exportPlacement(context.Background(), time.Millisecond, 4*time.Millisecond); err != nil || fails.Load() >= 0 || len(w.Commits()) != 1 {
+		t.Fatalf("export: %v, %d failures left, %d commits; want nil after two failed tries and one commit", err, fails.Load(), len(w.Commits()))
+	}
+	d.FQDN = "a/b"
+	if err := a.exportPlacement(context.Background(), time.Hour, time.Hour); !errors.Is(err, intent.ErrInvalid) {
+		t.Fatalf("export with FQDN a/b: %v; want intent.ErrInvalid at once", err)
+	}
+	a, w = platformFixture(t)
+	fails.Store(1 << 20)
+	d, _ = a.deps()
+	d.Git = flakyGit{w, fails}
+	a.deps = func() (intent.Deps, error) { return d, nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := a.exportPlacement(ctx, time.Millisecond, 4*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) || len(w.Commits()) != 0 {
+		t.Fatalf("export while Git stays unavailable: %v, %d commits; want the context's end and no commit", err, len(w.Commits()))
 	}
 }

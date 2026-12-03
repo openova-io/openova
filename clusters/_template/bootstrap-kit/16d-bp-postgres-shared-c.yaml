@@ -205,6 +205,12 @@ spec:
       name: bp-postgres-shared-c-topology
       valuesKey: values.yaml
       optional: true
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-postgres-shared-c.yaml
+      optional: true
   values:
     # Same master gate as 16a/16c — one switch for all three instances.
     enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}

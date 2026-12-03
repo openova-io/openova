@@ -397,6 +397,12 @@ spec:
       name: bp-cnpg-pair-topology
       valuesKey: values.yaml
       optional: true
+    # CTL-174: the placement of the Application this chart seeds, from Git
+    # (platform-placement; optional: a follower region has no such ConfigMap).
+    - kind: ConfigMap
+      name: platform-placement
+      valuesKey: bp-cnpg-pair.yaml
+      optional: true
   values:
     cnpgPair:
       # ── ClusterMesh-gated enable (NOT raw 2-region) ─────────────────

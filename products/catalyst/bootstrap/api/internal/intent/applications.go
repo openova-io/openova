@@ -28,7 +28,7 @@ const (
 	// ApplicationsDir holds one file per Application of the Organization.
 	ApplicationsDir = "intent/applications"
 	// BootstrapOwnedLabel marks an Application a platform chart seeds. Its
-	// writes stay with the chart until CTL-174 moves them; adoption skips it.
+	// chart writes it; its placement is in Git (platform.go); adoption skips it.
 	BootstrapOwnedLabel = "apps.openova.io/bootstrap-owned"
 	// SpineLabel marks a spine Application the platform writes in namespace
 	// catalyst (post_handover_spine_apps.go); it is not an Organization's.
@@ -84,8 +84,9 @@ func Ready(ctx context.Context, deps DepsFunc, org string, named ...*unstructure
 
 // PlatformOwned reports whether obj is the platform's own Application, not an
 // Organization's intent: one a chart seeds (BootstrapOwnedLabel), or a spine
-// Application (SpineLabel, spec.bootstrap). Adoption leaves it out, and its
-// routes write it in the cluster as before, until CTL-174.
+// Application (SpineLabel, spec.bootstrap). Adoption leaves it out. The update
+// route commits the placement of a chart-seeded one (EditPlacement); the other
+// writes of its routes act on it in the cluster as before.
 func PlatformOwned(obj *unstructured.Unstructured) bool {
 	boot, _, _ := unstructured.NestedBool(obj.Object, "spec", "bootstrap")
 	return obj.GetLabels()[BootstrapOwnedLabel] == "true" || obj.GetLabels()[SpineLabel] == "true" || boot
