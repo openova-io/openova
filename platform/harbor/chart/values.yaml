@@ -436,12 +436,12 @@ harbor:
     type: Recreate
 
 # ─── Harbor admin credentials (issue #935, SEC-234) ───────────────────────
-# secretName: the Secret the chart's own pods mount (sso-configure, the
-# pull-robot and projects Jobs, the proxy-cache check) and the upstream
-# subchart reads (`harbor.existingSecretAdminPassword`). It is the Secret of
+# secretName: the Secret the upstream subchart reads
+# (`harbor.existingSecretAdminPassword`). It is the Secret of
 # generatedSecrets.harbor-admin, so it must stay `harbor-admin`; the
 # password and the reflection list are no values any more
-# (templates/generated-secrets.yaml refuses them).
+# (templates/generated-secrets.yaml refuses them). The chart's own pods read
+# no Secret (SEC-343): see generatedSecrets.harbor-admin.
 harborAdmin:
   secretName: "harbor-admin"
 
@@ -460,6 +460,13 @@ harborAdmin:
 # library's PushSecret carries to the peers). The reflector still mirrors it
 # into namespace catalyst, where the steps of bp-self-sovereign-cutover read
 # it, until they read it from the store.
+#
+# SEC-343: the chart's own pods that use it (the sign-on configurer, the
+# pull-robot and registry-projects Jobs, the proxy-cache check) read it as the
+# file /etc/harbor-admin/HARBOR_ADMIN_PASSWORD, mounted by the Secrets Store
+# CSI driver from their own copy below mounted/; the chart adds one
+# mountedCopies entry per pod account (bp-harbor.adminReaders), so the value
+# takes none here. The Secret stays for the upstream core and the reflector.
 generatedSecrets:
   harbor-admin:
     delivery: synced
@@ -613,22 +620,17 @@ harborOverlay:
 # Per SECURITY.md §6.3 every Application Blueprint declares SSO support
 # with a single value. bp-sso-bridge (G91.1 #2652) watches every HR with
 # `sso.enabled: true` and reconciles a Keycloak Client + OpenBao
-# `secret/sso/<clientId>` + ExternalSecret in this namespace.
+# `secret/sso/<clientId>`. SEC-343: with `sso.mountedCopy: true` in the
+# HelmRelease (kit slot 19) it also writes that bundle to
+# mounted/data/<namespace>/shared/sso-oidc/e1, from which the sso-configure
+# pod mounts client_id and client_secret as files; no Secret holds them
+# (`sso.skipExternalSecret: true` keeps bp-sso-bridge from writing one).
 #
 # bp-harbor opts in by default — Sovereign-operator SSO is mandatory.
 # Harbor's local `admin` user (generatedSecrets.harbor-admin)
 # remains as the break-glass account for Sovereign-recovery scenarios.
 sso:
   enabled: true
-  # #3934 (Refs #3642): split-gate for the host-bridge (mgmt-vCluster)
-  # placement. Host-bridged → the HOST renders the harbor-sso-oidc-credentials
-  # ExternalSecret; placement.yaml's hostBridge.suppress sets
-  # `externalSecret.enabled: false` so the chart skips the in-vCluster copy,
-  # while `sso.enabled` stays true so the sso-configure Deployment (which PUTs
-  # auth_mode=oidc_auth) still renders in the vCluster alongside harbor-core.
-  # Default true → non-host-bridged render byte-identical.
-  externalSecret:
-    enabled: true
   realm: sovereign
   # Per-Sovereign cluster overlay sets this (e.g. `hw86.omani.works`).
   # When empty the configure-oauth Job is suppressed so a half-configured
@@ -637,8 +639,6 @@ sso:
   # OIDC client ID — defaults to "harbor" (bp-sso-bridge strips "bp-"
   # from the HR name).
   clientId: harbor
-  externalSecretStoreName: vault-region1
-  refreshInterval: 1h
   # Harbor's `oidc_user_claim` — `preferred_username` is the standard
   # OIDC claim that maps to the Keycloak realm's username. Defaults to
   # name as Harbor strips most non-ASCII characters.
@@ -682,14 +682,15 @@ sso:
   # ── Continuous OIDC config reconciler (sso-configure-deployment.yaml) ──
   # Replaces the former one-shot post-install/post-upgrade Helm hook Job
   # (root-caused live hw167 2026-06-19): bp-harbor (slot 19) installs
-  # BEFORE bp-sso-bridge reconciles the harbor-sso-oidc-credentials Secret,
-  # so the hook fired ~1h before the OIDC creds existed → it could not
+  # BEFORE bp-sso-bridge writes the OIDC client bundle, so the hook fired
+  # ~1h before the OIDC creds existed → it could not
   # source client_id/client_secret → Harbor stayed at auth_mode=db_auth and
   # the post-upgrade hook never re-fired (chart unchanged since install).
   # A continuous single-replica reconcile loop (the bp-openbao
-  # sso-configure-deployment.yaml pattern) tolerates the Secret being
-  # absent on early ticks and re-converges the config on any drift
-  # (e.g. a Harbor DB reset wiping the auth_mode back to db_auth).
+  # sso-configure-deployment.yaml pattern) re-converges the config on any
+  # drift (e.g. a Harbor DB reset wiping the auth_mode back to db_auth).
+  # SEC-343: the pod mounts the bundle as files from OpenBao, so it starts
+  # once bp-sso-bridge has written it (slot 19 installs with disableWait).
   configureReconciler:
     image: harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
     intervalSeconds: 60

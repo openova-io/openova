@@ -331,14 +331,14 @@ for k in ServiceAccount Role RoleBinding ConfigMap CronJob; do
   grep -q -x -F "  name: $OBJ" "$TMP/doc-$k.yaml" || fail "case 6: no $k $OBJ in the default render"
 done
 grep -q -x -F "  name: $CM" "$DEP" || fail "case 6: no Deployment $CM in the default render"
-[ "$(count '^kind: ' "$TMP/default.yaml")" = 6 ] || fail "case 6: the template renders other objects than the six (the counters ConfigMap belongs to the pass)"
+[ "$(count '^kind: ' "$TMP/default.yaml")" = 7 ] || fail "case 6: the template renders other objects than the seven (the counters ConfigMap belongs to the pass)"
 sed -n '/^rules:$/,$p' "$TMP/doc-Role.yaml" > "$TMP/rules.yaml"
 printf '%s\n' 'rules:' '  - apiGroups: [""]' '    resources: ["events"]' '    verbs: ["create"]' '  - apiGroups: [""]' \
   '    resources: ["configmaps"]' '    verbs: ["create"]' '  - apiGroups: [""]' '    resources: ["configmaps"]' \
   "    resourceNames: [\"$CM\"]" '    verbs: ["get", "patch"]' > "$TMP/rules-want.yaml"
 cmp -s "$TMP/rules.yaml" "$TMP/rules-want.yaml" || fail "case 6: the Role allows more than Events and the counters ConfigMap: $(cat "$TMP/rules.yaml")"
 for line in '  schedule: "17 * * * *"' '  concurrencyPolicy: Forbid' '      backoffLimit: 0' "          serviceAccountName: $OBJ" \
-    '                secretName: harbor-admin' '              command: ["/bin/sh", "/etc/proxy-cache-integrity/check.sh"]'; do
+    '                  secretProviderClass: harbor-proxy-cache-integrity-admin' '              command: ["/bin/sh", "/etc/proxy-cache-integrity/check.sh"]'; do
   grep -q -x -F -e "$line" "$CRON" || fail "case 6: the CronJob lacks the line '$line'"
 done
 # httpd serves the mounted counters (-h = mountPath) on the announced port.
