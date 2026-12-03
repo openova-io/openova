@@ -894,7 +894,7 @@ func main() {
 		oidcProv:     oidcProv,
 	})
 
-	// TBD-V13 (issue #2016) — on-startup cutover resume.
+	// TBD-V13 (issue #2016) — on-startup cutover resume, after the restored deployments' work starts (resume.go).
 	//
 	// The Self-Sovereignty Cutover engine runs as an in-process goroutine
 	// spawned by HandleCutoverStart / HandleCutoverInternalTrigger. If
@@ -913,7 +913,7 @@ func main() {
 	// Wired BEFORE ListenAndServe so a startup-resume race against a
 	// stale auto-trigger Job retry hitting the HTTP edge is serialised
 	// through the in-process running flag (tryStartRun).
-	h.ResumeInterruptedCutover(ctx)
+	resumeAfterRestart(ctx, h)
 
 	// #5642 — always-on, loopback-ONLY pprof. catalyst-api OOMKills on a
 	// ~60-minute metronome on hw292 and the retaining allocation cannot be
