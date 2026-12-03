@@ -1,0 +1,5 @@
+# Pull-request workflows this machine does not run under act although they apply, and why.
+# ownci select marks them "applies, not run here". README.md lists them.
+# <workflow file> <reason>
+ci-gate.yaml judges the check runs and workflow runs of the Actions API, which never hold this machine's statuses; run-pr.sh posts the status ci-gate itself (ownci gate) when every selected job of the head has ended
+mirror-tofu-providers.yaml its job publish runs on a pull request and pushes every listed provider package that is absent from ghcr.io (oras cp), with no condition on the event

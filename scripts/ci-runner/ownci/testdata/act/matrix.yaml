@@ -1,0 +1,20 @@
+name: matrix
+on: push
+jobs:
+  m:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        p: [a, b]
+    steps:
+      - name: combo
+        run: if [ "${{ matrix.p }}" = a ]; then exit 1; fi; sleep 4; echo b passed
+  ok:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        p: [x, y]
+    steps:
+      - name: combo
+        run: echo ${{ matrix.p }} passed

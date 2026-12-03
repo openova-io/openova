@@ -1,0 +1,11 @@
+# <recording> <workflow file> <FLIP>: record.sh records each with act's --env FLIP=<FLIP> ("-": none).
+needs-failed needs-failed.yaml -
+matrix matrix.yaml -
+if-false if-false.yaml -
+retry-attempt1 r1-retry.yaml 0
+retry-attempt2 r1-retry.yaml 1
+shared-s1-round1 s1-shared.yaml 0
+shared-s1-round4 s1-shared.yaml 1
+shared-s2 s2-shared.yaml 0
+matrix-soft c7b-matrix-soft.yaml -
+matrix-annotation c7c-matrix-annotation.yaml -

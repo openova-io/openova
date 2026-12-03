@@ -1,0 +1,115 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// poster writes commit statuses of one commit. With dry set it only prints them.
+type poster struct {
+	repo, sha, tokenFile string
+	dry                  bool
+	client               *http.Client
+	// cancelled is set when the run was told to stop (a new head superseded it): from then on
+	// nothing is posted, and the statuses that have not ended are marked by ownci supersede.
+	cancelled atomic.Bool
+	// dryPosted keeps, in dry mode, the last state and description of each context (tests).
+	dryMu     sync.Mutex
+	dryPosted map[string]string
+}
+
+// lastPosted is the last "state: description" a dry poster wrote for a context.
+func (p *poster) lastPosted(context string) string {
+	p.dryMu.Lock()
+	defer p.dryMu.Unlock()
+	return p.dryPosted[context]
+}
+
+func newPoster(repo, sha, tokenFile string, dry bool) *poster {
+	return &poster{repo: repo, sha: sha, tokenFile: tokenFile, dry: dry, client: &http.Client{Timeout: 30 * time.Second}}
+}
+
+// post writes one status: state is pending, success, failure or error. GitHub keeps the
+// description to 140 characters, so a longer one is cut.
+func (p *poster) post(context, state, description, targetURL string) error {
+	if p.cancelled.Load() {
+		fmt.Fprintf(os.Stderr, "(cancelled, not posted) status %s %s\n", context, state)
+		return nil
+	}
+	if r := []rune(description); len(r) > 140 {
+		description = string(r[:139]) + "…"
+	}
+	line := fmt.Sprintf("status %s %s: %s", context, state, description)
+	if p.dry {
+		fmt.Fprintln(os.Stderr, "(not posted) "+line)
+		p.dryMu.Lock()
+		if p.dryPosted == nil {
+			p.dryPosted = map[string]string{}
+		}
+		p.dryPosted[context] = state + ": " + description
+		p.dryMu.Unlock()
+		return nil
+	}
+	tok, err := os.ReadFile(p.tokenFile)
+	if err != nil {
+		return fmt.Errorf("token: %w", err)
+	}
+	body := map[string]string{"state": state, "context": context, "description": description}
+	if targetURL != "" {
+		body["target_url"] = targetURL
+	}
+	b, _ := json.Marshal(body)
+	url := fmt.Sprintf("https://api.github.com/repos/%s/statuses/%s", p.repo, p.sha)
+	var last error
+	for attempt := 1; attempt <= 5; attempt++ {
+		req, _ := http.NewRequest(http.MethodPost, url, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(string(tok)))
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		req.Header.Set("User-Agent", "ownci")
+		resp, err := p.client.Do(req)
+		if err == nil {
+			msg, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusCreated {
+				fmt.Fprintln(os.Stderr, line)
+				return nil
+			}
+			last = fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
+			if resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+				break
+			}
+		} else {
+			last = err
+		}
+		time.Sleep(time.Duration(attempt*attempt) * time.Second)
+	}
+	return fmt.Errorf("status %s %s: %w", context, state, last)
+}
+
+func runStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	repo := fs.String("repo", "openova-io/openova", "owner/name")
+	sha := fs.String("sha", "", "commit")
+	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
+	context := fs.String("context", "", "status context")
+	state := fs.String("state", "", "pending, success, failure or error")
+	desc := fs.String("description", "", "one line")
+	dry := fs.Bool("dry", false, "print, do not post")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *sha == "" || *context == "" || *state == "" {
+		return fmt.Errorf("status needs -sha, -context and -state")
+	}
+	return newPoster(*repo, *sha, *tokenFile, *dry).post(*context, *state, *desc, "")
+}

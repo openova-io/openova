@@ -1,0 +1,13 @@
+# From the third review of pull request 9492 (comment 7391978031): its workflow, recorded here by record.sh.
+name: c7c
+on: push
+jobs:
+  ma:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        p: [a, b]
+    steps:
+      - name: combo
+        run: if [ "${{ matrix.p }}" = a ]; then exit 1; fi; sleep 3; echo "::error::an annotation only"; echo b passed

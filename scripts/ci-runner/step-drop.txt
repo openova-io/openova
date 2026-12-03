@@ -1,0 +1,4 @@
+# Steps this machine leaves out of a workflow it runs, one per line:
+# <workflow file> <job id> <the step's uses or name, the rest of the line>
+# run-workflow.sh writes a copy of the workflow without them into the run folder and runs that.
+cluster-template-drift.yaml drift-warn marocchino/sticky-pull-request-comment@v3

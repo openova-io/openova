@@ -1,0 +1,5 @@
+# The workflows run-push.sh runs in push mode, in this order, when GitHub would start them for
+# a push to main (or a dispatch). A line "# <workflow> <reason>" says why one is not run here.
+blueprint-release.yaml
+catalyst-build.yaml
+services-build.yaml

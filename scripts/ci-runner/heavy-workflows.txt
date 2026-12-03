@@ -1,0 +1,4 @@
+# Workflows that run with few other light workflows on the machine: <workflow> <others>.
+# test-bootstrap-api-integration.yaml: "go test -timeout=10m" on a package of about 610 s on 8
+# loaded cores; at 14 jobs a machine timed it out (pull request 9482).
+test-bootstrap-api-integration.yaml 4

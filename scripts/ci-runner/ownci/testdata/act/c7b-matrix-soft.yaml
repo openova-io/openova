@@ -1,0 +1,16 @@
+# From the third review of pull request 9492 (comment 7391978031): its workflow, recorded here by record.sh.
+name: c7b
+on: push
+jobs:
+  ms:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        p: [a, b]
+    steps:
+      - name: soft
+        run: if [ "${{ matrix.p }}" = b ]; then exit 1; fi; echo soft ok
+        continue-on-error: true
+      - name: hard
+        run: if [ "${{ matrix.p }}" = a ]; then exit 1; fi; sleep 3; echo hard ok

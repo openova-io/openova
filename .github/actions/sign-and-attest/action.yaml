@@ -35,6 +35,11 @@
 # secrets as the inputs release-key and release-key-password. When the key
 # is empty, or the run is not on refs/heads/main, the action signs keyless
 # only, as before, and says so in a warning or a notice.
+# Without the Actions identity token (no ACTIONS_ID_TOKEN_REQUEST_URL: the
+# repository's own runner, scripts/ci-runner, which releases while GitHub
+# Actions is disabled), there is no keyless signature: the action signs and
+# attests with the release key only, on refs/heads/main only, and verifies
+# both against keys/release-cosign.pub; without the key it fails.
 #
 # Inputs:
 #   ref     the image name without tag and without digest, for example
@@ -175,8 +180,23 @@ runs:
           with_key=yes
         fi
 
-        echo "sign-and-attest: signing ${image}"
-        cosign sign --yes "$image"
+        # The keyless signature needs the Actions identity token (permission id-token: write on
+        # GitHub's runners). Without it, on the repository's own runner (scripts/ci-runner), the
+        # release key alone signs and attests, and both are verified against the public key.
+        keyless=yes
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
+          keyless=no
+          if [ "$with_key" != yes ]; then
+            echo "::error::sign-and-attest: there is no Actions identity token for a keyless signature and the release key cannot be used here (see above), so ${image} cannot be signed"
+            exit 1
+          fi
+          echo "::notice::sign-and-attest: no Actions identity token: ${image} is signed and attested with the release key only"
+        fi
+
+        if [ "$keyless" = yes ]; then
+          echo "sign-and-attest: signing ${image}"
+          cosign sign --yes "$image"
+        fi
 
         if [ "$with_key" = yes ]; then
           echo "sign-and-attest: signing ${image} with the release key, without a transparency-log upload"
@@ -192,17 +212,27 @@ runs:
         fi
 
         echo "sign-and-attest: attesting the bill of materials"
-        cosign attest --yes --type spdxjson --predicate "$sbom" "$image"
+        if [ "$keyless" = yes ]; then
+          cosign attest --yes --type spdxjson --predicate "$sbom" "$image"
+        else
+          COSIGN_PASSWORD="$RELEASE_KEY_PASSWORD" cosign attest --yes --key env://RELEASE_KEY --tlog-upload=false --type spdxjson --predicate "$sbom" "$image"
+        fi
 
-        echo "sign-and-attest: verifying the signature"
-        cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
+        if [ "$keyless" = yes ]; then
+          echo "sign-and-attest: verifying the signature"
+          cosign verify --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
 
-        echo "sign-and-attest: verifying the attestation"
-        cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
+          echo "sign-and-attest: verifying the attestation"
+          cosign verify-attestation --type spdxjson --certificate-identity-regexp "$identity" --certificate-oidc-issuer "$ISSUER" "$image" > /dev/null
+        fi
 
         if [ "$with_key" = yes ]; then
           echo "sign-and-attest: verifying the release-key signature against keys/release-cosign.pub"
           cosign verify --key "$RELEASE_PUBLIC_KEY" --insecure-ignore-tlog=true "$image" > /dev/null
+          if [ "$keyless" = no ]; then
+            echo "sign-and-attest: verifying the release-key attestation against keys/release-cosign.pub"
+            cosign verify-attestation --key "$RELEASE_PUBLIC_KEY" --insecure-ignore-tlog=true --type spdxjson "$image" > /dev/null
+          fi
           echo "sign-and-attest: ${image} is signed, attested and verified, and carries the release-key signature"
         else
           echo "sign-and-attest: ${image} is signed, attested and verified, without the release-key signature"

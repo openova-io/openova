@@ -1,0 +1,123 @@
+package main
+
+import (
+	"errors"
+	"flag"
+	"fmt"
+	"io/fs"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// result is one line of a run's results.tsv: workflow, context, state, seconds, log and try. The
+// watcher of each try of a workflow writes a line "start" (no context) when it begins and one
+// line for every terminal state of every job, before it posts the status.
+type result struct {
+	Workflow, Context, State string
+	Seconds                  int
+	Log                      string
+	Try                      int
+}
+
+// latestResults is the one reader of results.tsv (run-pr.sh, run-push.sh, run-main.sh and ownci
+// restate read through it): for each workflow its latest try (the highest try of its lines), and
+// for each context of the workflow the state of its line of that try. A context with no line of
+// the latest try is pending: that try has not judged it (it runs, or its watcher ended without a
+// word). An earlier try's line is history; a line written before tries were numbered is try 0.
+// A missing file is no line.
+func latestResults(path string) ([]result, error) {
+	lines, err := readLines(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	latest := map[string]int{}
+	contexts := map[string]map[string]bool{}
+	cur := map[string]result{}
+	var all []result
+	for _, l := range lines {
+		f := strings.Split(l, "\t")
+		if len(f) < 3 {
+			continue
+		}
+		r := result{Workflow: f[0], Context: f[1], State: f[2]}
+		if len(f) > 3 {
+			r.Seconds, _ = strconv.Atoi(f[3])
+		}
+		if len(f) > 4 {
+			r.Log = f[4]
+		}
+		if len(f) > 5 {
+			r.Try, _ = strconv.Atoi(f[5])
+		}
+		if t, ok := latest[r.Workflow]; !ok || r.Try > t {
+			latest[r.Workflow] = r.Try
+		}
+		all = append(all, r)
+	}
+	for _, r := range all {
+		if r.Context == "" {
+			continue
+		}
+		if contexts[r.Workflow] == nil {
+			contexts[r.Workflow] = map[string]bool{}
+		}
+		contexts[r.Workflow][r.Context] = true
+		if r.Try == latest[r.Workflow] {
+			cur[r.Workflow+"\t"+r.Context] = r
+		}
+	}
+	var out []result
+	for wf, cs := range contexts {
+		for c := range cs {
+			if r, ok := cur[wf+"\t"+c]; ok {
+				out = append(out, r)
+			} else {
+				out = append(out, result{Workflow: wf, Context: c, State: "pending", Try: latest[wf]})
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Workflow != out[j].Workflow {
+			return out[i].Workflow < out[j].Workflow
+		}
+		return out[i].Context < out[j].Context
+	})
+	return out, nil
+}
+
+// passed is true for a state that is no failure: success (a skip is written success).
+func passed(state string) bool { return state == "success" || state == "skipped" }
+
+// runResults prints the latest results of a run (latestResults), of one workflow with -workflow;
+// with -check it ends with exit 1 when one of them did not pass (failure, error or pending).
+func runResults(args []string) error {
+	fl := flag.NewFlagSet("results", flag.ContinueOnError)
+	file := fl.String("file", "", "results.tsv of the run")
+	wf := fl.String("workflow", "", "only the jobs of this workflow file")
+	check := fl.Bool("check", false, "exit 1 when a job of the latest try did not pass")
+	if err := fl.Parse(args); err != nil {
+		return err
+	}
+	if *file == "" {
+		return fmt.Errorf("usage: ownci results -file results.tsv [-workflow W] [-check]")
+	}
+	rs, err := latestResults(*file)
+	if err != nil {
+		return err
+	}
+	bad := 0
+	for _, r := range rs {
+		if *wf != "" && r.Workflow != *wf {
+			continue
+		}
+		fmt.Printf("%s\t%s\t%s\t%d\t%s\t%d\n", r.Workflow, r.Context, r.State, r.Seconds, r.Log, r.Try)
+		if !passed(r.State) {
+			bad++
+		}
+	}
+	if *check && bad > 0 {
+		return fmt.Errorf("%d job(s) of the latest try did not pass", bad)
+	}
+	return nil
+}

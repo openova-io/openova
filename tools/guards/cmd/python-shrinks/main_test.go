@@ -572,6 +572,12 @@ func TestScope(t *testing.T) {
 		"core/x/Containerfile.test":                          scopeImage,
 		"core/x/Dockerfile":                                  scopeImage,
 		"core/x/containerfile-notes.md":                      "",
+		// The CI runner's image is the one folder left out; a container file next to it, or in
+		// a folder whose name only starts the same, still counts.
+		"scripts/ci-runner/image/Containerfile":       "",
+		"scripts/ci-runner/Containerfile":             scopeImage,
+		"scripts/ci-runner/image-other/Containerfile": scopeImage,
+		"scripts/other/image/Dockerfile":              scopeImage,
 	}
 	for p, wantScope := range cases {
 		if got := scopeOf(p, charts); got != wantScope {

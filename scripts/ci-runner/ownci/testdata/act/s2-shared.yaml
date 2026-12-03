@@ -1,0 +1,8 @@
+# From the third review of pull request 9492 (comment 7391978031): its workflow, recorded here by record.sh.
+name: s2
+on: push
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo s2 test passed

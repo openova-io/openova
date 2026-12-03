@@ -64,6 +64,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
+      - 'scripts/ci-runner/ownci/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -88,6 +89,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
+      - 'scripts/ci-runner/ownci/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -135,6 +137,8 @@ jobs:
           - core/services/rule-loader
           - core/services/shared
           - core/services/tenant
+          # The program of the repository's own CI runner (scripts/ci-runner).
+          - scripts/ci-runner/ownci
     steps:
       - uses: actions/checkout@v4
 
