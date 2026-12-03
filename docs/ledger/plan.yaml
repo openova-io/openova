@@ -20837,7 +20837,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Mesh and encryption evidence without exec.
+  delivers: 'The transit-encryption script (scripts/check-live-node-encryption.sh) reads its evidence from the CiliumNode objects, which the suite''s service account can read, and runs no command inside an agent pod, as decision record 0019 states. The mesh check of the discovery step keeps its command inside the agent: Cilium 1.19.3 holds the peer''s ingress identity in no object and no metric.'
 - id: NET-131
   title: Mesh layer from Git with the shared authority
   area: NET
