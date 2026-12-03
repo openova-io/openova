@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T20:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-03T20:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T20:36 | [#9563](https://github.com/openova-io/openova/pull/9563) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:20 | [#9561](https://github.com/openova-io/openova/pull/9561) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:12 | [#9560](https://github.com/openova-io/openova/pull/9560) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:06 | [#9559](https://github.com/openova-io/openova/pull/9559) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T15:15 | [#9525](https://github.com/openova-io/openova/pull/9525) | #7087 | docs(ledger): plan update |
 | 2026-12-03T16:18 | [#9524](https://github.com/openova-io/openova/pull/9524) | #9469 | fix(kit): the kit core becomes Ready within the install's li |
 | 2026-12-03T14:30 | [#9523](https://github.com/openova-io/openova/pull/9523) | #7087 | docs(ledger): plan update |
-| 2026-12-03T14:51 | [#9522](https://github.com/openova-io/openova/pull/9522) | #9521 | refactor(api): suspend, resume and overage by commit (CTL-19 |
 
 ---
 
