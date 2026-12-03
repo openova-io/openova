@@ -163,7 +163,7 @@ func runWatch(args []string) error {
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
 	sha := fs.String("sha", "", "head commit of the pull request")
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
-	runner := fs.String("runner", "ci-runner-1", "name of this machine in the descriptions")
+	runner := fs.String("runner", machineName(), "name of this machine in the descriptions")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	timeouts := fs.String("timeouts", "", "file of lines '<job id> <timeout-minutes>' (missing or not a number: 90)")
 	if err := fs.Parse(args); err != nil {
@@ -533,7 +533,7 @@ func runQueue(args []string) error {
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
 	sha := fs.String("sha", "", "head commit of the pull request")
 	tokenFile := fs.String("token-file", "/root/.config/ownci/token", "file with the token")
-	runner := fs.String("runner", "ci-runner-1", "name of this machine in the descriptions")
+	runner := fs.String("runner", machineName(), "name of this machine in the descriptions")
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -568,4 +568,12 @@ func (w *watcher) result(ctx, state string, secs int, logPath string) {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+}
+
+// machineName is the name of this machine in the descriptions (its host name).
+func machineName() string {
+	if h, err := os.Hostname(); err == nil && h != "" {
+		return h
+	}
+	return "ci-runner"
 }

@@ -136,7 +136,7 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base
 # 4. Pending for every job, then the runs.
 ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
 ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
-  -description "waits until every selected job of this head has ended (ci-runner-1)"
+  -description "waits until every selected job of this head has ended ($(hostname))"
 awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
 awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -x -F -f "$run/host-workflows.txt" > "$run/light-workflows.txt" || true
 # The install hold (/var/lib/ci/queue/host.hold, run-workflow.sh): when it does not name this
@@ -148,7 +148,7 @@ if [ -s "$run/host-workflows.txt" ] && [ -f "$hold" ] && ! grep -q -x -F "$pr" "
   while read -r wf; do
     awk -F'\t' -v wf="$wf" '$2 == wf {print $5}' "$run/selection.tsv" | while read -r name; do
       ownci status -repo "$REPO" -sha "$head_sha" -context "$name" -state pending \
-        -description "held: the installs wait until main can install again; this one runs then (ci-runner-1)"
+        -description "held: the installs wait until main can install again; this one runs then ($(hostname))"
     done
   done < "$run/host-workflows.txt"
   log "installs held: $(tr '\n' ' ' < "$run/host-workflows.txt")"
