@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T11:30:06Z` |
+| Last refreshed | `2026-12-03T11:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9173](https://github.com/openova-io/openova/issues/9173) | SEC-225 A value read in another namespace is written through by its producer | Other |
 | [#9175](https://github.com/openova-io/openova/issues/9175) | SEC-258 The guard of the kit's birth namespaces counts shared synced values that | Other |
 | [#9178](https://github.com/openova-io/openova/issues/9178) | SEC-255 The secrets-store driver's Blueprint proves its function: a mounted valu | Other |
 | [#9183](https://github.com/openova-io/openova/issues/9183) | SVC-275 Platform buckets: one kit instance of bp-object-bucket | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9500](https://github.com/openova-io/openova/issues/9500) | CTL-360 Live-query hook and removal of the first-rank polls | Other |
 | [#9501](https://github.com/openova-io/openova/issues/9501) | SEC-342 Upstream pods to injection: Gitea | Other |
 | [#9502](https://github.com/openova-io/openova/issues/9502) | SEC-343 Upstream pods to injection: Harbor | Other |
+| [#9510](https://github.com/openova-io/openova/issues/9510) | AIP-159 The workspace Pod passes the baseline pod-security level | Other |
 
 ---
 
