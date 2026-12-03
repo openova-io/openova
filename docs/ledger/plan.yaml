@@ -12392,7 +12392,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-310, SOV-330, NET-200]
-  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-205, SEC-211, SEC-212, SEC-213, SEC-216, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-130, CTL-132, CTL-150, CTL-162, CTL-180, CTL-224, CTL-250, CTL-260, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-620, CTL-801, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
+  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-205, SEC-211, SEC-212, SEC-213, SEC-216, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-126, CTL-130, CTL-132, CTL-150, CTL-162, CTL-180, CTL-224, CTL-250, CTL-260, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-620, CTL-801, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
   touches:
   - clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
@@ -13257,7 +13257,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-140, SOV-435]
-  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-190, CTL-224, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-102, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
+  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-190, CTL-224, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-102, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -14179,7 +14179,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-035, CTL-110, FND-032, SOV-130, SOV-170, SVC-220]
-  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-175, SOV-180, SOV-181, SOV-225, SOV-310, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-181, NET-011, NET-020, NET-071, NET-110, NET-131, NET-185, NET-212, SVC-280, CTL-038, CTL-039, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CMP-032, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-040, BSS-102, AIP-120, AIP-160, AIP-201, AIP-227, AIP-270, INF-054, INF-060, ACC-109]
+  after: [FND-014, FND-182, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-142, SOV-144, SOV-149, SOV-175, SOV-180, SOV-181, SOV-225, SOV-310, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-181, NET-011, NET-020, NET-071, NET-110, NET-131, NET-185, NET-212, SVC-280, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CTL-620, CMP-032, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-040, BSS-102, AIP-120, AIP-160, AIP-201, AIP-227, AIP-270, INF-054, INF-060, ACC-109]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -23252,7 +23252,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-190, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-190, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -26984,30 +26984,48 @@ packages:
   epic: null
   type: refactor
   wave: W1c
-  size: S
+  size: M
   lane: CONTROL
   depends_on: [CTL-162, SEC-190, SEC-192]
-  after: [CLD-106, CLD-114, NET-080, NET-170, NET-226, SVC-040, CTL-132, CTL-250, CTL-260, CTL-320, CTL-801, CMP-032, CMP-075, AIP-120]
+  after: []
   touches:
-  - products/catalyst/bootstrap/api/internal/intent/tokens.go
-  - products/catalyst/bootstrap/api/cmd/api/main.go
-  - core/controllers/organization/internal/iacbootstrap/bootstrap.go
-  - core/controllers/organization/internal/iacbootstrap/openbao_store.go
   - core/controllers/organization/cmd/main.go
+  - core/controllers/organization/internal/controller/iac_bootstrap_test.go
+  - core/controllers/organization/internal/iacbootstrap/bootstrap.go
+  - core/controllers/organization/internal/iacbootstrap/bootstrap_test.go
+  - core/controllers/organization/internal/iacbootstrap/openbao_store.go
+  - core/controllers/organization/internal/iacbootstrap/openbao_store_test.go
+  - products/catalyst/bootstrap/api/cmd/api/commerce_wire.go
+  - products/catalyst/bootstrap/api/cmd/api/commerce_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/api/intent_wire.go
+  - products/catalyst/bootstrap/api/cmd/api/intent_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/api/kitkeys_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/api/modelkeys_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/api/policyfiles_wire.go
+  - products/catalyst/bootstrap/api/internal/intent/tokens.go
+  - products/catalyst/bootstrap/api/internal/intent/tokens_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "printf '%s %s %s\\n' \"$(grep -c -F 'Tokens: gitwrite.SharedTokenSource(token)' products/catalyst/bootstrap/api/cmd/api/intent_wire.go)\" \"$(grep -c -F 'os.Getenv(\"CATALYST_OPENBAO_TOKEN\")' core/controllers/organization/cmd/main.go)\" \"$(test -e products/catalyst/bootstrap/api/internal/intent/tokens.go && echo present || echo absent)\""
+    expect: "1 1 absent"
+  acceptance:
+  - id: A1
+    run: "w=products/catalyst/bootstrap/api/cmd/api/intent_wire.go && t=products/catalyst/bootstrap/api/internal/intent/tokens.go && ! git grep -q -F SharedTokenSource -- 'products/catalyst/bootstrap/api/cmd/api/*.go' && test \"$(grep -c -F 'CATALYST_GITEA_TOKEN' \"$w\")\" = 0 && test \"$(grep -c -F 'Tokens: intent.NewRobotTokens(bao)' \"$w\")\" = 1 && test \"$(grep -c -F 'RobotTokenRole = \"workload\"' \"$t\")\" = 1 && test \"$(grep -c -F 'RobotTokenTTL = 5 * time.Minute' \"$t\")\" = 1 && test \"$(grep -c -E '^func TestRobotTokens(ReadsEachRobotsOwnPath|CacheForFiveMinutes|RefuseAMissingToken|RefuseBadInput)[(]' products/catalyst/bootstrap/api/internal/intent/tokens_test.go)\" = 4 && cd products/catalyst/bootstrap/api && go test -count=1 -run '^TestRobotTokens' ./internal/intent/ && go test -count=1 -run '^(TestIntentGitConfig|TestNewIntentDeps|TestIntentOnce|TestNewKitKeysRoute|TestStartCommerce)' ./cmd/api/"
+  - id: A2
+    run: "m=core/controllers/organization/cmd/main.go && s=core/controllers/organization/internal/iacbootstrap/openbao_store.go && b=core/controllers/organization/internal/iacbootstrap/bootstrap.go && test \"$(grep -c -E 'CATALYST_OPENBAO_(ADDR|TOKEN|KV_MOUNT)' \"$m\")\" = 0 && test \"$(grep -c -F 'iacbootstrap.EnsureFleetRobot(' \"$m\")\" = 1 && test \"$(grep -c -F 'Role = \"producer-organization-controller\"' \"$s\")\" = 1 && test \"$(grep -c -F '\"/v1/auth/kubernetes/login\"' \"$s\")\" = 1 && test \"$(grep -c -F '\"/v1/mounted/\"' \"$s\")\" = 1 && test \"$(grep -c -F 'TenantRepoName = \"catalyst-tenant\"' \"$b\")\" = 1 && test \"$(grep -c -F 'c.AddCollaborator(ctx, owner, repo, robotUser, \"write\")' \"$b\")\" = 1 && test \"$(grep -c -F 'func TestEnsureFleetRobot(' core/controllers/organization/internal/iacbootstrap/bootstrap_test.go)\" = 1 && test \"$(grep -c -F 'func TestOpenBaoStore_RefusedLoginStopsBeforeMounted(' core/controllers/organization/internal/iacbootstrap/openbao_store_test.go)\" = 1 && cd core/controllers && go vet ./organization/cmd/ ./organization/internal/iacbootstrap/ && go test -count=1 ./organization/internal/iacbootstrap/ && go test -count=1 -run IacBootstrap ./organization/internal/controller/"
+  - id: A3
+    run: "p='return \"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-\" + robot + \"/e1\"' && test \"$(grep -c -F \"$p\" products/catalyst/bootstrap/api/internal/intent/tokens.go)\" = 1 && test \"$(grep -c -F \"$p\" core/controllers/organization/internal/iacbootstrap/openbao_store.go)\" = 1 && test \"$(grep -c -F '      - \"catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*\"' platform/openbao/chart/values.yaml)\" -ge 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'gitwrite is constructed with a per-robot token source; the committer is <slug>-iac-bot or catalyst-fleet-bot. Robot tokens rest in OpenBao: the store in iacbootstrap logs in with Kubernetes auth and writes under the path SEC-190 defines; the reads of CATALYST_OPENBAO_ADDR and CATALYST_OPENBAO_TOKEN are removed.'
+  delivers: catalyst-api builds the commit library of package intent with intent.RobotTokens, which reads the Gitea token of each robot from OpenBao at run time (Kubernetes auth, role workload) and keeps it five minutes, so the committer is <slug>-iac-bot or catalyst-fleet-bot and never the shared robot; the organization-controller gives <slug>-iac-bot write access to <slug>/catalyst-tenant, creates catalyst-fleet-bot once with write access to the fleet repository, and its OpenBao store logs in with Kubernetes auth (role producer-organization-controller) and writes each robot token under mounted/catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-<robot>/e1; the controller reads none of CATALYST_OPENBAO_ADDR, CATALYST_OPENBAO_TOKEN and CATALYST_OPENBAO_KV_MOUNT, and the intent configuration no longer reads CATALYST_GITEA_TOKEN.
 - id: CTL-130
   title: Receiver and system webhook
   area: CTL
@@ -27679,7 +27697,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-111, CTL-190, CTL-320]
-  after: [FND-088, FND-204, SVC-040, AIP-111, AIP-270, ACC-103]
+  after: [FND-088, FND-204, SVC-040, CTL-126, AIP-111, AIP-270, ACC-103]
   touches:
   - products/catalyst/bootstrap/api/internal/intent/entitlement_consumer.go
   - products/catalyst/bootstrap/api/cmd/api/intent_wire.go
@@ -27746,7 +27764,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-180, CTL-201]
-  after: [SOV-330, CLD-114, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-132, CTL-250, CTL-260, CTL-420, AIP-041]
+  after: [SOV-330, CLD-114, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-126, CTL-132, CTL-250, CTL-260, CTL-420, AIP-041]
   touches:
   - core/controllers/organization/internal/controller/**
   - products/catalyst/bootstrap/api/internal/handler/organization_dns.go
@@ -27774,7 +27792,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-202]
-  after: [CLD-114, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-132, CTL-250, CTL-260, CTL-420, AIP-041]
+  after: [CLD-114, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-126, CTL-132, CTL-250, CTL-260, CTL-420, AIP-041]
   touches:
   - core/controllers/organization/internal/controller/**
   - products/catalyst/bootstrap/api/internal/handler/organization_keycloak.go
@@ -27802,7 +27820,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [CTL-203, SEC-095]
-  after: [SOV-330, CLD-114, SEC-205, SEC-265, NET-081, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-132, CTL-250, CTL-260, CTL-420, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
+  after: [SOV-330, CLD-114, SEC-205, SEC-265, NET-081, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-126, CTL-132, CTL-250, CTL-260, CTL-420, BSS-101, AIP-041, AIP-170, AIP-171, AIP-202]
   touches:
   - core/controllers/organization/internal/controller/**
   - core/controllers/organization/internal/gitops/manifests.go
@@ -33629,7 +33647,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-090, BSS-102, BSS-S1, CTL-320]
-  after: [FND-088, FND-204, SOV-760, SVC-040, CTL-130, CTL-162, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-345, CMP-081, BSS-040, BSS-141, AIP-111, AIP-120, AIP-160, AIP-227, AIP-270, ACC-103, ACC-109]
+  after: [FND-088, FND-204, SOV-760, SVC-040, CTL-126, CTL-130, CTL-162, CTL-180, CTL-190, CTL-224, CTL-231, CTL-232, CTL-345, CMP-081, BSS-040, BSS-141, AIP-111, AIP-120, AIP-160, AIP-227, AIP-270, ACC-103, ACC-109]
   touches:
   - products/chargeback/internal/offerpub/**
   - products/chargeback/internal/api/packages.go
