@@ -19,8 +19,8 @@ import (
 )
 
 // PlatformScopeLabel is "platform" on the Sovereign's own Organization, which
-// the parent writes in the cluster (handler.ensureSpineOrganization) until
-// CTL-182 moves it; adoption leaves it out.
+// its own API commits at start-up (CommitControlPlane, CTL-182); adoption
+// leaves it out.
 const PlatformScopeLabel = "openova.io/scope"
 
 // organizationErr is an error of the Organization routes with its own text
@@ -161,14 +161,16 @@ func UpdateOrganization(ctx context.Context, d Deps, slug, ifMatch string, mutat
 	}
 }
 
-// DeleteOrganization deletes the file of Organization slug; Flux prunes the
-// object, and the organization-controller's finalizers then remove the
-// Organization in every region. A live Organization without a file (one the
-// storefront's provisioning service created after the adoption) is adopted
-// first and awaited, so that Flux holds it and prunes it; not applied within
-// SyncWait is ErrNotReady. The deletion is applied once the cache shows the
-// object gone or marked for deletion: the finalizers hold it while the
-// Organization is torn down, longer than SyncWait.
+// DeleteOrganization deletes the file of Organization slug and, in the same
+// commit, the files of its Environments (organizationEnvironmentTargets);
+// Flux prunes the objects, and the organization-controller's finalizers then
+// remove the Organization in every region. A live Organization without a
+// file (one the storefront's provisioning service created after the
+// adoption) is adopted first and awaited, so that Flux holds it and prunes
+// it; not applied within SyncWait is ErrNotReady. The deletion is applied
+// once the cache shows the objects gone or marked for deletion: the
+// finalizers hold them while the Organization is torn down, longer than
+// SyncWait.
 func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
@@ -186,9 +188,13 @@ func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrit
 			return Outcome{}, err
 		}
 	}
-	target := Target{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: slug, Path: path}
+	envs, err := organizationEnvironmentTargets(ctx, d, slug)
+	if err != nil {
+		return Outcome{}, err
+	}
+	targets := append([]Target{{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: slug, Path: path}}, envs...)
 	d.Cache = deleting{d.Cache}
-	return Submit(ctx, d, scope, OfferRepo, nil, []Target{target}, nil, organizationSummary("Delete", slug), author, via, "", nil)
+	return Submit(ctx, d, scope, OfferRepo, nil, targets, nil, organizationSummary("Delete", slug), author, via, "", nil)
 }
 
 // AdoptOrganizations records what is live: it writes the file of every live
@@ -230,20 +236,7 @@ func adoptOrganizations(ctx context.Context, d Deps, live []*unstructured.Unstru
 			o.GetDeletionTimestamp() != nil || have[OrganizationPath(d.FQDN, o.GetName())] {
 			continue
 		}
-		f := &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": o.GetAPIVersion(), "kind": o.GetKind(), "spec": o.Object["spec"]}}
-		f.SetName(o.GetName())
-		labels, ann := o.GetLabels(), o.GetAnnotations()
-		if labels == nil {
-			labels = map[string]string{}
-		}
-		if ann == nil {
-			ann = map[string]string{}
-		}
-		delete(ann, "kubectl.kubernetes.io/last-applied-configuration")
-		labels[ManagedByLabel], ann[ChangeIDAnnotation] = ManagedByValue, changeID
-		f.SetLabels(labels)
-		f.SetAnnotations(ann)
-		b, err := Serialize(f)
+		b, err := intentFile(o, changeID)
 		if err != nil {
 			return nil, err
 		}

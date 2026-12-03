@@ -63,12 +63,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -281,61 +281,7 @@ func (h *Handler) runPostHandoverSpineApplications(dep *Deployment) {
 	}
 	ownerLabels := spineOwnerLabels(dep)
 
-	// Ensure the CONSUMER prerequisites the application-controller hard-
-	// requires before it will reconcile any spine Application CR. The
-	// controller resolves spec.environmentRef → Environment CR →
-	// spec.organizationRef → Organization CR; a miss leaves the Application
-	// at phase=Pending (ReasonEnvironmentMissing / ReasonOrganizationMissing)
-	// forever and NO Continuum CR is minted. Per-Org Environments are minted
-	// by the organization-controller off a Ready vCluster (environment_ensure.go),
-	// but the SPINE is the Sovereign-self control plane — it has no per-Org
-	// vCluster, so nothing ever stamps its Environment/Organization. We stamp
-	// both here, idempotently, so the producer-write actually reaches the
-	// Continuum reader. The control-plane Environment carries the deployment's
-	// REAL region count so the controller resolves multi-region topology
-	// (len(env.spec.regions) > 1) — the gate ResolveTopology + buildContinuumPlan
-	// both key off.
-	// #5476 — wire the object-model ownership chain (Application → Environment
-	// → Organization) so cascade + GC are Kubernetes-native, not label-only.
-	// Each ensure returns the server-assigned UID from its apply response; we
-	// thread it down as the ownerReference of the next resource. A "" UID
-	// (ensure failed / apiserver returned no UID) makes the next resource SKIP
-	// the ownerReference rather than write a dangling one — no regression on
-	// the degraded path, the chain simply wires on the next idempotent pass.
-	orgUID, err := h.ensureSpineOrganization(dyn, dep, orgRef)
-	if err != nil {
-		h.log.Warn("spine-apps: ensure control-plane Organization failed; spine apps will sit Pending until it lands",
-			"id", dep.ID, "org", orgRef, "err", err)
-	}
-	envUID, err := h.ensureSpineEnvironment(dyn, dep, envRef, orgRef, regions, orgUID)
-	if err != nil {
-		h.log.Warn("spine-apps: ensure control-plane Environment failed; spine apps will sit Pending until it lands",
-			"id", dep.ID, "env", envRef, "err", err)
-	}
-
-	// Wait for the spine HRs to appear, then enroll each present one. The
-	// Application CRD ships with catalyst (present immediately); the spine
-	// HRs may still be reconciling at first OutcomeReady.
-	deadline := time.Now().Add(spineApplyMaxWait)
-	enrolled := 0
-	wantPresent := len(drCapableSpine)
-	for {
-		present := h.presentSpineHRs(dyn, dep)
-		enrolled = h.enrollSpineApplications(dyn, dep, present, envRef, orgRef, regions, ownerLabels, envUID)
-		// Done once we have enrolled an Application CR for every spine HR
-		// that is actually present. If a spine HR never appears (a Sovereign
-		// that does not install all four) we still finish on the budget.
-		if enrolled >= len(present) && len(present) >= wantPresent {
-			break
-		}
-		if time.Now().After(deadline) {
-			h.log.Warn("spine-apps: budget exhausted; partial enrollment",
-				"id", dep.ID, "enrolled", enrolled, "present", len(present), "wantPresent", wantPresent)
-			break
-		}
-		time.Sleep(spineApplyPoll)
-	}
-
+	enrolled := h.enrollSpineUntilOwned(dyn, dep, envRef, orgRef, regions, ownerLabels)
 	if enrolled == 0 {
 		dep.recordEvent(provisioner.Event{
 			Time:    time.Now().UTC().Format(time.RFC3339),
@@ -356,6 +302,45 @@ func (h *Handler) runPostHandoverSpineApplications(dep *Deployment) {
 			"Spine object-model enrollment: stamped %d idempotent Application CR(s) over the DR-capable bootstrap spine (openbao/keycloak/harbor/gitea). Each enters the application-controller reconcile fan-out, which mints its Continuum DR contract — without re-rendering or rolling the healthy spine pod (adopt, not roll; #3829/#4212).",
 			enrolled),
 	})
+}
+
+// enrollSpineUntilOwned enrolls the present spine HelmReleases of the cluster
+// of dyn until every one has its Application CR, owned by the control-plane
+// Environment envRef, or until spineApplyMaxWait ends; it returns how many it
+// enrolled on its last pass. The Application CRD ships with catalyst (present
+// immediately); the spine HRs may still be reconciling at first OutcomeReady.
+//
+// The application-controller resolves spec.environmentRef → Environment →
+// spec.organizationRef → Organization and holds an Application at Pending
+// (ReasonEnvironmentMissing / ReasonOrganizationMissing) until both exist.
+// The child's own API commits its control-plane Organization and Environment
+// to its fleet repository at its start-up (ControlPlaneIntent, CTL-182,
+// ADR-0039 E4) and Flux applies them: this parent writes neither in the
+// child's cluster, and only reads the Environment. #5476 — the spine
+// Application is owned by its control-plane Environment so cascade + GC are
+// Kubernetes-native, not label-only. Each pass reads the Environment's UID; a
+// "" UID (not applied yet / unreadable) makes the Application SKIP the
+// ownerReference rather than write a dangling one, and the next pass wires it.
+func (h *Handler) enrollSpineUntilOwned(dyn dynamic.Interface, dep *Deployment, envRef, orgRef string, regions []string, ownerLabels map[string]string) int {
+	deadline := time.Now().Add(spineApplyMaxWait)
+	wantPresent := len(drCapableSpine)
+	for {
+		envUID := spineEnvironmentUID(dyn, envRef)
+		present := h.presentSpineHRs(dyn, dep)
+		enrolled := h.enrollSpineApplications(dyn, dep, present, envRef, orgRef, regions, ownerLabels, envUID)
+		// Done once we have enrolled an Application CR for every spine HR
+		// that is actually present, owned by the Environment. If a spine HR
+		// or the Environment never appears we still finish on the budget.
+		if enrolled >= len(present) && len(present) >= wantPresent && envUID != "" {
+			return enrolled
+		}
+		if time.Now().After(deadline) {
+			h.log.Warn("spine-apps: budget exhausted; partial enrollment",
+				"id", dep.ID, "enrolled", enrolled, "present", len(present), "wantPresent", wantPresent, "environmentKnown", envUID != "")
+			return enrolled
+		}
+		time.Sleep(spineApplyPoll)
+	}
 }
 
 // presentSpineHRs returns the subset of the DR-capable spine roster whose
@@ -756,17 +741,62 @@ func spineOrganizationSlug(dep *Deployment) string {
 	return orgNamespace(base)
 }
 
-// ensureSpineOrganization server-side-applies the Sovereign-self
-// (platform-scope) Organization CR the spine Environment references. It is
-// existence-only from the application-controller's perspective (fetchOrganization
-// is a presence check), so we stamp the minimal valid spec the Organization
-// CRD requires (slug, displayName, kind, tier, billingMode, sovereignRef +
-// one owner). The `openova.io/scope: platform` label marks it as the
-// control-plane self-org, distinct from a customer tenant Org. Idempotent:
-// a re-run server-side-applies the same fields. NotFound of the CRD (e.g.
-// the Organization CRD not yet registered) is surfaced so the caller logs +
-// the next enrollment pass retries.
-func (h *Handler) ensureSpineOrganization(dyn dynamic.Interface, dep *Deployment, orgRef string) (string, error) {
+// ControlPlaneIntent is the control-plane Organization and Environment of the
+// Sovereign this API runs on, which its own API commits to its fleet
+// repository at start-up (intent.CommitControlPlane, CTL-182, ADR-0039 E4):
+// the objects that the parent applied in this cluster until then, with the
+// names and spec fields the spine producer computes (spineOrganization,
+// spineEnvironment), without owner references. They are computed from the
+// record of this Sovereign that its environment gives (SOVEREIGN_FQDN, the
+// regions of SOVEREIGN_REGIONS_JSON or SOVEREIGN_PRIMARY_REGION, OPERATOR_EMAIL
+// and ORG_NAME; chrootRegionsFromEnv) and CLOUD_PROVIDER. Without
+// SOVEREIGN_FQDN or any region it is an error and no object. A region with no
+// provider (its own, else CLOUD_PROVIDER) gives org, a nil env and an error.
+func ControlPlaneIntent() (org, env *unstructured.Unstructured, err error) {
+	fqdn := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
+	if fqdn == "" {
+		return nil, nil, fmt.Errorf("control plane: SOVEREIGN_FQDN is empty")
+	}
+	dep := &Deployment{Request: provisioner.Request{
+		SovereignFQDN: fqdn,
+		Regions:       chrootRegionsFromEnv(),
+		OrgEmail:      strings.TrimSpace(os.Getenv("OPERATOR_EMAIL")),
+		OrgName:       strings.TrimSpace(os.Getenv("ORG_NAME")),
+	}}
+	regions := spineRegions(dep)
+	if len(regions) == 0 {
+		return nil, nil, fmt.Errorf("control plane: no region of %s in SOVEREIGN_REGIONS_JSON or SOVEREIGN_PRIMARY_REGION", fqdn)
+	}
+	orgRef := spineOrganizationSlug(dep)
+	org = spineOrganization(dep, orgRef)
+	env, err = spineEnvironment(dep, spineEnvironmentRef(dep), orgRef, regions, os.Getenv("CLOUD_PROVIDER"))
+	if err != nil {
+		return org, nil, fmt.Errorf("control plane: the Environment of %s is not computed: %w", fqdn, err)
+	}
+	return org, env, nil
+}
+
+// spineEnvironmentUID is the UID of the control-plane Environment envRef in
+// the cluster of dyn, or "" when it is absent or cannot be read: the owner of
+// the spine Application CRs (#5476).
+func spineEnvironmentUID(dyn dynamic.Interface, envRef string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	env, err := dyn.Resource(EnvironmentGVR()).Get(ctx, envRef, metav1.GetOptions{})
+	if err != nil {
+		return ""
+	}
+	return string(env.GetUID())
+}
+
+// spineOrganization is the Sovereign-self (platform-scope) Organization the
+// spine Environment references. It is existence-only from the
+// application-controller's perspective (fetchOrganization is a presence
+// check), so it carries the minimal valid spec the Organization CRD requires
+// (slug, displayName, kind, tier, billingMode, sovereignRef + one owner). The
+// `openova.io/scope: platform` label marks it as the control-plane self-org,
+// distinct from a customer tenant Org. Pure function.
+func spineOrganization(dep *Deployment, orgRef string) *unstructured.Unstructured {
 	dep.mu.Lock()
 	fqdn := strings.TrimSpace(dep.Request.SovereignFQDN)
 	email := strings.TrimSpace(dep.Request.OrgEmail)
@@ -813,15 +843,11 @@ func (h *Handler) ensureSpineOrganization(dyn dynamic.Interface, dep *Deployment
 		"openova.io/sovereign":           fqdn,
 	})
 	obj.Object["spec"] = spec
-	applied, err := applySpineClusterResource(dyn, organizationGVR(), "", obj)
-	if err != nil {
-		return "", err
-	}
-	return spineAppliedUID(applied), nil
+	return obj
 }
 
-// ensureSpineEnvironment server-side-applies the Sovereign-self control-plane
-// Environment CR (`<sovereign>-cp`) the spine Application CRs reference. The
+// spineEnvironment is the Sovereign-self control-plane Environment
+// (`<sovereign>-cp`) the spine Application CRs reference. The
 // application-controller reads ONLY spec.organizationRef, spec.envType,
 // spec.placement, and len(spec.regions) off the Environment (parseEnvSpec) —
 // the per-region provider/region/buildingBlock VALUES are only used by the
@@ -829,19 +855,25 @@ func (h *Handler) ensureSpineOrganization(dyn dynamic.Interface, dep *Deployment
 // install pivots through the Blueprint topology, not those strings. So the
 // load-bearing field for Seam 3 is len(spec.regions): it MUST equal the
 // deployment's real region count so ResolveTopology resolves multi-region
-// (defaults.multi-region) on a ≥2-region Sovereign. We emit one CRD-valid
-// region triple per real region (provider/region/buildingBlock satisfying
-// the CRD enums + the `^[a-z]{3}[a-z0-9]?$` region pattern). Idempotent.
-func (h *Handler) ensureSpineEnvironment(dyn dynamic.Interface, dep *Deployment, envRef, orgRef string, regions []string, orgUID string) (string, error) {
-	regionObjs := make([]interface{}, 0, len(regions))
-	for _, sc := range spineRegionSpecs(dep) {
-		regionObjs = append(regionObjs, spineEnvRegionObject(sc))
-	}
+// (defaults.multi-region) on a ≥2-region Sovereign. It carries one CRD-valid
+// region triple per real region (spineEnvRegionObject; provider is the
+// Sovereign's provider pack) and no owner reference: it lives as long as its
+// file (ADR-0039 E5). A region with no provider is an error. Pure function.
+func spineEnvironment(dep *Deployment, envRef, orgRef string, regions []string, provider string) (*unstructured.Unstructured, error) {
+	specs := spineRegionSpecs(dep)
 	// Defensive: if the deployment carried region strings but no RegionSpec
-	// rows (single Request.Region path), synthesise CRD-valid triples from
-	// the count so len(spec.regions) still drives the topology resolution.
-	for len(regionObjs) < len(regions) {
-		regionObjs = append(regionObjs, spineEnvRegionObject(provisioner.RegionSpec{}))
+	// rows (single Request.Region path), synthesise rows from the count so
+	// len(spec.regions) still drives the topology resolution.
+	for len(specs) < len(regions) {
+		specs = append(specs, provisioner.RegionSpec{})
+	}
+	regionObjs := make([]interface{}, 0, len(specs))
+	for _, sc := range specs {
+		r, err := spineEnvRegionObject(sc, provider)
+		if err != nil {
+			return nil, err
+		}
+		regionObjs = append(regionObjs, r)
 	}
 	// #5476 — make the region codes pairwise distinct. spineEnvRegionCode
 	// collapses me-east-215-a and me-east-215-b to the SAME 3-letter base
@@ -872,27 +904,8 @@ func (h *Handler) ensureSpineEnvironment(dyn dynamic.Interface, dep *Deployment,
 		"openova.io/organization":        orgRef,
 		"openova.io/sovereign":           fqdn,
 	})
-	// #5476 — own the -cp Environment by its control-plane Organization, matching
-	// the sibling per-Org `-prod` Environment (which the organization-controller
-	// already stamps with this exact owner ref in environment_ensure.go). Both
-	// CRs are cluster-scoped, so a cluster-scoped controller owner ref is GC-safe
-	// and ties the Environment's lifecycle to the Org. Skip when the Org UID is
-	// unknown rather than write a dangling ref.
-	if orgUID != "" {
-		obj.SetOwnerReferences([]metav1.OwnerReference{{
-			APIVersion: organizationGVR().Group + "/" + organizationGVR().Version,
-			Kind:       "Organization",
-			Name:       orgRef,
-			UID:        types.UID(orgUID),
-			Controller: boolPtr(true),
-		}})
-	}
 	obj.Object["spec"] = spec
-	applied, err := applySpineClusterResource(dyn, EnvironmentGVR(), "", obj)
-	if err != nil {
-		return "", err
-	}
-	return spineAppliedUID(applied), nil
+	return obj, nil
 }
 
 // spineRegionSpecs returns the deployment's RegionSpec rows (provider +
@@ -918,34 +931,20 @@ func spineRegionSpecs(dep *Deployment) []provisioner.RegionSpec {
 
 // spineEnvRegionObject maps a RegionSpec onto a CRD-valid Environment
 // region triple. The Environment CRD constrains region to `^[a-z]{3}[a-z0-9]?$`
-// (3-4 chars) and provider/buildingBlock to fixed enums; a cloud-region like
-// "me-east-215-a" or "fsn1" does not satisfy the pattern, so we derive a
-// short canonical code. The VALUES are cosmetic for the spine path (the
-// application-controller never reads them; the install pivots through the
-// Blueprint topology) — only len(spec.regions) is load-bearing — so a safe
-// canonical triple per row is sufficient and always schema-valid.
-func spineEnvRegionObject(sc provisioner.RegionSpec) map[string]interface{} {
+// (3-4 chars), provider to a provider pack name and buildingBlock to a fixed
+// enum; a cloud-region like "me-east-215-a" does not satisfy the region
+// pattern, so we derive a short canonical code. The provider is the region's
+// own, else provider (intent.EnvironmentProvider), and is never guessed.
+func spineEnvRegionObject(sc provisioner.RegionSpec, provider string) (map[string]interface{}, error) {
+	p, err := intent.EnvironmentProvider(sc.Provider, provider)
+	if err != nil {
+		return nil, fmt.Errorf("region %q: %w", sc.CloudRegion, err)
+	}
 	return map[string]interface{}{
-		"provider":      spineEnvProvider(sc.Provider),
+		"provider":      p,
 		"region":        spineEnvRegionCode(sc.CloudRegion),
 		"buildingBlock": "rtz",
-	}
-}
-
-// spineEnvProviderAllowed mirrors the Environment CRD provider enum.
-var spineEnvProviderAllowed = map[string]struct{}{
-	"hetzner": {}, "huawei": {}, "oci": {}, "aws": {}, "gcp": {}, "azure": {}, "contabo": {},
-}
-
-// spineEnvProvider lower-cases/trims the provider and falls back to "huawei"
-// (the canonical default, same as environment_ensure.go) when it is empty or
-// not in the CRD enum.
-func spineEnvProvider(provider string) string {
-	p := strings.ToLower(strings.TrimSpace(provider))
-	if _, ok := spineEnvProviderAllowed[p]; ok {
-		return p
-	}
-	return "huawei"
+	}, nil
 }
 
 // spineEnvRegionCode derives a CRD-pattern-valid (`^[a-z]{3}[a-z0-9]?$`)
@@ -984,42 +983,6 @@ func spineEnvRegionCode(cloudRegion string) string {
 		code += string(tail)
 	}
 	return code
-}
-
-// applySpineClusterResource server-side-applies a cluster-scoped (ns="")
-// or namespaced spine prerequisite (Organization / Environment). Like
-// applySpineApplicationCR it is a package-level var so unit tests can swap a
-// Create/Update-based applier (the dynamic-fake client cannot decode an
-// ApplyPatchType body). force:true CREATES-or-MERGES idempotently against a
-// real apiserver.
-var applySpineClusterResource = func(dyn dynamic.Interface, gvr schema.GroupVersionResource, namespace string, obj *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-	data, err := obj.MarshalJSON()
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	ri := dyn.Resource(gvr)
-	var applied dynamic.ResourceInterface = ri
-	if namespace != "" {
-		applied = ri.Namespace(namespace)
-	}
-	return applied.Patch(ctx, obj.GetName(), types.ApplyPatchType, data, metav1.PatchOptions{
-		FieldManager: spineApplyFieldManager,
-		Force:        boolPtr(true),
-	})
-}
-
-// spineAppliedUID extracts the server-assigned UID off an apply response so the
-// producer can wire the ownership chain (Organization → Environment →
-// Application, #5476). Returns "" for a nil response or an object that carries
-// no UID — the caller then SKIPS the ownerReference rather than emitting one
-// with an empty UID (a dangling owner ref GC cannot resolve).
-func spineAppliedUID(obj *unstructured.Unstructured) string {
-	if obj == nil {
-		return ""
-	}
-	return string(obj.GetUID())
 }
 
 // dedupeSpineEnvRegionCodes makes the -cp Environment's region codes pairwise

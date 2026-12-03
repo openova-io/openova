@@ -40,7 +40,7 @@ import (
 const TenantIDLabel = "openova.io/tenant-id"
 
 // scopeLabel is "platform" on the Sovereign's own Organization
-// (handler.ensureSpineOrganization), which has no tenant id.
+// (handler.ControlPlaneIntent), which has no tenant id.
 const scopeLabel = "openova.io/scope"
 
 // organizations is the resource of the Organization CR.
