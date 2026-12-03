@@ -44,6 +44,9 @@ func main() {
 	if errors.Is(err, errRunAgain) {
 		os.Exit(exitRunAgain)
 	}
+	if errors.Is(err, errDiskFull) {
+		os.Exit(exitDiskFull)
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 		os.Exit(1)

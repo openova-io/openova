@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -223,5 +224,37 @@ func TestCreateAttempt(t *testing.T) {
 		if l, _ := os.Readlink(filepath.Join(d, "job.log")); l != filepath.Base(p) {
 			t.Errorf("the link names %q, not the newest %s", l, p)
 		}
+	}
+}
+
+func TestDiskFullIsNoFailure(t *testing.T) {
+	run := func(free float64) (*watcher, string) {
+		dir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(dir, "state"), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		w := &watcher{p: newPoster("o/r", "sha", "", true), logdir: dir, results: filepath.Join(dir, "results.tsv"), workflow: "a.yaml", runner: "r",
+			jobs: map[string]*selJob{}, entries: map[string]*entry{}, attempt: 2, minFree: 5, free: func() float64 { return free }}
+		w.complete(&entry{job: &selJob{ID: "j", Name: "j"}, context: "j", start: time.Now()}, "failure", "")
+		m, _ := filepath.Glob(filepath.Join(dir, "state", "j@*"))
+		if len(m) != 1 {
+			t.Fatalf("state files %v", m)
+		}
+		b, _ := os.ReadFile(m[0])
+		return w, string(b)
+	}
+	w, st := run(2)
+	if len(w.diskFull) != 1 || !strings.HasPrefix(st, "error\trunner disk full") {
+		t.Errorf("2 GB free: diskFull %v, status %q", w.diskFull, st)
+	}
+	if _, err := os.Stat(w.results); err == nil {
+		t.Error("2 GB free: a result was written")
+	}
+	if err := w.finish(1, ""); !errors.Is(err, errDiskFull) {
+		t.Errorf("2 GB free: finish %v", err)
+	}
+	w, st = run(50)
+	if len(w.diskFull) != 0 || !strings.HasPrefix(st, "failure\t") {
+		t.Errorf("50 GB free: diskFull %v, status %q", w.diskFull, st)
 	}
 }

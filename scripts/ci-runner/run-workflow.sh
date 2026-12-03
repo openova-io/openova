@@ -233,6 +233,17 @@ cleanup() {
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
   # shellcheck disable=SC2086 # a list of ids
   [ -z "$ids" ] || docker rm -f $ids > /dev/null 2>&1 || true
+  # The two volumes of each job container (<name>, <name>-env): act removes them when it ends a
+  # job itself, a stopped run or a job act could not clean up left them (152 held 94 GB of
+  # ci-runner-1 on 3 December).
+  [ -z "${events_pid:-}" ] || kill "$events_pid" 2> /dev/null || true
+  if [ -s "${names_file:-}" ]; then
+    while read -r c; do
+      docker volume rm "$c" > /dev/null 2>&1 || true
+      docker volume rm "$c-env" > /dev/null 2>&1 || true
+    done < "$names_file"
+  fi
+  [ -z "${names_file:-}" ] || rm -f "$names_file"
   # Only a host run that held the machine may clear the pack's machines: a run still waiting in
   # the queue that is stopped must not touch the machines of the install that runs (it did once,
   # on pull request 9493, and cut that install short).
@@ -458,6 +469,10 @@ if [ "$uses_kind" = true ]; then
 fi
 rc=0
 attempt=1
+# The names of this run's job containers, as docker creates them: cleanup removes their volumes.
+names_file="$run/containers-$stem.$$"
+docker events --filter type=container --filter event=create --filter "label=$label" --format '{{.Actor.Attributes.name}}' > "$names_file" 2> /dev/null &
+events_pid=$!
 sweep_services
 play || rc=$?
 # A job that failed in a step of the runner's making (checkout, setup-*, Post ..., an image
@@ -492,5 +507,15 @@ cleanup
 if [ -n "$leak_pairs" ]; then
   # shellcheck disable=SC2086 # a list of NAME=file words
   sh "$here/leak-check.sh" "$run" "$wf" $leak_pairs || rc=1
+fi
+# A job that ended while the disk was full wrote error "runner disk full" (ownci watch exits 76),
+# not the story's failure: the space is freed and the workflow goes back into the queue, at most
+# three times.
+if [ "$rc" -eq 76 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -lt 3 ]; then
+  echo "run-workflow: the disk of $(hostname) was full when a job of $wf ended: freeing space, then $wf queues again"
+  sh "$here/free-disk.sh" || true
+  OWNCI_DISK_REQUEUE=$((${OWNCI_DISK_REQUEUE:-0} + 1))
+  export OWNCI_DISK_REQUEUE
+  exec sh "$0" "$run" "$wf" "$mode" "$port"
 fi
 exit "$rc"

@@ -1,8 +1,8 @@
 #!/bin/sh
 # free-disk.sh: frees the space runs leave behind on this machine: the checkout (src, about
-# 1.3 GB) of every run folder that no process uses any more, the stopped job containers and the
-# dangling images. A run that goes on keeps its checkout: the workflows it has not started yet
-# copy it. Prints the space before and after.
+# 1.3 GB) of every run folder that no process uses any more, the stopped job containers, the
+# volumes of ended jobs, the dangling images and the build cache. A run that goes on keeps its
+# checkout: the workflows it has not started yet copy it. Prints the space before and after.
 set -u
 echo "free-disk: before: $(df -h / | awk 'NR == 2 {print $4 " free of " $2}')"
 active="$(mktemp)"
@@ -17,5 +17,14 @@ for s in /var/lib/ci/*/*/run-*/src /var/lib/ci/*/*/run-*/src-* /var/lib/ci/push/
 done
 rm -f "$active"
 docker container prune -f > /dev/null 2>&1 || true
+# The volumes of ended act jobs (act-<workflow>-<job>-<hash> and its -env twin; no container
+# uses them): 152 held 94 GB of ci-runner-1 on 3 December. The shared tool cache (act-toolcache)
+# has no hash in its name and stays.
+v=0
+for vol in $(docker volume ls -q --filter dangling=true 2> /dev/null | grep -E '^act-.*-[0-9a-f]{64}(-env)?$' || true); do
+  docker volume rm "$vol" > /dev/null 2>&1 && v=$((v + 1))
+done
 docker image prune -f > /dev/null 2>&1 || true
-echo "free-disk: $n checkouts removed; after: $(df -h / | awk 'NR == 2 {print $4 " free of " $2}')"
+# The build cache (26 GB on ci-runner-1 on 3 December); a build that runs keeps what it uses.
+docker builder prune -af > /dev/null 2>&1 || true
+echo "free-disk: $n checkouts and $v job volumes removed; after: $(df -h / | awk 'NR == 2 {print $4 " free of " $2}')"

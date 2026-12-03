@@ -93,11 +93,30 @@ type watcher struct {
 	// in a setup or teardown step (retry lists those jobs; finish asks for the run again).
 	attempt int
 	retry   []string
+	// minFree (GB) and free: a job that ends unsuccessfully while the machine's disk has less
+	// than minFree GB left is no failure of the story ("no space left on device" on ci-runner-1,
+	// 3 December): its status is error "runner disk full" and the workflow is queued again.
+	minFree  float64
+	free     func() float64
+	diskFull []string
 }
 
 // exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
 // once more: a job failed in a step of the runner's making (setupStep), no failure was written.
 const exitRunAgain = 75
+
+// exitDiskFull is the exit code of ownci watch that asks run-workflow.sh to free space and queue
+// the workflow again: a job ended while the machine's disk was full (minFree).
+const exitDiskFull = 76
+
+// freeGB is the space left on the file system of path in GB, or -1 when it cannot be read.
+func freeGB(path string) float64 {
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(path, &st); err != nil {
+		return -1
+	}
+	return float64(st.Bavail) * float64(st.Bsize) / (1 << 30)
+}
 
 var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
 
@@ -185,6 +204,7 @@ func runWatch(args []string) error {
 	dry := fs.Bool("dry", false, "print the statuses, do not post them")
 	timeouts := fs.String("timeouts", "", "file of lines '<job id> <timeout-minutes>' (missing or not a number: 90)")
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
+	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -200,7 +220,8 @@ func runWatch(args []string) error {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
-		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt}
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt,
+		minFree: *minFree, free: func() float64 { return freeGB("/") }}
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -405,6 +426,18 @@ func (w *watcher) handle(b []byte) {
 func (w *watcher) complete(e *entry, res, note string) {
 	e.result = res
 	e.seconds = int(time.Since(e.start).Seconds())
+	if res != "success" && res != "skipped" && w.free != nil {
+		if gb := w.free(); gb >= 0 && gb < w.minFree {
+			if e.log != nil {
+				_, _ = fmt.Fprintf(e.log, "[ownci] %s after %ds with %.1f GB free on the runner's disk: no result of the story; the workflow is queued again\n", res, e.seconds, gb)
+				_ = e.log.Close()
+				e.log = nil
+			}
+			w.diskFull = append(w.diskFull, e.context)
+			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, e.logPath))
+			return
+		}
+	}
 	if res == "failure" && setupStep(e.failedStep) {
 		if w.attempt < 2 {
 			// No failure is written: the workflow runs once more (exitRunAgain).
@@ -456,6 +489,10 @@ func (w *watcher) complete(e *entry, res, note string) {
 func (w *watcher) finish(code int, rawPath string) error {
 	w.em.Lock()
 	defer w.em.Unlock()
+	if len(w.diskFull) > 0 {
+		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		return errDiskFull
+	}
 	if w.attempt < 2 && len(w.retry) > 0 {
 		// The jobs that did not end, or never ran, are judged by the run again.
 		fmt.Fprintf(os.Stderr, "ownci: %s failed in a setup step (%s): the workflow runs once more\n", w.workflow, strings.Join(w.retry, ", "))
@@ -521,6 +558,10 @@ func (w *watcher) finish(code int, rawPath string) error {
 		default:
 			w.complete(e, "skipped", " (not run on this event: its if is false, or a job it needs was skipped)")
 		}
+	}
+	if len(w.diskFull) > 0 {
+		fmt.Fprintf(os.Stderr, "ownci: %s: %s ended while the runner's disk was full: the workflow is queued again\n", w.workflow, strings.Join(w.diskFull, ", "))
+		return errDiskFull
 	}
 	if failed || code != 0 {
 		return fmt.Errorf("%s: a job failed (act exit code %d)", w.workflow, code)
@@ -644,6 +685,8 @@ func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[
 // errRunAgain makes ownci watch exit with exitRunAgain.
 var errRunAgain = errors.New("a job failed in a setup step: run the workflow once more")
 
+// errDiskFull makes ownci watch exit with exitDiskFull.
+var errDiskFull = errors.New("a job ended while the runner's disk was full: queue the workflow again")
 
 // createAttempt creates the log of one attempt, <dir>/<name>.<n><ext> with n one more than
 // the last attempt there, and points the link <dir>/<name><ext> at it: a run again of a job
