@@ -36,6 +36,59 @@ The chart is vendor-agnostic per #383 / #425 — the override key
 customisation without leaking the cloud-provider name into the
 helper API.
 */}}
+{{/*
+bp-harbor.secretRegions (SEC-234) — the regions of the values of
+templates/generated-secrets.yaml, as JSON {self, peers, primary}; the form of
+bp-postgres.secretRegions. The regions' Harbors are one database, so the
+admin password is ONE value in every region: the primary births it and
+pushes it into each peer's store (ClusterSecretStore vault-<peer>). Inputs,
+from kit slot 19: secretRegions.selfRegion (SOVEREIGN_REGION_CANONICAL_LABEL),
+secretRegions.regions (SOVEREIGN_REGIONS_JSON, a JSON array of region ids or
+of objects with cloudRegion, the form bp-external-secrets-stores reads) and
+crossRegion.role (primary or secondary). The peers are the ids other than
+self. No silent empty: the render fails when regions is not empty and self
+is, and when regions holds two or more ids and self is none of them (no peer
+would get the value and each region would birth its own). Empty regions, or
+one id: one region, no peer.
+*/}}
+{{- define "bp-harbor.secretRegions" -}}
+{{- $sr := .Values.secretRegions | default dict -}}
+{{- $self := $sr.selfRegion | default "" | toString | trim -}}
+{{- $raw := $sr.regions | default "" -}}
+{{- $items := list -}}
+{{- if kindIs "string" $raw -}}
+{{- if ne (trim $raw) "" -}}{{- $items = fromJsonArray $raw -}}{{- end -}}
+{{- else if kindIs "slice" $raw -}}
+{{- $items = $raw -}}
+{{- end -}}
+{{- $ids := list -}}
+{{- range $items -}}
+{{- $id := "" -}}
+{{- if kindIs "map" . -}}{{- $id = .cloudRegion | default "" | toString | trim -}}{{- else -}}{{- $id = . | toString | trim -}}{{- end -}}
+{{- if and (ne $id "") (not (has $id $ids)) -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $id) -}}
+{{- fail (printf "bp-harbor: secretRegions.regions: region id %q is not a DNS label" $id) -}}
+{{- end -}}
+{{- $ids = append $ids $id -}}
+{{- end -}}
+{{- end -}}
+{{- if and (ne (len $ids) 0) (eq $self "") -}}
+{{- fail (printf "bp-harbor: secretRegions.selfRegion is empty while secretRegions.regions holds the region ids %s: the own id of this region must be one of them (SEC-234)" (join ", " $ids)) -}}
+{{- end -}}
+{{- if and (ge (len $ids) 2) (not (has $self $ids)) -}}
+{{- fail (printf "bp-harbor: secretRegions.selfRegion %q is none of the region ids %s of secretRegions.regions: no peer region would receive the admin password (SEC-234)" $self (join ", " $ids)) -}}
+{{- end -}}
+{{- $peers := list -}}
+{{- if has $self $ids -}}
+{{- range $ids -}}{{- if ne . $self -}}{{- $peers = append $peers . -}}{{- end -}}{{- end -}}
+{{- end -}}
+{{- $role := (.Values.crossRegion | default dict).role | default "primary" | toString | trim -}}
+{{- if not (has $role (list "primary" "secondary")) -}}
+{{- fail (printf "bp-harbor: crossRegion.role is %q, neither primary nor secondary" $role) -}}
+{{- end -}}
+{{- dict "self" $self "peers" $peers "primary" (eq $role "primary") | toJson -}}
+{{- end -}}
+
 {{- define "bp-harbor.objectStorageCredentialsSecretName" -}}
 {{- default "harbor-objectstorage-credentials" .Values.objectStorage.credentialsSecretName -}}
 {{- end -}}

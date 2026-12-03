@@ -90,6 +90,7 @@ func newOrgPipelineHandlerWithCRs(t *testing.T, crs ...*unstructured.Unstructure
 	h.SetSovereignDepsFactory(func() (*sovereignDeps, error) {
 		return &sovereignDeps{core: nil, dyn: dyn}, nil
 	})
+	wireOrgFluxSim(t, h, dyn)
 	return h, dyn
 }
 

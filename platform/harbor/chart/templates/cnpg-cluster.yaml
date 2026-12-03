@@ -9,7 +9,7 @@ the HelmRelease — no separate Helm release or manual setup required.
 Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) every operationally-
 meaningful value flows from values.yaml. The Cluster name defaults to
 `harbor-pg`; the CNPG operator synthesises a `harbor-pg-app` Secret that
-the adjacent `templates/database-secret.yaml` re-emits under the name
+the Job of `templates/database-secret-sync-job.yaml` copies to
 `harbor-database-secret`, which the upstream harbor chart reads via
 `database.external.existingSecret`.
 

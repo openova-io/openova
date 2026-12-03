@@ -93,11 +93,11 @@ routes:
   - {component: catalyst-api, method: POST, path: "/api/v1/org/organizations/{slug}/enter", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/org/users", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: DELETE, path: "/api/v1/org/users/{uuid}", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: POST, path: "/api/v1/organizations", today: X, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-180, done: false}
-  - {component: catalyst-api, method: DELETE, path: "/api/v1/organizations/{id}", today: X, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-180, done: false}
+  - {component: catalyst-api, method: POST, path: "/api/v1/organizations", today: X, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-180, done: true}
+  - {component: catalyst-api, method: DELETE, path: "/api/v1/organizations/{id}", today: X, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-180, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/organizations/{id}/model-keys", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: DELETE, path: "/api/v1/organizations/{id}/model-keys/{name}", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
-  - {component: catalyst-api, method: POST, path: "/api/v1/organizations/{id}/reconcile", today: X, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-180, done: false}
+  - {component: catalyst-api, method: POST, path: "/api/v1/organizations/{id}/reconcile", today: X, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-180, done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/organizations/{id}/resume", today: C, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-190, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/organizations/{id}/suspend", today: C, writeClass: git, operation: "", disposition: migrate, batch: B, package: CTL-190, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/registrar/{registrar}/set-ns", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: SOV, done: false}

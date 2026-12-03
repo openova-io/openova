@@ -64,6 +64,7 @@ import (
 	"github.com/google/uuid"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgdelete"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -900,6 +901,12 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		// CNAME against any parent in the pool below at the DNS step.
 		parent = ""
 	}
+	// CTL-180 — the Organization is a commit; until the live Organizations
+	// are adopted the route answers 503 intent-not-ready and keeps nothing.
+	if _, err := intent.OrganizationsReady(r.Context(), h.orgIntent); err != nil {
+		intent.WriteRefusal(w, err)
+		return
+	}
 
 	orgTenantID := uuid.New().String()
 	rec := store.OrganizationProvisionRecord{
@@ -923,7 +930,7 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 		// `org-<uuid>`. The org-controller (core/controllers/organization/
 		// internal/gitops/manifests.go) is the SINGLE boundary producer: it
 		// renders `<slug>` namespace + the `vcluster` HelmRelease from the
-		// Organization CR. This BSS door MINTS the CR (createOrgOrganizationCR)
+		// Organization CR. This BSS door COMMITS it (createOrgOrganizationCR)
 		// and co-renders its bp-* charts INTO that same `<slug>` namespace, so
 		// no second boundary is built. The prior `org-<uuid>` value produced a
 		// duplicate, never-referenced namespace (the #4179 stray) that diverged
@@ -1112,6 +1119,11 @@ func (h *Handler) HandleReconcileOrganization(w http.ResponseWriter, r *http.Req
 		})
 		return
 	}
+	// CTL-180 — the run commits the Organization: 503 until adopted.
+	if _, err := intent.OrganizationsReady(r.Context(), h.orgIntent); err != nil {
+		intent.WriteRefusal(w, err)
+		return
+	}
 	if rec.State == store.STSFailed {
 		// Reset retry counter so a manual re-run gets a fresh budget.
 		rec.RetryCount = 0
@@ -1140,24 +1152,26 @@ func (h *Handler) HandleReconcileOrganization(w http.ResponseWriter, r *http.Req
 // HandleDeleteOrganization — DELETE /api/v1/organizations/{id}.
 //
 // An id with no record names a storefront Organization, which has only its
-// CR: orgdelete.Unrecorded deletes that CR (BSS-071). For a recorded one,
-// inverse pipeline: removes the per-tenant overlay from the GitOps
-// repo (Flux reconciles → tenant resources GC), deletes the canonical
-// Organization CR — which fires the org-controller finalizer cascade
-// (publishTenantDeleted → teardownPerOrgFlux → teardownTenantNetworking
-// → iac-bootstrap → per-org-realm), the ONLY complete teardown (#5426)
-// — unregisters from the host registry, and emits the deletion event.
-// Every step is idempotent, so the whole DELETE is safe to re-issue.
+// CR: orgdelete.Unrecorded deletes it (BSS-071) through the same file delete.
+// For a recorded one, inverse pipeline: removes the per-tenant overlay from
+// the GitOps repo (Flux reconciles → tenant resources GC), deletes the
+// Organization's file (CTL-180), which Flux prunes — firing the
+// org-controller finalizer cascade, the ONLY complete teardown (#5426) —
+// unregisters from the host registry, and emits the deletion event. Every
+// step is idempotent, so the whole DELETE is safe to re-issue. Until the live
+// Organizations are adopted it answers 503 intent-not-ready.
 //
-// The CR delete is the ONE step that is NOT best-effort (#5426): if the
-// apiserver refuses it the Organization is still live, so the handler
-// answers 502 and stops rather than writing 204 over a failure. The
-// surrounding steps (overlay reap, registry, DNS, event emit) stay
-// best-effort and leave a STSDeleted audit row so the reconciler can
-// finish them on the next pass.
+// The file delete is the ONE step that is NOT best-effort (#5426): when it
+// is refused the Organization is still live, so the handler answers the
+// refusal and stops rather than writing 204 over a failure. The surrounding
+// steps (overlay reap, registry, DNS, event emit) stay best-effort and leave
+// a STSDeleted audit row so the reconciler can finish them on the next pass.
+// The answer is 204 once Flux has marked the Organization for deletion within
+// the sync wait, and 202 with the change otherwise, both with
+// Catalyst-Change-Id.
 //
 // Ordering is load-bearing (#4459/R17): the overlay reap commits FIRST
-// so Flux cannot recreate what the cascade tears down, THEN the CR
+// so Flux cannot recreate what the cascade tears down, THEN the file
 // delete triggers the cascade.
 func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Request) {
 	deps := h.orgTenantDeps
@@ -1165,6 +1179,11 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error": "org-tenant-store-unavailable",
 		})
+		return
+	}
+	d, err := intent.OrganizationsReady(r.Context(), h.orgIntent)
+	if err != nil {
+		intent.WriteRefusal(w, err)
 		return
 	}
 	id := chi.URLParam(r, "id")
@@ -1176,7 +1195,10 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 				return nil, err
 			}
 			return sd.dyn, nil
-		}, h.deleteOrgOrganizationCR, writeJSON)
+		}, func(ctx context.Context, rec store.OrganizationProvisionRecord) error {
+			_, err := deleteOrganizationFile(ctx, d, rec)
+			return err
+		}, writeJSON)
 		return
 	}
 
@@ -1187,26 +1209,19 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 			rec.CommitSHA = sha
 		}
 	}
-	// #5426 — the CR delete is what actually tears the Organization down:
-	// marking the CR for deletion fires the `orgs.openova.io/tenant-networking`
+	// #5426 — deleting the Organization is what actually tears it down:
+	// marking it for deletion fires the `orgs.openova.io/tenant-networking`
 	// finalizer cascade in the org-controller (namespace, vCluster, Keycloak
-	// realm, per-Org Flux sources, gateway listeners, certs). Without this
-	// call the DELETE returned 204 while the CR kept an empty
-	// deletionTimestamp and every one of those surfaces leaked — proven live
-	// on hw292 (r17probe) and hw290 (gamma-corp/delta-corp). Runs strictly
+	// realm, per-Org Flux sources, gateway listeners, certs). Runs strictly
 	// AFTER the overlay reap above per the #4459/R17 recreate-race order.
 	//
-	// #5426 second half — the apiserver's answer is the RESPONSE, not a log
-	// line. Before this the outcome was discarded and the handler wrote 204
-	// unconditionally: on hw293 a 403 ("cannot delete resource
-	// \"organizations\" at the cluster scope") was reported to the caller as
-	// success while the CR, its finalizer and every downstream surface
-	// survived. Bail out here rather than continuing: the Organization is
-	// still LIVE, so reaping its registry entry and its DNS records would
-	// strip the front door off a running Organization and compound the
-	// damage. Every step of this handler is idempotent, so the correct
-	// operator action is to fix the grant and re-issue the same DELETE.
-	if err := h.deleteOrgOrganizationCR(r.Context(), rec); err != nil {
+	// #5426 second half — a refused delete is the RESPONSE, not a log line:
+	// on hw293 a refusal reported as 204 left the CR, its finalizer and every
+	// downstream surface alive. Bail out here: the Organization is still
+	// LIVE, so reaping its registry entry and DNS records would strip the
+	// front door off a running Organization.
+	out, err := deleteOrganizationFile(r.Context(), d, rec)
+	if err != nil {
 		// Persist the reason on the audit row WITHOUT stamping STSDeleted —
 		// a "deleted" row for a live Organization is the same lie one layer
 		// down (the console list would drop an Org whose namespace, vCluster
@@ -1215,8 +1230,7 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		if perr := deps.Store.Put(rec); perr != nil {
 			h.log.Warn("org-tenant: persist delete failure failed", "err", perr)
 		}
-		// The same answer as a refused delete of an unrecorded Organization.
-		writeJSON(w, http.StatusBadGateway, orgdelete.Refused(err))
+		intent.WriteRefusal(w, err)
 		return
 	}
 	if deps.TenantRegistry != nil {
@@ -1251,6 +1265,13 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 		if err := deps.Events.EmitOrganizationDeleted(r.Context(), rec); err != nil {
 			h.log.Warn("org-tenant: nats emit deleted failed", "err", err)
 		}
+	}
+	if out.State != "" {
+		intent.Answer(w, out, intent.OfferRepo, 0, nil)
+		return
+	}
+	if out.ChangeID != "" {
+		w.Header().Set("Catalyst-Change-Id", out.ChangeID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -1498,15 +1519,15 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 
 	// Step 7 — done.
 	if rec.State == store.STSTenantRegistered {
-		// #3687 master root — mint the canonical Organization CR before the
-		// pipeline reports DONE. Everything above provisioned the per-tenant
-		// substrate (vCluster overlay, DNS, Keycloak clients, registry row)
-		// but left `kubectl get organizations -A` = 0; the org-controller +
-		// every operator day-2 surface (Dashboard / Showback / Users) key off
-		// this CR. Best-effort + idempotent (AlreadyExists = success): a
-		// transient apiserver failure logs loud but does NOT fail the
-		// provision (the substrate is already valid), and the org-controller's
-		// level-triggered reconcile + a pipeline re-run land the CR on retry.
+		// #3687 master root — commit the canonical Organization before the
+		// pipeline reports DONE (CTL-180: its file in Git, which Flux
+		// applies). Everything above provisioned the per-tenant substrate
+		// (vCluster overlay, DNS, Keycloak clients, registry row); the
+		// org-controller + every operator day-2 surface (Dashboard / Showback
+		// / Users) key off this Organization. Best-effort + idempotent (a
+		// file that exists = success): a failed commit logs loud but does NOT
+		// fail the provision (the substrate is already valid), and a pipeline
+		// re-run commits it.
 		h.createOrgOrganizationCR(ctx, rec)
 
 		// #4075 — make the Org's console host (console.<slug>.<parent>) serve
