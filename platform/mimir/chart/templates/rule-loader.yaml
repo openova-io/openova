@@ -1,0 +1,136 @@
+{{- /*
+rule-loader (ADR-0035 O6 and O9, its open point "the rule loader"; FND-209): writes
+every PrometheusRule object of this region's cluster into the rule API of the
+ruler of this release (POST /prometheus/config/v1/rules/<namespace>, tenant
+ruleLoader.tenant) and removes what it wrote when the object goes
+(core/services/rule-loader). Each object is one ruler namespace,
+prometheusrule_<namespace>_<name>; the loader never writes or removes a group
+under another namespace. A pass whose list of objects or of groups is refused
+changes nothing.
+
+The CRD prometheusrules.monitoring.coreos.com is not this chart's: the
+Kustomization sovereign-observability of every region installs it with the
+platform's objectives (clusters/_template/sovereign-region/observability/crds/).
+
+One replica, no Service: nothing calls it. It reads the objects with its
+ServiceAccount's projected token, through the ClusterRole below (get, list on
+prometheusrules, nothing else), and receives no credential as a Secret object.
+It reaches the API server through the CiliumNetworkPolicy
+mimir-allow-apiserver-egress of bp-plane-isolation, and the ruler in its own
+namespace.
+*/ -}}
+{{- $name := "rule-loader" }}
+{{- $ruler := printf "http://%s-ruler.%s.svc.cluster.local:8080" .Release.Name .Release.Namespace }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-{{ $name }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+rules:
+  - apiGroups: ["monitoring.coreos.com"]
+    resources: ["prometheusrules"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-{{ $name }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Release.Name }}-{{ $name }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-mimir.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ $name }}
+spec:
+  replicas: 1
+  # One writer: a second replica would write the same groups twice over.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "bp-mimir.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "bp-mimir.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: {{ $name }}
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.ruleLoader.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ $name }}
+          image: "{{ .Values.ruleLoader.image.repository }}@{{ .Values.ruleLoader.image.digest }}"
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: LISTEN_ADDR
+              value: ":8080"
+            - name: RULER_URL
+              value: {{ $ruler | quote }}
+            - name: TENANT
+              value: {{ .Values.ruleLoader.tenant | quote }}
+            - name: SYNC_INTERVAL
+              value: {{ .Values.ruleLoader.syncInterval | quote }}
+            - name: REQUEST_TIMEOUT
+              value: {{ .Values.ruleLoader.requestTimeout | quote }}
+          # Ready when the last pass listed both the objects and the ruler's
+          # groups; until the ruler answers, it is not.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          resources:
+            {{- toYaml .Values.ruleLoader.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
