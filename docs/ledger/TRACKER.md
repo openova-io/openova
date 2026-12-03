@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T14:30:04Z` |
+| Last refreshed | `2026-12-03T14:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-03T14:30 | [#9523](https://github.com/openova-io/openova/pull/9523) | #7087 | docs(ledger): plan update |
 | 2026-12-03T14:10 | [#9520](https://github.com/openova-io/openova/pull/9520) | #7087 | docs(ledger): plan update |
 | 2026-12-03T13:40 | [#9518](https://github.com/openova-io/openova/pull/9518) | #7087 | docs(ledger): plan update |
 | 2026-12-03T13:04 | [#9514](https://github.com/openova-io/openova/pull/9514) | #9513 | refactor(api): ad-hoc schedules come from Git (CTL-224) |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T09:36 | [#9464](https://github.com/openova-io/openova/pull/9464) | #7087 | docs(ledger): plan update |
 | 2026-12-02T05:51 | [#9462](https://github.com/openova-io/openova/pull/9462) | #7087 | docs(ledger): plan update |
 | 2026-12-02T08:17 | [#9461](https://github.com/openova-io/openova/pull/9461) | #9432 | feat(commerce): catalyst-api commits and serves the offer (B |
-| 2026-12-02T06:06 | [#9460](https://github.com/openova-io/openova/pull/9460) | #9455 | docs(security): SECURITY.md sections 3, 5 and 8 describe the |
 
 ---
 
