@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-03T13:15:05Z` |
+| Last refreshed | `2026-12-03T13:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -323,6 +323,7 @@ flowchart LR
 | 2026-12-02T09:50 | [#9479](https://github.com/openova-io/openova/pull/9479) | #7087 | docs(ledger): plan update |
 | 2026-12-02T09:29 | [#9476](https://github.com/openova-io/openova/pull/9476) | #7087 | docs(ledger): plan update |
 | 2026-12-03T08:28 | [#9475](https://github.com/openova-io/openova/pull/9475) | #9472 | refactor(gitea): the admin credential is a seeded value of t |
+| 2026-12-03T13:23 | [#9474](https://github.com/openova-io/openova/pull/9474) | #9442 | feat(model-gateway): kit slots 81a and 81 install bp-model-g |
 | 2026-12-03T09:55 | [#9473](https://github.com/openova-io/openova/pull/9473) | #9468 | refactor(api): the Application routes commit their intent to |
 | 2026-12-02T08:42 | [#9471](https://github.com/openova-io/openova/pull/9471) | #7087 | docs(ledger): plan update |
 | 2026-12-02T10:27 | [#9470](https://github.com/openova-io/openova/pull/9470) | #9383 | refactor(flux): ten-minute safety interval with a one-minute |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-02T08:46 | [#9459](https://github.com/openova-io/openova/pull/9459) | #9442 | fix(hetzner): the region ids of the list are the region labe |
 | 2026-12-02T08:21 | [#9458](https://github.com/openova-io/openova/pull/9458) | #9446 | feat(compliance): configuration audit, secrets in images, ri |
 | 2026-12-02T04:15 | [#9457](https://github.com/openova-io/openova/pull/9457) | #7087 | docs(ledger): plan update |
-| 2026-12-02T11:45 | [#9456](https://github.com/openova-io/openova/pull/9456) | #9453 | feat(flux): Flux 2.8.8 on a fresh install and in place throu |
 
 ---
 
