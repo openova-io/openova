@@ -13757,7 +13757,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CTL-035, CTL-110, CTL-112, FND-032, SOV-435, CLD-175]
-  after: [FND-203, CLD-123, CLD-124, NET-071, NET-213, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, CTL-223, CTL-233, CTL-355, CTL-360, ACC-101, ACC-109]
+  after: [FND-203, CLD-123, CLD-124, NET-071, NET-213, SVC-030, SVC-040, SVC-162, SVC-164, SVC-170, SVC-180, SVC-230, SVC-280, CTL-223, CTL-233, CTL-355, CTL-360, CMP-052, ACC-101, ACC-109]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/internal/lifecycle/pools.go
@@ -23402,7 +23402,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -29578,7 +29578,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [CTL-360]
-  after: [FND-096, NET-071, SVC-040, SVC-180, SVC-230, CTL-020, CTL-345, CTL-347, CTL-420, CTL-801, CMP-045, CMP-111, BSS-040, AIP-111, INF-040, ACC-103]
+  after: [FND-096, NET-071, SVC-040, SVC-180, SVC-230, CTL-020, CTL-345, CTL-347, CTL-420, CTL-801, CMP-045, CMP-052, CMP-111, BSS-040, AIP-111, INF-040, ACC-103]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx
   - pages/sovereign/AppDetail/useResolvedPlacement.ts
@@ -31063,30 +31063,51 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [CMP-045, CTL-360, FND-161]
-  after: [SOV-190, SVC-040, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: []
   touches:
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/**
-  - products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts
-  - products/catalyst/bootstrap/ui/src/app/router.tsx
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/sovereignNav.ts
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/ComplianceTab.tsx
-  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/ResourceComplianceTab.tsx
-  - products/catalyst/bootstrap/ui/e2e/gate/posture/hub.spec.ts
   - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/api/internal/compliance/routes_test.go
+  - products/catalyst/bootstrap/api/internal/compliance/rows.go
+  - products/catalyst/bootstrap/ui/e2e/gate/organizations/identity.spec.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/posture/hub.spec.ts
+  - products/catalyst/bootstrap/ui/src/app/router.tsx
+  - products/catalyst/bootstrap/ui/src/lib/liveStream.test.ts
+  - products/catalyst/bootstrap/ui/src/lib/liveStream.ts
+  - products/catalyst/bootstrap/ui/src/lib/useLiveQuery.test.tsx
+  - products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/ComplianceTab.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/SovereignSidebar.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/ResourceComplianceTab.test.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/ResourceComplianceTab.tsx
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/posture/**
+  - products/catalyst/bootstrap/ui/src/pages/sovereign/sovereignNav.ts
   resources: []
   flips: [CMP-G05]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "git ls-files products/catalyst/bootstrap/ui/src/pages/sovereign | grep -c '/posture/'"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npm run typecheck > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/pages/sovereign/posture --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/pages/sovereign/posture/(hub|s14|state|kit/kit)\\.test\\.tsx? > ' \"$out\")\" = 25"
+  - id: A2
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && out=\"$(mktemp)\" && NO_COLOR=1 npx vitest run src/lib/liveStream.test.ts src/lib/useLiveQuery.test.tsx --reporter=verbose > \"$out\" && test \"$(grep -c -E '^ *✓ src/lib/(liveStream\\.test\\.ts > liveStream — one connection per stream endpoint and Sovereign > the compliance stream reads|useLiveQuery\\.test\\.tsx > useLiveQuery — the compliance stream \\(CMP-052\\) > )' \"$out\")\" = 4"
+  - id: A3
+    run: "cd products/catalyst/bootstrap/api && out=\"$(mktemp)\" && go test ./internal/compliance -count=1 -v > \"$out\" && test \"$(grep -c -E '^--- PASS: TestPostureRouteNamesAxesAndCountsSubjects ' \"$out\")\" = 1"
+  - id: A4
+    run: "python3 scripts/check-no-new-polling.py > /dev/null && u=products/catalyst/bootstrap/ui/src && test -z \"$(grep -r -l -E 'refetchInterval|setInterval' $u/pages/sovereign/posture)\" && test \"$(grep -c -F \"to: '/posture',\" $u/pages/sovereign/sovereignNav.ts)\" = 1 && test \"$(grep -c -E \"^  path: '/posture(/readiness)?',$\" $u/app/router.tsx)\" = 2"
+  - id: A5
+    run: "test \"$(awk '/^- id: CMP-G05$/{f=1; next} f && /^- id: /{exit} f && /^  (state: expected-fail|implementation: products\\/catalyst\\/bootstrap\\/ui\\/e2e\\/gate\\/posture)$/{n++} END{print n+0}' docs/ledger/gates.yaml)\" = 2 && test \"$(grep -c -F 'CMP-G05 The posture hub opens with a Posture tile' products/catalyst/bootstrap/ui/e2e/gate/posture/hub.spec.ts)\" = 1 && cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund > /dev/null && npx tsc --noEmit -p e2e/gate"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Screens S1 to S3 with all state in the address, on push
+  delivers: 'The posture hub of the sovereign-admin console (/posture and /posture/readiness: the Overview, the workload view and Readiness) reads the compliance routes of the Sovereign through useLiveQuery with its new option compliance, which the compliance stream invalidates, keeps every filter, tile, list variant, drawer and table setting in the address, and is the target of the menu entry Compliance; the Compliance tabs of an Application and of a resource read the same routes, the posture route names each axis with its title and group and counts the subjects of the scope and those failing, and gate check CMP-G05 is entered as expected-fail with its browser specification.'
 - id: CMP-053
   title: Delete the old compliance pages and the old stream frames
   area: CMP
@@ -37329,7 +37350,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [AIP-226, AIP-227]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022, CMP-052, ACC-101]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/ops/**
   - products/catalyst/bootstrap/ui/src/app/router.tsx
@@ -41625,7 +41646,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [MIG-151, CTL-360, MIG-102]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022, CMP-052, ACC-101]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/sources/**
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/plans/**
@@ -41654,7 +41675,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [MIG-152]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022, CMP-052, ACC-101]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/migrations/**
   - products/catalyst/bootstrap/ui/src/app/router.tsx
@@ -41681,7 +41702,7 @@ packages:
   size: S
   lane: CONSOLE
   depends_on: [MIG-147, MIG-153]
-  after: [SOV-190, SVC-180, SVC-230, CMP-022, ACC-101]
+  after: [SOV-190, SVC-180, SVC-230, CMP-022, CMP-052, ACC-101]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/migration/extensions/**
   - products/catalyst/bootstrap/ui/src/app/router.tsx
@@ -42785,7 +42806,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [ACC-121, CTL-360]
-  after: [SOV-190, SEC-103, NET-222, NET-227, SVC-180, SVC-230, CMP-022, ACC-050]
+  after: [SOV-190, SEC-103, NET-222, NET-227, SVC-180, SVC-230, CMP-022, CMP-052, ACC-050]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/access/
   - products/catalyst/bootstrap/ui/src/app/router.tsx
@@ -43069,7 +43090,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [ACC-122, ACC-203]
-  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, CTL-180, CTL-190, CTL-224, CTL-345, CMP-022, CMP-081, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, CTL-180, CTL-190, CTL-224, CTL-345, CMP-022, CMP-052, CMP-081, BSS-040, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - core/controllers/access/internal/review/action.go
   - core/controllers/access/internal/broker/sessions.go
