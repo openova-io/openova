@@ -10,7 +10,11 @@
  *   #1 (waterfall)        — full result set + group-by-kind + drill-in
  *                            links land on first cut.
  *   #2 (quality)          — no "(pending live data)" placeholder.
- *   #3 (event-driven)     — TanStack Query polling + debounced input.
+ *   #3 (event-driven)     — debounced input; the read searches the six
+ *                            kinds the page groups and is read again
+ *                            when the state stream adds or removes an
+ *                            object of them whose name matches
+ *                            (CTL-372, resourcesLive.ts reduceSearch).
  *   #4 (never hardcode)   — kind plurals derive from resources.api.ts.
  *
  * Per `feedback_per_issue_playwright_verification.md` the page surfaces
@@ -20,19 +24,20 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { useParams, useSearch, Link } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
 
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { PortalShell } from '../PortalShell'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { searchK8s, pluralKind, type K8sSearchHit } from './resources.api'
+import { SEARCH_KINDS, reduceSearch } from './resourcesLive'
 
 export interface ResourcesSearchSearch {
   q?: string
   kinds?: string
 }
 
-const KIND_GROUPS = ['pod', 'deployment', 'service', 'configmap', 'secret', 'ingress'] as const
+const KIND_GROUPS = SEARCH_KINDS
 
 function groupLabel(reg: string): string {
   switch (reg) {
@@ -75,12 +80,13 @@ export function ResourcesSearchPage() {
       ? '/app'
       : `/app/${deploymentId}`
 
-  const query = useQuery({
+  const query = useLiveQuery({
     queryKey: ['k8s-search', deploymentId, committed],
-    queryFn: ({ signal }) => searchK8s(deploymentId, committed, undefined, signal),
+    queryFn: () => searchK8s(deploymentId, committed, SEARCH_KINDS.join(',')),
+    sovereignId: deploymentId,
+    kinds: SEARCH_KINDS,
+    reduce: reduceSearch(committed),
     enabled: !!deploymentId && committed.length >= 1,
-    staleTime: 10_000,
-    refetchInterval: 30_000,
   })
 
   const grouped = useMemo(() => {
@@ -140,7 +146,7 @@ export function ResourcesSearchPage() {
             data-testid="resources-search-empty-input"
           >
             Start typing to search across Pods, Deployments, Services, ConfigMaps,
-            Secrets and Ingresses. Results refresh every 30s.
+            Secrets and Ingresses. Results stay current while this page is open.
           </div>
         ) : query.isLoading ? (
           <div
