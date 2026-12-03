@@ -33,9 +33,18 @@
 
 import { StatusBadge, StatusReason } from '@/components/status/StatusBadge'
 import type { ObjectStatus } from '@/lib/objectStatus'
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useRouter, Link, useParams, useNavigate } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import {
+  SOVEREIGN_APPS_KINDS,
+  committedStatus,
+  useIntentApplyFailures,
+  usePendingApplications,
+  useRetireArrived,
+  useSovereignApps,
+  type SovereignAppsBody,
+} from '@/lib/liveApps'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { sovereignPathOrDeployments } from '@/shared/lib/sovereignPaths'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
@@ -205,52 +214,52 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
     /** ADR-0015 D7 — the Application CR's statusOf(object), verbatim. */
     objectStatus?: ObjectStatus
   }
-  const liveAppsQuery = useQuery<LiveAppsData>({
-    // #4113 — the query key carries the scope so flipping between a sovereign
-    // and an org session (or scope resolving) re-fetches against the right
-    // endpoint rather than serving a cached cross-scope estate.
-    queryKey: ['sovereign-apps-live', orgScoped ? 'org' : 'sovereign'],
-    // Hold the fetch until the scope is known so an Org session never briefly
-    // hits /sovereign/apps (the full catalog) before /org/applications.
-    enabled: isSovereignMode && !scopeLoading,
-    refetchInterval: 5_000,
+  // CTL-360 — the estate is pushed: a sovereign-admin session reads the ONE
+  // shared live query of /api/v1/sovereign/apps (src/lib/liveApps.ts), which
+  // the Sovereign's state stream keeps current. Both reads wait until the
+  // scope is known, so an Org session never briefly reads /sovereign/apps
+  // (the full catalog) before /org/applications.
+  const streamSovereignId = deploymentIdValid ? deploymentId : ''
+  const sovereignApps = useSovereignApps(streamSovereignId, isSovereignMode && !scopeLoading && !orgScoped)
+  // #4113 — an Org-scoped session reads its OWN estate from
+  // /api/v1/org/applications (the per-Org projection: only Application CRs +
+  // HelmReleases in the Org's own namespace, each with its open URL). An Org
+  // session cannot open the Sovereign's state stream (OrgScopeGuard refuses
+  // it), so this read has no stream and stays on the hook's 60-second poll.
+  const orgApps = useLiveQuery<SovereignAppsBody>({
+    queryKey: ['live', 'org-applications'],
     queryFn: async () => {
-      // #4113 — Org-scoped session reads its OWN estate from
-      // /api/v1/org/applications (the per-Org projection: only Application CRs
-      // + HelmReleases in the Org's own namespace, each with its open URL).
-      // A sovereign-admin session keeps the cluster-wide /sovereign/apps feed.
-      const endpoint = orgScoped ? '/v1/org/applications' : '/v1/sovereign/apps'
-      const headers: HeadersInit = orgScoped
-        ? {
-            Accept: 'application/json',
-            // The org-scoped projection resolves the caller's own Org from the
-            // request host; X-Tenant-Host carries it (same contract as the
-            // org/users + org/applications-install clients).
-            'X-Tenant-Host': typeof window !== 'undefined' ? window.location.host : '',
-          }
-        : { Accept: 'application/json' }
-      const r = await authedFetch(`${API_BASE}${endpoint}`, { headers })
+      const r = await authedFetch(`${API_BASE}/v1/org/applications`, {
+        headers: {
+          Accept: 'application/json',
+          // The org-scoped projection resolves the caller's own Org from the
+          // request host; X-Tenant-Host carries it (same contract as the
+          // org/users + org/applications-install clients).
+          'X-Tenant-Host': typeof window !== 'undefined' ? window.location.host : '',
+        },
+      })
       if (!r.ok) throw new Error(`live apps fetch ${r.status}`)
-      const body = (await r.json()) as {
-        apps?: Array<{
-          id: string
-          slug?: string
-          title?: string
-          status?: string
-          marketplacePublished?: boolean
-          environment?: string
-          externalURL?: string
-          instance?: boolean
-          blueprint?: string
-          // #4897 — normally the projected posture string; tolerate the raw
-          // dual-form placement object ({ mode, regions }) too (topologyLabel).
-          topology?: string | { mode?: string }
-          contextCount?: number
-          bootstrapKit?: boolean
-          org?: string
-          objectStatus?: ObjectStatus
-        }>
-      }
+      return (await r.json()) as SovereignAppsBody
+    },
+    sovereignId: '',
+    kinds: SOVEREIGN_APPS_KINDS,
+    enabled: isSovereignMode && !scopeLoading && orgScoped,
+    retry: 2,
+    keepPrevious: true,
+  })
+  // The estate of an Org session retires the committed rows it holds, as
+  // useSovereignApps does for a sovereign-admin session: no stream settles them.
+  useRetireArrived(orgApps.data)
+  const rawApps = orgScoped ? orgApps : sovereignApps
+  // CTL-360 — the rows this session committed (202) that have not arrived
+  // on the stream yet, and the Organizations whose intent Flux cannot apply.
+  // An Org session has no state stream (useLiveQuery.ts refuses it, as
+  // OrgScopeGuard does), so its committed rows are not watched there.
+  const pendingApps = usePendingApplications(streamSovereignId)
+  const applyFailures = useIntentApplyFailures(streamSovereignId, isSovereignMode && !scopeLoading && !orgScoped)
+  const liveAppsData = useMemo<LiveAppsData | undefined>(() => {
+      const body = rawApps.data
+      if (!body) return undefined
       const statusById: Record<string, ApplicationStatus> = {}
       const installedRows: Array<{ id: string; slug?: string; title?: string }> = []
       const publishedBySlug: Record<string, boolean> = {}
@@ -310,30 +319,34 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
           environmentById[a.id] = a.environment
         }
       }
+      // CTL-360 — an Application this session committed (the route answered
+      // 202) that the estate does not hold yet is its own card, with the chip
+      // "Committed", until its object arrives on the state stream or a read
+      // of the estate holds it (useRetireArrived).
+      for (const p of pendingApps) {
+        if (instances.some((i) => i.id === p.name)) continue
+        instances.push({
+          id: p.name,
+          slug: p.blueprint.replace(/^bp-/, ''),
+          blueprint: p.blueprint,
+          topology: '',
+          contextCount: 0,
+          status: 'installing',
+          environment: p.environment,
+          externalURL: '',
+          bootstrapKit: false,
+          org: p.namespace,
+          objectStatus: committedStatus(p),
+        })
+      }
       return { statusById, installedRows, publishedBySlug, environmentById, externalURLById, instances, objectStatusById }
-    },
-    // A single transient 5xx must not read as "this Sovereign runs no
-    // Applications". With no retry and no previous data — i.e. a COLD load,
-    // which is every fresh page open — one failed request left
-    // `instances: []`, so /apps rendered the ~46 bootstrap catalog cards and
-    // not one instance card. That is pixel-identical to the estate genuinely
-    // being empty, and it fabricated a failure for UAT row 15 (the per-App
-    // Org chip) on a Sovereign whose Applications were all present and
-    // healthy. A measurement surface that turns one 503 into a plausible-
-    // looking defect costs more than the retry does.
-    //
-    // Bounded on purpose: the poll below already re-fetches every 5s, so this
-    // only has to cover the cold load, and a genuinely-down API must still
-    // surface promptly rather than being masked by a long retry ladder.
-    retry: 2,
-    placeholderData: (prev) => prev,
-  })
-  const liveAppStatus = liveAppsQuery.data?.statusById ?? {}
-  const publishedBySlug = liveAppsQuery.data?.publishedBySlug ?? {}
-  const environmentById = liveAppsQuery.data?.environmentById ?? {}
-  const externalURLById = liveAppsQuery.data?.externalURLById ?? {}
-  const liveInstances = liveAppsQuery.data?.instances ?? []
-  const refetchLive = liveAppsQuery.refetch
+  }, [rawApps.data, pendingApps])
+  const liveAppStatus = liveAppsData?.statusById ?? {}
+  const publishedBySlug = liveAppsData?.publishedBySlug ?? {}
+  const environmentById = liveAppsData?.environmentById ?? {}
+  const externalURLById = liveAppsData?.externalURLById ?? {}
+  const liveInstances = liveAppsData?.instances ?? []
+  const refetchLive = rawApps.refetch
   // UNRESOLVED_APP_ENVIRONMENT is the honest stand-in when no Environment
   // so even when the live API hasn't responded yet (cold load) every
   // card still renders an environment chip — the matrix's TC-090
@@ -413,6 +426,40 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
     // The dismiss-on-recovery branch above handles cleanup; no return
     // closure needed because notification ids are stable per deployment.
   }, [isFailed, streamStatus, failureMessage, deploymentId, notify, dismiss, retry, router, deploymentStreamEnabled])
+
+  // CTL-360 (stage "apply") — "Git apply failed": one notification
+  // per Organization whose intent Kustomization reports Ready=False, with its
+  // message and revision, cleared when it applies again or when this page
+  // unmounts (no other watcher would clear it after a recovery; the page
+  // raises it again on its next mount if the failure remains). Read from the
+  // state stream, which only a sovereign-admin session opens: an Organization
+  // session does not see it. A notification and not an in-page banner: this
+  // page renders only the grid (founder #475, as the deployment-failure
+  // notification above).
+  const shownApplyFailures = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const shown = shownApplyFailures
+    return () => {
+      for (const id of shown.current) dismiss(id)
+      shown.current = new Set()
+    }
+  }, [dismiss])
+  useEffect(() => {
+    const now = new Set<string>()
+    for (const f of applyFailures) {
+      const id = `git-apply-failed:${f.org}`
+      now.add(id)
+      notify({
+        id,
+        level: 'error',
+        title: 'Git apply failed',
+        body: f.message ? `Organization ${f.org}: ${f.message}` : `Organization ${f.org}`,
+        raw: f.revision ? `revision ${f.revision}` : undefined,
+      })
+    }
+    for (const id of shownApplyFailures.current) if (!now.has(id)) dismiss(id)
+    shownApplyFailures.current = now
+  }, [applyFailures, notify, dismiss])
 
   useEffect(() => {
     const id = `phase1-unavailable:${deploymentId}`
@@ -596,7 +643,7 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
   // installed subset (it remains the source of truth CatalogPage renders).
   // The candidate set is the wizard selection PLUS every Application the
   // server reports installed — the Applications view may never miss one.
-  const serverInstalledRows = liveAppsQuery.data?.installedRows
+  const serverInstalledRows = liveAppsData?.installedRows
   const catalogApps = useMemo<ApplicationDescriptor[]>(() => {
     const seen = new Set(applications.map((a) => a.id))
     const extra: ApplicationDescriptor[] = []
@@ -620,7 +667,7 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
       // The server's live status is authoritative: an Application installed
       // outside this console's own install flow (bootstrap-kit slot, GitOps,
       // another session) has no install event here but IS installed.
-      const live = liveAppsQuery.data?.statusById?.[app.id]
+      const live = liveAppsData?.statusById?.[app.id]
       if (live === 'installed' || live === 'installing') {
         out.add(app.id)
         continue
@@ -629,7 +676,7 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
       if (compState && compState.status !== 'pending') out.add(app.id)
     }
     return out
-  }, [catalogApps, liveAppsQuery.data, state.apps])
+  }, [catalogApps, liveAppsData, state.apps])
   const installedApps = useMemo(
     () =>
       // #4113 — on an Org-scoped session the blueprint/bootstrap-kit cards
@@ -930,7 +977,7 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
                   // declared-UI instance shows a disabled "Open…" placeholder
                   // until its externalURL lands (no late pop-in).
                   hasUserUI={BLUEPRINT_BY_ID[inst.blueprint]?.hasUserUIEndpoint === true}
-                  urlPending={liveAppsQuery.isPending}
+                  urlPending={rawApps.isPending}
                   status={inst.status}
                   objectStatus={inst.objectStatus}
                   isService={false}
@@ -977,7 +1024,7 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
                 // tracks the live-apps query so a declared-UI app shows a
                 // disabled "Open…" placeholder until its URL resolves.
                 hasUserUI={BLUEPRINT_BY_ID[app.id]?.hasUserUIEndpoint === true}
-                urlPending={liveAppsQuery.isPending}
+                urlPending={rawApps.isPending}
                 status={(() => {
                   // Live API status wins when present.
                   const live = liveAppStatus[app.id]
@@ -999,12 +1046,12 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
                   // blueprints.json). Render 'available' with the
                   // AVAILABLE pill rather than the misleading
                   // PENDING pill that suggests install in progress.
-                  if (isSovereignMode && liveAppsQuery.isSuccess) {
+                  if (isSovereignMode && rawApps.isSuccess) {
                     return 'available'
                   }
                   return reducerStatus ?? 'pending'
                 })()}
-                objectStatus={liveAppsQuery.data?.objectStatusById?.[app.id]}
+                objectStatus={liveAppsData?.objectStatusById?.[app.id]}
                 isService={app.familyId === 'platform' && !app.bootstrapKit ? false : !app.bootstrapKit && app.tier === 'optional' ? false : false}
                 marketplacePublished={published}
                 slug={slug}
@@ -1400,7 +1447,7 @@ export function AppCard({ app, status, objectStatus, isCatalog, isService, envir
          * app already signed in, never on a login form.
          *
          * #3656 (founder #6) — faithful Open chip: never assert-then-retract.
-         * The live externalURL arrives async (liveAppsQuery), so a real
+         * The live externalURL arrives async (the live apps query), so a real
          * front-door app used to render NOTHING then POP the chip in late.
          * The card now reads the STATIC declared `hasUserUI` signal
          * (BLUEPRINT_BY_ID[...].hasUserUIEndpoint, projected from the
@@ -1449,7 +1496,7 @@ export function AppCard({ app, status, objectStatus, isCatalog, isService, envir
         ) : hasUserUI && urlPending ? (
           // Declared-UI app, URL not resolved yet → confident disabled
           // placeholder. NOT clickable (no URL to launch). Replaced in
-          // place by the enabled Open the moment liveAppsQuery resolves —
+          // place by the enabled Open the moment the live apps query resolves —
           // same slot, so the operator sees a settle, never a pop-in.
           <button
             type="button"

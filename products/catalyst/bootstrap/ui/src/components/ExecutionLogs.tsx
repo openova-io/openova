@@ -8,8 +8,10 @@
  *     (INFO/DEBUG/WARN/ERROR colour-coded) + message.
  *   • Endpoint  GET /v1/actions/executions/{id}/logs
  *     with `fromLine` / `limit` pagination.
- *   • Live polling every 1 s via React Query `refetchInterval`,
- *     merge new lines by `lineNumber`, auto-scroll to bottom; the
+ *   • Live tail by push (CTL-360): a `log-appended` hint of the
+ *     deployment's jobs stream for this execution fetches the next
+ *     page (useLiveQuery), merge new lines by `lineNumber`,
+ *     auto-scroll to bottom; the
  *     operator pauses the tail by scrolling up — a small "Resume tail"
  *     pill appears at the bottom.
  *   • NO xterm.js. NO ANSI parsing. NO custom canvas renderer.
@@ -30,7 +32,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { API_BASE } from '@/shared/config/urls'
 import { lineMatches, type LogFilter } from './LogSearch'
 
@@ -154,11 +156,16 @@ function mergeLines(existing: LogLine[], incoming: LogLine[]): LogLine[] {
 export interface ExecutionLogsProps {
   /** Execution to tail. */
   executionId: string
+  /**
+   * The deployment the execution belongs to: its jobs stream carries the
+   * `log-appended` hints. Without it ('') the viewer reads every 60 s.
+   */
+  deploymentId?: string
   /** Override fetcher — used in tests. */
   fetcher?: FetchLogsFn
   /** Container height (CSS) — defaults to 60vh per spec. */
   height?: string
-  /** Test seam — disables the React Query refetch interval. */
+  /** Test seam — no live updates: neither the jobs stream nor the fallback poll. */
   disablePolling?: boolean
   /** Optional active filter — when set, only matching lines render
    *  and the {@link onMatchCountChange} callback fires with the
@@ -176,6 +183,7 @@ export interface ExecutionLogsProps {
 
 export function ExecutionLogs({
   executionId,
+  deploymentId = '',
   fetcher = defaultFetchLogs,
   height = '60vh',
   disablePolling = false,
@@ -183,10 +191,10 @@ export function ExecutionLogs({
   matchIndex,
   onMatchCountChange,
 }: ExecutionLogsProps) {
-  /* All collected lines, merged across pages + polls. */
+  /* All collected lines, merged across pages + reads. */
   const [allLines, setAllLines] = useState<LogLine[]>([])
   /** Cursor tracking the next `fromLine` to request. Advances after each
-   *  successful page so polling fetches only the tail. */
+   *  successful page so the next read fetches only the tail. */
   const [fromLine, setFromLine] = useState(0)
   /** True once the API has returned `executionFinished === true` AND
    *  the cursor has caught up with `total`. */
@@ -199,18 +207,20 @@ export function ExecutionLogs({
    *  to decide whether incoming lines should auto-scroll. */
   const wasAtBottomRef = useRef(true)
 
-  const query = useQuery<ExecutionLogsResponse>({
+  // The page at the cursor is read once, then again on each hint of the
+  // jobs stream that this execution appended lines or finished. A page with
+  // lines advances the cursor, which reads the next page; once the execution
+  // has finished and a read returns no line the viewer is done and drops the
+  // stream.
+  const query = useLiveQuery<ExecutionLogsResponse>({
     queryKey: ['execution-logs', executionId, fromLine],
     queryFn: () => fetcher({ executionId, fromLine, limit: LOG_PAGE_LIMIT }),
-    refetchInterval: (q) => {
-      if (disablePolling) return false
-      const data = q.state.data
-      if (data?.executionFinished && data.lines.length === 0) return false
-      return 1000
-    },
+    sovereignId: '',
+    jobsDeploymentId: disablePolling || done ? undefined : deploymentId,
+    jobsHint: (h) => (h.kind === 'log-appended' || h.kind === 'execution-finished') && h.executionId === executionId,
     // Keep last data while a new fetch is in flight — avoids the
-    // viewer flickering through an empty array between polls.
-    placeholderData: (prev) => prev,
+    // viewer flickering through an empty array between reads.
+    keepPrevious: true,
   })
 
   /* Merge incoming lines into our cumulative buffer. */
@@ -227,8 +237,7 @@ export function ExecutionLogs({
       setFromLine(maxIncoming + 1)
     } else if (data.executionFinished) {
       // No new lines AND execution is finished — we're done. Stop the
-      // pagination loop so polling halts (refetchInterval reads `done`
-      // via the data closure).
+      // pagination loop: with `done` the query drops the jobs stream.
       setDone(true)
     }
   }, [query.data, fromLine])
@@ -277,7 +286,7 @@ export function ExecutionLogs({
   }
 
   // Apply the active filter (if any) to derive the displayed line set
-  // + the highlight predicate. Pure derivation keeps the polling loop
+  // + the highlight predicate. Pure derivation keeps the read loop
   // unchanged: `allLines` always holds the full buffer; the viewer
   // simply renders a subset.
   const filterActive =
@@ -462,7 +471,7 @@ export function ExecutionLogs({
         </div>
       )}
 
-      {/* Hidden marker so e2e/unit tests can confirm polling has halted. */}
+      {/* Hidden marker so e2e/unit tests can confirm the tail has stopped. */}
       {done && <span data-testid="execution-logs-done" hidden />}
     </div>
   )

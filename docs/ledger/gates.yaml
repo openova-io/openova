@@ -1172,12 +1172,13 @@ checks:
 - id: CTL-G05
   title: No poll on the main views
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: No poll on the main views
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/live-views
   delivered_by: CTL-360
 - id: CTL-G06
   title: A database decision reaches the cluster by commit

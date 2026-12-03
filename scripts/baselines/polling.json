@@ -19,7 +19,8 @@
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/postgres/chart/templates/dr-failback.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},
     {"count": 1, "metric": "go_sleep", "owner": "SOV", "path": "tools/guards/cmd/image-path/main.go", "reason": "pre-flight tool, not the platform: a bounded re-read (10 minutes) of a blob the origin fills by itself after its manifest is asked for; a registry offers no watch"},
     {"count": 1, "metric": "shell_loop", "owner": "FND", "path": "platform/seaweedfs/chart/templates/filer-sync.yaml", "reason": "after a failed filer.sync start (exit 0) the supervisor polls the gRPC port of the peer region's filer and of the local filer every 5 s, with no time limit, until both accept; no event exists for a port in another cluster; it replaces the kubelet's restart back-off"},
-    {"count": 1, "metric": "shell_loop", "owner": "SEC", "path": "platform/secrets-lib/chart/templates/_birth.tpl", "reason": "the birth Job logs in again every 30 s, writing nothing, only while its region's OpenBao answers 403 service account name not authorized (a bp-openbao from before the per-release account); OpenBao announces no role change to a Job, and a Job that fails instead is never run again"}
+    {"count": 1, "metric": "shell_loop", "owner": "SEC", "path": "platform/secrets-lib/chart/templates/_birth.tpl", "reason": "the birth Job logs in again every 30 s, writing nothing, only while its region's OpenBao answers 403 service account name not authorized (a bp-openbao from before the per-release account); OpenBao announces no role change to a Job, and a Job that fails instead is never run again"},
+    {"count": 1, "metric": "ui_refetch", "owner": "CTL", "path": "products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts", "reason": "60-second poll only while the stream is disconnected"}
   ],
   "counts": {
     "go_sleep": {
@@ -99,10 +100,8 @@
       "products/catalyst/bootstrap/ui/src/widgets/cloud-list/EventsPanel.tsx": 1
     },
     "ui_refetch": {
-      "products/catalyst/bootstrap/ui/src/components/ExecutionLogs.tsx": 3,
       "products/catalyst/bootstrap/ui/src/components/ReadinessChip.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/admin/compliance/FalcoAlerts.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppConsoleRoute.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx": 2,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/EndpointsTab.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/InstancesSection.tsx": 1,
@@ -110,16 +109,12 @@
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/ResourcesTab.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/SettingsTab.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/useResolvedPlacement.ts": 2,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppsPage.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/Architecture.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/CatalogPage.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/ControllerLogsPane.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/networking/NetworkingPage.tsx": 4,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/resources/PodLogsPage.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/resources/ResourcesListPage.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/resources/ResourcesSearchPage.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/useJobDetail.ts": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/useLiveJobsBackfill.ts": 1
+      "products/catalyst/bootstrap/ui/src/pages/sovereign/resources/ResourcesSearchPage.tsx": 1
     }
   },
   "schema": "openova.io/guard-baseline/v1"

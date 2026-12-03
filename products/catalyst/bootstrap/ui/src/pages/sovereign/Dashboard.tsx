@@ -352,9 +352,10 @@ export function Dashboard({
   })
 
   // #4731 — job-sourced data: the SAME recursive Job tree the Jobs
-  // surface polls (5s cadence while converging via useLiveJobsBackfill;
-  // polling stops once ready — a manual refetch lands on the next
-  // interactivation like the Jobs page).
+  // surface reads, via useLiveJobsBackfill. While converging the
+  // deployment's jobs stream pushes it; once ready no stream is open and
+  // the read keeps the console's 30-second staleTime, so a window focus or
+  // a remount reads it again (a later install shows then).
   const {
     liveJobs,
     isLoading: jobsLoading,

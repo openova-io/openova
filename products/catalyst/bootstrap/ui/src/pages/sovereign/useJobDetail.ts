@@ -16,7 +16,8 @@
  *
  * `executions[]` is sorted started-at DESC server-side, so
  * `executions[0]?.id` is the real id of the most-recent attempt. This
- * hook polls that endpoint while the deployment is in flight, returning
+ * hook reads that endpoint again on each hint of the deployment's jobs
+ * stream about this job (CTL-360, useLiveQuery), returning
  * the (job, executions, latest exec id) triple the JobDetail page wires
  * into <ExecutionLogs>.
  *
@@ -25,7 +26,7 @@
  * it follows the same React Query pattern as useLiveJobsBackfill.
  */
 
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { API_BASE } from '@/shared/config/urls'
 import type { Job } from '@/lib/jobs.types'
 
@@ -66,17 +67,17 @@ export interface UseJobDetailResult {
 export interface UseJobDetailOptions {
   deploymentId: string
   jobId: string
-  /** Test seam — disables the React Query refetch interval. */
+  /**
+   * No live updates: neither the jobs stream nor the fallback poll (a test
+   * seam, and the caller once the deployment is in a terminal state).
+   */
   disablePolling?: boolean
   /** Test seam — inject a stub fetcher. */
   fetcher?: (deploymentId: string, jobId: string) => Promise<JobDetailResponse>
   /** When false the query is parked — used after the deployment reaches
-   *  a terminal state to avoid wasteful polling. */
+   *  a terminal state to avoid wasteful reads. */
   enabled?: boolean
 }
-
-/** Founder-aligned poll cadence — matches useLiveJobsBackfill. */
-const POLL_INTERVAL_MS = 5_000
 
 /** Sentinel returned by the default fetcher on a 404. The hook
  *  translates this into `notFound: true` without surfacing it as an
@@ -124,15 +125,18 @@ export function useJobDetail(opts: UseJobDetailOptions): UseJobDetailResult {
     enabled = true,
   } = opts
 
-  const query = useQuery<JobDetailResponse, Error>({
+  const query = useLiveQuery<JobDetailResponse>({
     queryKey: ['job-detail', deploymentId, jobId],
     queryFn: () => fetcher(deploymentId, jobId),
+    sovereignId: '',
+    // A hint about this job: the store's id is "<deploymentId>:<jobName>",
+    // and the page may hold the bare name. A log line changes only an
+    // execution's lineCount, which no view reads; ExecutionLogs follows
+    // log-appended itself.
+    jobsDeploymentId: disablePolling ? undefined : deploymentId,
+    jobsHint: (h) => h.kind !== 'log-appended' && (h.jobId === jobId || h.jobId.endsWith(`:${jobId}`)),
     enabled: enabled && !!deploymentId && !!jobId,
-    refetchInterval: () => {
-      if (disablePolling) return false
-      return POLL_INTERVAL_MS
-    },
-    placeholderData: (prev) => prev,
+    keepPrevious: true,
     retry: false,
   })
 

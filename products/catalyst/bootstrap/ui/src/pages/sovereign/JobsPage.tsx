@@ -109,7 +109,7 @@ function writePersistedJobsView(view: JobsView): void {
 interface JobsPageProps {
   /** Test seam — disables the live SSE EventSource attach. */
   disableStream?: boolean
-  /** Test seam — disables the live-jobs backfill polling. */
+  /** Test seam — disables the live-jobs backfill (its read and its live updates). */
   disableJobsBackfill?: boolean
   /**
    * Test seam — disables the auto-redirect timer + window.location.assign()
@@ -160,7 +160,8 @@ export function JobsPage({
   // The single backend list. After §5a ingestion this is COMPLETE — every
   // reconciler activity is here with a backend-derived honest status.
   // On Sovereign chroot mode the imported snapshot from mother is frozen,
-  // so always poll the live local-cluster /jobs endpoint there.
+  // so the live local-cluster /jobs list stays live there (the jobs stream
+  // of the deployment pushes its changes, CTL-360).
   const isSovereignMode = DETECTED_MODE.mode === 'sovereign'
   const inFlight = streamStatus !== 'completed' && streamStatus !== 'failed'
   const { liveJobs, isLoading: jobsLoading } = useLiveJobsBackfill({

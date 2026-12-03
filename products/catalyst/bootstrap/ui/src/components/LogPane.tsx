@@ -36,9 +36,11 @@ interface LogPaneProps {
    * Stable execution id used to fetch logs from the catalyst-api.
    * When falsy / empty AND `fallbackLines` is also empty, the pane
    * renders the "no execution recorded yet" empty state instead of
-   * mounting the polling viewer.
+   * mounting the live viewer.
    */
   executionId: string | null | undefined
+  /** The deployment of the execution: its jobs stream pushes the log tail (CTL-360). */
+  deploymentId?: string
   /**
    * Bug #481 — inline fallback log lines for derived jobs that have no
    * Bridge-allocated Execution row. Phase-0 jobs (`infrastructure:*`,
@@ -47,7 +49,7 @@ interface LogPaneProps {
    * operator still expects to see the captured event log when they
    * click the job. When this prop is non-empty AND `executionId` is
    * null, the pane renders these lines through the same search /
-   * filter pipeline as the polling viewer.
+   * filter pipeline as the live viewer.
    */
   fallbackLines?: readonly LogLine[]
   /**
@@ -81,6 +83,7 @@ const EMPTY_FILTER: LogFilter = { query: '', regex: false, levels: new Set() }
 
 export function LogPane({
   executionId,
+  deploymentId,
   fallbackLines,
   globalLines,
   jobTitle,
@@ -285,6 +288,7 @@ export function LogPane({
               <div className="log-pane-col-body">
                 <ExecutionLogs
                   executionId={executionId}
+                  deploymentId={deploymentId}
                   filter={filter}
                   matchIndex={matchIndex}
                   onMatchCountChange={setMatchCount}
