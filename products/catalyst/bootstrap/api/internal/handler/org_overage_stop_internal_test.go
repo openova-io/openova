@@ -1,10 +1,11 @@
 // org_overage_stop_internal_test.go — the ServiceAccount-authenticated
-// spend-limit stop routes (products/chargeback DESIGN.md §22.11, #6971):
+// spend-limit stop routes (products/chargeback DESIGN.md §22.11, #6971),
+// which commit the stop to the Organization's file (CTL-190):
 //
 //  1. no bearer → 401, CR untouched; a foreign ServiceAccount → 403;
 //  2. the chargeback ServiceAccount → 200, spec.overageStoppedUntil (UTC) +
-//     spec.overageStopReason stamped, the actor annotated, the rest of the
-//     spec intact; resume REMOVES both fields;
+//     spec.overageStopReason committed and on the CR, the actor annotated,
+//     the rest of the spec intact; resume REMOVES both fields;
 //  3. a missing or unparseable until → 400, CR untouched;
 //  4. an Organization that does not exist → 404; no client → 503; GET → 405.
 package handler
@@ -21,6 +22,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 func callInternalOverageStop(t *testing.T, h *Handler, method, id, action, bearer, body string) *httptest.ResponseRecorder {
@@ -46,7 +49,7 @@ func overageStopOnCR(t *testing.T, dyn *dynamicfake.FakeDynamicClient, slug stri
 	cr := readOrgCR(t, dyn, slug)
 	until, untilFound, _ = unstructured.NestedString(cr.Object, "spec", "overageStoppedUntil")
 	reason, reasonFound, _ = unstructured.NestedString(cr.Object, "spec", "overageStopReason")
-	return until, untilFound, reason, reasonFound, cr.GetAnnotations()[overageStopActorAnnotation]
+	return until, untilFound, reason, reasonFound, cr.GetAnnotations()[intent.OverageStopActorAnnotation]
 }
 
 func TestInternalOverageStop_Auth(t *testing.T) {
@@ -87,10 +90,10 @@ func TestInternalOverageStop_ChargebackSAStampsAndClears(t *testing.T) {
 		t.Fatalf("CR: until=%q reason=%q actor=%q", until, reason, actor)
 	}
 	if slug, _, _ := unstructured.NestedString(readOrgCR(t, dyn, "acme").Object, "spec", "slug"); slug != "acme" {
-		t.Fatal("the merge patch must leave the rest of the spec intact")
+		t.Fatal("the commit must leave the rest of the spec intact")
 	}
 
-	// Resume removes both fields (null in the merge patch), not "".
+	// Resume removes both fields from the file, not "".
 	w = callInternalOverageStop(t, h, http.MethodPost, "acme", "overage-resume", "projected-sa-token", `{}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("overage-resume = %d %s", w.Code, w.Body.String())
