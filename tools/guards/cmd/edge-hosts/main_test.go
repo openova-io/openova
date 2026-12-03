@@ -211,3 +211,19 @@ func TestCovers(t *testing.T) {
 		}
 	}
 }
+
+// The model plane's gateway (class agentgateway) runs in the primary region
+// only and no edge reaches it: its listener is not compared. A Gateway of
+// another class with the same listener still is.
+func TestAGatewayOfTheModelPlaneClassIsNotCompared(t *testing.T) {
+	p := primaryRender()
+	p["4.bp-model-gateway.model-gateway.jsonl"] = `{"kind":"Gateway","metadata":{"name":"model-gateway"},"spec":{"gatewayClassName":"agentgateway","listeners":[{"name":"llm","port":8080}]}}` + "\n"
+	if code, out := runOn(t, p, secondaryRender()); code != 0 {
+		t.Fatalf("exit %d, want 0 for a Gateway of the class agentgateway:\n%s", code, out)
+	}
+	p["4.bp-model-gateway.model-gateway.jsonl"] = strings.Replace(p["4.bp-model-gateway.model-gateway.jsonl"], `"agentgateway"`, `"cilium"`, 1)
+	code, out := runOn(t, p, secondaryRender())
+	if code != 1 || !strings.Contains(out, "FAIL listener: (any hostname):8080 of Gateway model-gateway/model-gateway") {
+		t.Fatalf("exit %d, want 1 naming the listener of a Gateway of another class:\n%s", code, out)
+	}
+}
