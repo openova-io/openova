@@ -221,6 +221,8 @@ pack_leftovers() {
 # of this run's jobs go, and on the machine (host) the machines of the local pack.
 cleanup() {
   rm -f "$ticket" "/var/lib/ci/queue/running/$$" "/var/lib/ci/queue/heavy/$$"
+  # shellcheck disable=SC2086 # a list of folders
+  [ -z "${port_locks:-}" ] || rm -rf $port_locks
   [ -z "${SRC:-}" ] || rm -rf "$SRC"
   [ -z "${metrics_pid:-}" ] || kill "$metrics_pid" 2> /dev/null || true
   ids="$(docker ps -aq --filter "label=$label" 2> /dev/null || true)"
@@ -255,7 +257,9 @@ room() {
   # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
   # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
   # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
-  max_load="${OWNCI_MAX_LOAD:-32}"
+  # No new light workflow while the 1-minute load is above the machine's cores (measured 10:52:
+  # ci-runner-1 at load 29 on 16 cores with 10 places).
+  max_load="${OWNCI_MAX_LOAD:-$(nproc)}"
   max_light="${OWNCI_MAX_LIGHT:-10}"
   exec 4> /var/lib/ci/host.lock
   if ! flock -n 4; then
@@ -399,13 +403,23 @@ ports="$(grep -o -E '(localhost|127\.0\.0\.1):[0-9]{2,5}' "$file" | sed 's/.*://
 if grep -q -i -E 'playwright|vite' "$file"; then ports="$(printf '%s\n5173\n' "$ports" | sed '/^$/d' | sort -u)"; fi
 if [ -n "$ports" ]; then
   OWNCI_CONCURRENT_JOBS=1
-  # One port: its own lock; several: one lock for every workflow that binds several.
-  if [ "$(printf '%s\n' "$ports" | wc -l)" -eq 1 ]; then key="port-$ports"; else key="port-several"; fi
-  exec 3> "/var/lib/ci/locks/$key.lock"
-  if ! flock -n 3; then
-    echo "run-workflow: $wf waits for $key of this machine"
-    flock 3
-  fi
+  # One lock per port (a directory, taken in the order of the port numbers, so two runs never
+  # wait for each other's): one lock for all workflows of several ports made 9507's
+  # foundation-gate.yaml wait 38 minutes behind an unrelated workflow.
+  port_locks=""
+  for p in $(printf '%s\n' $ports | sort -n); do
+    d="/var/lib/ci/locks/port-$p.d"
+    said=0
+    while ! mkdir "$d" 2> /dev/null; do
+      o="$(cat "$d/pid" 2> /dev/null)"
+      if [ -n "$o" ] && ! kill -0 "$o" 2> /dev/null; then rm -rf "$d"; continue; fi
+      [ "$said" = 1 ] || echo "run-workflow: $wf waits for the port $p of this machine"
+      said=1
+      sleep 3
+    done
+    echo "$$" > "$d/pid"
+    port_locks="$port_locks $d"
+  done
 fi
 
 uses_kind=false
@@ -436,6 +450,8 @@ if [ "$rc" -eq 75 ]; then
 fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true
 [ -z "${SRC:-}" ] || rm -rf "$SRC"
+# shellcheck disable=SC2086 # a list of folders
+[ -z "${port_locks:-}" ] || rm -rf $port_locks
 if [ "$uses_kind" = true ]; then
   for c in $(kind get clusters 2> /dev/null || true); do
     if ! printf '%s\n' "$before" | grep -q -x -F -- "$c"; then
