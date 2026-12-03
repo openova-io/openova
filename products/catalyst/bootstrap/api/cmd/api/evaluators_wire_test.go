@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
@@ -129,4 +130,66 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	await(k8scache.EventDeleted, "deleting acme/db withdrew no row: the DELETED event of the cache does not reach the engine as deleted")
+}
+
+// noObjects is a snapshot of a cluster that holds nothing.
+type noObjects struct{}
+
+func (noObjects) List(string, labels.Selector) ([]*unstructured.Unstructured, error) { return nil, nil }
+
+// TestEvaluatorSetJudgesStabilityCertificateDelivery: the wired set holds the
+// evaluators of CMP-114, and their rows reach the read model on the subjects
+// of the design: a Pod of the Deployment acme/web in a crash loop fails
+// stable-7d on the Deployment, a Certificate that is not Ready fails
+// certificate-valid on itself, a HelmRelease whose Ready is False fails
+// gitops-in-sync on itself.
+func TestEvaluatorSetJudgesStabilityCertificateDelivery(t *testing.T) {
+	controller := true
+	owned := func(o map[string]any, kind, name string) map[string]any {
+		o["metadata"].(map[string]any)["ownerReferences"] = []any{map[string]any{"apiVersion": "apps/v1", "kind": kind, "name": name, "controller": controller}}
+		return o
+	}
+	meta := func(apiVersion, kind, ns, name string) map[string]any {
+		return map[string]any{"apiVersion": apiVersion, "kind": kind, "metadata": map[string]any{"namespace": ns, "name": name}}
+	}
+	notReady := []any{map[string]any{"type": "Ready", "status": "False", "reason": "Failed", "message": "m"}}
+	pod := owned(meta("v1", "Pod", "acme", "web-5d4-x"), "ReplicaSet", "web-5d4")
+	pod["status"] = map[string]any{"containerStatuses": []any{map[string]any{"name": "main", "state": map[string]any{"waiting": map[string]any{"reason": "CrashLoopBackOff"}}}}}
+	cert, rel := meta("cert-manager.io/v1", "Certificate", "acme", "web-tls"), meta("helm.toolkit.fluxcd.io/v2", "HelmRelease", "flux-system", "web")
+	cert["status"], rel["status"] = map[string]any{"conditions": notReady}, map[string]any{"conditions": notReady}
+
+	r := compliance.NewCacheResolver(nil)
+	for _, o := range []map[string]any{owned(meta("apps/v1", "ReplicaSet", "acme", "web-5d4"), "Deployment", "web"), meta("apps/v1", "Deployment", "acme", "web"), pod} {
+		r.Observe(k8scache.Event{Cluster: "c", Type: k8scache.EventAdded, Object: &unstructured.Unstructured{Object: o}})
+	}
+	set := evaluatorSet(evaluators.Config{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	for _, c := range []struct {
+		kind, check string
+		obj         map[string]any
+		subject     compliance.SubjectKey
+	}{
+		{"pod", evaluators.CheckStable, pod, compliance.SubjectKey{Cluster: "c", Namespace: "acme", Kind: "Deployment", Name: "web"}},
+		{"certificate", evaluators.CheckCertificateValid, cert, compliance.SubjectKey{Cluster: "c", Namespace: "acme", Kind: "Certificate", Name: "web-tls"}},
+		{"helmrelease", evaluators.CheckGitOpsInSync, rel, compliance.SubjectKey{Cluster: "c", Namespace: "flux-system", Kind: "HelmRelease", Name: "web"}},
+	} {
+		var fs []compliance.Finding
+		for _, e := range set {
+			if !slices.Contains(e.Kinds(), c.kind) {
+				continue
+			}
+			for _, row := range e.Evaluate(context.Background(), noObjects{}, &unstructured.Unstructured{Object: c.obj}) {
+				if row.Policy != c.check {
+					continue
+				}
+				ev, err := syntheticEvent("c", row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fs = append(fs, adapters.Evaluator{}.Apply(ev, r)...)
+			}
+		}
+		if len(fs) != 1 || fs[0].Result != compliance.Fail || fs[0].Source != compliance.SourceEvaluator || fs[0].Subject != c.subject {
+			t.Errorf("an event of kind %s gave the findings %+v of %s, want one fail on %v", c.kind, fs, c.check, c.subject)
+		}
+	}
 }

@@ -994,12 +994,13 @@ checks:
 - id: CMP-G19
   title: A crash-looping seed fails the stability check
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A crash-looping seed fails the stability check
+  implementation: tests/acceptance/sovereign/internal/suite/check_stability.go
   delivered_by: CMP-114
 - id: CMP-G20
   title: Framework statuses and scores equal their recomputation
