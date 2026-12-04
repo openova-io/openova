@@ -21871,7 +21871,7 @@ packages:
   wave: W4
   size: S
   lane: CONTROL
-  depends_on: [NET-164, NET-172]
+  depends_on: [NET-164, PRD-505, PRD-511, NET-172]
   after: [FND-011, SVC-040, SVC-041, CMP-101, BSS-090, AIP-171, AIP-202, INF-160, ACC-104]
   touches:
   - platform/network-policies/chart/templates/allow/keycloak.yaml
@@ -45741,6 +45741,7 @@ packages:
   touches:
   - .github/workflows/fingate-conformance.yaml
   - products/fingate/conformance/**
+  - products/fingate/cmd/fingate-api/**
   resources: []
   flips: []
   implements: []
@@ -45754,7 +45755,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Workflow running the conformance plan recorded by PRD-040 against Keycloak, fingate-api and the sandbox ledger.
+  delivers: Workflow running the conformance plan recorded by PRD-040 against Keycloak, fingate-api and the sandbox ledger. The program fingate-api serves the internal authorisation API of PRD-509 on a listener of its own, port 8081, apart from the resource server's, so that Keycloak's consent step has an address to dial; a test of the program shows the listener answers the consent step's token and refuses any other.
 - id: PRD-506
   title: Gate checks for slice B1
   area: PRD
