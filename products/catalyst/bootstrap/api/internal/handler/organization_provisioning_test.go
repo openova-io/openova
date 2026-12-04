@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,29 +54,11 @@ func (f *fakeGitOps) DeleteTenantOverlay(_ context.Context, rec store.Organizati
 	return "sha-del-" + rec.OrganizationID, nil
 }
 
-// fakeDNS records calls + returns canned responses.
+// fakeDNS records the BYO CNAME checks + returns canned responses.
 type fakeDNS struct {
-	mu             sync.Mutex
-	provisionCalls []string
-	deproviCalls   []string
-	cnameCalls     []string
-	provisionErr   error
-	deprovisionErr error
-	cnameErr       error
-}
-
-func (f *fakeDNS) ProvisionFreeSubdomain(_ context.Context, sub, parent, ip, _ string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.provisionCalls = append(f.provisionCalls, sub+":"+parent+":"+ip)
-	return f.provisionErr
-}
-
-func (f *fakeDNS) DeprovisionFreeSubdomain(_ context.Context, sub, parent string) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.deproviCalls = append(f.deproviCalls, sub+":"+parent)
-	return f.deprovisionErr
+	mu         sync.Mutex
+	cnameCalls []string
+	cnameErr   error
 }
 
 func (f *fakeDNS) ValidateBYOCNAME(_ context.Context, byo, legacy string, accepted ...string) error {
@@ -201,11 +184,10 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	if len(gitops.writes) != 1 {
 		t.Errorf("gitops writes: want 1 got %d", len(gitops.writes))
 	}
-	if len(dns.provisionCalls) != 1 {
-		t.Errorf("dns provision calls: want 1 got %d", len(dns.provisionCalls))
-	}
-	if got := dns.provisionCalls[0]; got != "acme:otech.example:192.0.2.10" {
-		t.Errorf("dns call shape: %s", got)
+	// CTL-202: the pipeline writes no DNS record (the organization-controller
+	// does) and checks no CNAME for a free subdomain.
+	if len(dns.cnameCalls) != 0 {
+		t.Errorf("dns calls of a free subdomain: want none got %v", dns.cnameCalls)
 	}
 	if len(kc.calls) != 1 {
 		t.Errorf("kc calls: want 1 got %d", len(kc.calls))
@@ -695,6 +677,43 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	}
 	if files["kustomization.yaml"] != files2["kustomization.yaml"] {
 		t.Errorf("#4188: kustomization.yaml not idempotent across re-render")
+	}
+}
+
+// TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond: the render
+// of one record is the same bytes at any time. The kustomization.yaml header
+// carried the wall clock to the second, so two renders that straddled a
+// second differed, and the idempotence check above failed about one run in
+// a few hundred. The second render here starts after the next whole second,
+// so a clock in any file of the overlay fails this test on every run.
+func TestRenderOrganizationOverlay_SameRecordSameBytesAcrossASecond(t *testing.T) {
+	rec := store.OrganizationProvisionRecord{
+		OrganizationID:  "t-acme",
+		Subdomain:       "acme",
+		DomainMode:      store.OrganizationDomainFreeSubdomain,
+		AdminEmail:      "admin@acme.test",
+		CompanyName:     "Acme Corp",
+		OTECHFQDN:       "otech.example",
+		VClusterName:    "vc-acme",
+		TenantNamespace: "org-t-acme",
+	}
+	first, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
+	if err != nil {
+		t.Fatalf("render: %v", err)
+	}
+	now := time.Now()
+	time.Sleep(now.Truncate(time.Second).Add(time.Second + 50*time.Millisecond).Sub(now))
+	second, err := renderOrganizationOverlay(rec, OrganizationChartVersions{})
+	if err != nil {
+		t.Fatalf("re-render: %v", err)
+	}
+	if len(first) != len(second) {
+		t.Fatalf("re-render wrote %d files, the first render %d", len(second), len(first))
+	}
+	for name, body := range first {
+		if second[name] != body {
+			t.Errorf("%s differs between two renders of the same record a second apart:\nfirst:\n%s\nsecond:\n%s", name, body, second[name])
+		}
 	}
 }
 
@@ -1485,14 +1504,14 @@ func (s stubResolver) LookupCNAME(_ context.Context, _ string) (string, error) {
 }
 
 func TestValidateBYOCNAME_Success(t *testing.T) {
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "ingress.otech.example."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "ingress.otech.example."}}
 	if err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example"); err != nil {
 		t.Errorf("expected nil err got %v", err)
 	}
 }
 
 func TestValidateBYOCNAME_Mismatch(t *testing.T) {
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "elsewhere.invalid."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "elsewhere.invalid."}}
 	if err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example"); err == nil {
 		t.Errorf("expected error for mismatched CNAME")
 	}
@@ -1503,7 +1522,7 @@ func TestValidateBYOCNAME_Mismatch(t *testing.T) {
 func TestValidateBYOCNAME_MultiDomainAccepted(t *testing.T) {
 	// Resolver returns a CNAME ending in omani.trade — one of the
 	// pool entries, not the legacy primary OTECHFQDN.
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "ingress.omani.trade."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "ingress.omani.trade."}}
 	err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example",
 		"otech.example", "omani.works", "omani.trade")
 	if err != nil {
@@ -1513,125 +1532,11 @@ func TestValidateBYOCNAME_MultiDomainAccepted(t *testing.T) {
 
 // And: a CNAME pointing at NONE of the parents in the pool fails.
 func TestValidateBYOCNAME_MultiDomainRejected(t *testing.T) {
-	p := DefaultOrganizationDNSProvisioner{Resolver: stubResolver{cname: "ingress.attacker.invalid."}}
+	p := DefaultOrganizationDNSChecker{Resolver: stubResolver{cname: "ingress.attacker.invalid."}}
 	err := p.ValidateBYOCNAME(context.Background(), "acme.com", "otech.example",
 		"otech.example", "omani.works", "omani.trade")
 	if err == nil {
 		t.Errorf("expected mismatch error when CNAME doesn't match any pool entry")
-	}
-}
-
-// Quick sanity that the PowerDNS writer returns a graceful error
-// when the upstream PATCH 4xx's (no panic, useful detail).
-func TestPowerDNSWriter_PATCH_NonOK(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		http.Error(w, "no zone", http.StatusNotFound)
-	}))
-	defer srv.Close()
-	w := NewPowerDNSWriter(srv.URL, "key")
-	if w == nil {
-		t.Fatal("writer nil")
-	}
-	err := w.PatchRRSets(context.Background(), "otech.example", []pdnsRRSet{
-		{Name: "console.acme.otech.example.", Type: "A", TTL: 300, ChangeType: "REPLACE"},
-	})
-	if err == nil || !strings.Contains(err.Error(), "404") {
-		t.Errorf("expected 404 error got %v", err)
-	}
-}
-
-// TestProvisionFreeSubdomain_WritesWildcardREPLACE locks the #4075 fix:
-// the per-Org DNS write MUST emit an explicit `*.<sub>.<parent>` A record
-// (so the Org's whole subtree shadows any stale apex pool wildcard left by
-// a wiped prior env) AND must use ChangeType=REPLACE on every record so a
-// same-name stale record is overwritten rather than skipped.
-func TestProvisionFreeSubdomain_WritesWildcardREPLACE(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(srv.URL, "key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "demo", "omani.homes", "212.72.24.33", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-
-	// The explicit per-Org wildcard pinned to the current ingress IP — the
-	// record that shadows a stale `*.omani.homes` apex wildcard.
-	if !strings.Contains(gotBody, `"name":"*.demo.omani.homes."`) {
-		t.Errorf("regression (#4075): missing explicit `*.demo.omani.homes.` wildcard A record\nbody: %s", gotBody)
-	}
-	// The console host itself.
-	if !strings.Contains(gotBody, `"name":"console.demo.omani.homes."`) {
-		t.Errorf("missing console A record\nbody: %s", gotBody)
-	}
-	// Pinned to THIS Sovereign's ingress, not a stale IP.
-	if !strings.Contains(gotBody, `"content":"212.72.24.33"`) {
-		t.Errorf("records not pinned to the supplied ingress IP\nbody: %s", gotBody)
-	}
-	// Every write is an unconditional upsert.
-	if strings.Contains(gotBody, `"changetype":"CREATE"`) || !strings.Contains(gotBody, `"changetype":"REPLACE"`) {
-		t.Errorf("expected ChangeType=REPLACE on every rrset (upsert/overwrite stale)\nbody: %s", gotBody)
-	}
-}
-
-// TestProvisionFreeSubdomain_PrefersPoolWriter locks the #4218 fix: when a
-// dedicated PoolWriter (central pdns.openova.io) is wired, the pool-domain
-// console A-record write MUST go to the pool server, NOT the Sovereign-local
-// Writer (powerdns.powerdns.svc) — which has no omani.* zone and would 404.
-// The local Writer must receive ZERO requests for this pool write.
-func TestProvisionFreeSubdomain_PrefersPoolWriter(t *testing.T) {
-	var localHits, poolHits int
-	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localHits++
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer localSrv.Close()
-	var poolBody string
-	poolSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		poolHits++
-		poolBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer poolSrv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{
-		Writer:     NewPowerDNSWriter(localSrv.URL, "local-key"),
-		PoolWriter: NewPowerDNSWriter(poolSrv.URL, "central-key"),
-	}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "f4179close", "omani.works", "212.72.24.33", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	if poolHits != 1 {
-		t.Errorf("expected exactly 1 write to the CENTRAL pool pdns, got %d", poolHits)
-	}
-	if localHits != 0 {
-		t.Errorf("regression (#4218): pool-domain write leaked to the Sovereign-LOCAL pdns (%d hits) — would 404 (no omani.works zone)", localHits)
-	}
-	if !strings.Contains(poolBody, `"name":"console.f4179close.omani.works."`) {
-		t.Errorf("central pdns did not receive the console A record\nbody: %s", poolBody)
-	}
-}
-
-// TestProvisionFreeSubdomain_FallsBackToLocalWriter locks the single-PowerDNS
-// Sovereign back-compat path: with no PoolWriter wired, the free-subdomain
-// write uses the local Writer (the pool IS the local zone there).
-func TestProvisionFreeSubdomain_FallsBackToLocalWriter(t *testing.T) {
-	var localHits int
-	localSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		localHits++
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer localSrv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(localSrv.URL, "local-key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "demo", "t01.omani.works", "212.72.24.33", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	if localHits != 1 {
-		t.Errorf("expected the single-PowerDNS fallback to write to the local pdns, got %d hits", localHits)
 	}
 }
 
@@ -1687,7 +1592,7 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 // console.acme.omani.trade and the DNS provisioner writes under that
 // zone (NOT the primary OTECHFQDN).
 func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
-	h, _, dns, _, _, registry := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _, registry := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "otech.example", Role: "primary", NSFlipReady: true},
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: true},
@@ -1716,9 +1621,6 @@ func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
 	}
 	if got.ConsoleHost != "console.acme.omani.trade" {
 		t.Errorf("console_host: %q want console.acme.omani.trade", got.ConsoleHost)
-	}
-	if len(dns.provisionCalls) != 1 || dns.provisionCalls[0] != "acme:omani.trade:192.0.2.10" {
-		t.Errorf("dns provision call shape: %v", dns.provisionCalls)
 	}
 	if _, ok := registry.Get("console.acme.omani.trade"); !ok {
 		t.Errorf("registry lookup miss for console.acme.omani.trade")
@@ -1859,156 +1761,6 @@ func TestLoadOrganizationParentDomainsFromEnv_Custom(t *testing.T) {
 		if p.Role != "org-pool" {
 			t.Errorf("non-primary entry should be org-pool: %+v", p)
 		}
-	}
-}
-
-// TestDeleteOrganization_DeprovisionsDNS (#4459) — an Org delete must remove
-// the per-Org pool DNS records the provision path wrote, so a later same-slug
-// re-prov does not inherit a stale console/app A-record → Console 000.
-func TestDeleteOrganization_DeprovisionsDNS(t *testing.T) {
-	h, _, dns, _, _, _ := newTestHandlerWithOrganizationDeps(t)
-
-	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
-		bytes.NewReader([]byte(`{"subdomain":"acme","admin_email":"a@b.test"}`)))
-	createReq.Header.Set("Content-Type", "application/json")
-	createW := httptest.NewRecorder()
-	h.HandleCreateOrganization(createW, createReq)
-	var created orgTenantResponse
-	_ = json.Unmarshal(createW.Body.Bytes(), &created)
-
-	delReq := httptest.NewRequest(http.MethodDelete,
-		"/api/v1/organizations/"+created.OrganizationID, nil)
-	rctx := chi.NewRouteContext()
-	rctx.URLParams.Add("id", created.OrganizationID)
-	delReq = delReq.WithContext(context.WithValue(delReq.Context(), chi.RouteCtxKey, rctx))
-	delW := httptest.NewRecorder()
-	h.HandleDeleteOrganization(delW, delReq)
-
-	dns.mu.Lock()
-	defer dns.mu.Unlock()
-	if len(dns.deproviCalls) != 1 {
-		t.Fatalf("delete must call DeprovisionFreeSubdomain exactly once (#4459 — stale DNS poisons re-prov); got %d: %v", len(dns.deproviCalls), dns.deproviCalls)
-	}
-	if !strings.HasPrefix(dns.deproviCalls[0], "acme:") {
-		t.Errorf("deprovision must target the Org subdomain 'acme'; got %q", dns.deproviCalls[0])
-	}
-}
-
-// TestProvisionFreeSubdomain_ConsoleTargetsConsoleIPv4 locks #4732 item 3:
-// the `console.<slug>.<parent>` record must target the DEDICATED console
-// gateway/ELB EIP (consoleIPv4). Writing the console record with the shared IP
-// is the nstar failure (pool-wildcard cert + 404 — the shared gateway has no
-// console listener for the Org zone).
-//
-// UAT rows 90 + 234 — the app-host half of this test was INVERTED and is
-// corrected here. It previously required `*`, `wordpress` and `keycloak` to
-// stay on the shared-gateway ingress IP, which pinned the very defect those
-// rows record. The premise it encoded ("app hosts ride the shared gateway")
-// does not hold on this platform:
-//
-//   - The ONLY writer of a per-Org wildcard listener is
-//     core/controllers/organization/internal/controller/tenant_console_tls.go:307,
-//     which appends `console-https-<slug>` / `console-http-<slug>` for
-//     `*.<slug>.<parent>` to the CONSOLE gateway. Nothing appends a per-Org
-//     listener to the shared gateway, and the wildcard cert is mounted only
-//     there — so an app host pointed at the shared gateway is reset at the TLS
-//     handshake, before any HTTP status.
-//   - The org-controller writes the SAME `*` record at
-//     core/controllers/organization/internal/controller/tenant_dns.go:182-192
-//     and targets consoleIP. Two writers disagreeing on one RRset is the
-//     defect; this test was holding the losing side.
-//
-// The console assertion below is unchanged — #4732 item 3 is still correct and
-// is what the shared expectation now extends to the rest of the subtree.
-func TestProvisionFreeSubdomain_ConsoleTargetsConsoleIPv4(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(srv.URL, "key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "nstar", "omani.homes", "212.72.24.14", "212.72.24.33"); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-
-	// Decode the rrsets and assert per-record targeting.
-	var body struct {
-		RRSets []struct {
-			Name    string `json:"name"`
-			Records []struct {
-				Content string `json:"content"`
-			} `json:"records"`
-		} `json:"rrsets"`
-	}
-	if err := json.Unmarshal([]byte(gotBody), &body); err != nil {
-		t.Fatalf("unmarshal PATCH body: %v\nbody: %s", err, gotBody)
-	}
-	byName := map[string]string{}
-	for _, rr := range body.RRSets {
-		if len(rr.Records) > 0 {
-			byName[rr.Name] = rr.Records[0].Content
-		}
-	}
-	if got := byName["console.nstar.omani.homes."]; got != "212.72.24.33" {
-		t.Errorf("console record = %q, want console ELB EIP 212.72.24.33", got)
-	}
-	for _, appHost := range []string{"*.nstar.omani.homes.", "wordpress.nstar.omani.homes.", "keycloak.nstar.omani.homes."} {
-		if got := byName[appHost]; got != "212.72.24.33" {
-			t.Errorf("%s = %q, want console gateway EIP 212.72.24.33 — the only gateway carrying a *.nstar.omani.homes listener + cert; the shared ingress 212.72.24.14 resets these SNIs at the TLS handshake", appHost, got)
-		}
-	}
-}
-
-// TestProvisionFreeSubdomain_EmptyConsoleIPFallsBack locks the back-compat
-// contract: consoleIPv4=="" keeps the pre-#4732 single-IP behaviour.
-func TestProvisionFreeSubdomain_EmptyConsoleIPFallsBack(t *testing.T) {
-	var gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody = readAll(r.Body)
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-
-	p := DefaultOrganizationDNSProvisioner{Writer: NewPowerDNSWriter(srv.URL, "key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "demo", "omani.rest", "212.72.24.14", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	if strings.Contains(gotBody, `"content":"212.72.24.33"`) {
-		t.Errorf("unexpected console IP with empty consoleIPv4\nbody: %s", gotBody)
-	}
-	if c := strings.Count(gotBody, `"content":"212.72.24.14"`); c != len(theFreeSubdomainPrefixes) {
-		t.Errorf("expected every rrset on the ingress IP (%d), got %d\nbody: %s", len(theFreeSubdomainPrefixes), c, gotBody)
-	}
-}
-
-// TestResolveSovereignConsoleIPv4 locks the console-EIP discovery seam: the
-// Sovereign's own `console.<fqdn>` A record is the zero-config source of
-// truth for the console front door; failures degrade to "" (caller falls
-// back to the shared ingress IP).
-func TestResolveSovereignConsoleIPv4(t *testing.T) {
-	orig := lookupHostFn
-	defer func() { lookupHostFn = orig }()
-
-	lookupHostFn = func(_ context.Context, host string) ([]string, error) {
-		if host != "console.hw220.omani.works" {
-			t.Errorf("lookup host = %q, want console.hw220.omani.works", host)
-		}
-		return []string{"2a01:db8::1", "212.72.24.33"}, nil
-	}
-	if got := resolveSovereignConsoleIPv4(context.Background(), "hw220.omani.works."); got != "212.72.24.33" {
-		t.Errorf("resolve = %q, want first IPv4 212.72.24.33", got)
-	}
-
-	lookupHostFn = func(_ context.Context, _ string) ([]string, error) {
-		return nil, errors.New("nx")
-	}
-	if got := resolveSovereignConsoleIPv4(context.Background(), "hw220.omani.works"); got != "" {
-		t.Errorf("resolve on lookup error = %q, want empty", got)
-	}
-	if got := resolveSovereignConsoleIPv4(context.Background(), "  "); got != "" {
-		t.Errorf("resolve on blank fqdn = %q, want empty", got)
 	}
 }
 

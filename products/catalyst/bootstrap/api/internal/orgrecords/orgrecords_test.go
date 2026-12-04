@@ -73,7 +73,10 @@ func TestRelease_InternalOrganizationUsesTheWritersZone(t *testing.T) {
 		if held {
 			zone = "hw1.omani.works"
 		}
-		want := []string{zone + " console.ops.hw1.omani.works. DELETE", zone + " *.ops.hw1.omani.works. DELETE"}
+		want := []string{}
+		for _, p := range []string{"console", "*", "wordpress", "openclaw", "mail", "keycloak"} {
+			want = append(want, zone+" "+p+".ops.hw1.omani.works. DELETE")
+		}
 		if !slices.Equal(z.patches, want) {
 			t.Fatalf("held=%v patches = %q, want %q", held, z.patches, want)
 		}
@@ -86,7 +89,7 @@ func TestRelease_InternalOrganizationUsesTheWritersZone(t *testing.T) {
 func TestRelease_NilClientLeavesEveryRecordSetNamed(t *testing.T) {
 	org := orgdns.Org{Slug: "acme", ParentDomain: "omani.homes"}
 	r := Set{Orgs: []orgdns.Org{org}}.Release(nil, noEmit)
-	if len(r.Left) != 2 || r.Left[0].Name != "console.acme.omani.homes." || r.Left[1].Name != "*.acme.omani.homes." {
+	if len(r.Left) != 6 || r.Left[0].Name != "console.acme.omani.homes." || r.Left[1].Name != "*.acme.omani.homes." || r.Left[5].Name != "keycloak.acme.omani.homes." {
 		t.Fatalf("left = %+v", r.Left)
 	}
 }

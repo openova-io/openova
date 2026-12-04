@@ -14,17 +14,17 @@ func TestRecordSetNames(t *testing.T) {
 		{
 			name: "pool parent, subdomain set",
 			org:  Org{Slug: "acme", ParentDomain: "omani.homes", Subdomain: "shop"},
-			want: []string{"console.shop.omani.homes.", "*.shop.omani.homes."},
+			want: []string{"console.shop.omani.homes.", "*.shop.omani.homes.", "wordpress.shop.omani.homes.", "openclaw.shop.omani.homes.", "mail.shop.omani.homes.", "keycloak.shop.omani.homes."},
 		},
 		{
 			name: "pool parent, subdomain defaults to slug",
 			org:  Org{Slug: "acme", ParentDomain: "omani.homes."},
-			want: []string{"console.acme.omani.homes.", "*.acme.omani.homes."},
+			want: []string{"console.acme.omani.homes.", "*.acme.omani.homes.", "wordpress.acme.omani.homes.", "openclaw.acme.omani.homes.", "mail.acme.omani.homes.", "keycloak.acme.omani.homes."},
 		},
 		{
 			name: "internal Organization under the Sovereign FQDN",
 			org:  Org{Slug: "ops", Kind: "Internal", SovereignRef: "HW1.omani.works"},
-			want: []string{"console.ops.hw1.omani.works.", "*.ops.hw1.omani.works."},
+			want: []string{"console.ops.hw1.omani.works.", "*.ops.hw1.omani.works.", "wordpress.ops.hw1.omani.works.", "openclaw.ops.hw1.omani.works.", "mail.ops.hw1.omani.works.", "keycloak.ops.hw1.omani.works."},
 		},
 		{
 			name: "customer Organization without a parent has none",

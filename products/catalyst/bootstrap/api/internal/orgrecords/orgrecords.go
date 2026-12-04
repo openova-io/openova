@@ -1,12 +1,12 @@
 // Package orgrecords is the part of the wipe of a Sovereign that releases the
 // record sets of the Sovereign's Organizations.
 //
-// Every Organization of a Sovereign has two record sets in the pool zone the
-// parent's PowerDNS serves: console.<label>.<parent> and *.<label>.<parent>
+// Every Organization of a Sovereign has the record sets of orgdns.Prefixes in
+// the pool zone the parent's PowerDNS serves: console.<label>.<parent>,
+// *.<label>.<parent> and its four Application hosts
 // (core/controllers/pkg/orgdns). The Sovereign writes them itself — its
-// organization-controller (tenant_dns.go) and its own engine
-// (handler/organization_dns.go) PATCH that PowerDNS directly — so the parent
-// keeps no stored record of them. The wipe deleted only the Sovereign's
+// organization-controller (tenant_dns.go), their one writer since CTL-202,
+// PATCHes that PowerDNS directly — so the parent keeps no stored record of them. The wipe deleted only the Sovereign's
 // canonical records, so they were left; flight-sweep counts them and FND-G13
 // failed the next fresh install.
 //

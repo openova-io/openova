@@ -26,7 +26,10 @@
 //     under the subtree — agenity.<slug>.<parent>, etc — resolves and is not
 //     shadowed by a stale apex `*.<parentDomain>` wildcard from a prior env,
 //     the #4075 failure mode)
-// Both as PATCH changetype=REPLACE — an unconditional idempotent upsert, so a
+//   - `wordpress`, `openclaw`, `mail` and `keycloak` `.<slug>.<parentDomain>`
+//     A → console-ELB IP, the Application hosts the console pipeline of
+//     catalyst-api wrote until CTL-202 made this file their one writer
+// All as PATCH changetype=REPLACE — an unconditional idempotent upsert, so a
 // re-reconcile is a no-op and a stale same-name record is overwritten.
 //
 // TARGET ZONE + AUTH: the omani.* subdomain pool is authoritative on the CENTRAL
@@ -65,6 +68,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,6 +79,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
@@ -103,47 +108,105 @@ type poolDNSRecord struct {
 	Disabled bool   `json:"disabled"`
 }
 
-// reconcileTenantDNS writes (or upserts) the per-Org pool A-records for
-// `console.<slug>.<parentDomain>` + `*.<slug>.<parentDomain>` to the central
-// PowerDNS, so the customer's funnel-derived console host resolves to the
-// console-ELB EIP. Returns (changed, err). No-op (false, nil) when the Org has
-// no pool parentDomain (legacy single-domain Org → apex wildcard covers it) or
-// when the writer is unconfigured (no pdns URL/key, or no console IP) — those
-// degrade to a logged skip, never a hard error.
+// The DNS step (CTL-202). The organization-controller is the one writer of an
+// Organization's names: the console pipeline of catalyst-api wrote the same
+// records until CTL-202 and writes none now. Reconcile runs the step once per
+// pass (dnsStep) and every status it writes carries the step's outcome as the
+// condition DNSReady, in one of three states:
+//
+//   - True, RecordsWritten: every name was written, the message names the zone;
+//   - False, refused, with the reason: PowerDNSNotConfigured (the names are
+//     central and no central PowerDNS is configured), KeyNotReadable (the key
+//     of the PowerDNS the switch names is not readable yet), NoConsoleAddress,
+//     ZoneNotServed (that PowerDNS does not hold the zone: the pool domain was
+//     not given to it) or PowerDNSError;
+//   - Unknown, NotAttempted: the Organization has no names of its own, or the
+//     pass stopped before the step. Never True from a step that did not write.
+const (
+	dnsReadyType            = "DNSReady"
+	dnsReasonWritten        = "RecordsWritten"
+	dnsReasonNotAttempted   = "NotAttempted"
+	dnsReasonNotConfigured  = "PowerDNSNotConfigured"
+	dnsReasonKeyNotReadable = "KeyNotReadable"
+	dnsReasonNoAddress      = "NoConsoleAddress"
+	dnsReasonZoneNotServed  = "ZoneNotServed"
+	dnsReasonPowerDNSError  = "PowerDNSError"
+)
+
+// errZoneNotServed marks a PATCH the PowerDNS answered 404: it holds no such zone.
+var errZoneNotServed = errors.New("the PowerDNS holds no such zone")
+
+func dnsCondition(status, reason, message string) orgapi.Condition {
+	return orgapi.Condition{Type: dnsReadyType, Status: status, Reason: reason, Message: message,
+		LastTransitionTime: metav1.NewTime(time.Now())}
+}
+
+// dnsNotReached is DNSReady on a status written before the DNS step ran.
+func dnsNotReached() orgapi.Condition {
+	return dnsCondition("Unknown", dnsReasonNotAttempted, "the reconcile stopped before the DNS step")
+}
+
+// dnsStep is the DNS step of Reconcile: it writes the Organization's names and
+// returns the condition DNSReady and whether the pass must be retried.
+func (r *Reconciler) dnsStep(ctx context.Context, org *orgapi.Organization) (orgapi.Condition, bool) {
+	cond, err := r.tenantDNS(ctx, org)
+	if err != nil {
+		r.Log.Error(err, "tenant pool-DNS reconcile (transient — requeue)", "organization", org.Name)
+	}
+	return cond, err != nil
+}
+
+// reconcileTenantDNS runs the write of the DNS step and returns whether it
+// wrote the names, and the error that asks for a retry.
+func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organization) (bool, error) {
+	cond, err := r.tenantDNS(ctx, org)
+	return cond.Status == "True", err
+}
+
+// tenantDNS writes (or upserts) the per-Org A-records of orgdns.RecordSetNames
+// (`console.<slug>.<parentDomain>`, `*.<slug>.<parentDomain>` and the four
+// Application hosts) into the PowerDNS the one switch names, so the customer's
+// funnel-derived console host resolves to the console-ELB EIP, and returns the
+// condition DNSReady that says what it did. A refusal that a retry can cure
+// (a key not readable yet, a PowerDNS error) also returns an error; one that
+// only a change of configuration cures returns none.
 //
 // Idempotent: PowerDNS PATCH changetype=REPLACE rewrites the rrset on every
 // call, so a steady-state re-reconcile produces an identical record (no churn,
 // no error on an existing rrset — the #4236 idempotency requirement).
-func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organization) (bool, error) {
+func (r *Reconciler) tenantDNS(ctx context.Context, org *orgapi.Organization) (orgapi.Condition, error) {
 	o := tenantDNSOrg(org)
 	parentDomain, zones := orgdns.Parent(o)
 	names := orgdns.RecordSetNames(o)
 	if parentDomain == "" || len(names) == 0 {
 		// Feature disabled — Org has no pool-parent public hostname. The
 		// Sovereign-wide `*.<sovFQDN>` apex wildcard covers single-domain Orgs.
-		return false, nil
+		return dnsCondition("Unknown", dnsReasonNotAttempted,
+			"the Organization has no host names of its own (no spec.tenantPublic.parentDomain): nothing to write"), nil
 	}
 	subdomain := orgdns.Label(o)
 
-	baseURL, apiKey := strings.TrimSpace(r.PoolPowerDNSURL), ""
+	baseURL, apiKey, where := strings.TrimSpace(r.PoolPowerDNSURL), "", "the central PowerDNS"
 	switch local := localOrgDNS(); {
 	case local.on:
 		// SOV-330: the names go into the zone of the Sovereign's own PowerDNS
 		// that holds them; no request reaches the parent.
 		if local.key == "" {
-			return false, local.missing(org.Name)
+			err := local.missing(org.Name)
+			return dnsCondition("False", dnsReasonKeyNotReadable, err.Error()), err
 		}
-		baseURL, apiKey, zones = local.url, local.key, []string{orgdns.LocalZone(o)}
+		baseURL, apiKey, zones, where = local.url, local.key, []string{orgdns.LocalZone(o)}, "the Sovereign's own PowerDNS"
 	case baseURL == "":
 		// No central-pdns endpoint configured at all (CATALYST_POOL_POWERDNS_API_URL
-		// unset) — a single-PowerDNS / Catalyst-Zero Sovereign where there is no
-		// separate central pool server. Genuine no-op, not a failure: the
-		// Sovereign-wide apex wildcard covers single-domain Orgs. Resolve the key
-		// only for the breadcrumb; no live read needed when there's no endpoint.
-		r.Log.Info("tenant-dns: skipped — no central pool PowerDNS URL configured (single-pdns / Catalyst-Zero)",
+		// unset) while the switch keeps the names central: nothing to write
+		// into. Refused with the reason, not retried: only a change of the
+		// configuration cures it (CATALYST_ORG_DNS=local writes them into the
+		// Sovereign's own PowerDNS).
+		r.Log.Info("tenant-dns: refused — no central pool PowerDNS URL configured and CATALYST_ORG_DNS is not local",
 			"organization", org.Name, "have_url", false,
 			"have_key", strings.TrimSpace(r.PoolPowerDNSAPIKey) != "")
-		return false, nil
+		return dnsCondition("False", dnsReasonNotConfigured,
+			"the names are central (CATALYST_ORG_DNS is not local) and no central PowerDNS is configured (CATALYST_POOL_POWERDNS_API_URL is empty)"), nil
 	default:
 		// The endpoint IS configured. Resolve the central pool key — prefer the
 		// env-frozen value, but when it is empty fall back to a LIVE read of the
@@ -171,7 +234,7 @@ func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organiz
 			"have_url", true, "have_key", false,
 			"secret", r.poolPowerDNSSecretName(),
 			"secret_namespace", r.poolPowerDNSSecretNamespace())
-		return false, err
+		return dnsCondition("False", dnsReasonKeyNotReadable, err.Error()), err
 	}
 
 	consoleIP := r.tenantConsoleLBIPv4()
@@ -182,7 +245,8 @@ func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organiz
 		// chart/overlay stamps the IP. NOT a hard failure.
 		r.Log.Info("tenant-dns: skipped — no console-ELB IPv4 configured (CATALYST_TENANT_CONSOLE_LB_IPV4 / CATALYST_OTECH_INGRESS_IPV4 both empty)",
 			"organization", org.Name, "parent_domain", parentDomain)
-		return false, nil
+		return dnsCondition("False", dnsReasonNoAddress,
+			"no console address is configured (CATALYST_TENANT_CONSOLE_LB_IPV4 and CATALYST_OTECH_INGRESS_IPV4 are empty)"), nil
 	}
 
 	// Build the two per-Org rrsets. The `*` wildcard is REQUIRED, not a nicety
@@ -207,17 +271,24 @@ func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organiz
 
 	zone, err := r.poolZoneFor(ctx, baseURL, apiKey, zones)
 	if err != nil {
-		return false, fmt.Errorf("find the zone of %q for %q: %w", parentDomain, subdomain, err)
+		err = fmt.Errorf("find the zone of %q for %q: %w", parentDomain, subdomain, err)
+		return dnsCondition("False", dnsReasonPowerDNSError, err.Error()), err
 	}
 	if err := r.patchPoolZone(ctx, baseURL, apiKey, zone, rrsets); err != nil {
-		return false, fmt.Errorf("patch pool zone %q for %q: %w", parentDomain, subdomain, err)
+		err = fmt.Errorf("patch pool zone %q for %q: %w", parentDomain, subdomain, err)
+		reason := dnsReasonPowerDNSError
+		if errors.Is(err, errZoneNotServed) {
+			reason = dnsReasonZoneNotServed
+		}
+		return dnsCondition("False", reason, err.Error()), err
 	}
 	r.Log.Info("tenant-dns: wrote per-Org pool A-records",
 		"organization", org.Name,
 		"console_host", fmt.Sprintf("console.%s.%s", subdomain, parentDomain),
 		"target", consoleIP,
 		"zone", zone)
-	return true, nil
+	return dnsCondition("True", dnsReasonWritten, fmt.Sprintf("%d names of %s.%s written into the zone %s of %s, pointing at %s",
+		len(names), subdomain, parentDomain, poolZoneCanonical(zone), where, consoleIP)), nil
 }
 
 // teardownTenantDNS removes the per-Org pool A-records the up-path wrote to
@@ -464,7 +535,11 @@ func (r *Reconciler) patchPoolZone(ctx context.Context, baseURL, apiKey, zone st
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
 		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("powerdns PATCH HTTP %d: %s", resp.StatusCode, string(respBody))
+		err := fmt.Errorf("powerdns PATCH HTTP %d: %s", resp.StatusCode, string(respBody))
+		if resp.StatusCode == http.StatusNotFound {
+			err = fmt.Errorf("%w: %w", errZoneNotServed, err)
+		}
+		return err
 	}
 	return nil
 }
