@@ -12,7 +12,9 @@ package conformance
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -27,6 +29,7 @@ import (
 	"github.com/zclconf/go-cty/cty"
 	"github.com/zclconf/go-cty/cty/convert"
 	ctyjson "github.com/zclconf/go-cty/cty/json"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -789,6 +792,129 @@ func templateBool(m *module, name string) []*bool {
 	return values
 }
 
+// substitutesFile is the file in which a module keeps its Flux substitutes,
+// when it keeps them in a file of their own: it renders the file into the
+// template input provider_substitutes_yaml.
+const substitutesFile = "provider-substitutes.yaml.tftpl"
+
+// neutralSubstituteValues returns the neutral substitutes every pack writes
+// (rule 16), each with the value the pack's profile gives it. The module
+// writes literals: the provisioner stages only its *.tf and *.tftpl files,
+// so no module reads profile.yaml.
+func neutralSubstituteValues(p *cloudprofile.Profile) map[string]string {
+	return map[string]string{
+		"CLOUD_STORAGE_DRIVER":            p.Spec.Storage.Driver,
+		"CLOUD_OBJECT_CHECKSUM_ALGORITHM": p.Spec.ObjectStorage.ChecksumAlgorithm,
+	}
+}
+
+// neutralInputs names the module input a module may write a neutral
+// substitute from instead of a literal (rule 16). The input has no value of
+// its own (its default is null), so the value is its writer's, and the
+// writer takes it from the profile: scripts/local-pack.sh (write_tfvars)
+// writes storage_driver from spec.storage.driver, and its self-test holds
+// the written value.
+var neutralInputs = map[string]string{"CLOUD_STORAGE_DRIVER": "storage_driver"}
+
+// substituteLiterals returns every value the module writes for each key of
+// want: the value of the key in its substitutes file, and the value of the
+// key in each object constructor of its *.tf files (a map of substitutes in
+// a local). A value that is a module input (var.<name>) is returned as the
+// input's name in refs; any other value that is not a string literal is an
+// error.
+func substituteLiterals(m *module, want map[string]string) (got, refs map[string][]string, failure error) {
+	got, refs = map[string][]string{}, map[string][]string{}
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(m.dir, substitutesFile)))
+	switch {
+	case err == nil:
+		var doc map[string]any
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", substitutesFile, err)
+		}
+		for _, k := range sortedNames(want) {
+			v, present := doc[k]
+			if !present {
+				continue
+			}
+			s, isString := v.(string)
+			if !isString {
+				return nil, nil, fmt.Errorf("%s: %s is %v, not a string", substitutesFile, k, v)
+			}
+			got[k] = append(got[k], s)
+		}
+	case !errors.Is(err, fs.ErrNotExist):
+		return nil, nil, err
+	}
+	for _, body := range m.bodies {
+		_ = hclsyntax.VisitAll(body, func(node hclsyntax.Node) hcl.Diagnostics {
+			object, isObject := node.(*hclsyntax.ObjectConsExpr)
+			if !isObject {
+				return nil
+			}
+			for _, item := range object.Items {
+				key := hcl.ExprAsKeyword(item.KeyExpr)
+				if _, wanted := want[key]; !wanted {
+					continue
+				}
+				if ref, isRef := item.ValueExpr.(*hclsyntax.ScopeTraversalExpr); isRef && len(ref.Traversal) == 2 && ref.Traversal.RootName() == "var" {
+					if input, isAttr := ref.Traversal[1].(hcl.TraverseAttr); isAttr {
+						refs[key] = append(refs[key], input.Name)
+						continue
+					}
+				}
+				val, diags := item.ValueExpr.Value(nil)
+				if diags.HasErrors() || !val.IsKnown() || val.IsNull() || val.Type() != cty.String {
+					failure = fmt.Errorf("%s: %s is not a string literal", item.ValueExpr.Range(), key)
+					continue
+				}
+				got[key] = append(got[key], val.AsString())
+			}
+			return nil
+		})
+	}
+	return got, refs, failure
+}
+
+// checkNeutralSubstitutes (rule 16): the module writes every key of want at
+// least once, every literal it writes for a key is the profile's, and every
+// input it writes a key from is the key's neutral input, declared with no
+// value of its own.
+func checkNeutralSubstitutes(want map[string]string, got, refs map[string][]string, inputs map[string]*hclsyntax.Block) []string {
+	var problems []string
+	for _, k := range sortedNames(want) {
+		if len(got[k])+len(refs[k]) == 0 {
+			problems = append(problems, fmt.Sprintf("the module writes no substitute %s; profile.yaml gives %q", k, want[k]))
+		}
+		for _, v := range got[k] {
+			if v != want[k] {
+				problems = append(problems, fmt.Sprintf("the substitute %s is %q; profile.yaml gives %q", k, v, want[k]))
+			}
+		}
+		for _, name := range refs[k] {
+			block, declared := inputs[name]
+			switch {
+			case name != neutralInputs[k]:
+				problems = append(problems, fmt.Sprintf("the substitute %s is the input %s; it must be the literal %q or the input written from profile.yaml for it", k, name, want[k]))
+			case !declared:
+				problems = append(problems, fmt.Sprintf("the substitute %s is the input %s, which the module does not declare", k, name))
+			case !nullDefault(block):
+				problems = append(problems, fmt.Sprintf("the input %s has a value of its own, so the substitute %s need not be profile.yaml's %q", name, k, want[k]))
+			}
+		}
+	}
+	return problems
+}
+
+// nullDefault reports whether a variable block's default is the literal null.
+func nullDefault(block *hclsyntax.Block) bool {
+	attr, has := block.Body.Attributes["default"]
+	if !has {
+		return false
+	}
+	val, diags := attr.Expr.Value(nil)
+	return !diags.HasErrors() && val.IsNull()
+}
+
 // mustRead reads a file that was parsed a moment ago.
 func mustRead(file string) []byte {
 	data, err := os.ReadFile(filepath.Clean(file))
@@ -941,11 +1067,45 @@ func TestProviderPacks(t *testing.T) {
 					}
 				}
 			})
+			// The Flux Kustomization provider-pack applies the overlay
+			// folder of pack.yaml from the kit key that first boot writes
+			// from the template input provider_overlay_path. The folder
+			// holds a kustomization.yaml (without one Flux would build every
+			// file below it) and the mark overlay-check that provider-pack
+			// requires, and every call of the shared template passes the
+			// folder as a literal, so the key never names a path that is not
+			// this overlay.
 			t.Run("overlay", func(t *testing.T) {
-				t.Skip("until CLD-144")
-				if _, err := os.Stat(filepath.Join(repoRoot(), filepath.FromSlash(pack.Spec.Overlay))); err != nil {
-					t.Errorf("the overlay root of pack.yaml: %v", err)
+				for _, f := range []string{"kustomization.yaml", "overlay-check/kustomization.yaml"} {
+					if _, err := os.Stat(filepath.Join(repoRoot(), filepath.FromSlash(pack.Spec.Overlay), filepath.FromSlash(f))); err != nil {
+						t.Errorf("the overlay root of pack.yaml: %v", err)
+					}
 				}
+				// Every call passes the input (rule 14), so the literals
+				// found are one per call.
+				got, _, err := substituteLiterals(m, map[string]string{"provider_overlay_path": ""})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if calls := len(templateBool(m, "gateway_host_network")); calls == 0 || len(got["provider_overlay_path"]) != calls {
+					t.Errorf("%d calls of the shared template, %d literals of provider_overlay_path", calls, len(got["provider_overlay_path"]))
+				}
+				for _, v := range got["provider_overlay_path"] {
+					if v != "./"+pack.Spec.Overlay {
+						t.Errorf("a call of the shared template passes provider_overlay_path %q, not the overlay of pack.yaml %q", v, "./"+pack.Spec.Overlay)
+					}
+				}
+			})
+			// Rule 16: the neutral substitutes of the pack are the values of
+			// its profile, each a literal the module writes once or more or
+			// the input that its writer gives from the profile.
+			t.Run("neutral substitutes", func(t *testing.T) {
+				want := neutralSubstituteValues(profile)
+				got, refs, err := substituteLiterals(m, want)
+				if err != nil {
+					t.Fatal(err)
+				}
+				report(t, checkNeutralSubstitutes(want, got, refs, m.variables))
 			})
 		})
 	}

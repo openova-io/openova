@@ -380,7 +380,12 @@ if [ "$LIST_MODE" = "1" ]; then
       [ -s "$p" ] || { echo "FATAL: the value file $p does not exist under $(pwd)" >&2; exit 2; }
       vargs+=(-vars "$p")
     done
-    for f in "${KIT_FILES[@]}"; do
+    # CLD-144: and the release parts that the overlay of the set's provider pack
+    # lists (PROVIDER_OVERLAY_PATH), which provider-pack applies on that cloud.
+    files=("${KIT_FILES[@]}")
+    ov="$(sed -n 's/^PROVIDER_OVERLAY_PATH=//p' "${parts[@]}" | tail -n 1)"
+    [ -z "$ov" ] || mapfile -t -O "${#files[@]}" files < <(yq -r '.resources[] | select(test("^[.][.]/[.][.]/bootstrap-kit/[^/]+$")) | sub("^[.][.]/[.][.]/bootstrap-kit/"; "")' "${ov#./}/kustomization.yaml")
+    for f in "${files[@]}"; do
       # An entry that is not a file of the kit (a folder, a remote) applies
       # what this list does not read: it fails the source, never vanishes.
       if [ ! -f "$BK_DIR/$f" ]; then LIST_FAILED+=("$f: not a file of the kit (a folder or a remote is not read here, so its images would be missing)"); continue; fi

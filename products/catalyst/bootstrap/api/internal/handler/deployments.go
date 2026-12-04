@@ -1322,11 +1322,7 @@ func (d *Deployment) regionHealthForStateLocked() (regions []provisioner.RegionH
 	}
 
 	primaryRegion := primaryRegionKey(&d.Request)
-	// #4086 — pass the deployment provider so provider-inapplicable HRs (the
-	// hcloud control-plane HRs on a Huawei Sovereign, which are suspended and
-	// never go Ready) are excluded from the census, instead of permanently
-	// degrading a healthy non-Hetzner Sovereign.
-	regions, secondaryDegraded = provisioner.ComputeRegionHealth(d.Request.Provider, primaryRegion, primaryStates, snapshotSecondaryStatesLocked(d))
+	regions, secondaryDegraded = provisioner.ComputeRegionHealth(primaryRegion, primaryStates, snapshotSecondaryStatesLocked(d))
 	// Zero derivedAt on purpose: this census IS this instant, so a timestamp
 	// would carry no information — and stamping time.Now() would make the
 	// payload differ on every poll of a completely unchanged deployment.

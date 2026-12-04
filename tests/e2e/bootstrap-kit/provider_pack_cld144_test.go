@@ -1,0 +1,509 @@
+package bootstrapkit
+
+// CLD-144: the overlays of the provider packs and the Flux Kustomization
+// provider-pack. Slots 50, 55, 55a and 55b are each split in the kit folder:
+// the source part <slot>-source.yaml, listed by the kit, and the release part
+// <slot>.yaml, listed only by the overlay of its pack as
+// ../../bootstrap-kit/<slot>.yaml. The overlays are built as
+// kustomize-controller v1.8.5 builds them (fluxcd/pkg/kustomize v1.27.2,
+// kustomize api v0.21.1: LoadRestrictionsNone, spec.components appended to
+// the folder's kustomization.yaml, one generated for a folder without one).
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"testing"
+	"testing/fstest"
+
+	"gopkg.in/yaml.v3"
+	"sigs.k8s.io/kustomize/api/krusty"
+	"sigs.k8s.io/kustomize/api/types"
+	"sigs.k8s.io/kustomize/kyaml/filesys"
+)
+
+const (
+	ppTree      = "clusters/_template"
+	ppKit       = ppTree + "/bootstrap-kit"
+	ppProviders = ppTree + "/providers"
+	ppPack      = ppTree + "/root/base-primary/provider-pack.yaml"
+)
+
+var ppSlotFile = regexp.MustCompile(`^([0-9]+[a-z]?)-[^/]+\.yaml$`)
+
+// ppRead reads every file below clusters/_template of the repository.
+func ppRead(t *testing.T) fstest.MapFS {
+	t.Helper()
+	root, out := repoRoot(t), fstest.MapFS{}
+	err := filepath.WalkDir(filepath.Join(root, ppTree), func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, err := os.ReadFile(filepath.Clean(p))
+		rel, _ := filepath.Rel(root, p)
+		out[filepath.ToSlash(rel)] = &fstest.MapFile{Data: b}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// ppMem is the files of m in a file system in memory, below /repo.
+func ppMem(t *testing.T, m fstest.MapFS) filesys.FileSystem {
+	t.Helper()
+	mem := filesys.MakeFsInMemory()
+	for name, f := range m {
+		if err := mem.WriteFile("/repo/"+name, f.Data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return mem
+}
+
+// ppPackSpec reads the path and the components of provider-pack.yaml.
+func ppPackSpec(t *testing.T) (string, []string) {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), filepath.FromSlash(ppPack)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Spec struct {
+			Path       string   `yaml:"path"`
+			Components []string `yaml:"components"`
+		} `yaml:"spec"`
+	}
+	if err := yaml.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Spec.Path, doc.Spec.Components
+}
+
+// ppKeyPath is the path of provider-pack once Flux has substituted the kit
+// key PROVIDER_OVERLAY_PATH with value ("" when the key is unset or empty).
+func ppKeyPath(t *testing.T, spec, value string) string {
+	t.Helper()
+	m := regexp.MustCompile(`^\$\{PROVIDER_OVERLAY_PATH:=([^}]+)\}$`).FindStringSubmatch(spec)
+	if m == nil {
+		t.Fatalf("the path of provider-pack is %q: not ${PROVIDER_OVERLAY_PATH:=<default>}", spec)
+	}
+	if value == "" {
+		return m[1]
+	}
+	return value
+}
+
+// ppFluxBuild builds dir (a path of the repository such as
+// ./clusters/_template/providers/hetzner) as kustomize-controller does.
+func ppFluxBuild(mem filesys.FileSystem, dir string, components []string, restrict types.LoadRestrictions) ([]map[string]any, error) {
+	abs := path.Join("/repo", path.Clean(dir))
+	if !mem.IsDir(abs) {
+		return nil, fmt.Errorf("kustomization path not found: %s", abs)
+	}
+	k := path.Join(abs, "kustomization.yaml")
+	var text []byte
+	if mem.Exists(k) {
+		b, err := mem.ReadFile(k)
+		if err != nil {
+			return nil, err
+		}
+		text = b
+	} else {
+		files := ppScan(mem, abs, abs)
+		text = []byte("apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n")
+		for _, f := range files {
+			text = append(text, "  - "+f+"\n"...)
+		}
+	}
+	if len(components) > 0 {
+		text = append(text, "\ncomponents:\n"...)
+		for _, c := range components {
+			text = append(text, "  - "+c+"\n"...)
+		}
+	}
+	if err := mem.WriteFile(k, text); err != nil {
+		return nil, err
+	}
+	opts := krusty.MakeDefaultOptions()
+	opts.LoadRestrictions = restrict
+	opts.PluginConfig = types.DisabledPluginConfig()
+	m, err := krusty.MakeKustomizer(opts).Run(mem, abs)
+	if err != nil {
+		return nil, err
+	}
+	out, err := m.AsYaml()
+	if err != nil {
+		return nil, err
+	}
+	return ppDocs(out)
+}
+
+func ppDocs(b []byte) ([]map[string]any, error) {
+	var docs []map[string]any
+	dec := yaml.NewDecoder(bytes.NewReader(b))
+	for {
+		var d map[string]any
+		if err := dec.Decode(&d); err != nil {
+			if errors.Is(err, io.EOF) {
+				return docs, nil
+			}
+			return nil, err
+		}
+		if d != nil {
+			docs = append(docs, d)
+		}
+	}
+}
+
+func ppGet(d map[string]any, keys ...string) any {
+	var cur any = d
+	for _, k := range keys {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil
+		}
+		cur = m[k]
+	}
+	return cur
+}
+
+// TestProviderPack_OverlaysBuildAsFlux: each overlay builds with the load
+// option and the component of provider-pack into exactly the HelmReleases of
+// its pack; without the load option an overlay that names a kit file fails.
+func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
+	tree := ppRead(t)
+	_, components := ppPackSpec(t)
+	want := map[string][]string{
+		"hetzner": {"HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
+		"huawei":  {"HelmRelease flux-system/bp-huawei-evs-csi"},
+		"local":   nil,
+	}
+	for pack, ids := range want {
+		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
+		if err != nil {
+			t.Errorf("%s: %v", pack, err)
+			continue
+		}
+		var got []string
+		for _, d := range docs {
+			got = append(got, fmt.Sprintf("%v %v/%v", d["kind"], ppGet(d, "metadata", "namespace"), ppGet(d, "metadata", "name")))
+		}
+		sort.Strings(got)
+		if strings.Join(got, "|") != strings.Join(ids, "|") {
+			t.Errorf("%s builds %v; want %v", pack, got, ids)
+		}
+		if len(ids) == 0 {
+			continue
+		}
+		if _, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsRootOnly); err == nil || !strings.Contains(err.Error(), "is not in or below") {
+			t.Errorf("%s with the default load restriction: %v; want the build refused", pack, err)
+		}
+	}
+}
+
+// TestProviderPack_FailsClosed: the path provider-pack takes from the kit key
+// builds nothing unless it names an overlay. An empty key names the folder
+// of its default, which does not exist; a path that is not an overlay has no
+// component overlay-check, or is that component.
+func TestProviderPack_FailsClosed(t *testing.T) {
+	tree := ppRead(t)
+	spec, components := ppPackSpec(t)
+	cases := map[string]struct{ value, want string }{
+		"the key empty or unset":      {"", "PROVIDER_OVERLAY_PATH-is-empty"},
+		"the kit":                     {"./" + ppKit, "overlay-check"},
+		"the parent of the overlays":  {"./" + ppProviders, "overlay-check"},
+		"a root folder of an overlay": {"./" + ppProviders + "/hetzner/root/primary", "overlay-check"},
+		"the kit of the local pack":   {"./" + ppProviders + "/local/kit", "overlay-check"},
+		"the mark of an overlay":      {"./" + ppProviders + "/hetzner/overlay-check", "overlay-check"},
+		"a pack that does not exist":  {"./" + ppProviders + "/nowhere", "not found"},
+	}
+	for name, c := range cases {
+		docs, err := ppFluxBuild(ppMem(t, tree), ppKeyPath(t, spec, c.value), components, types.LoadRestrictionsNone)
+		if err == nil || !strings.Contains(err.Error(), c.want) || len(docs) != 0 {
+			t.Errorf("%s: %d objects, err %v; want no object and an error naming %q", name, len(docs), err, c.want)
+		}
+	}
+	for _, pack := range []string{"hetzner", "huawei", "local"} {
+		if _, err := ppFluxBuild(ppMem(t, tree), ppKeyPath(t, spec, "./"+ppProviders+"/"+pack), components, types.LoadRestrictionsNone); err != nil {
+			t.Errorf("the overlay %s: %v", pack, err)
+		}
+	}
+}
+
+// ppReadDocs reads the YAML documents of a file of fsys.
+func ppReadDocs(fsys fs.FS, name string) ([]map[string]any, error) {
+	b, err := fs.ReadFile(fsys, name)
+	if err != nil {
+		return nil, err
+	}
+	return ppDocs(b)
+}
+
+// ppList returns the resources of the kustomization.yaml of dir, and its
+// top-level fields.
+func ppList(fsys fs.FS, dir string) ([]string, []string, error) {
+	docs, err := ppReadDocs(fsys, dir+"/kustomization.yaml")
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(docs) != 1 {
+		return nil, nil, fmt.Errorf("%s/kustomization.yaml holds %d documents", dir, len(docs))
+	}
+	var fields, list []string
+	for k := range docs[0] {
+		fields = append(fields, k)
+	}
+	sort.Strings(fields)
+	res, _ := docs[0]["resources"].([]any)
+	for _, r := range res {
+		list = append(list, fmt.Sprint(r))
+	}
+	return list, fields, nil
+}
+
+// ppOverlayProblems holds the rules of the overlays on a repository tree.
+func ppOverlayProblems(fsys fs.FS) []string {
+	var problems []string
+	bad := func(format string, a ...any) { problems = append(problems, fmt.Sprintf(format, a...)) }
+	kitList, _, err := ppList(fsys, ppKit)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	inKit := map[string]bool{}
+	for _, f := range kitList {
+		inKit[f] = true
+	}
+	listedBy := map[string][]string{}
+	packs, _ := fs.Glob(fsys, ppProviders+"/*/kustomization.yaml")
+	for _, k := range packs {
+		dir := path.Dir(k)
+		pack := path.Base(dir)
+		list, fields, err := ppList(fsys, dir)
+		if err != nil {
+			bad("%v", err)
+			continue
+		}
+		if strings.Join(fields, ",") != "apiVersion,kind,resources" {
+			bad("the overlay %s has the fields %v: an overlay lists resources and nothing else", pack, fields)
+		}
+		mark, err := ppReadDocs(fsys, dir+"/overlay-check/kustomization.yaml")
+		if err != nil || len(mark) != 1 || mark[0]["kind"] != "Component" || len(mark[0]) != 3 || fmt.Sprint(mark[0]["resources"]) != "[]" {
+			bad("the overlay %s holds no overlay-check/kustomization.yaml that is a Component adding nothing (%v)", pack, err)
+		}
+		for _, e := range list {
+			file := strings.TrimPrefix(e, "../../bootstrap-kit/")
+			if file == e || strings.Contains(file, "/") || !ppSlotFile.MatchString(file) || strings.HasSuffix(file, "-source.yaml") {
+				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml", pack, e)
+				continue
+			}
+			listedBy[file] = append(listedBy[file], pack)
+			problems = append(problems, ppReleasePart(fsys, pack, file, inKit)...)
+		}
+	}
+	files, _ := fs.Glob(fsys, ppKit+"/*.yaml")
+	for _, f := range files {
+		name := path.Base(f)
+		if !ppSlotFile.MatchString(name) {
+			continue
+		}
+		docs, err := ppReadDocs(fsys, f)
+		if err != nil {
+			bad("%s: %v", f, err)
+			continue
+		}
+		releases := 0
+		for _, d := range docs {
+			if d["kind"] == "HelmRelease" || d["kind"] == "Kustomization" {
+				releases++
+			}
+		}
+		if strings.HasSuffix(name, "-source.yaml") {
+			if releases > 0 {
+				bad("%s holds a release: a source part holds the chart source of its slot only", name)
+			}
+			if _, err := fs.Stat(fsys, ppKit+"/"+strings.TrimSuffix(name, "-source.yaml")+".yaml"); err != nil {
+				bad("%s is the source part of no slot file", name)
+			}
+			continue
+		}
+		n := len(listedBy[name])
+		if inKit[name] {
+			n++
+		}
+		if releases > 0 && n != 1 {
+			bad("%s is listed %d times (the kit's list %t, overlays %v): a slot file is listed by the kit or by exactly one overlay", name, n, inKit[name], listedBy[name])
+		}
+	}
+	sort.Strings(problems)
+	return problems
+}
+
+// ppReleasePart holds the rules of one release part of the overlay pack.
+func ppReleasePart(fsys fs.FS, pack, file string, inKit map[string]bool) []string {
+	var problems []string
+	bad := func(format string, a ...any) {
+		problems = append(problems, fmt.Sprintf(pack+" "+file+": "+format, a...))
+	}
+	if inKit[file] {
+		bad("the kit lists it too")
+	}
+	docs, err := ppReadDocs(fsys, ppKit+"/"+file)
+	if err != nil || len(docs) != 1 || docs[0]["kind"] != "HelmRelease" {
+		bad("a release part is one HelmRelease and nothing else (%d documents, %v)", len(docs), err)
+		return problems
+	}
+	hr := docs[0]
+	slot := ppSlotFile.FindStringSubmatch(file)[1]
+	if ppGet(hr, "metadata", "labels", "catalyst.openova.io/slot") != slot || ppGet(hr, "metadata", "labels", "catalyst.openova.io/ring") != "provider" {
+		bad("the labels slot %q and ring provider are not kept", slot)
+	}
+	if ppGet(hr, "metadata", "annotations", "kustomize.toolkit.fluxcd.io/prune") != "disabled" {
+		bad("the annotation kustomize.toolkit.fluxcd.io/prune: disabled is not kept")
+	}
+	if spec, _ := hr["spec"].(map[string]any); spec != nil {
+		if s, ok := spec["suspend"]; ok {
+			bad("spec.suspend is %v: a release of an overlay is always on", s)
+		}
+	}
+	for _, key := range []string{"enabled", "defaultStorageClass"} {
+		values, _ := ppGet(hr, "spec", "values").(map[string]any)
+		if v, ok := values[key]; ok && v != true {
+			bad("spec.values.%s is %v: a release of an overlay is always on", key, v)
+		}
+	}
+	source := strings.TrimSuffix(file, ".yaml") + "-source.yaml"
+	if !inKit[source] {
+		bad("the kit does not list its source part %s", source)
+	}
+	repo := fmt.Sprint(ppGet(hr, "spec", "chart", "spec", "sourceRef", "name"))
+	found := false
+	if src, err := ppReadDocs(fsys, ppKit+"/"+source); err == nil {
+		for _, d := range src {
+			found = found || (d["kind"] == "HelmRepository" && ppGet(d, "metadata", "name") == repo)
+		}
+	}
+	if !found {
+		bad("its source part %s holds no HelmRepository %s", source, repo)
+	}
+	return problems
+}
+
+// TestProviderPack_OverlayRules: the overlays of this repository keep every
+// rule; the moved drivers are on by value; and each rule fails on a tree
+// changed the wrong way.
+func TestProviderPack_OverlayRules(t *testing.T) {
+	tree := ppRead(t)
+	if p := ppOverlayProblems(tree); len(p) != 0 {
+		t.Errorf("the overlays of this repository: %q", p)
+	}
+	for _, f := range []string{"55a-bp-hcloud-csi.yaml", "55b-bp-huawei-evs-csi.yaml"} {
+		docs, err := ppReadDocs(tree, ppKit+"/"+f)
+		if err != nil || len(docs) != 1 {
+			t.Fatalf("%s: %v", f, err)
+		}
+		values, _ := ppGet(docs[0], "spec", "values").(map[string]any)
+		if values["enabled"] != true || values["defaultStorageClass"] != true {
+			t.Errorf("%s: enabled %v, defaultStorageClass %v; want the storage driver on and the default class", f, values["enabled"], values["defaultStorageClass"])
+		}
+	}
+	edit := func(file, from, to string) func(fstest.MapFS) {
+		return func(m fstest.MapFS) {
+			m[file] = &fstest.MapFile{Data: []byte(strings.Replace(string(m[file].Data), from, to, 1))}
+		}
+	}
+	hz, hw := ppProviders+"/hetzner/kustomization.yaml", ppProviders+"/huawei/kustomization.yaml"
+	cases := map[string]struct {
+		change func(fstest.MapFS)
+		want   string
+	}{
+		"an extra entry the kit lists": {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit/01-cilium.yaml\n"), "01-cilium.yaml: the kit lists it too"},
+		"an extra entry of a root":     {edit(hz, "resources:\n", "resources:\n  - root/primary\n"), `lists "root/primary"`},
+		"an extra entry of the kit":    {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit\n"), `lists "../../bootstrap-kit"`},
+		"a source part as an entry":    {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), "-source.yaml\": an entry is the release part"},
+		"a field beside resources":     {edit(hz, "resources:\n", "namePrefix: x-\nresources:\n"), "an overlay lists resources and nothing else"},
+		"a release listed nowhere":     {edit(hw, "  - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml\n", ""), "55b-bp-huawei-evs-csi.yaml is listed 0 times"},
+		"a release listed twice":       {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml is listed 2 times"},
+		"a release the kit lists too":  {edit(ppKit+"/kustomization.yaml", "  - 55a-bp-hcloud-csi-source.yaml\n", "  - 55a-bp-hcloud-csi-source.yaml\n  - 55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml: the kit lists it too"},
+		"a suspended release":          {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  interval: 15m\n", "  suspend: ${HCLOUD_HR_SUSPEND:=false}\n  interval: 15m\n"), "spec.suspend is ${HCLOUD_HR_SUSPEND:=false}"},
+		"a driver turned off":          {edit(ppKit+"/55a-bp-hcloud-csi.yaml", "    enabled: true\n", "    enabled: false\n"), "spec.values.enabled is false"},
+		"the prune annotation lost":    {edit(ppKit+"/50-cluster-autoscaler.yaml", "    kustomize.toolkit.fluxcd.io/prune: disabled\n", ""), "prune: disabled is not kept"},
+		"the ring label lost":          {edit(ppKit+"/55b-bp-huawei-evs-csi.yaml", "    catalyst.openova.io/ring: provider\n", ""), "ring provider are not kept"},
+		"a source part not listed":     {edit(ppKit+"/kustomization.yaml", "  - 55-bp-hcloud-ccm-source.yaml\n", ""), "the kit does not list its source part 55-bp-hcloud-ccm-source.yaml"},
+		"a release in a source part":   {edit(ppKit+"/50-cluster-autoscaler-source.yaml", "kind: HelmRepository\n", "kind: HelmRelease\n"), "holds a release"},
+		"an overlay without its mark":  {func(m fstest.MapFS) { delete(m, ppProviders+"/local/overlay-check/kustomization.yaml") }, "the overlay local holds no overlay-check"},
+	}
+	for name, c := range cases {
+		changed := fstest.MapFS{}
+		for k, v := range tree {
+			changed[k] = v
+		}
+		c.change(changed)
+		if p := ppOverlayProblems(changed); !strings.Contains(strings.Join(p, "\n"), c.want) {
+			t.Errorf("%s: problems %q; want one naming %q", name, p, c.want)
+		}
+	}
+}
+
+// TestProviderPack_OverlaySubstitution: each overlay, built as Flux builds it
+// and substituted with the kit keys of the fixture today.env, keeps no
+// placeholder (the kit's own substitution test reads the kit only).
+func TestProviderPack_OverlaySubstitution(t *testing.T) {
+	tree := ppRead(t)
+	_, components := ppPackSpec(t)
+	b, err := os.ReadFile(filepath.Join(repoRoot(t), "tests", "fixtures", "variables", "today.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	vars := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok && !strings.HasPrefix(line, "#") {
+			vars[k] = v
+		}
+	}
+	for _, pack := range []string{"hetzner", "huawei", "local"} {
+		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
+		if err != nil {
+			t.Fatalf("%s: %v", pack, err)
+		}
+		for _, d := range docs {
+			text, err := yaml.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := mcSubstitute(t, string(text), vars); strings.Contains(out, "${") {
+				t.Errorf("%s %v: a placeholder is left after substitution", pack, ppGet(d, "metadata", "name"))
+			}
+		}
+	}
+}
+
+// ppScan lists what the generator of kustomize-controller lists for a folder
+// without a kustomization.yaml: every YAML file below it, and a sub-folder
+// that holds a kustomization.yaml as one entry, not descended into.
+func ppScan(mem filesys.FileSystem, base, dir string) []string {
+	var out []string
+	names, _ := mem.ReadDir(dir)
+	sort.Strings(names)
+	for _, n := range names {
+		p := path.Join(dir, n)
+		switch {
+		case mem.IsDir(p) && mem.Exists(path.Join(p, "kustomization.yaml")):
+			out = append(out, strings.TrimPrefix(p, base+"/"))
+		case mem.IsDir(p):
+			out = append(out, ppScan(mem, base, p)...)
+		case strings.HasSuffix(n, ".yaml"):
+			out = append(out, strings.TrimPrefix(p, base+"/"))
+		}
+	}
+	return out
+}

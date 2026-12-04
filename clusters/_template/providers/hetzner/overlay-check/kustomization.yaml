@@ -1,0 +1,10 @@
+# The mark of an overlay. The Flux Kustomization provider-pack
+# (clusters/_template/root/base-primary/provider-pack.yaml) adds the
+# component ./overlay-check, relative to its path, to its build. It adds
+# nothing. Every overlay of a provider pack holds it and no other folder
+# does, so a path that is not an overlay (empty, the kit, a root folder, the
+# local pack's kit/, the parent folder of the overlays) has no component
+# there and the build fails before anything is applied.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources: []

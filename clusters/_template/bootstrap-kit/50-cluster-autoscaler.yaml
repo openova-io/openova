@@ -5,19 +5,12 @@
 # (bp-cert-manager-powerdns-webhook) — to preserve the existing
 # numbering plan.
 #
-# INTENTIONALLY SUSPENDED on non-Hetzner providers (e.g. HCS / Huawei).
-# `kubectl get hr bp-cluster-autoscaler-hcloud` showing empty
-# READY/STATUS columns is BY DESIGN — Flux does not reconcile suspended
-# HRs, so no Ready condition is ever written. See
-# `${HCLOUD_HR_SUSPEND:=false}` gate on `spec.suspend` below (Wave
-# 5.102 / PR #2447). The cloudinit at
-# `infra/providers/huawei/cloudinit-control-plane.tftpl` substitutes
-# HCLOUD_HR_SUSPEND="true" on HCS Sovereigns; the Hetzner cloudinit
-# leaves the default (false). The gate check FND-G04 counts this
-# suspended HR and does not judge it — no action needed.
-# Do NOT investigate this HR's empty status on HCS Sovereigns; that
-# is the correct end-state. An HCS-native autoscaler equivalent is
-# tracked as a Wave 6 follow-up.
+# The release part of slot 50. The shared kit does not list this file: the
+# overlay of the Hetzner provider pack, clusters/_template/providers/hetzner/
+# kustomization.yaml, lists it, and the Flux Kustomization provider-pack
+# applies that overlay on a Hetzner Sovereign only. A release in an overlay
+# is always on: no suspend flag. Its chart source is the source
+# part, 50-cluster-autoscaler-source.yaml, which the kit applies on every cloud.
 #
 # Adds and removes Hetzner Cloud worker nodes on demand in response to
 # `FailedScheduling` events on the Sovereign's k3s cluster. Bounded by
@@ -58,25 +51,6 @@
 # is provisioned by cloud-init BEFORE Flux installs anything.
 
 ---
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: cluster-autoscaler
-  labels:
-    catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
----
-apiVersion: source.toolkit.fluxcd.io/v1
-kind: HelmRepository
-metadata:
-  name: bp-cluster-autoscaler-hcloud
-  namespace: flux-system
-spec:
-  type: oci
-  interval: 15m
-  url: oci://ghcr.io/openova-io
-  secretRef:
-    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}
----
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -88,8 +62,6 @@ metadata:
   annotations:
     kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
-  # Wave 5.102 (#2447): suspend on non-Hetzner providers (see 55-bp-hcloud-ccm.yaml).
-  suspend: ${HCLOUD_HR_SUSPEND:=false}
   interval: 15m
   releaseName: cluster-autoscaler
   targetNamespace: cluster-autoscaler

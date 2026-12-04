@@ -1,0 +1,46 @@
+# provider-pack (CLD-144): applies the overlay of the Sovereign's provider
+# pack, clusters/_template/providers/<pack>, in every region: the release
+# parts of the slots that only that cloud runs (its storage driver, cloud
+# controller, node autoscaler). The files lie in the shared kit folder; the
+# kit lists their source parts on every cloud and the overlay lists the
+# release parts.
+#
+# path: the kit key PROVIDER_OVERLAY_PATH, which first boot writes from the
+# template input provider_overlay_path. It fails closed. Empty or unset, the
+# path names the folder PROVIDER_OVERLAY_PATH-is-empty, which does not exist,
+# and the build fails with that name. Every overlay holds the component
+# overlay-check and no other folder does, so a path that is not an overlay
+# (the kit, a root folder, the local pack's kit/, the parent folder of the
+# overlays) fails the build before anything is applied: this Kustomization
+# never builds the parent folder and never applies two packs. A Sovereign
+# born before the key has no overlay applied until CLD-145 gives it the key;
+# its four releases stay as they are, each with its source, by the
+# prune-disabled annotation.
+#
+# No wait (false): the overlay's releases depend on shared releases (the
+# network plug-in) and shared releases wait for storage-ready, so a waiting
+# Kustomization on either side would deadlock; no shared slot depends on a
+# release of the overlay. dependsOn bootstrap-secrets: the overlay's releases
+# read the same bootstrap Secrets as the kit, rendered first (SEC-153).
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: provider-pack
+  namespace: flux-system
+spec:
+  interval: 5m
+  retryInterval: 1m
+  path: ${PROVIDER_OVERLAY_PATH:=./clusters/_template/providers/PROVIDER_OVERLAY_PATH-is-empty}
+  components:
+    - ./overlay-check
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: openova
+  dependsOn:
+    - name: bootstrap-secrets
+  wait: false
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables

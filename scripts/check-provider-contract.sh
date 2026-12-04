@@ -6,7 +6,7 @@
 #
 # The rules are Go tests of two packages below
 # products/catalyst/bootstrap/api/internal: cloudprofile (rules 1 to 4) and
-# providers/conformance (TestProviderPacks, rules 5 to 15). They read
+# providers/conformance (TestProviderPacks, rules 5 to 16). They read
 # infra/providers, or the directory in CLOUDPROFILE_PROVIDERS_DIR and
 # CONFORMANCE_PROVIDERS_DIR.
 #   1  Every infra/providers/<pack>/profile.yaml is valid against
@@ -39,6 +39,12 @@
 #  15  The template input gateway_host_network is a literal in every call,
 #      true exactly when the profile's spec.network.loadBalancer.mode is
 #      external-hostport.
+#  16  The module writes the neutral substitutes CLOUD_STORAGE_DRIVER and
+#      CLOUD_OBJECT_CHECKSUM_ALGORITHM as literals, in its substitutes file or
+#      in a map of its *.tf files, each equal to the profile's
+#      spec.storage.driver and spec.objectStorage.checksumAlgorithm; or the
+#      storage driver as the input storage_driver, declared with the default
+#      null, which its writer gives from the profile (scripts/local-pack.sh).
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
 # OpenTofu and runs in the workflows catalyst-build, infra-hetzner-tofu,
 # infra-huawei-tofu and infra-local-tofu.
@@ -56,7 +62,7 @@ run_check() {
   (cd "$API" && go test -count=1 "${PKGS[@]}")
 }
 
-# run_on <dir>: the file rules (1 to 15) against a copy of infra/providers.
+# run_on <dir>: the file rules (1 to 16) against a copy of infra/providers.
 run_on() {
   (cd "$API" && CLOUDPROFILE_PROVIDERS_DIR="$1" CONFORMANCE_PROVIDERS_DIR="$1" go test -count=1 -run '^(TestPackFiles|TestContractFile|TestProviderPacks)$' "${PKGS[@]}") >/dev/null 2>&1
 }
@@ -74,7 +80,7 @@ self_test() {
       n="$(basename "$d")"
       case "$n" in _*) continue ;; esac
       mkdir -p "$tmp/p/$n/tests"
-      cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$tmp/p/$n/"
+      cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$d"/*.tftpl "$tmp/p/$n/"
       cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
       if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
     done
@@ -188,6 +194,34 @@ self_test() {
   copy
   sed -i 's/^\( *gateway_host_network  *= \)false$/\1true/' "$tmp/p/$first/main.tf"
   expect fail "rule 15: a gateway_host_network that differs from the profile fails"
+
+  copy
+  sed -i 's/^CLOUD_STORAGE_DRIVER: .*/CLOUD_STORAGE_DRIVER: "other.example.com"/' "$tmp"/p/[!_]*/provider-substitutes.yaml.tftpl
+  expect fail "rule 16: a substitutes file whose storage driver differs from the profile fails"
+
+  copy
+  sed -i '/^ *CLOUD_OBJECT_CHECKSUM_ALGORITHM *= /d' "$tmp"/p/[!_]*/main.tf
+  expect fail "rule 16: a module map without the checksum algorithm fails"
+
+  copy
+  sed -i 's/^\( *CLOUD_STORAGE_DRIVER *= \).*$/\1"other.example.com"/' "$tmp"/p/[!_]*/main.tf
+  expect fail "rule 16: a module map whose storage driver differs from the profile fails"
+
+  copy
+  sed -i 's/^\( *CLOUD_STORAGE_DRIVER *= \)var\.storage_driver$/\1var.default_storage_class/' "$tmp"/p/[!_]*/main.tf
+  expect fail "rule 16: a module map whose storage driver is another input fails"
+
+  copy
+  sed -i 's/^\( *CLOUD_OBJECT_CHECKSUM_ALGORITHM *= \)""$/\1var.storage_driver/' "$tmp"/p/[!_]*/main.tf
+  expect fail "rule 16: a module map whose checksum algorithm is an input fails"
+
+  copy
+  sed -i '/^variable "storage_driver" {$/,/^}$/s/^\(  default *= \)null$/\1"other.example.com"/' "$tmp"/p/[!_]*/variables.tf
+  expect fail "rule 16: a storage driver input with a value of its own fails"
+
+  copy
+  sed -i 's/^variable "storage_driver" {$/variable "storage_driver_renamed" {/' "$tmp"/p/[!_]*/variables.tf
+  expect fail "rule 16: a storage driver input the module does not declare fails"
 
   [ "$failed" = 0 ] || { echo "provider-contract self-test: FAILED"; return 1; }
   echo "provider-contract self-test: ok"

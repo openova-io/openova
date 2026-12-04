@@ -45,8 +45,8 @@ ALLOW = re.compile(r"^infra/providers/[a-z0-9][a-z0-9-]*/|^clusters/_template/pr
 CHART_ALLOW = ("platform/hcloud-ccm/", "platform/hcloud-csi/", "platform/huawei-evs-csi/",
                "platform/cluster-autoscaler-hcloud/", "platform/velero-hcs/")
 KIT = "clusters/_template/bootstrap-kit/"
-LEGACY_FILES = (KIT + "34a-bp-velero-hcs.yaml", KIT + "50-cluster-autoscaler.yaml", KIT + "55-bp-hcloud-ccm.yaml",
-                KIT + "55a-bp-hcloud-csi.yaml", KIT + "55b-bp-huawei-evs-csi.yaml",
+LEGACY_FILES = (KIT + "34a-bp-velero-hcs.yaml", *(KIT + slot + part for slot in ("50-cluster-autoscaler", "55-bp-hcloud-ccm",
+                "55a-bp-hcloud-csi", "55b-bp-huawei-evs-csi") for part in (".yaml", "-source.yaml")),  # both parts of a split slot
                 ".github/workflows/infra-hetzner-tofu.yaml", ".github/workflows/infra-huawei-tofu.yaml",
                 ".github/workflows/preflight-crossplane-hcloud.yaml")
 LEGACY_DIRS = ("clusters/_template/infrastructure/hetzner/", "clusters/_template/infrastructure/providers/hetzner/",

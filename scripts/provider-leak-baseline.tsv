@@ -133,7 +133,6 @@ products/catalyst/bootstrap/api/internal/k8scache/kinds.go	4
 products/catalyst/bootstrap/api/internal/providers/all/all.go	2
 products/catalyst/bootstrap/api/internal/provisioner/adoption.go	2
 products/catalyst/bootstrap/api/internal/provisioner/provisioner.go	79
-products/catalyst/bootstrap/api/internal/provisioner/region_health.go	3
 products/catalyst/bootstrap/api/internal/store/store.go	7
 products/catalyst/bootstrap/ui/src/app/layouts/AuthLayout.tsx	1
 products/catalyst/bootstrap/ui/src/components/CrudModals/DeleteDeploymentModal.tsx	19

@@ -613,12 +613,13 @@ checks:
 - id: CLD-G01
   title: Provider pack and bootstrap kit Ready in every region
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: provider-pack and bootstrap-kit are Ready in every region; no release is suspended by a provider-named flag
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g01.go
   delivered_by: CLD-144
 - id: CLD-G02
   title: The provider-leak scanner exits 0

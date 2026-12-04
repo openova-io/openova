@@ -85,8 +85,6 @@ locals {
     SOVEREIGN_CNPG_STORAGE_CLASS       = var.default_storage_class
     HCLOUD_HR_SUSPEND                  = "true"
     HUAWEI_HR_SUSPEND                  = "true"
-    HCLOUD_CSI_ENABLED                 = "false"
-    EVS_CSI_ENABLED                    = "false"
     HUAWEI_VPC_ROUTES_ENABLED          = "false"
     CILIUM_LB_IPAM_ENABLED             = "true"
     CILIUM_LB_IPAM_CIDRS               = "${local.external_ip[r.code]}/32"
@@ -99,6 +97,13 @@ locals {
     CONSOLE_GATEWAY_HTTPS_PORT         = "8443"
     CONSOLE_GATEWAY_HTTP_PORT          = "8080"
     POWERDNS_DNSDIST_HOSTPORT          = "true"
+    # CLD-144: the neutral keys of profile.yaml. The storage driver
+    # (spec.storage.driver) is the input storage_driver, written from the
+    # profile beside default_storage_class (scripts/local-pack.sh); the
+    # checksum algorithm (spec.objectStorage.checksumAlgorithm) is a literal.
+    # TestProviderPacks holds both to the profile.
+    CLOUD_STORAGE_DRIVER            = var.storage_driver
+    CLOUD_OBJECT_CHECKSUM_ALGORITHM = ""
   } }
 
   # The two texts of the Flux bootstrap document that this module changes,

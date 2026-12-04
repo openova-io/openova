@@ -1,0 +1,14 @@
+# The overlay of the Huawei provider pack: the releases that only a Huawei
+# Sovereign runs. The Flux Kustomization provider-pack
+# (clusters/_template/root/base-primary/provider-pack.yaml) applies this
+# folder in every region. Each entry is the release part of a slot file of
+# the shared kit, named where it lies; the kit applies the source part of the
+# same slot on every cloud. An entry outside this folder builds because Flux
+# builds with the load option LoadRestrictionsNone (so does every script of
+# this repository that builds an overlay). cluster-classes/ beside this file
+# is not part of the overlay; overlay-check/ is the mark of an overlay (see
+# the component of provider-pack).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml

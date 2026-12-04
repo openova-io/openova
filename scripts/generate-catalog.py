@@ -271,11 +271,11 @@ def blueprints(root, errors, docs=None):
 
 
 def kit(root):
-    """The kit slots NN-<name>.yaml in install order; the id comes from the file name."""
+    """The kit slots NN-<name>.yaml in install order, not the source part NN-<name>-source.yaml of a split slot; the id comes from the file name."""
     base, out = os.path.join(root, KIT), []
     for name in sorted(os.listdir(base)):
         m = re.match(r"^(\d+)-(.+)\.yaml$", name)
-        if not m or name == "kustomization.yaml":
+        if not m or name == "kustomization.yaml" or name.endswith("-source.yaml"):
             continue
         slug = re.sub(r"^bp-", "", m.group(2))
         with open(os.path.join(base, name), encoding="utf-8") as f:

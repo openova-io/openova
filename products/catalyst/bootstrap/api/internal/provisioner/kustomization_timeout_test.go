@@ -261,6 +261,10 @@ func TestKustomizationTimeout_WaitTrueRetained(t *testing.T) {
 		// own clusters/<fqdn>/regions/<id> path. Nothing dependsOn it; Org
 		// Kustomizations it creates reconcile (and report) independently.
 		"sovereign-region-bootstrap": true,
+		// CLD-144 — the overlay of the provider pack. No shared slot depends on
+		// a release of the overlay, and its releases depend on shared ones, so
+		// a waiting Kustomization on either side would deadlock.
+		"provider-pack": true,
 	}
 	currentName := ""
 	prevNonComment := ""

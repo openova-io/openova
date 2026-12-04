@@ -188,7 +188,7 @@ def generate(root):
     unlisted = [name for name in on_disk if name not in registered]
     if unlisted:
         lines += [
-            "Flux never applies these files.",
+            "The kit does not apply these files. Flux applies none of them but the release part of a slot that one provider overlay lists (clusters/_template/providers/<pack>/kustomization.yaml): scripts/check-bootstrap-deps.sh fails a file listed nowhere.",
             "",
             "| File | HelmRelease |",
             "|---|---|",
