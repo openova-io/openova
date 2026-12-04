@@ -1,40 +1,46 @@
 // Package iacbootstrap gives every Organization its Gitea Org and its
-// robot user, the committer of the Organization's intent.
+// robot user, the committer of the Organization's intent, and gives the
+// Sovereign its fleet robot.
 //
 // Bootstrap is a three-step idempotent sequence that the
 // organization-controller runs on every Organization CR's reconcile:
 //
 //  1. Ensure Gitea Org `<slug>` exists (idempotent — 422 means already
 //     present).
-//  2. Ensure a robot user `<slug>-iac-bot` exists. It is the committer
-//     of the scope org-intent of the commit library
-//     (core/controllers/pkg/gitwrite, contract C4).
-//  3. Mint the robot's access token and persist it to the TokenStore,
-//     unless the store already holds one.
+//  2. Ensure a robot user `<slug>-iac-bot` exists with write access to
+//     `<slug>/catalyst-tenant`. It is the committer of the scope
+//     org-intent of the commit library (core/controllers/pkg/gitwrite,
+//     contract C4).
+//  3. Mint the robot's access token and persist it to the TokenStore
+//     under the robot's name, unless the store already holds one.
+//     Gitea mints the token of a user only for a caller signed in by
+//     Basic auth (the route /users/{username}/tokens refuses a token:
+//     a token cannot mint a token), so the robot mints its own token,
+//     signed in with the password this step gave it: a robot that
+//     needs a token is created anew, because Gitea never returns the
+//     password of an existing user.
+//
+// EnsureFleetRobot does steps 2 and 3 once per Sovereign for the robot
+// `catalyst-fleet-bot`, the committer of the scopes fleet-intent and
+// catalog, with write access to the fleet repository.
 //
 // No repository is created here. The per-Organization `iac` repository
-// of ADR-0009, its seeded tree, its pre-check workflow, the robot's
-// collaborator row on it and its branch protection are retired by
-// ADR-0021 (work package CTL-250): intent is a direct commit to
-// `<slug>/catalyst-tenant`. An `iac` repository that an earlier version
-// created is left in place, also when its Organization is deleted;
-// nothing reads it.
+// of ADR-0009, its seeded tree, its pre-check workflow and its branch
+// protection are retired by ADR-0021 (work package CTL-250): intent is
+// a direct commit to `<slug>/catalyst-tenant`. An `iac` repository that
+// an earlier version created is left in place, also when its
+// Organization is deleted; nothing reads it.
 //
 // Teardown runs on Organization tombstone and removes what Bootstrap
 // made for the robot, in this order:
 //
-//   - DeleteUserAccessToken <slug>-iac-bot
-//   - DeleteAdminUser <slug>-iac-bot (purge=true)
+//   - DeleteAdminUser <slug>-iac-bot (purge=true), which removes the
+//     robot's tokens with it
 //   - the TokenStore path
 //
 // (Gitea Org deletion is NOT performed here — Orgs may have legacy
 // repos under them and the operator's choice of "purge or keep" is
 // out-of-scope for the controller-driven path.)
-//
-// The robot-token rotation path is covered by RotateRobotToken — used
-// by the External-Secrets re-issuance loop (G117.3b / issue #2765) and
-// by the finalizer's pre-delete reset to prevent the token from
-// lingering in OpenBao after the user is gone.
 package iacbootstrap
 
 import (
@@ -52,8 +58,15 @@ import (
 // robot user's login name. Locked by ADR-0009 §Robot-account-scope.
 const RobotUserSuffix = "-iac-bot"
 
+// TenantRepoName is the repository of an Organization's intent,
+// `<slug>/catalyst-tenant`, on which its robot has write access.
+const TenantRepoName = "catalyst-tenant"
+
+// FleetRobot is the robot of the fleet repository's intent and of the
+// catalogue (gitwrite scopes fleet-intent and catalog).
+const FleetRobot = "catalyst-fleet-bot"
+
 // TokenName is the static name used for the robot's access token.
-// Locked so rotation can find + replace the same row.
 const TokenName = "iac-bot-token"
 
 // TokenScopes is the access-token permission scope set for the robot
@@ -64,38 +77,61 @@ const TokenName = "iac-bot-token"
 var TokenScopes = []string{"write:repository"}
 
 // GiteaClient is the narrow seam the bootstrap path uses. Production
-// wires `*gitea.Client`; tests inject a stub. Every method must return
-// a typed `gitea.Err*` sentinel on the find-or-create idempotency
-// paths so the Bootstrap orchestrator can absorb already-exists races.
+// wires Gitea (the site administrator's `*gitea.Client`); tests inject
+// a stub. Every method must return a typed `gitea.Err*` sentinel on the
+// find-or-create idempotency paths so the Bootstrap orchestrator can
+// absorb already-exists races.
 //
 // The interface is deliberately minimal — only the methods the
 // bootstrap pipeline directly calls. It has no repository or file
-// method: this package creates no repository and writes no file.
+// method: this package creates no repository and writes no file. It has
+// no token method either: Gitea refuses the administrator's token on
+// the token routes of a user, so a token is minted through AsUser.
 type GiteaClient interface {
 	EnsureOrg(ctx context.Context, slug, fullName, description, visibility string) (gitea.Org, error)
 
 	CreateAdminUser(ctx context.Context, username, email, password string) (gitea.AdminUser, error)
 	DeleteAdminUser(ctx context.Context, username string) error
+	AddCollaborator(ctx context.Context, org, repo, user, permission string) error
 
+	// AsUser returns a client of the same Gitea that signs in as
+	// username with password by Basic auth.
+	AsUser(username, password string) TokenMinter
+}
+
+// TokenMinter mints an access token of the user it signs in as.
+type TokenMinter interface {
 	CreateUserAccessToken(ctx context.Context, username, tokenName string, scopes []string) (gitea.AccessToken, error)
-	DeleteUserAccessToken(ctx context.Context, username, tokenName string) error
+}
+
+// Gitea is the GiteaClient of production: the client of the site
+// administrator's token, which creates and deletes the robot users and
+// gives them write access.
+type Gitea struct{ *gitea.Client }
+
+// AsUser returns a client of the same Gitea, through the same HTTP
+// client, that signs in as username with password: a gitea.Client
+// without a token sends Basic auth.
+func (g Gitea) AsUser(username, password string) TokenMinter {
+	c := gitea.NewWithHTTP(g.BaseURL, "", g.HTTP)
+	c.Username, c.Password = username, password
+	return c
 }
 
 // TokenStore is the narrow seam to the credential backend that persists
-// the robot-account token plaintext. ADR-0009 + G117.3b (#2765) wire
-// this to OpenBao via KV-v2 at path `kv/org/<org>/iac-bot-token`; tests
-// inject an in-memory map. The plaintext is held in memory only long
-// enough to hand off to the store.
+// a robot's token plaintext, keyed by the robot's login name. Production
+// wires OpenBaoStore (OpenBao, read back by catalyst-api at run time);
+// tests inject an in-memory map. The plaintext is held in memory only
+// long enough to hand off to the store.
 //
-// Has token returns true when the path already holds a plaintext token —
-// the bootstrap orchestrator skips the mint-and-store step in that case
-// (an existing OpenBao secret means a prior reconcile already minted a
-// token; over-writing would invalidate every cached External-Secrets
-// payload across the cluster).
+// HasToken returns true when the store already holds a token for the
+// robot — the orchestrator then skips the mint-and-store step (a prior
+// reconcile minted it; minting again would revoke the token catalyst-api
+// uses).
 type TokenStore interface {
-	HasToken(ctx context.Context, org string) (bool, error)
-	PutToken(ctx context.Context, org, plaintext string) error
-	DeleteToken(ctx context.Context, org string) error
+	HasToken(ctx context.Context, robot string) (bool, error)
+	PutToken(ctx context.Context, robot, plaintext string) error
+	DeleteToken(ctx context.Context, robot string) error
 }
 
 // Input is the per-Org bootstrap argument bundle.
@@ -136,9 +172,9 @@ type Result struct {
 // the only step that mutates state on the second-and-onward run — and
 // only because Gitea doesn't expose a "GetToken-with-plaintext"
 // operation; the store-side `HasToken` check short-circuits that path
-// when a token is already cached. The Result's AlreadyBootstrapped
-// field reflects whether the call minted a token (false) or was a
-// pure verify (true).
+// (and the re-creation of the robot it needs) when a token is already
+// cached. The Result's AlreadyBootstrapped field reflects whether the
+// call minted a token (false) or was a pure verify (true).
 //
 // Failure semantics: Bootstrap surfaces the FIRST step's error. The
 // caller is responsible for emitting a controller-runtime requeue —
@@ -149,8 +185,6 @@ func Bootstrap(ctx context.Context, c GiteaClient, store TokenStore, in Input) (
 		return Result{}, err
 	}
 
-	wrote := false
-
 	// Step 1: Gitea Org.
 	if _, err := c.EnsureOrg(ctx, in.Slug, in.DisplayName,
 		fmt.Sprintf("Catalyst Organization %s on Sovereign %s — managed by organization-controller", in.Slug, in.SovereignFQDN),
@@ -158,78 +192,78 @@ func Bootstrap(ctx context.Context, c GiteaClient, store TokenStore, in Input) (
 		return Result{}, fmt.Errorf("iacbootstrap: ensure org %q: %w", in.Slug, err)
 	}
 
-	// Step 2: per-Org robot user.
+	// Steps 2 and 3: the robot, its write access and its token.
 	robotUser := in.Slug + RobotUserSuffix
-	robotEmail := fmt.Sprintf("%s@gitea.%s", robotUser, in.SovereignFQDN)
-	if _, err := c.CreateAdminUser(ctx, robotUser, robotEmail, randomRobotPassword()); err != nil {
-		return Result{}, fmt.Errorf("iacbootstrap: create robot user %s: %w", robotUser, err)
-	}
-
-	// Step 3: mint + persist the robot's access token, IFF the store
-	// doesn't already hold one. The first-run path always writes a new
-	// token; subsequent runs short-circuit on the store check so we
-	// never overwrite a token External-Secrets is already publishing.
-	hasToken, err := store.HasToken(ctx, in.Slug)
+	wrote, err := ensureRobot(ctx, c, store, robotUser, in.SovereignFQDN, in.Slug, TenantRepoName)
 	if err != nil {
-		return Result{}, fmt.Errorf("iacbootstrap: check token store: %w", err)
+		return Result{}, err
 	}
-	if !hasToken {
-		tok, err := c.CreateUserAccessToken(ctx, robotUser, TokenName, TokenScopes)
-		switch {
-		case err == nil:
-			if err := store.PutToken(ctx, in.Slug, tok.Sha1); err != nil {
-				return Result{}, fmt.Errorf("iacbootstrap: persist token to store: %w", err)
-			}
-			wrote = true
-		case errors.Is(err, gitea.ErrAccessTokenExists):
-			// Token exists on Gitea but not in our store — most likely
-			// a prior reconcile minted it but the store-write failed.
-			// Rotate: delete the existing token, re-mint, re-store.
-			if derr := c.DeleteUserAccessToken(ctx, robotUser, TokenName); derr != nil {
-				return Result{}, fmt.Errorf("iacbootstrap: delete stale token: %w", derr)
-			}
-			tok, err := c.CreateUserAccessToken(ctx, robotUser, TokenName, TokenScopes)
-			if err != nil {
-				return Result{}, fmt.Errorf("iacbootstrap: re-mint token after stale delete: %w", err)
-			}
-			if err := store.PutToken(ctx, in.Slug, tok.Sha1); err != nil {
-				return Result{}, fmt.Errorf("iacbootstrap: persist token after re-mint: %w", err)
-			}
-			wrote = true
-		default:
-			return Result{}, fmt.Errorf("iacbootstrap: mint token for %s: %w", robotUser, err)
-		}
-	}
-
 	return Result{
 		RobotUsername:       robotUser,
 		AlreadyBootstrapped: !wrote,
 	}, nil
 }
 
-// RotateRobotToken deletes the existing token and mints a new one,
-// persisting the freshly-minted plaintext to the store. Used by the
-// External-Secrets re-issuance loop (G117.3b / issue #2765) when the
-// 90-day TTL elapses, and by the finalizer's pre-cleanup pass when an
-// Org tombstones (a deleted user's token is invalid but External-Secrets
-// continues serving the stale plaintext until the path is removed).
-func RotateRobotToken(ctx context.Context, c GiteaClient, store TokenStore, slug string) error {
-	robotUser := slug + RobotUserSuffix
-	if err := c.DeleteUserAccessToken(ctx, robotUser, TokenName); err != nil {
-		return fmt.Errorf("iacbootstrap.RotateRobotToken: delete existing: %w", err)
+// EnsureFleetRobot ensures the robot FleetRobot, its write access to the
+// fleet repository owner/repo and its token in the store. Idempotent, as
+// Bootstrap is.
+func EnsureFleetRobot(ctx context.Context, c GiteaClient, store TokenStore, sovereignFQDN, owner, repo string) error {
+	if sovereignFQDN == "" || owner == "" || repo == "" {
+		return errors.New("iacbootstrap: EnsureFleetRobot needs the Sovereign FQDN and the fleet repository")
 	}
-	tok, err := c.CreateUserAccessToken(ctx, robotUser, TokenName, TokenScopes)
-	if err != nil {
-		return fmt.Errorf("iacbootstrap.RotateRobotToken: re-mint: %w", err)
-	}
-	if err := store.PutToken(ctx, slug, tok.Sha1); err != nil {
-		return fmt.Errorf("iacbootstrap.RotateRobotToken: persist: %w", err)
-	}
-	return nil
+	_, err := ensureRobot(ctx, c, store, FleetRobot, sovereignFQDN, owner, repo)
+	return err
 }
 
-// Teardown reverses Bootstrap for the robot: the token, then the user,
-// then the OpenBao path. It deletes no repository (see the package doc).
+// ensureRobot creates the robot user, gives it write access to
+// owner/repo, and mints and stores its token unless the store holds one.
+// It reports whether it wrote a token.
+//
+// The robot mints its own token, signed in by Basic auth with the
+// password given here (see the package doc). Gitea never returns the
+// password of an existing user, so a robot that needs a token is first
+// deleted, with any token of it whose plaintext the store lacks, and
+// created again.
+func ensureRobot(ctx context.Context, c GiteaClient, store TokenStore, robotUser, sovereignFQDN, owner, repo string) (bool, error) {
+	// A token is minted only when the store holds none: a second mint
+	// would leave catalyst-api with a token of a deleted user.
+	hasToken, err := store.HasToken(ctx, robotUser)
+	if err != nil {
+		return false, fmt.Errorf("iacbootstrap: check token store: %w", err)
+	}
+	password, err := randomRobotPassword()
+	if err != nil {
+		return false, fmt.Errorf("iacbootstrap: password of robot user %s: %w", robotUser, err)
+	}
+	if !hasToken {
+		if err := c.DeleteAdminUser(ctx, robotUser); err != nil {
+			return false, fmt.Errorf("iacbootstrap: delete robot user %s to create it with a known password: %w", robotUser, err)
+		}
+	}
+	robotEmail := fmt.Sprintf("%s@gitea.%s", robotUser, sovereignFQDN)
+	if _, err := c.CreateAdminUser(ctx, robotUser, robotEmail, password); err != nil {
+		return false, fmt.Errorf("iacbootstrap: create robot user %s: %w", robotUser, err)
+	}
+	if err := c.AddCollaborator(ctx, owner, repo, robotUser, "write"); err != nil {
+		return false, fmt.Errorf("iacbootstrap: give %s write access to %s/%s: %w", robotUser, owner, repo, err)
+	}
+	if hasToken {
+		return false, nil
+	}
+	tok, err := c.AsUser(robotUser, password).CreateUserAccessToken(ctx, robotUser, TokenName, TokenScopes)
+	if err != nil {
+		return false, fmt.Errorf("iacbootstrap: mint token for %s, signed in as %s: %w", robotUser, robotUser, err)
+	}
+	if err := store.PutToken(ctx, robotUser, tok.Sha1); err != nil {
+		return false, fmt.Errorf("iacbootstrap: persist token to store: %w", err)
+	}
+	return true, nil
+}
+
+// Teardown reverses Bootstrap for the robot: the user, whose deletion
+// removes its tokens (Gitea refuses the administrator's token on the
+// token routes of a user), then the OpenBao path. It deletes no
+// repository (see the package doc).
 //
 // Idempotent: missing artifacts are absorbed as no-ops. Returns the
 // FIRST error encountered; the caller should requeue on non-nil since
@@ -240,31 +274,26 @@ func Teardown(ctx context.Context, c GiteaClient, store TokenStore, slug string)
 	}
 	robotUser := slug + RobotUserSuffix
 
-	if err := c.DeleteUserAccessToken(ctx, robotUser, TokenName); err != nil {
-		return fmt.Errorf("iacbootstrap.Teardown: delete token: %w", err)
-	}
 	if err := c.DeleteAdminUser(ctx, robotUser); err != nil {
 		return fmt.Errorf("iacbootstrap.Teardown: delete user: %w", err)
 	}
-	if err := store.DeleteToken(ctx, slug); err != nil {
+	if err := store.DeleteToken(ctx, robotUser); err != nil {
 		return fmt.Errorf("iacbootstrap.Teardown: delete store path: %w", err)
 	}
 	return nil
 }
 
 // randomRobotPassword returns a 32-character base64url string. The
-// robot never logs in with this password — it exists only because
-// Gitea's admin-create endpoint requires a non-empty value. Per
-// ADR-0009 §Robot-account-scope the robot is exclusively token-driven.
-func randomRobotPassword() string {
+// robot signs in with it once, to mint its token; it is kept nowhere,
+// and the robot commits with the token only (ADR-0009
+// §Robot-account-scope). A failed read of crypto/rand is an error, never
+// a fixed password.
+func randomRobotPassword() (string, error) {
 	buf := make([]byte, 24)
 	if _, err := rand.Read(buf); err != nil {
-		// Fall back to a deterministic but unique-per-pid value;
-		// crypto/rand failing on Linux is symptomatic of a deeper
-		// problem the caller should requeue on anyway.
-		return "fallback-disabled-robot-password-do-not-use"
+		return "", err
 	}
-	return base64.URLEncoding.EncodeToString(buf)
+	return base64.URLEncoding.EncodeToString(buf), nil
 }
 
 // validateInput rejects obviously-bad input shapes before any API call.

@@ -20,17 +20,22 @@ package controller
 
 import (
 	"context"
+	"fmt"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-logr/logr"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/iacbootstrap"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
@@ -114,23 +119,36 @@ func (f *fakeIacGitea) CreateAdminUser(_ context.Context, username, email, passw
 	return u, nil
 }
 
+// DeleteAdminUser deletes the user with its tokens, as Gitea does.
 func (f *fakeIacGitea) DeleteAdminUser(_ context.Context, username string) error {
 	f.record("DeleteAdminUser/" + username)
 	delete(f.users, username)
+	for k := range f.tokens {
+		if strings.HasPrefix(k, username+"/") {
+			delete(f.tokens, k)
+		}
+	}
 	return nil
 }
 
-func (f *fakeIacGitea) CreateUserAccessToken(_ context.Context, username, tokenName string, scopes []string) (gitea.AccessToken, error) {
-	f.record("CreateUserAccessToken/" + username + "/" + tokenName)
+// AsUser signs in as username; the token it mints belongs to that user.
+func (f *fakeIacGitea) AsUser(username, _ string) iacbootstrap.TokenMinter {
+	return fakeIacMinter{f: f, user: username}
+}
+
+type fakeIacMinter struct {
+	f    *fakeIacGitea
+	user string
+}
+
+func (m fakeIacMinter) CreateUserAccessToken(_ context.Context, username, tokenName string, scopes []string) (gitea.AccessToken, error) {
+	m.f.record("CreateUserAccessToken/" + username + "/" + tokenName + " as " + m.user)
+	if m.user != username {
+		return gitea.AccessToken{}, fmt.Errorf("signed in as %s, not %s", m.user, username)
+	}
 	t := gitea.AccessToken{Name: tokenName, Sha1: "plaintext-" + username, Scopes: scopes}
-	f.tokens[username+"/"+tokenName] = t
+	m.f.tokens[username+"/"+tokenName] = t
 	return t, nil
-}
-
-func (f *fakeIacGitea) DeleteUserAccessToken(_ context.Context, username, tokenName string) error {
-	f.record("DeleteUserAccessToken/" + username + "/" + tokenName)
-	delete(f.tokens, username+"/"+tokenName)
-	return nil
 }
 
 func (f *fakeIacGitea) AddCollaborator(_ context.Context, org, repo, user, permission string) error {
@@ -244,7 +262,7 @@ func TestReconcileIacBootstrap_ReadyState(t *testing.T) {
 			Slug:         "acme",
 			DisplayName:  "ACME Corp",
 			SovereignRef: "t01.omani.works",
-			Tier: "org",
+			Tier:         "org",
 			Kind:         "customer",
 		},
 	}
@@ -262,12 +280,15 @@ func TestReconcileIacBootstrap_ReadyState(t *testing.T) {
 		t.Errorf("robotUsername: got %q", got.RobotUsername)
 	}
 
-	// The orchestrator ensures the Gitea Org, the robot and its token,
-	// and makes no repository, file, collaborator or branch-protection call.
+	// The orchestrator ensures the Gitea Org, the robot, its write access
+	// to acme/catalyst-tenant and its token,
+	// and makes no repository, file or branch-protection call.
 	wantCalls := []string{
 		"EnsureOrg/acme",
+		"DeleteAdminUser/acme-iac-bot",
 		"CreateAdminUser/acme-iac-bot",
-		"CreateUserAccessToken/acme-iac-bot/iac-bot-token",
+		"AddCollaborator/acme/catalyst-tenant/acme-iac-bot",
+		"CreateUserAccessToken/acme-iac-bot/iac-bot-token as acme-iac-bot",
 	}
 	if strings.Join(gc.calls, " ") != strings.Join(wantCalls, " ") {
 		t.Errorf("Gitea calls:\n got  %v\n want %v", gc.calls, wantCalls)
@@ -275,9 +296,9 @@ func TestReconcileIacBootstrap_ReadyState(t *testing.T) {
 	if c := iacBootstrapCondition(got); c.Status != "True" || c.Message != "per-Org Gitea Org and robot acme-iac-bot bootstrapped" {
 		t.Errorf("condition: got status %q message %q", c.Status, c.Message)
 	}
-	// And the token landed in the store.
-	if _, ok := ts.values["acme"]; !ok {
-		t.Errorf("token store: expected acme key, got %v", ts.values)
+	// And the minted token landed in the store under the robot's name.
+	if len(ts.values) != 1 || ts.values["acme-iac-bot"] != "plaintext-acme-iac-bot" {
+		t.Errorf("token store: got %v, want only acme-iac-bot = plaintext-acme-iac-bot", ts.values)
 	}
 }
 
@@ -353,7 +374,7 @@ func TestTeardownIacBootstrap_HappyPath(t *testing.T) {
 		t.Fatalf("teardown: %v", err)
 	}
 	// Token store cleaned.
-	if _, ok := ts.values["acme"]; ok {
+	if _, ok := ts.values["acme-iac-bot"]; ok {
 		t.Errorf("token store should be empty after teardown, got %v", ts.values)
 	}
 }
@@ -396,5 +417,166 @@ func TestReconcile_AddsFinalizerThenRequeues(t *testing.T) {
 	}
 	if !containsFinalizer(got.Finalizers, IacBootstrapFinalizer) {
 		t.Errorf("expected finalizer added on first reconcile; got %v", got.Finalizers)
+	}
+}
+
+// TestReconcile_TeardownAfterARefusedLogin: an Organization is deleted while
+// OpenBao refuses the controller's login (here: no service-account token in
+// the pod). Each failed try keeps the finalizer (that the stored token stays
+// is the check of the store's tests, TestOpenBaoStore_DeleteTokenAfterARefusedLogin
+// and TestTeardown_AfterARefusedLogin: here the refusing store holds none), says
+// so in the status (state Failed, condition IacRepoBootstrapped False with
+// reason TeardownLoginRefused and the robot's name, the count of failed
+// tries and the time of the next one), and the tries back off: a reconcile
+// before that time calls neither Gitea nor OpenBao and is requeued at that
+// time, the waits are 30 s, 60 s and 120 s. Once the login works the next
+// due try removes the stored token and the finalizer, and the Organization
+// is gone.
+func TestReconcile_TeardownAfterARefusedLogin(t *testing.T) {
+	ctx := context.Background()
+	key := client.ObjectKey{Name: "acme"}
+	org := &orgapi.Organization{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme", Finalizers: []string{IacBootstrapFinalizer}},
+		Spec:       orgapi.OrganizationSpec{Slug: "acme", DisplayName: "ACME", SovereignRef: "t01.omani.works", Tier: "org"},
+	}
+	r, gc, ts := newIacBootstrapTestReconciler(t, org)
+	if _, err := iacbootstrap.Bootstrap(ctx, gc, ts, iacbootstrap.Input{Slug: "acme", DisplayName: "ACME", SovereignFQDN: "t01.omani.works"}); err != nil {
+		t.Fatalf("bootstrap precondition: %v", err)
+	}
+	gc.calls = nil
+	r.IacBootstrapTokens = iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
+		Addr: "http://127.0.0.1:1", Role: iacbootstrap.Role, TokenFile: filepath.Join(t.TempDir(), "absent"),
+	})
+	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	now := t0
+	r.Now = func() time.Time { return now }
+	var live orgapi.Organization
+	if err := r.Get(ctx, key, &live); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := r.Delete(ctx, &live); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	reconcile := func(label string, requeue time.Duration) orgapi.Organization {
+		t.Helper()
+		res, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key})
+		if err != nil {
+			t.Fatalf("%s: reconcile: %v", label, err)
+		}
+		if res.RequeueAfter != requeue {
+			t.Errorf("%s: requeue after %s, want %s (the time left until the next try)", label, res.RequeueAfter, requeue)
+		}
+		var got orgapi.Organization
+		if err := r.Get(ctx, key, &got); err != nil {
+			t.Fatalf("%s: get: %v", label, err)
+		}
+		if !containsFinalizer(got.Finalizers, IacBootstrapFinalizer) {
+			t.Fatalf("%s: finalizer removed after a refused login; finalizers %v", label, got.Finalizers)
+		}
+		return got
+	}
+	deletes := func() int {
+		n := 0
+		for _, c := range gc.calls {
+			if strings.HasPrefix(c, "Delete") {
+				n++
+			}
+		}
+		return n
+	}
+	for i, step := range []struct {
+		at      time.Duration // the time of the reconcile after t0
+		tries   int
+		next    time.Duration // the next try after t0
+		deletes int           // Gitea deletions so far, one per try
+	}{
+		{0, 1, 30 * time.Second, 1},
+		{10 * time.Second, 1, 30 * time.Second, 1},
+		{30 * time.Second, 2, 90 * time.Second, 2},
+		{89 * time.Second, 2, 90 * time.Second, 2},
+		{90 * time.Second, 3, 210 * time.Second, 3},
+	} {
+		now = t0.Add(step.at)
+		label := fmt.Sprintf("reconcile %d at t0+%s", i+1, step.at)
+		got := reconcile(label, step.next-step.at)
+		st := got.Status.IacBootstrap
+		wantNext := t0.Add(step.next).Format(time.RFC3339)
+		if st.State != "Failed" || st.RobotUsername != "acme-iac-bot" || st.TeardownTries != step.tries || st.NextTeardownTry != wantNext {
+			t.Errorf("%s: status.iacBootstrap = %+v, want state Failed, robot acme-iac-bot, %d tries, next try %s", label, st, step.tries, wantNext)
+		}
+		if !strings.Contains(st.LastError, "login refused") {
+			t.Errorf("%s: lastError %q does not name the refused login", label, st.LastError)
+		}
+		var cond *orgapi.Condition
+		for k := range got.Status.Conditions {
+			if got.Status.Conditions[k].Type == "IacRepoBootstrapped" {
+				cond = &got.Status.Conditions[k]
+			}
+		}
+		wantMsg := fmt.Sprintf("the teardown of acme-iac-bot failed %d times, the next try is at %s: ", step.tries, wantNext)
+		if cond == nil || cond.Status != "False" || cond.Reason != "TeardownLoginRefused" ||
+			!strings.HasPrefix(cond.Message, wantMsg) || !strings.Contains(cond.Message, "login refused") {
+			t.Errorf("%s: condition IacRepoBootstrapped = %+v, want False, reason TeardownLoginRefused, message starting %q", label, cond, wantMsg)
+		}
+		if n := deletes(); n != step.deletes {
+			t.Errorf("%s: %d Gitea deletions so far, want %d (calls %v)", label, n, step.deletes, gc.calls)
+		}
+	}
+
+	r.IacBootstrapTokens = ts
+	now = t0.Add(210 * time.Second)
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: key}); err != nil {
+		t.Fatalf("reconcile once the login works: %v", err)
+	}
+	if _, ok := ts.values["acme-iac-bot"]; ok {
+		t.Errorf("stored token still there after the teardown succeeded: %v", ts.values)
+	}
+	var gone orgapi.Organization
+	if err := r.Get(ctx, key, &gone); !apierrors.IsNotFound(err) {
+		t.Errorf("get after the teardown succeeded: %v (finalizers %v), want NotFound", err, gone.Finalizers)
+	}
+}
+
+// TestTeardownIacBootstrap_StatusNotWritten: a later failed try whose status
+// write fails leaves no time of a next try in the Organization, so the
+// requeue is 30 s, not the 1 s of the earlier, already past, time.
+func TestTeardownIacBootstrap_StatusNotWritten(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
+	org := &orgapi.Organization{
+		ObjectMeta: metav1.ObjectMeta{Name: "acme", Finalizers: []string{IacBootstrapFinalizer}},
+		Spec:       orgapi.OrganizationSpec{Slug: "acme", DisplayName: "ACME", SovereignRef: "t01.omani.works"},
+		Status: orgapi.OrganizationStatus{IacBootstrap: orgapi.IacBootstrapStatus{
+			State: "Failed", TeardownTries: 1, NextTeardownTry: t0.Add(-10 * time.Second).Format(time.RFC3339),
+		}},
+	}
+	r, _, _ := newIacBootstrapTestReconciler(t, org)
+	scheme := r.Scheme()
+	r.Client = fake.NewClientBuilder().WithScheme(scheme).WithObjects(org).WithStatusSubresource(&orgapi.Organization{}).
+		WithInterceptorFuncs(interceptor.Funcs{SubResourceUpdate: func(context.Context, client.Client, string, client.Object, ...client.SubResourceUpdateOption) error {
+			return fmt.Errorf("the status write failed")
+		}}).Build()
+	r.IacBootstrapTokens = iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
+		Addr: "http://127.0.0.1:1", Role: iacbootstrap.Role, TokenFile: filepath.Join(t.TempDir(), "absent"),
+	})
+	r.Now = func() time.Time { return t0 }
+
+	err := r.teardownIacBootstrap(ctx, org)
+	if err == nil || !strings.Contains(err.Error(), "the status was not written") {
+		t.Fatalf("teardown: %v, want the refused login and the failed status write", err)
+	}
+	if got := r.iacTeardownRequeue(org); got != teardownFirstWait {
+		t.Errorf("requeue after a status write that failed: %s, want %s", got, teardownFirstWait)
+	}
+}
+
+func TestTeardownWait(t *testing.T) {
+	for tries, want := range map[int]time.Duration{
+		1: 30 * time.Second, 2: time.Minute, 3: 2 * time.Minute, 4: 4 * time.Minute,
+		5: 8 * time.Minute, 6: 10 * time.Minute, 7: 10 * time.Minute, 1000: 10 * time.Minute,
+	} {
+		if got := teardownWait(tries); got != want {
+			t.Errorf("teardownWait(%d) = %s, want %s", tries, got, want)
+		}
 	}
 }

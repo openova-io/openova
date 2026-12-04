@@ -18,6 +18,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -249,15 +250,6 @@ func main() {
 	tenantConsoleLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_TENANT_CONSOLE_LB_IPV4"))
 	tenantPrimaryLBIPv4 := strings.TrimSpace(os.Getenv("CATALYST_OTECH_INGRESS_IPV4"))
 
-	// G117.3 W2.C3 — IaC repo bootstrap (ADR-0009).
-	// OpenBao seam for per-Org Gitea robot-token storage. Optional:
-	// when CATALYST_OPENBAO_ADDR is unset the bootstrap flow renders
-	// state=Disabled on the Organization status so the operator console
-	// shows a "feature not wired" badge rather than appearing to hang.
-	openbaoAddr := strings.TrimSpace(os.Getenv("CATALYST_OPENBAO_ADDR"))
-	openbaoToken := strings.TrimSpace(os.Getenv("CATALYST_OPENBAO_TOKEN"))
-	openbaoMount := envOr("CATALYST_OPENBAO_KV_MOUNT", "kv")
-
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
 		Metrics:                metricsserver.Options{BindAddress: metricsAddr},
@@ -297,25 +289,37 @@ func main() {
 		os.Exit(1)
 	}
 
-	// IaC bootstrap deps: reuse the same Gitea client (it already
-	// surfaces the admin-user / collaborator / branch-protection
-	// methods via core/controllers/pkg/gitea/admin_users.go) plus an
-	// OpenBao-backed token store when wired.
-	var (
-		iacGitea  iacbootstrap.GiteaClient
-		iacTokens iacbootstrap.TokenStore
-	)
-	if openbaoAddr != "" && openbaoToken != "" {
-		iacGitea = giteaClient
-		iacTokens = iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
-			Addr:      openbaoAddr,
-			Token:     openbaoToken,
-			MountPath: openbaoMount,
-		})
-		log.Info("iac-bootstrap: OpenBao seam wired",
-			"addr", openbaoAddr, "kv_mount", openbaoMount)
-	} else {
-		log.Info("iac-bootstrap: disabled (CATALYST_OPENBAO_ADDR/TOKEN unset)")
+	// Robot bootstrap: the same Gitea client, and the robot tokens in
+	// OpenBao, where catalyst-api reads them at run time. The store logs in
+	// with Kubernetes auth (role iacbootstrap.Role, the projected token of
+	// audience openbao); no OpenBao token is read from the environment.
+	iacTokens := iacbootstrap.NewOpenBaoStore(iacbootstrap.OpenBaoConfig{
+		Addr:      iacbootstrap.DefaultOpenBaoAddr,
+		Role:      iacbootstrap.Role,
+		TokenFile: iacbootstrap.TokenFile,
+	})
+	// The administrator's token creates the robots; each robot mints its
+	// own token by Basic auth (Gitea refuses a token on that route).
+	iacGitea := iacbootstrap.Gitea{Client: giteaClient}
+	// The fleet robot, on the leader: the fleet repository may not exist
+	// yet on a new Sovereign, so a failed try is logged and tried again.
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		for wait := 5 * time.Second; ; wait = min(2*wait, 5*time.Minute) {
+			err := iacbootstrap.EnsureFleetRobot(ctx, iacGitea, iacTokens, sovereignFQDN, sovereignRegionRepoOwner, sovereignRegionRepo)
+			if err == nil {
+				log.Info("fleet robot: user, write access and token in place", "robot", iacbootstrap.FleetRobot)
+				return nil
+			}
+			log.Error(err, "fleet robot: not in place; trying again", "robot", iacbootstrap.FleetRobot, "wait", wait.String())
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(wait):
+			}
+		}
+	})); err != nil {
+		log.Error(err, "fleet robot")
+		os.Exit(1)
 	}
 
 	// The commit library: every Git write of the reconciler and the intent

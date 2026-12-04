@@ -1,26 +1,28 @@
-// openbao_store.go — OpenBao KV-v2 backing for the iacbootstrap
-// TokenStore interface.
+// openbao_store.go — the OpenBao backing of the TokenStore interface.
 //
-// G117.3b (issue #2765) lands per-Org Gitea robot tokens in OpenBao at
-// the canonical path:
+// The Gitea token of a robot rests in OpenBao at
 //
-//	kv/org/<org>/iac-bot-token
+//	mounted/data/catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-<robot>/e1
 //
-// with field name `token`. External-Secrets renders that into a
-// Kubernetes Secret named `<org>-iac-bot-token` in the Org's namespace
-// per ADR-0009 §Robot-account-scope. catalyst-api reads the Secret
-// when opening PRs against the per-Org IaC repo.
+// field `token`: the path that bp-openbao gives the service account of
+// catalyst-api for the robot tokens it reads back at run time
+// (platform/openbao/chart/values.yaml, producers). catalyst-api reads it
+// with its policy workload (products/catalyst/bootstrap/api/internal/
+// intent/tokens.go). No Secret object holds the token.
 //
-// The implementation is a thin wrapper over the HTTP API:
+// The store logs in on every call with Kubernetes auth: role Role and the
+// pod's projected service-account token of audience openbao at TokenFile.
+// A producer role may create and update the value and read and delete its
+// metadata; it never reads a value, so HasToken reads the metadata:
 //
-//	GET  /v1/kv/data/org/<org>/iac-bot-token → has-token check
-//	POST /v1/kv/data/org/<org>/iac-bot-token → put / rotate
-//	DELETE /v1/kv/metadata/org/<org>/iac-bot-token → finalizer cleanup
+//	POST   /v1/auth/kubernetes/login   → a short-lived OpenBao token
+//	GET    /v1/mounted/metadata/<path> → has-token check
+//	POST   /v1/mounted/data/<path>     → put / rotate
+//	DELETE /v1/mounted/metadata/<path> → finalizer cleanup
 //
-// Per docs/INVIOLABLE-PRINCIPLES.md #10 the token plaintext is held in
-// memory only long enough to be wrapped into the JSON payload + handed
-// to the http.Client. No log statement emits the plaintext; the success
-// log carries only the path.
+// The token plaintext is held in memory only long enough to be wrapped
+// into the JSON payload and handed to the http.Client. No log statement
+// emits the plaintext.
 
 package iacbootstrap
 
@@ -31,95 +33,101 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"time"
 )
 
-// OpenBaoConfig is the minimal config the OpenBaoStore needs. Wired
-// from organization-controller cmd/main.go via env CATALYST_OPENBAO_ADDR
-// + CATALYST_OPENBAO_TOKEN — same convention as products/catalyst/
-// bootstrap/api/internal/openbao/client.go uses for catalyst-api.
+const (
+	// DefaultOpenBaoAddr is the in-cluster address of the OpenBao of the region.
+	DefaultOpenBaoAddr = "http://openbao.openbao.svc.cluster.local:8200"
+	// Role is the Kubernetes auth role of the organization-controller's
+	// producer identity: create and update below the robot-token path. It
+	// is the entry organization-controller of `producers` in
+	// platform/openbao/chart/values.yaml (TestRoleIsAProducerOfBpOpenbao).
+	Role = "producer-organization-controller"
+	// TokenFile is the projected service-account token of audience openbao that Role requires.
+	TokenFile = "/var/run/secrets/openova-token/token" //nolint:gosec // G101: a file path, not a credential
+)
+
+// ErrLoginRefused is the error of a call that has no producer identity at
+// OpenBao: the pod carries no service-account token at TokenFile, or the
+// login answers 400 (no such role) or 403 (the token is not bound to it).
+var ErrLoginRefused = errors.New("login refused")
+
+// RobotTokenPath is the path below the mount mounted/ of the token of one
+// robot. catalyst-api reads the same path.
+func RobotTokenPath(robot string) string {
+	return "catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-" + robot + "/e1"
+}
+
+// OpenBaoConfig is what the OpenBaoStore needs; every field but
+// HTTPClient is required. Production wires DefaultOpenBaoAddr, Role and
+// TokenFile (organization-controller cmd/main.go).
 type OpenBaoConfig struct {
-	// Addr is the OpenBao base address (e.g. https://openbao.openbao.svc:8200).
-	Addr string
-
-	// Token is the Vault-API auth token (typically a Kubernetes-auth
-	// role token; see bp-openbao chart for the role binding).
-	Token string
-
-	// MountPath is the KV-v2 mount. Defaults to "kv" — match the
-	// bp-openbao chart's `kv` mount name.
-	MountPath string
+	Addr      string // OpenBao base address
+	Role      string // Kubernetes auth role
+	TokenFile string // projected service-account token of audience openbao
 
 	// HTTPClient is optional; defaults to a 15s-timeout client.
 	HTTPClient *http.Client
 }
 
-// OpenBaoStore implements TokenStore backed by an OpenBao KV-v2 mount.
+// OpenBaoStore implements TokenStore backed by the KV-v2 mount mounted/.
 type OpenBaoStore struct {
 	cfg OpenBaoConfig
 }
 
-// NewOpenBaoStore returns a TokenStore that persists per-Org robot
-// tokens at `<mount>/data/org/<org>/iac-bot-token`. Pass an empty
-// MountPath to default to "kv".
+// NewOpenBaoStore returns a TokenStore that keeps each robot's token at
+// mounted/data/<RobotTokenPath(robot)>.
 func NewOpenBaoStore(cfg OpenBaoConfig) *OpenBaoStore {
-	if cfg.MountPath == "" {
-		cfg.MountPath = "kv"
-	}
 	if cfg.HTTPClient == nil {
 		cfg.HTTPClient = &http.Client{Timeout: 15 * time.Second}
 	}
 	return &OpenBaoStore{cfg: cfg}
 }
 
-func (s *OpenBaoStore) HasToken(ctx context.Context, org string) (bool, error) {
-	if err := s.validate(org); err != nil {
-		return false, err
-	}
-	resp, err := s.do(ctx, http.MethodGet, s.dataPath(org), nil)
+// HasToken reports whether the current version of the robot's path holds
+// a value that is neither deleted nor destroyed.
+func (s *OpenBaoStore) HasToken(ctx context.Context, robot string) (bool, error) {
+	resp, err := s.call(ctx, robot, http.MethodGet, "metadata", nil)
 	if err != nil {
 		return false, fmt.Errorf("openbao-store.HasToken: %w", err)
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		// Decode minimally to confirm the `data.data.token` is non-empty —
-		// External-Secrets won't render a Secret from a path that holds an
-		// empty value, so we report "no token" in that case and let the
-		// bootstrap re-mint.
 		var body struct {
 			Data struct {
-				Data map[string]string `json:"data"`
+				CurrentVersion int `json:"current_version"`
+				Versions       map[string]struct {
+					DeletionTime string `json:"deletion_time"`
+					Destroyed    bool   `json:"destroyed"`
+				} `json:"versions"`
 			} `json:"data"`
 		}
-		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
-		if err := json.Unmarshal(raw, &body); err != nil {
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body); err != nil {
 			return false, fmt.Errorf("openbao-store.HasToken: decode: %w", err)
 		}
-		return strings.TrimSpace(body.Data.Data["token"]) != "", nil
+		v, ok := body.Data.Versions[strconv.Itoa(body.Data.CurrentVersion)]
+		return ok && body.Data.CurrentVersion > 0 && v.DeletionTime == "" && !v.Destroyed, nil
 	case http.StatusNotFound:
 		return false, nil
 	default:
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
-		return false, fmt.Errorf("openbao-store.HasToken: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return false, fmt.Errorf("openbao-store.HasToken: %s", status(resp))
 	}
 }
 
-func (s *OpenBaoStore) PutToken(ctx context.Context, org, plaintext string) error {
-	if err := s.validate(org); err != nil {
-		return err
-	}
+// PutToken writes the robot's token as a new version of its path.
+func (s *OpenBaoStore) PutToken(ctx context.Context, robot, plaintext string) error {
 	if plaintext == "" {
 		return errors.New("openbao-store.PutToken: plaintext is empty")
 	}
-	payload := map[string]any{
-		"data": map[string]string{"token": plaintext},
-	}
-	body, _ := json.Marshal(payload)
-
-	resp, err := s.do(ctx, http.MethodPost, s.dataPath(org), body)
+	body, _ := json.Marshal(map[string]any{"data": map[string]string{"token": plaintext}})
+	resp, err := s.call(ctx, robot, http.MethodPost, "data", body)
 	if err != nil {
 		return fmt.Errorf("openbao-store.PutToken: %w", err)
 	}
@@ -127,18 +135,16 @@ func (s *OpenBaoStore) PutToken(ctx context.Context, org, plaintext string) erro
 	if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusNoContent {
 		return nil
 	}
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
-	return fmt.Errorf("openbao-store.PutToken: status %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	return fmt.Errorf("openbao-store.PutToken: %s", status(resp))
 }
 
-func (s *OpenBaoStore) DeleteToken(ctx context.Context, org string) error {
-	if err := s.validate(org); err != nil {
-		return err
-	}
-	// Delete via the metadata path so the version history is purged
-	// alongside the current value — finalizer semantics demand the path
-	// be gone, not soft-deleted.
-	resp, err := s.do(ctx, http.MethodDelete, s.metadataPath(org), nil)
+// DeleteToken removes every version and the metadata of the robot's path,
+// so the path is gone, not soft-deleted. An absent path is not an error.
+// A refused login is: the store cannot see whether a path rests there, so
+// the error wraps ErrLoginRefused and the caller keeps its finalizer until
+// the deletion is done.
+func (s *OpenBaoStore) DeleteToken(ctx context.Context, robot string) error {
+	resp, err := s.call(ctx, robot, http.MethodDelete, "metadata", nil)
 	if err != nil {
 		return fmt.Errorf("openbao-store.DeleteToken: %w", err)
 	}
@@ -147,47 +153,89 @@ func (s *OpenBaoStore) DeleteToken(ctx context.Context, org string) error {
 	case http.StatusOK, http.StatusNoContent, http.StatusNotFound:
 		return nil
 	default:
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
-		return fmt.Errorf("openbao-store.DeleteToken: status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return fmt.Errorf("openbao-store.DeleteToken: %s", status(resp))
 	}
 }
 
-func (s *OpenBaoStore) validate(org string) error {
-	if s.cfg.Addr == "" {
-		return errors.New("openbao-store: Addr is empty")
+// call logs in and sends one request to mounted/<kind>/<RobotTokenPath(robot)>.
+func (s *OpenBaoStore) call(ctx context.Context, robot, method, kind string, body []byte) (*http.Response, error) {
+	if !validRobot(robot) {
+		return nil, fmt.Errorf("robot name %q is not [a-z0-9-]+", robot)
 	}
-	if s.cfg.Token == "" {
-		return errors.New("openbao-store: Token is empty")
+	token, err := s.login(ctx)
+	if err != nil {
+		return nil, err
 	}
-	if org == "" {
-		return errors.New("openbao-store: org slug is empty")
-	}
-	return nil
-}
-
-func (s *OpenBaoStore) dataPath(org string) string {
-	return fmt.Sprintf("/v1/%s/data/org/%s/iac-bot-token",
-		strings.Trim(s.cfg.MountPath, "/"), org)
-}
-
-func (s *OpenBaoStore) metadataPath(org string) string {
-	return fmt.Sprintf("/v1/%s/metadata/org/%s/iac-bot-token",
-		strings.Trim(s.cfg.MountPath, "/"), org)
-}
-
-func (s *OpenBaoStore) do(ctx context.Context, method, path string, body []byte) (*http.Response, error) {
-	url := strings.TrimRight(s.cfg.Addr, "/") + path
-	var reqBody io.Reader
+	var rd io.Reader
 	if body != nil {
-		reqBody = bytes.NewReader(body)
+		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, url, reqBody)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.cfg.Addr, "/")+"/v1/mounted/"+kind+"/"+RobotTokenPath(robot), rd)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("X-Vault-Token", s.cfg.Token)
+	req.Header.Set("X-Vault-Token", token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	return s.cfg.HTTPClient.Do(req)
+}
+
+// login exchanges the projected service-account token for an OpenBao token.
+func (s *OpenBaoStore) login(ctx context.Context) (string, error) {
+	if s.cfg.Addr == "" || s.cfg.Role == "" || s.cfg.TokenFile == "" {
+		return "", errors.New("openbao-store: Addr, Role and TokenFile are required")
+	}
+	jwt, err := os.ReadFile(s.cfg.TokenFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("%w: no service-account token at %s", ErrLoginRefused, s.cfg.TokenFile)
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the service-account token: %w", err)
+	}
+	body, _ := json.Marshal(map[string]string{"role": s.cfg.Role, "jwt": strings.TrimSpace(string(jwt))})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(s.cfg.Addr, "/")+"/v1/auth/kubernetes/login", bytes.NewReader(body))
+	if err != nil {
+		return "", fmt.Errorf("build login request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := s.cfg.HTTPClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("login: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusForbidden {
+		return "", fmt.Errorf("%w: role %s: %s", ErrLoginRefused, s.cfg.Role, status(resp))
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("login as role %s: %s", s.cfg.Role, status(resp))
+	}
+	var out struct {
+		Auth struct {
+			ClientToken string `json:"client_token"`
+		} `json:"auth"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&out); err != nil || out.Auth.ClientToken == "" {
+		return "", fmt.Errorf("login as role %s: no client token in the answer", s.cfg.Role)
+	}
+	return out.Auth.ClientToken, nil
+}
+
+// status is the status code and the start of the body of an answer.
+func status(resp *http.Response) string {
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<14))
+	return fmt.Sprintf("status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+}
+
+// validRobot is the name grammar of a path of mounted/: [a-z0-9-]+.
+func validRobot(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' {
+			return false
+		}
+	}
+	return true
 }

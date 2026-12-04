@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -329,10 +331,12 @@ func TestEnvironmentIntentCommitsNoControlPlaneEnvironmentWithoutAProvider(t *te
 }
 
 // giteaCommits is a Gitea that has no file, takes every commit of
-// POST /repos/{owner}/{repo}/contents and records the files of each.
+// POST /repos/{owner}/{repo}/contents and records the files of each, and
+// the token each file was committed with (its Authorization header).
 type giteaCommits struct {
 	mu    sync.Mutex
 	files map[string][]byte
+	auth  map[string]string
 }
 
 func (g *giteaCommits) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -348,6 +352,9 @@ func (g *giteaCommits) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		for _, f := range req.Files {
 			b, _ := base64.StdEncoding.DecodeString(f.ContentBase64)
 			g.files[f.Path] = b
+			if g.auth != nil {
+				g.auth[f.Path] = r.Header.Get("Authorization")
+			}
 		}
 		g.mu.Unlock()
 		rw.WriteHeader(http.StatusCreated)
@@ -372,16 +379,26 @@ func (g *giteaCommits) file(path string) []byte {
 // the Application routes: once the informers of Organizations and
 // Environments of this Sovereign's cluster have synced, it commits the
 // control-plane Environment to the fleet repository, with the provider of
-// CLOUD_PROVIDER.
+// CLOUD_PROVIDER, as the fleet robot with that robot's token read from
+// OpenBao (CTL-126).
 func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
-	g := &giteaCommits{files: map[string][]byte{}}
+	g := &giteaCommits{files: map[string][]byte{}, auth: map[string]string{}}
 	srv := httptest.NewServer(g)
 	t.Cleanup(srv.Close)
+	bao := httptest.NewServer(http.HandlerFunc(fleetRobotBao))
+	t.Cleanup(bao.Close)
+	saToken := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(saToken, []byte("sa-jwt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prior := robotTokenFile
+	robotTokenFile = saToken
+	t.Cleanup(func() { robotTokenFile = prior })
 	controlPlaneEnv(t, `[{"cloudRegion":"fsn1"}]`, "hetzner")
 	for k, v := range map[string]string{
 		"CATALYST_SELF_DEPLOYMENT_ID": "",
 		"CATALYST_GITEA_URL":          srv.URL,
-		"CATALYST_GITEA_TOKEN":        "token-of-the-test",
+		"CATALYST_OPENBAO_ADDR":       bao.URL,
 		"CATALYST_INTENT_SYNC_WAIT":   "",
 		"CATALYST_DEPLOYMENTS_DIR":    t.TempDir(),
 	} {
@@ -426,4 +443,32 @@ func TestSetK8sCacheStartsTheEnvironmentWriter(t *testing.T) {
 	if got := regionProviders(t, g.file(path)); !reflect.DeepEqual(got, []interface{}{"hetzner"}) {
 		t.Fatalf("the committed control-plane Environment has the providers %v; want [hetzner] (CLOUD_PROVIDER)", got)
 	}
+	g.mu.Lock()
+	auth := g.auth[path]
+	g.mu.Unlock()
+	if auth != "token fleet-robot-token" {
+		t.Fatalf("the control-plane Environment is committed with Authorization %q; want the fleet robot's token from OpenBao", auth)
+	}
+}
+
+// fleetRobotBao is an OpenBao that gives the service account of catalyst-api
+// (role workload, service-account token sa-jwt) the token of the fleet robot
+// at the path intent.RobotTokenPath names, and nothing else.
+func fleetRobotBao(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodPost && r.URL.Path == "/v1/auth/kubernetes/login" {
+		var in struct{ Role, JWT string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		if in.Role != intent.RobotTokenRole || in.JWT != "sa-jwt" {
+			http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]any{"client_token": "s.read", "lease_duration": 900}})
+		return
+	}
+	if r.Method != http.MethodGet || r.Header.Get("X-Vault-Token") != "s.read" ||
+		r.URL.Path != "/v1/mounted/data/"+intent.RobotTokenPath(gitwrite.FleetIntent("t1.omani.works").Robot) {
+		http.Error(w, `{"errors":["permission denied"]}`, http.StatusForbidden)
+		return
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"data": map[string]string{"token": "fleet-robot-token"}}})
 }

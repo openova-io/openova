@@ -343,6 +343,23 @@ spec:
             capabilities:
               drop: ["ALL"]
             readOnlyRootFilesystem: true
+          # CTL-126: the OpenBao store of the robot tokens logs in with
+          # Kubernetes auth as role producer-organization-controller with
+          # this pod's own token of audience openbao, read from the file
+          # /var/run/secrets/openova-token/token (TokenFile in
+          # core/controllers/organization/internal/iacbootstrap/openbao_store.go).
+          volumeMounts:
+            - name: openbao-token
+              mountPath: /var/run/secrets/openova-token
+              readOnly: true
+      volumes:
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: openbao
+                  expirationSeconds: 3600
+                  path: token
       {{- with .Values.controllers.organization.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

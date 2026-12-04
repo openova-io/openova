@@ -564,7 +564,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if containsFinalizer(org.Finalizers, IacBootstrapFinalizer) {
 			if err := r.teardownIacBootstrap(ctx, &org); err != nil {
 				log.Error(err, "iac-bootstrap teardown")
-				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+				return ctrl.Result{RequeueAfter: r.iacTeardownRequeue(&org)}, nil
 			}
 			if removeIacBootstrapFinalizer(&org) {
 				if uerr := r.Update(ctx, &org); uerr != nil {

@@ -434,6 +434,13 @@ type IacBootstrapStatus struct {
 	// Truncated to 1024 chars so the CR fits comfortably under the
 	// 1MiB etcd cap even with thousands of consecutive failures.
 	LastError string `json:"lastError,omitempty"`
+
+	// TeardownTries counts the failed tries of the robot's teardown while
+	// the Organization is deleted, and NextTeardownTry (RFC 3339, UTC) is
+	// the earliest time of the next try: the wait doubles from 30 seconds
+	// up to 10 minutes. Both are empty while no teardown has failed.
+	TeardownTries   int    `json:"teardownTries,omitempty"`
+	NextTeardownTry string `json:"nextTeardownTry,omitempty"`
 }
 
 // VClusterStatus surfaces vCluster reconciliation state.

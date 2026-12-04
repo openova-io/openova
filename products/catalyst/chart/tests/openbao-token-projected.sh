@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# bp-catalyst-platform — the two pods that keep the robot tokens carry their own
+# service-account token of audience openbao (CTL-126).
+#
+# The Gitea token of each robot rests in OpenBao. The organization-controller
+# writes it: its store logs in with Kubernetes auth as role
+# producer-organization-controller (TokenFile of
+# core/controllers/organization/internal/iacbootstrap/openbao_store.go).
+# catalyst-api reads it before each commit of package intent: it logs in as role
+# workload (RobotTokenFile of products/catalyst/bootstrap/api/internal/intent/tokens.go).
+# Both read the pod's projected token from /var/run/secrets/openova-token/token;
+# without that file every login is refused, no robot token is stored or read,
+# and every commit of package intent fails.
+#
+# Cases, for each of the two pods, on the Helm render with the default values:
+#   1. the constant of the Go source is /var/run/secrets/openova-token/token;
+#   2. the Deployment has the container (found by name, so an absent Deployment
+#      or container is a failure);
+#   3. its volume openbao-token is a projected volume with exactly one source, a
+#      serviceAccountToken of audience openbao, path token, 3600 seconds;
+#   4. the container mounts openbao-token read-only, and the mount directory
+#      joined with the token's path is the constant of case 1.
+# And for the identity each login is bound to:
+#   5. bp-openbao (platform/openbao/chart/values.yaml, producers) has exactly
+#      one entry whose role, producer-<name>, is the Role of openbao_store.go,
+#      and it binds the service account and namespace of the rendered
+#      organization-controller Deployment;
+#   6. the robot token path of tokens.go lies below <ns>/sa/<sa>/ of the
+#      rendered catalyst-api Deployment: policy workload reads only the pod's
+#      own subtree mounted/data/<ns>/sa/<sa>/*.
+# On the chart before CTL-126 cases 3 and 4 fail for both pods; without the
+# producer entry case 5 fails.
+#
+# Runs under helm and yq as installed by blueprint-release.yaml (yq v4.44.3):
+# plain index access and select only, no slices and no `//` alternative.
+#
+# Usage: bash tests/openbao-token-projected.sh [CHART_DIR]
+
+set -euo pipefail
+
+CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+HELM="${HELM_BIN:-helm}"
+# The chart depends on platform/secrets-lib (SEC-216): build it into charts/ before the first render.
+"$HELM" dependency build --skip-refresh "$CHART_DIR" > /dev/null
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+REPO="$CHART_DIR/../../.."
+WANT_FILE="/var/run/secrets/openova-token/token"
+fail=0
+
+expect() { # label got want
+  if [ "$2" = "$3" ]; then
+    echo "  PASS $1 = $3"
+  else
+    echo "FAIL: $1 = '$2', want '$3'" >&2
+    fail=1
+  fi
+}
+
+"$HELM" template t "$CHART_DIR" --namespace catalyst-system > "$TMP/render.yaml"
+
+# check DEPLOYMENT CONTAINER GO_SOURCE CONSTANT
+check() {
+  local deployment="$1" container="$2" source="$3" constant="$4" token_file mount_path
+  echo "[openbao-token] $deployment"
+  token_file="$(sed -n "s/^[[:space:]]*$constant = \"\\([^\"]*\\)\".*\$/\\1/p" "$REPO/$source")"
+  expect "$deployment: $constant in $source" "$token_file" "$WANT_FILE"
+  yq "select(.kind == \"Deployment\" and .metadata.name == \"$deployment\") | .spec.template.spec" "$TMP/render.yaml" > "$TMP/pod.yaml"
+  expect "$deployment: containers named $container" "$(yq "[.containers[] | select(.name == \"$container\")] | length" "$TMP/pod.yaml")" "1"
+  expect "$deployment: volumes named openbao-token" "$(yq '[.volumes[] | select(.name == "openbao-token")] | length' "$TMP/pod.yaml")" "1"
+  yq '.volumes[] | select(.name == "openbao-token")' "$TMP/pod.yaml" > "$TMP/volume.yaml"
+  expect "$deployment: openbao-token keys" "$(yq 'keys | .[]' "$TMP/volume.yaml" | sort | tr '\n' ' ')" "name projected "
+  expect "$deployment: openbao-token sources" "$(yq '.projected.sources | length' "$TMP/volume.yaml")" "1"
+  expect "$deployment: openbao-token source keys" "$(yq '.projected.sources[0] | keys | .[]' "$TMP/volume.yaml" | tr '\n' ' ')" "serviceAccountToken "
+  expect "$deployment: serviceAccountToken.audience" "$(yq '.projected.sources[0].serviceAccountToken.audience' "$TMP/volume.yaml")" "openbao"
+  expect "$deployment: serviceAccountToken.path" "$(yq '.projected.sources[0].serviceAccountToken.path' "$TMP/volume.yaml")" "token"
+  expect "$deployment: serviceAccountToken.expirationSeconds" "$(yq '.projected.sources[0].serviceAccountToken.expirationSeconds' "$TMP/volume.yaml")" "3600"
+  yq ".containers[] | select(.name == \"$container\") | .volumeMounts[] | select(.name == \"openbao-token\")" "$TMP/pod.yaml" > "$TMP/mount.yaml"
+  mount_path="$(yq '.mountPath' "$TMP/mount.yaml")"
+  expect "$deployment: $container mount openbao-token readOnly" "$(yq '.readOnly' "$TMP/mount.yaml")" "true"
+  expect "$deployment: mountPath/path = $constant" "$mount_path/$(yq '.projected.sources[0].serviceAccountToken.path' "$TMP/volume.yaml")" "$token_file"
+}
+
+check catalyst-organization-controller controller core/controllers/organization/internal/iacbootstrap/openbao_store.go TokenFile
+check catalyst-api catalyst-api products/catalyst/bootstrap/api/internal/intent/tokens.go RobotTokenFile
+
+# identity DEPLOYMENT -> "<namespace> <service account>" of the render. A
+# Deployment that names no namespace lands in the release namespace, the
+# targetNamespace of the kit (clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml).
+identity() {
+  local ns
+  yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\")" "$TMP/render.yaml" > "$TMP/identity.yaml"
+  ns="$(yq '.metadata.namespace' "$TMP/identity.yaml")"
+  if [ "$ns" = null ]; then ns=catalyst-system; fi
+  printf '%s %s\n' "$ns" "$(yq '.spec.template.spec.serviceAccountName' "$TMP/identity.yaml")"
+}
+
+echo "[openbao-token] identities"
+role="$(sed -n 's/^[[:space:]]*Role = "\([^"]*\)".*$/\1/p' "$REPO/core/controllers/organization/internal/iacbootstrap/openbao_store.go")"
+expect "Role in openbao_store.go" "$role" "producer-organization-controller"
+yq ".producers[] | select(\"producer-\" + .name == \"$role\")" "$REPO/platform/openbao/chart/values.yaml" > "$TMP/producer.yaml"
+expect "bp-openbao producers entries of role $role" "$(yq '[.producers[] | select("producer-" + .name == "'"$role"'")] | length' "$REPO/platform/openbao/chart/values.yaml")" "1"
+expect "bp-openbao $role binds the organization-controller's identity" "$(yq '.namespace + " " + .serviceAccount' "$TMP/producer.yaml")" "$(identity catalyst-organization-controller)"
+reader="$(sed -n 's/^[[:space:]]*return "\([^/"]*\)\/sa\/\([^/"]*\)\/gitea-robot-" + robot + "\/e1"$/\1 \2/p' "$REPO/products/catalyst/bootstrap/api/internal/intent/tokens.go")"
+expect "robot token path of tokens.go lies below the catalyst-api pod's own <ns>/sa/<sa>/" "$reader" "$(identity catalyst-api)"
+
+if [ "$fail" -ne 0 ]; then
+  echo "FAIL: openbao-token-projected" >&2
+  exit 1
+fi
+echo "PASS: openbao-token-projected"
