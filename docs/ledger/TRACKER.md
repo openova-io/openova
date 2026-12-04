@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T10:00:04Z` |
+| Last refreshed | `2026-12-04T10:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
 | [#9269](https://github.com/openova-io/openova/issues/9269) | CMP-081 ComplianceDecision: kind, admission rule, routes, effect on findings | Other |
 | [#9277](https://github.com/openova-io/openova/issues/9277) | SEC-249 The mail chart's TLS comes from the host's cert-manager | Other |
 | [#9284](https://github.com/openova-io/openova/issues/9284) | NET-224 API without the tier gate | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9624](https://github.com/openova-io/openova/issues/9624) | NET-325 Public entry on a managed cluster: a load balancer on host ports, no Nod | Other |
 | [#9634](https://github.com/openova-io/openova/issues/9634) | CMP-101 Runtime detections by push: side-car to NATS, consumer, view | Other |
 | [#9639](https://github.com/openova-io/openova/issues/9639) | FND-065 A workflow started by hand signs every pinned image and chart with the r | Other |
+| [#9642](https://github.com/openova-io/openova/issues/9642) | CLD-171 State in the bucket, encrypted; ProviderConfig cloud | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T10:08 | [#9641](https://github.com/openova-io/openova/pull/9641) | #7087 | docs(ledger): plan update |
 | 2026-12-04T09:30 | [#9638](https://github.com/openova-io/openova/pull/9638) | #7087 | docs(ledger): plan update |
 | 2026-12-04T09:16 | [#9637](https://github.com/openova-io/openova/pull/9637) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:48 | [#9636](https://github.com/openova-io/openova/pull/9636) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T01:36 | [#9605](https://github.com/openova-io/openova/pull/9605) | #7087 | docs(ledger): plan update |
 | 2026-12-04T01:31 | [#9602](https://github.com/openova-io/openova/pull/9602) | #7087 | docs(ledger): plan update |
 | 2026-12-04T02:30 | [#9601](https://github.com/openova-io/openova/pull/9601) | #9598 | test(console): browser specifications of the Machines page;  |
-| 2026-12-04T02:35 | [#9600](https://github.com/openova-io/openova/pull/9600) | #5823 | fix(console): two unit tests of the sovereign-admin console  |
 
 ---
 
