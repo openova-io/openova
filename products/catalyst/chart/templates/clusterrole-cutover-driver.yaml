@@ -432,9 +432,9 @@ rules:
     resources: ["machines", "machinesources", "machineruns"]
     verbs: ["get", "list", "watch"]
 
-  # Applications are read only (CTL-178): stage applications of the intent
-  # lock is deny, Git owns every Application and Flux writes it. An install,
-  # an edit or a delete commits to Git (intent/applications.go, CTL-162).
+  # Read only (CTL-178): stage applications of the intent lock is deny. An
+  # Organization's Application changes only by a commit to Git (CTL-162); the
+  # API's in-cluster edit and delete of the platform's own Applications fail.
   - apiGroups: ["apps.openova.io"]
     resources: ["applications"]
     verbs: ["get", "list", "watch"]

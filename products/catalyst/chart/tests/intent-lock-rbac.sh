@@ -15,13 +15,15 @@
 #      lookup on a cluster finds the Gitea admin Secret (its Roles name
 #      Secrets only).
 #   2. The kinds at deny are read from the rendered bindings of the lock whose
-#      actions hold Deny; there is at least one.
+#      actions hold Deny; they are exactly the kinds of the stages that
+#      values.yaml sets to deny (intentLock.resources of each).
 #   3. No Role or ClusterRole grants create, delete, deletecollection or * on
 #      a kind at deny; a wildcard group or resource matches every kind.
 #   4. No role bound to the service account of Deployment catalyst-api grants
 #      update or patch on a kind at deny either. Another role may keep them:
 #      the lock admits a write that leaves spec unchanged, and the application
-#      controller adds and removes its finalizer with an update.
+#      controller adds and removes its finalizer with an update. Every role
+#      bound to that account is rendered by the chart, so its rules are judged.
 #
 # Usage: bash tests/intent-lock-rbac.sh [CHART_DIR]
 set -euo pipefail
@@ -101,6 +103,9 @@ echo "[intent-lock-rbac] case 2: the kinds at deny, from the rendered bindings"
 yq e -N 'select(.kind == "ValidatingAdmissionPolicyBinding") | select(.spec.validationActions[] == "Deny") | .spec.matchResources.resourceRules[] | .apiGroups[] as $g | .resources[] | $g + "|" + .' "$TMP/all.yaml" > "$TMP/kinds.txt"
 sort -u -o "$TMP/deny.txt" "$TMP/kinds.txt"
 [ -s "$TMP/deny.txt" ] || fail "no binding of the lock carries Deny"
+yq e -N '.intentLock as $l | $l.stages | to_entries | .[] | select(.value == "deny") | .key as $s | $l.resources[$s][] | .apiGroup as $g | .resources[] | $g + "|" + .' values.yaml | sort -u > "$TMP/want.txt"
+[ -s "$TMP/want.txt" ] || fail "values.yaml sets no stage with a kind to deny"
+cmp -s "$TMP/want.txt" "$TMP/deny.txt" || fail "the bindings at Deny match $(tr '\n' ' ' < "$TMP/deny.txt")but the stages at deny in values.yaml name $(tr '\n' ' ' < "$TMP/want.txt")"
 echo "  PASS ($(tr '\n' ' ' < "$TMP/deny.txt"))"
 
 echo "[intent-lock-rbac] cases 3 and 4: no role writes a kind at deny beyond what the lock admits"
@@ -111,6 +116,9 @@ awk -F'|' -v sa="$SA" '$1 == sa { print $2 "|" $3 }' "$TMP/bound.txt" > "$TMP/ap
 [ -s "$TMP/api.txt" ] || fail "no role is bound to the service account $SA"
 yq e -N 'select(.kind == "ClusterRole" or .kind == "Role") | .kind as $k | .metadata.name as $n | .rules[] | .verbs[] as $v | .apiGroups[] as $g | .resources[] | $k + "|" + $n + "|" + $g + "|" + . + "|" + $v' "$TMP/all.yaml" > "$TMP/rules.txt"
 [ -s "$TMP/rules.txt" ] || fail "the render holds no rule of a Role or a ClusterRole"
+yq e -N 'select(.kind == "ClusterRole" or .kind == "Role") | .kind + "|" + .metadata.name' "$TMP/all.yaml" > "$TMP/roles.txt"
+out="$(awk 'FILENAME == ARGV[1] { have[$0] = 1; next } !($0 in have) { print "the account of the API is bound to " $0 ", a role the chart does not render, so its rules cannot be judged" }' "$TMP/roles.txt" "$TMP/api.txt")"
+[ -z "$out" ] || fail "$out"
 out="$(judge "$TMP/deny.txt" "$TMP/api.txt" "$TMP/rules.txt")"
 [ -z "$out" ] || fail "$out"
 echo "  PASS ($(cut -d'|' -f1,2 "$TMP/rules.txt" | sort -u | wc -l) roles; the account of the API is $SA)"
