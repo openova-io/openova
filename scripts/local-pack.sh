@@ -56,7 +56,12 @@
 #            cloud-init-complete; waits until every HelmRelease of the kit core is Ready (CORE
 #            below in every region, and the console release CONSOLE_RELEASE in the primary
 #            region) and the Deployment catalyst-system/catalyst-api of the primary region is
-#            available. With two regions it then connects their mesh the way the parent does
+#            available. For a kit that holds the DNS front with its host port 53 (resolver_plan:
+#            the hand-over kit; not the pack's own kit), the machines get the host's upstream name
+#            servers in place of Docker's resolver before any machine is created, or up stops
+#            there when the host has none; after the kit core it waits for the front on every
+#            node and for an answer of every machine's resolver (resolve_judge).
+#            With two regions it then connects their mesh the way the parent does
 #            after phase 1 (AutoEstablishClusterMesh in
 #            products/catalyst/bootstrap/api/internal/handler/clustermesh.go), which never runs
 #            here because the pack has no parent. The mesh API server of each region runs
@@ -166,6 +171,11 @@
 # the step Checkout of conformance-local.yaml makes since it names a ref. Unset or empty (act's
 # --env NAME without a value), the file is MIRROR. up --mirror <file> replaces both (mirror_file).
 # up logs which file the machines got.
+# LOCAL_PACK_UPSTREAM_DNS, when set and not empty, names the host's upstream name servers
+# (addresses separated by spaces or commas) instead of /run/systemd/resolve/resolv.conf or
+# /etc/resolv.conf of the host (host_upstreams). up reads them only for a kit that holds the DNS
+# front with its host port 53 (resolver_plan): every machine then resolves through them, not
+# through Docker's 127.0.0.11, whose port 53 the front takes.
 # LOCAL_PACK_DIR defaults to $RUNNER_TEMP/local-pack (CI) or /tmp/local-pack. Requires bash,
 # python3 with PyYAML, docker with BuildKit (buildx), timeout, tofu, kubectl, yq (v4), curl and go;
 # charts needs kubectl and yq; --self-test needs bash, timeout, python3, kubectl (its kustomize)
@@ -232,6 +242,27 @@ PREVIOUS_TAIL=150
 # What a Cilium agent says of its peer clusters: "<cluster name>=<true|false>;" per peer. The
 # same read as Command of products/catalyst/bootstrap/api/internal/meshagents/meshagents.go.
 MESH_STATUS='jsonpath={range .cluster-mesh.clusters[*]}{.name}={.ready};{end}'
+# up: the DNS front of the kit. When the kit holds FRONT_RELEASE and the pack sets
+# FRONT_HOSTPORT_KEY to "true" (local.pack_substitutes of infra/providers/local/main.tf), its
+# DaemonSet FRONT_DAEMONSET binds host port 53 on every node, and Cilium then sends a machine's
+# query to any loopback address on port 53 to it: Docker's resolver 127.0.0.11 too, the one every
+# machine has (local.machine_resolver_step of the module says why). For such a kit, and only for
+# it, up gives the machines the host's own upstream name servers (resolver_plan, the module input
+# machine_nameservers), stops before any machine is created when the host has none, and once the
+# kit core is Ready and the front has a Ready Pod on every node (it is Ready before its Pods are,
+# install.disableWait of slot 11; at most FRONT_LIMIT seconds later: bp-powerdns took 4 minutes
+# more than the core in region-b of the hand-over scenario) asks every machine to resolve a name
+# (resolve_lines, at most RESOLVE_ATTEMPTS times; resolve_judge). For any other kit none of this
+# happens and the machines' first boot is unchanged.
+FRONT_RELEASE=bp-powerdns
+FRONT_HOSTPORT_KEY=POWERDNS_DNSDIST_HOSTPORT
+FRONT_DAEMONSET=powerdns/dnsdist
+FRONT_LIMIT=900
+RESOLVE_ATTEMPTS=3
+# The host's name servers (host_upstreams): systemd-resolved's list of its upstream servers where
+# it runs, otherwise the host's resolver file. LOCAL_PACK_UPSTREAM_DNS overrides both.
+RESOLVED_CONF=/run/systemd/resolve/resolv.conf
+HOST_RESOLV_CONF=/etc/resolv.conf
 # Body of /etc/rancher/k3s/registries.yaml on every machine. docker.io goes through the
 # public mirror.gcr.io. The kit's charts pin images to harbor.openova.io/proxy-*; those go to
 # the upstream registries, and to harbor.openova.io itself only when every endpoint fails
@@ -348,6 +379,108 @@ pack_prefix() {
 # core_for <region code> <primary code>: the releases that must be Ready in that region.
 core_for() {
   if [ "$1" = "$2" ]; then echo "$CORE $CONSOLE_RELEASE"; else echo "$CORE"; fi
+}
+
+# servers_filter: reads addresses, separated by newlines, spaces, tabs or commas, and prints the
+# ones a machine can use as its name servers, one per line, in order: IPv4 (the pack's network
+# has no IPv6), not on loopback (127.0.0.0/8, where the DNS front takes port 53) and not
+# 0.0.0.0, each once, at most three (the resolver reads no more).
+servers_filter() {
+  tr ', \t' '\n' | awk '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ && !/^127\./ && $0 != "0.0.0.0" && !seen[$0]++ && n < 3 {print; n++}'
+}
+
+# host_upstreams <systemd-resolved's file> <the host's resolver file>: the host's own upstream
+# name servers (servers_filter): LOCAL_PACK_UPSTREAM_DNS when it is set and not empty; else, where
+# systemd-resolved runs (its file exists), the nameserver lines of that file, never its stub; else
+# those of the host's resolver file. Never a machine's file: Docker's resolver in a machine
+# forwards to what the host's resolver file names, which on a host with systemd-resolved is the
+# stub 127.0.0.53 again ("# ExtServers: [host(127.0.0.53)]" on the runner, Docker 29).
+host_upstreams() {
+  if [ -n "${LOCAL_PACK_UPSTREAM_DNS:-}" ]; then
+    printf '%s\n' "$LOCAL_PACK_UPSTREAM_DNS" | servers_filter
+  elif [ -f "$1" ]; then
+    awk '$1 == "nameserver" {print $2}' "$1" | servers_filter
+  else
+    awk '$1 == "nameserver" {print $2}' "$2" 2> /dev/null | servers_filter
+  fi
+}
+
+# front_held <kit plan> <main.tf of the module>: exit 0 when the kit holds the DNS front with its
+# host port: the plan (kit-plan.tsv, one line per release of the kit) has a line of FRONT_RELEASE,
+# and the module sets FRONT_HOSTPORT_KEY to "true" among the pack's substitutes.
+front_held() {
+  awk -F'\t' -v r="$FRONT_RELEASE" '$1 == r {f = 1} END {exit !f}' "$1" || return 1
+  [ "$(awk -v k="$FRONT_HOSTPORT_KEY" '$1 == k && $2 == "=" {gsub(/"/, "", $3); print $3; exit}' "$2")" = true ]
+}
+
+# resolver_plan <kit plan> <main.tf of the module> <systemd-resolved's file> <the host's resolver
+# file>: the name servers up gives the machines. For a kit without the DNS front and its host
+# port (front_held): nothing, exit 0; the machines keep Docker's resolver and their first boot is
+# unchanged. For a kit with it: the host's upstream name servers on one line, separated by
+# spaces (host_upstreams), exit 0; or, when the host has none outside loopback, one sentence and
+# exit 1, and up stops before any machine is created.
+resolver_plan() {
+  local s
+  front_held "$1" "$2" || return 0
+  s=$(host_upstreams "$3" "$4" | tr '\n' ' ')
+  s=${s% }
+  if [ -z "$s" ]; then
+    echo "the kit holds the DNS front $FRONT_RELEASE, which takes port 53 of every loopback address on each machine, and this host names no upstream name server outside loopback (in $3, or in $4 where systemd-resolved does not run): set LOCAL_PACK_UPSTREAM_DNS to the addresses of the name servers the machines are to use"
+    return 1
+  fi
+  echo "$s"
+}
+
+# resolver_inputs <module inputs> <servers>: sets the module input machine_nameservers to the
+# servers (one line, separated by spaces), in place, keeping the file's mode.
+resolver_inputs() {
+  ( umask 077; NS="$2" yq -p json -o json '.machine_nameservers = (strenv(NS) | split(" "))' "$1" > "$1.next" ) || return 1
+  cat "$1.next" > "$1" && rm -f "$1.next"
+}
+
+# ptr_name <IPv4 address>: the reverse name of the address.
+ptr_name() { awk -F. '{print $4 "." $3 "." $2 "." $1 ".in-addr.arpa"}' <<< "$1"; }
+
+# dig_answer: reads what dig printed and prints "<status>\t<server>": the status of the first
+# answer (";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: ...") and the server that gave
+# it (";; SERVER: 8.8.4.4#53(8.8.4.4) (UDP)"); "-" for each that is not there (no answer came).
+dig_answer() {
+  awk '/^;; ->>HEADER<<- / && s == "" && match($0, /status: [A-Z]+/) {s = substr($0, RSTART + 8, RLENGTH - 8)}
+       /^;; SERVER: / && v == "" {v = $3; sub(/#.*/, "", v)}
+       END {printf "%s\t%s\n", (s == "" ? "-" : s), (v == "" ? "-" : v)}'
+}
+
+# resolve_judge <name> <number of machines>: reads lines "<machine>\t<the status of the answer
+# its resolver gave for the name, or ->\t<the server that answered, or ->" (resolve_lines) and
+# prints one sentence for each machine whose resolver did not answer: no status, or one other
+# than NOERROR and NXDOMAIN (a name without a record is an answer); and one when the lines are
+# not one per machine of the pack. It judges what the resolver did, never its address. Exit 1
+# when it prints.
+resolve_judge() {
+  local name=$1 want=$2 m st sv got=0 bad=0
+  while IFS=$'\t' read -r m st sv; do
+    [ -n "$m" ] || continue
+    got=$((got + 1))
+    case "$st" in
+      NOERROR | NXDOMAIN) ;;
+      *)
+        echo "$m did not resolve $name through its resolver while the DNS front holds port 53 (answer ${st:--} from ${sv:--}): every pull, download and call by name from that machine fails"
+        bad=1 ;;
+    esac
+  done
+  if ! [[ "$want" =~ ^[1-9][0-9]*$ ]] || [ "$got" != "$want" ]; then
+    echo "the resolver of $got machine(s) was judged, of the ${want:-unknown number of} machine(s) of the pack"
+    bad=1
+  fi
+  return "$bad"
+}
+
+# front_judge "<desiredNumberScheduled> <numberReady>": exit 0 when the DaemonSet of the DNS front
+# is to run on at least one node and has a Ready Pod on each.
+front_judge() {
+  local d r
+  read -r d r <<< "$1"
+  [[ "$d" =~ ^[1-9][0-9]*$ ]] && [ "$r" = "$d" ]
 }
 
 # core_judge <releases>: reads `kubectl get helmrelease -A -o json` on stdin; prints one line
@@ -1174,6 +1307,49 @@ api_judge() {
 
 kin() { local m=$1; shift; docker exec -i "$m" kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml --request-timeout=20s "$@"; }
 
+# resolve_lines <address> <machine>...: on every machine named, the reverse name of the address
+# asked with dig through the machine's own resolver, the servers of its /etc/resolv.conf, as every
+# process of the machine asks them (dig never reads /etc/hosts; at most RESOLVE_ATTEMPTS tries, 20
+# seconds each), as the lines resolve_judge reads (dig_answer).
+resolve_lines() {
+  local ip=$1 m n st sv
+  shift
+  for m in "$@"; do
+    for (( n = 1; n <= RESOLVE_ATTEMPTS; n++ )); do
+      IFS=$'\t' read -r st sv < <(docker exec "$m" timeout 20 dig +time=5 +tries=1 -x "$ip" 2> /dev/null | dig_answer)
+      case "$st" in NOERROR | NXDOMAIN) break ;; esac
+      [ "$n" = "$RESOLVE_ATTEMPTS" ] || sleep 5
+    done
+    printf '%s\t%s\t%s\n' "$m" "$st" "$sv"
+  done
+}
+
+# front_wait <module inputs> <region code>...: waits until the DaemonSet FRONT_DAEMONSET has a
+# Ready Pod on every node of every region (front_judge); dies after FRONT_LIMIT seconds.
+front_wait() {
+  local vars=$1 code m s t0 all waiting
+  shift
+  local -A ready=()
+  t0=$(date +%s)
+  while :; do
+    all=yes waiting=
+    for code in "$@"; do
+      [ -z "${ready[$code]:-}" ] || continue
+      m=$(machine "$vars" "$code")
+      s=$(kin "$m" -n "${FRONT_DAEMONSET%/*}" get daemonset "${FRONT_DAEMONSET#*/}" -o jsonpath='{.status.desiredNumberScheduled} {.status.numberReady}' 2> /dev/null || true)
+      if front_judge "$s"; then
+        ready[$code]=1
+        log "$code: the DNS front $FRONT_DAEMONSET has a Ready Pod on each of its $(cut -d ' ' -f 1 <<< "$s") node(s) after $(( $(date +%s) - t0 ))s"
+      else
+        all=no waiting="$waiting $code (desired and Ready: ${s:-no DaemonSet})"
+      fi
+    done
+    [ "$all" = yes ] && return 0
+    [ $(( $(date +%s) - t0 )) -lt "$FRONT_LIMIT" ] || die "the DNS front $FRONT_DAEMONSET of the kit's $FRONT_RELEASE was not Ready on every node within ${FRONT_LIMIT}s of the kit core:$waiting"
+    sleep 15
+  done
+}
+
 # tofu_run <command> <argument>...: tofu in the module, its working data under LOCAL_PACK_DIR.
 tofu_run() {
   local sub=$1
@@ -1612,6 +1788,10 @@ cmd_up() {
   awk -F'\t' '$8 == "tree"' "$DIR/kit-plan.tsv" > "$DIR/tree-charts.tsv"
   plan_report "$changed" < "$DIR/kit-plan.tsv" > "$DIR/kit-charts.txt"
   cat "$DIR/kit-charts.txt"
+  # The machines' resolver (resolver_plan): for a kit with the DNS front and its host port, the
+  # host's own upstream name servers; a host without one stops up here, before any machine exists.
+  local upstream
+  upstream=$(resolver_plan "$DIR/kit-plan.tsv" "$MODULE/main.tf" "$RESOLVED_CONF" "$HOST_RESOLV_CONF") || die "$upstream"
   # The image of the tree runs only under the console chart of the tree (api_console).
   local console
   if [ "$api_origin" = tree ] && ! console=$(api_console < "$DIR/kit-plan.tsv"); then
@@ -1650,6 +1830,12 @@ cmd_up() {
   if [ -n "$varsfile" ]; then
     vars_override "$vars" "$varsfile" || die "--variables $varsfile: a line is not KEY=VALUE of a key the fixture's variables hold"
     log "variables: $(grep -c '^[A-Z]' "$varsfile") keys set from $varsfile"
+  fi
+  if [ -n "$upstream" ]; then
+    resolver_inputs "$vars" "$upstream" || die "the host's name servers could not be written into the module inputs $vars"
+    log "machines: the kit holds the DNS front $FRONT_RELEASE with host port 53, so each resolves through the host's upstream name servers $upstream, written into its /etc/resolv.conf before k3s starts"
+  else
+    log "machines: the kit holds no DNS front with host port 53 ($FRONT_RELEASE): they keep Docker's resolver"
   fi
   local codes
   mapfile -t codes < <(region_codes "$vars")
@@ -1756,6 +1942,24 @@ cmd_up() {
     sleep 15
   done
   log "kit core Ready in every region after $(( $(date +%s) - t0 ))s"
+  # A kit with the DNS front and its host port: once the front runs on every node, every machine
+  # resolves a name through its own resolver (resolve_judge). The name is the reverse name of the
+  # first of the host's name servers the machines were given: only that server has to answer it,
+  # and an answer that the name has no record counts, so it holds in a run whose machines reach
+  # nothing on the internet but those servers.
+  if [ -n "$upstream" ]; then
+    front_wait "$vars" "${codes[@]}"
+    local mlist resolved ptr
+    local -a mach
+    if ! mlist=$(machines "$vars") || [ -z "$mlist" ]; then die "the machines of the pack cannot be named"; fi
+    mapfile -t mach <<< "$mlist"
+    ptr=$(ptr_name "${upstream%% *}")
+    if ! resolved=$(resolve_lines "${upstream%% *}" "${mach[@]}" | resolve_judge "$ptr" "${#mach[@]}"); then
+      printf '%s\n' "$resolved" >&2
+      die "$(head -n 1 <<< "$resolved")"
+    fi
+    log "each of the ${#mach[@]} machines resolves $ptr through its own resolver while the DNS front holds port 53"
+  fi
   if [ -s "$DIR/tree-charts.tsv" ]; then
     tree_summary "${codes[@]}"
     for code in "${codes[@]}"; do log "$code: kit charts of the tree: $(tr '\n' ';' < "$DIR/tree/$code.txt")"; done
@@ -2022,6 +2226,7 @@ self_test() {
   # The runner gives every step of the job its registry file; the cases judge the pack's own one
   # and set LOCAL_PACK_REGISTRY_MIRROR themselves where they need it.
   unset LOCAL_PACK_REGISTRY_MIRROR
+  unset LOCAL_PACK_UPSTREAM_DNS
 
   write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/v2.json" 0123456789abcdef wp/X
   expect 0 "tfvars: two regions, one worker in the primary only, the pack's values" python3 -c '
@@ -3243,6 +3448,93 @@ SH
   aa_run() { after_apply "bash $(printf '%q' "$t/a b/hook.sh") attach" net0 "m 1" m2 && [ "$(cat "$t/a b/args")" = "attach|net0|m 1|m2|" ]; }
   expect 0 "after_apply: the command runs from a path that holds a space, with the network and every machine as its arguments" aa_run
   expect 1 "after_apply: a command that fails fails" after_apply false net0 m1
+  # The machines' resolver for a kit with the DNS front (resolver_plan), on the files read on the
+  # repository's runner (Docker 29.10.1, no daemon.json, systemd-resolved running): the host's
+  # resolver file is the stub, systemd-resolved's own file lists the upstream servers, and a machine
+  # on the pack's network gets Docker's embedded resolver, which forwards to the stub again.
+  local rs="$t/rs"
+  mkdir -p "$rs"
+  printf '%s\n' '# This is /run/systemd/resolve/stub-resolv.conf managed by man:systemd-resolved(8).' '# Do not edit.' \
+    'nameserver 127.0.0.53' 'options edns0 trust-ad' 'search openstacklocal' > "$rs/host-stub"
+  printf '%s\n' '# This is /run/systemd/resolve/resolv.conf managed by man:systemd-resolved(8).' '# Do not edit.' '' \
+    'nameserver 8.8.4.4' 'nameserver 1.1.1.1' 'nameserver 8.8.8.8' \
+    '# Too many DNS servers configured, the following entries may be ignored.' \
+    'nameserver 8.8.8.8' 'nameserver 114.114.114.114' 'search openstacklocal' > "$rs/host-resolved"
+  printf '%s\n' '# Generated by Docker Engine.' '# This file can be edited; Docker Engine will not make further changes once it' \
+    '# has been modified.' '' 'nameserver 127.0.0.11' 'search openstacklocal' 'options edns0 trust-ad ndots:0' '' \
+    "# Based on host file: '/etc/resolv.conf' (internal resolver)" '# ExtServers: [host(127.0.0.53)]' '# Overrides: []' \
+    '# Option ndots from: internal' > "$rs/machine-docker"
+  sed 's/host(127\.0\.0\.53)/host(8.8.4.4)/' "$rs/machine-docker" > "$rs/docker-ext"
+  printf 'nameserver 10.0.0.2\nnameserver 127.0.0.1\n' > "$rs/host-plain"
+  expect 0 "servers_filter: IPv4 outside loopback and 0.0.0.0, in order, each once, at most three" \
+    test "$(printf '8.8.4.4 1.1.1.1,127.0.0.53\n::1\t8.8.4.4 0.0.0.0 10.0.0.2 9.9.9.9\n' | servers_filter | tr '\n' ' ')" = "8.8.4.4 1.1.1.1 10.0.0.2 "
+  expect 0 "host_upstreams: where systemd-resolved runs, its upstream servers, not the stub of the host's resolver file" \
+    test "$(host_upstreams "$rs/host-resolved" "$rs/host-stub" | tr '\n' ' ')" = "8.8.4.4 1.1.1.1 8.8.8.8 "
+  expect 0 "host_upstreams: a host whose only server is the stub, without systemd-resolved's file, has none" \
+    test -z "$(host_upstreams "$rs/none" "$rs/host-stub")"
+  expect 0 "host_upstreams: Docker's file of a machine gives none (127.0.0.11, and its ExtServers forward to the stub)" \
+    test -z "$(host_upstreams "$rs/none" "$rs/machine-docker")"
+  expect 0 "host_upstreams: the comment ExtServers is never a source, also when it names a server outside loopback" \
+    test -z "$(host_upstreams "$rs/none" "$rs/docker-ext")"
+  expect 0 "host_upstreams: without systemd-resolved, the servers of the host's resolver file outside loopback" \
+    test "$(host_upstreams "$rs/none" "$rs/host-plain")" = 10.0.0.2
+  expect 0 "host_upstreams: LOCAL_PACK_UPSTREAM_DNS overrides both files" \
+    test "$(LOCAL_PACK_UPSTREAM_DNS="10.1.2.3,10.1.2.4" host_upstreams "$rs/host-resolved" "$rs/host-stub" | tr '\n' ' ')" = "10.1.2.3 10.1.2.4 "
+  printf 'bp-cilium\tkube-system\nbp-powerdns\tpowerdns\n' > "$rs/plan-front"
+  printf 'bp-cilium\tkube-system\nbp-powerdns-extra\tpowerdns\n' > "$rs/plan-none"
+  sed 's/^\( *POWERDNS_DNSDIST_HOSTPORT *= *\)"true"/\1"false"/' "$MODULE/main.tf" > "$rs/main-off.tf"
+  expect 0 "front_held: the module sets the host port of the DNS front (POWERDNS_DNSDIST_HOSTPORT true)" front_held "$rs/plan-front" "$MODULE/main.tf"
+  expect 1 "front_held: a kit without bp-powerdns holds no front" front_held "$rs/plan-none" "$MODULE/main.tf"
+  expect 1 "front_held: a front without its host port is no front that takes port 53" front_held "$rs/plan-front" "$rs/main-off.tf"
+  rp_none() { local o; o=$(resolver_plan "$rs/plan-none" "$MODULE/main.tf" "$1" "$2") && [ -z "$o" ]; }
+  expect 0 "resolver_plan: a kit without the DNS front changes nothing, on a host with only loopback (no refusal)" rp_none "$rs/none" "$rs/host-stub"
+  expect 0 "resolver_plan: a kit without the DNS front changes nothing, on a host with upstream servers (no rewrite)" rp_none "$rs/host-resolved" "$rs/host-stub"
+  rp_off() { local o; o=$(resolver_plan "$rs/plan-front" "$rs/main-off.tf" "$rs/none" "$rs/host-stub") && [ -z "$o" ]; }
+  expect 0 "resolver_plan: bp-powerdns without its host port changes nothing" rp_off
+  expect 0 "resolver_plan: a kit with the DNS front gives the machines the host's upstream servers" \
+    test "$(resolver_plan "$rs/plan-front" "$MODULE/main.tf" "$rs/host-resolved" "$rs/host-stub")" = "8.8.4.4 1.1.1.1 8.8.8.8"
+  rp_refused() { local o; ! o=$(resolver_plan "$rs/plan-front" "$MODULE/main.tf" "$rs/none" "$rs/host-stub") \
+    && [ "$(grep -c . <<< "$o")" = 1 ] && grep -q -F 'the kit holds the DNS front bp-powerdns, which takes port 53 of every loopback address on each machine, and this host names no upstream name server outside loopback' <<< "$o"; }
+  expect 0 "resolver_plan: a kit with the DNS front on a host with only loopback is refused with one sentence" rp_refused
+  rp_pack() { local o; o=$(resolver_plan "$t/pk-plan" "$MODULE/main.tf" "$rs/none" "$rs/host-stub") && [ -z "$o" ]; }
+  expect 0 "resolver_plan: the pack's own kit (the ordinary install and the mesh test) holds no DNS front: nothing changes" rp_pack
+  expect 0 "resolver_plan: the hand-over kit holds the DNS front: the host's upstream servers" \
+    test "$(resolver_plan "$t/ho-plan" "$MODULE/main.tf" "$rs/host-resolved" "$rs/host-stub")" = "8.8.4.4 1.1.1.1 8.8.8.8"
+  write_tfvars "$FIXTURES/two-region.tfvars.json" "$rs/v.json" 0123456789abcdef wp/X
+  expect 0 "resolver_inputs: without it the module inputs hold no machine_nameservers (the first boot of a kit without the front)" \
+    test "$(yq -p json 'has("machine_nameservers")' "$rs/v.json")" = false
+  expect 0 "resolver_inputs: the servers become the module input machine_nameservers" resolver_inputs "$rs/v.json" "8.8.4.4 1.1.1.1"
+  expect 0 "resolver_inputs: ... as a list, the file keeping mode 600" \
+    test "$(yq -p json -o json -I 0 '.machine_nameservers' "$rs/v.json")|$(stat -c %a "$rs/v.json")" = '["8.8.4.4","1.1.1.1"]|600'
+  # The readiness of up for such a kit: every machine's resolver answers a name (dig_answer, resolve_judge).
+  printf '%s\n' '' '; <<>> DiG 9.18.39-0ubuntu0.24.04.2-Ubuntu <<>> +time +tries -x 8.8.4.4' ';; global options: +cmd' ';; Got answer:' \
+    ';; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 54147' ';; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1' '' \
+    ';; ANSWER SECTION:' '4.4.8.8.in-addr.arpa.	77931	IN	PTR	dns.google.' '' ';; Query time: 8 msec' \
+    ';; SERVER: 8.8.4.4#53(8.8.4.4) (UDP)' ';; MSG SIZE  rcvd: 73' > "$rs/dig-ok"
+  printf '%s\n' ';; communications error to 127.0.0.11#53: timed out' '' '; <<>> DiG 9.18.39 <<>> +time +tries -x 8.8.4.4' \
+    ';; global options: +cmd' ';; no servers could be reached' > "$rs/dig-none"
+  expect 0 "dig_answer: an answer gives its status and the server that gave it" test "$(dig_answer < "$rs/dig-ok")" = $'NOERROR\t8.8.4.4'
+  expect 0 "dig_answer: no answer gives - and -" test "$(dig_answer < "$rs/dig-none")" = $'-\t-'
+  expect 0 "ptr_name: the reverse name of an address" test "$(ptr_name 8.8.4.4)" = 4.4.8.8.in-addr.arpa
+  printf 'm-cp1\tNOERROR\t8.8.4.4\nm-w1\tNXDOMAIN\t10.0.0.2\n' > "$rs/rj-ok"
+  expect 0 "resolve_judge: every machine's resolver answers (a name without a record is an answer)" resolve_judge n.arpa 2 < "$rs/rj-ok"
+  printf 'm-cp1\tNOERROR\t8.8.4.4\nm-w1\tNOERROR\t127.0.0.11\n' > "$rs/rj-loop"
+  expect 0 "resolve_judge: it judges the answer, never the resolver's address (an answer from 127.0.0.11 passes)" resolve_judge n.arpa 2 < "$rs/rj-loop"
+  printf 'm-cp1\tNOERROR\t8.8.4.4\nm-w1\t-\t-\n' > "$rs/rj-none"
+  rj_none() { ! resolve_judge 4.4.8.8.in-addr.arpa 2 < "$rs/rj-none" > "$rs/rj-out" \
+    && [ "$(cat "$rs/rj-out")" = "m-w1 did not resolve 4.4.8.8.in-addr.arpa through its resolver while the DNS front holds port 53 (answer - from -): every pull, download and call by name from that machine fails" ]; }
+  expect 0 "resolve_judge: a machine whose resolver gives no answer fails up with one sentence that names it, whatever its address" rj_none
+  printf 'm-cp1\tREFUSED\t127.0.0.11\n' > "$rs/rj-refused"
+  expect 1 "resolve_judge: an answer that refuses the query is no answer" resolve_judge n.arpa 1 < "$rs/rj-refused"
+  printf 'm-cp1\tSERVFAIL\t8.8.4.4\n' > "$rs/rj-servfail"
+  expect 1 "resolve_judge: a failed answer is no answer" resolve_judge n.arpa 1 < "$rs/rj-servfail"
+  expect 1 "resolve_judge: fewer lines than machines fails" resolve_judge n.arpa 3 < "$rs/rj-ok"
+  expect 1 "resolve_judge: no line at all fails" resolve_judge n.arpa 2 < /dev/null
+  expect 1 "resolve_judge: an unknown number of machines fails" resolve_judge n.arpa "" < "$rs/rj-ok"
+  expect 0 "front_judge: a Ready Pod on each of 2 nodes" front_judge "2 2"
+  expect 1 "front_judge: one of 2 Pods not Ready" front_judge "2 1"
+  expect 1 "front_judge: a DaemonSet scheduled on no node" front_judge "0 0"
+  expect 1 "front_judge: no DaemonSet" front_judge ""
 
   echo "self-test: $n cases, $fail failed"
   [ "$fail" = 0 ]

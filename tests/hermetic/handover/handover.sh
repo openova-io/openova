@@ -39,7 +39,11 @@
 #            the node registry mirror fixtures/registries.yaml, which sends every pull of a machine
 #            to the fixture parent, with no other endpoint. Right after the apply, up calls
 #            `handover.sh attach <network> <machine>...`: the registry joins the pack's network under
-#            the name PARENT_HOST and every machine gets the fixture CA at PARENT_CA_ON_MACHINE.
+#            the name PARENT_HOST, and every machine gets the fixture CA at PARENT_CA_ON_MACHINE and
+#            a line of /etc/hosts that names PARENT_HOST at the registry's address on that network
+#            (HOSTS_ADD): the reduced kit holds the DNS front, so up gives every machine the host's
+#            upstream name servers in place of Docker's resolver (resolver_plan of local-pack.sh),
+#            and only Docker's resolver knows the names of the pack's network.
 #            Then, in each region, the k3s CoreDNS resolves PARENT_HOST to that address (the key
 #            COREDNS_KEY of ConfigMap kube-system/coredns-custom, written by server-side apply as the
 #            field manager FIELD_MANAGER), and the step waits until every HelmRelease of the reduced
@@ -73,6 +77,10 @@ PARENT_VOLUME="handover-parent-data"
 REGISTRY_IMAGE="docker.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 HOSTS_MARK="# handover-hermetic"
 PARENT_CA_ON_MACHINE="/etc/rancher/k3s/parent-ca.pem"
+# HOSTS_ADD: the program (sh -c, arguments <line> <file>) that attach runs in each machine: it
+# appends the line to the file unless the file holds that line, compared literally and whole.
+# shellcheck disable=SC2016
+HOSTS_ADD='grep -qxF "$1" "$2" || echo "$1" >> "$2"'
 VERSION="0.1.0"
 CHANNEL="stable"
 # The value set release-build reads first (its default): the registry paths and the proxy projects.
@@ -448,8 +456,13 @@ cmd_attach() {
   for m in "$@"; do
     docker exec "$m" mkdir -p "$(dirname "$PARENT_CA_ON_MACHINE")" || die "the folder of the fixture CA could not be made on $m"
     docker cp "$DIR/certs/ca.pem" "$m:$PARENT_CA_ON_MACHINE" || die "the fixture CA could not be put on $m"
+    # A machine of a kit with the DNS front resolves through the host's upstream name servers
+    # (resolver_plan of scripts/local-pack.sh), not through Docker's resolver, the only one that
+    # knows the name the pack's network gives the registry.
+    docker exec "$m" sh -c "$HOSTS_ADD" attach "$ip $PARENT_HOST" /etc/hosts \
+      || die "the line of $PARENT_HOST could not be put in /etc/hosts of $m"
   done
-  log "attach: $PARENT is $PARENT_HOST at $ip on $net; the fixture CA is on $*"
+  log "attach: $PARENT is $PARENT_HOST at $ip on $net; the fixture CA and the line of $PARENT_HOST in /etc/hosts are on $*"
 }
 
 cmd_bootstrap() {
@@ -719,6 +732,15 @@ self_test() {
   kit_releases "$ROOT/$KIT" > "$t/rels" || true
   expect 0 "kit_releases: the reduced kit's HelmReleases include the cutover and the console" bash -c \
     "grep -q -x flux-system/bp-self-sovereign-cutover '$t/rels' && grep -q -x flux-system/bp-catalyst-platform '$t/rels' && grep -q -x flux-system/local-path '$t/rels'"
+
+  # The line of the parent's name that attach puts in a machine's /etc/hosts (HOSTS_ADD).
+  printf '127.0.0.1 localhost\n10x0x0x5 registry.parent.test\n' > "$t/hosts"
+  hosts_twice() { sh -c "$HOSTS_ADD" t "10.0.0.5 $PARENT_HOST" "$t/hosts" && sh -c "$HOSTS_ADD" t "10.0.0.5 $PARENT_HOST" "$t/hosts" \
+    && [ "$(grep -c -x -F "10.0.0.5 $PARENT_HOST" "$t/hosts")" = 1 ] && [ "$(grep -c . "$t/hosts")" = 3 ]; }
+  expect 0 "HOSTS_ADD: the line is added once, compared literally (a line whose dots are other characters is not it)" hosts_twice
+  printf '10.0.0.5 registry.parent.test.example\n' > "$t/hosts-longer"
+  hosts_whole() { sh -c "$HOSTS_ADD" t "10.0.0.5 $PARENT_HOST" "$t/hosts-longer" && [ "$(grep -c -x -F "10.0.0.5 $PARENT_HOST" "$t/hosts-longer")" = 1 ]; }
+  expect 0 "HOSTS_ADD: a longer line that starts with it is not it (compared whole)" hosts_whole
 
   echo "self-test: $n cases, $fail failed"
   [ "$fail" = 0 ]

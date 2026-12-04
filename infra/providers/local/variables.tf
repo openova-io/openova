@@ -369,6 +369,16 @@ variable "registry_mirror_yaml" {
   default     = "mirrors: {}"
 }
 
+variable "machine_nameservers" {
+  type        = list(string)
+  description = "The host's upstream name servers. scripts/local-pack.sh up gives them only when the kit holds the DNS front with its host port 53 (bp-powerdns, POWERDNS_DNSDIST_HOSTPORT): every machine then writes exactly these into its /etc/resolv.conf before k3s starts (local.machine_resolver_step). Empty: nothing is rendered, and the machine keeps Docker's resolver."
+  default     = []
+  validation {
+    condition     = length(var.machine_nameservers) <= 3 && alltrue([for s in var.machine_nameservers : can(regex("^[0-9]{1,3}(\\.[0-9]{1,3}){3}$", s)) && !startswith(s, "127.") && s != "0.0.0.0"])
+    error_message = "machine_nameservers holds at most three IPv4 addresses (the resolver reads no more), none on loopback: the DNS front takes port 53 of every loopback address."
+  }
+}
+
 variable "object_storage_access_key" {
   type        = string
   description = "Access key of the in-kit object store, when it is known before the machines start. Empty: it is written after the object store has started."
