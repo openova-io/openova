@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T01:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T01:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-04T00:22 | [#9593](https://github.com/openova-io/openova/pull/9593) | #7087 | docs(ledger): plan update |
 | 2026-12-04T00:56 | [#9592](https://github.com/openova-io/openova/pull/9592) | #9590 | refactor(console): the Resources pages are kept current by t |
 | 2026-12-03T23:20 | [#9589](https://github.com/openova-io/openova/pull/9589) | #7087 | docs(ledger): plan update |
+| 2026-12-04T01:24 | [#9588](https://github.com/openova-io/openova/pull/9588) | #9492 | fix(ci): serial admission per machine, run-main runs what it |
 | 2026-12-03T23:07 | [#9587](https://github.com/openova-io/openova/pull/9587) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:57 | [#9586](https://github.com/openova-io/openova/pull/9586) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:53 | [#9585](https://github.com/openova-io/openova/pull/9585) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T20:26 | [#9554](https://github.com/openova-io/openova/pull/9554) | #9475 | fix(kit): the platform release installs beside the Git serve |
 | 2026-12-03T20:04 | [#9553](https://github.com/openova-io/openova/pull/9553) | #9552 | refactor(charts): remove lookup from the platform Applicatio |
 | 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
-| 2026-12-03T18:31 | [#9550](https://github.com/openova-io/openova/pull/9550) | #7087 | docs(ledger): plan update |
 
 ---
 
