@@ -1238,12 +1238,13 @@ checks:
 - id: CTL-G11
   title: Access grant from Git
   owner: CTL
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Access grant from Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_ctl_access_from_git.go
   delivered_by: CTL-210
 - id: CTL-G12
   title: Flow stream answers from the API's own store

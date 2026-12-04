@@ -158,8 +158,11 @@ func (r *UserAccessReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	// If auto-inject patched the CR, refresh the parsed spec so the
 	// emission path sees the merged scope set on the same pass. Without
 	// this, the post-patch ResourceVersion and the auto-injected scope
-	// would only be visible on the NEXT reconcile.
-	if len(autoInject.Added) > 0 {
+	// would only be visible on the NEXT reconcile. A grant from Git is not
+	// patched: its enforced scopes are bound from memory.
+	if autoInject.FromGit {
+		spec.Scopes = autoInject.CombinedScopes
+	} else if len(autoInject.Added) > 0 {
 		// The Patch returned, rewriting spec.scopes to the combined
 		// list. Re-fetch + re-parse so subsequent steps see the merged
 		// view.

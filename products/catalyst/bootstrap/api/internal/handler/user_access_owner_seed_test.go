@@ -1,183 +1,180 @@
 // user_access_owner_seed_test.go — coverage for EnsureOwnerUserAccess
-// (D21). Mirrors user_access_test.go's fake-dynamic-client pattern:
-// register the UserAccess GVR's list-kind on a scheme, seed (or don't)
-// an existing CR, call the helper, assert the CR's shape via the same
-// dynamic client.
+// (D21). The owner's grant is committed to Git (CTL-210): an accessSim
+// plays Flux over a fake dynamic client, and the tests assert the
+// committed file, which is the grant, and what Flux applied.
 package handler
 
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
-	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
-func newOwnerSeedFakeClient(seed ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	scheme := runtime.NewScheme()
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
-		UserAccessGVR(): "UserAccessList",
-	}, seed...)
+// ownerSeedSim is an accessSim over a fake cluster holding seed.
+func ownerSeedSim(t *testing.T, seed ...runtime.Object) (*accessSim, *dynamicfake.FakeDynamicClient) {
+	t.Helper()
+	_, client := fakeUserAccessDynamicFactory(seed...)
+	w := fake.New()
+	t.Cleanup(w.Close)
+	return &accessSim{Writer: w, cluster: func() dynamic.Interface { return client }}, client
 }
 
-// TestEnsureOwnerUserAccess_CreatesCanonicalCR proves a fresh seed
-// produces a CR with the canonical shape (correct name, email
-// annotation, keycloakSubject, sovereignRef, wildcard app entry,
-// admin role).
-func TestEnsureOwnerUserAccess_CreatesCanonicalCR(t *testing.T) {
-	client := newOwnerSeedFakeClient()
-
+// TestEnsureOwnerUserAccess_CommitsTheCanonicalGrant proves a fresh seed
+// commits one file with the canonical shape (name, email annotation,
+// keycloakSubject, sovereignRef, owner tier, no application entries),
+// and Flux applies it.
+func TestEnsureOwnerUserAccess_CommitsTheCanonicalGrant(t *testing.T) {
+	s, client := ownerSeedSim(t)
 	const email = "emrah.baysal@openova.io"
 	const sov = "omantel.omani.works"
-	if err := EnsureOwnerUserAccess(context.Background(), client, email, sov); err != nil {
+	if err := EnsureOwnerUserAccess(context.Background(), s.deps, email, sov); err != nil {
 		t.Fatalf("EnsureOwnerUserAccess: unexpected err %v", err)
 	}
-
-	// The owner CR is created in userAccessOwnerNamespace (catalyst-system)
-	// per the D21 fix on t134 2026-05-17 — useraccesses.access.openova.io
-	// is NAMESPACED (Claim semantics from the XRD claimNames block).
-	got, err := client.Resource(UserAccessGVR()).Namespace(userAccessOwnerNamespace).
-		Get(context.Background(), ownerUserAccessName(email), metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("get after seed: %v", err)
+	const wantName = "useraccess-owner-emrah-baysal-at-openova-io"
+	commits := s.Commits()
+	if len(commits) != 1 || !strings.HasPrefix(commits[0].Message, "Grant access "+wantName) {
+		t.Fatalf("commits = %+v; want one grant of %s", commits, wantName)
 	}
-
-	// Name.
-	wantName := "useraccess-owner-emrah-baysal-at-openova-io"
-	if got.GetName() != wantName {
-		t.Errorf("name: got %q want %q", got.GetName(), wantName)
+	got := s.fileOf(t, wantName)
+	if got == nil {
+		t.Fatalf("no file of %s", wantName)
 	}
-
-	// Annotation surfaces the email for /users page rendering.
 	if a := got.GetAnnotations()[userAccessOwnerEmailAnnotation]; a != email {
-		t.Errorf("annotation %q: got %q want %q",
-			userAccessOwnerEmailAnnotation, a, email)
+		t.Errorf("annotation %q: got %q want %q", userAccessOwnerEmailAnnotation, a, email)
 	}
-
 	// spec.user.keycloakSubject = email (realm uses email-as-username).
-	gotSub, _, _ := unstructured.NestedString(got.Object, "spec", "user", "keycloakSubject")
-	if gotSub != email {
+	if gotSub, _, _ := unstructured.NestedString(got.Object, "spec", "user", "keycloakSubject"); gotSub != email {
 		t.Errorf("spec.user.keycloakSubject: got %q want %q", gotSub, email)
 	}
-
 	// spec.sovereignRef = first DNS label (rbacAssignSlug).
-	gotRef, _, _ := unstructured.NestedString(got.Object, "spec", "sovereignRef")
-	if gotRef != "omantel" {
+	if gotRef, _, _ := unstructured.NestedString(got.Object, "spec", "sovereignRef"); gotRef != "omantel" {
 		t.Errorf("spec.sovereignRef: got %q want %q", gotRef, "omantel")
 	}
-
-	// D21 fix on t135 2026-05-17: the owner CR uses spec.tierRoleRef
-	// (not per-application entries). The XRD's CRD rejects `app: "*"`
-	// (pattern `^[a-z0-9][a-z0-9-]{0,62}$`), so the owner-tier semantic
-	// is conveyed via the canonical `openova:tier-owner` ClusterRole
-	// reference per platform/crossplane-claims/.../xrds/useraccess.yaml.
-	gotTier, _, _ := unstructured.NestedString(got.Object, "spec", "tierRoleRef")
-	if gotTier != "openova:tier-owner" {
+	// The owner tier is the canonical `openova:tier-owner` ClusterRole
+	// reference; the CRD rejects `app: "*"`, so no application entries.
+	if gotTier, _, _ := unstructured.NestedString(got.Object, "spec", "tierRoleRef"); gotTier != "openova:tier-owner" {
 		t.Errorf("spec.tierRoleRef: got %q want %q", gotTier, "openova:tier-owner")
 	}
 	if _, present, _ := unstructured.NestedSlice(got.Object, "spec", "applications"); present {
-		t.Errorf("spec.applications: must be absent (XRD pattern rejects `app: \"*\"`); use tierRoleRef instead")
+		t.Errorf("spec.applications: must be absent (the CRD rejects `app: \"*\"`); use tierRoleRef instead")
 	}
-
-	// apiVersion + kind.
-	if got.GetAPIVersion() != "access.openova.io/v1alpha1" {
-		t.Errorf("apiVersion: got %q want access.openova.io/v1alpha1", got.GetAPIVersion())
+	if got.GetAPIVersion() != "access.openova.io/v1alpha1" || got.GetKind() != "UserAccess" {
+		t.Errorf("apiVersion/kind: got %q/%q", got.GetAPIVersion(), got.GetKind())
 	}
-	if got.GetKind() != "UserAccess" {
-		t.Errorf("kind: got %q want UserAccess", got.GetKind())
+	if _, err := client.Resource(UserAccessGVR()).Get(context.Background(), wantName, metav1.GetOptions{}); err != nil {
+		t.Fatalf("Flux did not apply the grant: %v", err)
 	}
 }
 
-// TestEnsureOwnerUserAccess_IdempotentOnAlreadyExists proves a second
-// call (after the CR already exists) returns nil and does NOT mutate.
-// Mirrors the production case of a re-handover for the same operator.
-func TestEnsureOwnerUserAccess_IdempotentOnAlreadyExists(t *testing.T) {
+// TestEnsureOwnerUserAccess_IdempotentWhenTheGrantExists proves a second
+// call, and a call for a grant that predates the routes (adopted, not
+// created again), return nil and commit nothing more — the production
+// case of a re-handover for the same operator.
+func TestEnsureOwnerUserAccess_IdempotentWhenTheGrantExists(t *testing.T) {
 	const email = "emrah.baysal@openova.io"
 	const sov = "omantel.omani.works"
+	s, _ := ownerSeedSim(t)
+	for i := 0; i < 2; i++ {
+		if err := EnsureOwnerUserAccess(context.Background(), s.deps, email, sov); err != nil {
+			t.Fatalf("seed %d: got err %v want nil", i, err)
+		}
+	}
+	if n := len(s.Commits()); n != 1 {
+		t.Fatalf("expected 1 commit after an idempotent re-seed; got %d", n)
+	}
 
-	client := newOwnerSeedFakeClient()
-
-	// Seed once.
-	if err := EnsureOwnerUserAccess(context.Background(), client, email, sov); err != nil {
-		t.Fatalf("first seed: %v", err)
+	live := buildOwnerUserAccessUnstructured(ownerUserAccessName(email), email, "omantel")
+	s2, _ := ownerSeedSim(t, live)
+	if err := EnsureOwnerUserAccess(context.Background(), s2.deps, email, sov); err != nil {
+		t.Fatalf("seed over a live grant: %v", err)
 	}
-	// Second call MUST return nil even though the CR already exists.
-	if err := EnsureOwnerUserAccess(context.Background(), client, email, sov); err != nil {
-		t.Fatalf("second seed (idempotent): got err %v want nil", err)
-	}
-	// Confirm only one CR exists.
-	list, err := client.Resource(UserAccessGVR()).Namespace("").
-		List(context.Background(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(list.Items) != 1 {
-		t.Fatalf("expected 1 CR after idempotent re-seed; got %d", len(list.Items))
+	if c := s2.Commits(); len(c) != 1 || !strings.HasPrefix(c[0].Message, "Adopt existing access grants") {
+		t.Fatalf("commits over a live grant = %+v; want its adoption only", c)
 	}
 }
 
-// TestEnsureOwnerUserAccess_WrapsNonAlreadyExistsError proves any error
-// other than AlreadyExists is wrapped and returned (so the caller can
+// failingGit refuses every commit.
+type failingGit struct {
+	*fake.Writer
+	err error
+}
+
+func (f failingGit) Commit(context.Context, gitwrite.Change) (gitwrite.Result, error) {
+	return gitwrite.Result{}, f.err
+}
+
+// TestEnsureOwnerUserAccess_WrapsTheRefusalOfTheCommit proves any error
+// other than an existing grant is wrapped and returned (so the caller can
 // log a structured Warn).
-func TestEnsureOwnerUserAccess_WrapsNonAlreadyExistsError(t *testing.T) {
-	client := newOwnerSeedFakeClient()
-	wantErr := errors.New("synthetic apiserver outage")
-	client.PrependReactor("create", "useraccesses", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-		return true, nil, wantErr
-	})
-
-	err := EnsureOwnerUserAccess(context.Background(), client,
-		"emrah.baysal@openova.io", "omantel.omani.works")
-	if err == nil {
-		t.Fatalf("expected error from helper; got nil")
+func TestEnsureOwnerUserAccess_WrapsTheRefusalOfTheCommit(t *testing.T) {
+	s, _ := ownerSeedSim(t)
+	wantErr := errors.New("synthetic Git outage")
+	deps := func(ctx context.Context) (intent.Deps, error) {
+		d, err := s.deps(ctx)
+		d.Git = failingGit{Writer: s.Writer, err: wantErr}
+		return d, err
 	}
-	if !errors.Is(err, wantErr) {
-		t.Fatalf("expected wrapped wantErr; got %v", err)
-	}
-	if !strings.Contains(err.Error(), "useraccess-owner-") {
-		t.Errorf("wrap should include CR name; got %q", err.Error())
+	err := EnsureOwnerUserAccess(context.Background(), deps, "emrah.baysal@openova.io", "omantel.omani.works")
+	if !errors.Is(err, wantErr) || !strings.Contains(err.Error(), "useraccess-owner-") {
+		t.Fatalf("expected wantErr wrapped with the grant's name; got %v", err)
 	}
 }
 
-// TestEnsureOwnerUserAccess_RejectsEmptyEmail proves an empty email
-// returns an error rather than creating a malformed CR.
-func TestEnsureOwnerUserAccess_RejectsEmptyEmail(t *testing.T) {
-	client := newOwnerSeedFakeClient()
-	if err := EnsureOwnerUserAccess(context.Background(), client, "  ", "x.example"); err == nil {
+// TestEnsureOwnerUserAccess_RefusesWhatItCannotCommit proves an empty
+// email, no dependencies, and a Sovereign this catalyst-api does not
+// commit for are errors and commit nothing.
+func TestEnsureOwnerUserAccess_RefusesWhatItCannotCommit(t *testing.T) {
+	s, _ := ownerSeedSim(t)
+	if err := EnsureOwnerUserAccess(context.Background(), s.deps, "  ", "omantel.omani.works"); err == nil {
 		t.Fatalf("expected error on empty email; got nil")
 	}
-}
-
-// TestEnsureOwnerUserAccess_RejectsNilClient proves a nil dynamic
-// client returns an error rather than panicking.
-func TestEnsureOwnerUserAccess_RejectsNilClient(t *testing.T) {
-	if err := EnsureOwnerUserAccess(context.Background(), nil,
-		"emrah.baysal@openova.io", "x.example"); err == nil {
-		t.Fatalf("expected error on nil client; got nil")
+	if err := EnsureOwnerUserAccess(context.Background(), nil, "emrah.baysal@openova.io", "omantel.omani.works"); !errors.Is(err, intent.ErrNotConfigured) {
+		t.Fatalf("nil deps: got %v, want ErrNotConfigured", err)
+	}
+	if err := EnsureOwnerUserAccess(context.Background(), s.deps, "emrah.baysal@openova.io", "x.example"); !errors.Is(err, intent.ErrOtherSovereign) {
+		t.Fatalf("another Sovereign: got %v, want ErrOtherSovereign", err)
+	}
+	if n := len(s.Commits()); n != 0 {
+		t.Fatalf("a refused seed committed %d times", n)
 	}
 }
 
-// TestEnsureOwnerUserAccess_AlreadyExistsFoldedNoErrSentinel proves the
-// helper folds k8s apierrors.IsAlreadyExists to nil specifically (and
-// not via a generic "ignore all errors" path).
-func TestEnsureOwnerUserAccess_AlreadyExistsFoldedNoErrSentinel(t *testing.T) {
-	client := newOwnerSeedFakeClient()
-	client.PrependReactor("create", "useraccesses", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-		return true, nil, apierrors.NewAlreadyExists(
-			UserAccessGVR().GroupResource(),
-			"useraccess-owner-emrah-baysal-at-openova-io",
-		)
-	})
-	if err := EnsureOwnerUserAccess(context.Background(), client,
-		"emrah.baysal@openova.io", "x.example"); err != nil {
-		t.Fatalf("AlreadyExists should fold to nil; got %v", err)
+// TestAuthHandover_SeedsTheOwnerUserAccessOffTheRequest proves the
+// hand-over answers its redirect and, in its own goroutine, commits the
+// owner's grant of the operator it signed in through EnsureOwnerUserAccess.
+func TestAuthHandover_SeedsTheOwnerUserAccessOffTheRequest(t *testing.T) {
+	const sov = "omantel.omani.works"
+	h, privKey, _ := testHandoverSetup(t)
+	h.authHandoverSovereignFQDN = sov
+	s, _ := ownerSeedSim(t)
+	h.SetAccessIntent(s.deps)
+	rec := httptest.NewRecorder()
+	h.AuthHandover(rec, httptest.NewRequest(http.MethodGet, "/auth/handover?token="+mintTokenForSov(t, privKey, sov), nil))
+	if rec.Code != http.StatusFound {
+		t.Fatalf("the hand-over answered %d %s; want 302", rec.Code, rec.Body.String())
+	}
+	name := ownerUserAccessName("admin@" + sov)
+	for deadline := time.Now().Add(10 * time.Second); s.fileOf(t, name) == nil; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the hand-over committed no owner grant %s: commits %+v", name, s.Commits())
+		}
+	}
+	if got := s.fileOf(t, name); got.GetAnnotations()[userAccessOwnerEmailAnnotation] != "admin@"+sov {
+		t.Fatalf("the owner grant %v is not the operator's", got)
 	}
 }
 

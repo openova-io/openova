@@ -57,6 +57,7 @@ const (
 	condBindingsReconciled   = "BindingsReconciled"
 
 	reasonAutoInjected            = "AutoInjected"
+	reasonEnforcedNotInFile       = "EnforcedNotInFile"
 	reasonAlreadyPresent          = "AlreadyPresent"
 	reasonNoTierLabel             = "NoTierLabel"
 	reasonTierClusterRoleNotFound = "TierClusterRoleNotFound"
@@ -97,7 +98,16 @@ type tierAutoInjectResult struct {
 	// patch (if any) — useful for the binding-emission step so it
 	// doesn't have to re-merge.
 	CombinedScopes []labels.Scope
+
+	// FromGit: Added is missing from the spec of a grant from Git and
+	// was not patched in; it is bound in memory.
+	FromGit bool
 }
+
+const (
+	labelManagedBy = "app.kubernetes.io/managed-by"
+	managedByFlux  = "flux"
+)
 
 // reconcileTierAutoInject implements slice T3 — generic, annotation-
 // driven auto-injection of tier-required scopes onto a UserAccess CR.
@@ -167,6 +177,15 @@ func (r *UserAccessReconciler) reconcileTierAutoInject(
 
 	// Compute combined scopes (existing + added).
 	res.CombinedScopes = append(res.CombinedScopes, res.Added...)
+
+	// A grant from Git (an intent file carries app.kubernetes.io/managed-by:
+	// flux) has one writer of its spec, its file, which catalyst-api writes
+	// with the enforced scopes; Flux would undo a patch here at every apply.
+	// The reconciler binds CombinedScopes on this pass and writes status only.
+	if ua.GetLabels()[labelManagedBy] == managedByFlux {
+		res.FromGit = true
+		return res, nil
+	}
 
 	// Patch the CR's spec.scopes[] to include the missing rows. We use
 	// a JSON merge-patch on the whole array because (a) the CRD's
@@ -259,6 +278,10 @@ func autoInjectReason(res tierAutoInjectResult) (status bool, reason, message st
 	if !res.TierClusterRoleFound {
 		return false, reasonTierClusterRoleNotFound,
 			"tier ClusterRole openova:tier-" + res.Tier + " not found on this cluster"
+	}
+	if res.FromGit {
+		return true, reasonEnforcedNotInFile,
+			fmt.Sprintf("%d enforced scope(s) for tier %q are bound but missing from the grant's file in Git; the spec is not written", len(res.Added), res.Tier)
 	}
 	if len(res.Added) > 0 {
 		return true, reasonAutoInjected,
