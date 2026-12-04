@@ -1,5 +1,6 @@
 {{- /*
-The Service access-controller, port 8080 named http, in every region with
+The Service access-controller, port 8080 named http and port 8081 named
+internal (ACC-104), in every region with
 access.enabled (decision A21). With access.crossRegion on it is a ClusterMesh
 global Service of which only the primary exports backends (shared "true"); the
 secondary runs no controller and reaches the primary's.
@@ -27,5 +28,11 @@ spec:
     - name: http
       port: 8080
       targetPort: http
+      protocol: TCP
+    # ACC-104: the ready and closed reports of the session agents. The
+    # controller takes a report only from the address of the session's pod.
+    - name: internal
+      port: 8081
+      targetPort: internal
       protocol: TCP
 {{- end }}

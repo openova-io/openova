@@ -29,12 +29,13 @@ checks:
 - id: ACC-G03
   title: No standing credential
   owner: ACC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: No standing credential
+  implementation: tests/acceptance/sovereign/internal/suite/check_acc_g03.go
   delivered_by: ACC-104
 - id: ACC-G04
   title: Grant enforcement through the API

@@ -12,12 +12,16 @@
 #      global.imageRegistry moves it;
 #      the images of the session pods (ACC-106) as ACCESS_IMAGE_GUACD and
 #      ACCESS_IMAGE_AGENT, each once its digest is set, moved the same way;
+#      the exec proxy's authority: the key ca.crt alone of its mirrored Secret;
 #   4. a digest that is not sha256:<64 hex digits> fails the render;
-#   5. the ClusterRole reads the kinds and writes only their status;
+#   5. the ClusterRole reads the targets and grants, writes their status and the
+#      sessions, and reads pods; it creates and deletes none of a session's
+#      objects: only the namespaced Role does;
 #   6. the writer lock names Flux and the controller, and its binding denies;
 #   7. access.enabled=false renders only the Application;
 #   8. the top-level keys of values.yaml, and the access values of slot 52;
-#   9. crds/ holds exactly the definitions of AccessGrant and AccessTarget.
+#   9. crds/ holds exactly the definitions of AccessGrant, AccessSession and
+#      AccessTarget; the session's end reasons are the controller's (ACC-104).
 # Usage: bash tests/render.sh. Needs helm and yq (CI: the versions of
 # .github/workflows/blueprint-release.yaml).
 
@@ -85,7 +89,13 @@ pod() { yq -N -o=json -I=0 ".spec.template.spec$1" "$TMP/deploy.yaml"; }
 same "the image" "$(pod '.containers[0].image')" "\"$REPO@$DIGEST\""
 same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address=:8080","--sovereign-fqdn=t1.omani.works",' \
   '"--region-id=region-a","--nats-url=nats://nats-jetstream.nats-system.svc.cluster.local:4222",' \
-  '"--session-namespace=guacamole","--denied-target-namespaces=openbao,kube-system,flux-system,guacamole","--leader-elect=true"]')"
+  '"--session-namespace=guacamole","--denied-target-namespaces=openbao,kube-system,flux-system,guacamole","--internal-address=:8081",' \
+  '"--session-object-ttl-days=30","--recording-volume-size-limit=2Gi","--proxy-ca-file=/etc/access/proxy-ca/ca.crt","--leader-elect=true"]')"
+# The exec proxy's own authority: the key ca.crt alone of the Secret
+# bp-k8s-ws-proxy mirrors here, never its tls.key, at the file the flag names.
+same "the volumes" "$(pod '.volumes')" \
+  '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-client-tls","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}}]'
+same "the mounts" "$(pod '.containers[0].volumeMounts')" '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true}]'
 same "the replicas" "$(yq '.spec.replicas' "$TMP/deploy.yaml")" "1"
 same "the service account" "$(pod '.serviceAccountName')" '"access-controller"'
 # After the cutover the image comes from the private project openova-io of the
@@ -96,7 +106,9 @@ same "the container security context" "$(pod '.containers[0].securityContext')" 
   '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}'
 same "the probes" "$(pod '.containers[0] | [.livenessProbe.httpGet, .readinessProbe.httpGet]')" \
   '[{"path":"/healthz","port":"http"},{"path":"/healthz","port":"http"}]'
-same "the ports" "$(pod '.containers[0].ports')" '[{"name":"http","containerPort":8080,"protocol":"TCP"}]'
+same "the ports" "$(pod '.containers[0].ports')" '[{"name":"http","containerPort":8080,"protocol":"TCP"},{"name":"internal","containerPort":8081,"protocol":"TCP"}]'
+same "the ports of the Service" "$(yq -N -o=json -I=0 'select(.kind == "Service") | .spec.ports' "$TMP/slot-render.yaml")" \
+  '[{"name":"http","port":8080,"targetPort":"http","protocol":"TCP"},{"name":"internal","port":8081,"targetPort":"internal","protocol":"TCP"}]'
 same "the selector of the Service" "$(yq -N -o=json -I=0 'select(.kind == "Service") | .spec.selector' "$TMP/slot-render.yaml")" \
   "$(yq -N -o=json -I=0 '.spec.selector.matchLabels' "$TMP/deploy.yaml")"
 render "$TMP/pivot.yaml" --set global.imageRegistry=registry.t1.omani.works
@@ -144,7 +156,14 @@ echo "PASS: the digest latest fails the render"
 # 5. The ClusterRole.
 same "the rules of the ClusterRole" "$(yq -N 'select(.kind == "ClusterRole") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
   "$(printf '%s\n' "access.openova.io|accesstargets,accessgrants|get,list,watch" \
-    "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "|serviceaccounts|get,create")"
+    "access.openova.io|accesstargets/status,accessgrants/status|get,update,patch" "|serviceaccounts|get,create" \
+    "access.openova.io|accesssessions,accesssessions/status|*" "|pods|get,list,watch")"
+same "the rules of the ClusterRole that create or delete a session's pod, mount class or policy" \
+  "$(yq -N 'select(.kind == "ClusterRole") | .rules[] | (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml" |
+    { grep -E '(^|,)(pods|secretproviderclasses|ciliumnetworkpolicies)[,|]' || true; } | { grep -c -E '\|(.*,)?(create|delete|\*)(,|$)' || true; })" "0"
+same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/slot-render.yaml")" \
+  "$(printf '%s\n' "coordination.k8s.io|leases|get,list,watch,create,update,patch" "|events|create,patch" "|pods|create,delete" \
+    "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" "cilium.io|ciliumnetworkpolicies|get,create,delete")"
 
 # 6. The writer lock.
 yq 'select(.kind == "ValidatingAdmissionPolicy")' "$TMP/slot-render.yaml" > "$TMP/vap.yaml"
@@ -174,8 +193,12 @@ same "the access values of slot 52" "$(yq -N -o=json -I=0 '.access' "$TMP/raw-va
 same "the top-level keys of the values of slot 52" "$(yq -N 'keys | sort | join(",")' "$TMP/raw-values.yaml")" "access,bootstrapOwned,global"
 
 # 9. The definitions.
-same "the files of crds/" "$(cd "$chart_dir/crds" && ls | LC_ALL=C sort | tr '\n' ' ')" "accessgrant.yaml accesstarget.yaml "
+same "the files of crds/" "$(cd "$chart_dir/crds" && ls | LC_ALL=C sort | tr '\n' ' ')" "accessgrant.yaml accesssession.yaml accesstarget.yaml "
 same "the definitions" "$(yq -N '.metadata.name + " " + .spec.scope + " " + .spec.versions[0].name' "$chart_dir"/crds/*.yaml)" \
-  "$(printf '%s\n' "accessgrants.access.openova.io Namespaced v1alpha1" "accesstargets.access.openova.io Namespaced v1alpha1")"
+  "$(printf '%s\n' "accessgrants.access.openova.io Namespaced v1alpha1" "accesssessions.access.openova.io Namespaced v1alpha1" "accesstargets.access.openova.io Namespaced v1alpha1")"
+same "the session status the controller writes" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties | keys | join(",")' "$chart_dir/crds/accesssession.yaml")" \
+  "phase,targetPod,podRef,podIP,credentialID,startedAt,endedAt,endReason,connections,conditions"
+same "the end reasons of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.endReason.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
+  "$(grep -A2 '^var EndReasons' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z-]*"' | tr -d '"' | paste -sd, -)"
 
 echo "All render tests passed."

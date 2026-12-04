@@ -97,6 +97,17 @@ func main() {
 		}
 	}
 
+	// The access leg (ACC-104): a certificate of the access authority,
+	// scoped to one namespace, pod and container. nil keeps it off.
+	trust, accessVerifier := accessLeg(cfg)
+	// Rule 1's own authority: its certificates must chain to the CA of
+	// TLS_CLIENT_CA_FILE whatever else the listener trusts.
+	roots, err := subjectRoots(cfg)
+	if err != nil {
+		logger.Error("client CA unreadable", "err", err)
+		os.Exit(exitConfigError)
+	}
+
 	restCfg, err := rest.InClusterConfig()
 	if err != nil {
 		logger.Error("in-cluster REST config unavailable (run inside k8s)", "err", err)
@@ -120,6 +131,8 @@ func main() {
 		Logger:            logger,
 		Verifier:          verifier,
 		CertVerifier:      certVerifier,
+		AccessVerifier:    accessVerifier,
+		SubjectRoots:      roots,
 		PodResolver:       resolver,
 		RESTConfig:        restCfg,
 		TmuxCascade:       cfg.TmuxCascade,
@@ -148,6 +161,7 @@ func main() {
 		"tlsListen", tlsListenLog(cfg),
 		"clientCertAuth", cfg.ClientCertAuthEnabled(),
 		"clientCertSubjects", cfg.ClientCertSubjects,
+		"accessClientCAFile", cfg.AccessClientCAFile,
 		"podAliasLabel", cfg.PodAliasLabel,
 	)
 
@@ -168,7 +182,7 @@ func main() {
 	// a plaintext request no matter how the allowlist is configured.
 	var tlsSrv *http.Server
 	if cfg.TLSEnabled() {
-		tlsCfg, err := buildTLSConfig(cfg)
+		tlsCfg, err := listenerTLS(cfg, trust)
 		if err != nil {
 			logger.Error("tls config build failed", "err", err)
 			os.Exit(exitConfigError)
@@ -258,6 +272,58 @@ func buildTLSConfig(cfg wsruntime.Config) (*tls.Config, error) {
 		}
 		out.ClientCAs = pool
 		out.ClientAuth = tls.VerifyClientCertIfGiven
+	}
+	return out, nil
+}
+
+// accessLeg builds the access leg when its file is configured; nil, nil otherwise.
+func accessLeg(cfg wsruntime.Config) (*auth.AccessTrust, *auth.AccessVerifier) {
+	if cfg.AccessClientCAFile == "" {
+		return nil, nil
+	}
+	trust := auth.NewAccessTrust(cfg.AccessClientCAFile)
+	return trust, auth.NewAccessVerifier(trust, time.Now)
+}
+
+// subjectRoots is the CA of TLS_CLIENT_CA_FILE, rule 1's own authority;
+// nil when the subject leg is off.
+func subjectRoots(cfg wsruntime.Config) (*x509.CertPool, error) {
+	if !cfg.ClientCertAuthEnabled() {
+		return nil, nil
+	}
+	b, err := os.ReadFile(cfg.TLSClientCAFile)
+	pool := x509.NewCertPool()
+	if err != nil || !pool.AppendCertsFromPEM(b) {
+		return nil, fmt.Errorf("client CA %q holds no usable certificate (%v)", cfg.TLSClientCAFile, err)
+	}
+	return pool, nil
+}
+
+// listenerTLS is buildTLSConfig with, when trust is not nil, the access
+// authority (ACC-104) added to the client CAs at every handshake from its file
+// as it is then: cert-manager may write the file after the proxy started (or
+// never, in a region whose pki/ holds no intermediate), so an absent file
+// adds nothing and the subject leg's CA alone is trusted, as before. A
+// certificate of neither CA still fails the handshake.
+func listenerTLS(cfg wsruntime.Config, trust *auth.AccessTrust) (*tls.Config, error) {
+	base, err := buildTLSConfig(cfg)
+	if err != nil || trust == nil {
+		return base, err
+	}
+	var subjectPEM []byte // buildTLSConfig read it already: it is there
+	if cfg.TLSClientCAFile != "" {
+		subjectPEM, _ = os.ReadFile(cfg.TLSClientCAFile)
+	}
+	out := base.Clone()
+	out.ClientAuth = tls.VerifyClientCertIfGiven
+	out.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		accessPEM, _ := trust.Read()
+		c := base.Clone()
+		c.ClientAuth = tls.VerifyClientCertIfGiven
+		c.ClientCAs = x509.NewCertPool()
+		c.ClientCAs.AppendCertsFromPEM(subjectPEM)
+		c.ClientCAs.AppendCertsFromPEM(accessPEM)
+		return c, nil
 	}
 	return out, nil
 }

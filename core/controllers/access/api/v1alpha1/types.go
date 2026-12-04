@@ -262,3 +262,138 @@ func copyItems[T any](in []T, copyInto func(*T, *T)) []T {
 	}
 	return out
 }
+
+// Phases of an AccessSession beside Pending and Active, its end reasons and
+// its condition CredentialIssued.
+const (
+	PhaseStarting = "Starting"
+	PhaseClosing  = "Closing"
+	PhaseClosed   = "Closed"
+	PhaseFailed   = "Failed"
+
+	EndExpired        = "expired"
+	EndGrantSuspended = "grant-suspended"
+	EndGrantDeleted   = "grant-deleted"
+	EndOperator       = "operator"
+	EndStartFailed    = "start-failed"
+	EndPodFailed      = "pod-failed"
+
+	ConditionIssued = "CredentialIssued"
+)
+
+// EndReasons are the values of status.endReason.
+var EndReasons = []string{"user", "idle", "expired", "grant-suspended", "grant-deleted", "operator", "review",
+	"recording-failed", "recording-volume-full", "start-failed", "pod-failed", "credential-expired"}
+
+// AccessSession is one person's session on a target, under a grant. It lives
+// in the namespace of its target; only the access controller writes it.
+type AccessSession struct {
+	metav1.TypeMeta   `json:",inline"`
+	metav1.ObjectMeta `json:"metadata,omitempty"`
+
+	Spec   AccessSessionSpec   `json:"spec"`
+	Status AccessSessionStatus `json:"status,omitempty"`
+}
+
+// AccessSessionSpec is immutable.
+type AccessSessionSpec struct {
+	TargetRef LocalRef        `json:"targetRef"`
+	GrantRef  *LocalRef       `json:"grantRef,omitempty"`
+	Subject   Subject         `json:"subject"`
+	Account   string          `json:"account,omitempty"`
+	NotAfter  metav1.Time     `json:"notAfter"`
+	Controls  SessionControls `json:"controls"`
+}
+
+// SessionControls are the target's controls, copied at creation.
+type SessionControls struct {
+	Keystrokes     bool `json:"keystrokes"`
+	ClipboardCopy  bool `json:"clipboardCopy"`
+	ClipboardPaste bool `json:"clipboardPaste"`
+}
+
+// PodRef names the session pod.
+type PodRef struct {
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name,omitempty"`
+}
+
+// TargetPod is the pod of the target a session of kind pod enters, and its
+// container: chosen once, before any object of the session exists.
+type TargetPod struct {
+	Name      string `json:"name"`
+	Container string `json:"container"`
+}
+
+// AccessSessionStatus is written by the session reconciler only.
+type AccessSessionStatus struct {
+	Phase        string             `json:"phase,omitempty"`
+	TargetPod    *TargetPod         `json:"targetPod,omitempty"`
+	PodRef       *PodRef            `json:"podRef,omitempty"`
+	PodIP        string             `json:"podIP,omitempty"`
+	CredentialID string             `json:"credentialID,omitempty"`
+	StartedAt    *metav1.Time       `json:"startedAt,omitempty"`
+	EndedAt      *metav1.Time       `json:"endedAt,omitempty"`
+	EndReason    string             `json:"endReason,omitempty"`
+	Connections  int32              `json:"connections,omitempty"`
+	Conditions   []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// AccessSessionList is a list of sessions.
+type AccessSessionList struct {
+	metav1.TypeMeta `json:",inline"`
+	metav1.ListMeta `json:"metadata,omitempty"`
+	Items           []AccessSession `json:"items"`
+}
+
+func init() {
+	SchemeBuilder.Register(func(s *runtime.Scheme) error {
+		s.AddKnownTypes(GroupVersion, &AccessSession{}, &AccessSessionList{})
+		return nil
+	})
+}
+
+// DeepCopyInto copies the session into out.
+func (in *AccessSession) DeepCopyInto(out *AccessSession) {
+	*out = *in
+	in.ObjectMeta.DeepCopyInto(&out.ObjectMeta)
+	in.Spec.NotAfter.DeepCopyInto(&out.Spec.NotAfter)
+	if in.Spec.GrantRef != nil {
+		g := *in.Spec.GrantRef
+		out.Spec.GrantRef = &g
+	}
+	if in.Status.PodRef != nil {
+		p := *in.Status.PodRef
+		out.Status.PodRef = &p
+	}
+	if in.Status.TargetPod != nil {
+		p := *in.Status.TargetPod
+		out.Status.TargetPod = &p
+	}
+	out.Status.StartedAt, out.Status.EndedAt = in.Status.StartedAt.DeepCopy(), in.Status.EndedAt.DeepCopy()
+	out.Status.Conditions = slices.Clone(in.Status.Conditions)
+}
+
+// DeepCopy returns a copy of the session.
+func (in *AccessSession) DeepCopy() *AccessSession {
+	out := new(AccessSession)
+	in.DeepCopyInto(out)
+	return out
+}
+
+// DeepCopyObject implements runtime.Object.
+func (in *AccessSession) DeepCopyObject() runtime.Object { return in.DeepCopy() }
+
+// DeepCopyInto copies the list into out.
+func (in *AccessSessionList) DeepCopyInto(out *AccessSessionList) {
+	*out = *in
+	in.ListMeta.DeepCopyInto(&out.ListMeta)
+	out.Items = copyItems(in.Items, (*AccessSession).DeepCopyInto)
+}
+
+// DeepCopyObject implements runtime.Object.
+func (in *AccessSessionList) DeepCopyObject() runtime.Object {
+	out := new(AccessSessionList)
+	in.DeepCopyInto(out)
+	return out
+}

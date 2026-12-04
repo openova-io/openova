@@ -85,6 +85,13 @@ k8sWsProxy:
     renewBefore: 720h # 30d
     caDuration: 43800h # 5y CA
     caRenewBefore: 720h
+  # The access authority (ACC-104): a third way in, a session pod's client
+  # certificate whose URI name urn:openova:access:exec:<ns>:<pod>:<container>
+  # is its whole scope. true (slot 51) renders the Certificate
+  # <workloadName>-access-trust of the ClusterIssuer openbao-internal and
+  # mounts its ca.crt, optional: where pki/ holds no intermediate the leg is off.
+  accessClientCA:
+    enabled: false
   # Label key used to resolve a WORKLOAD name in the pod position of an
   # exec URL to a Pod running right now (#5991). Empty disables it and
   # the proxy makes no apiserver read per request.

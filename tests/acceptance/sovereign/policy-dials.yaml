@@ -138,6 +138,7 @@
   {"name": "default-to-llm-gateway", "from": {"namespace": "default"}, "to": {"namespace": "newapi", "service": "newapi-bp-newapi", "port": 3000}, "expect": "deny"},
   {"name": "vllm-to-api", "from": {"namespace": "vllm"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"},
   {"name": "default-to-access-controller", "from": {"namespace": "default"}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "deny"},
+  {"name": "default-to-access-controller-internal", "from": {"namespace": "default"}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8081}, "expect": "deny"},
   {"name": "default-to-billing-engine", "from": {"namespace": "default"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "deny"},
   {"name": "default-to-velero", "from": {"namespace": "default"}, "to": {"namespace": "velero", "service": "velero", "port": 8085}, "expect": "deny"},
   {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
