@@ -89,6 +89,7 @@ spec:
           protocol: TCP
         - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+{{- include "cnpg-pair.openbaoIngress" . }}
 {{- if .Values.cnpgPair.networkPolicy.continuumControllerNamespace }}
     # #5311 continuum-controller standby probe — the continuum-controller
     # reads the ACTING PRIMARY's pg_stat_replication over 5432 to surface
@@ -244,6 +245,7 @@ spec:
           protocol: TCP
         - port: {{ .Values.cnpgPair.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+{{- include "cnpg-pair.openbaoIngress" . }}
 {{- if gt (len .Values.cnpgPair.networkPolicy.crossRegionPeerClusters) 0 }}
 ---
 # CROSS-REGION DR (#4846): the PRIMARY region's Pods (streaming to this replica

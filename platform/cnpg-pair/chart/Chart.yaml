@@ -1106,6 +1106,11 @@ dependencies:
   - name: topology-lib
     version: "0.1.0"
     repository: "file://../../topology-lib/chart"
+  # SEC-291 — the database engine of OpenBao across the regions: the one
+  # binder of platform/secrets-lib (templates/openbao-db-engine.yaml).
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
 
 # No upstream Helm chart — every byte of this Blueprint is Catalyst-
 # authored. The blueprint-release workflow's hollow-chart guard

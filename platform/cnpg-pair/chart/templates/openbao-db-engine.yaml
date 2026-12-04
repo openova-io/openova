@@ -1,0 +1,30 @@
+{{- /*
+The database engine of OpenBao for the pair (SEC-291): the one binder of
+platform/secrets-lib (openova.dbBinder) for THIS region's member of the pair,
+from cnpgPair.databaseCredentials (values.yaml), with the regions of the
+openova.topology contract. That contract is the single source of which region
+is primary (platform/topology-lib, openova.topology.get: the region file
+clusters/<fqdn>/regions/<r>/platform/cnpg-pair.yaml that slot 16b merges, and
+that the continuum-controller moves region by region); its value
+openova.topology.primary is the regions' primary, self and peers the rest.
+
+Every region renders the roles ConfigMap, the binder's identity, its view of
+the primary and the rotator; the region the contract names primary also the
+binder Job, the copies of the static roles and the reaper
+(platform/secrets-lib/chart/templates/_db-regions.tpl says what each does).
+The static roles are declared in both Clusters (cnpg-pair.dbManagedRoles) and
+the OpenBao server pods are admitted on 5432 to this region's instances
+(cnpg-pair.openbaoIngress in networkpolicy.yaml).
+
+An entry without the contract fails the render: the pair's older shapes move
+the primary by patching the kit, which no region can read as a view.
+*/ -}}
+{{- $dc := .Values.cnpgPair.databaseCredentials | default dict -}}
+{{- if and .Values.cnpgPair.enabled (or $dc.static $dc.dynamic) }}
+{{- if not (include "cnpg-pair.contractActive" .) }}
+{{- fail "bp-cnpg-pair: cnpgPair.databaseCredentials needs the openova.topology contract (a multi-region mode with self, primary and peers): the engine across regions reads which region is primary from it (SEC-291)" }}
+{{- end }}
+{{- $t := include "openova.topology.get" . | fromJson }}
+{{- include "cnpg-pair.validateRegions" . }}
+{{- include "openova.dbBinder" (dict "ctx" . "cluster" (include "cnpg-pair.memberName" (dict "ctx" . "region" $t.self)) "namespace" .Release.Namespace "static" ($dc.static | default list) "dynamic" ($dc.dynamic | default list) "regions" (dict "name" (include "cnpg-pair.fullname" .) "self" $t.self "primary" $t.primary "peers" $t.peers)) }}
+{{- end }}

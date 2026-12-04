@@ -356,3 +356,46 @@ to 0.2.31.
 openova.io/topology-primary: {{ (include "openova.topology.get" . | fromJson).primary | quote }}
 {{- end }}
 {{- end }}
+
+{{- /* SEC-291 — the static roles of cnpgPair.databaseCredentials as
+managed.roles of both Clusters (the promoted one keeps them): login, no
+passwordSecret (OpenBao sets the password; the operator leaves it alone,
+spike SEC-280 step 3), member of setRole when one is given. Empty when no
+static entry, so the Clusters render as before. */ -}}
+{{- define "cnpg-pair.dbManagedRoles" -}}
+{{- $dc := .Values.cnpgPair.databaseCredentials | default dict -}}
+{{- with $dc.static -}}
+roles:
+{{- range . }}
+  - name: {{ .role | quote }}
+    ensure: present
+    login: true
+    {{- with .setRole }}
+    inRoles: [{{ . | quote }}]
+    {{- end }}
+{{- end }}
+{{- end -}}
+{{- end -}}
+
+{{- /* SEC-291 — the ingress the database engine needs on a side's own
+instances: the OpenBao server pods of this region (namespace openbao) on 5432,
+so OpenBao can set a static role's password and make the dynamic users.
+Rendered into the NetworkPolicy that already selects those instances, and only
+with an entry of cnpgPair.databaseCredentials. */ -}}
+{{- define "cnpg-pair.openbaoIngress" -}}
+{{- $dc := .Values.cnpgPair.databaseCredentials | default dict -}}
+{{- if or $dc.static $dc.dynamic }}
+    # The OpenBao server pods of this region: the database engine (SEC-291).
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ ((.Values.openova | default dict).secrets | default dict).openbaoNamespace | default "openbao" | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: openbao
+              component: server
+      ports:
+        - port: 5432
+          protocol: TCP
+{{- end }}
+{{- end -}}

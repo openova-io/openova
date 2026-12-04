@@ -326,7 +326,12 @@ spec:
        forever; the roles themselves arrive with the basebackup. (#6753: the
        mesh Service names keep resolving in the demoted shape too — via the
        primary-demoted stub above, not this managed block.) */ -}}
-  {{- $mgdRoles := and .Values.databases (not $demoted) $writer }}
+  {{- /* SEC-291: the static roles of databaseCredentials (the database
+       engine) are declared here too, beside the owners: login and no
+       passwordSecret, so OpenBao sets the password and the operator leaves it
+       alone (spike SEC-280, step 3), a member of setRole when one is given. */ -}}
+  {{- $dbStatic := (.Values.databaseCredentials | default dict).static | default list }}
+  {{- $mgdRoles := and (or .Values.databases $dbStatic) (not $demoted) $writer }}
   {{- if or $mgdRoles $meshSvc }}
   managed:
     {{- if $mgdRoles }}
@@ -341,6 +346,14 @@ spec:
         passwordSecret:
           name: {{ include "bp-postgres.roleSecretName" (dict "ctx" $ "db" .) | quote }}
       {{- end }}
+      {{- end }}
+      {{- range $dbStatic }}
+      - name: {{ .role | quote }}
+        ensure: present
+        login: true
+        {{- with .setRole }}
+        inRoles: [{{ . | quote }}]
+        {{- end }}
       {{- end }}
     {{- end }}
     {{- if $meshSvc }}

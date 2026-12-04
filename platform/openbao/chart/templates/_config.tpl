@@ -142,7 +142,12 @@ the identity templates of the caller's Kubernetes service account; the
 reconciler puts the accessor of its login mount in place of
 AUTH_ACCESSOR_KUBERNETES. One policy serves every namespace: never one per
 namespace. A pod reads its own service account's subtree and its namespace's
-shared subtree of mounted/. */ -}}
+shared subtree of mounted/. SEC-291: with the database engine it also reads
+the copy of a static role's password that the owner region of a database
+writes for it into both regions' stores (platform/secrets-lib, the rotator
+of openova.dbBinder with regions): <kv>/<apps>/<database namespace>/db.static/
+<its namespace>/<its service account>/<database>, from any database namespace
+(the segment +), for its own namespace and service account only. */ -}}
 {{- define "openbao.policy.workload" -}}
 path "mounted/data/{{ .ns }}/sa/{{ .sa }}/*" {
   capabilities = ["read"]
@@ -157,6 +162,9 @@ path "db/creds/{{ .ns }}.{{ .sa }}.*" {
 path "db/static-creds/{{ .ns }}.{{ .sa }}.*" {
   capabilities = ["read"]
 }
+path "{{ .kv }}/data/{{ .apps }}/+/db.static/{{ .ns }}/{{ .sa }}/*" {
+  capabilities = ["read"]
+}
 {{- end }}
 {{ end -}}
 
@@ -166,8 +174,13 @@ its own namespace, the static and the dynamic roles of that namespace, and may
 rotate a static role of that namespace at once (gate check SEC-G13 measures a
 rotation through it). Every name starts with the caller's namespace and a dot,
 and a connection admits only the roles it lists (allowed_roles), so a binder
-reaches no other namespace's database. No read of a credential, no delete, no
-rotate-root. */ -}}
+reaches no other namespace's database. No read of a credential, no
+rotate-root. SEC-291: the same identity runs the rotator of a database across
+regions, which deletes the static roles of its namespace in the region that
+does not own them (a static role left there would rotate again the moment
+that region's database turns writable) and reads the view of each region of
+which one is primary, <kv>/<apps>/<its namespace>/db.regions/, that External
+Secrets writes into both stores. */ -}}
 {{- define "openbao.policy.db-binder" -}}
 path "db/config/{{ .ns }}.*" {
   capabilities = ["create", "update", "read"]
@@ -176,10 +189,13 @@ path "db/roles/{{ .ns }}.*" {
   capabilities = ["create", "update", "read"]
 }
 path "db/static-roles/{{ .ns }}.*" {
-  capabilities = ["create", "update", "read"]
+  capabilities = ["create", "update", "read", "delete"]
 }
 path "db/rotate-role/{{ .ns }}.*" {
   capabilities = ["update"]
+}
+path "{{ .kv }}/data/{{ .apps }}/{{ .ns }}/db.regions/*" {
+  capabilities = ["read"]
 }
 {{ end -}}
 

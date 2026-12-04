@@ -372,8 +372,10 @@ spec:
   # RPO=0. After a Continuum switchover CNPG re-points the `-rw`
   # selector at the newly-promoted instance, so the mesh alias keeps
   # tracking the live primary with no chart change.
-  {{- if .Values.cnpgPair.clusterMesh.enabled }}
+  {{- $dbRoles := include "cnpg-pair.dbManagedRoles" . }}
+  {{- if or .Values.cnpgPair.clusterMesh.enabled $dbRoles }}
   managed:
+  {{- if .Values.cnpgPair.clusterMesh.enabled }}
     services:
       additional:
         - selectorType: rw
@@ -398,6 +400,8 @@ spec:
                   port: 5432
                   targetPort: 5432
                   protocol: TCP
+  {{- end }}
+  {{- with $dbRoles }}{{ . | nindent 4 }}{{ end }}
   {{- end }}
 
   # Allow the CNPG operator to run automatic switchover within this
