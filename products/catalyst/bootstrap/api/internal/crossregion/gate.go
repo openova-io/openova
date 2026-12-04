@@ -73,6 +73,13 @@ const (
 	// kitKustomization is the Flux Kustomization the control-plane boot
 	// template applies in every region and the cross-region switch patches.
 	kitKustomization = "bootstrap-kit"
+	// overlayKustomization is the Flux Kustomization that applies the
+	// overlay of the provider pack in every region (clusters/_template/root/
+	// base-primary/provider-pack.yaml, CLD-144): the releases that only the
+	// region's cloud runs. A region waits for it as for the kit, and more:
+	// it is never absent from a settled region, and it has applied only when
+	// it is Ready.
+	overlayKustomization = "provider-pack"
 	// DefaultRespin is the first pause before the regions are looked at
 	// again when a look ended without the wanted state (a closed watch, a
 	// List taken in the instant between two controllers, a region that
@@ -280,25 +287,23 @@ type Census struct {
 //   - the kit Kustomization has not applied its current desired state: its
 //     generation is not observed, or a reconcile was requested (the
 //     database-pair switch stamps the request) and is not handled yet;
+//   - the overlay Kustomization provider-pack is absent, has not applied its
+//     current desired state, or is not Ready: the releases only this cloud
+//     runs come from it, so a region without it is never settled;
 //   - a Blueprint release that is not suspended and is not installed, or
 //     whose current generation helm-controller has not observed.
-//
-// A release that can never install on this provider (the provisioner's
-// explicit list) is left out, as in the record's own census.
-func ReadCensus(ctx context.Context, dyn dynamic.Interface, provider string, callTimeout time.Duration) (Census, error) {
+func ReadCensus(ctx context.Context, dyn dynamic.Interface, callTimeout time.Duration) (Census, error) {
 	var out Census
-	getCtx, cancelGet := context.WithTimeout(ctx, callTimeout)
-	ks, err := dyn.Resource(kustomizationGVR).Namespace(helmwatch.FluxNamespace).Get(getCtx, kitKustomization, metav1.GetOptions{})
-	cancelGet()
-	switch {
-	case err == nil:
-		if why := KustomizationUnsettled(ks); why != "" {
-			out.Pending = append(out.Pending, fmt.Sprintf("kustomization/%s (%s)", kitKustomization, why))
+	for _, name := range []string{kitKustomization, overlayKustomization} {
+		getCtx, cancelGet := context.WithTimeout(ctx, callTimeout)
+		ks, err := dyn.Resource(kustomizationGVR).Namespace(helmwatch.FluxNamespace).Get(getCtx, name, metav1.GetOptions{})
+		cancelGet()
+		if err != nil && !apierrors.IsNotFound(err) {
+			return out, fmt.Errorf("get Kustomization %s/%s: %w", helmwatch.FluxNamespace, name, err)
 		}
-	case apierrors.IsNotFound(err):
-		// No kit Kustomization to wait for; the releases below decide.
-	default:
-		return out, fmt.Errorf("get Kustomization %s/%s: %w", helmwatch.FluxNamespace, kitKustomization, err)
+		if why := kustomizationPending(name, ks, err); why != "" {
+			out.Pending = append(out.Pending, fmt.Sprintf("kustomization/%s (%s)", name, why))
+		}
 	}
 
 	listCtx, cancelList := context.WithTimeout(ctx, callTimeout)
@@ -315,7 +320,7 @@ func ReadCensus(ctx context.Context, dyn dynamic.Interface, provider string, cal
 		}
 		snap := helmwatch.SnapshotHelmRelease(u)
 		out.Snapshots = append(out.Snapshots, snap)
-		if snap.Suspended || !provisioner.ComponentApplicable(provider, snap.AppID) {
+		if snap.Suspended {
 			continue
 		}
 		switch {
@@ -356,7 +361,6 @@ type Gate struct {
 	PrimaryPath  string
 	// Followers — region key → kubeconfig file (FollowerKubeconfigs).
 	Followers map[string]string
-	Provider  string
 	// Budget — see BudgetEnv.
 	Budget time.Duration
 	// Landed is closed when the cross-region work has converged.
@@ -514,7 +518,7 @@ func (g Gate) census(ctx context.Context, regions []gateRegion, landed bool) *Ve
 			v.Unread[r.label] = err.Error()
 			continue
 		}
-		c, err := ReadCensus(listCtx, dyn, g.Provider, g.CallTimeout)
+		c, err := ReadCensus(listCtx, dyn, g.CallTimeout)
 		if err != nil {
 			v.Unread[r.label] = err.Error()
 			continue
@@ -535,9 +539,10 @@ func (g Gate) census(ctx context.Context, regions []gateRegion, landed bool) *Ve
 	return v
 }
 
-// watchRegion waits until the region's kit Kustomization has applied its
-// current desired state, then runs one Phase-1 watcher on the region until
-// its releases are all terminal or the time is up. The watcher's result is
+// watchRegion waits until the region's kit Kustomization and its overlay
+// Kustomization have applied their current desired state, then runs one
+// Phase-1 watcher on the region until its releases are all terminal or the
+// time is up. The watcher's result is
 // not kept: the census that follows decides. The watcher is what makes the
 // wait a watch.
 func (g Gate) watchRegion(ctx context.Context, r gateRegion, budget time.Duration) {
@@ -545,8 +550,14 @@ func (g Gate) watchRegion(ctx context.Context, r gateRegion, budget time.Duratio
 	if err != nil {
 		return
 	}
-	g.awaitKitApplied(ctx, dyn)
-	if ctx.Err() != nil {
+	// The wait for the kit and the overlay Kustomization has the watch's own
+	// time: a region whose overlay never applies ends this look, and the
+	// census that follows names it.
+	waitCtx, cancelWait := context.WithTimeout(ctx, budget)
+	g.awaitKitApplied(waitCtx, dyn)
+	waited := waitCtx.Err() != nil
+	cancelWait()
+	if ctx.Err() != nil || waited {
 		return
 	}
 	raw, err := os.ReadFile(r.path)
@@ -570,38 +581,83 @@ func (g Gate) watchRegion(ctx context.Context, r gateRegion, budget time.Duratio
 	_, _ = w.Watch(ctx)
 }
 
-// awaitKitApplied returns when the region's kit Kustomization has applied
-// its current desired state, by watching that one object. It returns at
-// once when the region has no such Kustomization, and on ctx end.
+// kustomizationPending returns why the region's Kustomization name keeps the
+// region from settled, or "": ks and err are the result of reading it. An
+// absent kit leaves the decision to the releases; an absent overlay
+// Kustomization is pending, and so is one that is not Ready.
+func kustomizationPending(name string, ks *unstructured.Unstructured, err error) string {
+	if err != nil {
+		if name == overlayKustomization {
+			return "absent: the overlay of the provider pack is not applied"
+		}
+		return ""
+	}
+	if why := KustomizationUnsettled(ks); why != "" || name != overlayKustomization {
+		return why
+	}
+	conds, _, _ := unstructured.NestedSlice(ks.Object, "status", "conditions")
+	for _, c := range conds {
+		m, _ := c.(map[string]any)
+		if m["type"] != "Ready" {
+			continue
+		}
+		if m["status"] == "True" {
+			return ""
+		}
+		return fmt.Sprintf("not applied: Ready=%v %v: %v", m["status"], m["reason"], m["message"])
+	}
+	return "not applied: no Ready condition yet"
+}
+
+// awaitKitApplied returns when the region's kit Kustomization and its
+// overlay Kustomization have each applied their current desired state, in
+// this order, by watching each object. It goes past an absent kit at once,
+// never past an absent overlay Kustomization, and returns on ctx end.
 func (g Gate) awaitKitApplied(ctx context.Context, dyn dynamic.Interface) {
+	for _, name := range []string{kitKustomization, overlayKustomization} {
+		g.awaitApplied(ctx, dyn, name)
+	}
+}
+
+// awaitApplied returns when kustomizationPending reads "" for the region's
+// Kustomization name, or on ctx end.
+func (g Gate) awaitApplied(ctx context.Context, dyn dynamic.Interface, name string) {
 	res := dyn.Resource(kustomizationGVR).Namespace(helmwatch.FluxNamespace)
 	for ctx.Err() == nil {
 		getCtx, cancel := context.WithTimeout(ctx, g.CallTimeout)
-		ks, err := res.Get(getCtx, kitKustomization, metav1.GetOptions{})
+		ks, err := res.Get(getCtx, name, metav1.GetOptions{})
 		cancel()
-		if apierrors.IsNotFound(err) || (err == nil && KustomizationUnsettled(ks) == "") {
-			return
-		}
-		if err != nil {
+		if err != nil && !apierrors.IsNotFound(err) {
 			pause(ctx, g.respin())
 			continue
 		}
+		if kustomizationPending(name, ks, err) == "" {
+			return
+		}
+		from := ""
+		if err == nil {
+			from = ks.GetResourceVersion()
+		}
 		w, err := res.Watch(ctx, metav1.ListOptions{
-			FieldSelector:   "metadata.name=" + kitKustomization,
-			ResourceVersion: ks.GetResourceVersion(),
+			FieldSelector:   "metadata.name=" + name,
+			ResourceVersion: from,
 		})
 		if err != nil {
 			pause(ctx, g.respin())
 			continue
 		}
+		// A watch whose context ends is stopped, so the loop below ends with
+		// it, even on a client that does not close its watch on cancel.
+		stopWatch := context.AfterFunc(ctx, w.Stop)
 		settled := false
 		for ev := range w.ResultChan() {
 			u, ok := ev.Object.(*unstructured.Unstructured)
-			if ok && u.GetName() == kitKustomization && KustomizationUnsettled(u) == "" {
+			if ok && u.GetName() == name && kustomizationPending(name, u, nil) == "" {
 				settled = true
 				break
 			}
 		}
+		stopWatch()
 		w.Stop()
 		if settled {
 			return
@@ -623,7 +679,7 @@ func pause(ctx context.Context, d time.Duration) {
 // Shortfall lists every follower region once and returns what each is
 // short of (empty map: nothing). For a caller about to call a record ready
 // outside a live gate (the converged-late check on restart).
-func Shortfall(ctx context.Context, followers map[string]string, provider string, dynamicFor func(string) (dynamic.Interface, error), callTimeout time.Duration) map[string]string {
+func Shortfall(ctx context.Context, followers map[string]string, dynamicFor func(string) (dynamic.Interface, error), callTimeout time.Duration) map[string]string {
 	out := map[string]string{}
 	for region, path := range followers {
 		dyn, err := dynamicFor(path)
@@ -631,7 +687,7 @@ func Shortfall(ctx context.Context, followers map[string]string, provider string
 			out[region] = "could not be read: " + err.Error()
 			continue
 		}
-		c, err := ReadCensus(ctx, dyn, provider, callTimeout)
+		c, err := ReadCensus(ctx, dyn, callTimeout)
 		switch {
 		case err != nil:
 			out[region] = "could not be read: " + err.Error()

@@ -435,7 +435,7 @@ func (d *Deployment) meshLoopStatus() string {
 // (one region, or no follower reported in), or every region is installed.
 func (h *Handler) everyRegionInstalled(dep *Deployment) bool {
 	dep.mu.Lock()
-	recorded, multi, provider := maps.Clone(dep.secondaryKubeconfigPaths), len(dep.Request.Regions) > 1, dep.Request.Provider
+	recorded, multi := maps.Clone(dep.secondaryKubeconfigPaths), len(dep.Request.Regions) > 1
 	dep.regionGate = nil // the verdict of an earlier watch does not speak for this one
 	dep.mu.Unlock()
 	followers := crossregion.FollowerKubeconfigs(h.kubeconfigsDir, dep.ID, recorded)
@@ -449,7 +449,7 @@ func (h *Handler) everyRegionInstalled(dep *Deployment) bool {
 	h.spawnPostHandoverHook(func() { h.runAutoEstablishClusterMesh(dep) }) // it used to start after `ready`
 	primaryPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 	v := crossregion.Gate{
-		PrimaryLabel: primaryRegionKey(&dep.Request), PrimaryPath: primaryPath, Followers: followers, Provider: provider,
+		PrimaryLabel: primaryRegionKey(&dep.Request), PrimaryPath: primaryPath, Followers: followers,
 		Budget: crossregion.Budget(h.phase1RegionGateBudget), Landed: dep.crossRegionLanded.Done(), CallTimeout: clusterMeshCallTimeout,
 		Watching:    func() bool { return dep.meshLoopStatus() == statusEveryRegionGate },
 		Dynamic:     h.clusterMeshDynamicClient,
@@ -1230,7 +1230,6 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	// on each secondary watcher, which takes only the watcher's own lock
 	// (never dep.mu), so there is no lock-ordering hazard.
 	dep.Result.Regions, dep.Result.SecondaryDegraded = provisioner.ComputeRegionHealth(
-		dep.Request.Provider, // #4086 — exclude provider-inapplicable HRs from the census
 		primaryRegionKey(&dep.Request),
 		finalStates,
 		dep.regionGate.OverlayStates(snapshotSecondaryStatesLocked(dep)), // #7902: the gate's own List of a follower wins

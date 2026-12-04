@@ -66,6 +66,14 @@ kustomizations:
     # Kustomization holds four Secrets and nothing that can wedge: the edge
     # costs seconds, unlike the broad edges this file forbids.
     depends_on: [bootstrap-secrets]
+  - name: provider-pack
+    # CLD-144 — applies the overlay of the Sovereign's provider pack
+    # (clusters/_template/providers/<pack>): the release parts of the slots
+    # only that cloud runs, whose files lie in the kit folder. It waits for the
+    # bootstrap Secrets as the kit does, and for nothing else: wait:false, and
+    # no shared slot depends on a release of the overlay, so no edge to
+    # bootstrap-kit either way. Provider-agnostic (NOT optional).
+    depends_on: [bootstrap-secrets]
   - name: sovereign-tls
     # #3845 — NARROWED off the broad `bootstrap-kit` edge (the #3380 row-D
     # narrowing). The Sovereign's wildcard TLS + Gateway must not be gated on

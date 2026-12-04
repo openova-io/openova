@@ -44,6 +44,7 @@ variables {
   catalyst_api_url      = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).catalyst_api_url
   regions               = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).regions
   default_storage_class = "local-path"
+  storage_driver        = yamldecode(file("profile.yaml")).spec.storage.driver
   variables             = jsondecode(file("../_contract/fixtures/two-region.tfvars.json")).variables
 }
 
@@ -107,6 +108,11 @@ run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
   assert {
     condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SOVEREIGN_CNPG_STORAGE_CLASS: \"local-path\"\n")])
     error_message = "the ConfigMap sovereign-variables must name the default storage class (the storage gate waits for it)."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      CLOUD_STORAGE_DRIVER: \"${var.storage_driver}\"\n")])
+    error_message = "the kit key CLOUD_STORAGE_DRIVER must be the input storage_driver, the driver of the profile."
   }
 
   assert {

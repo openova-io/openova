@@ -175,6 +175,16 @@ variable "default_storage_class" {
   }
 }
 
+variable "storage_driver" {
+  type        = string
+  description = "Driver of the default storage class, written from the profile (spec.storage.driver) beside default_storage_class by scripts/local-pack.sh. The module writes it as the kit key CLOUD_STORAGE_DRIVER. Null only in the contract test, which gives a pack's own inputs no value."
+  default     = null
+  validation {
+    condition     = var.storage_driver != ""
+    error_message = "storage_driver must not be empty."
+  }
+}
+
 variable "provider_api_cidrs" {
   type        = list(string)
   description = "Cloud API address ranges allowed during the egress proof. The local pack has no cloud API."

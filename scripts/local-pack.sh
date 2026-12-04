@@ -182,6 +182,8 @@ DIR="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}"
 BIN="$DIR/bin/sovereign-acceptance"
 REPO_URL="https://github.com/openova-io/openova"
 STORAGE_CLASS="local-path"
+# The pack's profile: write_tfvars writes its spec.storage.driver as the module input storage_driver.
+PROFILE="$MODULE/profile.yaml"
 # The kit core: the HelmReleases that must be Ready in every region before up exits 0. They
 # carry the network, the certificates, Flux itself, the default storage class and the policy
 # library, whose NodePort ban gate check FND-G05 requires in every region.
@@ -261,13 +263,17 @@ usage() { sed -n '9,16p' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 # (catalystApi.avoidControlPlane in slot 13 of the kit), and the console runs only in the
 # primary region. A machine image given is the module input machine_image. The machines'
 # registry file is LOCAL_PACK_REGISTRY_MIRROR when it is set and not empty, MIRROR otherwise.
+# The input storage_driver is spec.storage.driver of PROFILE; a profile without it is refused.
 write_tfvars() {
-  MIRROR="${LOCAL_PACK_REGISTRY_MIRROR:-$MIRROR}" python3 - "$1" "$2" "$3" "$4" "$REPO_URL" "$STORAGE_CLASS" "${5:-}" <<'PY'
+  local driver
+  driver="$(yq '.spec.storage.driver' "$PROFILE")" || return 1
+  case "$driver" in "" | null) echo "local-pack: $PROFILE gives no spec.storage.driver" >&2; return 1 ;; esac
+  MIRROR="${LOCAL_PACK_REGISTRY_MIRROR:-$MIRROR}" python3 - "$1" "$2" "$3" "$4" "$REPO_URL" "$STORAGE_CLASS" "$driver" "${5:-}" <<'PY'
 import json, os, sys
-fixture, out, dep, branch, repo, sc, image = sys.argv[1:8]
+fixture, out, dep, branch, repo, sc, driver, image = sys.argv[1:9]
 v = json.load(open(fixture))
 v.update({"deployment_id": dep, "gitops_repo_url": repo, "gitops_branch": branch,
-          "default_storage_class": sc, "registry_mirror_yaml": os.environ["MIRROR"]})
+          "default_storage_class": sc, "storage_driver": driver, "registry_mirror_yaml": os.environ["MIRROR"]})
 if image:
     v["machine_image"] = image
 for r in v["regions"]:
@@ -2023,11 +2029,12 @@ import json, sys
 v = json.load(open(sys.argv[1]))
 assert [r["code"] for r in v["regions"]] == ["region-a", "region-b"], v["regions"]
 assert [(r["role"], r["worker_count"]) for r in v["regions"]] == [("primary", 1), ("secondary", 0)], v["regions"]
-assert (v["deployment_id"], v["gitops_branch"], v["default_storage_class"]) == ("0123456789abcdef", "wp/X", "local-path")
+assert (v["deployment_id"], v["gitops_branch"], v["default_storage_class"], v["storage_driver"]) == ("0123456789abcdef", "wp/X", "local-path", "rancher.io/local-path")
 assert v["gitops_repo_url"] == "https://github.com/openova-io/openova"
 assert "harbor.openova.io:" in v["registry_mirror_yaml"] and "rewrite:" in v["registry_mirror_yaml"]
 assert "ghcr_pull_token" not in v' "$t/v2.json"
   expect 1 "tfvars: an empty fixture is refused" write_tfvars /dev/null "$t/bad.json" 0123456789abcdef b
+  PROFILE=/dev/null expect 1 "tfvars: a profile without a storage driver is refused" write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/nod.json" 0123456789abcdef b
   expect 0 "tfvars: the file is readable by its owner only" test "$(stat -c %a "$t/v2.json")" = 600
   write_tfvars "$FIXTURES/single-region.tfvars.json" "$t/v1.json" 0123456789abcdef main
   expect 0 "tfvars: one region" test "$(region_codes "$t/v1.json" | tr '\n' ' ')" = "region-a "

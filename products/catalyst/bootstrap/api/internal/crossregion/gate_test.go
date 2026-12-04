@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
@@ -45,7 +46,6 @@ func newGateRig(t *testing.T, primaryObjs, followerObjs []*unstructured.Unstruct
 		PrimaryLabel: "fsn1",
 		PrimaryPath:  primaryPath,
 		Followers:    map[string]string{testRegion: followerPath},
-		Provider:     "hetzner",
 		Budget:       20 * time.Second,
 		Landed:       r.landed.Done(),
 		Dynamic:      func(path string) (dynamic.Interface, error) { return byPath[path], nil },
@@ -77,8 +77,25 @@ func newGateRig(t *testing.T, primaryObjs, followerObjs []*unstructured.Unstruct
 	return r
 }
 
+// overlayObject is the overlay Kustomization provider-pack of a region:
+// ready "" leaves out the Ready condition; observed is the generation
+// kustomize-controller has observed (generation 2).
+func overlayObject(ready string, observed int64) *unstructured.Unstructured {
+	ks := kitKustomizationObject()
+	ks.SetName(overlayKustomization)
+	ks.SetGeneration(2)
+	_ = unstructured.SetNestedField(ks.Object, observed, "status", "observedGeneration")
+	if ready != "" {
+		_ = unstructured.SetNestedSlice(ks.Object, []any{cond("Ready", ready, "Reason"+ready, time.Now())}, "status", "conditions")
+	}
+	return ks
+}
+
+// appliedOverlay is a region's provider-pack that has applied its overlay.
+func appliedOverlay() *unstructured.Unstructured { return overlayObject("True", 2) }
+
 func primaryReleases() []*unstructured.Unstructured {
-	return []*unstructured.Unstructured{readyRelease("bp-cilium"), readyRelease("bp-catalyst-platform")}
+	return []*unstructured.Unstructured{appliedOverlay(), readyRelease("bp-cilium"), readyRelease("bp-catalyst-platform")}
 }
 
 // TestGate_WaitsForEveryStepThenConverges drives the gate through each
@@ -130,6 +147,18 @@ func TestGate_WaitsForEveryStepThenConverges(t *testing.T) {
 	hr := getRelease(t, rig.follower, "bp-keycloak")
 	_ = unstructured.SetNestedSlice(hr.Object, []any{cond("Ready", "True", "InstallSucceeded", time.Now())}, "status", "conditions")
 	updateRelease(t, rig.follower, hr)
+
+	// 4. The follower has no overlay Kustomization: the releases only its
+	// cloud runs are not applied. Then it has one that is not Ready yet.
+	stillWaiting("the follower's overlay Kustomization was absent")
+	overlays := rig.follower.Resource(kustomizationGVR).Namespace(helmwatch.FluxNamespace)
+	if _, err := overlays.Create(ctx, overlayObject("False", 2), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create the overlay Kustomization: %v", err)
+	}
+	stillWaiting("the follower's overlay Kustomization was not Ready")
+	if _, err := overlays.Update(ctx, appliedOverlay(), metav1.UpdateOptions{}); err != nil {
+		t.Fatalf("update the overlay Kustomization: %v", err)
+	}
 
 	select {
 	case <-done:
@@ -200,6 +229,7 @@ func TestGate_EndsShortWhenTheCrossRegionWorkNeverLands(t *testing.T) {
 // the gate at its next step instead of at the budget.
 func TestGate_StopsWhenTheDeploymentLeftItsWatch(t *testing.T) {
 	rig := newGateRig(t, primaryReleases(), []*unstructured.Unstructured{
+		appliedOverlay(),
 		readyRelease("bp-cilium"),
 		release("bp-keycloak", cond("Ready", "False", "InstallFailed", time.Now()), cond("Stalled", "True", "RetriesExceeded", time.Now())),
 	})
@@ -223,9 +253,9 @@ func TestGate_StopsWhenTheDeploymentLeftItsWatch(t *testing.T) {
 // installed".
 func TestReadCensus(t *testing.T) {
 	ctx := context.Background()
-	pending := func(t *testing.T, provider string, objs ...*unstructured.Unstructured) []string {
+	pending := func(t *testing.T, objs ...*unstructured.Unstructured) []string {
 		t.Helper()
-		c, err := ReadCensus(ctx, fakeRegion(t, objs...), provider, testTimeout)
+		c, err := ReadCensus(ctx, fakeRegion(t, objs...), testTimeout)
 		if err != nil {
 			t.Fatalf("ReadCensus: %v", err)
 		}
@@ -233,20 +263,29 @@ func TestReadCensus(t *testing.T) {
 	}
 
 	t.Run("every release installed", func(t *testing.T) {
-		if got := pending(t, "hetzner", readyRelease("bp-a"), release("not-a-blueprint", cond("Ready", "False", "InstallFailed", time.Now()))); len(got) != 0 {
+		if got := pending(t, appliedOverlay(), readyRelease("bp-a"), release("not-a-blueprint", cond("Ready", "False", "InstallFailed", time.Now()))); len(got) != 0 {
 			t.Errorf("pending = %v, want none", got)
 		}
 	})
-	t.Run("suspended and provider-gated releases do not hold a region back", func(t *testing.T) {
+	t.Run("a suspended release does not hold a region back", func(t *testing.T) {
 		suspended := release("bp-velero", cond("Ready", "False", "InstallFailed", time.Now()))
 		_ = unstructured.SetNestedField(suspended.Object, true, "spec", "suspend")
-		got := pending(t, "huawei", suspended, release("bp-hcloud-ccm", cond("Ready", "Unknown", "Progressing", time.Now())), readyRelease("bp-a"))
+		got := pending(t, appliedOverlay(), suspended, readyRelease("bp-a"))
 		if len(got) != 0 {
 			t.Errorf("pending = %v, want none", got)
 		}
 	})
+	// CLD-144: a cloud's own release lives in that cloud's overlay only, so no
+	// release is left out by its name: one that is not suspended and not
+	// installed holds the region back, whatever cloud its name speaks of.
+	t.Run("a release is never left out by its name", func(t *testing.T) {
+		got := pending(t, appliedOverlay(), release("bp-hcloud-ccm", cond("Ready", "Unknown", "Progressing", time.Now())), readyRelease("bp-a"))
+		if strings.Join(got, "|") != "bp-hcloud-ccm (installing)" {
+			t.Errorf("pending = %v, want bp-hcloud-ccm (installing)", got)
+		}
+	})
 	t.Run("installing, failed and stalled releases are named", func(t *testing.T) {
-		got := pending(t, "hetzner",
+		got := pending(t, appliedOverlay(),
 			release("bp-gitea", cond("Ready", "Unknown", "Progressing", time.Now())),
 			release("bp-harbor", cond("Ready", "False", "InstallFailed", time.Now())),
 			release("bp-keycloak", cond("Ready", "False", "RetriesExceeded", time.Now()), cond("Stalled", "True", "RetriesExceeded", time.Now())))
@@ -259,7 +298,7 @@ func TestReadCensus(t *testing.T) {
 		hr := readyRelease("bp-postgres-shared")
 		hr.SetGeneration(3)
 		_ = unstructured.SetNestedField(hr.Object, int64(2), "status", "observedGeneration")
-		got := pending(t, "hetzner", hr)
+		got := pending(t, appliedOverlay(), hr)
 		if len(got) != 1 || !strings.Contains(got[0], "bp-postgres-shared") {
 			t.Errorf("pending = %v, want the release whose new desired state is not applied", got)
 		}
@@ -268,11 +307,67 @@ func TestReadCensus(t *testing.T) {
 		ks := kitKustomizationObject()
 		ks.SetGeneration(5)
 		_ = unstructured.SetNestedField(ks.Object, int64(4), "status", "observedGeneration")
-		got := pending(t, "hetzner", ks, readyRelease("bp-a"))
+		got := pending(t, appliedOverlay(), ks, readyRelease("bp-a"))
 		if len(got) != 1 || !strings.HasPrefix(got[0], "kustomization/"+kitKustomization) {
 			t.Errorf("pending = %v, want the Kustomization", got)
 		}
 	})
+	// CLD-144: the releases only the region's cloud runs come from the
+	// overlay Kustomization provider-pack. A region that has every release
+	// installed and no applied overlay is not settled.
+	t.Run("a region whose overlay is missing is not settled", func(t *testing.T) {
+		got := pending(t, readyRelease("bp-a"))
+		if strings.Join(got, "|") != "kustomization/provider-pack (absent: the overlay of the provider pack is not applied)" {
+			t.Errorf("pending = %v, want the absent overlay Kustomization", got)
+		}
+	})
+	t.Run("a region whose overlay is not Ready is not settled", func(t *testing.T) {
+		got := pending(t, overlayObject("False", 2), readyRelease("bp-a"))
+		if len(got) != 1 || !strings.HasPrefix(got[0], "kustomization/provider-pack (not applied: Ready=False ReasonFalse") {
+			t.Errorf("pending = %v, want the overlay Kustomization that is not Ready", got)
+		}
+	})
+}
+
+// TestKustomizationPending: every combination of the Kustomization (the kit
+// or the overlay) and its state. The kit is pending only while its current
+// desired state is not applied; the overlay also while it is absent or not
+// Ready. A suspended Kustomization is settled by the kit's rule, so the
+// overlay's then rests on its Ready condition.
+func TestKustomizationPending(t *testing.T) {
+	notFound := apierrors.NewNotFound(kustomizationGVR.GroupResource(), "x")
+	states := map[string]func() (*unstructured.Unstructured, error){
+		"absent":             func() (*unstructured.Unstructured, error) { return nil, notFound },
+		"Ready":              func() (*unstructured.Unstructured, error) { return overlayObject("True", 2), nil },
+		"not Ready":          func() (*unstructured.Unstructured, error) { return overlayObject("False", 2), nil },
+		"Ready unknown":      func() (*unstructured.Unstructured, error) { return overlayObject("Unknown", 2), nil },
+		"no Ready condition": func() (*unstructured.Unstructured, error) { return overlayObject("", 2), nil },
+		"Ready, behind":      func() (*unstructured.Unstructured, error) { return overlayObject("True", 1), nil },
+		"not Ready, behind":  func() (*unstructured.Unstructured, error) { return overlayObject("False", 1), nil },
+		"Ready, request open": func() (*unstructured.Unstructured, error) {
+			ks := overlayObject("True", 2)
+			ks.SetAnnotations(map[string]string{helmwatch.AnnotationReconcileRequestedAt: "t1"})
+			return ks, nil
+		},
+	}
+	want := map[string]map[string]bool{ // name → state → pending
+		kitKustomization:     {"absent": false, "Ready": false, "not Ready": false, "Ready unknown": false, "no Ready condition": false, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
+		overlayKustomization: {"absent": true, "Ready": false, "not Ready": true, "Ready unknown": true, "no Ready condition": true, "Ready, behind": true, "not Ready, behind": true, "Ready, request open": true},
+	}
+	for name, byState := range want {
+		if len(byState) != len(states) {
+			t.Fatalf("%s: %d expected states for %d states", name, len(byState), len(states))
+		}
+		for state, pend := range byState {
+			ks, err := states[state]()
+			if ks != nil {
+				ks.SetName(name)
+			}
+			if got := kustomizationPending(name, ks, err); (got != "") != pend {
+				t.Errorf("%s %s: pending %q; want pending %t", name, state, got, pend)
+			}
+		}
+	}
 }
 
 func TestFollowerKubeconfigs(t *testing.T) {
@@ -336,15 +431,49 @@ func TestBudget(t *testing.T) {
 }
 
 func TestShortfall(t *testing.T) {
-	whole, short := fakeRegion(t, readyRelease("bp-a")), fakeRegion(t, release("bp-keycloak", cond("Ready", "False", "InstallFailed", time.Now())))
+	whole, short := fakeRegion(t, appliedOverlay(), readyRelease("bp-a")), fakeRegion(t, appliedOverlay(), release("bp-keycloak", cond("Ready", "False", "InstallFailed", time.Now())))
 	dynFor := func(path string) (dynamic.Interface, error) {
 		if path == "short" {
 			return short, nil
 		}
 		return whole, nil
 	}
-	got := Shortfall(context.Background(), map[string]string{"region-b": "whole", "region-c": "short"}, "hetzner", dynFor, testTimeout)
+	got := Shortfall(context.Background(), map[string]string{"region-b": "whole", "region-c": "short"}, dynFor, testTimeout)
 	if len(got) != 1 || !strings.Contains(got["region-c"], "bp-keycloak (failed)") {
 		t.Errorf("Shortfall = %v, want region-c with its failed release only", got)
+	}
+}
+
+// TestShortfall_OverlayMissing: a follower with every release installed and
+// no overlay Kustomization is short of it.
+func TestShortfall_OverlayMissing(t *testing.T) {
+	bare := fakeRegion(t, readyRelease("bp-a"))
+	got := Shortfall(context.Background(), map[string]string{"region-b": "bare"}, func(string) (dynamic.Interface, error) { return bare, nil }, testTimeout)
+	if !strings.Contains(got["region-b"], "kustomization/provider-pack (absent") {
+		t.Errorf("Shortfall = %v, want region-b short of its overlay Kustomization", got)
+	}
+}
+
+// TestAwaitKitApplied_WaitsForTheOverlay: the wait before a region is
+// watched goes past an absent kit, never past an absent or not-Ready overlay
+// Kustomization, and ends when the overlay is applied.
+func TestAwaitKitApplied_WaitsForTheOverlay(t *testing.T) {
+	g := Gate{CallTimeout: testTimeout, Respin: 20 * time.Millisecond}
+	for name, objs := range map[string][]*unstructured.Unstructured{
+		"no overlay":           nil,
+		"an overlay not Ready": {overlayObject("False", 2)},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+		start := time.Now()
+		g.awaitKitApplied(ctx, fakeRegion(t, objs...))
+		cancel()
+		if waited := time.Since(start); waited < 250*time.Millisecond {
+			t.Errorf("%s: the wait ended after %s, before its context", name, waited)
+		}
+	}
+	start := time.Now()
+	g.awaitKitApplied(context.Background(), fakeRegion(t, appliedOverlay()))
+	if waited := time.Since(start); waited > 5*time.Second {
+		t.Errorf("an applied overlay and no kit: the wait took %s", waited)
 	}
 }

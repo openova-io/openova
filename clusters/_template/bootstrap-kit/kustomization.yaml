@@ -279,7 +279,7 @@ resources:
   # composed iff this Deployment is rendered.
   - 39-bp-vllm.yaml
   - 49-bp-cert-manager-powerdns-webhook.yaml
-  - 50-cluster-autoscaler.yaml
+  - 50-cluster-autoscaler-source.yaml
   # qa-loop iter-7 Fix #39 — exec fan-out (Apache Guacamole + per-node
   # k8s-ws-proxy DaemonSet). Slots 51/52. Slots 36-48 are reserved for the
   # W2.K4 AI-runtime cohort alone (bp-stunner / bp-knative / bp-kserve / vllm
@@ -294,46 +294,19 @@ resources:
   # + DMZ vCluster isolation). Slots 53/54. Both default-OFF; flip on
   # via NETBIRD_ENABLED=true / DMZ_VCLUSTER_ENABLED=true on the
   # bootstrap-kit Kustomization substitute.
-  #
-  # qa-loop iter-12 Fix #54 Workstream 1 — bp-hcloud-ccm (slot 55).
-  # Hetzner Cloud Controller Manager. The CCM owns node providerID
-  # flips (k3s://… → hcloud://<server-id>) AND materialisation of
-  # Service-of-type-LoadBalancer as Hetzner Cloud LBs. Without this,
-  # every LB-typed Service stays Pending — the proximate root cause
-  # clustermesh-apiserver could not migrate from NodePort to LB on
-  # omantel multi-region (qa-loop iter-12 Fix #53D).
-  - 55-bp-hcloud-ccm.yaml
-  # bp-hcloud-csi (slot 55a, #3971) — Hetzner Cloud CSI driver. The
-  # STORAGE sibling of slot 55 (CCM). Installs the csi.hetzner.cloud
-  # driver + the hcloud-volumes StorageClass (reclaimPolicy Retain) and
-  # runs a post-install hook that flips the cluster-default from the
-  # ephemeral k3s local-path to hcloud-volumes. WITHOUT this slot every
-  # Sovereign's PVCs (cnpg 3×100Gi prod-pg, openbao secrets, customer-Org
-  # DB, keycloak/gitea/harbor/loki/mimir/tempo) land on node-local disk →
-  # a node replacement destroys the data → the BCP/DR model is invalid
-  # (the P0 blocker). MUST be registered here or Flux never creates the
-  # HR (the #3191 forgotten-slot wedge class). Formerly slot 17a (REMOVED
-  # 2026-05-17 for a harbor-pull chicken-and-egg — see the slot-17a
-  # comment above); re-added here AFTER bp-harbor (19) so the pre-cutover
-  # ghcr pull never races harbor. Suspended on Huawei via HCLOUD_HR_SUSPEND
-  # (same gate as slot 55); Huawei EVS CSI is slot 55b (below).
-  - 55a-bp-hcloud-csi.yaml
-  # bp-huawei-evs-csi (slot 55b, #3971 follow-up) — the Huawei (HCS / kom4dc)
-  # storage sibling of 55a. Installs the open-source huaweicloud-csi-driver EVS
-  # plugin (evs.csi.huaweicloud.com) + the durable `evs-ssd` default
-  # StorageClass so Huawei PVCs land on real EVS block volumes, never the
-  # FORBIDDEN k3s local-path. #892 — ACTIVE on BOTH providers (no longer
-  # HUAWEI_HR_SUSPEND-suspended): the chart `enabled` toggle (EVS_CSI_ENABLED)
-  # installs the real EVS driver on Huawei (true) or an EMPTY/Ready no-op on
-  # Hetzner (false). It MUST stay active on Hetzner because the stateful root
-  # slots bp-cnpg (16) + bp-mgmt-vcluster (58) now `dependsOn` it — a dependsOn
-  # on a SUSPENDED HR deadlocks (mirrors slot 55a's empty render on Huawei).
-  # Closes the Huawei half of the #3971 P0 blocker (Huawei provs wedged at
-  # ~40/50 HRs with no StorageClass + every stateful PVC Pending; #892 closes
-  # the ordering race where the stateful roots gated only on bp-hcloud-csi,
-  # which is Ready-with-no-class on Huawei). MUST be registered here or Flux
-  # never creates the HR (the #3191 forgotten-slot wedge class).
-  - 55b-bp-huawei-evs-csi.yaml
+  # Slots 50 (above), 55, 55a and 55b: the cloud's own node autoscaler, cloud
+  # controller and block-storage drivers. Each slot file is split in two in
+  # this folder. The source part (<slot>-source.yaml: the HelmRepository, and
+  # for slot 50 its Namespace) is listed here and applied on every cloud. The
+  # release part (<slot>.yaml: the HelmRelease alone, with its labels and the
+  # prune-disabled annotation) is NOT listed here: the overlay of its provider
+  # pack lists it (clusters/_template/providers/<pack>/kustomization.yaml),
+  # and the Flux Kustomization provider-pack applies that overlay. No slot of
+  # this kit depends on a release part; the stateful slots wait for
+  # storage-ready (slot 15b).
+  - 55-bp-hcloud-ccm-source.yaml
+  - 55a-bp-hcloud-csi-source.yaml
+  - 55b-bp-huawei-evs-csi-source.yaml
   # #4291 Workstream C — slots 58 (bp-mgmt-vcluster) + 59 (bp-rtz-vcluster)
   # RETIRED. The mgmt + rtz planes are no longer vClusters: every component
   # (keycloak/gitea/harbor/grafana/openbao/guacamole/newapi/nats-system/loki/

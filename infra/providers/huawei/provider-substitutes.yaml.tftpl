@@ -13,15 +13,8 @@
 # PDNS-host overrides also flow here.
 HCLOUD_HR_SUSPEND: "true"
 HUAWEI_HR_SUSPEND: "false"
-# #3971 — bp-hcloud-csi (slot 55a) stays ACTIVE on Huawei but with
-# the chart `enabled=false`, so it installs an EMPTY release that
-# reports Ready immediately (the dependsOn from the stateful root
-# slots is satisfied without the suspended-HR deadlock). The Hetzner
-# Cloud CSI obviously does NOT run on HCS; Huawei's durable default
-# StorageClass is the EVS CSI at slot 55b (below), which installs for
-# real on Huawei (EVS_CSI_ENABLED=true).
-HCLOUD_CSI_ENABLED: "false"
-# #3971 follow-up — bp-huawei-evs-csi (slot 55b) installs the
+# #3971 follow-up — bp-huawei-evs-csi (slot 55b of the overlay
+# clusters/_template/providers/huawei, always on there) installs the
 # open-source huaweicloud-csi-driver EVS plugin + the evs-ssd default
 # StorageClass so Huawei PVCs land on durable EVS block volumes (not
 # the FORBIDDEN local-path). The driver derives every EVS service
@@ -30,19 +23,12 @@ HCLOUD_CSI_ENABLED: "false"
 # public *.myhuaweicloud.com endpoints (unreachable from kom4dc).
 HUAWEI_CLOUD_DOMAIN: "kom4dc.nationalcloud.om"
 HUAWEI_AUTH_URL: "https://iam.${region}.kom4dc.nationalcloud.om/v3"
-# EVS_CSI_ENABLED="true" — the HCS IAM auth fault is FIXED and
-# live-proven on hw174 (2026-06-21). The driver image is the
-# OpenOva-patched fork (platform/huawei-evs-csi/driver-src) with the
-# `idc` no-Keystone bypass: idc=true (the chart default) skips the
-# Keystone /v3/auth/catalog|tokens fetch HCS me-east-215 doesn't
-# publish (APIGW.0101) and signs every EVS/ECS call directly with
-# SDK-HMAC-SHA256 AK/SK signing. Proof: the patched controller ran
-# 6/6 / 0-restart, provisioned real EVS disks (`Got device path:
-# /dev/vdb`), and the 12 Pending stateful PVCs bound → vClusters
-# scheduled → spine resumed. local-path is FORBIDDEN, so a Huawei
-# prov MUST install the EVS CSI; only flip to "false" for a
-# deliberate no-storage smoke prov. #3971
-EVS_CSI_ENABLED: "true"
+# CLD-144: the neutral keys of the pack profile (profile.yaml
+# spec.storage.driver and spec.objectStorage.checksumAlgorithm), written
+# as literals because the provisioner stages only the module's *.tf and
+# *.tftpl files; TestProviderPacks holds them equal to the profile.
+CLOUD_STORAGE_DRIVER: "evs.csi.huaweicloud.com"
+CLOUD_OBJECT_CHECKSUM_ALGORITHM: ""
 # #3971 (Refs #3992 #4012) — explicit durable StorageClass name for
 # the host-shared CNPG clusters (gitea-pg / harbor-pg / guacamole-pg,
 # slots 10/19/52). evs-ssd is the default class the slot-55b EVS CSI
@@ -53,8 +39,8 @@ EVS_CSI_ENABLED: "true"
 # stuck Pending<empty>, 2h before evs-ssd appeared, while every PVC
 # that named or post-dated the class Bound cleanly). A NAMED class
 # instead keeps the PVC Pending (recoverable) until evs-ssd exists,
-# then binds with zero re-creation — so the moment EVS_CSI_ENABLED
-# flips true (or the SC lands by any path) these three converge.
+# then binds with zero re-creation — so the moment the SC lands
+# these three converge.
 #
 # #4057 — the class is now the operator-chosen
 # `default_storage_class` tofu var (catalyst-api

@@ -274,25 +274,54 @@ while IFS= read -r res; do
   REGISTERED["${res}"]=1
 done < <(yq -r '.resources[]' "${KUSTOMIZATION_FILE}" 2>/dev/null || true)
 
+# The provider overlays (clusters/_template/providers/<pack>/kustomization.yaml,
+# CLD-144) list the release parts of the slots that only one cloud runs: files
+# of this folder that the kit does not list. A file one overlay lists is
+# registered there; a file listed by the kit and an overlay, by two overlays,
+# or by nobody is an error.
+OVERLAY_ROOT="${KIT_DIR}/../providers"
+declare -A OVERLAY_OF=()
+for ok in "${OVERLAY_ROOT}"/*/kustomization.yaml; do
+  [[ -f "${ok}" ]] || continue
+  odir="$(dirname "${ok}")"
+  pack="$(basename "${odir}")"
+  while IFS= read -r res; do
+    [[ -z "${res}" ]] && continue
+    target="$(realpath -m "${odir}/${res}")"
+    [[ "$(dirname "${target}")" == "$(realpath -m "${KIT_DIR}")" ]] || continue
+    obase="$(basename "${target}")"
+    OVERLAY_OF["${obase}"]="${OVERLAY_OF[${obase}]:+${OVERLAY_OF[${obase}]} }${pack}"
+  done < <(yq -r '.resources[]' "${ok}" 2>/dev/null || true)
+done
+
 UNREGISTERED_COUNT=0
 for f in "${HR_FILES[@]}"; do
   base="$(basename "$f")"
   # Only HR-bearing files dangle a dependsOn edge when unregistered.
   has_hr="$(yq -r 'select(.kind == "HelmRelease") | .metadata.name' "$f" 2>/dev/null | head -n1 || true)"
   [[ -z "${has_hr}" ]] && continue
-  if [[ -z "${REGISTERED[${base}]+x}" ]]; then
-    _err "slot file '${base}' carries a HelmRelease ('${has_hr}') but is NOT listed in ${KUSTOMIZATION_FILE#"${REPO_ROOT}/"} resources[]. An unregistered slot is inert (kubectl apply -k skips it) → any consumer dependsOn '${has_hr}' dangles forever (the #3191 / hw124 wedge). Add '- ${base}' to resources[]."
+  packs="${OVERLAY_OF[${base}]:-}"
+  if [[ -n "${REGISTERED[${base}]+x}" && -n "${packs}" ]]; then
+    _err "slot file '${base}' ('${has_hr}') is listed by ${KUSTOMIZATION_FILE#"${REPO_ROOT}/"} AND by the provider overlay(s) ${packs}: two Kustomizations would apply one HelmRelease. List it in one place."
     UNREGISTERED_COUNT=$((UNREGISTERED_COUNT + 1))
+  elif [[ -z "${REGISTERED[${base}]+x}" && "${packs}" == *" "* ]]; then
+    _err "slot file '${base}' ('${has_hr}') is listed by the provider overlays ${packs}: a release part belongs to exactly one overlay."
+    UNREGISTERED_COUNT=$((UNREGISTERED_COUNT + 1))
+  elif [[ -z "${REGISTERED[${base}]+x}" && -z "${packs}" ]]; then
+    _err "slot file '${base}' carries a HelmRelease ('${has_hr}') but is listed NOWHERE: not in ${KUSTOMIZATION_FILE#"${REPO_ROOT}/"} resources[] and not in one provider overlay (clusters/_template/providers/<pack>/kustomization.yaml). An unregistered slot is inert (kubectl apply -k skips it) → any consumer dependsOn '${has_hr}' dangles forever (the #3191 / hw124 wedge). Add '- ${base}' to resources[] of the kit, or of one overlay as ../../bootstrap-kit/${base}."
+    UNREGISTERED_COUNT=$((UNREGISTERED_COUNT + 1))
+  elif [[ -n "${packs}" ]]; then
+    echo "  slot file ${base} (${has_hr}) is listed by the provider overlay ${packs}"
   fi
 done
 
 if [[ ${UNREGISTERED_COUNT} -gt 0 ]]; then
   echo "" >&2
-  _err "${UNREGISTERED_COUNT} HR-bearing slot file(s) missing from kustomization.yaml resources[]. Register each and re-run."
+  _err "${UNREGISTERED_COUNT} HR-bearing slot file(s) not listed exactly once (by the kit's kustomization.yaml resources[] or by one provider overlay). Register each and re-run."
   exit 1
 fi
 
-_ok "every HR-bearing slot file is registered in kustomization.yaml resources[]"
+_ok "every HR-bearing slot file is listed exactly once: by the kit's kustomization.yaml resources[] or by one provider overlay"
 
 # Phase 2.5b — kustomize build sanity. Registration alone is necessary but
 # not sufficient: a newly-registered slot can still break the merged set
@@ -308,14 +337,21 @@ if command -v kustomize >/dev/null 2>&1; then
 elif command -v kubectl >/dev/null 2>&1; then
   _KUSTOMIZE="kubectl kustomize"
 fi
+# Every build here uses the load option of Flux's kustomize-controller
+# (LoadRestrictionsNone): a provider overlay names files of this folder, which
+# lie outside its own.
 if [[ -n "${_KUSTOMIZE}" ]]; then
-  if _kustomize_err="$(${_KUSTOMIZE} "${KIT_DIR}" 2>&1 >/dev/null)"; then
-    _ok "kustomize build of ${KIT_DIR#"${REPO_ROOT}/"} succeeds (no duplicate/merge errors)"
-  else
-    _err "kustomize build of ${KIT_DIR#"${REPO_ROOT}/"} FAILED — the registered resource set does not merge cleanly:"
-    echo "${_kustomize_err}" | sed 's/^/         /' >&2
-    exit 1
-  fi
+  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/; do
+    [[ -f "${kdir%/}/kustomization.yaml" ]] || continue
+    kdir="${kdir%/}"
+    if _kustomize_err="$(${_KUSTOMIZE} --load-restrictor LoadRestrictionsNone "${kdir}" 2>&1 >/dev/null)"; then
+      _ok "kustomize build of ${kdir#"${REPO_ROOT}/"} succeeds (no duplicate/merge errors)"
+    else
+      _err "kustomize build of ${kdir#"${REPO_ROOT}/"} FAILED — the registered resource set does not merge cleanly:"
+      echo "${_kustomize_err}" | sed 's/^/         /' >&2
+      exit 1
+    fi
+  done
 else
   _warn "kustomize/kubectl not found — skipping the kustomize-build sanity check (registration check still ran)"
 fi

@@ -235,7 +235,7 @@ def measure_kit(root, c):
         return
     ring_of, edges, unlabelled = {}, [], 0
     for name in sorted(os.listdir(os.path.join(root, KIT))):
-        if not (name[:1].isdigit() and name.endswith(".yaml")):
+        if not (name[:1].isdigit() and name.endswith(".yaml")) or name.endswith("-source.yaml"):  # a slot's source part is no slot
             continue
         # A slot's release is its HelmRelease, or the Flux Kustomization of a slot that applies a folder of the kit (12b).
         releases = [d for d in load(root, KIT + "/" + name) if isinstance(d, dict) and (d.get("kind") == "HelmRelease" or (

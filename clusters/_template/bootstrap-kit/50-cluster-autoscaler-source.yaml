@@ -1,0 +1,24 @@
+# Slot 50, source part: the Namespace and the chart source of the release in
+# 50-cluster-autoscaler.yaml. The kit applies this file on every cloud, so the
+# source stays applied whether a Sovereign runs the release or not. The
+# release part is applied by the overlay of the Hetzner provider pack
+# (clusters/_template/providers/hetzner/kustomization.yaml), not by the kit.
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cluster-autoscaler
+  labels:
+    catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
+---
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-cluster-autoscaler-hcloud
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://ghcr.io/openova-io
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}

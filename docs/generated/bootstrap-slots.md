@@ -74,12 +74,12 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 34a | 34a-bp-velero-hcs.yaml | bp-velero-hcs | velero | velero | bp-velero-hcs | - | `suspend=${HUAWEI_HR_SUSPEND:=true}` | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.vllm.enabled=${SOVEREIGN_VLLM_ENABLED:-false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
-| 50 | 50-cluster-autoscaler.yaml | bp-cluster-autoscaler-hcloud | cluster-autoscaler | cluster-autoscaler | bp-cluster-autoscaler-hcloud | - | `suspend=${HCLOUD_HR_SUSPEND:=false}` | same |
+| 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
 | 52 | 52-bp-guacamole.yaml | bp-guacamole | guacamole | guacamole | bp-guacamole | bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg | - | same |
-| 55 | 55-bp-hcloud-ccm.yaml | bp-hcloud-ccm | hcloud-ccm | kube-system | bp-hcloud-ccm | - | `suspend=${HCLOUD_HR_SUSPEND:=false}` | same |
-| 55a | 55a-bp-hcloud-csi.yaml | bp-hcloud-csi | hcloud-csi | hcloud-csi | bp-hcloud-csi | - | `values.enabled=${HCLOUD_CSI_ENABLED:=true}` | same |
-| 55b | 55b-bp-huawei-evs-csi.yaml | bp-huawei-evs-csi | huawei-evs-csi | huawei-evs-csi | bp-huawei-evs-csi | bp-reflector | `values.enabled=${EVS_CSI_ENABLED:=true}` | same |
+| 55 | 55-bp-hcloud-ccm-source.yaml | (none) | - | - | - | - | - | - |
+| 55a | 55a-bp-hcloud-csi-source.yaml | (none) | - | - | - | - | - | - |
+| 55b | 55b-bp-huawei-evs-csi-source.yaml | (none) | - | - | - | - | - | - |
 | 60 | 60-bp-vcluster-helmrepo.yaml | bp-vcluster-helmrepo | vcluster-helmrepo | flux-system | bp-vcluster-helmrepo | bp-flux | - | same |
 | 62 | 62-bp-continuum.yaml | bp-continuum | continuum | catalyst-system | bp-continuum | - | `values.continuum.enabled=${CONTINUUM_ENABLED:-false}` | same |
 | 63 | 63-bp-object-bucket.yaml | bp-object-bucket | object-bucket | seaweedfs | bp-object-bucket | bp-seaweedfs, bp-openbao | - | same |
@@ -92,7 +92,14 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 
 ## Slot files that the kustomization does not list
 
-None.
+The kit does not apply these files. Flux applies none of them but the release part of a slot that one provider overlay lists (clusters/_template/providers/<pack>/kustomization.yaml): scripts/check-bootstrap-deps.sh fails a file listed nowhere.
+
+| File | HelmRelease |
+|---|---|
+| 50-cluster-autoscaler.yaml | bp-cluster-autoscaler-hcloud |
+| 55-bp-hcloud-ccm.yaml | bp-hcloud-ccm |
+| 55a-bp-hcloud-csi.yaml | bp-hcloud-csi |
+| 55b-bp-huawei-evs-csi.yaml | bp-huawei-evs-csi |
 
 ## Declared without a slot file
 

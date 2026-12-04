@@ -8,6 +8,7 @@ resources:
   - bootstrap-seed.yaml
   - bootstrap-secrets.yaml
   - bootstrap-kit.yaml
+  - provider-pack.yaml
   - sovereign-tls.yaml
   - bootstrap-kit-crs.yaml
   - sovereign-region-bootstrap.yaml
