@@ -36,6 +36,7 @@ SHELL_TESTS=(
   replication-ca-seed-orphan-watchdog.sh
   model-render.sh
   decision-admission.sh
+  job-stamped-at-create.sh
 )
 
 # step <label> <command...>

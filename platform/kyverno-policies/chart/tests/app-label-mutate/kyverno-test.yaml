@@ -8,6 +8,8 @@
 # MutatingPolicy: only policy.yaml and that key of each result
 # (isMutatingPolicy: true) changed; the resources, the expected results and the
 # patched resources (patched.yaml) are the same on both kinds.
+# Case 12, a Job at CREATE, came later (PR 9615, the rule for jobs matching
+# CREATE alone) and was run on the MutatingPolicy only.
 # Case 3: an empty instance label falls back to the name label on both kinds.
 # Case 6: an application label present with the empty value is left alone.
 # On the legacy kind the CLI reports the excluded case 8 as "Excluded" and
@@ -74,5 +76,16 @@ results:
     isMutatingPolicy: true # legacy rule: autogen-stamp-from-instance-label
     kind: ReplicationController
     resources: [apps/legacy-rc]
+    patchedResources: patched.yaml
+    result: pass
+  # 12. A Job gets it on its Pod template when it is created. The rule for
+  #     jobs matches CREATE alone. Without that rule the CLI reports this row
+  #     Excluded and still passes it, so tests/job-stamped-at-create.sh holds
+  #     the reason Ok. An UPDATE leaves a Job as it is: case 1 of the suite
+  #     mutate-on-update.
+  - policy: app-label-mutate
+    isMutatingPolicy: true # added on the MutatingPolicy, no legacy run
+    kind: Job
+    resources: [apps/migrate]
     patchedResources: patched.yaml
     result: pass

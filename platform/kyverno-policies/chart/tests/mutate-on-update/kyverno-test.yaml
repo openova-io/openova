@@ -1,0 +1,80 @@
+# Suite mutate-on-update: the two policies that stamp a label on a Pod
+# template, stamp-cilium-enforced-label
+# (templates/mutate/00-stamp-cilium-enforced-label.yaml) and app-label-mutate
+# (templates/baseline/21-app-label-mutate.yaml), when the object they see is
+# written again: every resource is admitted as an UPDATE (values.yaml).
+#
+# Case 1 is why the suite exists. The Pod template of a Job is immutable once
+# the Job exists; a policy that adds a label to it on an UPDATE makes the API
+# server refuse the write with "spec.template: Invalid value: ...: field is
+# immutable". In the install of 4 December 2026 the Job of bp-openbao was
+# created before the policies (kit slot 08 before slot 27a); both policies
+# stamped it on the next write, so the upgrade of bp-openbao, every rollback
+# after it, and the garbage collector's removal of the Job's finalizer were
+# refused (helm-controller: RollbackFailed; kube-controller-manager:
+# garbagecollector "field is immutable"). With the rule for jobs matching
+# CREATE alone, neither policy matches a Job on an UPDATE and the CLI reports
+# the two rows of case 1 as Excluded. A policy that matches a Job on an UPDATE
+# patches it: the row then reads "Want skip, got pass" and the suite fails, as
+# it does on the policies of main before this suite. A Job is still stamped
+# when it is created: case 8 of the suite stamp-cilium-enforced-label and
+# case 12 of the suite app-label-mutate, each a Job at CREATE with the result
+# pass. The CLI passes such a row as Excluded when the policy does not match
+# the Job at all, so tests/job-stamped-at-create.sh fails unless both rows
+# read the reason Ok.
+#
+# Cases 2 and 3 hold the other side, with the reason Ok: a Deployment and a
+# CronJob created before the policies are stamped on an UPDATE, so the
+# operation of values.yaml reaches the policies.
+#
+# The policies are the copies of their own suites, which tests/suites-current.sh
+# keeps equal to the render of the chart; this suite holds no copy of its own.
+# Run: kyverno test platform/kyverno-policies/chart/tests/mutate-on-update
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: mutate-on-update-test
+policies:
+  - ../stamp-cilium-enforced-label/policy.yaml
+  - ../app-label-mutate/policy.yaml
+resources:
+  - resources.yaml
+variables: values.yaml
+results:
+  # 1. A Job that exists: its Pod template is left as it is, by both policies.
+  - policy: stamp-cilium-enforced-label
+    isMutatingPolicy: true
+    kind: Job
+    resources: [openbao/openbao-pki-bootstrap-52642c175a]
+    result: skip
+  - policy: app-label-mutate
+    isMutatingPolicy: true
+    kind: Job
+    resources: [openbao/openbao-pki-bootstrap-52642c175a]
+    result: skip
+  # 2. A Deployment that exists gets both labels on its Pod template.
+  - policy: stamp-cilium-enforced-label
+    isMutatingPolicy: true
+    kind: Deployment
+    resources: [openbao/openbao-config]
+    patchedResources: patched.yaml
+    result: pass
+  - policy: app-label-mutate
+    isMutatingPolicy: true
+    kind: Deployment
+    resources: [openbao/openbao-config]
+    patchedResources: patched.yaml
+    result: pass
+  # 3. A CronJob that exists gets both labels on the Pod template of its Jobs.
+  - policy: stamp-cilium-enforced-label
+    isMutatingPolicy: true
+    kind: CronJob
+    resources: [openbao/openbao-backup]
+    patchedResources: patched.yaml
+    result: pass
+  - policy: app-label-mutate
+    isMutatingPolicy: true
+    kind: CronJob
+    resources: [openbao/openbao-backup]
+    patchedResources: patched.yaml
+    result: pass

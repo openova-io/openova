@@ -29,6 +29,22 @@ WHY A MUTATE INSTEAD OF 34 PER-CHART PRs
   (null-safe) label read, so the variable `labels` reads the labels at the real
   path of each kind, the shape of the Pod policies of templates/baseline.
 
+A JOB IS STAMPED WHEN IT IS CREATED, NEVER ON AN UPDATE
+  The Pod template of a Job cannot change once the Job exists: the API server
+  refuses it with "spec.template: Invalid value: ...: field is immutable". A
+  Job created before this policy existed has no label: the openbao-pki-bootstrap
+  Job of bp-openbao, kit slot 08, runs before this chart, slot 27a. Stamping
+  such a Job on an UPDATE turned every later write of it into that refusal: the
+  upgrade of its release and the rollback after it (bp-openbao RollbackFailed
+  in the install of 4 December 2026), and the garbage collector's removal of
+  the finalizer when the Job's time to live ends, so the Job was never deleted.
+  The rule for jobs therefore has the operation CREATE alone. A Pod that such a
+  Job starts later is still stamped by the Pod rule, and no policy reads the
+  label on a Job's template (09-cilium-l7-mtls judges Deployments, StatefulSets
+  and DaemonSets). The other kinds may change their template and are stamped on
+  an UPDATE as well. tests/mutate-on-update holds this for both policies that
+  stamp a Pod template (this one and 21-app-label-mutate).
+
 SAFETY — IS THE LABEL INERT ON THE DATAPLANE?
   YES on every Sovereign shipped today. `policy.cilium.io/enforced` is a
   Catalyst-INTERNAL marker consumed by the (future, not-yet-shipped)
@@ -52,7 +68,8 @@ IDEMPOTENCY
   Deployment was admitted with the label still exactly `"true"`, not doubled).
   The `selector.matchLabels` of the workload is the IMMUTABLE field; this policy
   patches ONLY the labels of a Pod or of a Pod template, never the selector, so it
-  cannot wedge an existing Deployment's immutable-field update.
+  cannot wedge an existing Deployment's immutable-field update. The whole Pod
+  template of a Job is immutable: see the Job paragraph above.
 
 SCOPE
   EXCLUDE the same namespace set the baseline policies exempt (the shared
@@ -77,7 +94,8 @@ metadata:
     policies.kyverno.io/severity: medium
     policies.kyverno.io/description: >-
       MUTATE policy: stamp `policy.cilium.io/enforced: "true"` on every Pod,
-      and on the Pod template of every Deploy/SS/DS/RS/RC/Job/CronJob, that
+      and on the Pod template of every Deploy/SS/DS/RS/RC/CronJob, and of
+      every Job when it is created, that
       lacks it, so the 09-cilium-l7-mtls VALIDATE
       baseline admits it. Runs in the mutating-webhook phase BEFORE the
       validate phase of the same admission request.
@@ -102,7 +120,12 @@ spec:
       - apiGroups: ["batch"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["cronjobs", "jobs"]
+        resources: ["cronjobs"]
+      # The Pod template of a Job is immutable: CREATE alone (see the header).
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
   variables:
     # The labels of the Pod, or of the Pod template of a controller kind.
     - name: labels
