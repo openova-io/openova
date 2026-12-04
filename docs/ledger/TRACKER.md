@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T04:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-04T04:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T04:30 | [#9617](https://github.com/openova-io/openova/pull/9617) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:37 | [#9613](https://github.com/openova-io/openova/pull/9613) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:22 | [#9612](https://github.com/openova-io/openova/pull/9612) | #7087 | docs(ledger): plan update |
 | 2026-12-04T04:14 | [#9611](https://github.com/openova-io/openova/pull/9611) | #9588 | fix(ops-records): the decider's wait is decided by its clock |
@@ -332,11 +333,10 @@ flowchart LR
 | 2026-12-04T00:05 | [#9582](https://github.com/openova-io/openova/pull/9582) | #9581 | feat(console): the Machines page from the live stream with f |
 | 2026-12-03T22:29 | [#9580](https://github.com/openova-io/openova/pull/9580) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:01 | [#9579](https://github.com/openova-io/openova/pull/9579) | #9517 | fix(local-pack): the two regions' mesh connects in the insta |
+| 2026-12-04T04:44 | [#9578](https://github.com/openova-io/openova/pull/9578) | #9577 | feat(console): the posture hub, Overview, Workload and Readi |
 | 2026-12-03T22:18 | [#9576](https://github.com/openova-io/openova/pull/9576) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:23 | [#9575](https://github.com/openova-io/openova/pull/9575) | #9574 | feat(cilium): the first boot of a managed cluster installs t |
 | 2026-12-03T21:45 | [#9573](https://github.com/openova-io/openova/pull/9573) | #7087 | docs(ledger): plan update |
-| 2026-12-03T22:44 | [#9572](https://github.com/openova-io/openova/pull/9572) | #9562 | feat(network-policies): ring 1, observability and scanners,  |
-| 2026-12-03T21:37 | [#9571](https://github.com/openova-io/openova/pull/9571) | #7087 | docs(ledger): plan update |
 
 ---
 
