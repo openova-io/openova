@@ -1,0 +1,27 @@
+# The releases the hand-over scenario runs (SOV-210). One HelmRelease or Flux Kustomization
+# name of clusters/_template/bootstrap-kit per line; blank lines and lines starting with # are
+# skipped. tools/guards/cmd/handover-kit writes the reduced kit fixtures/kit/kustomization.yaml:
+# the slot files of these releases and of every release they depend on, then the local pack's
+# own files.
+#
+# What the hand-over acts on: the network, Flux, the certificates, the region's Git and
+# registry, its secrets store, Crossplane, its DNS, the cutover chain and the console's API.
+bp-cilium
+bp-flux
+bp-cert-manager
+bp-gitea
+bp-harbor
+bp-openbao
+bp-crossplane
+bp-powerdns
+bp-self-sovereign-cutover
+bp-catalyst-platform
+#
+# The kit core that scripts/local-pack.sh up waits for in every region besides the above: the
+# default storage class and the policy library, whose NodePort ban gate check FND-G05 requires.
+storage-ready
+bp-kyverno-policies
+# Slot 12a renders the ConfigMap sovereign-tls-vars, without which the Kustomization
+# sovereign-tls never builds; it carries the pack's mesh layer, so without it scripts/local-pack.sh
+# up cannot connect the two regions (the same root as infra/providers/local/kit-roots.txt).
+bp-sovereign-tls-vars

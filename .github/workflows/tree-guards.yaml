@@ -603,6 +603,15 @@ jobs:
       - name: 'helm-dep-direct | No script, tool or workflow runs helm dependency build or update itself: each goes through scripts/helm-dep.sh, which retries a failed download'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/helm-dep-direct
+      - name: 'handover-kit | Tests of the closure (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/handover-kit
+      - name: 'handover-kit | The reduced kit of the hand-over scenario is the closure of its roots over the shared kit (cd tools/guards && go run ./cmd/handover-kit writes it)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/handover-kit -check
+      - name: 'handover-kit | Self-tests of the hand-over scenario against this tree (a slot the local pack''s own kit gains and the reduced kit lacks fails prune_tree here, not only in the job handover-hermetic, which no pull request runs)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: make -C tests/hermetic/handover self-test
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
