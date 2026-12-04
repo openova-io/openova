@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T01:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-04T01:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9243](https://github.com/openova-io/openova/issues/9243) | BSS-121 Checkout books exact amounts in the wallet | Other |
-| [#9245](https://github.com/openova-io/openova/issues/9245) | AIP-140 bp-model-gateway: chart and kit slot 81 | Other |
-| [#9247](https://github.com/openova-io/openova/issues/9247) | CLD-167 The disk driver's node Pods are replaced node by node, each at a drain | Other |
 | [#9251](https://github.com/openova-io/openova/issues/9251) | SEC-236 Roll-out: platform/powerdns-admin | Other |
 | [#9256](https://github.com/openova-io/openova/issues/9256) | AIP-160 Simulation credential routes | Other |
 | [#9257](https://github.com/openova-io/openova/issues/9257) | BSS-101 Package offer, the default offer, and the controller's table built from  | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9581](https://github.com/openova-io/openova/issues/9581) | INF-170 Console: Machines | Other |
 | [#9584](https://github.com/openova-io/openova/issues/9584) | CTL-210 Batch C: access grants from Git | Other |
 | [#9590](https://github.com/openova-io/openova/issues/9590) | CTL-372 Second-rank polls: resources pages | Other |
+| [#9595](https://github.com/openova-io/openova/issues/9595) | NET-163 Allow rules and enforcement, ring 2 (platform services) | Other |
+| [#9596](https://github.com/openova-io/openova/issues/9596) | SEC-300 Dynamic database users for one first-party service | Other |
+| [#9598](https://github.com/openova-io/openova/issues/9598) | INF-175 Browser specifications for the machine pages; check INF-G12 | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T01:12 | [#9597](https://github.com/openova-io/openova/pull/9597) | #7087 | docs(ledger): plan update |
+| 2026-12-04T01:08 | [#9594](https://github.com/openova-io/openova/pull/9594) | #7087 | docs(ledger): plan update |
 | 2026-12-04T00:22 | [#9593](https://github.com/openova-io/openova/pull/9593) | #7087 | docs(ledger): plan update |
 | 2026-12-04T00:56 | [#9592](https://github.com/openova-io/openova/pull/9592) | #9590 | refactor(console): the Resources pages are kept current by t |
 | 2026-12-03T23:20 | [#9589](https://github.com/openova-io/openova/pull/9589) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-03T20:04 | [#9553](https://github.com/openova-io/openova/pull/9553) | #9552 | refactor(charts): remove lookup from the platform Applicatio |
 | 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
 | 2026-12-03T18:31 | [#9550](https://github.com/openova-io/openova/pull/9550) | #7087 | docs(ledger): plan update |
-| 2026-12-03T18:18 | [#9549](https://github.com/openova-io/openova/pull/9549) | #7087 | docs(ledger): plan update |
-| 2026-12-03T18:45 | [#9548](https://github.com/openova-io/openova/pull/9548) | #9547 | feat(observability): the ruler evaluates every declared obje |
 
 ---
 
