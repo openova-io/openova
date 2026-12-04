@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T21:45:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T22:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T21:48 | [#9701](https://github.com/openova-io/openova/pull/9701) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:29 | [#9699](https://github.com/openova-io/openova/pull/9699) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
+| 2026-12-04T21:45 | [#9695](https://github.com/openova-io/openova/pull/9695) | #9693 | feat(openbao): the database engine across regions: one store |
 | 2026-12-04T19:55 | [#9694](https://github.com/openova-io/openova/pull/9694) | #7087 | docs(ledger): plan update |
 | 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
 | 2026-12-04T20:04 | [#9691](https://github.com/openova-io/openova/pull/9691) | #9690 | feat(release): the release train publishes the release of a  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T13:01 | [#9664](https://github.com/openova-io/openova/pull/9664) | #7087 | docs(ledger): plan update |
 | 2026-12-04T12:55 | [#9661](https://github.com/openova-io/openova/pull/9661) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:20 | [#9659](https://github.com/openova-io/openova/pull/9659) | fix(test): the hand-over scenario's pruned kit holds no file |  |
-| 2026-12-04T12:09 | [#9657](https://github.com/openova-io/openova/pull/9657) | #7087 | docs(ledger): plan update |
-| 2026-12-04T11:59 | [#9656](https://github.com/openova-io/openova/pull/9656) | #7087 | docs(ledger): plan update |
 
 ---
 
