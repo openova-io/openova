@@ -1,0 +1,33 @@
+{{- /*
+oidc-gate: bp-oidc-gate (kit slot 13c). One gate, oauth2-proxy on 4180,
+per enabled entry of instances (powerdns-admin and chargeback; guacamole and
+sso-generality-probe are off), and the release's function test. Written
+from the charts, not yet from a measured flow report: the 24-hour audit run
+is its proof (platform/network-policies/audit/README.md).
+In, on 4180: the gateway serves each instance's host through its HTTPRoute
+(templates/instances.yaml, Service port 80 to 4180) by the reserved ingress
+identity, the gateway's own node and the other nodes; the kubelet probes
+4180.
+Out: Keycloak on 8080, the redeem, certificate and userinfo endpoints at
+keycloakInternalURL (slot 13c), a ClusterMesh global Service whose backend
+may run in the peer region, so by the key io.cilium.k8s.policy.cluster; the
+upstream of each enabled instance (its `upstream` URL, the pod port after
+the Service): PowerDNS-Admin of namespace powerdns-admin on 80, and the
+billing engine of namespace chargeback on 8080, which runs in the primary
+region only and which the gate of either region reaches.
+Beside it the chart's own policies <gate>-gateway-ingress and <gate>-egress
+hold the same flows and the cluster DNS for each gate.
+*/ -}}
+{{- define "allow.oidc-gate.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "4180", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}]
+    toPorts: [{ports: [{port: "80", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: chargeback}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

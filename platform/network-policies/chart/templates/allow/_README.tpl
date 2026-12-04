@@ -38,7 +38,8 @@ The rules of an allow file:
      selector; the namespaces of the Organizations, whose names are not fixed,
      by their namespace label openova.io/tier (the key
      io.cilium.k8s.namespace.labels.openova.io/tier, operator In); one of the
-     entities ingress, kube-apiserver, host and remote-node; a range; or, for
+     entities ingress, kube-apiserver, host and remote-node (and, in the
+     ingress of a pods entry, world: rule 6); a range; or, for
      egress, a DNS name. A peer that may run in the other region also names
      the key io.cilium.k8s.policy.cluster with Exists, without which Cilium
      matches only the local cluster. A chart value that names a service
@@ -63,6 +64,20 @@ The rules of an allow file:
      step is in no chart default: it is admitted both before the step and
      after it, the local endpoint by its namespace, or through the gateway by
      its DNS name and the entities ingress, host and remote-node on 443.
+  6. A rule that only some pods of the namespace need goes into the list
+     `pods` of the rules, in an entry that selects those pods by the labels
+     their chart (or the component that creates them) gives them:
+     matchLabels, or matchExpressions terms with the operator In. The helper
+     renders the entry as one rule of `specs` of the same object, for the
+     pods of the namespace that are not session pods and carry those labels.
+     Cilium admits for a pod the union of every rule that selects it, so a
+     rule for an outside host selects the pods that dial it, never the whole
+     namespace when another pod of it must find that host closed (the
+     hand-over proof's test Job of namespace catalyst must find the
+     mothership closed while other Jobs of the namespace fetch from it). The
+     ingress of a pods entry may name the entity world, the internet as the
+     caller of a public listener (the name servers on port 53); no other
+     rule names it.
 
 THE STANDING RULE. A change that adds a kit namespace, or that adds a flow to
 a namespace in enforcedNamespaces (a step of the cutover that moves one

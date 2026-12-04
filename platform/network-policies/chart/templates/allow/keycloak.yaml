@@ -1,0 +1,68 @@
+{{- /*
+keycloak: bp-keycloak (kit slot 09). Keycloak (HTTP 8080, the Infinispan
+cluster transport 7800 between the Keycloak pods of both regions), its
+bundled PostgreSQL (5432) while SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER is true, the
+config-cli Job, the seed and birth Jobs of the admin password and the
+sign-on client secrets, and the release's function test. Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In, on 8080: the gateway serves auth.<sovereign FQDN> (templates/httproute.yaml
+of the chart) through the reserved ingress identity, the gateway's own node
+and the other nodes; the kubelet probes 8080. The Service keycloak is a
+ClusterMesh global Service with local affinity, so every in-cluster caller
+may come from either region, by the key io.cilium.k8s.policy.cluster: the
+sign-on gate of namespace oidc-gate (keycloakInternalURL of slot 13c), the
+sign-on configurator of namespace gitea, the sign-on proxy of the Hubble UI
+of namespace kube-system, its pods alone by their label
+app.kubernetes.io/component=hubble-ui-oauth2-proxy
+(templates/hubble-ui-oauth2-proxy-deployment.yaml of bp-cilium;
+keycloakInternalURL of slot 01: its token and key set requests), the
+reconciler of namespace sso-bridge and catalyst-api of
+namespace catalyst-system (the key addr of the Secret this chart reflects
+into both, templates/configmap-sovereign-realm.yaml), and the applications of the
+Organizations, by their namespace label openova.io/tier (the internal realm
+URL the provisioning service writes into an Organization's HelmRelease,
+core/services/provisioning/gitops/helmrelease_apps.go, and the sign-on gate
+of an Organization's workspace, keycloakInternalURL of bp-agenity). On 7800
+the Keycloak pods of the peer region (cache transport of
+templates/configmap-cache-ispn.yaml). Grafana signs on at auth.<sovereign
+FQDN> through the gateway (templates/sso-mounted.yaml of bp-grafana) and
+dials no Service of this namespace, so namespace grafana has no rule here.
+Out: the Keycloak pods of the peer region on 7800; catalyst-api of namespace
+catalyst-system, of either region, on 8080 (catalystAPIInternalURL, the
+token, userinfo and certificate endpoints of the identity provider
+catalyst-pin); the shared PostgreSQL of namespace shared-data, of either
+region, on 5432 (externalDatabase.host of slot 09 when
+SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER is false); OpenBao on 8200 (the seed and
+birth Jobs); the API server (the seed and birth Jobs).
+Beside it the chart's NetworkPolicies keycloak and keycloak-postgresql of the
+bundled charts select the Keycloak and PostgreSQL pods and let every source
+in on 8080 and 5432 and every flow out; Cilium admits the union, so for those
+pods this file narrows nothing while they stand (found file).
+Left denied: the realm's mail relay of the chart default,
+stalwart-smtp-relay.openova-system.svc on 587, a namespace no Sovereign
+runs.
+*/ -}}
+{{- define "allow.keycloak.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: kube-system, app.kubernetes.io/component: hubble-ui-oauth2-proxy}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "7800", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "7800", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

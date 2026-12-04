@@ -1,0 +1,91 @@
+{{- /*
+org-services: the Organization services of bp-catalyst-platform (kit slot
+13, templates/org-services/): gateway, marketplace, console and admin on
+8080, auth 8081, catalog 8082, organization 8083, provisioning 8084, billing
+8085, domain 8086, notification 8087, FerretDB 27017, the database org-pg of
+CNPG (5432, status 8000) and the birth Job of the namespace's secrets.
+Written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In, on 8080: the gateway serves the marketplace hosts (templates/org-services/marketplace-routes.yaml:
+gateway, marketplace, console and admin) through the reserved ingress
+identity, the gateway's own node and the other nodes. catalyst-api of
+namespace catalyst-system calls the gateway on 8080 (the voucher and
+purchase handlers) and the catalog on 8082 (the catalogue client). The
+billing engine of namespace chargeback calls billing on 8085
+(BILLING_HOOK_URL). The CNPG operator reads the status of org-pg on 8000;
+the kubelet probes every port above.
+Out: the event bus of namespace nats-system on 4222 (NATS_URL); the cache of
+namespace valkey on 6379 (VALKEY_ADDR); Gitea of namespace gitea on 3000 (the
+provisioning service, GITEA_INTERNAL_URL and GITHUB_API_URL); the billing
+engine of namespace chargeback on 8080 (CHARGEBACK_PUBLIC_URL of billing),
+which runs in the primary region only, so by the key
+io.cilium.k8s.policy.cluster; OpenBao on 8200 (the birth Job); the API
+server (billing's TokenReview, the birth Job, the CNPG instances); the
+Sovereign's mail relay mail.<sovereignFQDN> on 587 (SMTP_HOST of auth and
+notification, which bp-stalwart-sovereign writes), by its DNS name and as
+the relay's pods of namespace platform behind its load-balancer address;
+oauth2.googleapis.com and www.googleapis.com on 443 (the token and userinfo
+requests of the Google sign-in of auth); on 43 the WHOIS servers the domain
+service asks for the registrar of a customer's own domain (the server of
+each top-level domain it knows and whois.iana.org for the others,
+core/services/domain/handlers/whois.go). From the provisioning service only
+(label app=org-provisioning, the list pods), on 443: the console of an
+Organization, console.<organization>.<parent domain>, whose /healthz
+GET /provisioning/console-ready probes server-side
+(core/services/provisioning/handlers/console_ready.go lines 109 to 113) and
+which must resolve to a public address, the Sovereign's own front door: by
+the names under each parent domain of the value parentDomains and through
+the gateway, the entities ingress, host and remote-node.
+*/ -}}
+{{- define "allow.org-services.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8082", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: chargeback}}]
+    toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8081", endPort: 8087, protocol: TCP}, {port: "27017", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: chargeback}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform}}]
+    toPorts: [{ports: [{port: "587", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "mail.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "587", protocol: TCP}]}]
+{{- end }}
+  - toFQDNs: [{matchName: "oauth2.googleapis.com"}, {matchName: "www.googleapis.com"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toFQDNs:
+      {{- range list "whois.verisign-grs.com" "whois.pir.org" "whois.nic.io" "whois.nic.co" "whois.nic.google" "whois.nic.me" "whois.afilias.net" "whois.biz" "whois.nic.us" "whois.nic.uk" "whois.denic.de" "whois.nic.fr" "whois.sidn.nl" "whois.auda.org.au" "whois.cira.ca" "whois.registry.in" "whois.nic.xyz" "whois.nic.tech" "whois.nic.store" "whois.nic.site" "whois.nic.rest" "whois.iana.org" }}
+      - matchName: {{ . | quote }}
+      {{- end }}
+    toPorts: [{ports: [{port: "43", protocol: TCP}]}]
+pods:
+  - matchLabels: {app: org-provisioning}
+    egress:
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.parentDomains }}
+      - toFQDNs:
+          {{- range . }}
+          - matchPattern: {{ printf "**.%s" .name | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

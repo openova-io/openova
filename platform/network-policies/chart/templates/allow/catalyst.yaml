@@ -1,0 +1,130 @@
+{{- /*
+catalyst: bp-self-sovereign-cutover (kit slot 06a, targetNamespace catalyst).
+The chart installs dormant. catalyst-api stamps the Job of each step of the
+self-sovereign cutover into this namespace from its step ConfigMap, with the
+pod label cutover.openova.io/step=<step> (createCutoverJob,
+products/catalyst/bootstrap/api/internal/handler/cutover.go); the release
+route stamps the Jobs of a release with the pod label
+app.kubernetes.io/component=sovereign-release (internal/lifecycle/release_job.go
+and files/release/release-run.sh of the cutover chart); the day-two
+reconciler (component daytwo-harbor-reconciler) and the opt-in mirror-resync
+CronJob (component mirror-resync) run here too. Written from the charts, the
+steps and the code, not yet from a measured flow report: the 24-hour audit
+run is its proof (platform/network-policies/audit/README.md).
+In: nothing. No step renders a Service.
+Out, every pod: the local Gitea, gitea-http.gitea.svc on 3000
+(sovereign.giteaInternalURL); the local Harbor core, harbor-core.harbor.svc
+(Service port 80, pod 8080; sovereign.harborInternalURL); the local registry
+registry.<sovereignFQDN> (sovereign.harborPublicURL of slot 06a: the pushes of
+harbor-prewarm, the probes of catalyst-api-env-patch and of the registry
+pivot) by its DNS name and through the gateway, the entities ingress, host
+and remote-node on 443; the API server.
+Out, by pod (the list pods): on 443, github.com, the clone of the upstream
+(upstream.repoURL) by gitea-mirror, mirror-resync, the release and the
+catalogue leg of the day-two reconciler; the skopeo download
+(skopeo.url) of harbor-prewarm, the day-two reconciler and the release, which
+github.com redirects to release-assets.githubusercontent.com; the registries
+that harbor-prewarm, the day-two reconciler and the release copy from: ghcr.io
+and the host of its blobs pkg-containers.githubusercontent.com
+(helmRepositories.upstreamPrefix, tofuProviders.originPrefix, the images of
+offlineMirror.hostProjects named there), harbor.openova.io
+(upstream.mothershipHarborURL) and Docker Hub (index.docker.io,
+registry-1.docker.io, auth.docker.io, production.cloudflare.docker.com);
+charts.loft.sh, the vCluster chart helmrepository-patches pulls
+(helmRepositories.vclusterLoftPivot.upstreamRepoURL); console.<sovereignFQDN>,
+the front-door samples of egress-block-test (egressTest.frontDoor.hosts of the
+cutover's values). On 6443, the API server of the follower region: steps
+gitea-mirror, harbor-prewarm, flux-gitrepository-patch, helmrepository-patches
+and egress-block-test, the mirror-resync CronJob and the release run kubectl
+with the kubeconfigs mounted at /secondary-kubeconfigs (01-gitea-mirror-job.yaml
+lines 389 to 448 and the same mount in 03, 05, 06, 08 and 11), whose server is
+the private address of the follower's control-plane node
+(handler/cutover_secondary_kubeconfigs.go). No value of the kit holds that
+address (the provider modules derive the follower's subnet and do not pass
+it on); the node is a node of the ClusterMesh, which Cilium gives the
+identity remote-node, so the rule names remote-node on 6443: the nodes of the
+mesh on the port of their API server, no address outside the mesh.
+The pods of step egress-block-test are selected by no rule for an outside
+host: during the deny-egress hold they must find every host of
+egressTest.callHomeAssertion.hosts and egressTest.blockedDomains closed, and
+Cilium admits for a pod the union of every rule that selects it, so a rule of
+this file that admitted one of those hosts to them would stay open through
+the hold.
+Left denied: the other registries of offlineMirror.hostProjects, the hosts of
+the hold from the pods of egress-block-test, and the pre-hold self-heal copy
+of that step (rows of audit/intended-denials.yaml).
+*/ -}}
+{{- define "allow.catalyst.rules" }}
+{{- $github := list "github.com" "release-assets.githubusercontent.com" }}
+{{- $registries := list "ghcr.io" "pkg-containers.githubusercontent.com" "harbor.openova.io" "index.docker.io" "registry-1.docker.io" "auth.docker.io" "production.cloudflare.docker.com" }}
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: harbor}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "registry.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cutover.openova.io/step: gitea-mirror}
+    egress:
+      - toFQDNs: [{matchName: "github.com"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - matchLabels: {cutover.openova.io/step: harbor-prewarm}
+    egress:
+      - toFQDNs:
+          {{- range concat $github $registries }}
+          - matchName: {{ . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - matchLabels: {cutover.openova.io/step: flux-gitrepository-patch}
+    egress:
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - matchLabels: {cutover.openova.io/step: helmrepository-patches}
+    egress:
+      - toFQDNs: [{matchName: "charts.loft.sh"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - matchLabels: {cutover.openova.io/step: egress-block-test}
+    egress:
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "console.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+  - matchLabels: {app.kubernetes.io/component: mirror-resync}
+    egress:
+      - toFQDNs: [{matchName: "github.com"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/component: daytwo-harbor-reconciler}
+    egress:
+      - toFQDNs:
+          {{- range concat $github $registries }}
+          - matchName: {{ . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/component: sovereign-release}
+    egress:
+      - toFQDNs:
+          {{- range concat $github $registries }}
+          - matchName: {{ . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

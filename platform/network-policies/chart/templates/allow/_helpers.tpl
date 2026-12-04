@@ -14,8 +14,22 @@ renders nothing unless .Values.enabled is true and the namespace is in
 selector (the pods of the namespace that are not session pods, the label
 access.openova.io/session) and same-namespace traffic in both directions.
 
+The rules may also hold the list `pods`: rules for some pods of the namespace
+only, those that dial a peer the others must not reach (an outside host that
+another pod of the namespace must find closed) or that serve a listener the
+others do not have (a port the internet dials). Each entry selects its pods by
+matchLabels and by matchExpressions terms with the operator In, never by the
+namespace, which the file gives, and holds its own ingress and egress. The
+helper renders the entries as the list `specs` of the same object, each with
+the selector of the namespace, the session label and the entry's own terms;
+Cilium admits for a pod the union of every rule that selects it.
+
 It stops the render when the rules break the rule template (_README.tpl):
-  - a key other than ingress and egress;
+  - a key other than ingress, egress and pods;
+  - pods that is not a list, an entry that is not a map, holds a key other
+    than matchLabels, matchExpressions, ingress and egress, names no pod
+    label, names the namespace label, has a term whose operator is not In
+    with values, or holds no rule;
   - in a rule, a key other than toPorts and the peer keys of its direction
     (ingress: fromEndpoints, fromEntities, fromCIDR, fromCIDRSet; egress:
     toEndpoints, toEntities, toCIDR, toCIDRSet, toFQDNs);
@@ -31,7 +45,9 @@ It stops the render when the rules break the rule template (_README.tpl):
     operator In and at least one value; the Organization controller and the
     API set the label on each Organization namespace, and only the Flux
     account may set it);
-  - an entity other than ingress, kube-apiserver, host and remote-node;
+  - an entity other than ingress, kube-apiserver, host and remote-node, but
+    world in the ingress of a pods entry (the internet as the caller of a
+    public listener, such as the name servers on port 53);
   - a range wider than /8 (IPv4) or /16 (IPv6);
   - a DNS name with a wildcard other than one leading "*." or "**." before a
     name that holds a dot.
@@ -49,14 +65,53 @@ It stops the render when the rules break the rule template (_README.tpl):
 {{- fail (printf "%s: the rules are not YAML: %s" $where (get $rules "Error")) -}}
 {{- end -}}
 {{- range $key, $_ := $rules -}}
-{{- if not (has $key (list "ingress" "egress")) -}}
-{{- fail (printf "%s: the rules hold the key %s; only ingress and egress are allowed" $where $key) -}}
+{{- if not (has $key (list "ingress" "egress" "pods")) -}}
+{{- fail (printf "%s: the rules hold the key %s; only ingress, egress and pods are allowed" $where $key) -}}
 {{- end -}}
+{{- end -}}
+{{- $sets := list (dict "at" $where "rules" $rules "pod" false) -}}
+{{- if not (kindIs "slice" ($rules.pods | default list)) -}}
+{{- fail (printf "%s: pods is not a list" $where) -}}
+{{- end -}}
+{{- range $p, $entry := ($rules.pods | default list) -}}
+{{- $pat := printf "%s: pods entry %d" $where $p -}}
+{{- if not (kindIs "map" $entry) -}}
+{{- fail (printf "%s is not a map" $pat) -}}
+{{- end -}}
+{{- range $key, $_ := $entry -}}
+{{- if not (has $key (list "matchLabels" "matchExpressions" "ingress" "egress")) -}}
+{{- fail (printf "%s holds the key %s; a pods entry holds matchLabels, matchExpressions, ingress and egress" $pat $key) -}}
+{{- end -}}
+{{- end -}}
+{{- $labelled := 0 -}}
+{{- range $key, $_ := ($entry.matchLabels | default dict) -}}
+{{- if has $key (list "io.kubernetes.pod.namespace" "k8s:io.kubernetes.pod.namespace") -}}
+{{- fail (printf "%s names the namespace label %s; the namespace of a pods entry is the file's" $pat $key) -}}
+{{- end -}}
+{{- $labelled = add1 $labelled -}}
+{{- end -}}
+{{- range ($entry.matchExpressions | default list) -}}
+{{- if has .key (list "io.kubernetes.pod.namespace" "k8s:io.kubernetes.pod.namespace") -}}
+{{- fail (printf "%s names the namespace label %s; the namespace of a pods entry is the file's" $pat .key) -}}
+{{- end -}}
+{{- if not (and (eq .operator "In") .values) -}}
+{{- fail (printf "%s has a term on %s with the operator %s; a pods entry selects by the operator In with values" $pat .key .operator) -}}
+{{- end -}}
+{{- $labelled = add1 $labelled -}}
+{{- end -}}
+{{- if not $labelled -}}
+{{- fail (printf "%s names no pod label; the rules of every pod of the namespace are its ingress and egress" $pat) -}}
+{{- end -}}
+{{- if not (or $entry.ingress $entry.egress) -}}
+{{- fail (printf "%s holds no rule" $pat) -}}
+{{- end -}}
+{{- $sets = append $sets (dict "at" $pat "rules" $entry "pod" true) -}}
 {{- end -}}
 {{- $peers := dict "ingress" (list "fromEndpoints" "fromEntities" "fromCIDR" "fromCIDRSet") "egress" (list "toEndpoints" "toEntities" "toCIDR" "toCIDRSet" "toFQDNs") -}}
+{{- range $set := $sets -}}
 {{- range $dir := list "ingress" "egress" -}}
-{{- range $i, $rule := (get $rules $dir | default list) -}}
-{{- $at := printf "%s: %s rule %d" $where $dir $i -}}
+{{- range $i, $rule := (get $set.rules $dir | default list) -}}
+{{- $at := printf "%s: %s rule %d" $set.at $dir $i -}}
 {{- $named := 0 -}}
 {{- range $key, $value := $rule -}}
 {{- if has $key (get $peers $dir) -}}
@@ -104,9 +159,13 @@ It stops the render when the rules break the rule template (_README.tpl):
 {{- fail (printf "%s names an endpoint selector without a namespace (the label io.kubernetes.pod.namespace, or the namespace label openova.io/tier of the Organizations)" $at) -}}
 {{- end -}}
 {{- end -}}
-{{- range concat ($rule.fromEntities | default list) ($rule.toEntities | default list) -}}
+{{- $ents := concat ($rule.fromEntities | default list) ($rule.toEntities | default list) -}}
+{{- if and $set.pod (eq $dir "ingress") -}}
+{{- $ents = without $ents "world" -}}
+{{- end -}}
+{{- range $ents -}}
 {{- if not (has . (list "ingress" "kube-apiserver" "host" "remote-node")) -}}
-{{- fail (printf "%s names the entity %s; the entities of an allow rule are ingress, kube-apiserver, host and remote-node" $at .) -}}
+{{- fail (printf "%s names the entity %s; the entities of an allow rule are ingress, kube-apiserver, host and remote-node, and world in the ingress of a pods entry" $at .) -}}
 {{- end -}}
 {{- end -}}
 {{- $cidrs := concat ($rule.fromCIDR | default list) ($rule.toCIDR | default list) -}}
@@ -131,6 +190,7 @@ It stops the render when the rules break the rule template (_README.tpl):
 {{- end -}}
 {{- if or (contains "*" $name) (not (contains "." $name)) -}}
 {{- fail (printf "%s names the DNS name %s; a wildcard is one leading *. or **. before a name that holds a dot" $at (.matchPattern | default .matchName)) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -160,6 +220,31 @@ spec:
     {{- with $rules.egress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+{{- with $rules.pods }}
+specs:
+{{- range . }}
+  - endpointSelector:
+      matchLabels:
+        io.kubernetes.pod.namespace: {{ $ns }}
+        {{- with .matchLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      matchExpressions:
+        - key: access.openova.io/session
+          operator: DoesNotExist
+        {{- with .matchExpressions }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    {{- with .ingress }}
+    ingress:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with .egress }}
+    egress:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+{{- end }}
+{{- end }}
 {{- end -}}
 {{- end -}}
 {{/*

@@ -1,0 +1,1534 @@
+package bootstrapkit
+
+// NET-164: ring 3 of default deny, identity, data and edge helpers. The
+// eleven namespaces of the ring (keycloak, oidc-gate, sso-bridge, cnpg,
+// shared-data, powerdns, external-dns, catalyst, catalyst-system, org-services
+// and reflector) have their allow files
+// (platform/network-policies/chart/templates/allow/<namespace>.yaml) and are
+// not yet in enforcedNamespaces of kit slot 26: they hold the flows no local
+// run makes (public DNS, the cutover, the front door), and NET-166 enforces
+// them after the 24-hour audit run has compared its flow report with their
+// rules. Until then this test judges the files by a render of the chart with
+// the values of slot 26, as Flux substitutes them, and the ring enforced as a
+// test value (n164Render), and holds:
+//
+//  1. slot 26 passes providerAPICIDRs from PROVIDER_API_CIDRS_YAML, the key
+//     slot 06a gives the deny-egress hold, and parentDomains from
+//     PARENT_DOMAINS_YAML, the key slot 11 reads; with the ring enforced each
+//     namespace has one allow object;
+//  2. every edge (n164Edges, and the edges step 6 reads from the values and
+//     the code) is admitted on its port and protocol by the egress of its
+//     source pod and by the ingress of its destination pod, where that side
+//     is under default deny: a rule of the list pods counts only for the pods
+//     its selector selects, and a selector without a term on the cluster key
+//     matches only the local region; no allow object of the ring admits an
+//     edge of n164Unconfigured. The judge (n164Admits) reads matchLabels with
+//     and without the prefix k8s:, matchExpressions In, NotIn, Exists and
+//     DoesNotExist, port ranges with endPort, and the protocol;
+//  3. every rule of the ring is an edge: each peer and each port of each
+//     rule admits at least one edge on its side, so a rule no edge names
+//     fails here and a rule that is deleted fails its edge in 2;
+//  4. the namespaces of the Organizations, by their label openova.io/tier and
+//     of either region, are named by exactly three rules of the whole render
+//     (every ring enforced): ingress to seaweedfs on 8333, to keycloak on 8080
+//     and to catalyst-system on 8080;
+//  5. the ranges of providerAPICIDRs are named by one rule of the whole
+//     render, allow-catalyst-system's, on 443 over TCP and on no other port;
+//     an empty list renders no range on 443 there; a range wider than /8
+//     stops the render;
+//  6. the outside hosts the pods of the ring dial, read from the values and
+//     the code that name them (the cutover's values, the mounts of the
+//     follower's kubeconfigs, the name servers of the pool-domain manager, the
+//     resolvers of the propagation panel, the WHOIS servers,
+//     the parent domains), are each admitted to the pods that dial them, or a
+//     row of intended-denials.yaml of the namespace names them; no host of the
+//     deny-egress hold (callHomeAssertion.hosts, blockedDomains) nor of the
+//     step's pre-hold self-heal is admitted to the pods of step
+//     egress-block-test, and a row names each; no list may be empty; the
+//     labels the rules select by are the labels the charts and the code give
+//     the pods;
+//  7. the deny-egress object step egress-block-test writes (the default-deny
+//     branch of 08-egress-block-test-job.yaml, run under sh) and the rules of
+//     allow-catalyst that select the test Job's pod together admit no host of
+//     the hold on 443: neither names one of them, the entity world, or a range
+//     that is not private or the cloud's API;
+//  8. the dial table holds, for each namespace of the ring, a row that expects
+//     allow and a deny row that only its own allow object can drop, and the
+//     named rows of the ring; each allow row with an end in the ring is
+//     admitted by the allow objects of its ends.
+
+import (
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+var n164Ring3 = []string{"keycloak", "oidc-gate", "sso-bridge", "cnpg", "shared-data", "powerdns", "external-dns", "catalyst", "catalyst-system", "org-services", "reflector"}
+
+const (
+	// n164Ranges is the providerAPICIDRs the test gives in place of the kit
+	// key, and n164RangeIP an address inside it.
+	n164Ranges  = "192.0.2.0/24"
+	n164RangeIP = "192.0.2.10"
+	// n164FQDN is the SOVEREIGN_FQDN the test substitutes.
+	n164FQDN = "t99.omani.works"
+	// n164Cluster is the label Cilium gives every endpoint with the name of
+	// its cluster; a selector without a term on it matches the local one.
+	n164Cluster = "io.cilium.k8s.policy.cluster"
+	n164Tier    = "io.cilium.k8s.namespace.labels.openova.io/tier"
+	n164NSLabel = "io.kubernetes.pod.namespace"
+)
+
+// n164Parents is the parentDomains the test gives in place of the kit key.
+var n164Parents = []string{"omani.works", "omani.homes"}
+
+// n164Edge is one flow from an end to an end, on the port and the protocol
+// (empty: TCP) the destination listens on. An end is a namespace, with pod
+// labels after a slash ("catalyst/cutover.openova.io/step=gitea-mirror");
+// "org", a pod of an Organization; "entity:<name>"; "dns:<name>"; or
+// "ip:<address>". peer: the far end runs in the other region.
+type n164Edge struct {
+	from, to string
+	port     int
+	proto    string
+	peer     bool
+}
+
+func (e n164Edge) String() string {
+	p := e.proto
+	if p == "" {
+		p = "TCP"
+	}
+	return fmt.Sprintf("%s to %s on %d/%s", e.from, e.to, e.port, p)
+}
+
+var n164Edges = []n164Edge{
+	// keycloak: the gateway serves auth.<fqdn>; every in-cluster caller of the
+	// global Service may come from either region.
+	{from: "entity:ingress", to: "keycloak", port: 8080},
+	{from: "entity:host", to: "keycloak", port: 8080},
+	{from: "entity:remote-node", to: "keycloak", port: 8080},
+	{from: "oidc-gate", to: "keycloak", port: 8080, peer: true},
+	{from: "gitea", to: "keycloak", port: 8080, peer: true},
+	{from: "kube-system/app.kubernetes.io/component=hubble-ui-oauth2-proxy", to: "keycloak", port: 8080, peer: true},
+	{from: "sso-bridge", to: "keycloak", port: 8080, peer: true},
+	{from: "catalyst-system", to: "keycloak", port: 8080, peer: true},
+	{from: "org", to: "keycloak", port: 8080, peer: true},
+	{from: "keycloak", to: "keycloak", port: 7800, peer: true},
+	{from: "keycloak", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080, peer: true},
+	{from: "keycloak", to: "shared-data", port: 5432, peer: true},
+	{from: "keycloak", to: "openbao", port: 8200},
+	{from: "keycloak", to: "entity:kube-apiserver", port: 443},
+	{from: "keycloak", to: "entity:kube-apiserver", port: 6443},
+	// oidc-gate: the gateway in front, Keycloak and the upstreams behind.
+	{from: "entity:ingress", to: "oidc-gate", port: 4180},
+	{from: "entity:host", to: "oidc-gate", port: 4180},
+	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
+	{from: "oidc-gate", to: "powerdns-admin", port: 80},
+	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
+	// sso-bridge: the reconciler.
+	{from: "sso-bridge", to: "openbao", port: 8200},
+	{from: "sso-bridge", to: "entity:kube-apiserver", port: 443},
+	{from: "sso-bridge", to: "entity:kube-apiserver", port: 6443},
+	// cnpg: the pair streams and probes across the regions.
+	{from: "cnpg", to: "cnpg", port: 5432, peer: true},
+	{from: "cnpg-system", to: "cnpg", port: 8000},
+	{from: "entity:host", to: "cnpg", port: 8000},
+	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
+	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
+	// shared-data: the consumers its slots point at it, the peer region.
+	{from: "harbor", to: "shared-data", port: 5432, peer: true},
+	{from: "grafana", to: "shared-data", port: 5432, peer: true},
+	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
+	{from: "shared-data", to: "shared-data", port: 5432, peer: true},
+	{from: "cnpg-system", to: "shared-data", port: 8000},
+	{from: "entity:host", to: "shared-data", port: 8000},
+	{from: "shared-data", to: "openbao", port: 8200},
+	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
+	{from: "shared-data", to: "entity:kube-apiserver", port: 6443},
+	// powerdns: the API and its callers, the name servers on 53.
+	{from: "entity:ingress", to: "powerdns", port: 8081},
+	{from: "entity:host", to: "powerdns", port: 8081},
+	{from: "entity:remote-node", to: "powerdns", port: 8081},
+	{from: "external-dns", to: "powerdns", port: 8081},
+	{from: "powerdns-admin", to: "powerdns", port: 8081},
+	{from: "catalyst-system", to: "powerdns", port: 8081},
+	{from: "cert-manager", to: "powerdns", port: 8081},
+	{from: "qa-omantel", to: "powerdns", port: 8081},
+	{from: "cnpg-system", to: "powerdns", port: 8000},
+	{from: "entity:host", to: "powerdns", port: 53},
+	{from: "entity:host", to: "powerdns", port: 8000},
+	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
+	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "TCP"},
+	{from: "powerdns", to: "openbao", port: 8200},
+	{from: "powerdns", to: "entity:kube-apiserver", port: 443},
+	{from: "powerdns", to: "entity:kube-apiserver", port: 6443},
+	// external-dns and reflector: the kubelet and the API server.
+	{from: "entity:host", to: "external-dns", port: 7979},
+	{from: "external-dns", to: "entity:kube-apiserver", port: 443},
+	{from: "external-dns", to: "entity:kube-apiserver", port: 6443},
+	{from: "entity:host", to: "reflector", port: 25080},
+	{from: "reflector", to: "entity:kube-apiserver", port: 443},
+	{from: "reflector", to: "entity:kube-apiserver", port: 6443},
+	// catalyst: what every pod of the cutover reaches (step 6 adds the
+	// outside hosts of each Job, read from the cutover's values).
+	{from: "catalyst", to: "gitea", port: 3000},
+	{from: "catalyst", to: "harbor", port: 8080},
+	{from: "catalyst", to: "dns:registry." + n164FQDN, port: 443},
+	{from: "catalyst", to: "entity:ingress", port: 443},
+	{from: "catalyst", to: "entity:host", port: 443},
+	{from: "catalyst", to: "entity:remote-node", port: 443},
+	{from: "catalyst", to: "entity:kube-apiserver", port: 443},
+	{from: "catalyst", to: "entity:kube-apiserver", port: 6443},
+	// catalyst-system: callers in, the control plane's dials out.
+	{from: "entity:ingress", to: "catalyst-system", port: 8080},
+	{from: "entity:host", to: "catalyst-system", port: 8080},
+	{from: "entity:remote-node", to: "catalyst-system", port: 8080},
+	{from: "chargeback", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "opentelemetry", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
+	{from: "model-gateway", to: "catalyst-system", port: 8080},
+	{from: "org", to: "catalyst-system", port: 8080, peer: true},
+	{from: "catalyst-system", to: "catalyst-system", port: 8082, peer: true},
+	{from: "entity:host", to: "catalyst-system", port: 8081},
+	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
+	{from: "catalyst-system", to: "nats-system", port: 4222},
+	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
+	{from: "catalyst-system", to: "openbao", port: 8200},
+	{from: "catalyst-system", to: "mimir", port: 8080},
+	{from: "catalyst-system", to: "org-services", port: 8080},
+	{from: "catalyst-system", to: "org-services", port: 8082},
+	{from: "catalyst-system", to: "axon", port: 3001},
+	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
+	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
+	{from: "catalyst-system", to: "entity:ingress", port: 443},
+	{from: "catalyst-system", to: "dns:pdns.openova.io", port: 443},
+	{from: "catalyst-system", to: "dns:pool.openova.io", port: 443},
+	{from: "catalyst-system", to: "dns:mail." + n164FQDN, port: 587},
+	{from: "catalyst-system", to: "platform", port: 587},
+	{from: "catalyst-system", to: "ip:" + n164RangeIP, port: 443},
+	// org-services: the gateway in front, the platform services behind, the
+	// kubelet on every port it probes.
+	{from: "entity:ingress", to: "org-services", port: 8080},
+	{from: "entity:host", to: "org-services", port: 8080},
+	{from: "entity:remote-node", to: "org-services", port: 8080},
+	{from: "chargeback", to: "org-services", port: 8085},
+	{from: "cnpg-system", to: "org-services", port: 8000},
+	{from: "entity:host", to: "org-services", port: 8081},
+	{from: "entity:host", to: "org-services", port: 8082},
+	{from: "entity:host", to: "org-services", port: 8083},
+	{from: "entity:host", to: "org-services", port: 8084},
+	{from: "entity:host", to: "org-services", port: 8085},
+	{from: "entity:host", to: "org-services", port: 8086},
+	{from: "entity:host", to: "org-services", port: 8087},
+	{from: "entity:host", to: "org-services", port: 27017},
+	{from: "entity:host", to: "org-services", port: 8000},
+	{from: "org-services", to: "nats-system", port: 4222},
+	{from: "org-services", to: "valkey", port: 6379},
+	{from: "org-services", to: "gitea", port: 3000},
+	{from: "org-services", to: "openbao", port: 8200},
+	{from: "org-services", to: "entity:kube-apiserver", port: 443},
+	{from: "org-services", to: "entity:kube-apiserver", port: 6443},
+	{from: "org-services", to: "dns:mail." + n164FQDN, port: 587},
+	{from: "org-services", to: "platform", port: 587},
+	{from: "org-services", to: "dns:oauth2.googleapis.com", port: 443},
+	{from: "org-services", to: "dns:www.googleapis.com", port: 443},
+	{from: "org-services/app=org-provisioning", to: "entity:ingress", port: 443},
+	{from: "org-services/app=org-provisioning", to: "entity:host", port: 443},
+	{from: "org-services/app=org-provisioning", to: "entity:remote-node", port: 443},
+}
+
+// n164EgressOnly are flows of the ring whose receiving side a policy of the
+// receiver's own chart admits and its allow object does not (found file): the
+// billing engine admits the billing service of org-services by the L7 rule of
+// its chart.
+var n164EgressOnly = []n164Edge{
+	{from: "org-services", to: "chargeback", port: 8080, peer: true},
+}
+
+// n164Unconfigured are flows no allow object of the ring may admit, judged on
+// the sides in the ring: the callers no line of the tree points at Keycloak's
+// Service, and Grafana, which signs on at auth.<fqdn> through the gateway; the
+// pods of kube-system but the Hubble UI's sign-on proxy; the collector, to
+// which no workload of catalyst-system sends; the continuum controller, which
+// opens no connection to the pair; the databases of shared-data whose slots
+// reflect a Secret that no consumer reads; the operator's metrics port, which
+// nothing scrapes; the namespace catalyst, which dials nothing of
+// catalyst-system; the namespace default, on the main port of each namespace
+// of the ring; and the plain pods of catalyst, powerdns and org-services, to
+// the peers only some of their pods reach (the list pods).
+var n164Unconfigured = []n164Edge{
+	{from: "org-services", to: "keycloak", port: 8080},
+	{from: "external-secrets-system", to: "keycloak", port: 8080},
+	{from: "cnpg-system", to: "keycloak", port: 8000},
+	{from: "grafana", to: "keycloak", port: 8080},
+	{from: "harbor", to: "keycloak", port: 8080},
+	{from: "newapi", to: "keycloak", port: 8080},
+	{from: "kube-system", to: "keycloak", port: 8080},
+	{from: "catalyst-system", to: "opentelemetry", port: 4317},
+	{from: "catalyst-system", to: "opentelemetry", port: 4318},
+	{from: "catalyst-system", to: "cnpg", port: 5432},
+	{from: "org-services", to: "shared-data", port: 5432},
+	{from: "gitea", to: "shared-data", port: 5432},
+	{from: "newapi", to: "shared-data", port: 5432},
+	{from: "powerdns", to: "shared-data", port: 5432},
+	{from: "catalyst-system", to: "shared-data", port: 5432},
+	{from: "cnpg-system", to: "shared-data", port: 9187},
+	{from: "cnpg-system", to: "cnpg", port: 9187},
+	{from: "catalyst", to: "catalyst-system", port: 8080},
+	{from: "default", to: "keycloak", port: 8080},
+	{from: "default", to: "oidc-gate", port: 4180},
+	{from: "default", to: "cnpg", port: 5432},
+	{from: "default", to: "shared-data", port: 5432},
+	{from: "default", to: "powerdns", port: 8081},
+	{from: "default", to: "powerdns", port: 53},
+	{from: "default", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
+	{from: "default", to: "external-dns", port: 7979},
+	{from: "default", to: "catalyst-system", port: 8080},
+	{from: "default", to: "org-services", port: 8080},
+	{from: "default", to: "reflector", port: 25080},
+	{from: "catalyst", to: "dns:github.com", port: 443},
+	{from: "catalyst", to: "dns:ghcr.io", port: 443},
+	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
+	{from: "catalyst", to: "dns:charts.loft.sh", port: 443},
+	{from: "catalyst", to: "entity:remote-node", port: 6443},
+	{from: "entity:world", to: "powerdns", port: 53, proto: "UDP"},
+	{from: "entity:world", to: "powerdns", port: 53},
+	{from: "powerdns", to: "dns:ns1.openova.io", port: 53},
+	{from: "org-services", to: "entity:ingress", port: 443},
+	{from: "org-services", to: "dns:console.acme.omani.homes", port: 443},
+}
+
+// n164DefaultDecided are the namespaces of the ring whose main port no policy
+// of their own charts selects, so that a dial of the namespace default to it
+// connects unless default deny is in force and their allow object does not
+// admit it. Cilium admits the union of every policy that selects a pod: a
+// chart policy that admits every source (Keycloak's on 8080) keeps the port
+// open whatever the allow file says, and one that already selects the pods
+// and admits named callers only (the sign-on gate's, ExternalDNS's,
+// catalyst-system's namespace baseline) drops the dial with or without the
+// ring, so a deny row from default to them proves nothing of the allow file.
+var n164DefaultDecided = map[string]bool{"powerdns": true, "org-services": true}
+
+// n164ServicePods are the labels of the pods behind a Service of the dial
+// table whose allow rules select by more than the namespace.
+var n164ServicePods = map[string]string{
+	"catalyst-system/catalyst-api": "catalyst-system/app.kubernetes.io/name=catalyst-api",
+}
+
+// n164Sel is an endpoint selector of a rendered rule.
+type n164Sel struct {
+	MatchLabels      map[string]string `yaml:"matchLabels"`
+	MatchExpressions []struct {
+		Key      string   `yaml:"key"`
+		Operator string   `yaml:"operator"`
+		Values   []string `yaml:"values"`
+	} `yaml:"matchExpressions"`
+}
+
+type n164Port struct {
+	Port     string `yaml:"port"`
+	EndPort  int    `yaml:"endPort"`
+	Protocol string `yaml:"protocol"`
+}
+
+type n164Name struct {
+	MatchName    string `yaml:"matchName"`
+	MatchPattern string `yaml:"matchPattern"`
+}
+
+type n164CIDRSet struct {
+	CIDR string `yaml:"cidr"`
+}
+
+// n164Rule is one ingress or egress rule of a rendered policy.
+type n164Rule struct {
+	FromEndpoints []n164Sel     `yaml:"fromEndpoints"`
+	ToEndpoints   []n164Sel     `yaml:"toEndpoints"`
+	FromEntities  []string      `yaml:"fromEntities"`
+	ToEntities    []string      `yaml:"toEntities"`
+	FromCIDR      []string      `yaml:"fromCIDR"`
+	ToCIDR        []string      `yaml:"toCIDR"`
+	FromCIDRSet   []n164CIDRSet `yaml:"fromCIDRSet"`
+	ToCIDRSet     []n164CIDRSet `yaml:"toCIDRSet"`
+	ToFQDNs       []n164Name    `yaml:"toFQDNs"`
+	ToPorts       []struct {
+		Ports []n164Port `yaml:"ports"`
+	} `yaml:"toPorts"`
+}
+
+type n164Spec struct {
+	EndpointSelector n164Sel    `yaml:"endpointSelector"`
+	Ingress          []n164Rule `yaml:"ingress"`
+	Egress           []n164Rule `yaml:"egress"`
+}
+
+// n164Policy is a rendered CiliumClusterwideNetworkPolicy: its rule spec and
+// its list specs, each with its own endpoint selector.
+type n164Policy struct {
+	Kind     string `yaml:"kind"`
+	Metadata struct {
+		Name string `yaml:"name"`
+	} `yaml:"metadata"`
+	Spec  *n164Spec  `yaml:"spec"`
+	Specs []n164Spec `yaml:"specs"`
+}
+
+func (p n164Policy) all() []n164Spec {
+	var out []n164Spec
+	if p.Spec != nil {
+		out = append(out, *p.Spec)
+	}
+	return append(out, p.Specs...)
+}
+
+// n164End is one end of an edge.
+type n164End struct {
+	ns, entity, dns string
+	ip              net.IP
+	labels          map[string]string
+	org             bool
+}
+
+func n164Parse(t *testing.T, s string) n164End {
+	t.Helper()
+	switch {
+	case strings.HasPrefix(s, "entity:"):
+		return n164End{entity: strings.TrimPrefix(s, "entity:")}
+	case strings.HasPrefix(s, "dns:"):
+		return n164End{dns: strings.TrimPrefix(s, "dns:")}
+	case strings.HasPrefix(s, "ip:"):
+		ip := net.ParseIP(strings.TrimPrefix(s, "ip:"))
+		if ip == nil {
+			t.Fatalf("the end %q holds no address", s)
+		}
+		return n164End{ip: ip}
+	case s == "org":
+		return n164End{ns: "conformance", org: true, labels: map[string]string{n164Tier: "org"}}
+	}
+	ns, rest, _ := strings.Cut(s, "/")
+	e := n164End{ns: ns, labels: map[string]string{}}
+	if rest != "" {
+		for _, kv := range strings.Split(rest, ",") {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok {
+				t.Fatalf("the end %q has a label without a value", s)
+			}
+			e.labels[k] = v
+		}
+	}
+	return e
+}
+
+func (e n164End) pod() bool { return e.ns != "" }
+
+// podLabels are the labels Cilium gives the pod of the end in cluster.
+func (e n164End) podLabels(cluster string) map[string]string {
+	l := map[string]string{n164NSLabel: e.ns, n164Cluster: cluster}
+	for k, v := range e.labels {
+		l[k] = v
+	}
+	return l
+}
+
+// n164Key strips the source prefix of a label key in a selector.
+func n164Key(k string) string {
+	return strings.TrimPrefix(strings.TrimPrefix(k, "k8s:"), "any:")
+}
+
+// n164Matches reports whether a selector selects a pod with labels. A
+// selector without a term on the cluster key selects the local cluster only
+// (the policy-default-local-cluster of Cilium).
+func n164Matches(s n164Sel, labels map[string]string) bool {
+	cluster := false
+	for k, v := range s.MatchLabels {
+		k = n164Key(k)
+		cluster = cluster || k == n164Cluster
+		if lv, ok := labels[k]; !ok || lv != v {
+			return false
+		}
+	}
+	for _, x := range s.MatchExpressions {
+		k := n164Key(x.Key)
+		cluster = cluster || k == n164Cluster
+		v, ok := labels[k]
+		switch x.Operator {
+		case "In":
+			if !ok || !slices.Contains(x.Values, v) {
+				return false
+			}
+		case "NotIn":
+			if ok && slices.Contains(x.Values, v) {
+				return false
+			}
+		case "Exists":
+			if !ok {
+				return false
+			}
+		case "DoesNotExist":
+			if ok {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return cluster || labels[n164Cluster] == "local"
+}
+
+// n164PortOK reports whether a rule admits port over proto ("TCP" or "UDP").
+func n164PortOK(r n164Rule, port int, proto string) bool {
+	if len(r.ToPorts) == 0 {
+		return true
+	}
+	for _, tp := range r.ToPorts {
+		for _, p := range tp.Ports {
+			lo, err := strconv.Atoi(p.Port)
+			if err != nil {
+				continue
+			}
+			hi := lo
+			if p.EndPort > lo {
+				hi = p.EndPort
+			}
+			pr := strings.ToUpper(p.Protocol)
+			if (pr == "" || pr == "ANY" || pr == proto) && (lo == 0 || (port >= lo && port <= hi)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// n164NameMatches reports whether a toFQDNs entry admits a DNS name: a
+// matchName exactly, a matchPattern "*.<x>" one label under x, "**.<x>" one or
+// more labels under x.
+func n164NameMatches(f n164Name, name string) bool {
+	name = strings.ToLower(strings.TrimSuffix(name, "."))
+	if f.MatchName != "" && strings.ToLower(strings.TrimSuffix(f.MatchName, ".")) == name {
+		return true
+	}
+	p := strings.ToLower(f.MatchPattern)
+	switch {
+	case p == "":
+		return false
+	case p == "*":
+		return true
+	case strings.HasPrefix(p, "**."):
+		under, ok := strings.CutSuffix(name, "."+p[3:])
+		return ok && under != ""
+	case strings.HasPrefix(p, "*."):
+		under, ok := strings.CutSuffix(name, "."+p[2:])
+		return ok && under != "" && !strings.Contains(under, ".")
+	}
+	return p == name
+}
+
+// n164World are the entities that hold an address outside the cluster.
+var n164World = []string{"world", "world-ipv4", "world-ipv6", "all"}
+
+// n164PeerOK reports whether a rule names the peer: an endpoint selector
+// that selects the peer's pod in cluster, its entity, its DNS name, a range
+// holding its address, or (a peer outside the cluster) an entity of the
+// world. A rule that names no peer at all admits every peer.
+func n164PeerOK(r n164Rule, ingress bool, peer n164End, cluster string) bool {
+	sels, ents, cidrs := r.ToEndpoints, r.ToEntities, r.ToCIDR
+	sets, fqdns := r.ToCIDRSet, r.ToFQDNs
+	if ingress {
+		sels, ents, cidrs, sets, fqdns = r.FromEndpoints, r.FromEntities, r.FromCIDR, r.FromCIDRSet, nil
+	}
+	for _, s := range sets {
+		cidrs = append(cidrs, s.CIDR)
+	}
+	if len(sels) == 0 && len(ents) == 0 && len(cidrs) == 0 && len(fqdns) == 0 {
+		return true
+	}
+	outside := peer.dns != "" || (peer.ip != nil && !peer.ip.IsPrivate()) || peer.entity == "world"
+	for _, e := range ents {
+		switch {
+		case e == "all", outside && slices.Contains(n164World, e):
+			return true
+		case peer.entity != "" && e == peer.entity:
+			return true
+		case e == "cluster" && !outside && cluster == "local":
+			return true
+		}
+	}
+	switch {
+	case peer.dns != "":
+		for _, f := range fqdns {
+			if n164NameMatches(f, peer.dns) {
+				return true
+			}
+		}
+	case peer.ip != nil:
+		for _, c := range cidrs {
+			if !strings.Contains(c, "/") {
+				c += "/32"
+			}
+			if _, n, err := net.ParseCIDR(c); err == nil && n.Contains(peer.ip) {
+				return true
+			}
+		}
+	case peer.pod():
+		l := peer.podLabels(cluster)
+		for _, s := range sels {
+			if n164Matches(s, l) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// n164Admits reports whether a policy admits, for the pod with labels
+// subject, the peer (in cluster) on port over proto, in the direction given:
+// any rule of a spec whose endpoint selector selects the pod.
+func n164Admits(p n164Policy, subject map[string]string, ingress bool, peer n164End, cluster string, port int, proto string) bool {
+	for _, s := range p.all() {
+		if !n164Matches(s.EndpointSelector, subject) {
+			continue
+		}
+		rules := s.Egress
+		if ingress {
+			rules = s.Ingress
+		}
+		for _, r := range rules {
+			if n164PortOK(r, port, proto) && n164PeerOK(r, ingress, peer, cluster) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func n164Proto(e n164Edge) string {
+	if e.proto == "" {
+		return "TCP"
+	}
+	return e.proto
+}
+
+// n164SlotValues returns the values of the HelmRelease of slot 26 as Flux
+// substitutes the manifest: ${NAME:=default} gives its default before the
+// YAML is read, so a list default stays a list; ${SOVEREIGN_FQDN} the test
+// FQDN.
+func n164SlotValues(t *testing.T, root string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "26-network-policies.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := n162Var.ReplaceAllStringFunc(string(raw), func(m string) string {
+		p := n162Var.FindStringSubmatch(m)
+		if p[1] == "SOVEREIGN_FQDN" {
+			return n164FQDN
+		}
+		return p[3]
+	})
+	for _, doc := range strings.Split(text, "\n---") {
+		var hr struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				Values map[string]any `yaml:"values"`
+			} `yaml:"spec"`
+		}
+		if yaml.Unmarshal([]byte(doc), &hr) == nil && hr.Kind == "HelmRelease" {
+			return hr.Spec.Values
+		}
+	}
+	t.Fatal("slot 26 holds no HelmRelease")
+	return nil
+}
+
+// n164Render renders bp-network-policies with the values of slot 26, the
+// ring enforced beside the slot's own list, and the overrides, and returns
+// the allow objects by namespace, the enforced namespaces, and the output of
+// a render that fails ("" when it passes).
+func n164Render(t *testing.T, root, helmBin string, override map[string]any) (map[string]n164Policy, map[string]bool, string) {
+	t.Helper()
+	v := n164SlotValues(t, root)
+	enforced := map[string]bool{}
+	list := []any{}
+	slotList, _ := v["enforcedNamespaces"].([]any)
+	for _, ns := range append(slotList, func() []any {
+		out := []any{}
+		for _, ns := range n164Ring3 {
+			out = append(out, ns)
+		}
+		return out
+	}()...) {
+		if s := fmt.Sprint(ns); !enforced[s] {
+			enforced[s] = true
+			list = append(list, s)
+		}
+	}
+	v["enforcedNamespaces"] = list
+	parents := []any{}
+	for _, p := range n164Parents {
+		parents = append(parents, map[string]any{"name": p, "role": "org-pool"})
+	}
+	v["parentDomains"] = parents
+	v["providerAPICIDRs"] = []any{n164Ranges}
+	for k, x := range override {
+		v[k] = x
+	}
+	out, err := yaml.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, out, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chart := filepath.Join(root, "platform", "network-policies", "chart")
+	rendered, err := exec.Command(helmBin, "template", "network-policies", chart, "--namespace", "catalyst-system", "--skip-tests", "-f", values).CombinedOutput() //nolint:gosec // G204: the helm of the test, the chart of the tree
+	if err != nil {
+		return nil, enforced, string(rendered)
+	}
+	allow := map[string]n164Policy{}
+	dec := yaml.NewDecoder(strings.NewReader(string(rendered)))
+	for {
+		var p n164Policy
+		if dec.Decode(&p) != nil {
+			break
+		}
+		if ns, ok := strings.CutPrefix(p.Metadata.Name, "allow-"); ok && p.Kind == "CiliumClusterwideNetworkPolicy" {
+			if _, twice := allow[ns]; twice {
+				t.Errorf("the render holds allow-%s twice", ns)
+			}
+			allow[ns] = p
+		}
+	}
+	return allow, enforced, ""
+}
+
+// n164HelmValue returns the raw value of key path in the values of the
+// HelmRelease of a kit slot, before Flux substitutes it.
+func n164HelmValue(t *testing.T, root, slot string, path ...string) any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", slot)) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range strings.Split(string(raw), "\n---") {
+		var hr struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				Values map[string]any `yaml:"values"`
+			} `yaml:"spec"`
+		}
+		if yaml.Unmarshal([]byte(doc), &hr) != nil || hr.Kind != "HelmRelease" {
+			continue
+		}
+		var v any = hr.Spec.Values
+		for _, k := range path {
+			m, _ := v.(map[string]any)
+			v = m[k]
+		}
+		return v
+	}
+	t.Fatalf("%s holds no HelmRelease", slot)
+	return nil
+}
+
+// n164Read reads a file of the repository.
+func n164Read(t *testing.T, root string, path ...string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(append([]string{root}, path...)...)) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+// n164CutoverValues are the values of the cutover chart that name the outside
+// hosts its pods dial.
+type n164CutoverValues struct {
+	Upstream struct {
+		RepoURL             string `yaml:"repoURL"`
+		MothershipHarborURL string `yaml:"mothershipHarborURL"`
+	} `yaml:"upstream"`
+	Skopeo struct {
+		Version string `yaml:"version"`
+		URL     string `yaml:"url"`
+	} `yaml:"skopeo"`
+	HelmRepositories struct {
+		UpstreamPrefix    string `yaml:"upstreamPrefix"`
+		VclusterLoftPivot struct {
+			UpstreamRepoURL string `yaml:"upstreamRepoURL"`
+		} `yaml:"vclusterLoftPivot"`
+	} `yaml:"helmRepositories"`
+	TofuProviders struct {
+		OriginPrefix string `yaml:"originPrefix"`
+	} `yaml:"tofuProviders"`
+	OfflineMirror struct {
+		HostProjects []struct {
+			Host string `yaml:"host"`
+		} `yaml:"hostProjects"`
+	} `yaml:"offlineMirror"`
+	EgressTest struct {
+		BlockedDomains []string `yaml:"blockedDomains"`
+		FrontDoor      struct {
+			Hosts []string `yaml:"hosts"`
+		} `yaml:"frontDoor"`
+		CallHomeAssertion struct {
+			Hosts []string `yaml:"hosts"`
+		} `yaml:"callHomeAssertion"`
+	} `yaml:"egressTest"`
+}
+
+// n164Also are the hosts a registry or a download answers from beside its
+// own: Docker Hub gives its token at auth.docker.io and its blobs from
+// production.cloudflare.docker.com; ghcr.io serves its blobs from
+// pkg-containers.githubusercontent.com; github.com redirects a release
+// download to n163ReleaseAssetHost. skopeo reads docker.io at
+// registry-1.docker.io.
+var n164Also = map[string][]string{
+	"docker.io":            {"registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"},
+	"registry-1.docker.io": {"auth.docker.io", "production.cloudflare.docker.com"},
+	"index.docker.io":      {"auth.docker.io", "production.cloudflare.docker.com"},
+	"ghcr.io":              {"pkg-containers.githubusercontent.com"},
+}
+
+// n164CutoverDialers are the pods of namespace catalyst that dial the
+// outside source each key of the cutover's values names (the reference text
+// of the key in the pod's template in brackets): gitea-mirror and
+// mirror-resync clone the upstream (upstream.repoURL); harbor-prewarm, the
+// day-two reconciler and the release (which runs the candidate's step 03 as
+// its prewarm) download skopeo (skopeoFetch) and copy from the registries;
+// helmrepository-patches pulls the vCluster chart (vclusterLoftPivot). The
+// test Job of egress-block-test is in no row: what it dials outside before
+// the hold is a row of intended-denials.yaml.
+var n164CutoverDialers = map[string][]string{
+	"upstream.repoURL":                   {"cutover.openova.io/step=gitea-mirror", "app.kubernetes.io/component=mirror-resync", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"skopeo.url":                         {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"upstream.mothershipHarborURL":       {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"helmRepositories.upstreamPrefix":    {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"tofuProviders.originPrefix":         {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"offlineMirror.hostProjects":         {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=daytwo-harbor-reconciler", "app.kubernetes.io/component=sovereign-release"},
+	"helmRepositories.vclusterLoftPivot": {"cutover.openova.io/step=helmrepository-patches"},
+}
+
+// n164Reference is the text by which a template of the cutover reads each
+// key of n164CutoverDialers.
+var n164Reference = map[string]string{
+	"upstream.repoURL":                   "upstream.repoURL",
+	"skopeo.url":                         "skopeoFetch",
+	"upstream.mothershipHarborURL":       "mothershipHost",
+	"helmRepositories.upstreamPrefix":    "upstreamPrefix",
+	"tofuProviders.originPrefix":         "tofuProviders",
+	"offlineMirror.hostProjects":         "hostProjectMapInline",
+	"helmRepositories.vclusterLoftPivot": "vclusterLoftPivot",
+}
+
+// n164Denied are the rows of intended-denials.yaml: per namespace and
+// direction, the peer text of each row.
+type n164Denial struct {
+	Namespace string `yaml:"namespace"`
+	Direction string `yaml:"direction"`
+	Peer      string `yaml:"peer"`
+}
+
+// n164DeniedFor reports whether a row of ns, egress, names host for the pod
+// with the step label step: a row that names a step names it for that step's
+// pods only.
+func n164DeniedFor(rows []n164Denial, ns, host, step string) bool {
+	word := regexp.MustCompile(`(^|[\s,"(])` + regexp.QuoteMeta(host) + `($|[\s,")])`)
+	for _, r := range rows {
+		if r.Namespace != ns || r.Direction != "egress" || !word.MatchString(r.Peer) {
+			continue
+		}
+		named := regexp.MustCompile(`step ([a-z-]+)`).FindStringSubmatch(r.Peer)
+		if named == nil || named[1] == step {
+			return true
+		}
+	}
+	return false
+}
+
+// n164Hold runs the default-deny branch of step egress-block-test of the
+// cutover chart under sh and returns the deny-egress object it writes.
+func n164Hold(t *testing.T, root, helmBin string, allowCIDRs []string) n164Policy {
+	t.Helper()
+	out, err := exec.Command(helmBin, "template", "t", filepath.Join(root, "platform", "self-sovereign-cutover", "chart"), "--show-only", "templates/08-egress-block-test-job.yaml").CombinedOutput() //nolint:gosec // G204: the helm of the test, the chart of the tree
+	if err != nil {
+		t.Fatalf("helm template of step egress-block-test: %v\n%s", err, out)
+	}
+	var cm struct {
+		Data struct {
+			PodSpec string `yaml:"podSpec"`
+		} `yaml:"data"`
+	}
+	if err := yaml.Unmarshal(out, &cm); err != nil {
+		t.Fatal(err)
+	}
+	var pod struct {
+		Containers []struct {
+			Name string   `yaml:"name"`
+			Args []string `yaml:"args"`
+		} `yaml:"containers"`
+	}
+	if err := yaml.Unmarshal([]byte(cm.Data.PodSpec), &pod); err != nil {
+		t.Fatal(err)
+	}
+	script := ""
+	for _, c := range pod.Containers {
+		if c.Name == "egress-block-test" && len(c.Args) > 0 {
+			script = c.Args[0]
+		}
+	}
+	lines := strings.Split(script, "\n")
+	start, end := -1, -1
+	for i, l := range lines {
+		if start < 0 && strings.Contains(l, `echo "apiVersion: cilium.io/v2"`) {
+			start = i
+		}
+		if start >= 0 && end < 0 && strings.Contains(l, "} >/work/egress-deny.yaml") {
+			end = i
+		}
+	}
+	if start < 2 || end < 0 || !strings.Contains(lines[start-2], `[ "${DEFAULT_DENY_EGRESS}" = "true" ]`) {
+		t.Fatal("08-egress-block-test-job.yaml holds no default-deny branch that writes /work/egress-deny.yaml: the hold is not judged")
+	}
+	cmd := exec.Command("sh", "-c", strings.Join(lines[start:end], "\n")) //nolint:gosec // G204: a block of a chart of this repository
+	cmd.Env = append(os.Environ(), "ALLOW_CIDRS="+strings.Join(allowCIDRs, " "), "PROVIDER_API_CIDRS="+n164Ranges, "FRONT_DOOR_HOSTS=", "SOVEREIGN_FQDN="+n164FQDN)
+	doc, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("the default-deny branch of step egress-block-test does not run: %v", err)
+	}
+	var p n164Policy
+	if err := yaml.Unmarshal(doc, &p); err != nil || p.Spec == nil {
+		t.Fatalf("the default-deny branch of step egress-block-test writes no policy: %v\n%s", err, doc)
+	}
+	return p
+}
+
+func TestNetworkPolicies_Ring3(t *testing.T) {
+	root := repoRoot(t)
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	if _, err := exec.LookPath(helmBin); err != nil {
+		t.Skipf("helm not on PATH (%v)", err)
+	}
+
+	// 1. The slot's values and one allow object each.
+	if got, hold := n164HelmValue(t, root, "26-network-policies.yaml", "providerAPICIDRs"), n164HelmValue(t, root, "06a-bp-self-sovereign-cutover.yaml", "egressTest", "allowProviderCIDRs"); got != "${PROVIDER_API_CIDRS_YAML:=[]}" || got != hold {
+		t.Errorf("slot 26 sets providerAPICIDRs to %v and slot 06a the deny-egress hold's allowProviderCIDRs to %v; both must read the kit key ${PROVIDER_API_CIDRS_YAML:=[]}", got, hold)
+	}
+	if got, zones := n164HelmValue(t, root, "26-network-policies.yaml", "parentDomains"), n164HelmValue(t, root, "11-powerdns.yaml", "zones"); got != "${PARENT_DOMAINS_YAML:=[]}" || zones != "${PARENT_DOMAINS_YAML}" {
+		t.Errorf("slot 26 sets parentDomains to %v and slot 11 its zones to %v; both must read the kit key PARENT_DOMAINS_YAML", got, zones)
+	}
+	allow, enforced, failed := n164Render(t, root, helmBin, nil)
+	if failed != "" {
+		t.Fatalf("helm template bp-network-policies with the ring enforced: %s", failed)
+	}
+	ring3 := map[string]bool{}
+	for _, ns := range n164Ring3 {
+		ring3[ns] = true
+		if _, ok := allow[ns]; !ok {
+			t.Errorf("namespace %s of ring 3 has no rendered allow-%s", ns, ns)
+		}
+	}
+
+	// side judges one side of an edge: the egress of its source pod or the
+	// ingress of its destination pod. It reports whether that side is under
+	// default deny, and whether its allow object admits the edge.
+	side := func(e n164Edge, ingress bool) (bool, bool) {
+		from, to := n164Parse(t, e.from), n164Parse(t, e.to)
+		self, other := from, to
+		if ingress {
+			self, other = to, from
+		}
+		p, ok := allow[self.ns]
+		if !self.pod() || !ok || !enforced[self.ns] {
+			return false, false
+		}
+		cluster := "local"
+		if e.peer {
+			cluster = "peer"
+		}
+		return true, n164Admits(p, self.podLabels("local"), ingress, other, cluster, e.port, n164Proto(e))
+	}
+
+	// 6 (read first, judged in 2 and 3). The edges the values and the code
+	// name: the outside hosts the pods of the ring dial.
+	var dynamic, dynamicNot []n164Edge
+	var c n164CutoverValues
+	if err := yaml.Unmarshal([]byte(n164Read(t, root, "platform", "self-sovereign-cutover", "chart", "values.yaml")), &c); err != nil {
+		t.Fatal(err)
+	}
+	urls := map[string][]string{
+		"upstream.repoURL":                   {c.Upstream.RepoURL},
+		"skopeo.url":                         {strings.Replace(c.Skopeo.URL, "%s", c.Skopeo.Version, 1)},
+		"upstream.mothershipHarborURL":       {c.Upstream.MothershipHarborURL},
+		"helmRepositories.upstreamPrefix":    {c.HelmRepositories.UpstreamPrefix},
+		"tofuProviders.originPrefix":         {"oci://" + c.TofuProviders.OriginPrefix},
+		"helmRepositories.vclusterLoftPivot": {c.HelmRepositories.VclusterLoftPivot.UpstreamRepoURL},
+	}
+	for _, hp := range c.OfflineMirror.HostProjects {
+		urls["offlineMirror.hostProjects"] = append(urls["offlineMirror.hostProjects"], "https://"+hp.Host)
+	}
+	deniedRaw := n164Read(t, root, "platform", "network-policies", "audit", "intended-denials.yaml")
+	var denials []n164Denial
+	if err := yaml.Unmarshal([]byte(deniedRaw), &denials); err != nil {
+		t.Fatal(err)
+	}
+	// The labels each pod gets from its chart or its code, read from there.
+	templates := filepath.Join(root, "platform", "self-sovereign-cutover", "chart", "templates")
+	podFile := map[string]string{}
+	files, err := filepath.Glob(filepath.Join(templates, "*.yaml"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("the cutover chart has no templates: %v", err)
+	}
+	stepRE := regexp.MustCompile(`(?m)^  stepName: ([a-z-]+)$`)
+	compRE := regexp.MustCompile(`(?m)^kind: (CronJob|Deployment)$[\s\S]*?template:[\s\S]*?app\.kubernetes\.io/component: ([a-z-]+)`)
+	for _, f := range files {
+		text := n164Read(t, f)
+		if m := stepRE.FindStringSubmatch(text); m != nil {
+			podFile["cutover.openova.io/step="+m[1]] = text
+		} else if m := compRE.FindStringSubmatch(text); m != nil {
+			podFile["app.kubernetes.io/component="+m[2]] = text
+		}
+	}
+	cutoverGo := n164Read(t, root, "products", "catalyst", "bootstrap", "api", "internal", "handler", "cutover.go")
+	if strings.Count(cutoverGo, `"cutover.openova.io/step": step.stepName,`) < 2 {
+		t.Error("createCutoverJob (handler/cutover.go) no longer gives the pods of a step the label cutover.openova.io/step=<step>, by which allow-catalyst selects them")
+	}
+	releaseGo := n164Read(t, root, "products", "catalyst", "bootstrap", "api", "internal", "lifecycle", "release_job.go")
+	if !strings.Contains(releaseGo, `releaseComponent        = "sovereign-release"`) || !strings.Contains(releaseGo, `j.Spec.Template.Labels["app.kubernetes.io/component"] = releaseComponent`) {
+		t.Error("the release Jobs (internal/lifecycle/release_job.go) no longer carry the pod label app.kubernetes.io/component=sovereign-release, by which allow-catalyst selects them")
+	}
+	podFile["app.kubernetes.io/component=sovereign-release"] = releaseGo
+	for key, pods := range n164CutoverDialers {
+		if len(urls[key]) == 0 {
+			t.Errorf("the cutover's values hold no %s: the outside sources it names are not checked", key)
+		}
+		for _, pod := range pods {
+			text, ok := podFile[pod]
+			if !ok {
+				t.Errorf("no template of the cutover gives a pod the label %s", pod)
+				continue
+			}
+			if pod != "app.kubernetes.io/component=sovereign-release" && !strings.Contains(text, n164Reference[key]) {
+				t.Errorf("the pod %s reads no %s (%s): it is not a dialer of that source", pod, key, n164Reference[key])
+			}
+			for _, u := range urls[key] {
+				if strings.TrimPrefix(u, "oci://") == "" {
+					continue
+				}
+				host, _, port := n163Host(t, u)
+				hosts := append([]string{host}, n164Also[host]...)
+				if host == "github.com" && key == "skopeo.url" {
+					hosts = append(hosts, n163ReleaseAssetHost)
+				}
+				for _, h := range hosts {
+					if h == "docker.io" {
+						continue
+					}
+					e := n164Edge{from: "catalyst/" + pod, to: "dns:" + h, port: port}
+					if _, ok := side(e, false); ok || !n164DeniedFor(denials, "catalyst", h, "") {
+						dynamic = append(dynamic, e)
+					}
+				}
+			}
+		}
+	}
+	// The pods that run kubectl against the follower region's API server.
+	follower := 0
+	for pod, text := range podFile {
+		if strings.Contains(text, "/secondary-kubeconfigs") {
+			follower++
+			dynamic = append(dynamic, n164Edge{from: "catalyst/" + pod, to: "entity:remote-node", port: 6443})
+		}
+	}
+	if follower < 6 {
+		t.Errorf("%d pods of the cutover mount the follower's kubeconfigs; the steps gitea-mirror, harbor-prewarm, flux-gitrepository-patch, helmrepository-patches and egress-block-test, mirror-resync and the release do", follower)
+	}
+	// The front door the test Job samples, and the hosts of the hold, which
+	// it must find closed.
+	if len(c.EgressTest.FrontDoor.Hosts) == 0 {
+		t.Error("the cutover's values hold no egressTest.frontDoor.hosts: the front-door samples of egress-block-test are not checked")
+	}
+	testJob := "catalyst/app.kubernetes.io/part-of=self-sovereign-cutover,app.kubernetes.io/component=cutover-job,cutover.openova.io/step=egress-block-test"
+	for _, h := range c.EgressTest.FrontDoor.Hosts {
+		dynamic = append(dynamic, n164Edge{from: testJob, to: "dns:" + h + "." + n164FQDN, port: 443})
+	}
+	var holdHosts []string
+	for _, u := range c.EgressTest.CallHomeAssertion.Hosts {
+		host, _, _ := n163Host(t, u)
+		holdHosts = append(holdHosts, host)
+	}
+	holdHosts = append(holdHosts, c.EgressTest.BlockedDomains...)
+	if len(c.EgressTest.CallHomeAssertion.Hosts) == 0 || len(c.EgressTest.BlockedDomains) == 0 {
+		t.Error("the cutover's values hold no egressTest.callHomeAssertion.hosts or no egressTest.blockedDomains: the hosts of the hold are not checked")
+	}
+	selfHeal := []string{"github.com", n163ReleaseAssetHost, "ghcr.io", "pkg-containers.githubusercontent.com", "harbor.openova.io", "registry-1.docker.io", "auth.docker.io", "production.cloudflare.docker.com"}
+	for _, h := range append(append([]string{}, holdHosts...), selfHeal...) {
+		dynamicNot = append(dynamicNot, n164Edge{from: testJob, to: "dns:" + h, port: 443})
+		if !n164DeniedFor(denials, "catalyst", h, "egress-block-test") {
+			t.Errorf("no row of intended-denials.yaml names %s for the pods of step egress-block-test", h)
+		}
+	}
+	// The name servers of the parent, which the zone-bootstrap Job reads the
+	// referral from.
+	ns := regexp.MustCompile(`nsRaw = "([^"]+)"`).FindStringSubmatch(n164Read(t, root, "core", "pool-domain-manager", "cmd", "pdm", "main.go"))
+	if ns == nil {
+		t.Fatal("core/pool-domain-manager/cmd/pdm/main.go names no default name servers: the parent's name servers are not checked")
+	}
+	for _, h := range strings.Split(ns[1], ",") {
+		dynamic = append(dynamic, n164Edge{from: "powerdns/catalyst.openova.io/component=zone-bootstrap", to: "dns:" + strings.TrimSpace(h), port: 53})
+	}
+	// The resolvers of the propagation panel.
+	block := regexp.MustCompile(`(?s)var defaultResolvers = \[\]resolverSpec\{(.*?)\n\}`).FindStringSubmatch(n164Read(t, root, "products", "catalyst", "bootstrap", "api", "internal", "handler", "parent_domains.go"))
+	if block == nil {
+		t.Fatal("internal/handler/parent_domains.go holds no defaultResolvers: the resolvers of the propagation panel are not checked")
+	}
+	resolvers := regexp.MustCompile(`IP: "([0-9.]+)"`).FindAllStringSubmatch(block[1], -1)
+	if len(resolvers) == 0 {
+		t.Fatal("defaultResolvers names no address")
+	}
+	for _, m := range resolvers {
+		dynamic = append(dynamic, n164Edge{from: "catalyst-system", to: "ip:" + m[1], port: 53, proto: "UDP"})
+	}
+	// The WHOIS servers of the domain service.
+	whois := regexp.MustCompile(`"(whois\.[a-z0-9.-]+)"`).FindAllStringSubmatch(n164Read(t, root, "core", "services", "domain", "handlers", "whois.go"), -1)
+	if len(whois) == 0 {
+		t.Fatal("core/services/domain/handlers/whois.go names no WHOIS server: the servers the domain service dials are not checked")
+	}
+	for _, m := range whois {
+		dynamic = append(dynamic, n164Edge{from: "org-services", to: "dns:" + m[1], port: 43})
+	}
+	// The console of an Organization under each parent domain.
+	for _, p := range n164Parents {
+		dynamic = append(dynamic, n164Edge{from: "org-services/app=org-provisioning", to: "dns:console.acme." + p, port: 443})
+	}
+	// The labels the pods rules select by are the labels their charts give.
+	for _, l := range []struct{ file, text, what string }{
+		{"platform/powerdns/chart/templates/dnsdist.yaml", "app.kubernetes.io/name: dnsdist", "the dnsdist pods"},
+		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "        catalyst.openova.io/component: zone-bootstrap", "the pods of the zone-bootstrap Job"},
+		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
+		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy"},
+		{"products/catalyst/chart/templates/api-deployment.yaml", "        app.kubernetes.io/name: catalyst-api", "the pods of catalyst-api"},
+	} {
+		if !strings.Contains(n164Read(t, root, l.file), l.text) {
+			t.Errorf("%s no longer gives %s the label %q, by which an allow file of the ring selects them", l.file, l.what, strings.TrimSpace(l.text))
+		}
+	}
+
+	// 2. Each edge on both of its sides that are under default deny.
+	edges := append(append([]n164Edge{}, n164Edges...), dynamic...)
+	judge := func(e n164Edge, egressOnly bool) {
+		t.Helper()
+		judged := 0
+		if under, ok := side(e, false); under {
+			judged++
+			if !ok {
+				t.Errorf("%s: the egress of allow-%s does not admit it for the pod (an edge between the regions needs the cluster key)", e, n164Parse(t, e.from).ns)
+			}
+		}
+		if under, ok := side(e, true); under && !egressOnly {
+			judged++
+			if !ok {
+				t.Errorf("%s: the ingress of allow-%s does not admit it for the pod (an edge between the regions needs the cluster key)", e, n164Parse(t, e.to).ns)
+			}
+		}
+		if judged == 0 {
+			t.Errorf("%s: neither end is under default deny; the edge judges nothing", e)
+		}
+	}
+	for _, e := range edges {
+		judge(e, false)
+	}
+	for _, e := range n164EgressOnly {
+		judge(e, true)
+	}
+	for _, e := range append(append([]n164Edge{}, n164Unconfigured...), dynamicNot...) {
+		judged := 0
+		for _, ingress := range []bool{false, true} {
+			end := n164Parse(t, e.from)
+			if ingress {
+				end = n164Parse(t, e.to)
+			}
+			if !ring3[end.ns] {
+				continue
+			}
+			judged++
+			if _, ok := side(e, ingress); ok {
+				t.Errorf("%s: the allow object of %s admits it, and no line of the tree dials it from that pod (or the pod must find it closed)", e, end.ns)
+			}
+		}
+		if judged == 0 {
+			t.Errorf("%s: neither end is a namespace of ring 3; the edge judges nothing", e)
+		}
+	}
+
+	// 3. Every rule of the ring is an edge.
+	for _, ns := range n164Ring3 {
+		for si, s := range allow[ns].all() {
+			for _, ingress := range []bool{false, true} {
+				dir, rules := "egress", s.Egress
+				if ingress {
+					dir, rules = "ingress", s.Ingress
+				}
+				for ri, r := range rules {
+					if si == 0 && ri == 0 {
+						continue // the same-namespace rule the helper adds
+					}
+					for _, atom := range n164Atoms(r, ingress) {
+						named := false
+						for _, e := range append(append([]n164Edge{}, edges...), n164EgressOnly...) {
+							self, other := n164Parse(t, e.from), n164Parse(t, e.to)
+							if ingress {
+								if slices.Contains(n164EgressOnly, e) {
+									continue
+								}
+								self, other = other, self
+							}
+							cluster := "local"
+							if e.peer {
+								cluster = "peer"
+							}
+							if self.ns == ns && n164Matches(s.EndpointSelector, self.podLabels("local")) && n164PortOK(atom, e.port, n164Proto(e)) && n164PeerOK(atom, ingress, other, cluster) {
+								named = true
+								break
+							}
+						}
+						if !named {
+							t.Errorf("allow-%s, rule list %d, %s rule %d: the peer and port %s admit no edge of the test; every rule is an edge", ns, si, dir, ri, n164AtomString(atom))
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// 4. The Organizations, over the whole render.
+	var orgRules []string
+	for ns, p := range allow {
+		for _, s := range p.all() {
+			for _, ingress := range []bool{false, true} {
+				dir, rules := "egress", s.Egress
+				if ingress {
+					dir, rules = "ingress", s.Ingress
+				}
+				for _, r := range rules {
+					sels := r.ToEndpoints
+					if ingress {
+						sels = r.FromEndpoints
+					}
+					for _, sel := range sels {
+						tier := false
+						for k := range sel.MatchLabels {
+							tier = tier || n164Key(k) == n164Tier
+						}
+						for _, x := range sel.MatchExpressions {
+							tier = tier || n164Key(x.Key) == n164Tier
+						}
+						if !tier {
+							continue
+						}
+						var tiers []string
+						for _, tier := range []string{"org", "corporate"} {
+							if n164Matches(sel, n164End{ns: "conformance", labels: map[string]string{n164Tier: tier}}.podLabels("local")) {
+								tiers = append(tiers, tier)
+							}
+						}
+						regions := "local"
+						if n164Matches(sel, n164Parse(t, "org").podLabels("peer")) {
+							regions = "both"
+						}
+						var ports []string
+						for _, tp := range r.ToPorts {
+							for _, pp := range tp.Ports {
+								ports = append(ports, pp.Port+"/"+pp.Protocol)
+							}
+						}
+						orgRules = append(orgRules, fmt.Sprintf("%s %s %s %s %s", ns, dir, strings.Join(ports, ","), strings.Join(tiers, ","), regions))
+					}
+				}
+			}
+		}
+	}
+	sort.Strings(orgRules)
+	if want := []string{"catalyst-system ingress 8080/TCP org,corporate both", "keycloak ingress 8080/TCP org,corporate both", "seaweedfs ingress 8333/TCP org,corporate local"}; !slices.Equal(orgRules, want) {
+		t.Errorf("the rules of the whole render that name the Organizations are %q; want %q (an ingress rule each, of the tiers org and corporate; those of the ring of either region)", orgRules, want)
+	}
+
+	// 5. The cloud's API ranges: one rule, catalyst-system's, on 443 alone.
+	_, rangeNet, _ := net.ParseCIDR(n164Ranges)
+	var ranged []string
+	for ns, p := range allow {
+		for _, s := range p.all() {
+			for _, ingress := range []bool{false, true} {
+				dir, rules := "egress", s.Egress
+				if ingress {
+					dir, rules = "ingress", s.Ingress
+				}
+				for _, r := range rules {
+					cidrs := append(append([]string{}, r.ToCIDR...), r.FromCIDR...)
+					for _, x := range append(append([]n164CIDRSet{}, r.ToCIDRSet...), r.FromCIDRSet...) {
+						cidrs = append(cidrs, x.CIDR)
+					}
+					for _, cidr := range cidrs {
+						ip, n, err := net.ParseCIDR(cidr)
+						if err != nil {
+							ip = net.ParseIP(cidr)
+						}
+						if ip == nil || (!rangeNet.Contains(ip) && (n == nil || !n.Contains(rangeNet.IP))) {
+							continue
+						}
+						var ports []string
+						for _, tp := range r.ToPorts {
+							for _, pp := range tp.Ports {
+								ports = append(ports, fmt.Sprintf("%s-%d/%s", pp.Port, pp.EndPort, pp.Protocol))
+							}
+						}
+						ranged = append(ranged, fmt.Sprintf("%s %s %s %s", ns, dir, cidr, strings.Join(ports, ",")))
+					}
+				}
+			}
+		}
+	}
+	if want := []string{"catalyst-system egress " + n164Ranges + " 443-0/TCP"}; !slices.Equal(ranged, want) {
+		t.Errorf("the rules of the whole render that name the cloud's API range %s are %q; want %q", n164Ranges, ranged, want)
+	}
+	none, _, failed := n164Render(t, root, helmBin, map[string]any{"providerAPICIDRs": []any{}})
+	if failed != "" {
+		t.Fatalf("helm template with an empty providerAPICIDRs: %s", failed)
+	}
+	if n164Admits(none["catalyst-system"], n164Parse(t, "catalyst-system").podLabels("local"), false, n164End{ip: net.ParseIP(n164RangeIP)}, "local", 443, "TCP") {
+		t.Error("allow-catalyst-system admits the cloud's API range while the slot's providerAPICIDRs is empty")
+	}
+	if _, _, out := n164Render(t, root, helmBin, map[string]any{"providerAPICIDRs": []any{"0.0.0.0/0"}}); !strings.Contains(out, "names the range 0.0.0.0/0, wider than /8") {
+		t.Errorf("providerAPICIDRs [0.0.0.0/0] does not stop the render on the range:\n%s", out)
+	}
+
+	// 7. The hold: the deny-egress object and allow-catalyst together admit no
+	// host of the hold to the test Job's pod.
+	var allowCIDRs []string
+	raw, _ := n164HelmValue(t, root, "06a-bp-self-sovereign-cutover.yaml", "egressTest", "allowIntraClusterCIDRs").([]any)
+	for _, x := range raw {
+		allowCIDRs = append(allowCIDRs, strings.ReplaceAll(fmt.Sprint(x), "${CILIUM_NATIVE_ROUTING_CIDR}", "10.40.0.0/13"))
+	}
+	if len(allowCIDRs) == 0 {
+		t.Fatal("slot 06a gives the hold no allowIntraClusterCIDRs")
+	}
+	hold := n164Hold(t, root, helmBin, allowCIDRs)
+	subject := n164Parse(t, testJob).podLabels("local")
+	for _, p := range []n164Policy{hold, allow["catalyst"]} {
+		for _, s := range p.all() {
+			if !n164Matches(s.EndpointSelector, subject) {
+				continue
+			}
+			for _, r := range s.Egress {
+				for _, h := range holdHosts {
+					if n164PortOK(r, 443, "TCP") && n164PeerOK(r, false, n164End{dns: h}, "local") {
+						t.Errorf("%s admits %s on 443 to the pods of step egress-block-test, which must find it closed during the hold", p.Metadata.Name, h)
+					}
+				}
+				for _, e := range r.ToEntities {
+					if slices.Contains(n164World, e) {
+						t.Errorf("%s names the entity %s for the pods of step egress-block-test", p.Metadata.Name, e)
+					}
+				}
+				for _, cidr := range append(append([]string{}, r.ToCIDR...), func() []string {
+					var out []string
+					for _, x := range r.ToCIDRSet {
+						out = append(out, x.CIDR)
+					}
+					return out
+				}()...) {
+					ip, n, err := net.ParseCIDR(cidr)
+					if err != nil {
+						t.Errorf("%s names the range %q, which is no range", p.Metadata.Name, cidr)
+						continue
+					}
+					if !ip.IsPrivate() && n.String() != n164Ranges {
+						t.Errorf("%s names the range %s for the pods of step egress-block-test, which is neither private nor the cloud's API", p.Metadata.Name, cidr)
+					}
+				}
+			}
+		}
+	}
+
+	// 8. The dial table.
+	tableRaw := n164Read(t, root, "tests", "acceptance", "sovereign", "policy-dials.yaml")
+	var kept strings.Builder
+	for _, line := range strings.Split(tableRaw, "\n") {
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			kept.WriteString(line + "\n")
+		}
+	}
+	var table struct {
+		Dials []struct {
+			Name string `yaml:"name"`
+			From struct {
+				Namespace string            `yaml:"namespace"`
+				Labels    map[string]string `yaml:"labels"`
+			} `yaml:"from"`
+			To struct {
+				Namespace string `yaml:"namespace"`
+				Service   string `yaml:"service"`
+				Port      int    `yaml:"port"`
+			} `yaml:"to"`
+			Expect string `yaml:"expect"`
+		} `yaml:"dials"`
+	}
+	if err := yaml.Unmarshal([]byte(kept.String()), &table); err != nil {
+		t.Fatalf("the dial table is not YAML once its comment lines are left out: %v", err)
+	}
+	podPortOf := map[string]int{"keycloak/keycloak/80": 8080, "harbor/harbor-core/80": 8080, "flux-system/webhook-receiver/80": 9292}
+	rows, canFail, named := map[string]map[string]bool{}, map[string]bool{}, map[string]string{}
+	for _, d := range table.Dials {
+		named[d.Name] = fmt.Sprintf("%s %s/%s:%d %s", d.From.Namespace, d.To.Namespace, d.To.Service, d.To.Port, d.Expect)
+		for _, ns := range []string{d.From.Namespace, d.To.Namespace} {
+			if rows[ns] == nil {
+				rows[ns] = map[string]bool{}
+			}
+			rows[ns][d.Expect] = true
+		}
+		peer, open := n163OpenTargets[d.To.Namespace+"/"+d.To.Service]
+		from := n164End{ns: d.From.Namespace, labels: d.From.Labels}
+		if d.From.Namespace == "conformance" {
+			from = n164Parse(t, "org")
+		}
+		port := d.To.Port
+		to := n164Parse(t, d.To.Namespace)
+		if pod, ok := n164ServicePods[d.To.Namespace+"/"+d.To.Service]; ok {
+			to = n164Parse(t, pod)
+		}
+		if open {
+			to = n164Parse(t, peer)
+		} else if p, ok := podPortOf[fmt.Sprintf("%s/%s/%d", d.To.Namespace, d.To.Service, d.To.Port)]; ok {
+			port = p
+		}
+		e := n164Edge{from: d.From.Namespace, to: d.To.Namespace, port: port}
+		if d.Expect == "deny" {
+			if d.From.Namespace == "default" && n164DefaultDecided[d.To.Namespace] {
+				canFail[d.To.Namespace] = true
+			}
+			if open && ring3[d.From.Namespace] {
+				canFail[d.From.Namespace] = true
+				if n164Admits(allow[d.From.Namespace], from.podLabels("local"), false, to, "local", port, "TCP") {
+					t.Errorf("the dial table row %s expects deny, and the egress of allow-%s admits %s on %d", d.Name, d.From.Namespace, peer, port)
+				}
+			}
+			continue
+		}
+		if !ring3[d.From.Namespace] && !ring3[d.To.Namespace] {
+			continue
+		}
+		if p, ok := allow[from.ns]; ok && enforced[from.ns] && !n164Admits(p, from.podLabels("local"), false, to, "local", port, "TCP") {
+			t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s", d.Name, from.ns, e)
+		}
+		if p, ok := allow[to.ns]; ok && enforced[to.ns] && to.pod() && !n164Admits(p, to.podLabels("local"), true, from, "local", port, "TCP") {
+			t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s", d.Name, to.ns, e)
+		}
+	}
+	for _, ns := range n164Ring3 {
+		if !rows[ns]["allow"] || !rows[ns]["deny"] {
+			t.Errorf("the dial table has no allow row or no deny row for namespace %s of ring 3 (allow %v, deny %v)", ns, rows[ns]["allow"], rows[ns]["deny"])
+		}
+		if !canFail[ns] {
+			t.Errorf("the dial table has no deny row that only allow-%s can drop: its deny rows pass whatever its allow object says", ns)
+		}
+	}
+	// The named flows of the ring, among them the four the services of the
+	// Organizations and of catalyst-system ask for: the bus, the Organization
+	// gateway, the sign-on backchannel and the DNS API; and the API server of
+	// the four namespaces whose rule for it no other row dials.
+	for name, want := range map[string]string{
+		"keycloak-to-secrets-store":    "keycloak openbao/openbao:8200 allow",
+		"sign-on-to-catalyst-api":      "keycloak catalyst-system/catalyst-api:8080 allow",
+		"gate-to-sign-on":              "oidc-gate keycloak/keycloak:80 allow",
+		"sso-bridge-to-sign-on":        "sso-bridge keycloak/keycloak:80 allow",
+		"cnpg-pair-to-api":             "cnpg default/kubernetes:443 allow",
+		"shared-data-to-secrets-store": "shared-data openbao/openbao:8200 allow",
+		"shared-data-to-api":           "shared-data default/kubernetes:443 allow",
+		"dns-sync-to-dns-api":          "external-dns powerdns/powerdns:8081 allow",
+		"dns-zone-jobs-to-api":         "powerdns default/kubernetes:443 allow",
+		"catalyst-api-to-dns-api":      "catalyst-system powerdns/powerdns:8081 allow",
+		"catalyst-system-to-api":       "catalyst-system default/kubernetes:443 allow",
+		"cutover-to-git":               "catalyst gitea/gitea-http:3000 allow",
+		"catalyst-api-to-org-gateway":  "catalyst-system org-services/gateway:8080 allow",
+		"org-services-to-bus":          "org-services nats-system/nats-jetstream:4222 allow",
+		"org-services-to-api":          "org-services default/kubernetes:443 allow",
+		"reflector-to-api":             "reflector default/kubernetes:443 allow",
+		"default-to-dns-api":           "default powerdns/powerdns:8081 deny",
+		"default-to-org-gateway":       "default org-services/gateway:8080 deny",
+	} {
+		if named[name] != want {
+			t.Errorf("the dial table row %s is %q; want %q", name, named[name], want)
+		}
+	}
+}
+
+// n164Atoms splits a rule into rules of one peer and one port each.
+func n164Atoms(r n164Rule, ingress bool) []n164Rule {
+	var peers []n164Rule
+	sels, ents, cidrs := r.ToEndpoints, r.ToEntities, r.ToCIDR
+	sets := r.ToCIDRSet
+	if ingress {
+		sels, ents, cidrs, sets = r.FromEndpoints, r.FromEntities, r.FromCIDR, r.FromCIDRSet
+	}
+	for _, s := range sets {
+		cidrs = append(cidrs, s.CIDR)
+	}
+	for _, s := range sels {
+		if ingress {
+			peers = append(peers, n164Rule{FromEndpoints: []n164Sel{s}})
+		} else {
+			peers = append(peers, n164Rule{ToEndpoints: []n164Sel{s}})
+		}
+	}
+	for _, e := range ents {
+		if ingress {
+			peers = append(peers, n164Rule{FromEntities: []string{e}})
+		} else {
+			peers = append(peers, n164Rule{ToEntities: []string{e}})
+		}
+	}
+	for _, c := range cidrs {
+		if ingress {
+			peers = append(peers, n164Rule{FromCIDR: []string{c}})
+		} else {
+			peers = append(peers, n164Rule{ToCIDR: []string{c}})
+		}
+	}
+	if !ingress {
+		for _, f := range r.ToFQDNs {
+			peers = append(peers, n164Rule{ToFQDNs: []n164Name{f}})
+		}
+	}
+	var out []n164Rule
+	for _, p := range peers {
+		for _, tp := range r.ToPorts {
+			for _, pp := range tp.Ports {
+				a := p
+				a.ToPorts = []struct {
+					Ports []n164Port `yaml:"ports"`
+				}{{Ports: []n164Port{pp}}}
+				out = append(out, a)
+			}
+		}
+	}
+	return out
+}
+
+func n164AtomString(r n164Rule) string {
+	b, _ := yaml.Marshal(r)
+	return strings.Join(strings.Fields(string(b)), " ")
+}
