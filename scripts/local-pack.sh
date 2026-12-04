@@ -59,7 +59,11 @@
 #            available. With two regions it then connects their mesh the way the parent does
 #            after phase 1 (AutoEstablishClusterMesh in
 #            products/catalyst/bootstrap/api/internal/handler/clustermesh.go), which never runs
-#            here because the pack has no parent: in each region the Secret
+#            here because the pack has no parent. The mesh API server of each region runs
+#            because the pack's mesh layer (local.mesh_self_patch of infra/providers/local/main.tf,
+#            NET-131) reaches bp-cilium through the Kustomization sovereign-tls, which builds once
+#            kit slot 12a has written the ConfigMap sovereign-tls-vars (mesh_layer_inputs). In each
+#            region the Secret
 #            kube-system/cilium-clustermesh gets one entry per peer (the peer's endpoint, the CA
 #            of its Secret cilium-ca and the client certificate of its Secret
 #            clustermesh-apiserver-remote-cert), the DaemonSet cilium gets a host alias
@@ -609,6 +613,113 @@ for f in lines:
         bad += 1
         print("%s: not ready %s (reports %s)" % (pod, ",".join(missing), ";".join("%s=%s" % kv for kv in sorted(seen.items())) or "no peer"))
 sys.exit(0 if lines and peers and not bad else 1)' "$@"
+}
+
+# mesh_layer_inputs <tree>: the pack lays its mesh layer, ConfigMap cilium-mesh-values, through
+# the Kustomization sovereign-tls (local.mesh_self_patch of infra/providers/local/main.tf, NET-131),
+# which builds only once every ConfigMap it substitutes from without optional: true exists. Each
+# such ConfigMap must resolve to what writes it in the pack; it prints one line per ConfigMap:
+#   "<ConfigMap> kit <slot file>"  a chart template under platform/<x>/chart/templates holds a
+#       document of kind ConfigMap with that metadata.name, and the reduced kit holds a slot file
+#       of the shared kit that installs the chart (one is enough);
+#   "<ConfigMap> boot <path>"  no chart template renders it, and the boot template that
+#       infra/providers/local/main.tf boots holds a document of kind ConfigMap with that name;
+#   "<ConfigMap> missing <slot file>..."  a chart renders it and the kit holds none of its slots.
+# Exit 0 only when every ConfigMap resolves to a slot of the kit or to the boot template; 1 when
+# one is missing; 2, with the sentence on stderr, when its evidence is absent or cannot be read:
+# nothing renders the ConfigMap, a template names it but the kind of that document cannot be read,
+# no slot of the shared kit installs the chart that renders it, a Chart.yaml has no name, or a
+# file it reads cannot be read. Absent evidence is never a pass.
+mesh_layer_inputs() {
+  local tree=$1 IFS=$'\n' kit boot cms cm tpls tpl docs chart charts slots slot held names miss=0
+  kit=$tree/clusters/_template/providers/local/kit/kustomization.yaml
+  boot=infra/providers/_shared/cloudinit-control-plane.tftpl
+  cms=$(tls_configmaps "$tree/clusters/_template/root/base-primary/sovereign-tls.yaml") || return 2
+  [ -r "$kit" ] || { echo "mesh_layer_inputs: $kit cannot be read" >&2; return 2; }
+  for cm in $cms; do
+    tpls=$(grep -r -l -F --include='*.yaml' -e "$cm" "$tree"/platform/*/chart/templates) || [ "$?" = 1 ] \
+      || { echo "mesh_layer_inputs: the chart templates under $tree/platform cannot be read" >&2; return 2; }
+    charts=''
+    for tpl in $tpls; do
+      docs=$(yaml_docs "$tpl") || { echo "mesh_layer_inputs: $tpl cannot be read" >&2; return 2; }
+      if printf '%s\n' "$docs" | grep -q -x -F "? $cm"; then
+        echo "mesh_layer_inputs: $tpl: a document named $cm whose kind cannot be read" >&2; return 2
+      fi
+      printf '%s\n' "$docs" | grep -q -x -F "ConfigMap $cm" || continue
+      chart=$(awk '/^name:/ {print $2; exit}' "${tpl%/templates/*}/Chart.yaml") || chart=''
+      [ -n "$chart" ] || { echo "mesh_layer_inputs: ${tpl%/templates/*}/Chart.yaml: no chart name" >&2; return 2; }
+      charts="$charts$chart"$'\n'
+    done
+    if [ -z "$charts" ]; then
+      if grep -q -E "templatefile\(.*/_shared/${boot##*/}\"" "$tree/infra/providers/local/main.tf" 2> /dev/null \
+        && { yaml_docs "$tree/$boot" 2> /dev/null | grep -q -x -F "ConfigMap $cm"; }; then
+        echo "$cm boot $boot"
+        continue
+      fi
+      echo "mesh_layer_inputs: nothing renders the ConfigMap $cm: no chart template under platform/*/chart/templates holds a document of kind ConfigMap with that name, and $boot, which infra/providers/local/main.tf boots, writes none" >&2
+      return 2
+    fi
+    held='' names=''
+    for chart in $(printf '%s' "$charts" | sort -u); do
+      slots=$(grep -l -x -E " +chart: [\"']?${chart}[\"']?" "$tree"/clusters/_template/bootstrap-kit/*.yaml) || [ "$?" = 1 ] \
+        || { echo "mesh_layer_inputs: the slot files under $tree/clusters/_template/bootstrap-kit cannot be read" >&2; return 2; }
+      [ -n "$slots" ] || { echo "mesh_layer_inputs: no slot of clusters/_template/bootstrap-kit installs the chart $chart, which renders the ConfigMap $cm" >&2; return 2; }
+      for slot in $slots; do
+        if grep -q -x -F "  - ../../../bootstrap-kit/${slot##*/}" "$kit"; then held=${held:-${slot##*/}}; else names="$names ${slot##*/}"; fi
+      done
+    done
+    if [ -n "$held" ]; then echo "$cm kit $held"; else echo "$cm missing$names"; miss=1; fi
+  done
+  return "$miss"
+}
+
+# yaml_docs <file>: one line "<kind> <name>" for each YAML document of <file> that has a
+# metadata.name, at whatever indentation the document starts (the boot template indents its
+# documents); <kind> is ? when the document has no kind or its kind is not a plain word (a template
+# expression). Quotes and trailing comments of a value are dropped; Helm template comments
+# ({{/* */}}), lines that start with a template action ({{ or %{) and YAML comments are skipped.
+# Exit 2 when the file cannot be read.
+yaml_docs() {
+  [ -r "$1" ] || return 2
+  awk -v q="'" '
+      function val(v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/"/, "", v); gsub(q, "", v); sub(/[ \t]+$/, "", v); return v }
+      function flush() { if (n != "") print (k ~ /^[A-Za-z0-9]+$/ ? k : "?") " " n; b = -1; k = n = ""; m = 0 }
+      BEGIN { b = -1 }
+      c { if ($0 ~ /[*]\/[ \t]*-?[}][}]/) c = 0; next }
+      /^[ \t]*[{][{]-?[ \t]*\/[*]/ { if ($0 !~ /[*]\/[ \t]*-?[}][}]/) c = 1; next }
+      /^[ \t]*(#|$)/ || /^[ \t]*([{][{]|%[{])/ { next }
+      /^[ \t]*---/ { flush(); next }
+      { match($0, /^ */); i = RLENGTH }
+      b >= 0 && i < b { flush() }
+      b < 0 && /^ *(apiVersion|kind):/ { b = i }
+      b < 0 { next }
+      m && i <= b { m = 0 }
+      m { if (mi < 0) mi = i; if (i == mi && /^ *name:/) n = val(); next }
+      i == b && /^ *kind:/ { k = val() }
+      i == b && /^ *metadata:/ { m = 1; mi = -1 }
+      END { flush() }' "$1"
+}
+
+# tls_configmaps <file>: the ConfigMaps that the Kustomization of <file> (sovereign-tls.yaml)
+# substitutes from without optional: true, one per line, whatever the order of an entry's keys.
+# Exit 2 when the file cannot be read, when an entry under substituteFrom has no kind or no name,
+# or when it yields no such ConfigMap.
+tls_configmaps() {
+  local list
+  list=$(awk -v q="'" '
+      function val(v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/"/, "", v); gsub(q, "", v); return v }
+      function flush() { if (e && (k == "" || n == "")) bad = 1
+        if (k == "ConfigMap" && n != "" && tolower(o) != "true") print n
+        e = 0; k = n = o = "" }
+      /^[ \t]*(#|$)/ { next }
+      { match($0, /^ */); ind = RLENGTH }
+      s && (ind < base || (ind == base && $0 !~ /^ *-( |$)/)) { flush(); s = 0 }
+      s && /^ *-( |$)/ { flush(); e = 1; sub(/^ *-( |$) */, "") }
+      s && /^ *kind:/ { k = val() } s && /^ *name:/ { n = val() } s && /^ *optional:/ { o = val() }
+      /^ *substituteFrom:/ { flush(); s = 1; base = ind }
+      END { flush(); exit (bad ? 2 : 0) }' "$1") || list=''
+  [ -n "$list" ] || { echo "tls_configmaps: $1: no ConfigMap read from its substituteFrom" >&2; return 2; }
+  printf '%s\n' "$list"
 }
 
 # --- the kit charts of a run (see charts in the header) -------------------------------------
@@ -2189,6 +2300,74 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   expect 1 "mesh: an agent that knows another peer only" mesh_judge sov-region-b <<< 'cilium-1 sov-region-c=true;'
   expect 1 "mesh: no agent" mesh_judge sov-region-b < /dev/null
   expect 1 "mesh: no peer named" mesh_judge <<< 'cilium-1 sov-region-b=true;'
+  # On main 2e6765b77b the reduced kit had no slot 12a: sovereign-tls never built, the pack's mesh
+  # layer never reached bp-cilium, and up waited 600s for Secrets no mesh API server wrote.
+  expect 0 "mesh, the real kit: each ConfigMap that sovereign-tls, the carrier of the pack's mesh layer, needs comes from a slot the kit holds or from the boot template" mesh_layer_inputs "$ROOT"
+  cp "$t/out" "$t/mli"
+  expect 0 "mesh, the real kit: sovereign-tls-vars comes from slot 12a, which the kit holds" grep -q -x -F 'sovereign-tls-vars kit 12a-bp-sovereign-tls-vars.yaml' "$t/mli"
+  expect 0 "mesh, the real kit: sovereign-variables comes from the boot template, which writes it" grep -q -x -F 'sovereign-variables boot infra/providers/_shared/cloudinit-control-plane.tftpl' "$t/mli"
+  # The real tree with the reduced kit of main 2e6765b77b (no line of slot 12a).
+  local rk="$t/rk" rd
+  mkdir -p "$rk/clusters/_template/providers/local/kit"
+  for rd in platform infra clusters/_template/root clusters/_template/bootstrap-kit; do ln -s "$ROOT/$rd" "$rk/$rd"; done
+  grep -v -x -F '  - ../../../bootstrap-kit/12a-bp-sovereign-tls-vars.yaml' "$ROOT/clusters/_template/providers/local/kit/kustomization.yaml" > "$rk/clusters/_template/providers/local/kit/kustomization.yaml"
+  expect 1 "mesh, the real tree with the kit of main 2e6765b77b (no slot 12a) is refused" mesh_layer_inputs "$rk"
+  cp "$t/out" "$t/mli"; expect 0 "mesh, ... naming sovereign-tls-vars and slot 12a" grep -q -x -F 'sovereign-tls-vars missing 12a-bp-sovereign-tls-vars.yaml' "$t/mli"
+  tls_configmaps "$ROOT/clusters/_template/root/base-primary/sovereign-tls.yaml" > "$t/cms" || true
+  expect 0 "mesh, the real kit: the ConfigMaps sovereign-tls needs include sovereign-tls-vars" grep -q -x sovereign-tls-vars "$t/cms"
+  expect 2 "mesh_layer_inputs: a tree that cannot be read is an error, not a pass" mesh_layer_inputs "$t/no-tree"
+  local mt="$t/mt" k=clusters/_template
+  mkdir -p "$mt/$k/root/base-primary" "$mt/$k/bootstrap-kit" "$mt/$k/providers/local/kit" "$mt/platform/a/chart/templates" "$mt/platform/o/chart/templates" "$mt/infra/providers/_shared" "$mt/infra/providers/local"
+  printf '    substituteFrom:\n      - name: a-vars\n        kind: ConfigMap\n        optional: false\n      # comment\n      - kind: ConfigMap\n        name: o-vars\n        optional: true\n      - kind: "ConfigMap"\n        name: boot-vars\n      - kind: Secret\n        name: a-vars\n  wait: false\n' > "$mt/$k/root/base-primary/sovereign-tls.yaml"
+  expect 0 "tls_configmaps: each ConfigMap without optional: true, whatever the order of an entry's keys" test "$(tls_configmaps "$mt/$k/root/base-primary/sovereign-tls.yaml" | tr '\n' ' ')" = "a-vars boot-vars "
+  printf '    substituteFrom:\n    - kind: ConfigMap\n      name: c-vars\n    substitute:\n      name: x\n' > "$t/tls-indentless.yaml"
+  expect 0 "tls_configmaps: a list written at the indentation of its key is read" test "$(tls_configmaps "$t/tls-indentless.yaml")" = c-vars
+  printf '    substituteFrom:\n      - kind: Secret\n        name: s-vars\n' > "$t/tls-none.yaml"
+  expect 2 "tls_configmaps: no ConfigMap under substituteFrom is an error" tls_configmaps "$t/tls-none.yaml"
+  printf '    substituteFrom:\n      - kind: ConfigMap\n        name: c-vars\n      - {kind: ConfigMap, name: d-vars}\n' > "$t/tls-flow.yaml"
+  expect 2 "tls_configmaps: an entry it cannot read is an error" tls_configmaps "$t/tls-flow.yaml"
+  expect 2 "tls_configmaps: a file that cannot be read is an error" tls_configmaps "$t/no-such.yaml"
+  mkdir -p "$t/mt0/$k/root/base-primary" "$t/mt0/$k/providers/local/kit"
+  cp "$mt/$k/root/base-primary/sovereign-tls.yaml" "$t/mt0/$k/root/base-primary/"
+  printf 'resources: []\n' > "$t/mt0/$k/providers/local/kit/kustomization.yaml"
+  expect 2 "mesh_layer_inputs: a tree without chart templates is an error, not a pass" mesh_layer_inputs "$t/mt0"
+  printf 'name: bp-a\n' > "$mt/platform/a/chart/Chart.yaml"; printf 'kind: ConfigMap\nmetadata:\n  name: a-vars\n' > "$mt/platform/a/chart/templates/cm.yaml"
+  printf 'name: bp-o\n' > "$mt/platform/o/chart/Chart.yaml"; printf 'kind: ConfigMap\nmetadata:\n  name: o-vars\n' > "$mt/platform/o/chart/templates/cm.yaml"
+  printf '      chart: bp-a\n' > "$mt/$k/bootstrap-kit/12a-a.yaml"; printf '      chart: bp-o\n' > "$mt/$k/bootstrap-kit/50-o.yaml"
+  printf 'resources:\n  - ../../../bootstrap-kit/01-x.yaml\n' > "$mt/$k/providers/local/kit/kustomization.yaml"
+  # The boot template of the fixture writes boot-vars, as the real one writes sovereign-variables;
+  # its module names it the way infra/providers/local/main.tf does (a literal ${path.module}).
+  # shellcheck disable=SC2016
+  printf 'locals {\n  r = templatefile("${path.module}/../_shared/cloudinit-control-plane.tftpl", {})\n}\n' > "$mt/infra/providers/local/main.tf"
+  printf 'write_files:\n  - content: |\n      apiVersion: v1\n      kind: ConfigMap\n      metadata:\n        name: boot-vars\n      data:\n%%{ if x ~}\n        A: b\n%%{ endif ~}\nruncmd:\n  - true\n' > "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  expect 1 "mesh_layer_inputs: a kit without the release of a ConfigMap that sovereign-tls needs is refused" mesh_layer_inputs "$mt"
+  expect 0 "mesh_layer_inputs: it names that ConfigMap and its slot, and no optional one" test "$(mesh_layer_inputs "$mt")" = $'a-vars missing 12a-a.yaml\nboot-vars boot infra/providers/_shared/cloudinit-control-plane.tftpl'
+  printf '  - ../../../bootstrap-kit/12a-a.yaml\n' >> "$mt/$k/providers/local/kit/kustomization.yaml"
+  expect 0 "mesh_layer_inputs: the kit holds it" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... and says so, with the slot" grep -q -x -F 'a-vars kit 12a-a.yaml' "$t/mli"
+  printf '      chart: bp-a\n' > "$mt/$k/bootstrap-kit/60-a.yaml"
+  expect 0 "mesh_layer_inputs: of two slots that install the chart, the one the kit holds is enough" mesh_layer_inputs "$mt"
+  # Absent evidence fails: each way of finding nothing exits 2 and says what it did not find.
+  printf 'kind: ConfigMap\nmetadata:\n  name: {{ .Release.Name }}\n' > "$mt/platform/a/chart/templates/cm.yaml"
+  expect 2 "mesh_layer_inputs: no template it can find renders a ConfigMap that sovereign-tls needs: an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying nothing renders it" grep -q 'nothing renders the ConfigMap a-vars' "$t/mli"
+  printf '{{- /* a\nkind: ConfigMap */}}\nkind: {{ .Values.kind }}\nmetadata:\n  name: a-vars\n' > "$mt/platform/a/chart/templates/cm.yaml"
+  expect 2 "mesh_layer_inputs: a template it cannot read (the kind of the document named so is no plain word): an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying the kind cannot be read" grep -q 'a document named a-vars whose kind cannot be read' "$t/mli"
+  printf 'apiVersion: v1\nkind: "ConfigMap"\nmetadata:\n  labels:\n    name: x\n  name: '"'"'a-vars'"'"'  # quoted\n' > "$mt/platform/a/chart/templates/cm.yaml"
+  expect 0 "mesh_layer_inputs: a quoted kind and name are read" mesh_layer_inputs "$mt"
+  printf 'name: bp-z\n' > "$mt/platform/a/chart/Chart.yaml"
+  expect 2 "mesh_layer_inputs: no slot of the shared kit names the chart that renders it: an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying no slot installs the chart" grep -q 'no slot of clusters/_template/bootstrap-kit installs the chart bp-z' "$t/mli"
+  printf 'name: bp-a\n' > "$mt/platform/a/chart/Chart.yaml"
+  mv "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl" "$t/boot.tftpl"
+  expect 2 "mesh_layer_inputs: no boot template, a ConfigMap no chart renders comes from nowhere: an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying nothing renders boot-vars" grep -q 'nothing renders the ConfigMap boot-vars' "$t/mli"
+  sed 's/kind: ConfigMap/kind: Secret/' "$t/boot.tftpl" > "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  expect 2 "mesh_layer_inputs: a boot template that writes boot-vars as a Secret only: an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/boot.tftpl" "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  printf 'locals {}\n' > "$mt/infra/providers/local/main.tf"
+  expect 2 "mesh_layer_inputs: a boot template the module of the pack does not boot: an error, not a pass" mesh_layer_inputs "$mt"
 
   expect 2 "usage: --regions 3 is refused" bash "${BASH_SOURCE[0]}" up --regions 3 --branch b --commit "$(printf 'a%.0s' $(seq 40))"
   expect 2 "usage: a short commit is refused" bash "${BASH_SOURCE[0]}" up --regions 2 --branch b --commit abc

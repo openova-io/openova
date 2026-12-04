@@ -1,0 +1,31 @@
+# Releases that the local provider pack runs: the roots of its reduced kit.
+# One HelmRelease name per line; blank lines and lines starting with # are
+# skipped. scripts/generators/local-kit.py reads this file: the reduced kit
+# clusters/_template/providers/local/kit holds the slot file of each release
+# named here and of every release it depends on, less those named in
+# kit-exclude.txt.
+bp-cilium
+bp-cert-manager
+bp-flux
+bp-crossplane
+bp-openbao
+bp-gitea
+bp-powerdns
+bp-catalyst-platform
+bp-seaweedfs
+bp-harbor
+bp-kyverno
+# The policy library holds the NodePort ban forbid-nodeport-service, which gate check
+# FND-G05 (scripts/check-live-nodeports.sh) requires at Enforce in every region. The pack's
+# own file policy-values.yaml sets its values.
+bp-kyverno-policies
+# Slot 12a renders the ConfigMap flux-system/sovereign-tls-vars in every region of a
+# Sovereign. The Kustomization sovereign-tls substitutes from it (optional: false), so
+# without it that Kustomization never builds (gate check SOV-G01 reads it not Ready). Since
+# NET-131 sovereign-tls also applies the mesh layer, ConfigMap cilium-mesh-values (in this
+# pack the document of local.mesh_self_patch in infra/providers/local/main.tf), which
+# bp-cilium reads through valuesFrom: without slot 12a the mesh API server never runs, the
+# Secrets kube-system/cilium-ca and clustermesh-apiserver-remote-cert never exist, and
+# scripts/local-pack.sh up cannot connect two regions. No CRD, no Pod but its Helm test
+# (10m CPU), no dependsOn.
+bp-sovereign-tls-vars

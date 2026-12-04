@@ -3,6 +3,7 @@
 
 It reads   clusters/_template/bootstrap-kit/kustomization.yaml   (the slot files, in their order)
            clusters/_template/bootstrap-kit/<slot file>           (each listed slot file)
+           infra/providers/local/kit-roots.txt                    (releases the pack runs: the roots)
            infra/providers/local/kit-exclude.txt                  (releases the reduced kit leaves out)
            clusters/_template/providers/local/kit/*.yaml          (the pack's own files of the kit)
 It writes  clusters/_template/providers/local/kit/kustomization.yaml
@@ -16,12 +17,12 @@ Exit codes: 0 done or current; 1 the file is stale, or a self-test case failed;
 2 an input is missing or cannot be read, or breaks a rule below.
 
 The rules:
-  - the reduced kit holds the slot files of the releases in ROOTS and of every release they
+  - the reduced kit holds the slot files of the roots and of every release they
     depend on, directly or through others (spec.dependsOn of a HelmRelease or of a Flux
     Kustomization, matched by metadata.name);
   - a release named in the exclusion list is left out with its slot file, and the walk does
     not go through it; a release that stays and depends on an excluded release is an error;
-  - every release in ROOTS and every name in the exclusion list is defined in a listed slot
+  - every root and every name in the exclusion list is defined in a listed slot
     file, every name in spec.dependsOn is defined in a listed slot file, and no name is
     defined twice;
   - the slot files are listed in the order of the shared kit, by a path relative to the
@@ -48,26 +49,8 @@ KIT = "clusters/_template/bootstrap-kit"
 PACK_KIT = "clusters/_template/providers/local/kit"
 OUTPUT = PACK_KIT + "/kustomization.yaml"
 EXCLUDE = "infra/providers/local/kit-exclude.txt"
+ROOTS = "infra/providers/local/kit-roots.txt"
 RELATIVE = "../../../bootstrap-kit/"
-
-# The releases the local pack must run. The kit holds them and everything they need.
-ROOTS = (
-    "bp-cilium",
-    "bp-cert-manager",
-    "bp-flux",
-    "bp-crossplane",
-    "bp-openbao",
-    "bp-gitea",
-    "bp-powerdns",
-    "bp-catalyst-platform",
-    "bp-seaweedfs",
-    "bp-harbor",
-    "bp-kyverno",
-    # The policy library holds the NodePort ban forbid-nodeport-service, which gate check
-    # FND-G05 (scripts/check-live-nodeports.sh) requires at Enforce in every region. The pack's
-    # own file policy-values.yaml sets its values.
-    "bp-kyverno-policies",
-)
 
 # The kinds whose metadata.name a spec.dependsOn entry names.
 RELEASE_KINDS = ("HelmRelease", "Kustomization")
@@ -121,9 +104,9 @@ def releases(root, files):
     return found
 
 
-def excluded(root):
+def listed_names(root, relative):
     names = []
-    for line in read_text(root, EXCLUDE).splitlines():
+    for line in read_text(root, relative).splitlines():
         line = line.strip()
         if line and not line.startswith("#"):
             names.append(line)
@@ -141,16 +124,19 @@ def own_files(root):
 def generate(root):
     files = listed_slot_files(root)
     known = releases(root, files)
-    leave_out = excluded(root)
+    leave_out = listed_names(root, EXCLUDE)
+    roots = listed_names(root, ROOTS)
+    if not roots:
+        raise InputError("%s: names no release" % ROOTS)
     for name in leave_out:
         if name not in known:
             raise InputError("%s: names %s, which no listed slot file defines" % (EXCLUDE, name))
-    for name in ROOTS:
+    for name in roots:
         if name not in known:
             raise InputError("the root release %s is defined in no listed slot file" % name)
 
     keep = set()
-    stack = [name for name in ROOTS if name not in leave_out]
+    stack = [name for name in roots if name not in leave_out]
     while stack:
         name = stack.pop()
         if name in keep:
@@ -253,6 +239,8 @@ def fixture(root):
         put(root, "%s/%s" % (KIT, file), slot(name, depends))
     put(root, KIT + "/kustomization.yaml", "resources:\n" + "".join("  - %s\n" % f for f in order))
     put(root, EXCLUDE, "# comment\n\n")
+    put(root, ROOTS, "# comment\n\nbp-cilium\nbp-cert-manager\nbp-flux\nbp-crossplane\nbp-openbao\nbp-gitea\nbp-powerdns\n"
+        "bp-catalyst-platform\nbp-seaweedfs\nbp-harbor\nbp-kyverno\nbp-kyverno-policies\n")
     put(root, PACK_KIT + "/local-path.yaml", "kind: HelmRelease\n")
     put(root, PACK_KIT + "/notes.txt", "not a resource\n")
 
@@ -302,6 +290,11 @@ def self_test():
              RELATIVE + "30-unused.yaml" in generate(root) and check(root) == 1)
         put(root, "%s/18-seaweedfs.yaml" % KIT, slot("bp-seaweedfs", ("bp-flux",)))
 
+        roots = read_text(root, ROOTS)
+        put(root, ROOTS, roots + "bp-unused\n")
+        case("a release added to the roots list brings its slot into the kit", RELATIVE + "30-unused.yaml" in generate(root))
+        put(root, ROOTS, roots)
+
         put(root, EXCLUDE, "# comment\nbp-openbao\n")
         case("an excluded release is left out with its slot file", RELATIVE + "08-openbao.yaml" not in generate(root))
         put(root, EXCLUDE, "bp-crossplane\n")
@@ -338,6 +331,11 @@ def self_test():
         fixture(root)
         os.remove(os.path.join(root, EXCLUDE))
         case("a missing exclusion list is an error", input_error(root, "kit-exclude.txt: cannot be read"))
+        fixture(root)
+        put(root, ROOTS, "# comment\n\n")
+        case("a roots list that names no release is an error", input_error(root, "kit-roots.txt: names no release"))
+        os.remove(os.path.join(root, ROOTS))
+        case("a missing roots list is an error", input_error(root, "kit-roots.txt: cannot be read"))
 
     if failures:
         print("self-test: %d case(s) FAILED" % len(failures))
