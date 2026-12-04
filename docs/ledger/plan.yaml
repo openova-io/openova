@@ -4450,7 +4450,7 @@ packages:
   size: M
   lane: GATE
   depends_on: []
-  after: [FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, SOV-210, SOV-212, SEC-154, CMP-079]
+  after: [FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, CLD-144, SOV-210, SOV-212, SEC-154, CMP-079]
   touches:
   - .github/workflows/conformance-local.yaml
   - scripts/local-pack.sh
@@ -4647,27 +4647,39 @@ packages:
   epic: FND-140
   type: test
   wave: W1a
-  size: S
+  size: M
   lane: GATE
   depends_on: [FND-141, SOV-225, FND-062, FND-064, FND-065]
-  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, SVC-137, CTL-620, CTL-815]
+  after: []
   touches:
   - .github/workflows/release-train.yaml
+  - .github/workflows/tree-guards.yaml
   - docs/RUNBOOKS.md
+  - tools/guards/cmd/release-publish/**
   resources: []
   flips: [SOV-G00]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -e tools/guards/cmd/release-publish/main.go; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd tools/guards && go vet ./cmd/release-publish && go test -count=1 ./cmd/release-publish && out=\"$(NO_COLOR=1 go test -count=1 -run '^(TestVerdictEveryCombination|TestVerdict|TestBomIsAFunctionOfReleaseYaml|TestPushPublishesThePacksTheKitAndTheBillOfMaterialsLast|TestPushSignsOnlyWhatDoesNotVerify|TestPushRefuses|TestChannelEveryCombination|TestChannelMovesOnceAndLast|TestFailureBeforeTheChannelLeavesIt|TestChannelRefusesAVersionOfAnotherRelease|TestChannelRefusesWhatItCannotRead|TestWorkflowWiring)$' -v ./cmd/release-publish)\" && test \"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: Test')\" = 12 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: Test(VerdictEveryCombination|Verdict|PushSignsOnlyWhatDoesNotVerify|PushRefuses|ChannelEveryCombination|FailureBeforeTheChannelLeavesIt|ChannelRefusesAVersionOfAnotherRelease)/')\" = 78"
+  - id: A2
+    run: "set -o pipefail && f=.github/workflows/release-train.yaml && test \"$(awk '/^jobs:$/{j=1;next} /^[^ ]/{j=0} j && /^  [a-z][a-z0-9_-]*:$/{printf \"%s \", $1}' \"$f\")\" = \"cut: flight: ready: gate: verdict: publish: \" && test \"$(grep -c -x -F '    needs: [cut, verdict]' \"$f\")\" = 1 && test \"$(grep -c -x -F \"    if: \\${{ !cancelled() && needs.verdict.result == 'success' }}\" \"$f\")\" = 1 && test \"$(grep -c -F 'go run ./cmd/release-publish verdict -verdict \"$RUNNER_TEMP/verdict.json\" -candidate \"$CANDIDATE_ID\"' \"$f\")\" = 1 && test \"$(grep -c -F 'scripts/release-tool release-build --commit \"$COMMIT\"' \"$f\")\" = 1 && test \"$(grep -c -F 'go run ./cmd/release-key-resign verify -matrix \"$RUNNER_TEMP/matrix.json\"' \"$f\")\" = 1 && test \"$(grep -c -F 'go run ./cmd/release-publish push -release-dir \"$RUNNER_TEMP/release\" -origin \"$ORIGIN\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '        uses: ./.github/actions/sign-and-attest' \"$f\")\" = 2 && test \"$(grep -c -F 'go run ./cmd/release-publish channel -release-dir \"$RUNNER_TEMP/release\" -origin \"$ORIGIN\" -channel \"$CHANNEL\"' \"$f\")\" = 1 && test \"$(grep -n -F 'go run ./cmd/release-publish channel' \"$f\" | cut -d: -f1)\" -gt \"$(grep -n -F 'uses: ./.github/actions/sign-and-attest' \"$f\" | tail -n 1 | cut -d: -f1)\" && python3 scripts/check-builds-sign.py && python3 scripts/check-gate-parent-access.py && python3 scripts/check-pins.py --base HEAD"
+  - id: A3
+    run: "set -o pipefail && test \"$(grep -c -x -F '        run: cd tools/guards && go test -count=1 ./cmd/release-publish' .github/workflows/tree-guards.yaml)\" = 1 && python3 scripts/check-pr-jobs.py count"
+  - id: A4
+    run: "set -o pipefail && f=docs/RUNBOOKS.md && test \"$(grep -c -F '7. **The job `publish` makes the release; a release exists only when this job is green.**' \"$f\")\" = 1 && test \"$(grep -c -F '(`20261120T060000Z-4be7a11` is `1.20261120.60000`)' \"$f\")\" = 1 && test \"$(grep -c -F 'A second run for the same candidate pushes, signs and moves nothing.' \"$f\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: A candidate that passed the verdict is built into a release, signed, published, copied to the root origin, and the channel moves last.
+  delivers: 'The job publish of release-train.yaml runs after verdict and publishes a release only for a candidate whose verdict passed: it builds the release of the candidate''s commit, refuses a chart or image of it without the release-key signature, publishes the provider packs, the kit and last the bill of materials at the root origin each at its version, signs the kit and the bill of materials, and last moves the channel tag of the kit and then of the bill of materials, only when both verify at the origin and every artifact of the release is there; every refusal is the tested command tools/guards/cmd/release-publish, and a second run for the same candidate changes nothing.'
 - id: FND-151
   title: The suite as an image, with the `self` selection
   area: FND
@@ -7795,7 +7807,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-088, FND-032, SOV-070, CLD-109]
-  after: [FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-067, CLD-105, CLD-121, CLD-124, CLD-125, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
+  after: [FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-067, CLD-105, CLD-121, CLD-124, CLD-125, CLD-171, CLD-172, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
   touches:
   - products/catalyst/bootstrap/api/internal/providers/capabilities.go
   - products/catalyst/bootstrap/api/cmd/provider-identity/**
@@ -8763,6 +8775,8 @@ packages:
   - infra/providers/hetzner/provider-substitutes.yaml.tftpl
   - infra/providers/huawei/provider-substitutes.yaml.tftpl
   - infra/providers/local/main.tf
+  - infra/providers/local/tests/local.tftest.hcl
+  - infra/providers/local/variables.tf
   - products/catalyst/bootstrap/api/internal/crossregion/gate.go
   - products/catalyst/bootstrap/api/internal/crossregion/gate_test.go
   - products/catalyst/bootstrap/api/internal/handler/deployments.go
@@ -8785,6 +8799,7 @@ packages:
   - scripts/expected-cloudinit-kustomization-deps.yaml
   - scripts/generate-catalog.py
   - scripts/generators/slots.py
+  - scripts/local-pack.sh
   - scripts/provider-leak-baseline.tsv
   - tests/acceptance/sovereign/internal/suite/check_cld_g01.go
   - tests/acceptance/sovereign/internal/suite/check_cld_g01_test.go
@@ -8802,7 +8817,7 @@ packages:
   - id: A1
     run: "set -o pipefail && test \"$(awk '/^- id: CLD-G01$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml | grep -c -x -e '  state: expected-fail' -e '  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g01.go')\" = 2 && cd tests/acceptance/sovereign && go vet ./internal/suite/ && go test -count=1 ./internal/suite/ > /dev/null && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestCLDG01' ./internal/suite/ | grep -c -E '^--- PASS: TestCLDG01(Ready|Named|Suspended|ReadKit|KitOfThisRepository|EveryRootAppliesTheProviderPack|Check) ')\" && test \"$n\" = 7"
   - id: A2
-    run: "set -o pipefail && bash scripts/check-provider-contract.sh > /dev/null && out=\"$(bash scripts/check-provider-contract.sh --self-test)\" && c=\"$(printf '%s\\n' \"$out\" | grep -c -x -F -e 'ok   rule 16: a substitutes file whose storage driver differs from the profile fails' -e 'ok   rule 16: a module map without the checksum algorithm fails' -e 'ok   rule 16: a module map whose storage driver differs from the profile fails' -e 'provider-contract self-test: ok')\" && test \"$c\" = 4 && n=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^TestProviderPacks$' ./internal/providers/conformance/ | grep -c -E '^ +--- PASS: TestProviderPacks/(hetzner|huawei|local)/(overlay|neutral_substitutes) ')\" && test \"$n\" = 6"
+    run: "set -o pipefail && bash scripts/check-provider-contract.sh > /dev/null && out=\"$(bash scripts/check-provider-contract.sh --self-test)\" && c=\"$(printf '%s\\n' \"$out\" | grep -c -x -F -e 'ok   rule 16: a substitutes file whose storage driver differs from the profile fails' -e 'ok   rule 16: a module map without the checksum algorithm fails' -e 'ok   rule 16: a module map whose storage driver differs from the profile fails' -e 'ok   rule 16: a module map whose storage driver is another input fails' -e 'ok   rule 16: a module map whose checksum algorithm is an input fails' -e 'ok   rule 16: a storage driver input with a value of its own fails' -e 'ok   rule 16: a storage driver input the module does not declare fails' -e 'provider-contract self-test: ok')\" && test \"$c\" = 8 && n=\"$(cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^TestProviderPacks$' ./internal/providers/conformance/ | grep -c -E '^ +--- PASS: TestProviderPacks/(hetzner|huawei|local)/(overlay|neutral_substitutes) ')\" && test \"$n\" = 6 && test \"$(grep -c -x -F '    CLOUD_STORAGE_DRIVER            = var.storage_driver' infra/providers/local/main.tf)\" = 1"
   - id: A3
     run: "set -o pipefail && test \"$(grep -c -F 'filterApplicable' products/catalyst/bootstrap/api/internal/provisioner/region_health.go)\" = 0 && cd products/catalyst/bootstrap/api && go vet ./internal/provisioner/ ./internal/crossregion/ ./internal/handler/ && go test -count=1 -timeout 30m ./internal/provisioner/ ./internal/crossregion/ ./internal/handler/ > /dev/null && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestComputeRegionHealth_CountsEveryComponent|TestProviderPack_PinnedByValue|TestReadCensus|TestKustomizationPending|TestAwaitKitApplied_WaitsForTheOverlay|TestShortfall_OverlayMissing)$' ./internal/provisioner/ ./internal/crossregion/ | grep -c -E '^(--- PASS: (TestComputeRegionHealth_CountsEveryComponent|TestProviderPack_PinnedByValue|TestKustomizationPending|TestAwaitKitApplied_WaitsForTheOverlay|TestShortfall_OverlayMissing)|    --- PASS: TestReadCensus/(a_release_is_never_left_out_by_its_name|a_region_whose_overlay_is_missing_is_not_settled|a_region_whose_overlay_is_not_Ready_is_not_settled)) ')\" && test \"$n\" = 8"
   - id: A4
@@ -8814,7 +8829,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The four releases that only one cloud runs (slots 50, 55 and 55a of Hetzner, slot 55b of Huawei) stay in the folder clusters/_template/bootstrap-kit, each slot file split into a source part that the kit lists on every cloud and a release part that only the overlay of its provider pack lists (clusters/_template/providers/<pack>/kustomization.yaml), which the new Flux Kustomization provider-pack of clusters/_template/root/base-primary applies in every region from the kit key PROVIDER_OVERLAY_PATH that first boot writes and which fails closed on an empty key or a path that is not an overlay; the region census and the every-region gate wait for provider-pack as for the kit, the kit keys HCLOUD_CSI_ENABLED and EVS_CSI_ENABLED and the provider ignore map of the census are deleted, every pack writes CLOUD_STORAGE_DRIVER and CLOUD_OBJECT_CHECKSUM_ALGORITHM equal to its profile, and gate check CLD-G01 is built at expected-fail.
 - id: CLD-145
@@ -8937,7 +8952,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-111, CLD-151, FND-032]
-  after: [FND-011, FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-067, CLD-125, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
+  after: [FND-011, FND-033, FND-034, FND-075, FND-154, FND-157, FND-185, FND-205, FND-209, CLD-030, CLD-067, CLD-125, CLD-171, CLD-172, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-343, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-041, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-032, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-110, INF-112, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
   touches:
   - products/catalyst/bootstrap/api/cmd/cloud-controller/**
   - products/catalyst/bootstrap/api/Containerfile
@@ -9281,24 +9296,35 @@ packages:
   size: S
   lane: RAILS
   depends_on: [CLD-050, CLD-171, SOV-130, SOV-131, SOV-134, SOV-342]
-  after: [SEC-197, SVC-040, CTL-032, INF-112]
+  after: []
   touches:
+  - clusters/_template/infrastructure/base/provider-config-cloud.yaml
   - products/catalyst/bootstrap/api/Containerfile
-  - clusters/_template/infrastructure/base/**
+  - products/catalyst/bootstrap/api/opentofu/**
+  - products/catalyst/bootstrap/api/internal/provisioner/tofu_cli_config_test.go
+  - tests/e2e/bootstrap-kit/tofu_cli_config_cld172_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "printf '%s %s %s\\n' \"$(grep -c -x -F '  credentials:' clusters/_template/infrastructure/base/provider-config-cloud.yaml)\" \"$(grep -c -x -F '        path: /etc/opentofu/cli/.tofurc' clusters/_template/infrastructure/base/provider-config-opentofu.yaml)\" \"$(grep -c -F 'TF_CLI_CONFIG_FILE' products/catalyst/bootstrap/api/Containerfile)\""
+    expect: "0 1 0"
+  acceptance:
+  - id: A1
+    run: "f=\"$(mktemp)\" && cd tests/e2e/bootstrap-kit && NO_COLOR=1 go test -count=1 -v -run '^TestCLD172_' . > \"$f\" && test \"$(grep -c -E '^--- PASS: TestCLD172_(UnitWorkspaceInstallsProvidersOnlyFromTheMirror|EachRuleFails) ' \"$f\")\" = 2"
+  - id: A2
+    run: "f=\"$(mktemp)\" && cd products/catalyst/bootstrap/api && NO_COLOR=1 go test -count=1 -v -run '^TestCLIConfig' ./internal/provisioner/ > \"$f\" && test \"$(grep -c -E '^--- PASS: TestCLIConfig(ImageReadsTheMirrorConfiguration|HelperServesThePullToken) ' \"$f\")\" = 2"
+  - id: A3
+    run: "b=clusters/_template/infrastructure/base && c=products/catalyst/bootstrap/api/Containerfile && test \"$(grep -c -x -e '  credentials:' -e '    - filename: .tofurc' -e '      source: Filesystem' -e '        path: /etc/opentofu/cli/.tofurc' \"$b/provider-config-cloud.yaml\")\" = 4 && test \"$(grep -c -x -e '    - filename: .tofurc' -e '        path: /etc/opentofu/cli/.tofurc' \"$b/provider-config-opentofu.yaml\")\" = 2 && test \"$(grep -c -x -e 'COPY products/catalyst/bootstrap/api/opentofu/tofurc /etc/opentofu/cli/.tofurc' -e 'COPY products/catalyst/bootstrap/api/opentofu/docker-credential-catalyst-ghcr /usr/local/bin/docker-credential-catalyst-ghcr' -e 'ENV TF_CLI_CONFIG_FILE=/etc/opentofu/cli/.tofurc' \"$c\")\" = 3 && test \"$(grep -c -e 'no network fetch' -e '(default /infra/hetzner)' -e 'null_resource.dns_pool' \"$c\")\" = 0"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The ClusterProviderConfig cloud of CLD-171 carries the CLI configuration of SOV-342 as its credential .tofurc (source Filesystem, the file the provider pod mounts), so unit Workspaces install their providers only from the mirror; the provisioning engine's image (products/catalyst/bootstrap/api/Containerfile) reads a CLI configuration of the same form, one oci_mirror and no direct method. The stale Containerfile comments are fixed here.
+  delivers: The ClusterProviderConfig cloud carries the OpenTofu CLI configuration of the provider pod as its credential .tofurc (source Filesystem, /etc/opentofu/cli/.tofurc), so every unit Workspace installs its providers only from the OCI provider mirror, and the catalyst-api image sets TF_CLI_CONFIG_FILE to a CLI configuration of the same form, one oci_mirror at the origin and no direct method, whose pull credential a credential helper of the image serves from the engine's GHCR pull token; the stale comments of the Containerfile are corrected.
 - id: CLD-173
   title: 'Facts for unit modules: day2_facts, the facts ConfigMap, the join token'
   area: CLD
@@ -11116,7 +11142,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: []
-  after: [SOV-154, FND-037, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-144, CLD-171, CLD-185, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-335, SOV-336, SOV-337, SOV-342, SOV-721, SOV-723, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-164, SEC-181, SEC-197, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-163, NET-164, NET-185, NET-187, NET-190, NET-324, NET-325, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, BSS-090, AIP-116, AIP-141, AIP-201, INF-050, INF-054, INF-060, INF-160, ACC-010, ACC-102, ACC-103, ACC-104]
+  after: [SOV-154, FND-037, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-144, CLD-171, CLD-172, CLD-185, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-335, SOV-336, SOV-337, SOV-342, SOV-721, SOV-723, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-164, SEC-181, SEC-197, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-163, NET-164, NET-185, NET-187, NET-190, NET-324, NET-325, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, BSS-090, AIP-116, AIP-141, AIP-201, INF-050, INF-054, INF-060, INF-160, ACC-010, ACC-102, ACC-103, ACC-104]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -14078,7 +14104,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-723]
-  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-065, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-171, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-131, NET-132, NET-185, NET-210, NET-323, NET-325, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-620, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
+  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-065, FND-072, FND-141, FND-144, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-144, CLD-171, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-131, NET-132, NET-185, NET-210, NET-323, NET-325, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-620, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
   touches:
   - infra/providers/huawei/variables.tf
   - infra/providers/hetzner/variables.tf
@@ -17595,7 +17621,7 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-196, SEC-197, SEC-228]
-  after: [FND-011, CLD-068, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-290, SEC-310, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
+  after: [FND-011, CLD-068, CLD-172, SOV-342, SEC-010, SEC-163, SEC-180, SEC-181, SEC-192, SEC-225, SEC-250, SEC-254, SEC-259, SEC-290, SEC-310, SEC-344, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/**
@@ -23680,7 +23706,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-144, CLD-161, CLD-168, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-210, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-170, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-144, CLD-161, CLD-168, CLD-172, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-210, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-071, BSS-101, BSS-102, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-170, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -30248,7 +30274,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [CTL-162, CTL-180, CTL-210, FND-035, FND-130, FND-184, FND-185]
-  after: [FND-027, FND-029, FND-037, FND-038, FND-039, FND-064, FND-065, FND-072, FND-075, FND-077, FND-141, FND-151, FND-153, FND-154, FND-155, FND-157, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-076, CLD-121, CLD-125, CLD-144, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-343, SOV-721, SOV-723, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-040, CTL-151, CTL-190, CTL-320, CTL-345, CTL-620, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-090, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
+  after: [FND-027, FND-029, FND-037, FND-038, FND-039, FND-064, FND-065, FND-072, FND-075, FND-077, FND-141, FND-144, FND-151, FND-153, FND-154, FND-155, FND-157, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-076, CLD-121, CLD-125, CLD-144, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-343, SOV-721, SOV-723, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-040, CTL-151, CTL-190, CTL-320, CTL-345, CTL-620, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-090, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
   touches:
   - scripts/rebuild-from-git-drill.sh
   - tests/acceptance/sovereign/**
@@ -43428,7 +43454,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-037, FND-064, FND-065, FND-141, CLD-076, SOV-723, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-254, SEC-259, SEC-290, SVC-137, CTL-620, CTL-815, INF-160, INF-410]
+  after: [FND-011, FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, SOV-723, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-254, SEC-259, SEC-290, SVC-137, CTL-620, CTL-815, INF-160, INF-410]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -43528,7 +43554,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [ACC-133, CMP-121]
-  after: [FND-037, FND-064, FND-065, FND-141, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SVC-137, CTL-620, CTL-815]
+  after: [FND-037, FND-064, FND-065, FND-141, FND-144, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SVC-137, CTL-620, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -45297,7 +45323,7 @@ packages:
   size: XS
   lane: GATE
   depends_on: [PRD-306]
-  after: [FND-141]
+  after: [FND-141, FND-144]
   touches:
   - .github/workflows/release-train.yaml
   resources: []
