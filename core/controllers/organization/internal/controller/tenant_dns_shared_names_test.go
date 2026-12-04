@@ -19,8 +19,8 @@ func TestReconcileTenantDNS_WritesTheSharedNames(t *testing.T) {
 	t.Parallel()
 	org := orgWithTenantPublic("omani.homes", "shop")
 	want := orgdns.RecordSetNames(tenantDNSOrg(org))
-	if len(want) != 2 {
-		t.Fatalf("orgdns.RecordSetNames = %q, want two names", want)
+	if len(want) != 6 {
+		t.Fatalf("orgdns.RecordSetNames = %q, want six names", want)
 	}
 
 	for _, step := range []string{"write", "teardown"} {

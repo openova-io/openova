@@ -600,7 +600,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if org.Spec.Slug != org.Name {
 		return r.fail(ctx, &org, "SlugMetadataMismatch",
 			fmt.Sprintf("spec.slug=%q != metadata.name=%q (CRs are immutable on slug after admission)",
-				org.Spec.Slug, org.Name))
+				org.Spec.Slug, org.Name), dnsNotReached())
 	}
 
 	// Add the iac-bootstrap finalizer on first observation so a
@@ -660,7 +660,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// best-effort (log + requeue, never block) guarantees every funnel Org can
 	// sign in even while its purchased app is still converging or has failed.
 	// No-op when spec.tenantPublic.parentDomain is empty.
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org)
+	//
+	// The DNS step (CTL-202) runs first: the one writer of the Organization's
+	// names. Every status this pass writes carries its outcome, DNSReady,
+	// also the status of a step below that fails.
+	dnsCond, dnsDegraded := r.dnsStep(ctx, &org)
+	fail := func(reason, message string) (ctrl.Result, error) {
+		return r.fail(ctx, &org, reason, message, dnsCond)
+	}
+	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -669,7 +677,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
 	if err != nil {
-		return r.fail(ctx, &org, "KeycloakGroupFailed", err.Error())
+		return fail("KeycloakGroupFailed", err.Error())
 	}
 
 	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
@@ -680,7 +688,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// When the feature flag is off this returns State=Disabled / ok=true.
 	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org)
 	if !realmOK {
-		return r.fail(ctx, &org, "PerOrgRealmFailed", realmStatus.LastError)
+		return fail("PerOrgRealmFailed", realmStatus.LastError)
 	}
 
 	// 2. Gitea Org.
@@ -691,7 +699,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			org.Spec.Slug, org.Spec.SovereignRef),
 		"private")
 	if err != nil {
-		return r.fail(ctx, &org, "GiteaOrgFailed", err.Error())
+		return fail("GiteaOrgFailed", err.Error())
 	}
 
 	// 3. vCluster HelmRelease in the per-Org Gitea repo. The repo is
@@ -703,7 +711,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		gOrg.Username, repoName,
 		"vCluster + tenant manifests reconciled by Flux on the host cluster",
 		true); err != nil {
-		return r.fail(ctx, &org, "GiteaRepoFailed", err.Error())
+		return fail("GiteaRepoFailed", err.Error())
 	}
 
 	// The overage mode + grow ceiling the customer chose at order time
@@ -758,7 +766,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 	})
 	if err != nil {
-		return r.fail(ctx, &org, "ManifestRenderFailed", err.Error())
+		return fail("ManifestRenderFailed", err.Error())
 	}
 
 	branch := r.Branch
@@ -815,7 +823,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				ifMatch = existing.SHA
 				existingBytes, derr := existing.Decoded()
 				if derr != nil {
-					return r.fail(ctx, &org, "GitopsWriteFailed",
+					return fail("GitopsWriteFailed",
 						fmt.Sprintf("decode %s: %s", path, derr))
 				}
 				merge := gitops.MergeHostAppsKustomizationIndex
@@ -833,7 +841,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				// Genuinely absent → fall through to seed the rendered index.
 				ifMatch = gitwrite.AbsentSHA
 			default:
-				return r.fail(ctx, &org, "GitopsWriteFailed",
+				return fail("GitopsWriteFailed",
 					fmt.Sprintf("probe %s: %s", path, gerr))
 			}
 		}
@@ -845,7 +853,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 	if r.GitWriter == nil {
-		return r.fail(ctx, &org, "GitopsWriteFailed", "no commit library configured (GitWriter)")
+		return fail("GitopsWriteFailed", "no commit library configured (GitWriter)")
 	}
 	for _, c := range []struct {
 		scope gitwrite.Scope
@@ -882,7 +890,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 					"organization", org.Spec.Slug, "scope", c.scope.Name)
 				continue
 			}
-			return r.fail(ctx, &org, "GitopsWriteFailed",
+			return fail("GitopsWriteFailed",
 				fmt.Sprintf("commit %s files: %s", c.scope.Name, err))
 		}
 	}
@@ -898,7 +906,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the whole Org reconcile. Skipped (no-op) when GiteaInClusterURL is
 	// unset — see per_org_flux.go.
 	if err := r.reconcilePerOrgFlux(ctx, &org); err != nil {
-		return r.fail(ctx, &org, "PerOrgFluxFailed", err.Error())
+		return fail("PerOrgFluxFailed", err.Error())
 	}
 
 	// 4. UserAccess per owner. The CR is cluster-scoped (per the
@@ -906,7 +914,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// (slug, sanitized-email).
 	for _, o := range org.Spec.Owners {
 		if err := r.upsertUserAccess(ctx, &org, o); err != nil {
-			return r.fail(ctx, &org, "UserAccessFailed", err.Error())
+			return fail("UserAccessFailed", err.Error())
 		}
 	}
 
@@ -917,7 +925,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// alias (handles the "Org dropped federation" path).
 	idpCond, mappersCond, fedErr := r.reconcileFederation(ctx, &org)
 	if fedErr != nil {
-		return r.fail(ctx, &org, idpCond.Reason, fedErr.Error())
+		return fail(idpCond.Reason, fedErr.Error())
 	}
 
 	// 5a/5b. Console-serving trio (pool DNS + console TLS + console HTTPRoute)
@@ -1062,6 +1070,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			mappersCond,
 			iacBootstrapCondition(iacStatus),
 			perOrgRealmCondition(realmStatus),
+			dnsCond,
 		}, &org),
 		ObservedGeneration: org.Generation,
 	}
@@ -1161,24 +1170,19 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 }
 
 // reconcileConsoleServing brings up the per-Org customer console EDGE — the
-// pool DNS A-record (console.<slug>.<parent> + *.<slug>.<parent>), the console
-// Gateway per-Org TLS listener+cert, and the console HTTPRoute (which wires
-// /auth/org-handover → catalyst-api and / → catalyst-ui) — for an Org that has
-// a public pool hostname (spec.tenantPublic.parentDomain). It is called FIRST in
-// Reconcile (issue #4999) so the owner can SIGN IN regardless of the
-// app-provisioning steps' outcome. All three are best-effort: a failure is
-// logged and returned as degraded=true so the caller requeues, but NEVER aborts
-// the reconcile — the console edge must not gate on, nor be gated by, the
-// vCluster/app pipeline. DNS is ordered first so the name resolves the moment
-// the cert/route land. Every step is a no-op when parentDomain is empty (the Org
-// has no public hostname yet → it is reached via the Sovereign-wide
-// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
+// console Gateway per-Org TLS listener+cert and the console HTTPRoute (which
+// wires /auth/org-handover → catalyst-api and / → catalyst-ui) — for an Org that
+// has a public pool hostname (spec.tenantPublic.parentDomain). It is called
+// FIRST in Reconcile (issue #4999), right after the DNS step (dnsStep, CTL-202,
+// so the name resolves the moment the cert/route land), so the owner can SIGN
+// IN regardless of the app-provisioning steps' outcome. Both are best-effort: a
+// failure is logged and returned as degraded=true so the caller requeues, but
+// NEVER aborts the reconcile — the console edge must not gate on, nor be gated
+// by, the vCluster/app pipeline. Every step is a no-op when parentDomain is
+// empty (the Org has no public hostname yet → it is reached via the
+// Sovereign-wide `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
 func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
-	if _, err := r.reconcileTenantDNS(ctx, org); err != nil {
-		log.Error(err, "tenant pool-DNS reconcile (transient — requeue)")
-		degraded = true
-	}
 	if _, err := r.reconcileTenantConsoleTLS(ctx, org); err != nil {
 		log.Error(err, "tenant console TLS reconcile (transient — requeue)")
 		degraded = true
@@ -1356,14 +1360,15 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 }
 
 // fail records a Failed condition + non-zero observedGeneration so the
-// operator console can surface the error. Returns a controller-runtime
+// operator console can surface the error, followed by the conditions of the
+// steps this pass already ran (DNSReady, CTL-202). Returns a controller-runtime
 // requeue so transient failures (network blips) self-heal.
-func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string) (ctrl.Result, error) {
+func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,
 		"slug", org.Spec.Slug)
 	st := orgapi.OrganizationStatus{
-		Conditions: []orgapi.Condition{
+		Conditions: append([]orgapi.Condition{
 			{
 				Type:               "Ready",
 				Status:             "False",
@@ -1371,7 +1376,7 @@ func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason,
 				Message:            message,
 				LastTransitionTime: metav1.NewTime(time.Now()),
 			},
-		},
+		}, ran...),
 		ObservedGeneration: org.Generation,
 	}
 	// Best-effort patch — if it fails we still want the requeue.

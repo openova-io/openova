@@ -108,7 +108,9 @@ func TestReconcileTenantDNS_InternalOrgWritesIntoTheSovereignZone(t *testing.T) 
 	if want := []string{"hw307.omani.works."}; !reflect.DeepEqual(s.patches, want) {
 		t.Fatalf("PATCHed zones %v, want %v", s.patches, want)
 	}
-	if want := []string{"console.hw307-omani-works.hw307.omani.works.", "*.hw307-omani-works.hw307.omani.works."}; !reflect.DeepEqual(s.patchSet["hw307.omani.works."], want) {
+	if want := []string{"console.hw307-omani-works.hw307.omani.works.", "*.hw307-omani-works.hw307.omani.works.",
+		"wordpress.hw307-omani-works.hw307.omani.works.", "openclaw.hw307-omani-works.hw307.omani.works.",
+		"mail.hw307-omani-works.hw307.omani.works.", "keycloak.hw307-omani-works.hw307.omani.works."}; !reflect.DeepEqual(s.patchSet["hw307.omani.works."], want) {
 		t.Fatalf("rrsets %v, want %v", s.patchSet["hw307.omani.works."], want)
 	}
 
