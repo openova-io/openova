@@ -88,6 +88,21 @@ func newGateFixture(t *testing.T, id string, followerObjs ...*unstructured.Unstr
 			t.Fatalf("seed primary %s: %v", name, err)
 		}
 	}
+	// Both regions were born with the overlay Kustomization provider-pack
+	// (CLD-144), applied: the gate waits for it as for the kit.
+	for region, dyn := range map[string]dynamic.Interface{"primary": primaryDyn, "follower": followerDyn} {
+		overlay := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": fluxKustomizationGVR.Group + "/" + fluxKustomizationGVR.Version,
+			"kind":       "Kustomization",
+			"metadata":   map[string]any{"name": "provider-pack", "namespace": fluxSystemNamespace, "generation": int64(1)},
+			"status": map[string]any{"observedGeneration": int64(1), "conditions": []any{
+				map[string]any{"type": "Ready", "status": "True", "reason": "ReconciliationSucceeded"},
+			}},
+		}}
+		if _, err := dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).Create(ctx, overlay, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("seed the %s overlay Kustomization: %v", region, err)
+		}
+	}
 	for _, o := range followerObjs {
 		res := helmReleaseGVR
 		if o.GetKind() == "Kustomization" {

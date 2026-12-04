@@ -1,0 +1,21 @@
+# Slot 55, source part: the chart source of the release in
+# 55-bp-hcloud-ccm.yaml. The kit applies this file on every cloud, so the
+# source stays applied whether a Sovereign runs the release or not. The
+# release part is applied by the overlay of the Hetzner provider pack
+# (clusters/_template/providers/hetzner/kustomization.yaml), not by the kit.
+---
+# kube-system is built into every Kubernetes cluster — never re-declare it.
+# The HelmRelease's targetNamespace below installs hcloud-CCM into
+# kube-system (canonical CCM placement; mirrors hcloud-CCM upstream
+# documentation).
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: HelmRepository
+metadata:
+  name: bp-hcloud-ccm
+  namespace: flux-system
+spec:
+  type: oci
+  interval: 15m
+  url: oci://ghcr.io/openova-io
+  secretRef:
+    name: ${REGISTRY_PULL_SECRET:=ghcr-pull}

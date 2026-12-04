@@ -25,6 +25,9 @@ func registerCatalogProxyRoutes(r chi.Router, h *Handler) {
 }
 
 func TestHandleCatalogList_OK(t *testing.T) {
+	// The list overlays the edits of the Organization catalog (catalog_overlay.go),
+	// which refuses here: TestMain's answer to orgCatalog.
+	askSeam(t, seamOrgCatalog)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetCatalogClient(newFakeCatalog(sampleWordpressBlueprint()))
 	r := chi.NewRouter()
@@ -47,6 +50,9 @@ func TestHandleCatalogList_OK(t *testing.T) {
 }
 
 func TestHandleCatalogList_EmptyNeverNull(t *testing.T) {
+	// The list overlays the edits of the Organization catalog (catalog_overlay.go),
+	// which refuses here: TestMain's answer to orgCatalog.
+	askSeam(t, seamOrgCatalog)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetCatalogClient(newFakeCatalog())
 	r := chi.NewRouter()
@@ -90,6 +96,9 @@ func TestHandleCatalogList_502WhenUnwired(t *testing.T) {
 }
 
 func TestHandleCatalogGet_OK(t *testing.T) {
+	// The list overlays the edits of the Organization catalog (catalog_overlay.go),
+	// which refuses here: TestMain's answer to orgCatalog.
+	askSeam(t, seamOrgCatalog)
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetCatalogClient(newFakeCatalog(sampleWordpressBlueprint()))
 	r := chi.NewRouter()

@@ -30,7 +30,8 @@ dependencies:
 | `openova.secretStores` | the root context, or `dict "ctx" . "namespace" <name>` | ServiceAccount `eso-reader`, SecretStore `openbao` (mount `secret`, role `eso-ns`) |
 | `openova.generatedSecrets` | `dict "ctx" . "secrets" .Values.generatedSecrets "peers" <list> "primary" <bool> "self" <region>` and optional `"namespace" <name>` and `"pushToPeers" <bool>` | per value, below |
 | `openova.envFromFiles` | `dict "map" <var: file> "exec" <list>` | `command` and `args` of the shim |
-| `openova.dbBinder` (SEC-290) | `dict "ctx" . "cluster" <CNPG Cluster> "static" <list> "dynamic" <list>` and optional `"namespace" <name>` | the database engine of OpenBao for that Cluster, below |
+| `openova.dbBinder` (SEC-290) | `dict "ctx" . "cluster" <CNPG Cluster> "static" <list> "dynamic" <list>` and optional `"namespace" <name>` and `"regions" {name, self, primary, peers}` (SEC-291) | the database engine of OpenBao for that Cluster, below |
+| `openova.dbCredentials` (SEC-291) | `dict "ctx" . "name" <SecretProviderClass> "serviceAccount" <sa> "database" <db> "mode" <static, ro or rw>` and optional `"regions"` | the SecretProviderClass of a consumer of the engine, below |
 
 **`openova.dbBinder`** (SEC-290, variant C of spike SEC-280) — the one binder
 of a database chart (bp-postgres, bp-wordpress-tenant). `static` entries are
@@ -59,6 +60,37 @@ only). Refused: a cluster, service account, database or role name outside
 its grammar, a reserved or `pg_` role, a mode other than `ro` and `rw`, a ttl
 over 24h, one OpenBao or database role named twice, a static role that is a
 group role, and lists that are not lists.
+
+**Across regions** (`regions` with a peer, SEC-291, spike SEC-280 points 6
+and 7; `templates/_db-regions.tpl`) one OpenBao rotates each static role at a
+time, the one of the region where the database is primary (`primary`, from
+the caller's single source: `openova.topology` or the instance's own side and
+failover values). Every region renders its view of the primary (a Fake
+generator and PushSecret `<name>-db-region-view` into `vault-region1` and
+`vault-<peer>`) and the rotator CronJob `openbao-db-rotate-<hash>`; only the
+primary region renders the binder Job (no static role: the rotator writes
+them), the copy of each static role (a VaultDynamicSecret generator reading
+`db/static-creds/<role>` and PushSecret `<name>-db-copy-<hash>`, every
+minute, into both stores) and the reaper CronJob `openbao-db-reap-<hash>`.
+The rotator takes a role over (one rotation) only when its region's view and
+every peer's view name its region and have for 900 s (so the former owner's
+copy writer is gone), deletes it from a store that does not own
+it, starts no rotation while a copy is behind, and writes each decision into
+ConfigMap `<name>-openbao-db-rotation`. The reaper drops a user of the
+engine's name form `dbe-<mark>-...` issued by another region's store whose
+validity passed and that owns nothing. A dynamic user is issued in the
+primary region only.
+
+**The copy, the contract a consumer reads** — key
+`openova/apps/<database namespace>/db.static/<consumer namespace>/<service
+account>/<database>` of the kv mount `secret` of every region's store, fields
+`username` and `password`, written by External Secrets of the primary region
+only (its PushSecret, from the static role of that region's store);
+`openova.dbCredentials` mounts them as the files `username` and `password` at
+the same path in every region (policy `workload` of bp-openbao reads it for the
+pod's own namespace and service account). From a rotation until a pod's file
+shows it: 60 s for the copy and 3600 s for the CSI driver's poll, 3660 s at
+worst; a consumer fetches again when a login is refused (SEC-300).
 
 **`namespace`** (SEC-217) — the namespace of every value and of every object
 the template renders for it: the Password, PushSecret and ExternalSecret,
@@ -448,6 +480,13 @@ seed Job writes through to readers (SEC-225) is an entry of bp-openbao
   OpenBao (S1 to S6): the order of its steps, the exact setup statements and
   OpenBao payloads, the management password in no log, argument or file left
   behind, and nothing changed when a wait or a step fails.
+- `chart/tests/db-regions.sh` — the engine across regions (SEC-291): the
+  objects of each region and of the switch both ways (R1 to R7, the test
+  consumer included), the rotator's script under stand-ins for OpenBao, the
+  API and the clock (S1 to S5: every combination of views, role, copies and
+  age; the fake clock and the bound; two regions over a switch and a
+  failover), and the reaper (S6, every combination of name, mark, validity
+  and dependencies).
 - `chart/tests/one-namespace.sh` — four releases in one namespace (two of a
   per-release fixture, `bp-stalwart-tenant`, `bp-powerdns-admin`): no kind
   and name twice, and each Job runs as its release's own ServiceAccount,

@@ -344,8 +344,7 @@ func TestRegionCensus_IsNotFrozenAtPhase1(t *testing.T) {
 // helmwatch.ListAndSnapshotHelmReleases already coerces spec.suspend=true to
 // StateInstalled (Wave 5.103 / #2447). That coercion was always correct — it
 // simply never reached the census, because the census never re-read the
-// cluster. Nothing was added to providerInapplicableComponents and
-// ComputeRegionHealth is untouched.
+// cluster. ComputeRegionHealth leaves no component out by its name.
 func TestRegionCensus_SuspendedByDesignSecondary_NotDegraded(t *testing.T) {
 	finished := time.Now().Add(-72 * time.Hour).UTC()
 	snapshot := &provisioner.Result{
@@ -360,8 +359,7 @@ func TestRegionCensus_SuspendedByDesignSecondary_NotDegraded(t *testing.T) {
 		SecondaryDegraded: true,
 	}
 
-	// Live region-a: 67 HRs, 4 suspended (2 of them the Huawei-gated hcloud
-	// pair, which filterApplicable drops from the census under #4086).
+	// Live region-a: 67 HRs, 4 suspended, which helmwatch reports installed.
 	primary := append(readyHRs(63),
 		hrSpec{name: "bp-cluster-autoscaler-hcloud", suspended: true},
 		hrSpec{name: "bp-hcloud-ccm", suspended: true},
@@ -390,10 +388,10 @@ func TestRegionCensus_SuspendedByDesignSecondary_NotDegraded(t *testing.T) {
 	if deg, _ := sec["degraded"].(bool); deg {
 		t.Errorf("regions[1].degraded = true, want false")
 	}
-	// 67 live HRs minus the 2 Huawei-inapplicable hcloud components = 65,
-	// all of them installed once the suspend coercion is applied.
-	if ready, total := regionInt(t, sec, "hrReady"), regionInt(t, sec, "hrTotal"); ready != 65 || total != 65 {
-		t.Errorf("secondary census = %d/%d, want 65/65 — the frozen record said 57/65 while the cluster had ZERO un-suspended non-Ready HRs", ready, total)
+	// 67 live HRs, every one counted (none is left out by its name), all of
+	// them installed once the suspend coercion is applied.
+	if ready, total := regionInt(t, sec, "hrReady"), regionInt(t, sec, "hrTotal"); ready != 67 || total != 67 {
+		t.Errorf("secondary census = %d/%d, want 67/67 — the frozen record said 57/65 while the cluster had ZERO un-suspended non-Ready HRs", ready, total)
 	}
 }
 
@@ -407,9 +405,8 @@ func TestRegionCensus_SuspendedByDesignSecondary_NotDegraded(t *testing.T) {
 // Without this, guard A and B would be satisfied by a census that always
 // answers "false" — which would be a worse defect than the one being fixed,
 // because it would mask a real secondary-region cascade (the hw145 shape
-// #3611 exists to catch). This also proves the fix does NOT weaken
-// providerInapplicableComponents: the 12 failures are ordinary components on
-// the correct provider and they degrade the region exactly as before.
+// #3611 exists to catch). The 12 failures are ordinary components and they
+// degrade the region exactly as before.
 func TestRegionCensus_LiveFault_StillDegrades(t *testing.T) {
 	finished := time.Now().Add(-24 * time.Hour).UTC()
 	snapshot := &provisioner.Result{

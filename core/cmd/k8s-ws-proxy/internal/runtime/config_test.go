@@ -80,3 +80,22 @@ func TestLoadFromEnv_FullMTLSConfigParses(t *testing.T) {
 		t.Fatalf("PodAliasLabel=%q NodeName=%q", cfg.PodAliasLabel, cfg.NodeName)
 	}
 }
+
+// TestLoadFromEnv_AccessAuthority (ACC-104): the access authority's file is
+// read with the TLS listener and refused without it.
+func TestLoadFromEnv_AccessAuthority(t *testing.T) {
+	t.Setenv("SHARED_SECRET_FILE", "/dev/null")
+	t.Setenv("TLS_ACCESS_CLIENT_CA_FILE", "/etc/k8s-ws-proxy/access/ca.crt")
+	if _, err := LoadFromEnv(); err == nil {
+		t.Fatal("TLS_ACCESS_CLIENT_CA_FILE without the TLS listener was accepted")
+	}
+	t.Setenv("TLS_CERT_FILE", "/etc/tls/tls.crt")
+	t.Setenv("TLS_KEY_FILE", "/etc/tls/tls.key")
+	cfg, err := LoadFromEnv()
+	if err != nil || cfg.AccessClientCAFile != "/etc/k8s-ws-proxy/access/ca.crt" {
+		t.Fatalf("AccessClientCAFile = %q, error %v", cfg.AccessClientCAFile, err)
+	}
+	if cfg.ClientCertAuthEnabled() {
+		t.Fatal("the access authority turned the subject leg on")
+	}
+}

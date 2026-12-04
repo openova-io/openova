@@ -1,4 +1,5 @@
 {{- if .Values.k8sWsProxy.enabled -}}
+{{- $access := and (include "bp-k8s-ws-proxy.tlsEnabled" .) (.Values.k8sWsProxy.accessClientCA | default dict).enabled -}}
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -88,6 +89,11 @@ spec:
             # Certificate's commonName (templates/certs.yaml).
             - name: CLIENT_CERT_ALLOWED_SUBJECTS
               value: {{ include "bp-k8s-ws-proxy.clientSubject" . | quote }}
+            {{- if $access }}
+            # ACC-104: the access authority, read again when it changes.
+            - name: TLS_ACCESS_CLIENT_CA_FILE
+              value: /etc/k8s-ws-proxy/access/ca.crt
+            {{- end }}
             {{- end }}
           volumeMounts:
             - name: hmac-secret
@@ -97,6 +103,11 @@ spec:
             - name: server-tls
               mountPath: /etc/k8s-ws-proxy/tls
               readOnly: true
+            {{- if $access }}
+            - name: access-trust
+              mountPath: /etc/k8s-ws-proxy/access
+              readOnly: true
+            {{- end }}
             {{- end }}
           livenessProbe:
             httpGet:
@@ -126,5 +137,16 @@ spec:
         - name: server-tls
           secret:
             secretName: {{ include "bp-k8s-ws-proxy.serverCertificate" . }}
+        {{- if $access }}
+        # Optional: where pki/ holds no intermediate it is never issued and the
+        # other legs still serve; the binary reads it at each handshake.
+        - name: access-trust
+          secret:
+            secretName: {{ printf "%s-access-trust" (include "bp-k8s-ws-proxy.workloadName" .) }}
+            optional: true
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- end }}
 {{- end }}

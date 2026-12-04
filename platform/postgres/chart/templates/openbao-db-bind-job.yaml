@@ -4,20 +4,45 @@ platform/secrets-lib (openova.dbBinder, templates/_db-binder.tpl) for the
 Cluster of this release, from `databaseCredentials` (values.yaml). It renders
 ConfigMap <instance>-openbao-db-roles, the binder's identity
 <release>-openbao-db-binder and Job openbao-db-bind-<hash>; with no entry it
-renders nothing, which is the default and every kit slot today.
+renders nothing, which is the default and every kit slot today. Each static
+role is declared in managed.roles with login and no passwordSecret
+(cluster.yaml).
 
-One region only: the static roles of a pair across regions need one owner at a
-time and the users a region issued need an owner after a switch (spike
-SEC-280, points 6 and 7), which is SEC-291, so an entry on an install of
-several regions fails the render instead of binding one half. Each static role
-must be declared in this Cluster's managed.roles with login and no
-passwordSecret, and the instance's namespace must admit the OpenBao server
-pods on port 5432 (neither is rendered here: SEC-291 wires the consumers).
+Across regions (SEC-291) the binder gets the regions of this instance, so one
+OpenBao rotates each static role at a time, the pods of every region read its
+copy in their own region's store, and dynamic users are issued in the primary
+region only (platform/secrets-lib/chart/templates/_db-regions.tpl). This
+region's Cluster is the binder's: <instance> on the primary side,
+<instance>-replica on the replica side. Which region is primary comes from the
+single source the instance already has:
+  with the openova.topology contract (slots 16c and 16d): its primary
+    (openova.topology.get of platform/topology-lib);
+  without it (slot 16a): the side this region is stamped with and
+    bp-postgres.pairFailedOver (_helpers.tpl), which is true on the primary
+    side once it is demoted and on the replica side once it is promoted; the
+    region ids are secretRegions' (selfRegion and its one peer).
+The instance's NetworkPolicy of several regions already admits 5432 from
+every namespace (networkpolicy.yaml), the OpenBao server pods included.
 */ -}}
 {{- $dc := .Values.databaseCredentials | default dict -}}
 {{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (or $dc.static $dc.dynamic) }}
-{{- if include "bp-postgres.activeHotStandby" . }}
-{{- fail "bp-postgres: databaseCredentials binds one region only (SEC-290); the engine of an instance across regions is SEC-291, so leave the list empty on a multi-region install" }}
+{{- $cluster := include "bp-postgres.instanceName" . }}
+{{- $regions := dict }}
+{{- if include "bp-postgres.contractActive" . }}
+{{- $t := include "openova.topology.get" . | fromJson }}
+{{- $cluster = include "bp-postgres.memberName" (dict "ctx" . "region" $t.self) }}
+{{- $regions = dict "name" (include "bp-postgres.instanceName" .) "self" $t.self "primary" $t.primary "peers" $t.peers }}
+{{- else if include "bp-postgres.activeHotStandby" . }}
+{{- $r := include "bp-postgres.secretRegions" . | fromJson }}
+{{- if ne (len $r.peers) 1 }}
+{{- fail (printf "bp-postgres: databaseCredentials across regions needs secretRegions with this region (%q) and exactly one peer, got %v: the engine names each region's view of the primary (SEC-291)" $r.self $r.peers) }}
 {{- end }}
-{{- include "openova.dbBinder" (dict "ctx" . "cluster" (include "bp-postgres.instanceName" .) "namespace" (include "bp-postgres.namespace" .) "static" ($dc.static | default list) "dynamic" ($dc.dynamic | default list)) }}
+{{- $peer := first $r.peers }}
+{{- $replicaSide := include "bp-postgres.isReplicaSide" . }}
+{{- if $replicaSide }}{{ $cluster = include "bp-postgres.replicaName" . }}{{ end }}
+{{- $home := ternary $peer $r.self (eq $replicaSide "true") }}
+{{- $away := ternary $r.self $peer (eq $replicaSide "true") }}
+{{- $regions = dict "name" (include "bp-postgres.instanceName" .) "self" $r.self "primary" (ternary $away $home (eq (include "bp-postgres.pairFailedOver" .) "true")) "peers" $r.peers }}
+{{- end }}
+{{- include "openova.dbBinder" (dict "ctx" . "cluster" $cluster "namespace" (include "bp-postgres.namespace" .) "static" ($dc.static | default list) "dynamic" ($dc.dynamic | default list) "regions" $regions) }}
 {{- end }}

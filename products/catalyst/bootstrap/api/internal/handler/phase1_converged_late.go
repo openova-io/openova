@@ -149,10 +149,10 @@ func (h *Handler) runConvergedLateRescue(dep *Deployment) {
 
 	// #7902: ready means every region; the census above is the primary's alone.
 	dep.mu.Lock()
-	recorded, provider := maps.Clone(dep.secondaryKubeconfigPaths), dep.Request.Provider
+	recorded := maps.Clone(dep.secondaryKubeconfigPaths)
 	dep.mu.Unlock()
 	followers := crossregion.FollowerKubeconfigs(h.kubeconfigsDir, dep.ID, recorded)
-	if short := crossregion.Shortfall(context.Background(), followers, provider, h.clusterMeshDynamicClient, clusterMeshCallTimeout); len(short) > 0 {
+	if short := crossregion.Shortfall(context.Background(), followers, h.clusterMeshDynamicClient, clusterMeshCallTimeout); len(short) > 0 {
 		h.log.Info("converged-late: record stays failed — the primary region converged, another region has not", "id", dep.ID, "regions", short)
 		return
 	}

@@ -20,12 +20,20 @@
 # (../providers/base/provider-opentofu.yaml). Every state and plan is encrypted
 # by the TF_ENCRYPTION of that pod, so no Workspace can write one in the clear.
 #
+# The credential .tofurc is the OpenTofu CLI configuration (CLD-172):
+# provider-opentofu v1.1.11 writes each credential into the Workspace's folder
+# and runs tofu init with TF_CLI_CONFIG_FILE=./.tofurc, which overrides the
+# pod's setting (spike CLD-050, E5). Its source is the file the provider pod
+# mounts from ConfigMap crossplane-system/opentofu-cli-config: one oci_mirror,
+# no other method, so no provider comes from the public registry. The
+# ProviderConfig default carries the same entry.
+#
 # The cloud credential is not part of this object yet: no Workspace of it reads
 # one before the unit modules, and the store holds the value only from the
 # hand-over on. SEC-229 adds it as a credentials file (source Filesystem) when
-# it writes the value. The CLI configuration of the provider mirror joins in
-# CLD-172. The adoption Workspaces keep their cluster-scoped ProviderConfig
-# default (./provider-config-opentofu.yaml) until SOV-450 removes them.
+# it writes the value. The adoption Workspaces keep their cluster-scoped
+# ProviderConfig default (./provider-config-opentofu.yaml) until SOV-450
+# removes them.
 apiVersion: opentofu.m.upbound.io/v1beta1
 kind: ClusterProviderConfig
 metadata:
@@ -33,6 +41,11 @@ metadata:
   labels:
     catalyst.openova.io/component: crossplane
 spec:
+  credentials:
+    - filename: .tofurc
+      source: Filesystem
+      fs:
+        path: /etc/opentofu/cli/.tofurc
   configuration: |
     terraform {
       backend "s3" {

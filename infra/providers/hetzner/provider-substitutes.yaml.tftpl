@@ -14,24 +14,14 @@ HCLOUD_LB_LOCATION: "${region}"
 SOVEREIGN_FQDN_SLUG: "${sovereign_fqdn_slug}"
 HUAWEI_HR_SUSPEND: "true"
 HCLOUD_HR_SUSPEND: "false"
-# #3971 — drive bp-hcloud-csi's chart `enabled` toggle (slot 55a).
-# Hetzner installs the real Hetzner Cloud CSI + the hcloud-volumes
-# default StorageClass. The HR stays ACTIVE (never suspended) on
-# BOTH providers so the stateful root slots (bp-cnpg / bp-mgmt-
-# vcluster) can `dependsOn` it without deadlocking — see slot 55a.
-HCLOUD_CSI_ENABLED: "true"
-# #892 — drive bp-huawei-evs-csi's chart `enabled` toggle (slot 55b).
-# Slot 55b is now ACTIVE on Hetzner too (no longer HUAWEI_HR_SUSPEND-
-# suspended) because the stateful root slots bp-cnpg/bp-mgmt-vcluster
-# now `dependsOn` it (a dependsOn on a SUSPENDED HR deadlocks). On
-# Hetzner EVS_CSI_ENABLED=false renders an EMPTY release (Ready
-# immediately, zero EVS resources) — the durable default class on
-# Hetzner is hcloud-volumes from slot 55a; the Hetzner-irrelevant EVS
-# driver never installs. WITHOUT this explicit "false" the chart
-# default ($${EVS_CSI_ENABLED:=true}) would try to install the EVS
-# driver on Hetzner. Mirrors HCLOUD_CSI_ENABLED:false on the Huawei
-# side below.
-EVS_CSI_ENABLED: "false"
+# CLD-144: the neutral keys of the pack profile (profile.yaml
+# spec.storage.driver and spec.objectStorage.checksumAlgorithm), written
+# as literals because the provisioner stages only the module's *.tf and
+# *.tftpl files; TestProviderPacks holds them equal to the profile. The
+# storage driver and the cloud controller are releases of the overlay
+# clusters/_template/providers/hetzner, no longer flags of the kit.
+CLOUD_STORAGE_DRIVER: "csi.hetzner.cloud"
+CLOUD_OBJECT_CHECKSUM_ALGORITHM: "CRC32"
 # #3971 (Refs #3992) — explicit per-provider durable StorageClass
 # name for the host-shared CNPG clusters (gitea-pg / harbor-pg /
 # guacamole-pg, slots 10/19/52). NAMING (not omitting) the class on

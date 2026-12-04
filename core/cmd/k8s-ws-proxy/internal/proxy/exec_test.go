@@ -1,9 +1,19 @@
 package proxy
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -253,6 +263,66 @@ func TestServeHTTP_UpgradeAndProtocolEcho(t *testing.T) {
 			// any close error is acceptable — the handshake itself was
 			// the assertion; subsequent transport error is the design.
 			return
+		}
+	}
+}
+
+// TestServeHTTP_AccessCertificateScope (ACC-104): through both path forms the
+// handler lets an access certificate in only for the namespace, pod and
+// container it names, never consulting the allow-list or the workload alias,
+// and the shared secret does not widen it; the shared secret alone still
+// meets the allow-list and the alias. 400 is the WebSocket upgrade refusing
+// a plain request: the request passed every gate before it.
+func TestServeHTTP_AccessCertificateScope(t *testing.T) {
+	dir := t.TempDir()
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "pki"}, IsCA: true, BasicConstraintsValid: true,
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageCertSign}
+	caDER, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	ca, _ := x509.ParseCertificate(caDER)
+	_ = os.WriteFile(filepath.Join(dir, "ca.crt"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER}), 0o600)
+	scope, _ := url.Parse("urn:openova:access:exec:acme:api-7d9f:main")
+	tmpl = &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "session-1"}, URIs: []*url.URL{scope},
+		NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(5 * time.Minute), ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}
+	der, _ := x509.CreateCertificate(rand.Reader, tmpl, ca, &key.PublicKey, key)
+	leaf, _ := x509.ParseCertificate(der)
+	v, _ := auth.NewVerifier([]byte("k"), 0)
+	rr := &recordingResolver{give: "k8s-ws-proxy-xyz"}
+	h, err := New(HandlerOptions{Verifier: v, RESTConfig: &rest.Config{Host: "https://127.0.0.1:1"}, PodResolver: rr,
+		AllowedNamespaces: []string{"catalyst-system"}, AccessVerifier: auth.NewAccessVerifier(auth.NewAccessTrust(filepath.Join(dir, "ca.crt")), time.Now)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, path string
+		cert, hmac bool
+		want       int
+	}{
+		{"canonical form, in scope", "/proxy/exec/acme/api-7d9f/main", true, false, http.StatusBadRequest},
+		{"API-server form, in scope", "/api/v1/namespaces/acme/pods/api-7d9f/exec?container=main&command=%2Fbin%2Fsh", true, false, http.StatusBadRequest},
+		{"another pod", "/proxy/exec/acme/api-0000/main", true, false, http.StatusForbidden},
+		{"another namespace", "/proxy/exec/catalyst-system/api-7d9f/main", true, false, http.StatusForbidden},
+		{"another container", "/api/v1/namespaces/acme/pods/api-7d9f/exec?container=sidecar", true, false, http.StatusForbidden},
+		{"no container", "/api/v1/namespaces/acme/pods/api-7d9f/exec", true, false, http.StatusForbidden},
+		{"a workload alias", "/proxy/exec/acme/api/main", true, false, http.StatusForbidden},
+		{"another pod with the shared secret", "/proxy/exec/catalyst-system/k8s-ws-proxy/main", true, true, http.StatusForbidden},
+		{"the shared secret alone, outside the allow-list", "/proxy/exec/acme/api-7d9f/main", false, true, http.StatusForbidden},
+		{"the shared secret alone, by an alias", "/proxy/exec/catalyst-system/k8s-ws-proxy/main", false, true, http.StatusBadRequest},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "https://proxy"+c.path, nil)
+		if c.cert {
+			req.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		}
+		if c.hmac {
+			ts := time.Now().Unix()
+			req.Header.Set(auth.HeaderTimestamp, strconv.FormatInt(ts, 10))
+			req.Header.Set(auth.HeaderHMAC, auth.ComputeHex([]byte("k"), ts, req.URL.Path))
+		}
+		rr.sawSegment = ""
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if alias := rr.sawSegment != ""; rec.Code != c.want || alias != (!c.cert && c.want == http.StatusBadRequest) {
+			t.Errorf("%s: status %d, want %d; alias resolved %v (%s)", c.name, rec.Code, c.want, alias, rec.Body.String())
 		}
 	}
 }

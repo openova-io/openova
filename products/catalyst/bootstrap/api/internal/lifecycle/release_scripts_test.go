@@ -14,6 +14,18 @@ import (
 // Git repositories on disk that stand for the upstream repository and for a
 // Sovereign's Gitea, with the kit rewrite and the pin extractor taken from the
 // cutover chart in this checkout (not copies). They need git and sh.
+//
+// The release tests of this package (release_*_test.go but the route tests) run
+// in parallel, and so do the cases of a table that builds a fixture per case.
+// They share nothing: each test and each such case builds its repositories,
+// stubs and state under its own t.TempDir(), gives the chart scripts it runs a
+// /tmp of their own (chartScript), hands its processes their environment
+// through cmd.Env (never t.Setenv, which t.Parallel refuses), reads this
+// checkout's chart and scripts without writing them, opens no fixed port
+// and writes no package variable. One after another they were the whole of the
+// package's 290s under -race (4 December 2026): processes, not a clock, so
+// running them side by side is the repair. A test that needs t.Setenv or a
+// package variable does not call t.Parallel.
 
 const (
 	upstreamPrefix = "oci://ghcr.io/openova-io"
@@ -41,7 +53,8 @@ var (
 
 // chartScript is the shell a key of a cutover chart ConfigMap renders to. The
 // blocks the release reuses hold only Helm comments, so removing them as Helm
-// does gives the rendered bytes; any other action fails the test.
+// does gives the rendered bytes; any other action fails the test. The one
+// change: its files under /tmp go to a folder of the calling test's own.
 func chartScript(t *testing.T, file, key string) string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Clean(filepath.Join(repoRoot(t), "platform/self-sovereign-cutover/chart/templates", file)))
@@ -69,6 +82,23 @@ func chartScript(t *testing.T, file, key string) string {
 	text := helmComment.ReplaceAllString(strings.Join(body, "\n"), "")
 	if strings.Contains(text, "{{") {
 		t.Fatalf("%s %s holds a Helm action this test does not render", file, key)
+	}
+	// A Job's Pod has a /tmp of its own; the release tests run side by side in
+	// one process and would share the host's: kit-rewrite.sh keeps its list of
+	// trust targets in /tmp/cutover-trust-targets.txt, and a run beside another
+	// read that one's list (TestReleaseRefusals, 4 December 2026: "awk: fatal:
+	// cannot open file `clusters/_template/bootstrap-kit/20-bp-bar.yaml'").
+	// Each script gets a folder of its own in place of /tmp.
+	if strings.Count(text, "/tmp") != strings.Count(text, "/tmp/") {
+		t.Fatalf("%s %s names /tmp other than as a folder of files: this test cannot give it one of its own", file, key)
+	}
+	if strings.Contains(text, "/tmp/") {
+		tmp, err := os.MkdirTemp("", "release-tmp-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(tmp) })
+		text = strings.ReplaceAll(text, "/tmp/", tmp+"/")
 	}
 	out := make([]string, 0, len(body))
 	for _, l := range strings.Split(text, "\n") {
@@ -309,8 +339,10 @@ func shells() [][]string {
 }
 
 func TestReleaseStagesMergesAndPromotes(t *testing.T) {
+	t.Parallel()
 	for _, sh := range shells() {
 		t.Run(strings.Join(sh, "-"), func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, cand := f.candidate(1, f.laterRelease)
 
@@ -378,6 +410,7 @@ func TestReleaseStagesMergesAndPromotes(t *testing.T) {
 }
 
 func TestReleaseConflictMovesNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, func(w string) {
 		sed(t, w+"/"+kitDir+"/13-bp-catalyst-platform.yaml", `      imageRegistry: ""`, `      imageRegistry: "harbor.example"`)
@@ -396,6 +429,7 @@ func TestReleaseConflictMovesNothing(t *testing.T) {
 }
 
 func TestReleaseRefusesWhenMainMovedAfterStaging(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)
@@ -421,6 +455,7 @@ func TestReleaseRefusesWhenMainMovedAfterStaging(t *testing.T) {
 }
 
 func TestReleaseDryRunPushesNothing(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id, "DRY_RUN=true")
@@ -437,6 +472,7 @@ func TestReleaseDryRunPushesNothing(t *testing.T) {
 }
 
 func TestReleaseRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	quoted, _ := f.candidate(2, func(w string) {
@@ -474,6 +510,7 @@ func TestReleaseRefusals(t *testing.T) {
 // each region's Gitea has its own database); release-region.sh mints a token of
 // that database with it, works with it, revokes it at exit and never prints it.
 func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	bin := t.TempDir()
@@ -511,6 +548,7 @@ func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *tes
 }
 
 func TestReleaseOfTheInstalledCandidateIsUpToDate(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id := rcID(f.installed, 0)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)
@@ -528,6 +566,7 @@ func TestReleaseOfTheInstalledCandidateIsUpToDate(t *testing.T) {
 // --force, and the only forced refspec is the staging branch release/<id>. The
 // rollback (SOV-521) is a push too: a plain one.
 func TestReleaseNeverForcesTheBranchFluxFollows(t *testing.T) {
+	t.Parallel()
 	for _, n := range []string{"release-region.sh", "release-run.sh"} {
 		b, err := releaseScripts.ReadFile("release/" + n)
 		if err != nil {
@@ -559,6 +598,7 @@ func TestReleaseNeverForcesTheBranchFluxFollows(t *testing.T) {
 // nothing: the first delivery to hw307 reported 66 and 67 "edits" for a pivot
 // of a few new files.
 func TestReleasePivotReportCountsTheFilesItChanges(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(f *fixture) func(w string)
@@ -570,6 +610,7 @@ func TestReleasePivotReportCountsTheFilesItChanges(t *testing.T) {
 		{"a candidate that adds a slot", func(f *fixture) func(w string) { return f.laterRelease }, []string{kitDir + "/20-bp-bar.yaml"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, _ := f.candidate(1, c.change(f))
 			out, code := f.region(shells()[0], "PHASE=stage", "CANDIDATE="+id)
@@ -615,8 +656,10 @@ func (f *fixture) promoted(sh []string, id string) string {
 // commit stays in the history. A second rollback of the same promote pushes
 // nothing.
 func TestReleaseRollbackRestoresTheRecordedTree(t *testing.T) {
+	t.Parallel()
 	for _, sh := range shells() {
 		t.Run(strings.Join(sh, "-"), func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, _ := f.candidate(1, f.laterRelease)
 			staged := f.promoted(sh, id)
@@ -652,6 +695,7 @@ func TestReleaseRollbackRestoresTheRecordedTree(t *testing.T) {
 // recorded, when this candidate never promoted the region, and when the
 // region's main moved after the promote.
 func TestReleaseRollbackRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	out, code := f.region([]string{"sh"}, "PHASE=stage", "CANDIDATE="+id)

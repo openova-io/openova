@@ -541,8 +541,11 @@ rolePasswords:
 #              db/creds/<namespace>.<serviceAccount>.<database>.<mode> (mode
 #              ro or rw), members of group role <database>_<mode>; ttl
 #              default 1h, at most 24h
-# Empty (the default) renders nothing. One region only: an entry on a
-# multi-region install fails the render (SEC-291 is the pair's engine).
+# Empty (the default) renders nothing. Across regions (SEC-291) one OpenBao
+# rotates each static role at a time, the one of the region where the
+# instance is primary, and the pods of every region read its copy in their
+# own region's store; dynamic users are issued in the primary region only
+# (templates/openbao-db-bind-job.yaml says where the primary comes from).
 databaseCredentials:
   static: []
   dynamic: []

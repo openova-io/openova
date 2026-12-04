@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-network-policies
 spec:
-  version: 1.0.14
+  version: 1.0.15
   card:
     title: Network Policies (zero-trust baseline)
     summary: |

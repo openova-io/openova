@@ -44,6 +44,9 @@ import (
 
 func newSovereignHandler(t *testing.T, coreObjs []runtime.Object, dynObjs []runtime.Object) *Handler {
 	t.Helper()
+	// Its apps reads ask the Organization catalog which Apps are published
+	// (orgCatalog) and take TestMain's answer, a refused connection.
+	askSeam(t, seamOrgCatalog)
 	core := fakek8s.NewSimpleClientset(coreObjs...)
 
 	scheme := runtime.NewScheme()

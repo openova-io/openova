@@ -2,9 +2,10 @@
 #
 # This image needs tofu on PATH because:
 #   - internal/provisioner execs `tofu init / plan / apply` against the
-#     bundled infra/hetzner/ module — the catalyst-api Pod IS the OpenTofu
-#     runner, so the CLI must be in the image (no network fetch at
-#     provision time).
+#     bundled module of the chosen cloud, infra/providers/<cloud>/ — the
+#     catalyst-api Pod IS the OpenTofu runner, so the CLI must be in the
+#     image. tofu init still fetches the module's providers over the
+#     network, from the OCI provider mirror only (see the runtime stage).
 # We use Alpine + the static binary so the runtime stays small. The image
 # carries no kubectl and no helm: no Go code and no script of the API runs
 # either binary (CTL-032).
@@ -12,11 +13,12 @@
 # Build context: this Containerfile expects the public openova repo root as
 # its build context (i.e. `docker build -f products/catalyst/bootstrap/api/
 # Containerfile .` run from the repo root). That is required so the runtime
-# image can bundle the canonical OpenTofu module under infra/hetzner/ — the
+# image can bundle the OpenTofu modules under infra/providers/ — the
 # catalyst-api Pod is itself the OpenTofu runner, so the .tf sources have to
 # be present inside the image. provisioner.New() reads
-# CATALYST_TOFU_MODULE_PATH (default /infra/hetzner) and stages those files
-# into a per-deployment workdir on every Launch.
+# CATALYST_TOFU_MODULE_PATH (default /infra/providers/hetzner; another
+# cloud's module is its sibling folder) and stages those files into a
+# per-deployment workdir on every Launch.
 
 # ---------- Stage 1: build the Go binaries ----------
 FROM docker.io/library/golang:1.26-alpine AS build
@@ -66,11 +68,10 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
         -X github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler.buildTime=${BUILD_TIME}" \
       -o /catalyst-api ./cmd/api \
     && upx -q --best --lzma /catalyst-api
-# catalyst-dns helper — invoked by the OpenTofu module's null_resource.dns_pool
-# via local-exec at Phase-0 apply time. Lives at /usr/local/bin/catalyst-dns
-# in the runtime image so the OpenTofu run (which executes inside this same
-# container — the catalyst-api Pod is also the OpenTofu runner) can shell out
-# to it. See infra/hetzner/main.tf comments around null_resource.dns_pool.
+# catalyst-dns helper — lives at /usr/local/bin/catalyst-dns in the runtime
+# image. No module calls it any more: the Hetzner module's null_resource that
+# shelled out to it was removed (the DNS note in
+# infra/providers/hetzner/main.tf); DNS is written by the pool-domain manager.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /catalyst-dns ./cmd/catalyst-dns \
     && upx -q --best --lzma /catalyst-dns
 # machine-controller: the controllers of the machine plane. The chart
@@ -134,6 +135,14 @@ RUN apk add --no-cache ca-certificates curl bash git
 # every user (including UID 65534 from runAsUser) can execute it.
 COPY --from=tofu /out/tofu /usr/local/bin/tofu
 
+# The OpenTofu CLI configuration of every tofu run of this image (CLD-172): one
+# method, the OCI provider mirror, no direct method; the helper serves the pull
+# token (CATALYST_GHCR_PULL_TOKEN) for ghcr.io. runTofu hands the environment to
+# tofu (internal/provisioner/provisioner.go), so every init reads this file.
+COPY products/catalyst/bootstrap/api/opentofu/tofurc /etc/opentofu/cli/.tofurc
+COPY products/catalyst/bootstrap/api/opentofu/docker-credential-catalyst-ghcr /usr/local/bin/docker-credential-catalyst-ghcr
+ENV TF_CLI_CONFIG_FILE=/etc/opentofu/cli/.tofurc
+
 COPY --from=build /catalyst-api /catalyst-api
 COPY --from=build /catalyst-dns /usr/local/bin/catalyst-dns
 COPY --from=build /machine-controller /usr/local/bin/machine-controller
@@ -144,11 +153,11 @@ COPY --from=build /machine-controller /usr/local/bin/machine-controller
 # provisioner.New()).
 #
 # Per the providers/ refactor (Wave 2, Issue #1841), tofu modules now live
-# under infra/providers/<name>/ — Hetzner today, Huawei next. Copying the
+# under infra/providers/<name>/ — hetzner, huawei and local. Copying the
 # FULL tree (main.tf, variables.tf, outputs.tf, versions.tf,
 # cloudinit-*.tftpl, plus any future submodules under modules/) keeps the
 # image self-contained: the OpenTofu run inside this Pod has every file the
-# module references, with no network fetch needed at provision time.
+# module references; only the providers are fetched, from the mirror above.
 #
 # Backward-compat symlink: legacy callers / smoke tests that look at
 # /infra/hetzner/ still see the same files via the symlink below.

@@ -645,6 +645,20 @@ cnpgPair:
     helmRelease:
       name: ""
       namespace: flux-system
+  # ── The database engine of OpenBao across the regions (SEC-291) ───
+  # The one binder of platform/secrets-lib (openova.dbBinder) for this
+  # region's member of the pair, with the regions of the openova.topology
+  # contract (templates/openbao-db-engine.yaml; an entry needs the
+  # contract). static: [{serviceAccount, database, role, setRole}], a role
+  # both Clusters declare in managed.roles with login and no
+  # passwordSecret; OpenBao of the region where the database is primary
+  # rotates it, and the pods of every region read its copy in their own
+  # region's store (openova.dbCredentials). dynamic: [{serviceAccount,
+  # database, mode, ttl}], issued in the primary region only. Empty (the
+  # default) renders nothing, as before.
+  databaseCredentials:
+    static: []
+    dynamic: []
   continuum:
     enabled: false
     # Logical Application this DR contract protects. Used ONLY when

@@ -79,6 +79,9 @@ func appsCacheDyn(objs []runtime.Object) *dynamicfake.FakeDynamicClient {
 // second client, so its informer never syncs.
 func appsCacheRig(t *testing.T, liveObjs, cacheObjs []runtime.Object, cachedKinds ...string) (*Handler, *[]string) {
 	t.Helper()
+	// Its apps reads ask the Organization catalog which Apps are published
+	// (orgCatalog) and take TestMain's answer, a refused connection.
+	askSeam(t, seamOrgCatalog)
 	lists := &[]string{}
 	live := appsCacheDyn(liveObjs)
 	live.PrependReactor("list", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {

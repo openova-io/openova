@@ -38,6 +38,7 @@ package proxy
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -78,6 +79,17 @@ type HandlerOptions struct {
 	// behaviour. When set, New combines it with Verifier into a single
 	// auth.Authorizer — the one seam that decides accept/reject.
 	CertVerifier *auth.CertVerifier
+
+	// AccessVerifier enables the access leg (ACC-104): a certificate of the
+	// access authority, allowed only for the namespace, pod and container
+	// one of its URI names states. Optional: nil keeps the leg off.
+	AccessVerifier *auth.AccessVerifier
+
+	// SubjectRoots is the CA of TLS_CLIENT_CA_FILE, the authority the
+	// CertVerifier's certificates must chain to on their own (ACC-104):
+	// beside AccessVerifier the listener trusts a second authority. With
+	// both verifiers set and no roots, no client certificate passes it.
+	SubjectRoots *x509.CertPool
 
 	// PodResolver, when non-nil, maps the pod segment of the request
 	// path to a Pod that exists right now (see podresolve.go). nil
@@ -142,7 +154,7 @@ func New(opts HandlerOptions) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("proxy: %w", err)
 	}
-	opts.authorizer = authorizer
+	opts.authorizer = authorizer.WithAccess(opts.AccessVerifier).WithSubjectRoots(opts.SubjectRoots, time.Now)
 	opts.upgrader = websocket.Upgrader{
 		HandshakeTimeout: opts.HandshakeTimeout,
 		Subprotocols:     []string{channelV4},
@@ -188,7 +200,8 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mode, err := h.opts.authorizer.Authorize(r)
+	decision, err := h.opts.authorizer.Decide(r)
+	mode := decision.Mode
 	if err != nil {
 		h.opts.Logger.Warn("proxy: authorization failed",
 			"err", err, "path", r.URL.Path, "remote", r.RemoteAddr,
@@ -197,14 +210,24 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !h.namespaceAllowed(ns) {
+	// The access leg (ACC-104): the certificate is the scope. The
+	// namespace allow-list and the workload alias are not consulted; the
+	// pod segment is a literal pod name and the container must be named.
+	if mode == auth.ModeAccessCert {
+		if !auth.Allows(decision.Scopes, ns, pod, container) {
+			h.opts.Logger.Warn("proxy: outside the access certificate's scope",
+				"ns", ns, "pod", pod, "container", container, "scopes", decision.Scopes)
+			writeError(w, http.StatusForbidden, "the access certificate does not name this namespace, pod and container")
+			return
+		}
+	} else if !h.namespaceAllowed(ns) {
 		h.opts.Logger.Warn("proxy: namespace denied",
 			"ns", ns, "pod", pod, "container", container, "authMode", mode)
 		writeError(w, http.StatusForbidden, "namespace not in AllowedNamespaces")
 		return
 	}
 
-	if h.opts.PodResolver != nil {
+	if h.opts.PodResolver != nil && mode != auth.ModeAccessCert {
 		resolved, err := h.opts.PodResolver.Resolve(r.Context(), ns, pod)
 		if err != nil {
 			h.opts.Logger.Warn("proxy: pod resolution failed",

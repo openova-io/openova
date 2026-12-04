@@ -158,4 +158,35 @@ spec:
   issuerRef:
     name: {{ include "bp-k8s-ws-proxy.caIssuer" . }}
     kind: Issuer
+{{- if (.Values.k8sWsProxy.accessClientCA | default dict).enabled }}
+---
+# The access authority (ACC-104): a certificate of the ClusterIssuer
+# openbao-internal, the pki/ mount that also issues the session pods' exec
+# certificates (role access-exec). Only its Secret's ca.crt is read: the
+# proxy trusts it as the access authority. Its own name carries no URI, so
+# the leaf itself opens nothing. Registered in
+# scripts/secret-guard-baselines/secret-object-register.yaml.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ printf "%s-access-trust" $svc }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "bp-k8s-ws-proxy.labels" . | nindent 4 }}
+spec:
+  secretName: {{ printf "%s-access-trust" $svc }}
+  commonName: {{ printf "%s-access-trust.%s.svc.cluster.local" $svc $ns }}
+  dnsNames:
+    - {{ printf "%s-access-trust.%s.svc.cluster.local" $svc $ns }}
+  # The role internal-server signs at most 30 days.
+  duration: 720h
+  renewBefore: 240h
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: openbao-internal
+    kind: ClusterIssuer
+{{- end }}
 {{- end }}

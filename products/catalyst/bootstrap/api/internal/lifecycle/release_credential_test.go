@@ -202,6 +202,7 @@ func (r *runFixture) noCredentialLeft(when string) {
 }
 
 func TestReleaseDeliveryGivesEachFollowerThePullCredentialAndLeavesNone(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, false)
 	source := r.secretData("primary", testNS, releasePull)
 
@@ -236,8 +237,10 @@ func TestReleaseDeliveryGivesEachFollowerThePullCredentialAndLeavesNone(t *testi
 // deliver removes the credential in every region, step 03's copy in the
 // follower included, under the names of the delivery Job it composed.
 func TestReleaseDeliveryJobKilledIsAFailedDeliveryAndLeavesNoCredential(t *testing.T) {
+	t.Parallel()
 	for _, before := range []string{"prewarm", "promote"} {
 		t.Run("killed before its "+before, func(t *testing.T) {
+			t.Parallel()
 			r, req := credentialFixture(t, false, false)
 			r.env = append(r.env, "STUB_KILL="+before)
 			if out, code := r.run("stage", req); code != 0 {
@@ -271,6 +274,7 @@ func TestReleaseDeliveryJobKilledIsAFailedDeliveryAndLeavesNoCredential(t *testi
 // promoteRegion (an older candidate's promote) names every region with no
 // answer as one that may have moved.
 func TestReleaseDeliveryKilledDuringPromoteNamesWhatMoved(t *testing.T) {
+	t.Parallel()
 	const maybe = "May have moved, promote reached it and no answer of it is recorded, and its main is not read here:"
 	for _, c := range []struct {
 		name     string
@@ -284,6 +288,7 @@ func TestReleaseDeliveryKilledDuringPromoteNamesWhatMoved(t *testing.T) {
 		{"of a candidate that records no region it reached", false, "-", []string{"Promoted: none.", maybe + " region-b primary.", "promote never reached it: none"}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r, req := credentialFixture(t, false, false)
 			if out, code := r.run("stage", req); code != 0 {
 				t.Fatalf("stage: exit %d\n%s", code, out)
@@ -331,6 +336,7 @@ func TestReleaseDeliveryKilledDuringPromoteNamesWhatMoved(t *testing.T) {
 // regions that may have moved and none as one promote never reached; a region
 // with no answer is not a region promote did not push.
 func TestReleaseDeliveryKilledAfterAFailedWriteNamesNoMovedRegionAsUnreached(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, false)
 	if out, code := r.run("stage", req); code != 0 {
 		t.Fatalf("stage: exit %d\n%s", code, out)
@@ -358,6 +364,7 @@ func TestReleaseDeliveryKilledAfterAFailedWriteNamesNoMovedRegionAsUnreached(t *
 }
 
 func TestReleasePrewarmFailureIsTheStateWithItsCauseAndLeavesNoCredential(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, true)
 	if out, code := r.run("stage", req); code != 0 {
 		t.Fatalf("stage: exit %d\n%s", code, out)
@@ -377,6 +384,7 @@ func TestReleasePrewarmFailureIsTheStateWithItsCauseAndLeavesNoCredential(t *tes
 }
 
 func TestReleaseStageFailureLeavesNoCredential(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, true, false)
 	out, code := r.run("stage", req)
 	st := r.status()
@@ -387,6 +395,7 @@ func TestReleaseStageFailureLeavesNoCredential(t *testing.T) {
 }
 
 func TestReleaseDryRunTouchesNoCredential(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, DryRun: true, Credential: &testCredential}

@@ -49,10 +49,9 @@
 // ADR-0002 / Principle #11 are untouched — on the mothership the live read
 // simply fails after cutover and the payload falls back, honestly labelled.
 //
-// The real-fault guarantee (region_health.go:69) is PRESERVED, and in fact
-// strengthened: a genuinely non-Ready, un-suspended HelmRelease is read LIVE
-// and still degrades the region. Nothing is added to
-// providerInapplicableComponents.
+// The real-fault guarantee is PRESERVED, and in fact strengthened: a genuinely
+// non-Ready, un-suspended HelmRelease is read LIVE and still degrades the
+// region; the census leaves no component out by name.
 package handler
 
 import (
@@ -248,7 +247,6 @@ func (h *Handler) forceRefreshLiveRegionCensus(ctx context.Context, dep *Deploym
 // in-memory fields instead.
 func (h *Handler) refreshLiveRegionCensus(ctx context.Context, dep *Deployment) bool {
 	dep.mu.Lock()
-	provider := dep.Request.Provider
 	primaryRegion := primaryRegionKey(&dep.Request)
 	dep.mu.Unlock()
 
@@ -285,7 +283,7 @@ func (h *Handler) refreshLiveRegionCensus(ctx context.Context, dep *Deployment) 
 	}
 
 	regions, secondaryDegraded := provisioner.ComputeRegionHealth(
-		provider, primaryRegion, primaryStates, secondaryStates)
+		primaryRegion, primaryStates, secondaryStates)
 
 	// #6815 — decorate with the node-side census. HRReady/HRTotal count
 	// HelmReleases, so a region that converged on FEWER machines than the spec

@@ -1,0 +1,30 @@
+# Fixture of check ACC-G03 (internal/suite/check_acc_g03.go): the pod a session
+# enters, selected by the target of fixtures/access/g13/target.yaml. The check
+# fills in ${NAMESPACE} and ${IMAGE} (the dial image of the network checks).
+apiVersion: v1
+kind: Pod
+metadata:
+  name: acc-g03
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: acc-g13
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: main
+      image: ${IMAGE}
+      command: ["sleep", "600"]
+      resources:
+        requests: {cpu: 10m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]

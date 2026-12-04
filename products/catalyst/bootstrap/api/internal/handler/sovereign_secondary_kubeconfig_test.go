@@ -131,7 +131,7 @@ func TestSecondaryKubeconfig_ChrootRewritesServerToPrivateIP(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works") // chroot
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,
@@ -168,7 +168,7 @@ func TestSecondaryKubeconfig_MothershipKeepsEIP(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "") // mothership
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,
@@ -209,7 +209,7 @@ func TestSecondaryKubeconfig_InvalidNodeIPRejected(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,
@@ -233,7 +233,7 @@ func TestSecondaryKubeconfig_NoNodeIPLeavesServerUnchanged(t *testing.T) {
 	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
 	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
 
-	cache := newK8sCacheWithClusters(t, nil)
+	cache := newK8sCacheForUnreachableClusters(t)
 	h := &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
 		k8sCache: cache,

@@ -171,7 +171,7 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 90644
+      "products/catalyst/bootstrap/api/internal/handler": 90637
     },
     "handler_methods": {
       "products/catalyst/bootstrap/api/internal/handler": 600
