@@ -17,8 +17,11 @@
 # the two rows of case 1 as Excluded. A policy that matches a Job on an UPDATE
 # patches it: the row then reads "Want skip, got pass" and the suite fails, as
 # it does on the policies of main before this suite. A Job is still stamped
-# when it is created: case 8 of the suites stamp-cilium-enforced-label and
-# app-label-mutate.
+# when it is created: case 8 of the suite stamp-cilium-enforced-label and
+# case 12 of the suite app-label-mutate, each a Job at CREATE with the result
+# pass. The CLI passes such a row as Excluded when the policy does not match
+# the Job at all, so tests/job-stamped-at-create.sh fails unless both rows
+# read the reason Ok.
 #
 # Cases 2 and 3 hold the other side, with the reason Ok: a Deployment and a
 # CronJob created before the policies are stamped on an UPDATE, so the
