@@ -8836,7 +8836,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Migration script with dry run, run by lane A on each live Sovereign following main
+  delivers: Migration script with dry run, run by lane A on each live Sovereign following main. It writes the overlay path key, waits until the overlay Kustomization has taken the cloud's own releases, and removes the releases of the other cloud, which CLD-144 leaves in place with their chart sources.
 - id: CLD-146
   title: Hetzner values leave the shared network slot; storage driver name from the profile
   area: CLD
