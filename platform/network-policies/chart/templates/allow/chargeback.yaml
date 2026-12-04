@@ -23,8 +23,16 @@ org-services on 8085 (the billing hook: adapter.billingHook.url sets
 BILLING_HOOK_URL, templates/deployment.yaml of the chart, off in slot 13f);
 OpenBao on 8200 (the engine's database credentials, OPENBAO_ADDR, and the
 birth Job); the API server (the adapter's ClusterRole, the Jobs, the CNPG
-instances). The engine has no client of the bus: the change that gives it
-one adds its rule.
+instances); the bus of the region, nats-jetstream.nats-system.svc:4222, which
+the relay of the engine's event outbox dials (nats.Connect at
+products/chargeback/internal/bus/bus.go:105, NATS_URL from nats.url of slot
+13f; the engine connects only with the adapter on, which the slot sets). This
+object selects every pod of the namespace and cannot select the engine's
+pods alone, so the rule also lets the document renderer send to 4222; the
+ingress of allow-nats-system admits the engine's pods only (the label
+app.kubernetes.io/name chargeback, the renderer's is docrender), which keeps
+the renderer off the bus. The rule is always rendered: this chart cannot read
+the values of the release of slot 13f, and that slot always sets nats.url.
 */ -}}
 {{- define "allow.chargeback.rules" }}
 ingress:
@@ -41,6 +49,8 @@ egress:
     toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
     toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 {{- end }}

@@ -109,7 +109,10 @@ version: 0.1.77
 # 0.1.69 (SEC-300): with DATABASE_OPENBAO_ROLE set the engine logs in as
 # users that OpenBao issues (internal/baocreds); the chart sets it, and its
 # DSN Secret and sync Job are gone.
-appVersion: 0.1.69
+# 0.1.70 (BSS-090): the event outbox (event_outbox) and the relay that
+# publishes it on the bus with NATS_URL set and the adapter on
+# (internal/bus); the chart sets NATS_URL from nats.url.
+appVersion: 0.1.70
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

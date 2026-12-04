@@ -222,6 +222,19 @@ type Config struct {
 	// unbounded loop, and the SMS channel has nothing to configure until a
 	// gateway specification exists to configure it against.
 	NotificationRetention time.Duration
+
+	// The platform's bus (BSS-090, internal/bus). NATSURL is NATS_URL: empty
+	// (the default) = no bus, and the engine opens no connection and starts
+	// no relay. Set, the engine connects only when the OpenOva adapter is on
+	// too (cmd/chargeback): every writer of the outbox sits behind the
+	// adapter. NATSCredsFile is NATS_CREDS_FILE, the path of a NATS
+	// credentials file (a mounted file, never a literal); empty = no
+	// credentials. EventSource is EVENT_SOURCE, the CloudEvents source of
+	// every event the engine sends, chargeback/<sovereign-fqdn> on a
+	// Sovereign; default "chargeback".
+	NATSURL       string
+	NATSCredsFile string
+	EventSource   string
 }
 
 // FromEnv builds the configuration; it fails only on values that would make
@@ -274,6 +287,9 @@ func FromEnv() (Config, error) {
 		TrustedForwardGroupsHeader:    http.CanonicalHeaderKey(get("TRUSTED_FORWARD_GROUPS_HEADER", "X-Forwarded-Groups")),
 		PublicCalculatorOrigins:       splitList(os.Getenv("PUBLIC_CALCULATOR_ORIGINS")),
 		PublicCalculatorRatePerMinute: intEnv("PUBLIC_CALCULATOR_RATE_PER_MINUTE", 60),
+		NATSURL:                       strings.TrimSpace(os.Getenv("NATS_URL")),
+		NATSCredsFile:                 strings.TrimSpace(os.Getenv("NATS_CREDS_FILE")),
+		EventSource:                   get("EVENT_SOURCE", "chargeback"),
 	}
 	key, err := secretfile.Read(EncryptionKeyFile)
 	switch {

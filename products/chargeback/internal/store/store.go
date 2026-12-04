@@ -572,6 +572,11 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// with. Appended at the very END: migrations are positional. Located by
 	// content as MigrationDefaultOffer (defaultoffer.go).
 	defaultOfferMigrationSQL,
+	// BSS-090 — the event outbox: an event for the bus is a row written in
+	// the transaction of the state change it reports, and the relay of
+	// internal/bus publishes it. Appended at the very END: migrations are
+	// positional. Located by content as MigrationEventOutbox (events.go).
+	eventOutboxMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

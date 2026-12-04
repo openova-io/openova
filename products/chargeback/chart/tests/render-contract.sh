@@ -31,6 +31,10 @@
 #      birth Job's plan, the SecretProviderClass, the pod's volume, mount
 #      and path annotation), no key Job; a key the pod cannot read or a
 #      seed that would birth a new key is refused.
+#  10. The bus (BSS-090): default values render no NATS address and no
+#      egress to the bus; nats.url renders NATS_URL, EVENT_SOURCE and the
+#      egress to nats-system on 4222; nats.credsSecret the mounted
+#      credentials file, only with a URL.
 #
 # Usage: tests/render-contract.sh [chart_dir]   (blueprint-release.yaml passes chart_dir)
 
@@ -407,4 +411,35 @@ refused 'generatedSecrets.app-encryption-key must have scope sa' --set generated
 refused 'generatedSecrets.app-encryption-key.key is not allowed: SecretProviderClass reads the key password' --set generatedSecrets.app-encryption-key.key=document
 refused "generatedSecrets.app-encryption-key.perRelease is not allowed: SecretProviderClass reads the path of the value's own name" --set generatedSecrets.app-encryption-key.perRelease=true
 
-echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key)"
+# ── 10. the platform's bus (BSS-090) ──────────────────────────────────────
+# Default values render no NATS address, no setting of the bus and no egress
+# to it; nats.url renders NATS_URL, the event source and the egress rule to
+# the bus of nats-system on 4222 (in the egress policy alone); credsSecret
+# adds the credentials file, and only with a URL.
+for r in "$def" "$sov"; do
+  for absent in 'nats://' 'name: NATS_URL' 'name: EVENT_SOURCE' 'name: NATS_CREDS_FILE' 'name: nats-creds' 'port: "4222"' 'namespace: nats-system'; do
+    lacks "$r" "$absent" "bus: '$absent' rendered with nats.url empty"
+  done
+done
+NATS=nats://nats-jetstream.nats-system.svc.cluster.local:4222
+egress_of() { sed -n '/^kind: CiliumNetworkPolicy$/,/^---/p' <<<"$1" | sed -n '/^  name: chargeback-egress$/,/^---/p'; }
+bus="$(render --set "sovereignFqdn=$FQDN" --set "nats.url=$NATS")"
+dep="$(deployment "$bus")"
+[ "$(env_of "$dep" NATS_URL)" = "              value: \"$NATS\"" ] || fail "bus: NATS_URL is $(env_of "$dep" NATS_URL), not $NATS"
+[ "$(env_of "$dep" EVENT_SOURCE)" = "              value: \"chargeback/$FQDN\"" ] || fail "bus: EVENT_SOURCE is $(env_of "$dep" EVENT_SOURCE), not chargeback/$FQDN"
+lacks "$bus" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered with nats.credsSecret empty"
+lacks "$bus" 'name: nats-creds' "bus: the credentials volume rendered with nats.credsSecret empty"
+grep -A4 -x -F -- '            k8s:io.kubernetes.pod.namespace: nats-system' <<<"$(egress_of "$bus")" | grep -q -x -F '            - port: "4222"' \
+  || fail "bus: the egress policy does not open namespace nats-system on 4222"
+[ "$(grep -c -F 'k8s:io.kubernetes.pod.namespace: nats-system' <<<"$bus")" = 1 ] || fail "bus: the rule to nats-system is not in the egress policy alone"
+creds="$(render --set "sovereignFqdn=$FQDN" --set "nats.url=$NATS" --set nats.credsSecret=chargeback-nats)"
+dep="$(deployment "$creds")"
+[ "$(env_of "$dep" NATS_CREDS_FILE)" = '              value: /var/run/secrets/nats/nats.creds' ] || fail "bus: NATS_CREDS_FILE is $(env_of "$dep" NATS_CREDS_FILE)"
+grep -A2 -x -F -- '            - name: nats-creds' <<<"$dep" | grep -q -x -F '              mountPath: /var/run/secrets/nats' || fail "bus: the credentials are not mounted at /var/run/secrets/nats"
+grep -A6 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -q -x -F '            secretName: chargeback-nats' || fail "bus: volume nats-creds is not the Secret chargeback-nats"
+grep -A8 -x -F -- '        - name: nats-creds' <<<"$dep" | grep -q -x -F '              - key: nats.creds' || fail "bus: volume nats-creds does not mount the key nats.creds"
+nourl="$(render --set "sovereignFqdn=$FQDN" --set nats.credsSecret=chargeback-nats)"
+lacks "$nourl" 'name: NATS_CREDS_FILE' "bus: NATS_CREDS_FILE rendered without nats.url"
+lacks "$nourl" 'name: nats-creds' "bus: the credentials volume rendered without nats.url"
+
+echo "PASS: bp-chargeback render contract (defaults + sovereign + per-Org + fail-closed + CNP + CNPG + pivot + #6819 apiserver egress + compliance seams + mounted master key + bus)"

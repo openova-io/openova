@@ -20,6 +20,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/adapter/openova"
 	"github.com/openova-io/openova/products/chargeback/internal/api"
 	"github.com/openova-io/openova/products/chargeback/internal/budget"
+	"github.com/openova-io/openova/products/chargeback/internal/bus"
 	"github.com/openova-io/openova/products/chargeback/internal/collections"
 	"github.com/openova-io/openova/products/chargeback/internal/collector/huawei"
 	"github.com/openova-io/openova/products/chargeback/internal/commercial"
@@ -299,6 +300,12 @@ func main() {
 	} else {
 		slog.Info("openova adapter off", "reason", why)
 	}
+	// BSS-090 — the platform's bus and the relay of the event outbox, only
+	// with the adapter on and NATS_URL set: every writer of the outbox sits
+	// behind the adapter. Otherwise no connection is opened and no goroutine
+	// starts. A bus that is down fails no request: the events wait.
+	stopBus := startBus(ctx, cfg, adapterOn, st)
+	defer stopBus()
 
 	srv := &http.Server{
 		Addr:              cfg.ListenAddr,
@@ -320,6 +327,34 @@ func main() {
 		os.Exit(1)
 	}
 	slog.Info("chargeback stopped")
+}
+
+// startBus connects the bus and starts the relay of the event outbox when
+// the adapter is on and NATS_URL is set, and does nothing otherwise: no
+// connection, no goroutine. The function it returns stops the relay and
+// closes the connection.
+func startBus(ctx context.Context, cfg config.Config, adapterOn bool, out bus.Outbox) func() {
+	if !adapterOn || cfg.NATSURL == "" {
+		slog.Info("bus off: the adapter is off or NATS_URL is empty", "adapter", adapterOn, "nats_url_set", cfg.NATSURL != "")
+		return func() {}
+	}
+	b, err := bus.Connect(ctx, bus.Config{URL: cfg.NATSURL, CredsFile: cfg.NATSCredsFile, Source: cfg.EventSource})
+	if err != nil {
+		slog.Error("bus: no connection; events wait in the outbox", "error", err)
+		return func() {}
+	}
+	relayCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(&bus.Relay{Store: out, Bus: b}).Run(relayCtx)
+	}()
+	slog.Info("bus relay started", "source", cfg.EventSource, "creds_file", cfg.NATSCredsFile != "")
+	return func() {
+		cancel()
+		<-done
+		b.Close()
+	}
 }
 
 // verifier adapts the collector's gateway errors to the API's classification.

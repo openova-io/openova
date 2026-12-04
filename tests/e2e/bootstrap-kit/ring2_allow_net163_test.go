@@ -23,6 +23,8 @@ package bootstrapkit
 //     default deny; an edge between the regions needs the key
 //     io.cilium.k8s.policy.cluster in the selector of each side; no side
 //     admits an edge of n163Unconfigured, which nothing in the tree configures;
+//     the bus admits the billing engine's pods of namespace chargeback by
+//     their label and not the document renderer beside them (BSS-090);
 //  3. the namespaces of the Organizations, selected by their label
 //     openova.io/tier, are admitted to the S3 gateway of SeaweedFS on 8333 and
 //     to nothing else of any allow object, so the filer and the master stay
@@ -38,7 +40,9 @@ package bootstrapkit
 //     destination that admits every source, n163OpenTargets), so the row
 //     fails when that object is opened (deleting it does not: the namespace
 //     stays under baseline-default-deny, which drops the dial too); each
-//     allow row of the ring is admitted by the allow objects of its ends;
+//     allow row of the ring is admitted by the allow objects of its ends; a
+//     row from namespace chargeback to the bus is admitted by the labels of
+//     its dial Pod exactly when it expects allow;
 //  6. the endpoints that the steps of the self-sovereign cutover point pods at
 //     after the install (platform/self-sovereign-cutover/chart/values.yaml with
 //     the overrides of slot 06a: the local Gitea and Harbor, the public
@@ -126,6 +130,10 @@ var n163Edges = []n162Edge{
 	{from: "chargeback", to: "catalyst-system", port: 8080, app: "catalyst-api"},
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "chargeback", to: "openbao", port: 8200},
+	// BSS-090: the relay of the billing engine's event outbox
+	// (products/chargeback/internal/bus/bus.go); step 2 also holds that the
+	// bus admits the engine's pods of the namespace and not the renderer.
+	{from: "chargeback", to: "nats-system", port: 4222},
 	{from: "cnpg-system", to: "chargeback", port: 8000},
 	{from: "velero", to: "dns:obs.example.test", port: 443},
 	{from: "entity:host", to: "velero", port: 8085},
@@ -173,16 +181,15 @@ var n163Edges = []n162Edge{
 // admits them. Every rule of an allow file names the line of a chart or of
 // the code that opens its connection; a flow without one has no rule. The
 // seed peers of Dragonfly are never pointed at harbor-core (the cutover points
-// them at registry.<fqdn>, through the gateway). The billing engine has no
-// client of the bus. No caller dials the access controller yet: the guacamole
-// entry of the sign-on gate is off and no route serves it. Nothing of
+// them at registry.<fqdn>, through the gateway). No caller dials the access
+// controller yet: the guacamole entry of the sign-on gate is off and no route
+// serves it. Nothing of
 // guacamole or catalyst-system writes to the S3 gateway, and no pod of
 // seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
 // the bridge port of NewAPI, and Harbor and NewAPI sign on through
 // auth.<fqdn>, never at Keycloak's Service.
 var n163Unconfigured = []n162Edge{
 	{from: "dragonfly", to: "harbor", port: 8080},
-	{from: "chargeback", to: "nats-system", port: 4222},
 	{from: "oidc-gate", to: "guacamole", port: 8080},
 	{from: "entity:ingress", to: "guacamole", port: 8080},
 	{from: "entity:remote-node", to: "guacamole", port: 8080},
@@ -193,6 +200,40 @@ var n163Unconfigured = []n162Edge{
 	{from: "catalyst-system", to: "newapi", port: 8080},
 	{from: "harbor", to: "keycloak", port: 8080},
 	{from: "newapi", to: "keycloak", port: 8080},
+}
+
+// n163LabelAdmits reports whether an ingress rule of rules on port admits a
+// pod of namespace ns that carries labels: a selector of fromEndpoints that
+// names ns by io.kubernetes.pod.namespace and whose every other matchLabels
+// pair the pod carries.
+func n163LabelAdmits(rules []n162Rule, port int, ns string, labels map[string]string) bool {
+	want := strconv.Itoa(port)
+	for _, r := range rules {
+		onPort := false
+		for _, p := range r.ToPorts {
+			for _, pp := range p.Ports {
+				onPort = onPort || (pp.Port == want && pp.Protocol == "TCP")
+			}
+		}
+		if !onPort {
+			continue
+		}
+		for _, s := range r.FromEndpoints {
+			if s.MatchLabels["io.kubernetes.pod.namespace"] != ns {
+				continue
+			}
+			carries := true
+			for k, v := range s.MatchLabels {
+				if k != "io.kubernetes.pod.namespace" && labels[k] != v {
+					carries = false
+				}
+			}
+			if carries {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // n163ReleaseAssetHost is the host GitHub redirects a release download of
@@ -512,6 +553,47 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			t.Errorf("%s: neither end is under default deny; the edge judges nothing", name)
 		}
 	}
+	// BSS-090: allow-chargeback selects every pod of its namespace, so the bus
+	// itself keeps the document renderer of namespace chargeback off it: the
+	// ingress of allow-nats-system admits the engine's pods by their label.
+	if p, ok := allow["nats-system"]; ok {
+		if !n163LabelAdmits(p.Spec.Ingress, 4222, "chargeback", map[string]string{"app.kubernetes.io/name": "chargeback"}) {
+			t.Error("the ingress of allow-nats-system does not admit the billing engine's pods (app.kubernetes.io/name chargeback) on 4222")
+		}
+		if n163LabelAdmits(p.Spec.Ingress, 4222, "chargeback", map[string]string{"app.kubernetes.io/name": "docrender"}) {
+			t.Error("the ingress of allow-nats-system admits the document renderer of namespace chargeback on 4222; only the engine's pods publish")
+		}
+	}
+	// The edge is a flow of the tree: slot 13f turns the adapter on and sets
+	// nats.url to the bus of namespace nats-system on 4222.
+	raw13f, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "13f-bp-chargeback.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	busURL, adapterOn := "", false
+	for _, doc := range strings.Split(string(raw13f), "\n---") {
+		var hr struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				Values struct {
+					Adapter struct {
+						Enabled bool `yaml:"enabled"`
+					} `yaml:"adapter"`
+					NATS struct {
+						URL string `yaml:"url"`
+					} `yaml:"nats"`
+				} `yaml:"values"`
+			} `yaml:"spec"`
+		}
+		if yaml.Unmarshal([]byte(doc), &hr) == nil && hr.Kind == "HelmRelease" {
+			busURL, adapterOn = hr.Spec.Values.NATS.URL, hr.Spec.Values.Adapter.Enabled
+		}
+	}
+	if busURL == "" || !adapterOn {
+		t.Errorf("slot 13f sets nats.url %q with adapter.enabled %v; the billing engine reaches the bus only with both", busURL, adapterOn)
+	} else if _, ns, port := n163Host(t, busURL); ns != "nats-system" || port != 4222 {
+		t.Errorf("slot 13f sets nats.url %s; the allow files admit the bus of namespace nats-system on 4222", busURL)
+	}
 	for _, e := range n163Unconfigured {
 		if p, ok := allow[e.from]; ok && n162Admits(p.Spec.Egress, false, e.to, e.port, false, "") {
 			t.Errorf("%s to %s on %d: the egress of allow-%s admits it, and nothing in the tree configures it", e.from, e.to, e.port, e.from)
@@ -580,7 +662,8 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		Dials []struct {
 			Name string `json:"name"`
 			From struct {
-				Namespace string `json:"namespace"`
+				Namespace string            `json:"namespace"`
+				Labels    map[string]string `json:"labels"`
 			} `json:"from"`
 			To struct {
 				Namespace string `json:"namespace"`
@@ -648,6 +731,22 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s on %d", d.Name, to, d.From.Namespace, port)
 		}
 	}
+	// A row from namespace chargeback to the bus is admitted by the ingress of
+	// allow-nats-system, by the labels of its dial Pod, exactly when it expects
+	// allow: the engine's row passes, the renderer's is dropped.
+	busRows := 0
+	for _, d := range table.Dials {
+		if d.From.Namespace != "chargeback" || d.To.Namespace != "nats-system" {
+			continue
+		}
+		busRows++
+		if p, ok := allow["nats-system"]; ok && n163LabelAdmits(p.Spec.Ingress, d.To.Port, d.From.Namespace, d.From.Labels) != (d.Expect == "allow") {
+			t.Errorf("the dial table row %s (labels %v) expects %s, and the ingress of allow-nats-system says otherwise", d.Name, d.From.Labels, d.Expect)
+		}
+	}
+	if busRows != 2 {
+		t.Errorf("the dial table has %d rows from namespace chargeback to the bus; want 2, the engine's (allow) and the renderer's (deny)", busRows)
+	}
 	for _, ns := range append(append([]string{}, n162Ring1...), n163Ring2...) {
 		if !canFail[ns] {
 			t.Errorf("the dial table has no deny row that only allow-%s can drop (from the namespace default to it, or out of it to the API server or the gateway's Service): its deny rows pass whatever its allow object says", ns)
@@ -658,6 +757,8 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		"git-to-object-store":         "gitea seaweedfs/seaweedfs-s3:8333 allow",
 		"catalyst-api-to-bus":         "catalyst-system nats-system/nats-jetstream:4222 allow",
 		"gate-to-billing-engine":      "oidc-gate chargeback/chargeback:8080 allow",
+		"billing-engine-to-bus":       "chargeback nats-system/nats-jetstream:4222 allow",
+		"document-renderer-to-bus":    "chargeback nats-system/nats-jetstream:4222 deny",
 		"org-to-filer-http":           "conformance seaweedfs/seaweedfs-filer:8888 deny",
 		"org-to-filer-grpc":           "conformance seaweedfs/seaweedfs-filer:18888 deny",
 		"org-to-master-http":          "conformance seaweedfs/seaweedfs-master:9333 deny",
