@@ -5,8 +5,8 @@
  * the hub is a key of the query of the address, read by readState and
  * written by writeState; no component of the hub keeps such state anywhere
  * else, so a reload or a shared link opens the same view. An absent key is
- * the default (''). The tab is the path: /posture (Overview) and
- * /posture/readiness (Readiness).
+ * the default (''). The tab is the path: /posture (Overview),
+ * /posture/readiness (Readiness) and /posture/security/runtime (Runtime, CMP-101).
  *
  *   org env app region ns kind owner   the filter bar
  *   result                             one of the seven results
@@ -29,7 +29,7 @@ export const STATE_KEYS = [
 
 export type StateKey = (typeof STATE_KEYS)[number]
 export type PostureState = Record<StateKey, string>
-export type PostureTab = 'overview' | 'readiness'
+export type PostureTab = 'overview' | 'readiness' | 'runtime'
 
 /** The keys that do not change which rows a listing holds: changing them keeps the page (a list variant reads every page). */
 const TABLE_ONLY: ReadonlySet<StateKey> = new Set(['open', 'cols', 'group', 'page', 'view'])

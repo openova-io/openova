@@ -108,6 +108,15 @@
           }
         }
       }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minPriority", "openDays"],
+      "properties": {
+        "minPriority": {"enum": ["emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"]},
+        "openDays": {"type": "integer", "minimum": 1, "maximum": 14}
+      }
     }
   },
   "$defs": {

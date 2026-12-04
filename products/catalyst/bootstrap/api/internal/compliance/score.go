@@ -22,8 +22,10 @@ import "math"
 // of rule 2 over every subject of the scope, restricted to the checks of the
 // axis. Value = floor(100 * num / den), or nil with the axis naText when den
 // is 0. Gap is the check of the axis with the largest sum of weights of fail
-// and warn results. An axis of type measure has no value in this package:
-// nil with its naText.
+// and warn results. An axis of type measure takes its value from the Measure
+// the caller gives (ScopePostureMeasured; the read model gives rule R's
+// runtime-clean, CMP-101): nil with the measure's reason, or with the axis
+// naText when the measure gives none or no Measure is given.
 //
 // Rule 4, overall. Each group's mean is the mean of its non-nil axis values.
 // Overall = round(sum of group weight * group mean / sum of those group
@@ -180,6 +182,16 @@ func SubjectScore(m *Model, s Subject, fs []Finding, covers Covers) (score *int,
 // Capped. covers may be nil. OldestInput and StaleProducers are left empty:
 // the read model fills them.
 func ScopePosture(m *Model, scope, id, cluster string, subjects []Subject, fs []Finding, covers Covers) Posture {
+	return ScopePostureMeasured(m, scope, id, cluster, subjects, fs, covers, nil)
+}
+
+// Measure is the value of the named measure over the subjects of a scope, an
+// integer from 0 to 100, or nil and the reason there is none.
+type Measure func(measure string, subjects []Subject) (*int, string)
+
+// ScopePostureMeasured is ScopePosture with the values of the axes of type
+// measure taken from measure; nil measures nothing.
+func ScopePostureMeasured(m *Model, scope, id, cluster string, subjects []Subject, fs []Finding, covers Covers, measure Measure) Posture {
 	p := Posture{Scope: scope, ID: id, Cluster: cluster, ModelVersion: m.Version}
 	idx := indexFindings(fs)
 	results := make([][]Result, len(subjects))
@@ -194,6 +206,14 @@ func ScopePosture(m *Model, scope, id, cluster string, subjects []Subject, fs []
 		av := AxisValue{ID: ax.ID}
 		if ax.Type != AxisTypeChecks {
 			av.Reason = ax.NAText
+			if measure != nil {
+				if v, reason := measure(ax.Measure, subjects); v != nil {
+					av.Value, av.Level, av.Reason = v, m.level(*v), ""
+					groupValues[ax.Group] = append(groupValues[ax.Group], *v)
+				} else if reason != "" {
+					av.Reason = reason
+				}
+			}
 			p.Axes = append(p.Axes, av)
 			continue
 		}

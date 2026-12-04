@@ -41,6 +41,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -984,16 +985,24 @@ func (h *Handler) deploymentScopedClusterIDs(resolvedID string) []string {
 // resolve to the chroot's local cluster regardless of which id the
 // FE asserts — no per-Sovereign import step required.
 func (h *Handler) resolveChrootClusterID(clusterID string) string {
-	if h.k8sCache == nil {
+	return chrootClusterID(h.k8sCache, clusterID)
+}
+
+// chrootClusterID is resolveChrootClusterID on the Factory f. The runtime
+// detections of the compliance aggregator are attributed to
+// chrootClusterID(f, ""): the cluster every compliance route of a Sovereign
+// reads (CMP-101).
+func chrootClusterID(f *k8scache.Factory, clusterID string) string {
+	if f == nil {
 		return clusterID
 	}
-	if h.k8sCacheHasCluster(clusterID) {
+	clusters := f.Clusters()
+	if slices.Contains(clusters, clusterID) {
 		return clusterID
 	}
 	if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) == "" {
 		return clusterID
 	}
-	clusters := h.k8sCache.Clusters()
 	if len(clusters) == 0 {
 		return clusterID
 	}

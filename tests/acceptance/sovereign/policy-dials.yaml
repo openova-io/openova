@@ -48,10 +48,11 @@
 # dials out of it, to a destination outside default deny that admits every
 # source (the gateway's Service, which the policy judges as the entity ingress
 # and which rows of ring 2 reach), so that only the egress of allow-reloader
-# can drop it. falco
-# has no allow row: its one flow out is to DNS names on the internet (the rules
-# and the plugin of falcoctl), which a row cannot name, and nothing dials it but
-# the kubelet. Through a Service the policy judges the pod's port:
+# can drop it. The allow row of falco is falco-to-bus: its side-car publishes
+# every event of the runtime sensor on the bus (platform/falco/chart/values.yaml
+# line 125; CMP-101); its other flows out are to DNS names on the internet (the
+# rules and the plugin of falcoctl), which a row cannot name. Through a
+# Service the policy judges the pod's port:
 # mimir-gateway 80 is 8080, trivy-trivy-operator 80 is 8080, webhook 443 is
 # 8443, vpa-webhook 443 is 8000, kubernetes 443 is the API server,
 # cilium-gateway-cilium-gateway 443 is the entity ingress.
@@ -63,6 +64,7 @@
   {"name": "grafana-to-tempo", "from": {"namespace": "grafana"}, "to": {"namespace": "tempo", "service": "tempo", "port": 3200}, "expect": "allow"},
   {"name": "catalyst-api-to-mimir", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "mimir", "service": "mimir-query-frontend", "port": 8080}, "expect": "allow"},
   {"name": "mimir-to-bus", "from": {"namespace": "mimir"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+  {"name": "falco-to-bus", "from": {"namespace": "falco"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
   {"name": "reloader-to-api", "from": {"namespace": "reloader"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "vpa-to-api", "from": {"namespace": "vpa"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "trivy-to-api", "from": {"namespace": "trivy-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},

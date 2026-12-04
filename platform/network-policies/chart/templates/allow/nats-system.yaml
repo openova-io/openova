@@ -10,18 +10,21 @@ the bus, the callers the namespace's former entry of bp-plane-isolation
 admitted: the services of namespace org-services (core/services/*), the
 access controller of namespace guacamole (--nats-url), catalyst-api and the
 controllers of namespace catalyst-system, the metering of namespace newapi,
-the alert relay of namespace mimir and the meter of namespace model-gateway;
-and the relay of the event outbox of the billing engine of namespace
+the alert relay of namespace mimir, the meter of namespace model-gateway,
+the relay of the event outbox of the billing engine of namespace
 chargeback (nats.Connect at products/chargeback/internal/bus/bus.go:105),
 admitted by the label app.kubernetes.io/name chargeback of the engine's pods
-alone, so the document renderer of that namespace stays off the bus.
+alone, so the document renderer of that namespace stays off the bus,
+and the side-car falcosidekick of namespace falco, which publishes every event
+of the runtime sensor (falcosidekick.config.nats.hostport,
+platform/falco/chart/values.yaml line 125; CMP-101).
 The kubelet probes 8222 and 8081.
 Out: the API server (the JetStream controller reconciles the Stream and
 KeyValue objects).
 */ -}}
 {{- define "allow.nats-system.rules" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: mimir}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, app.kubernetes.io/name: chargeback}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: mimir}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, app.kubernetes.io/name: chargeback}}, {matchLabels: {io.kubernetes.pod.namespace: falco}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8222", protocol: TCP}, {port: "8081", protocol: TCP}]}]

@@ -50,6 +50,7 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -323,6 +324,12 @@ type ComplianceConfig struct {
 
 	// NATSPublishTimeout — bound on a single KV.Put call. Default 2s.
 	NATSPublishTimeout time.Duration
+
+	// RuntimeNATSURL — the NATS of this region, whose stream the runtime
+	// detections of rule R are read from (CMP-101): main.go passes
+	// CATALYST_NATS_URL. Empty: never read, so R13 answers known: false (not
+	// read from the stream yet) and the runtime measure is not known.
+	RuntimeNATSURL string
 }
 
 func (c *ComplianceConfig) defaults() {
@@ -420,7 +427,9 @@ type ComplianceHandler struct {
 	// stream — the frames of /compliance/stream (compliance.Stream): the
 	// score frames below and the change frames of every touched scope.
 	stream *compliance.Stream
-	sent   compliance.Sent // the last score published of each scope and id: publishScore sends only a changed one
+	// runtime — the runtime detections of rule R, read from NATS (CMP-101).
+	runtime *adapters.Runtime
+	sent    compliance.Sent // the last score published of each scope and id: publishScore sends only a changed one
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -468,7 +477,7 @@ func NewComplianceHandler(
 	resolver := compliance.NewCacheResolver(lister)
 	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports)
 	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
-	return &ComplianceHandler{
+	c := &ComplianceHandler{
 		cfg:              cfg,
 		log:              log,
 		k8sCache:         k8sCache,
@@ -481,6 +490,53 @@ func NewComplianceHandler(
 		stop:             make(chan struct{}),
 		ready:            make(chan struct{}),
 	}
+	// Rule R (CMP-101): every runtime detection is attributed to the cluster every
+	// compliance route of the Sovereign reads, and every change of its answer sends
+	// a frame of kind runtime. Its timer reads openDays from the cluster's model;
+	// it reads the stream only once the cache it resolves the owner of a Pod with
+	// has synced.
+	c.runtime = adapters.NewRuntime(func() string { return chrootClusterID(k8sCache, "") }, resolver, c.publishRuntime)
+	c.runtime.Rules = func(cluster string) *compliance.RuntimeRules {
+		if m := model.Model(cluster); m != nil {
+			return m.Runtime
+		}
+		return nil
+	}
+	c.runtime.Synced = func() bool { return runtimeCacheSynced(k8sCache) }
+	model.RuntimeFrom(c.runtime)
+	return c
+}
+
+// runtimeSyncKinds are the kinds of the API's own cluster whose informers must
+// have listed before rule R resolves a runtime detection: the Pod, each owner
+// kind the walk to its top owner passes, and the namespace.
+var runtimeSyncKinds = []string{"pod", "replicaset", "deployment", "statefulset", "daemonset", "job", "cronjob", "namespace"}
+
+// runtimeCacheSynced reports whether the informers of runtimeSyncKinds of the
+// API's own cluster have synced; never without a cluster of its own.
+func runtimeCacheSynced(f *k8scache.Factory) bool {
+	own := chrootClusterID(f, "")
+	synced := f.Synced()[own]
+	for _, k := range runtimeSyncKinds {
+		if !synced[k] {
+			return false
+		}
+	}
+	return own != ""
+}
+
+// publishRuntime publishes a change of rule R (CMP-101) as publishChanges
+// does, with the kind runtime: the scores and the change frame of the
+// subjects it names, of every subject of the cluster when it changed them
+// all or of its namespaces when it changed an unattributed finding, and a
+// change frame of the Sovereign, whose route R13 lists every finding.
+func (c *ComplianceHandler) publishRuntime(ch adapters.RuntimeChange) {
+	subjects := ch.Subjects
+	if ch.All || len(ch.Namespaces) > 0 { // a change of all names no namespace
+		subjects = append(c.model.Current(ch.Cluster, ch.Namespaces...), subjects...)
+	}
+	c.publishChanges(context.Background(), ch.Cluster, compliance.KindRuntime, subjects, nil)
+	c.stream.Changed(ch.Cluster, compliance.KindRuntime, []compliance.ScopeRef{{Scope: compliance.ScopeSovereign}})
 }
 
 // WaitReady blocks until runWatch has subscribed to the Factory, OR
@@ -508,6 +564,11 @@ func (c *ComplianceHandler) Start(ctx context.Context) {
 		return
 	}
 	go c.runWatch(ctx)
+	// Rule R reads the stream of the API's own cluster, which only a Sovereign has
+	// (chrootClusterID): elsewhere its answer stays not known, and nothing waits.
+	if c.cfg.RuntimeNATSURL != "" && strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != "" {
+		go c.runtime.Run(ctx, c.cfg.RuntimeNATSURL, c.log.Warn)
+	}
 }
 
 // Stop signals the watch goroutine to exit. Idempotent.
@@ -529,6 +590,7 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 	for _, k := range c.cfg.WorkloadEnrichKinds {
 		kinds[k8scache.CanonicalKindName(k)] = struct{}{}
 	}
+	kinds["namespace"] = struct{}{} // a deleted namespace closes its runtime findings (CMP-101)
 	ch, unsub := c.k8sCache.Subscribe(compliance.AggregatorSubscriber, kinds)
 	defer unsub()
 
@@ -551,6 +613,9 @@ func (c *ComplianceHandler) runWatch(ctx context.Context) {
 			}
 			c.onEvent(ctx, ev)
 			expiry.Observe(ev.Kind) // a waiver or a model can move the nearest end of a waiver (CMP-081)
+			if ev.Kind == k8scache.KindComplianceModel {
+				c.runtime.Arm() // openDays of the model sets the deadlines of rule R (CMP-101)
+			}
 		}
 	}
 }
@@ -587,6 +652,8 @@ func (c *ComplianceHandler) onEvent(ctx context.Context, ev k8scache.Event) {
 		if ev.Type != k8scache.EventDeleted {
 			c.model.Refresh(compliance.SubjectKey{Cluster: ev.Cluster, Namespace: ev.Object.GetNamespace(), Kind: ev.Object.GetKind(), Name: ev.Object.GetName()})
 		}
+	case ev.Kind == "namespace" && ev.Type == k8scache.EventDeleted:
+		c.runtime.ForgetNamespace(ev.Cluster, ev.Object.GetName()) // rule R closes the findings of a namespace that no longer exists (CMP-101)
 	}
 }
 
@@ -1310,14 +1377,20 @@ func (h *Handler) CompliancePosture() compliance.Deps {
 			return compliance.Target{}, false
 		}
 		cluster := h.resolveChrootClusterID(chi.URLParam(r, "id"))
-		return compliance.Target{
+		t := compliance.Target{
 			Cluster:   cluster,
 			Model:     c.model,
 			Stream:    c.stream,
 			Modes:     func() map[string]string { return c.policyModes(cluster) },
 			Snapshot:  func() any { return c.snapshot(cluster) },
 			Heartbeat: c.cfg.SSEHeartbeatInterval,
-		}, true
+		}
+		if c.k8sCache != nil {
+			// Route R13 lists the deployment's other clusters as not delivered (CMP-101):
+			// never another deployment's clusters held by the mothership's cache (#3987).
+			t.Clusters = func() []string { return h.deploymentScopedClusterIDs(cluster) }
+		}
+		return t, true
 	}}
 }
 

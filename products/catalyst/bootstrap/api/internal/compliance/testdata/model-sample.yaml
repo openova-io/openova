@@ -1,6 +1,7 @@
 # A complete compliance model for the loader tests. It also carries fields
 # that later readers add (waivable); the loader ignores them. Its vulnerability
-# block is complete: the loader reads it (CMP-091).
+# block is complete: the loader reads it (CMP-091); so is its runtime block,
+# which its runtime axis needs (CMP-101).
 apiVersion: compliance.openova.io/v1alpha1
 kind: ComplianceModel
 metadata:
@@ -103,3 +104,6 @@ spec:
       high: {internet: 15, production: 30, other: 60}
       medium: {internet: 30, production: 60, other: 90}
       low: {internet: 90, production: 180, other: 365}
+  runtime:
+    minPriority: warning
+    openDays: 7

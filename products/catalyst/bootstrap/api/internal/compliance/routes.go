@@ -38,6 +38,7 @@ type Target struct {
 	Modes     func() map[string]string // the mode, enforce or audit, of each policy object of the cluster's engine, by name
 	Snapshot  func() any               // the data of the snapshot frame a new stream starts with; nil sends none
 	Heartbeat time.Duration            // the interval of the stream's ping comment
+	Clusters  func() []string          // every cluster the API holds (route R13 lists the others as not delivered); nil: the request's cluster only
 }
 
 // Deps is what the posture routes read. Target is called on every request,
@@ -47,7 +48,7 @@ type Deps struct {
 	Target func(r *http.Request) (Target, bool)
 }
 
-// Register registers the read routes R1 to R5, R12, R14, R15 and the stream R19
+// Register registers the read routes R1 to R5, R12 to R15 and the stream R19
 // under BaseSovereign. None of them writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
@@ -56,6 +57,7 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/subjects", d.subjects)
 	r.Get(BaseSovereign+"/subjects/{cluster}/{namespace}/{kind}/{name}", d.subject)
 	r.Get(BaseSovereign+"/vulnerabilities", d.vulnerabilities)
+	r.Get(BaseSovereign+"/runtime", d.runtime)
 	r.Get(BaseSovereign+"/resilience", d.resilience)
 	r.Get(BaseSovereign+"/frameworks", d.frameworks)
 	r.Get(BaseSovereign+"/frameworks/{fid}", d.framework)
@@ -562,4 +564,311 @@ func (sc scoped) resilienceRows(snap evaluators.Snapshot, view string, sovereign
 		}
 	}
 	return items, sum
+}
+
+// Rule R and route R13 (CMP-101). A runtime finding is the aggregate of the
+// events of one rule of the runtime sensor on one subject, the top owner of
+// the Pod the event names. The sensor's side-car publishes to the NATS of its
+// own region and the API reads the NATS of its own region only, so every
+// event is attributed to the cluster the API holds as its own (the source's
+// Cluster), and every other cluster has no runtime data: route R13 lists it
+// as not delivered, and the measure runtime-clean leaves its workloads out.
+//
+// The runtime answer of a workload of that cluster has three states: the
+// number of its open findings; not reporting, when the sensor sent no event
+// in 24 hours; and not known, while the source does not know its findings
+// (Unknown) or while its namespace holds an open finding on a Pod the cluster
+// cache did not hold (Unattributed), whose workload may be any of the
+// namespace. A view never reads clean from an answer it does not have.
+
+// The reasons of a runtime-clean measure with no value.
+const (
+	ReasonRuntimeNotDelivered = "Runtime detections are not delivered from the regions in view"
+	ReasonRuntimeSilent       = "The runtime sensor has not reported in 24 hours"
+	ReasonRuntimeNotKnown     = "Runtime detections are not known now" // and the source's reason
+	ReasonRuntimeUnattributed = "Runtime detections are not known for this namespace: an open finding is on a Pod the cluster cache does not hold"
+)
+
+// RuntimeSilentAfter is how long the sensor may send no event, its periodic
+// metrics event included, before it is not reporting.
+const RuntimeSilentAfter = 24 * time.Hour
+
+// RuntimeCheckPrefix starts the check of a waiver of a runtime finding:
+// runtime/<rule name>.
+const RuntimeCheckPrefix = "runtime/"
+
+// RuntimeLastEvents is how many of the newest events a finding keeps.
+const RuntimeLastEvents = 10
+
+// The states of a runtime finding of route R13.
+const (
+	RuntimeOpen     = "open"
+	RuntimeExpected = "expected"
+)
+
+// RuntimeEventRow is one event of a runtime finding: the kept fields the row shows.
+type RuntimeEventRow struct {
+	Time     time.Time `json:"time"`
+	ProcName string    `json:"procName"`
+	EvtType  string    `json:"evtType"`
+	FdName   string    `json:"fdName"`
+}
+
+// RuntimeFinding is the aggregate of the events of one rule on one subject.
+type RuntimeFinding struct {
+	Subject   SubjectKey
+	Rule      string
+	Priority  string // the highest priority of its events, one of Priorities
+	RunsAs    string // the user of its newest event
+	Events    int
+	FirstSeen time.Time
+	LastSeen  time.Time
+	Last      []RuntimeEventRow // the newest events, newest first, at most RuntimeLastEvents
+	// Unattributed: Subject is the Pod the events name, which the cluster
+	// cache did not hold, so its workload is not known.
+	Unattributed bool
+}
+
+// RuntimeSource is the read model of rule R: the findings of the one cluster
+// whose detections reach the API, and the time of the newest event the sensor
+// sent, its periodic metrics event included (zero when none arrived). Unknown
+// is why it does not know the findings now ("" when it does); it then keeps
+// those it knew last, and Findings is nil when it never knew any.
+type RuntimeSource interface {
+	Cluster() string
+	Findings() []RuntimeFinding
+	LastEvent() time.Time
+	Unknown() string
+}
+
+// RuntimeFrom makes src the source of rule R, and returns rm.
+func (rm *ReadModel) RuntimeFrom(src RuntimeSource) *ReadModel {
+	rm.runtime = src
+	return rm
+}
+
+// runtimeView is rule R for one view of the read model: the findings the
+// source holds now, judged by the view's model and waivers.
+type runtimeView struct {
+	cluster  string        // the cluster whose detections reach the API; "" without a source
+	rules    *RuntimeRules // the runtime block of the view's model; nil: no finding is judged
+	findings []RuntimeFinding
+	state    []string // the state of each finding: open, expected, or "" when closed or below the minimum priority
+	open     map[SubjectKey]int
+	last     time.Time
+	now      time.Time
+	unknown  string          // the source's Unknown
+	blind    map[string]bool // <cluster>/<namespace> of each open unattributed finding
+}
+
+func (rm *ReadModel) runtimeOf(m *Model, covers Covers) runtimeView {
+	rv := runtimeView{now: rm.now(), open: map[SubjectKey]int{}, blind: map[string]bool{}}
+	if rm.runtime == nil {
+		return rv
+	}
+	if m != nil {
+		rv.rules = m.Runtime
+	}
+	rv.cluster, rv.findings, rv.last, rv.unknown = rm.runtime.Cluster(), rm.runtime.Findings(), rm.runtime.LastEvent(), rm.runtime.Unknown()
+	for _, f := range rv.findings {
+		st := ""
+		if rv.rules != nil {
+			st = RuntimeState(f, rv.rules, covers, rv.now)
+		}
+		rv.state = append(rv.state, st)
+		switch {
+		case st == RuntimeOpen && f.Unattributed:
+			rv.blind[f.Subject.Cluster+"/"+f.Subject.Namespace] = true
+		case st == RuntimeOpen:
+			rv.open[f.Subject]++
+		}
+	}
+	return rv
+}
+
+// RuntimeState is the state of a finding by rule R: open until rules.OpenDays
+// pass with no event, expected while an active waiver of runtime/<rule>
+// covers its subject, "" when it is closed or its priority is below
+// rules.MinPriority.
+func RuntimeState(f RuntimeFinding, rules *RuntimeRules, covers Covers, now time.Time) string {
+	rank := PriorityRank(f.Priority)
+	switch {
+	case rank < 0 || rank > PriorityRank(rules.MinPriority), !now.Before(f.LastSeen.AddDate(0, 0, rules.OpenDays)):
+		return ""
+	case covers != nil && covers(f.Subject, RuntimeCheckPrefix+f.Rule) == Waived:
+		return RuntimeExpected
+	}
+	return RuntimeOpen
+}
+
+func (rv runtimeView) reporting() bool {
+	return !rv.last.IsZero() && rv.now.Sub(rv.last) < RuntimeSilentAfter
+}
+
+// of is the runtime answer of the subject: the number of its open findings;
+// or nil and the reason there is none: its cluster is not the one whose
+// detections reach the API or the model has no runtime block (not
+// delivered), the source does not know its findings now, or its namespace
+// holds an open unattributed finding and the subject is a workload.
+func (rv runtimeView) of(k SubjectKey) (*int, string) {
+	switch {
+	case rv.cluster == "" || k.Cluster != rv.cluster || rv.rules == nil:
+		return nil, ReasonRuntimeNotDelivered
+	case rv.unknown != "":
+		return nil, ReasonRuntimeNotKnown + ": " + rv.unknown
+	case rv.blind[k.Cluster+"/"+k.Namespace] && scannedKinds[k.Kind]:
+		return nil, ReasonRuntimeUnattributed
+	}
+	n := rv.open[k]
+	return &n, ""
+}
+
+// clean is the measure runtime-clean, counted over the workloads of the
+// subjects whose cluster is the one whose detections reach the API:
+// 100 * (workloads with no open finding) / (workloads counted). A workload
+// whose answer is not known makes it not known.
+func (rv runtimeView) clean(subjects []Subject) (*int, string) {
+	if rv.cluster != "" && rv.rules == nil {
+		return nil, "" // a model with no runtime block judges no finding: the axis naText
+	}
+	counted, clean, unknown := 0, 0, ""
+	for _, s := range subjects {
+		if !scannedKinds[s.Key.Kind] {
+			continue
+		}
+		switch n, reason := rv.of(s.Key); {
+		case n != nil:
+			counted++
+			clean += one(*n == 0)
+		case reason != ReasonRuntimeNotDelivered && unknown == "":
+			unknown = reason
+		}
+	}
+	switch {
+	case unknown != "":
+		return nil, unknown
+	case counted == 0:
+		return nil, ReasonRuntimeNotDelivered
+	case !rv.reporting():
+		return nil, ReasonRuntimeSilent
+	}
+	v := 100 * clean / counted
+	return &v, ""
+}
+
+// measure is the Measure of the view: rule R's runtime-clean.
+func (v view) measure(name string, subjects []Subject) (*int, string) {
+	if name == MeasureRuntimeClean {
+		return v.runtime.clean(subjects)
+	}
+	return nil, ""
+}
+
+// runtimeRow is one finding of route R13.
+type runtimeRow struct {
+	Rule         string            `json:"rule"`
+	Priority     string            `json:"priority"`
+	Subject      subjectRef        `json:"subject"`
+	Organization string            `json:"organization"`
+	RunsAs       string            `json:"runsAs"`
+	Events       int               `json:"events"`
+	FirstSeen    time.Time         `json:"firstSeen"`
+	LastSeen     time.Time         `json:"lastSeen"`
+	State        string            `json:"state"`
+	Last         []RuntimeEventRow `json:"last"`
+	Unattributed bool              `json:"unattributed"` // the subject is the Pod, whose workload is not known
+}
+
+// runtimeSensor is the sensor block of route R13.
+type runtimeSensor struct {
+	Reporting bool       `json:"reporting"`
+	LastEvent *time.Time `json:"lastEvent"` // null when no event arrived
+}
+
+// R13 GET /runtime?state=open|expected: the runtime findings of the scope
+// whose state is open or expected (only the state given, when given), the
+// highest priority first, then the newest; the sensor's last event; and every
+// cluster of the API other than the one whose detections reach it, as not
+// delivered. Not paged: one row per rule and workload. known is false, with
+// the reason, while the source does not know the findings: the rows are those
+// it knew last, and items is null when it never knew any.
+func (d Deps) runtime(w http.ResponseWriter, r *http.Request) {
+	t, ok := d.target(w, r)
+	if !ok {
+		return
+	}
+	q, err := parseQuery(r, t.Cluster)
+	state := r.URL.Query().Get("state")
+	if err == nil && state != "" && state != RuntimeOpen && state != RuntimeExpected {
+		err = badParameter{"state", "one of open, expected"}
+	}
+	m := t.Model.Model(t.Cluster)
+	if err == nil && m == nil {
+		err = errModelNotLoaded
+	}
+	if err != nil {
+		answer(w, err)
+		return
+	}
+	if m.Runtime == nil {
+		fail(w, http.StatusServiceUnavailable, "model-not-loaded", "", "the model of the cluster has no runtime block")
+		return
+	}
+	rv := t.Model.runtimeOf(m, t.Model.coversOf(t.Cluster))
+	// An unattributed finding has no scope of its own: it is listed in every
+	// scope that holds a workload of its namespace, whose answer it makes not
+	// known (runtimeView.of).
+	blind := map[string]bool{}
+	for _, s := range t.Model.subjectsOf(t.Cluster) {
+		if scannedKinds[s.Key.Kind] && inScope(s, q.scope, q.id) {
+			blind[s.Key.Cluster+"/"+s.Key.Namespace] = true
+		}
+	}
+	items := []runtimeRow{}
+	for i, f := range rv.findings {
+		st := rv.state[i]
+		if st == "" || state != "" && st != state {
+			continue
+		}
+		s := Subject{Key: f.Subject}
+		if t.Model.resolver != nil && !f.Unattributed {
+			s = t.Model.resolver.Subject(f.Subject)
+		}
+		if q.scope != ScopeSovereign && !inScope(s, q.scope, q.id) && (!f.Unattributed || !blind[f.Subject.Cluster+"/"+f.Subject.Namespace]) {
+			continue
+		}
+		items = append(items, runtimeRow{Rule: f.Rule, Priority: f.Priority, Subject: subjectRef(f.Subject), Organization: s.Organization,
+			RunsAs: f.RunsAs, Events: f.Events, FirstSeen: f.FirstSeen.UTC(), LastSeen: f.LastSeen.UTC(), State: st, Last: append([]RuntimeEventRow{}, f.Last...), Unattributed: f.Unattributed})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		if ra, rb := PriorityRank(a.Priority), PriorityRank(b.Priority); ra != rb {
+			return ra < rb
+		}
+		if !a.LastSeen.Equal(b.LastSeen) {
+			return a.LastSeen.After(b.LastSeen)
+		}
+		return sortKey(SubjectKey(a.Subject))+"\x00"+a.Rule < sortKey(SubjectKey(b.Subject))+"\x00"+b.Rule
+	})
+	sensor := runtimeSensor{Reporting: rv.reporting()}
+	if !rv.last.IsZero() {
+		last := rv.last.UTC()
+		sensor.LastEvent = &last
+	}
+	notDelivered := []string{}
+	clusters := []string{t.Cluster}
+	if t.Clusters != nil {
+		clusters = t.Clusters()
+	}
+	for _, c := range clusters {
+		if c != rv.cluster {
+			notDelivered = append(notDelivered, c)
+		}
+	}
+	sort.Strings(notDelivered)
+	var list any = items
+	if rv.unknown != "" && rv.findings == nil {
+		list = nil // never an empty list for findings that are not known
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": list, "known": rv.unknown == "", "reason": rv.unknown, "sensor": sensor, "notDelivered": notDelivered})
 }

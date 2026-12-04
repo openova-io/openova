@@ -1,6 +1,7 @@
 /**
  * PostureLayout — the posture hub of the sovereign-admin console (CMP-052),
- * routes /posture (Overview) and /posture/readiness (Readiness).
+ * routes /posture (Overview), /posture/readiness (Readiness) and
+ * /posture/security/runtime (Security › Runtime, CMP-101).
  *
  * The grammar every screen shares: a header with the question the screen
  * answers and the age of its oldest input; one filter bar; one tab bar; then
@@ -15,6 +16,7 @@ import { errorSentence, RESULTS, SOVEREIGN, useAllSubjects, type SubjectRow } fr
 import { chooseScope, patch, readState, scopeOf, writeState, type PostureState, type PostureTab } from './state'
 import { OverviewTab } from './OverviewTab'
 import { ReadinessTab } from './ReadinessTab'
+import { RuntimeView } from './security/RuntimeView'
 import { WorkloadPanel } from './WorkloadPanel'
 
 /** What a screen of the hub reads and how it changes the address. */
@@ -30,12 +32,17 @@ export interface Hub {
 const QUESTIONS = {
   overview: 'How ready and how secure is this scope, and where is the biggest gap?',
   readiness: 'Which control fails most, and where?',
+  runtime: 'What happened inside containers?',
   workload: 'Why does this workload score what it scores?',
 }
+
+/** The path of each tab. */
+const PATHS: Record<PostureTab, string> = { overview: '/posture', readiness: '/posture/readiness', runtime: '/posture/security/runtime' }
 
 const TABS: Array<[PostureTab, string]> = [
   ['overview', 'Overview'],
   ['readiness', 'Readiness'],
+  ['runtime', 'Security › Runtime'],
 ]
 
 /** The keys of one screen, left behind when the tab changes. */
@@ -55,7 +62,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
     scope: scopeOf(state, rows[0]?.subject.cluster ?? ''),
     region: state.region,
     go: (change, next = tab) =>
-      void navigate({ to: next === 'readiness' ? '/posture/readiness' : '/posture', search: writeState(patch(state, change)) as never }),
+      void navigate({ to: PATHS[next], search: writeState(patch(state, change)) as never }),
   }
   // A namespace without a region takes its cluster from that read: one that failed or found no subject names none.
   const unscoped = hub.scope === null && !facets.isPending ? `The namespace ${state.ns} is not read: ${facets.error ? errorSentence(facets.error) : 'no subject names its cluster; choose a region.'}` : ''
@@ -88,7 +95,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }

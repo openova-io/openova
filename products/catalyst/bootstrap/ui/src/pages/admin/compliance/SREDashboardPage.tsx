@@ -42,7 +42,6 @@ import {
   type Score,
   type ScorecardResponse,
 } from './compliance.api'
-import { FalcoAlerts } from './FalcoAlerts'
 
 export interface SREDashboardPageProps {
   /** Test seam — disables SSE attach. */
@@ -391,15 +390,6 @@ export function SREDashboardPage({
 
         {/* Legend */}
         <ComplianceLegend palette={palette} />
-
-        {/* Wave-2 Family-E (C11-008): Falco runtime-security alerts
-            feed. Surfaces the most recent CRITICAL/ERROR/WARNING events
-            from the Falco DaemonSet (via Falcosidekick → k8s Events).
-            Renders an empty-state when Falco is not installed; never
-            blocks the dashboard render path. */}
-        <div className="mt-4">
-          <FalcoAlerts sovereignId={deploymentId} />
-        </div>
       </div>
     </PortalShell>
   )
