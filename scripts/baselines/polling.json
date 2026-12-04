@@ -16,6 +16,7 @@
     {"count": 1, "metric": "requeue", "owner": "CTL", "path": "core/controllers/environment/internal/controller/environment_controller.go", "reason": "safety net, ten minutes"},
     {"count": 2, "metric": "requeue", "owner": "CTL", "path": "core/controllers/organization/internal/controller/organization_controller.go", "reason": "safety net, ten minutes; clock event"},
     {"count": 1, "metric": "requeue", "owner": "ACC", "path": "core/controllers/access/internal/controller/grant_controller.go", "reason": "clock event: the next edge of a grant's window, which no object announces"},
+    {"count": 1, "metric": "requeue", "owner": "ACC", "path": "core/controllers/access/internal/controller/session_controller.go", "reason": "clock event: a session's notAfter, the end of its 20-second close wait and the end of its object's lifetime, which no object announces"},
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/cnpg-pair/chart/templates/dr-promoter.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/cnpg-pair/chart/templates/dr-failback.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/postgres/chart/templates/dr-promoter.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},

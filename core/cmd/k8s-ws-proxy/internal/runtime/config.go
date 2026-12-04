@@ -77,6 +77,10 @@ type Config struct {
 	// never opens the second credential leg.
 	ClientCertSubjects []string
 
+	// AccessClientCAFile is the file of the access authority (ACC-104); a
+	// certificate of it is scoped by its URI names. Optional; needs TLS.
+	AccessClientCAFile string
+
 	// PodAliasLabel enables workload-name resolution of the pod segment
 	// of an exec URL (see internal/proxy/podresolve.go). Empty (default)
 	// = literal pod names only, no apiserver read per request.
@@ -119,6 +123,8 @@ func (c Config) ClientCertAuthEnabled() bool {
 //	TLS_CLIENT_CA_FILE          - CA bundle client certs must chain to
 //	CLIENT_CERT_ALLOWED_SUBJECTS - comma-separated CN/DNS-SAN allowlist;
 //	                              EMPTY disables mTLS auth (#5991)
+//	TLS_ACCESS_CLIENT_CA_FILE   - file of the access authority (ACC-104);
+//	                              optional, needs the TLS listener
 //	POD_ALIAS_LABEL             - label key for workload-name resolution;
 //	                              empty = literal pod names only
 //	NODE_NAME                   - downward API; node-locality preference
@@ -177,6 +183,11 @@ func LoadFromEnv() (Config, error) {
 	}
 	if len(cfg.ClientCertSubjects) > 0 && !cfg.TLSEnabled() {
 		return cfg, errors.New("CLIENT_CERT_ALLOWED_SUBJECTS is set but the TLS listener is not configured (TLS_CERT_FILE/TLS_KEY_FILE)")
+	}
+
+	cfg.AccessClientCAFile = strings.TrimSpace(os.Getenv("TLS_ACCESS_CLIENT_CA_FILE"))
+	if cfg.AccessClientCAFile != "" && !cfg.TLSEnabled() {
+		return cfg, errors.New("TLS_ACCESS_CLIENT_CA_FILE is set but the TLS listener is not configured (TLS_CERT_FILE/TLS_KEY_FILE)")
 	}
 
 	cfg.PodAliasLabel = strings.TrimSpace(os.Getenv("POD_ALIAS_LABEL"))

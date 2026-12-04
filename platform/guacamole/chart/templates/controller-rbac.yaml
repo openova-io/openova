@@ -1,8 +1,9 @@
 {{- /*
-The access controller's rights, where it runs: read the kinds and write only
-their status (desired state comes from Git, decision A6); get and create
-service accounts (the session's, read past the cache); the lease of its
-leader election in its own namespace.
+The access controller's rights, where it runs: read the targets and grants and
+write only their status (desired state comes from Git, decision A6); write the
+sessions (ACC-104); read pods everywhere; get and create service accounts (the
+session's, read past the cache); in its own namespace alone, the lease of its
+leader election and the pod, mount class and policy of each session.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
 apiVersion: v1
@@ -29,6 +30,18 @@ rules:
   - apiGroups: [""]
     resources: [serviceaccounts]
     verbs: [get, create]
+  # ACC-104: the sessions, which only this account writes.
+  - apiGroups: [access.openova.io]
+    resources: [accesssessions, accesssessions/status]
+    verbs: ["*"]
+  # ACC-104: pods are read in every namespace, never written there: a target's
+  # pods are listed in the target's namespace and the one a session enters is
+  # read there again on a retry; the manager's cache lists and watches the
+  # session pods. A session's pod, mount class and policy are written by the
+  # Role below alone, in this namespace.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -59,6 +72,17 @@ rules:
   - apiGroups: [""]
     resources: [events]
     verbs: [create, patch]
+  # ACC-104: a session's pod, mount class and policy, in this namespace alone:
+  # created and deleted, each read back before the next.
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, delete]
+  - apiGroups: [secrets-store.csi.x-k8s.io]
+    resources: [secretproviderclasses]
+    verbs: [get, create, delete]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies]
+    verbs: [get, create, delete]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

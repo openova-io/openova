@@ -1,8 +1,10 @@
 {{- /*
 The access controller (ADR-0033), one replica, in the region that
 bp-guacamole.controllerRendered names (decision A21). Port 8080 serves /healthz and
-/metrics; the image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT
-name the images of the session pods it builds, each set once CI has written its digest.
+/metrics, port 8081 the internal routes of the session agents (ACC-104); the
+image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT name the
+images of the session pods it builds, each set once CI has written its digest.
+It mounts the exec proxy's own authority, a public certificate, for them.
 */ -}}
 {{- if include "bp-guacamole.controllerRendered" . }}
 {{- $a := .Values.access }}
@@ -47,6 +49,10 @@ spec:
             - {{ printf "--nats-url=%s" $a.nats.url | quote }}
             - {{ printf "--session-namespace=%s" .Release.Namespace | quote }}
             - {{ printf "--denied-target-namespaces=%s" (join "," $a.session.deniedTargetNamespaces) | quote }}
+            - --internal-address=:8081
+            - {{ printf "--session-object-ttl-days=%v" $a.sessionObjectTTLDays | quote }}
+            - {{ printf "--recording-volume-size-limit=%s" $a.session.recordingVolumeSizeLimit | quote }}
+            - --proxy-ca-file=/etc/access/proxy-ca/ca.crt
             - --leader-elect=true
           {{- if or $img.guacd.digest $img.agent.digest }}
           env:
@@ -62,6 +68,11 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+              protocol: TCP
+            # The internal port (ACC-104): the ready and closed reports of the
+            # session agents, taken only from the session's own pod address.
+            - name: internal
+              containerPort: 8081
               protocol: TCP
           livenessProbe:
             httpGet:
@@ -80,4 +91,22 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: [ALL]
+          volumeMounts:
+            - name: proxy-ca
+              mountPath: /etc/access/proxy-ca
+              readOnly: true
+      volumes:
+        # The exec proxy's own authority (ACC-104), which session pods verify
+        # its server certificate with: the key ca.crt alone, a public
+        # certificate, of the Secret bp-k8s-ws-proxy mirrors into this
+        # namespace (k8sWsProxy.tls.reflectClientCertTo). No other key of it
+        # is mounted. Optional: until the mirror lands no session of kind pod
+        # starts, and each says why.
+        - name: proxy-ca
+          secret:
+            secretName: {{ $a.session.proxyAuthoritySecret | quote }}
+            optional: true
+            items:
+              - key: ca.crt
+                path: ca.crt
 {{- end }}

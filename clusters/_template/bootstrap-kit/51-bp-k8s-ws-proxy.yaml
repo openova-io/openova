@@ -135,3 +135,8 @@ spec:
       enabled: true
       # ACC-010: exec only into catalyst-system, where cluster-shell lands.
       allowedNamespaces: [catalyst-system]
+      # ACC-104: the access authority. A session pod's certificate opens only
+      # the namespace, pod and container its URI name states; the allow-list
+      # above does not apply to it and is not widened by it.
+      accessClientCA:
+        enabled: true

@@ -81,6 +81,16 @@ access:
       - kube-system
       - flux-system
       - guacamole
+    # The size limit of a session pod's recording volume, a quantity
+    # (ACC-104; --recording-volume-size-limit).
+    recordingVolumeSizeLimit: 2Gi
+    # The Secret whose key ca.crt is the exec proxy's own authority, the
+    # one session pods verify the proxy with (ACC-104): the client Secret
+    # bp-k8s-ws-proxy mirrors here. The controller mounts that key alone.
+    proxyAuthoritySecret: k8s-ws-proxy-client-tls
+  # Days a Closed or Failed AccessSession is kept before the controller
+  # deletes it, 7 to 365 (ACC-104; --session-object-ttl-days).
+  sessionObjectTTLDays: 30
   nats:
     # The stream CATALYST_ORG of bp-nats-jetstream.
     url: nats://nats-jetstream.nats-system.svc.cluster.local:4222

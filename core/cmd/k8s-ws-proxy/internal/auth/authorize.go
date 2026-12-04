@@ -12,8 +12,17 @@
 //
 // The rules, in order:
 //
+//  0. If an access authority is configured (ACC-104, accesscert.go) and the
+//     caller presented a client certificate that chains to it, that leg
+//     decides: the mode is ModeAccessCert with the certificate's scopes, or a
+//     refusal, never a fall-through. Any other certificate goes on to rule 1.
 //  1. If the caller PRESENTED a client certificate and certificate auth
 //     is enabled, the certificate decides — accept or deny, no fallback.
+//     Its chain must verify against rule 1's own authority (the CA of
+//     TLS_CLIENT_CA_FILE, WithSubjectRoots), not merely against whatever
+//     the listener trusted at the handshake: beside the access leg the
+//     listener trusts the access authority too, and that file may change
+//     between the handshake and the request.
 //     Falling through to HMAC on a rejected certificate would let a
 //     caller mask a denied identity behind a second credential, and
 //     would make the 401 reason unreadable in logs.
@@ -28,8 +37,11 @@
 package auth
 
 import (
+	"crypto/x509"
 	"errors"
+	"fmt"
 	"net/http"
+	"time"
 )
 
 // Mode names the credential that authenticated a request. Returned by
@@ -47,6 +59,9 @@ const (
 	// allowlisted.
 	ModeClientCert Mode = "mtls"
 
+	// ModeAccessCert (accesscert.go) — authenticated by a certificate of
+	// the access authority, for its scopes only.
+
 	// ModeNone — no credential was accepted. Always accompanied by a
 	// non-nil error.
 	ModeNone Mode = ""
@@ -60,8 +75,18 @@ var ErrNoVerifier = errors.New("auth: authorizer needs at least an HMAC verifier
 // Authorizer holds the configured credential legs. cert may be nil,
 // which means client-certificate auth is disabled; hmac is required.
 type Authorizer struct {
-	hmac *Verifier
-	cert *CertVerifier
+	hmac    *Verifier
+	cert    *CertVerifier
+	access  *AccessVerifier
+	subject *x509.CertPool   // rule 1's own authority (ACC-104)
+	now     func() time.Time // the clock its chain is verified at
+}
+
+// Decision is what Decide returns: the mode, and for ModeAccessCert the
+// scopes the request must fall in.
+type Decision struct {
+	Mode   Mode
+	Scopes []Scope
 }
 
 // NewAuthorizer wires the legs. hmac is REQUIRED — the HMAC contract is
@@ -73,6 +98,24 @@ func NewAuthorizer(hmac *Verifier, cert *CertVerifier) (*Authorizer, error) {
 		return nil, ErrNoVerifier
 	}
 	return &Authorizer{hmac: hmac, cert: cert}, nil
+}
+
+// WithAccess adds the access leg (rule 0); nil leaves it off.
+func (a *Authorizer) WithAccess(v *AccessVerifier) *Authorizer {
+	a.access = v
+	return a
+}
+
+// WithSubjectRoots gives rule 1 its own authority, the CA of
+// TLS_CLIENT_CA_FILE, and the clock its chains are verified at (nil:
+// time.Now). With the access leg on and no authority of its own, rule 1
+// refuses every certificate.
+func (a *Authorizer) WithSubjectRoots(roots *x509.CertPool, now func() time.Time) *Authorizer {
+	if now == nil {
+		now = time.Now
+	}
+	a.subject, a.now = roots, now
+	return a
 }
 
 // ClientCertEnabled reports whether the certificate leg is configured.
@@ -88,10 +131,34 @@ func (a *Authorizer) ClientCertEnabled() bool {
 // can log the real reason (bad signature vs denied subject) instead of
 // a generic "unauthorized".
 func (a *Authorizer) Authorize(r *http.Request) (Mode, error) {
+	d, err := a.Decide(r)
+	return d.Mode, err
+}
+
+// Decide applies the rules and returns the mode with, for ModeAccessCert, the
+// scopes of the certificate.
+func (a *Authorizer) Decide(r *http.Request) (Decision, error) {
 	if a == nil || a.hmac == nil {
-		return ModeNone, ErrNoVerifier
+		return Decision{}, ErrNoVerifier
 	}
+	if a.access != nil {
+		if issued, scopes, err := a.access.decide(r); issued {
+			if err != nil {
+				return Decision{}, err
+			}
+			return Decision{Mode: ModeAccessCert, Scopes: scopes}, nil
+		}
+	}
+	mode, err := a.legacy(r)
+	return Decision{Mode: mode}, err
+}
+
+// legacy is rules 1 and 2 of #5991; rule 1 checks its own authority first.
+func (a *Authorizer) legacy(r *http.Request) (Mode, error) {
 	if a.cert != nil && a.cert.Presented(r) {
+		if err := a.subjectChain(r); err != nil {
+			return ModeNone, err
+		}
 		if err := a.cert.VerifyRequest(r); err != nil {
 			return ModeNone, err
 		}
@@ -101,4 +168,26 @@ func (a *Authorizer) Authorize(r *http.Request) (Mode, error) {
 		return ModeNone, err
 	}
 	return ModeHMAC, nil
+}
+
+// subjectChain verifies the presented chain against rule 1's own authority.
+// Without the access leg the listener trusts that authority alone, so an
+// unset pool keeps the check of #5991: the chain the handshake verified.
+func (a *Authorizer) subjectChain(r *http.Request) error {
+	if a.subject == nil {
+		if a.access != nil {
+			return fmt.Errorf("%w: rule 1 has no authority of its own beside the access leg", ErrClientCertUnverified)
+		}
+		return nil
+	}
+	certs := r.TLS.PeerCertificates
+	inter := x509.NewCertPool()
+	for _, c := range certs[1:] {
+		inter.AddCert(c)
+	}
+	if _, err := certs[0].Verify(x509.VerifyOptions{Roots: a.subject, Intermediates: inter, CurrentTime: a.now(),
+		KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
+		return fmt.Errorf("%w: not of the subject authority: %v", ErrClientCertUnverified, err)
+	}
+	return nil
 }

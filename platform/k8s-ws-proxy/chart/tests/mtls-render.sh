@@ -172,6 +172,32 @@ fi
 svctype="$(q "${TMP}/armed.yaml" 'print(kind("Service")[0]["spec"].get("type"))')"
 [[ "${svctype}" == "ClusterIP" ]] && pass "Service stays ClusterIP" || fail "Service type is '${svctype}'"
 
+echo "[mtls-render] 7 — the access authority (ACC-104): all of it with accessClientCA, none of it without"
+# Read with yq (plain selections, v4.44.3 in CI): the Certificate, its issuer,
+# the optional mount of its ca.crt and the variable that names the file.
+render "${TMP}/access.yaml" --api-versions cert-manager.io/v1 --set k8sWsProxy.accessClientCA.enabled=true \
+  || { echo "helm template failed:"; cat "${TMP}/access.yaml.err"; exit 1; }
+ya() { yq -r "$2" "$1" | grep -v -x -e '---' -e 'null' -e '' | tr '\n' ' ' | sed 's/ $//'; }
+issuer="$(ya "${TMP}/access.yaml" 'select(.kind == "Certificate" and .metadata.name == "k8s-ws-proxy-access-trust") | .spec.secretName + " " + .spec.issuerRef.kind + "/" + .spec.issuerRef.name')"
+[[ "${issuer}" == "k8s-ws-proxy-access-trust ClusterIssuer/openbao-internal" ]] \
+  && pass "Certificate k8s-ws-proxy-access-trust of the ClusterIssuer openbao-internal" || fail "access Certificate is '${issuer}'"
+vol="$(ya "${TMP}/access.yaml" 'select(.kind == "DaemonSet") | .spec.template.spec.volumes[] | select(.name == "access-trust") | .secret.secretName + " optional=" + (.secret.optional | tostring) + " " + .secret.items[0].key')"
+[[ "${vol}" == "k8s-ws-proxy-access-trust optional=true ca.crt" ]] && pass "its ca.crt is mounted, optional" || fail "access-trust volume is '${vol}'"
+mnt="$(ya "${TMP}/access.yaml" 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].volumeMounts[] | select(.name == "access-trust") | .mountPath')"
+file="$(ya "${TMP}/access.yaml" 'select(.kind == "DaemonSet") | .spec.template.spec.containers[0].env[] | select(.name == "TLS_ACCESS_CLIENT_CA_FILE") | .value')"
+[[ "${mnt}" == "/etc/k8s-ws-proxy/access" && "${file}" == "/etc/k8s-ws-proxy/access/ca.crt" ]] \
+  && pass "TLS_ACCESS_CLIENT_CA_FILE names the mounted file" || fail "mount '${mnt}', TLS_ACCESS_CLIENT_CA_FILE '${file}'"
+for ctl in armed nocrd off; do
+  n="$(grep -c -e 'access-trust' -e 'TLS_ACCESS_CLIENT_CA_FILE' "${TMP}/${ctl}.yaml" || true)"
+  [[ "${n}" == "0" ]] && pass "CONTROL ${ctl}: no access authority without accessClientCA and the TLS listener" \
+                     || fail "CONTROL ${ctl}: ${n} lines of the access authority"
+done
+render "${TMP}/access-nocrd.yaml" --set k8sWsProxy.accessClientCA.enabled=true \
+  || { echo "helm template failed:"; cat "${TMP}/access-nocrd.yaml.err"; exit 1; }
+n="$(grep -c -e 'access-trust' -e 'TLS_ACCESS_CLIENT_CA_FILE' "${TMP}/access-nocrd.yaml" || true)"
+[[ "${n}" == "0" ]] && pass "CONTROL access-nocrd: accessClientCA without cert-manager renders no part of it" \
+                   || fail "CONTROL access-nocrd: ${n} lines of the access authority"
+
 # Vacuity — every assertion above reads the armed render's DaemonSet.
 if [[ "$(q "${TMP}/armed.yaml" 'print(1 if ds() else 0)')" == "1" ]]; then
   pass "vacuity: the armed render did contain the DaemonSet"
