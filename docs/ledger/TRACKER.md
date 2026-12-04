@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T16:45:03Z` |
+| Last refreshed | `2026-12-04T17:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-04T16:33 | [#9683](https://github.com/openova-io/openova/pull/9683) | #7087 | docs(ledger): plan update |
 | 2026-12-04T16:20 | [#9682](https://github.com/openova-io/openova/pull/9682) | #7087 | docs(ledger): plan update |
+| 2026-12-04T16:46 | [#9681](https://github.com/openova-io/openova/pull/9681) | #9676 | feat(secrets): the hand-over inputs Secret of catalyst-infra |
 | 2026-12-04T15:48 | [#9680](https://github.com/openova-io/openova/pull/9680) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:44 | [#9678](https://github.com/openova-io/openova/pull/9678) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:39 | [#9677](https://github.com/openova-io/openova/pull/9677) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T08:48 | [#9636](https://github.com/openova-io/openova/pull/9636) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:22 | [#9633](https://github.com/openova-io/openova/pull/9633) | #7087 | docs(ledger): plan update |
 | 2026-12-04T07:58 | [#9632](https://github.com/openova-io/openova/pull/9632) | #7087 | docs(ledger): plan update |
-| 2026-12-04T07:46 | [#9631](https://github.com/openova-io/openova/pull/9631) | #7087 | docs(ledger): plan update |
 
 ---
 
