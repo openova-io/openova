@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T11:45:03Z` |
+| Last refreshed | `2026-12-04T12:00:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9285](https://github.com/openova-io/openova/issues/9285) | SEC-310 SSH certificate authority | Other |
 | [#9289](https://github.com/openova-io/openova/issues/9289) | AIP-145 Task routes: embeddings, rerank and transcription, with their metering | Other |
 | [#9290](https://github.com/openova-io/openova/issues/9290) | BSS-124 The debit port: found by order, no overdraft, engine only | Other |
 | [#9299](https://github.com/openova-io/openova/issues/9299) | AIP-135 Nightly record for the checks that need a real model | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9644](https://github.com/openova-io/openova/issues/9644) | CTL-178 Lock stage applications to deny | Other |
 | [#9646](https://github.com/openova-io/openova/issues/9646) | CTL-202 DNS records as a step of the organization-controller | Other |
 | [#9650](https://github.com/openova-io/openova/issues/9650) | SOV-212 Hand-over scenario, part 2: parent stub, hand-over run and assertions | Other |
+| [#9655](https://github.com/openova-io/openova/issues/9655) | CLD-144 Provider overlays replace provider-named flags | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T11:59 | [#9656](https://github.com/openova-io/openova/pull/9656) | #7087 | docs(ledger): plan update |
+| 2026-12-04T11:48 | [#9654](https://github.com/openova-io/openova/pull/9654) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:12 | [#9649](https://github.com/openova-io/openova/pull/9649) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:48 | [#9647](https://github.com/openova-io/openova/pull/9647) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:41 | [#9645](https://github.com/openova-io/openova/pull/9645) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T03:22 | [#9612](https://github.com/openova-io/openova/pull/9612) | #7087 | docs(ledger): plan update |
 | 2026-12-04T04:14 | [#9611](https://github.com/openova-io/openova/pull/9611) | #9588 | fix(ops-records): the decider's wait is decided by its clock |
 | 2026-12-04T03:15 | [#9609](https://github.com/openova-io/openova/pull/9609) | #7087 | docs(ledger): plan update |
-| 2026-12-04T02:40 | [#9608](https://github.com/openova-io/openova/pull/9608) | #7087 | docs(ledger): plan update |
-| 2026-12-04T02:13 | [#9607](https://github.com/openova-io/openova/pull/9607) | #7087 | docs(ledger): plan update |
 
 ---
 
