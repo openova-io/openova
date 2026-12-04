@@ -154,8 +154,12 @@ type countsRow struct {
 	NotMeasured int `json:"notMeasured"`
 }
 
+// axisRow is one axis of a posture, with the title and the group the model
+// gives it: the console groups the axes by it (CMP-052).
 type axisRow struct {
 	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Group       string `json:"group"`
 	Value       *int   `json:"value"`
 	Level       string `json:"level"`
 	Num         int    `json:"num"`
@@ -181,6 +185,11 @@ type postureRow struct {
 	Counts       countsRow       `json:"counts"`
 	ModelVersion string          `json:"modelVersion"`
 	Comparison   map[string]*int `json:"comparison"`
+
+	// Subjects is the number of subjects of the scope; SubjectsFailing, of
+	// those, the ones with at least one check whose result is fail (CMP-052).
+	Subjects        int `json:"subjects"`
+	SubjectsFailing int `json:"subjectsFailing"`
 }
 
 type checkRow struct {
@@ -239,19 +248,28 @@ type subjectRow struct {
 	Vulnerabilities  vulnerabilityCounts `json:"vulnerabilities"`
 }
 
-func postureOf(p Posture) postureRow {
+// postureOf is the row of a posture the model m scored. ScopePosture gives
+// one value per axis of the model, in the model's order.
+func postureOf(p Posture, m *Model) postureRow {
 	out := postureRow{Scope: p.Scope, ID: p.ID, Cluster: p.Cluster, Overall: p.Overall, Level: p.Level, Partial: p.Partial,
 		Capped: p.Capped, Axes: []axisRow{}, Counts: countsRow(p.Counts), ModelVersion: p.ModelVersion}
-	for _, a := range p.Axes {
-		out.Axes = append(out.Axes, axisRow(a))
+	for i, a := range p.Axes {
+		out.Axes = append(out.Axes, axisRow{ID: a.ID, Title: m.Axes[i].Title, Group: m.Axes[i].Group, Value: a.Value, Level: a.Level,
+			Num: a.Num, Den: a.Den, Subjects: a.Subjects, NotMeasured: a.NotMeasured, Gap: a.Gap, GapLost: a.GapLost, Reason: a.Reason})
 	}
 	return out
 }
 
-// postureRow is route R1: the posture of the scope and, in comparison, the
-// axis values of the Sovereign.
+// postureRow is route R1: the posture of the scope, its subjects and those
+// failing, and, in comparison, the axis values of the Sovereign.
 func (sc scoped) postureRow(scope, id string) postureRow {
-	out := postureOf(ScopePosture(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), sc.view.covers))
+	out := postureOf(ScopePosture(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), sc.view.covers), sc.model)
+	out.Subjects = len(sc.judged)
+	for _, j := range sc.judged {
+		if j.counts.Fail > 0 {
+			out.SubjectsFailing++
+		}
+	}
 	all := ScopePosture(sc.model, ScopeSovereign, "", sc.cluster, sc.view.subjects, sc.view.findingsOf(sc.view.subjects), sc.view.covers)
 	out.Comparison = map[string]*int{}
 	for _, a := range all.Axes {
@@ -307,10 +325,8 @@ func (sc scoped) findingRow(j judged, i int) findingRow {
 // The sort keys of the paged listings. Each starts with the listing's tag, so
 // a cursor of another listing does not resolve, and sorts as its rows do.
 const (
-	tagFindings     = "findings"
-	tagSubjectScore = "subjects-score"
-	tagSubjectName  = "subjects-name"
-	tagSubjectFail  = "subjects-fail"
+	tagFindings = "findings"
+	tagSubjects = "subjects" // and the sort, "subjects-score" or "subjects--score": each order is its own listing
 )
 
 func keyOf(parts ...string) string { return strings.Join(parts, "\x00") }
@@ -352,10 +368,97 @@ func (sc scoped) subjectRow(j judged) subjectRow {
 	return row
 }
 
+// subjectSorts are the columns route R4 sorts by, in the order its error names them.
+var subjectSorts = []string{"score", "name", "fail", "mandatory", "critical", "high", "fixable", "exposure", "organization", "application", "region"}
+
+// subjectSortValue is the value of the row in a column of subjectSorts: an
+// int, a string, or nil when the row has none (no score, no scan, an empty
+// text); ok is false for any other column. The column name has no value: the
+// name ends the key of every column.
+func subjectSortValue(column string, r subjectRow) (v any, ok bool) {
+	scanned := func(n int) any {
+		if r.Vulnerabilities.Scanned {
+			return n
+		}
+		return nil
+	}
+	text := func(s string) any {
+		if s == "" {
+			return nil
+		}
+		return s
+	}
+	switch column {
+	case "score":
+		if r.Score == nil {
+			return nil, true
+		}
+		return *r.Score, true
+	case "name":
+		return nil, true
+	case "fail":
+		return r.Counts.Fail, true
+	case "mandatory":
+		return r.MandatoryFailing, true
+	case "critical":
+		return scanned(r.Vulnerabilities.Critical), true
+	case "high":
+		return scanned(r.Vulnerabilities.High), true
+	case "fixable":
+		return scanned(r.Vulnerabilities.Fixable), true
+	case "exposure":
+		return text(r.Exposure), true
+	case "organization":
+		return text(r.Organization), true
+	case "application":
+		return text(r.Application), true
+	case "region":
+		return text(r.Subject.Cluster), true
+	}
+	return nil, false
+}
+
+// descending is a text that sorts in the reverse order of s: each byte
+// inverted, then 0xff, so that a text sorts before the texts it begins.
+func descending(s string) string {
+	b := []byte(s)
+	for i := range b {
+		b[i] = ^b[i]
+	}
+	return string(append(b, 0xff))
+}
+
+// subjectKey is the sort key of a row in the order sortBy: a column of
+// subjectSorts, ascending, or descending with "-" before it. A row with no
+// value in the column is last in either order; rows of one value follow
+// their name (cluster, kind, namespace, name), ascending.
+func subjectKey(sortBy string, j judged, r subjectRow) string {
+	column, desc := strings.TrimPrefix(sortBy, "-"), strings.HasPrefix(sortBy, "-")
+	tag, name := tagSubjects+"-"+sortBy, sortKey(j.subject.Key)
+	if column == "name" {
+		if desc {
+			name = descending(name)
+		}
+		return keyOf(tag, name)
+	}
+	v, _ := subjectSortValue(column, r)
+	switch x := v.(type) {
+	case int:
+		if desc {
+			x = 999999999 - x
+		}
+		return keyOf(tag, "0", fmt.Sprintf("%09d", x), name)
+	case string:
+		if desc {
+			x = descending(x)
+		}
+		return keyOf(tag, "0", x, name)
+	}
+	return keyOf(tag, "1", name)
+}
+
 // subjectRows is route R4: one row per subject of the scope that has a check
-// of the result when result is not "", sorted by sortBy: score (lowest
-// first, a subject with no score last), name (cluster, kind, namespace,
-// name) or fail (most failing checks first), then by name.
+// of the result when result is not "", in the order sortBy (subjectKey).
 func (sc scoped) subjectRows(sortBy string, result Result) (rows []subjectRow, keys []string) {
 	type keyed struct {
 		key string
@@ -366,20 +469,8 @@ func (sc scoped) subjectRows(sortBy string, result Result) (rows []subjectRow, k
 		if result != "" && !contains(j.results, result) {
 			continue
 		}
-		var key string
-		switch sortBy {
-		case "name":
-			key = keyOf(tagSubjectName, sortKey(j.subject.Key))
-		case "fail":
-			key = keyOf(tagSubjectFail, fmt.Sprintf("%09d", 999999999-j.counts.Fail), sortKey(j.subject.Key))
-		default:
-			score := "999"
-			if j.score != nil {
-				score = fmt.Sprintf("%03d", *j.score)
-			}
-			key = keyOf(tagSubjectScore, score, sortKey(j.subject.Key))
-		}
-		all = append(all, keyed{key, sc.subjectRow(j)})
+		row := sc.subjectRow(j)
+		all = append(all, keyed{subjectKey(sortBy, j, row), row})
 	}
 	sort.Slice(all, func(a, b int) bool { return all[a].key < all[b].key })
 	rows, keys = []subjectRow{}, []string{}

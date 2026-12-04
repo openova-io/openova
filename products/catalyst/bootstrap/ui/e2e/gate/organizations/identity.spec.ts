@@ -51,7 +51,7 @@ test('2 Full sidebar renders (Dashboard / Cloud / Apps / Catalog / Agenity / Job
   const nav = page.getByTestId('sov-console-nav')
   // The Cloud entry is labelled Resources since the cloud view became the one Resources view.
   const want: Array<[string, string, string]> = [['dashboard', 'Dashboard', '/dashboard'], ['cloud', 'Resources', '/cloud'], ['apps', 'Apps', '/apps'],
-    ['catalog', 'Catalog', '/catalog'], ['jobs', 'Jobs', '/jobs'], ['compliance', 'Compliance', '/sre/compliance'], ['users', 'Users', '/users'],
+    ['catalog', 'Catalog', '/catalog'], ['jobs', 'Jobs', '/jobs'], ['compliance', 'Compliance', '/posture'], ['users', 'Users', '/users'],
     ['organizations', 'Organizations', '/organizations'], ['settings', 'Settings', '/settings']]
   for (const [id, label, to] of want) {
     const item = nav.getByTestId(`sov-console-nav-${id}`)

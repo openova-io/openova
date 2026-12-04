@@ -1,10 +1,11 @@
 /**
  * liveStream — the shared server-sent-event streams of the console (CTL-360).
  *
- * Two streams exist:
+ * Three streams exist:
  *
  *   GET /api/v1/sovereigns/{id}/k8s/stream?kinds=<csv>   Kubernetes object events
  *   GET /api/v1/deployments/{depId}/jobs/stream          jobs hints, event name "jobs"
+ *   GET /api/v1/sovereigns/{id}/compliance/stream        compliance hints, events "change" and "resync" (CMP-052)
  *
  * Rules:
  *   - One EventSource per stream endpoint and Sovereign (or deployment),
@@ -22,8 +23,8 @@
  *     after a back-off of 0.5 s doubling to 30 s.
  *   - No replay: a reconnecting subscriber refetches once (the hook does).
  *   - The console subscribes only through src/lib/useLiveQuery.ts
- *     (useLiveQuery, useK8sEvents), never from a page: that file refuses both
- *     streams to an Organization session, which catalyst-api answers with 403.
+ *     (useLiveQuery, useK8sEvents), never from a page: that file refuses every
+ *     stream to an Organization session, which catalyst-api answers with 403.
  *
  * EventSource cannot carry an Authorization header, so the OIDC access token
  * of a Sovereign session travels as ?access_token= (catalyst-api's
@@ -50,6 +51,21 @@ export interface JobsHint {
   seq: number
 }
 
+/** A scope of the compliance routes: the scope and its id as the routes take them in scope and scopeId. */
+export interface ComplianceScopeRef {
+  scope: string
+  id: string
+}
+
+/**
+ * One frame of the compliance stream, a hint: a change names the scopes whose
+ * rows changed and the kinds of change; a resync means "refetch everything".
+ * The stream's other frames (its snapshot, the score frames) are not read.
+ */
+export type ComplianceFrame =
+  | { type: 'change'; seq: number; cluster: string; scopes: ComplianceScopeRef[]; kinds: string[] }
+  | { type: 'resync'; seq: number }
+
 export interface StreamListener<E> {
   event(e: E): void
   state(open: boolean): void
@@ -70,9 +86,9 @@ interface Sub<E> {
 
 interface Channel<E> {
   key: string
-  eventName: string
+  eventNames: readonly string[]
   url: (kinds: readonly string[]) => string
-  parse: (data: string) => E | null
+  parse: (data: string, eventName: string) => E | null
   kindOf: (e: E) => string | null
   subs: Set<Sub<E>>
   es: EventSource | null
@@ -104,6 +120,23 @@ export function k8sStreamURL(sovereignId: string, kinds: readonly string[]): str
 /** The URL of the jobs stream of a deployment. */
 export function jobsStreamURL(deploymentId: string): string {
   return `${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}/jobs/stream${withToken(new URLSearchParams())}`
+}
+
+/** The URL of the compliance stream of a Sovereign. */
+export function complianceStreamURL(sovereignId: string): string {
+  return `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/compliance/stream${withToken(new URLSearchParams())}`
+}
+
+function parseCompliance(data: string, eventName: string): ComplianceFrame | null {
+  try {
+    const f = JSON.parse(data) as { seq?: unknown; cluster?: unknown; scopes?: unknown; kinds?: unknown }
+    if (!f || typeof f.seq !== 'number') return null
+    if (eventName === 'resync') return { type: 'resync', seq: f.seq }
+    if (!Array.isArray(f.scopes) || !Array.isArray(f.kinds)) return null
+    return { type: 'change', seq: f.seq, cluster: String(f.cluster ?? ''), scopes: f.scopes as ComplianceScopeRef[], kinds: f.kinds as string[] }
+  } catch {
+    return null
+  }
 }
 
 function parseK8s(data: string): K8sStreamEvent | null {
@@ -196,15 +229,17 @@ function connect<E>(ch: Channel<E>): void {
       connect(ch)
     }, wait)
   }
-  es.addEventListener(ch.eventName, (msg) => {
-    if (ch.es !== es) return
-    const e = ch.parse((msg as MessageEvent).data as string)
-    if (e === null) return
-    const kind = ch.kindOf(e)
-    for (const s of [...ch.subs]) {
-      if (kind === null || s.kinds === null || s.kinds.has(kind)) s.listener.event(e)
-    }
-  })
+  for (const name of ch.eventNames) {
+    es.addEventListener(name, (msg) => {
+      if (ch.es !== es) return
+      const e = ch.parse((msg as MessageEvent).data as string, name)
+      if (e === null) return
+      const kind = ch.kindOf(e)
+      for (const s of [...ch.subs]) {
+        if (kind === null || s.kinds === null || s.kinds.has(kind)) s.listener.event(e)
+      }
+    })
+  }
 }
 
 /** Connects once the current render's subscriptions are all in, so one commit opens one connection. */
@@ -258,7 +293,7 @@ export function subscribeK8s(sovereignId: string, kinds: readonly string[], list
   const key = `k8s:${sovereignId}`
   return subscribe<K8sStreamEvent>(
     key,
-    () => ({ key, eventName: 'message', url: (k) => k8sStreamURL(sovereignId, k), parse: parseK8s, kindOf: (e) => e.kind }),
+    () => ({ key, eventNames: ['message'], url: (k) => k8sStreamURL(sovereignId, k), parse: parseK8s, kindOf: (e) => e.kind }),
     kinds,
     listener,
   )
@@ -269,7 +304,18 @@ export function subscribeJobs(deploymentId: string, listener: StreamListener<Job
   const key = `jobs:${deploymentId}`
   return subscribe<JobsHint>(
     key,
-    () => ({ key, eventName: 'jobs', url: () => jobsStreamURL(deploymentId), parse: parseJobs, kindOf: () => null }),
+    () => ({ key, eventNames: ['jobs'], url: () => jobsStreamURL(deploymentId), parse: parseJobs, kindOf: () => null }),
+    null,
+    listener,
+  )
+}
+
+/** Subscribes to the compliance stream of a Sovereign: every subscriber hears every frame. Returns the unsubscribe. */
+export function subscribeCompliance(sovereignId: string, listener: StreamListener<ComplianceFrame>): () => void {
+  const key = `compliance:${sovereignId}`
+  return subscribe<ComplianceFrame>(
+    key,
+    () => ({ key, eventNames: ['change', 'resync'], url: () => complianceStreamURL(sovereignId), parse: parseCompliance, kindOf: () => null }),
     null,
     listener,
   )

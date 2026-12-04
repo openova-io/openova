@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FakeEventSource } from '@/test/fakeEventSource'
-import { LINGER_MS, connectionCount, resetLiveStreams, subscribeJobs, subscribeK8s, type StreamListener } from './liveStream'
+import { LINGER_MS, connectionCount, resetLiveStreams, subscribeCompliance, subscribeJobs, subscribeK8s, type StreamListener } from './liveStream'
 
 let undo: () => void
 
@@ -79,6 +79,25 @@ describe('liveStream — one connection per stream endpoint and Sovereign', () =
     es.emit('message', { kind: 'job-upserted' })
     es.emit('jobs', { deploymentId: 'dep1', jobId: 'dep1:install-x', executionId: '', kind: 'job-upserted', seq: 1 })
     expect(a.l.events).toEqual([{ deploymentId: 'dep1', jobId: 'dep1:install-x', executionId: '', kind: 'job-upserted', seq: 1 }])
+  })
+
+  it('the compliance stream reads the change and resync frames of /sovereigns/{id}/compliance/stream and drops the others', async () => {
+    const a = listener()
+    subscribeCompliance('d1', a.s)
+    await settle()
+    const es = FakeEventSource.instances[0]
+    expect(new URL(es.url, 'http://x').pathname).toMatch(/\/v1\/sovereigns\/d1\/compliance\/stream$/)
+    es.open()
+    const scopes = [{ scope: 'organization', id: 'acme' }, { scope: 'sovereign', id: '' }]
+    es.emit('snapshot', { seq: 1, scopes, kinds: ['finding'] })
+    es.emit('score', { type: 'score', cluster: 'c1', score: { scope: 'application', id: 'acme/web' } })
+    es.emit('change', { seq: 2, cluster: 'c1', scopes: 'acme', kinds: ['finding'] })
+    es.emit('change', { seq: 3, cluster: 'c1', scopes, kinds: ['finding'] })
+    es.emit('resync', { seq: 4 })
+    expect(a.l.events).toEqual([
+      { type: 'change', seq: 3, cluster: 'c1', scopes, kinds: ['finding'] },
+      { type: 'resync', seq: 4 },
+    ])
   })
 })
 

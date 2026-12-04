@@ -10,6 +10,8 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { FakeEventSource } from '@/test/fakeEventSource'
+import { ALL_SUBJECTS_WINDOW_MS, SOVEREIGN, useAllSubjects, useSubjects } from '@/pages/sovereign/posture/api'
+import { installFetch } from '@/pages/sovereign/posture/fixture'
 import { LINGER_MS, resetLiveStreams } from './liveStream'
 import {
   FALLBACK_POLL_MS,
@@ -39,6 +41,7 @@ afterEach(() => {
   qc.clear()
   resetLiveStreams()
   undo()
+  vi.unstubAllGlobals()
   vi.useRealTimers()
   scope.orgScoped = false
   scope.loading = false
@@ -253,13 +256,90 @@ describe('useLiveQuery — jobs hints', () => {
   })
 })
 
+describe('useLiveQuery — the compliance stream (CMP-052)', () => {
+  const change = (scopes: Array<[string, string]>, kinds = ['finding']) => ({ seq: 1, cluster: 'c1', scopes: scopes.map(([scope, id]) => ({ scope, id })), kinds })
+
+  it('a change frame invalidates a query whose scope it names (a workload id without regard to case), not one of another scope', async () => {
+    const acme = counter()
+    const web = counter()
+    const other = counter()
+    mount({ queryKey: ['p', 'acme'], queryFn: acme, sovereignId: 'd1', compliance: { scope: 'organization', id: 'acme' } })
+    mount({ queryKey: ['p', 'web'], queryFn: web, sovereignId: 'd1', compliance: { scope: 'workload', id: 'c1/acme/deployment/web' } })
+    mount({ queryKey: ['p', 'other'], queryFn: other, sovereignId: 'd1', compliance: { scope: 'organization', id: 'other' } })
+    await advance(0)
+    const es = FakeEventSource.live()
+    expect(es, 'the three queries share one compliance stream').toHaveLength(1)
+    expect(new URL(es[0].url, 'http://x').pathname).toMatch(/\/v1\/sovereigns\/d1\/compliance\/stream$/)
+    act(() => es[0].open())
+    act(() => es[0].emit('change', change([['workload', 'c1/acme/Deployment/web'], ['organization', 'acme'], ['sovereign', '']])))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect([acme.mock.calls.length, web.mock.calls.length, other.mock.calls.length]).toEqual([2, 2, 1])
+  })
+
+  it('true reads the Sovereign scope, which every change frame names; a policy frame and a resync reach every scope', async () => {
+    const all = counter()
+    const other = counter()
+    mount({ queryKey: ['p', 'all'], queryFn: all, sovereignId: 'd1', compliance: true })
+    mount({ queryKey: ['p', 'o2'], queryFn: other, sovereignId: 'd1', compliance: { scope: 'organization', id: 'other' } })
+    await advance(0)
+    const es = FakeEventSource.live()[0]
+    act(() => es.open())
+    act(() => es.emit('change', change([['organization', 'acme'], ['sovereign', '']])))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect([all.mock.calls.length, other.mock.calls.length]).toEqual([2, 1])
+    act(() => es.emit('change', change([['sovereign', '']], ['policy'])))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect([all.mock.calls.length, other.mock.calls.length]).toEqual([3, 2])
+    act(() => es.emit('resync', { seq: 9 }))
+    await advance(INVALIDATE_WINDOW_MS)
+    expect([all.mock.calls.length, other.mock.calls.length]).toEqual([4, 3])
+  })
+
+  it('polls every 60 s until the compliance stream opens, and not after', async () => {
+    const fetcher = counter()
+    const { result } = mount({ queryKey: ['p', 'poll'], queryFn: fetcher, sovereignId: 'd1', compliance: true })
+    await advance(0)
+    expect(result.current.live).toBe(false)
+    await advance(FALLBACK_POLL_MS)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    act(() => FakeEventSource.live()[0].open())
+    expect(result.current.live).toBe(true)
+    await advance(FALLBACK_POLL_MS * 2)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  it('a burst of frames makes one read of every page of the subjects in its window, never over one in flight; one page reads again at once', async () => {
+    installFetch()
+    const answer = globalThis.fetch
+    const started: string[] = []
+    // A read of every page (limit 500) lasts 12 s, longer than the window.
+    vi.stubGlobal('fetch', (u: string, init?: RequestInit) => {
+      started.push(u)
+      return u.includes('limit=500') ? new Promise((r) => setTimeout(() => r(answer(u, init)), 12_000)) : answer(u, init)
+    })
+    const reads = (limit: number) => started.filter((u) => u.endsWith(`limit=${limit}`)).length
+    renderHook(() => [useAllSubjects('d1', SOVEREIGN, '', {}), useSubjects('d1', SOVEREIGN, '', {})], { wrapper })
+    await advance(0)
+    act(() => FakeEventSource.live()[0].open())
+    for (let i = 0; i < 5; i++) {
+      act(() => FakeEventSource.live()[0].emit('change', change([['sovereign', '']])))
+      await advance(ALL_SUBJECTS_WINDOW_MS / 5)
+    }
+    expect([reads(100), reads(500)], 'each frame read the page again; the window ended over the first full read').toEqual([6, 1])
+    await advance(ALL_SUBJECTS_WINDOW_MS - 1)
+    expect(reads(500)).toBe(1)
+    await advance(1)
+    expect(reads(500), 'five frames, one read of every page').toBe(2)
+  })
+})
+
 describe('useLiveQuery — the scope of the session', () => {
   it('an Organization session, and a session whose scope is loading, open neither stream and stay on the 60 s poll', async () => {
     for (const s of [{ orgScoped: true, loading: false }, { orgScoped: false, loading: true }]) {
       Object.assign(scope, s)
       const fetcher = counter()
       const heard = vi.fn()
-      const q = mount({ queryKey: ['t', 'scope', s.loading], queryFn: fetcher, sovereignId: 'd1', kinds: ['application'], jobsDeploymentId: 'dep1' })
+      const q = mount({ queryKey: ['t', 'scope', s.loading], queryFn: fetcher, sovereignId: 'd1', kinds: ['application'], jobsDeploymentId: 'dep1', compliance: true })
       const e = renderHook(() => useK8sEvents('d1', ['application'], heard), { wrapper })
       await advance(0)
       expect(FakeEventSource.instances).toHaveLength(0)
