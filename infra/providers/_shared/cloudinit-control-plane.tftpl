@@ -689,10 +689,15 @@ CILIUMVALUES
             # pack gives its peer list (mesh_peers_json: one item per other
             # region, from the module's network registry). Otherwise no key is
             # set and the layer's defaults keep the mesh off.
+            # NET-132 — authMode cluster: every region's mesh certificates come
+            # from the one shared issuer sovereign-mesh-ca, so each region dials
+            # its peers as its own etcd user remote-<cluster name>, not as the
+            # shared user remote of mode migration. The layer's default stays
+            # migration; it applies only while the mesh is off.
 %{ if replica_region_canonical_label != "" && mesh_peers_json != "" ~}
             CILIUM_MESH_ENABLED: "true"
             CILIUM_MESH_PEERS_JSON: '${mesh_peers_json}'
-            CILIUM_MESH_AUTH_MODE: "migration"
+            CILIUM_MESH_AUTH_MODE: "cluster"
 %{ endif ~}
             # Runtime-substituted from NODE_IP_PLACEHOLDER (see cilium-values).
             CILIUM_K8S_SERVICE_HOST: "NODE_IP_PLACEHOLDER"

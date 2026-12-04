@@ -24,7 +24,9 @@
 #                           shared authority. The chart writes the host alias
 #                           <name>.mesh.cilium.io from ips; an item without ips
 #                           fails the render (templates/clustermesh-proxy-daemonset.yaml).
-#   CILIUM_MESH_AUTH_MODE   migration or cluster. migration until NET-132.
+#   CILIUM_MESH_AUTH_MODE   migration or cluster. First boot sets cluster
+#                           (NET-132); the default migration applies only
+#                           while the mesh is off.
 #
 # Every mesh certificate comes from the cert-manager ClusterIssuer
 # sovereign-mesh-ca (contract: one root per Sovereign, held in OpenBao). The
