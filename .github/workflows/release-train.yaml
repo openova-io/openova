@@ -18,6 +18,10 @@ name: release-train
 #   ready    the deployment is ready (else its cloud-init log is stored sealed and the next step named), and the gate's
 #            region kubeconfigs (set by hand) name it.
 #   gate     foundation-gate.yaml in parent execution.   verdict: the verdict table of main.
+#   publish  (FND-144) the verdict passed for this candidate, its release built, its charts and images verified with the
+#            release key, the packs, the kit and the bill of materials published at the root origin and signed, and
+#            the channel moved last. Every refusal is tools/guards/cmd/release-publish, whose tests (also of this wiring)
+#            are a step of tree-guards; this job only calls it (docs/RUNBOOKS.md section 0.8, item 7).
 # The tools are this workflow's commit (the one cut self-tests); the product is the candidate rc/<id>, whose tree the
 # size gate, pre-flight check 7 (its images) and the nodes requested (its provider module) read.
 # The weekly run fires nothing: it fails when a flight is due (a first-boot file changed since the candidate of the
@@ -523,3 +527,107 @@ jobs:
           cat "$RUNNER_TEMP/verdict.txt"
           { echo "### Verdict after the flight of rc/$CANDIDATE_ID (gate run: ${RESULT:-none})"; echo '```'; cat "$RUNNER_TEMP/verdict.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+
+  publish:
+    name: publish the release, the channel last
+    needs: [cut, verdict]
+    if: ${{ !cancelled() && needs.verdict.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    # The root origin is the registry the provisioner writes into ORIGIN_REGISTRY_HOST of every Sovereign, the one check
+    # SOV-G00 reads; the channel is RELEASE_CHANNEL there.
+    env:
+      CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+      COMMIT: ${{ needs.cut.outputs.commit }}
+      ORIGIN: ghcr.io
+      CHANNEL: stable
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+      - name: The verdict of the records on main passed for this candidate
+        id: verdict
+        run: |
+          set -euo pipefail
+          pip install --quiet pyyaml
+          python3 scripts/acceptance-gate.py verdict --json > "$RUNNER_TEMP/verdict.json"
+          (cd tools/guards && go run ./cmd/release-publish verdict -verdict "$RUNNER_TEMP/verdict.json" -candidate "$CANDIDATE_ID") >> "$GITHUB_OUTPUT"
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+          curl -fsSL -o "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+          tar -xzf "$d/oras.tgz" -C "$d" oras
+          chmod +x "$d/cosign" "$d/oras"
+      - name: Build the release of the candidate
+        env:
+          VERSION: ${{ steps.verdict.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          (cd core/cmd/sovereign-ops && go build -o "$RUNNER_TEMP/bin/sovereign-ops" .)
+          PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$COMMIT" \
+            --version "$VERSION" --channel "$CHANNEL" --out "$RUNNER_TEMP/release"
+      - name: Every chart and image of the release verifies with the release key
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"
+          go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/tools/cosign"
+      - name: Publish the provider packs, the kit and the bill of materials at the root origin
+        id: publish
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish push -release-dir "$RUNNER_TEMP/release" -origin "$ORIGIN" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" >> "$GITHUB_OUTPUT"
+      - name: Sign the bill of materials with the release key and attest
+        if: steps.publish.outputs.sign == 'true'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ steps.publish.outputs.bom-ref }}
+          digest: ${{ steps.publish.outputs.bom }}
+          sbom-source: ${{ steps.publish.outputs.bom-sbom }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Sign the kit with the release key and attest
+        if: steps.publish.outputs.sign == 'true'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ steps.publish.outputs.kit-ref }}
+          digest: ${{ steps.publish.outputs.kit }}
+          sbom-source: ${{ steps.publish.outputs.kit-sbom }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+      - name: Move the channel last
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish channel -release-dir "$RUNNER_TEMP/release" -origin "$ORIGIN" -channel "$CHANNEL" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign"
