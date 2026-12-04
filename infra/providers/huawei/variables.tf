@@ -826,6 +826,13 @@ variable "managed_cluster" {
     condition     = var.managed_cluster == null ? true : alltrue(flatten([for p in values(var.managed_cluster.node_pools) : [for t in p.taints : contains(["NoSchedule", "PreferNoSchedule", "NoExecute"], t.effect)]]))
     error_message = "managed_cluster.node_pools: a taint effect must be NoSchedule, PreferNoSchedule or NoExecute."
   }
+  # NET-325 (ADR-0037 MC7): the public entry's members are the nodes of the
+  # pools labelled catalyst.openova.io/node-role=edge, where the gateway binds
+  # its host ports; without one the entry would have no member.
+  validation {
+    condition     = var.managed_cluster == null ? true : anytrue([for p in values(var.managed_cluster.node_pools) : lookup(p.labels, "catalyst.openova.io/node-role", "") == "edge"])
+    error_message = "managed_cluster.node_pools: at least one pool must carry the label catalyst.openova.io/node-role=edge; its nodes are the members of the public load balancer at host ports 443 and 80."
+  }
 }
 
 # Contract C8 (docs/contracts/c8-seal-provider.md): the input of the seal hook.
