@@ -144,6 +144,15 @@
   {"name": "default-to-billing-engine", "from": {"namespace": "default"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "deny"},
   {"name": "default-to-velero", "from": {"namespace": "default"}, "to": {"namespace": "velero", "service": "velero", "port": 8085}, "expect": "deny"},
   {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
+# PRD-212: model-serving joins ring 2. Like vllm it renders no Service while
+# its back ends are off (the default), so it has no allow row here: its one
+# allowed flow, the meter of model-gateway to each Service of the namespace,
+# is dialed by check PRD-G03 in every region that serves one. Its deny row
+# dials out of it to the API server, which admits every source and which
+# allow-model-serving does not name, and the release's own policy does not
+# select the dial Pod: only allow-model-serving can drop it. The namespace
+# exists once the slot of bp-bge installs it (PRD-208).
+  {"name": "model-serving-to-api", "from": {"namespace": "model-serving"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"},
 # NET-164: ring 3, identity, data and edge helpers. ROWS OF A RING NOT YET
 # ENFORCED: the allow files of these namespaces are in
 # platform/network-policies/chart/templates/allow/, and kit slot 26 lists the

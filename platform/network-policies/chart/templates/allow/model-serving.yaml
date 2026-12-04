@@ -1,0 +1,29 @@
+{{- /*
+model-serving: the servers of the model plane's task back ends, bp-bge (the
+embedding model and the reranker, one Infinity server on 7997) and bp-speech
+(one speaches server on 8000). Both render their workloads only while home
+and enabled are true (false by default), and bp-bge's release creates the
+namespace. Written from the charts, not yet from a measured flow report: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
+In, on 7997 and 8000: the meter of namespace model-gateway, the one caller. Its
+reverse proxy (core/services/model-meter/meter/meter.go line 296) dials the
+url of the back ends embedding, rerank and transcription
+(platform/model-gateway/chart/values.yaml lines 69, 72 and 76, through
+BACKENDS of templates/meter.yaml line 170). It is admitted by the label
+app.kubernetes.io/name model-meter of its pods alone (templates/meter.yaml
+line 138), so the gateway's proxy and the stub beside it stay out. The
+kubelet probes 7997 and 8000 (/health). The function tests of both charts
+dial the server inside the namespace.
+Out: nothing but DNS. The kubelet of the node pulls the model image of an
+oci:// source, not a pod, so no rule names the registry; the hub egress of an
+hf:// source is configured by no slot of the kit, and the change that
+configures it adds its rule.
+*/ -}}
+{{- define "allow.model-serving.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: model-gateway, app.kubernetes.io/name: model-meter}}]
+    toPorts: [{ports: [{port: "7997", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "7997", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}
