@@ -233,6 +233,14 @@ spec:
     platformApi:
       url: http://catalyst-api.catalyst-system.svc.cluster.local:8080
       tokenAudience: ""
+    # BSS-090 — the bus of this region (slot 07, bp-nats-jetstream): the
+    # relay of the engine's event outbox publishes there, with the adapter on
+    # (above). The chart opens its egress to nats-system on 4222 while this
+    # is set, and allow/nats-system.yaml of bp-network-policies admits the
+    # engine's pods. A bus that is down fails no request: the events wait in
+    # the outbox, so no dependsOn on slot 07 is needed.
+    nats:
+      url: nats://nats-jetstream.nats-system.svc.cluster.local:4222
     # #6843 — without this chargeback runs in "dev mode": Mail.Send returns nil,
     # the API answers 200, and the invite link or statement is written to a pod
     # log instead of being delivered. The caller cannot tell that from success.

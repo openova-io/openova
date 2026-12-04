@@ -358,6 +358,23 @@ platformApi:
   # reconfigured to review against a named audience.
   tokenAudience: ""
 
+# ── The platform's bus (BSS-090) ──────────────────────────────────────────
+# The engine's client of NATS JetStream: the relay of its event outbox
+# (internal/bus), which publishes each event written in the transaction of
+# the state change it reports. Empty url (the default) = no bus: no
+# NATS_URL, no connection, no egress to the bus. Set, the Deployment gets
+# NATS_URL (and EVENT_SOURCE chargeback/<sovereignFqdn>) and the egress
+# policy opens the bus of namespace nats-system on 4222; the binary connects
+# only when the adapter is on too. The Sovereign slot (13f) sets the bus of
+# its region, nats://nats-jetstream.nats-system.svc.cluster.local:4222.
+nats:
+  url: ""
+  # Name of a Secret with the key nats.creds, a NATS credentials file,
+  # mounted read-only at /var/run/secrets/nats and named by NATS_CREDS_FILE.
+  # Empty = no credentials: the Sovereign's bus admits its callers by
+  # network policy (platform/network-policies, allow/nats-system.yaml).
+  credsSecret: ""
+
 # ── Sovereign compliance seams (bp-kyverno-policies) ─────────────────────
 # Every workload on a Sovereign is audited by the ClusterPolicies in
 # platform/kyverno-policies/chart/templates/baseline/ and the PolicyReports

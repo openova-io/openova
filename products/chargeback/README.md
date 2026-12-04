@@ -570,6 +570,9 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 | `EINVOICE_SIGNER_PATH` | unset | file holding the PEM signing key — the Secret the chart mounts. RSA, ECDSA or Ed25519; PKCS#8, PKCS#1 or SEC1. Wins over `EINVOICE_SIGNING_KEY`. Named without PASSWORD/TOKEN/KEY/SECRET anywhere in it, per the Sovereign's Kyverno `secret-not-in-env` policy — that match is on a SUBSTRING, so a `_FILE` suffix does not rescue a name containing KEY (`EINVOICE_SIGNING_KEY_FILE` is read as a deprecated alias for one release). With a profile configured and NO key, issuing is refused with a message naming this variable — never a half-signed invoice. The key is never logged, never returned by any endpoint and never archived; what is archived is the document and its SHA-256 hash |
 | `EINVOICE_SIGNING_KEY` | unset | the literal PEM, for a local run where no file is mounted |
 | `EINVOICE_SIGNER_ID` | unset | a NAME for the signing key, recorded on the document so a rotation is traceable. Never key material |
+| `NATS_URL` | unset | the platform's bus (BSS-090). An event is a row of `event_outbox` written in the transaction of the state change it reports; the relay publishes the rows in the order written, with `Nats-Msg-Id` = the row's id (also the CloudEvents id), and marks a row published only after the bus acknowledged it. Connected only when the adapter is on as well; unset or adapter off ⇒ no connection and no relay. A bus that is down fails no request: the events wait in the table. Chart: `nats.url`; the Sovereign slot sets `nats://nats-jetstream.nats-system.svc.cluster.local:4222` |
+| `NATS_CREDS_FILE` | unset | path of a NATS credentials file; the chart mounts the Secret `nats.credsSecret` at `/var/run/secrets/nats/nats.creds`. Unset ⇒ no credentials |
+| `EVENT_SOURCE` | `chargeback` | the CloudEvents `source` of every event the engine sends; the chart sets `chargeback/<sovereignFqdn>` |
 | `LISTEN_ADDR` | `:8080` | |
 
 ## Development

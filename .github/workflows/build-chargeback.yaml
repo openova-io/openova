@@ -81,6 +81,13 @@ jobs:
           cache: npm
           cache-dependency-path: products/chargeback/ui/package-lock.json
 
+      # The Go the engine's go.mod asks for (1.26 since BSS-090), not the
+      # runner's own, for the module tests below.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: products/chargeback/go.mod
+          cache: false
+
       # UI gate: the TypeScript build must be clean and the parser/validator
       # unit tests green BEFORE the image build repeats the same build inside
       # the Containerfile's node stage.

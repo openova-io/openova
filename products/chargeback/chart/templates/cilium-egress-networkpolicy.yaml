@@ -18,6 +18,8 @@ Egress for the chargeback outbound legs (mirrors bp-openova-mcp / bp-agenity
     token and reads its database users at db/creds/ (SEC-300,
     internal/baocreds); OpenBao's namespace admits namespace chargeback
     (bp-plane-isolation).
+  - the bus of namespace nats-system :4222 (gated on nats.url, BSS-090) —
+    the relay of the event outbox (internal/bus).
 
 🛑 DNS IS LOAD-BEARING: a CiliumNetworkPolicy with ANY egress rule flips the
 pod to default-deny egress — without the explicit :53 allow to kube-dns the
@@ -95,6 +97,18 @@ spec:
         - ports:
             - port: "8200"
               protocol: TCP
+    {{- if .Values.nats.url }}
+    # BSS-090 — the bus of the region, NATS on 4222 in namespace nats-system:
+    # the relay of the event outbox (NATS_URL, internal/bus). Only while
+    # nats.url is set; the binary dials it only with the adapter on too.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: nats-system
+      toPorts:
+        - ports:
+            - port: "4222"
+              protocol: TCP
+    {{- end }}
     # DNS — LOAD-BEARING (see header).
     - toEndpoints:
         - matchLabels:

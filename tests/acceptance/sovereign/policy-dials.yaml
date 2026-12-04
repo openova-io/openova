@@ -111,6 +111,14 @@
   {"name": "git-to-object-store", "from": {"namespace": "gitea"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "allow"},
   {"name": "catalyst-api-to-bus", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
   {"name": "gate-to-billing-engine", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "allow"},
+# BSS-090: the relay of the billing engine's event outbox reaches the bus
+# (nats.Connect at products/chargeback/internal/bus/bus.go:105). A dial Pod
+# with the label app.kubernetes.io/name of the engine's pods is admitted by
+# the ingress of allow-nats-system; one with the label of the document
+# renderer of the same namespace is dropped there: the renderer stays off the
+# bus, although allow-chargeback lets every pod of the namespace send to it.
+  {"name": "billing-engine-to-bus", "from": {"namespace": "chargeback", "labels": {"app.kubernetes.io/name": "chargeback"}}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+  {"name": "document-renderer-to-bus", "from": {"namespace": "chargeback", "labels": {"app.kubernetes.io/name": "docrender"}}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "deny"},
   {"name": "llm-gateway-to-cache", "from": {"namespace": "newapi"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "allow"},
   {"name": "dragonfly-to-registry", "from": {"namespace": "dragonfly"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "allow"},
   {"name": "registry-prewarm-to-gateway", "from": {"namespace": "harbor"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "allow"},

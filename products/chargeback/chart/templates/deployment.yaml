@@ -265,6 +265,24 @@ spec:
             - name: PLATFORM_API_BEARER_FILE
               value: /var/run/secrets/platform-api/token
             {{- end }}
+            {{- with .Values.nats.url }}
+            # BSS-090 — the platform's bus: the relay of the event outbox
+            # (internal/bus). The binary connects only when the adapter is on
+            # as well; the egress policy opens the bus while this is set.
+            - name: NATS_URL
+              value: {{ . | quote }}
+            {{- with $.Values.sovereignFqdn }}
+            # The CloudEvents source of every event the engine sends.
+            - name: EVENT_SOURCE
+              value: {{ printf "chargeback/%s" . | quote }}
+            {{- end }}
+            {{- if $.Values.nats.credsSecret }}
+            # A PATH to the mounted credentials file (volume nats-creds), never
+            # the credentials themselves.
+            - name: NATS_CREDS_FILE
+              value: /var/run/secrets/nats/nats.creds
+            {{- end }}
+            {{- end }}
             {{- with .Values.einvoice.profile }}
             # E-invoicing (DESIGN.md §17). Empty = OFF and nothing about
             # issuing changes; naming a profile makes issue build, validate,
@@ -343,6 +361,11 @@ spec:
               mountPath: /var/run/secrets/einvoice
               readOnly: true
             {{- end }}
+            {{- if and .Values.nats.url .Values.nats.credsSecret }}
+            - name: nats-creds
+              mountPath: /var/run/secrets/nats
+              readOnly: true
+            {{- end }}
       volumes:
         # read-only rootfs: the only writable path is a memory-backed /tmp.
         - name: tmp
@@ -378,6 +401,17 @@ spec:
           secret:
             secretName: {{ .Values.einvoice.signingKey.existingSecret }}
             defaultMode: 0400
+        {{- end }}
+        {{- if and .Values.nats.url .Values.nats.credsSecret }}
+        # The NATS credentials file of the bus (BSS-090), read by the client
+        # at every connect; owner-readable only.
+        - name: nats-creds
+          secret:
+            secretName: {{ .Values.nats.credsSecret }}
+            defaultMode: 0400
+            items:
+              - key: nats.creds
+                path: nats.creds
         {{- end }}
         {{- if .Values.platformApi.url }}
         # The bearer for the sovereign-admin API's internal suspend/resume
