@@ -2796,13 +2796,13 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "set -o pipefail && cd tools/guards && go vet ./cmd/release-key-resign && go test -count=1 ./cmd/release-key-resign && out=\"$(NO_COLOR=1 go test -count=1 -run '^(TestListKeepsTheChartsAndImagesOfGhcrOpenova|TestListRefuses|TestVerify|TestUsage)$' -v ./cmd/release-key-resign)\" && test \"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: Test')\" = 4 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: Test(ListRefuses|Verify)/')\" = 20"
+    run: "set -o pipefail && cd tools/guards && go vet ./cmd/release-key-resign && go test -count=1 ./cmd/release-key-resign && out=\"$(NO_COLOR=1 go test -count=1 -run '^(TestListKeepsTheChartsAndImagesOfGhcrOpenova|TestListRefuses|TestVerify|TestUsage|TestLowestVersion|TestListMergesOneAddress|TestOnMain|TestChart|TestWorkflowWiring)$' -v ./cmd/release-key-resign)\" && test \"$(printf '%s\\n' \"$out\" | grep -c '^--- PASS: Test')\" = 9 && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^    --- PASS: Test(ListRefuses|Verify|ListMergesOneAddress|OnMain|Chart)/')\" = 71"
   - id: A2
-    run: "set -o pipefail && f=.github/workflows/release-key-resign.yaml && test \"$(grep -c -x -F '  workflow_dispatch:' \"$f\")\" = 1 && test \"$(grep -c -E '^  (push|pull_request|pull_request_target|merge_group|schedule|workflow_call|workflow_run|repository_dispatch):' \"$f\" | cat)\" = 0 && test \"$(grep -c -x -F '          if [ \"$GITHUB_REF\" != refs/heads/main ]; then' \"$f\")\" = 1 && test \"$(grep -c -x -F '            --version 0.0.0-resign --channel edge --out \"$RUNNER_TEMP/release\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '          (cd tools/guards && go run ./cmd/release-key-resign list -release \"$RUNNER_TEMP/release/release.yaml\") > \"$RUNNER_TEMP/matrix.json\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '      fail-fast: false' \"$f\")\" = 1 && test \"$(grep -c -x -F '      max-parallel: 8' \"$f\")\" = 1 && test \"$(grep -c -x -F '      matrix: ${{ fromJSON(needs.list.outputs.matrix) }}' \"$f\")\" = 1 && test \"$(grep -c -x -F '          if [ \"$got\" != \"$DIGEST\" ]; then' \"$f\")\" = 1 && test \"$(grep -c -x -F '        uses: ./.github/actions/sign-and-attest' \"$f\")\" = 1 && test \"$(grep -c -x -F '          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}' \"$f\")\" = 1 && test \"$(grep -c -x -F '          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}' \"$f\")\" = 1 && test \"$(grep -c -x -F '          go run ./cmd/release-key-resign verify -matrix \"$RUNNER_TEMP/matrix.json\" \\' \"$f\")\" = 1 && python3 scripts/check-builds-sign.py"
+    run: "set -o pipefail && f=.github/workflows/release-key-resign.yaml && test \"$(grep -c -x -F '  workflow_dispatch:' \"$f\")\" = 1 && test \"$(grep -c -E '^  (push|pull_request|pull_request_target|merge_group|schedule|workflow_call|workflow_run|repository_dispatch):' \"$f\" | cat)\" = 0 && test \"$(grep -c -x -F '        run: cd tools/guards && go run ./cmd/release-key-resign on-main -ref \"$GITHUB_REF\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '            --version 0.0.0-resign --channel edge --out \"$RUNNER_TEMP/release\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '          (cd tools/guards && go run ./cmd/release-key-resign list -release \"$RUNNER_TEMP/release/release.yaml\") > \"$RUNNER_TEMP/matrix.json\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '      fail-fast: false' \"$f\")\" = 1 && test \"$(grep -c -x -F '      max-parallel: 8' \"$f\")\" = 1 && test \"$(grep -c -x -F '      matrix: ${{ fromJSON(needs.list.outputs.matrix) }}' \"$f\")\" = 1 && test \"$(grep -c -x -F '        run: cd tools/guards && go run ./cmd/release-key-resign chart -name \"$NAME\" -version \"$VERSION\" -digest \"$DIGEST\" -dest \"$RUNNER_TEMP/chart\" >> \"$GITHUB_OUTPUT\"' \"$f\")\" = 1 && test \"$(grep -c -x -F '        uses: ./.github/actions/sign-and-attest' \"$f\")\" = 1 && test \"$(grep -c -x -F '          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}' \"$f\")\" = 1 && test \"$(grep -c -x -F '          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}' \"$f\")\" = 1 && test \"$(grep -c -x -F '          go run ./cmd/release-key-resign verify -matrix \"$RUNNER_TEMP/matrix.json\" \\' \"$f\")\" = 1 && test \"$(grep -c -x -F '            -key \"$GITHUB_WORKSPACE/keys/release-cosign.pub\" -cosign \"$RUNNER_TEMP/cosign/cosign\"' \"$f\")\" = 1 && python3 scripts/check-builds-sign.py"
   - id: A3
     run: "set -o pipefail && test \"$(grep -c -x -F '        run: cd tools/guards && go test -count=1 ./cmd/release-key-resign' .github/workflows/tree-guards.yaml)\" = 1 && python3 scripts/check-pr-jobs.py count"
   - id: A4
-    run: "set -o pipefail && f=docs/RUNBOOKS.md && test \"$(grep -c -F 'From now until step 6, add no other pull request to the merge queue' \"$f\")\" = 1 && test \"$(grep -c -F '5. Sign again with the new key: start' \"$f\")\" = 1 && test \"$(grep -c -F 'Wait until the run is green and' \"$f\")\" = 1 && test \"$(grep -c -x -F '6. Release the hold.' \"$f\")\" = 1 && test \"$(grep -c -F 'has run green once on' \"$f\")\" = 1 && test \"$(grep -c -x -F '5. Release the hold.' \"$f\" | cat)\" = 0"
+    run: "set -o pipefail && f=docs/RUNBOOKS.md && test \"$(grep -c -F 'From now until step 6, add no other pull request to the merge queue' \"$f\")\" = 1 && test \"$(grep -c -F '5. Sign again with the new key: start' \"$f\")\" = 1 && test \"$(grep -c -F 'Wait until the run is green and' \"$f\")\" = 1 && test \"$(grep -c -F 'a leg that fails twice the same way is not run again' \"$f\")\" = 1 && test \"$(grep -c -x -F '6. Release the hold.' \"$f\")\" = 1 && test \"$(grep -c -F 'has run green once on' \"$f\")\" = 1 && test \"$(grep -c -x -F '5. Release the hold.' \"$f\" | cat)\" = 0"
   rollback: revert
   adr: null
   due: null
@@ -2810,9 +2810,9 @@ packages:
     files: 15
     lines: 950
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: The workflow release-key-resign.yaml starts only by hand and only on main. It builds the bill of materials of the main commit with the release builder into the runner's temporary folder and publishes nothing, keeps every chart and image under ghcr.io/openova-io (one matrix row per digest, at most 256, made by tools/guards/cmd/release-key-resign), signs each digest with the release key through the shared signing action, one leg per digest (a chart's leg pulls the packaged chart and refuses a digest that is not the listed one), and its last job verifies every listed digest against keys/release-cosign.pub and prints verified N of N. The tree guards run the command's tests on every pull request, and the rotation steps of docs/RUNBOOKS.md gain the run.
+  delivers: The workflow release-key-resign.yaml starts only by hand and only on main. It builds the bill of materials of the main commit with the release builder into the runner's temporary folder and publishes nothing, keeps every chart and image under ghcr.io/openova-io (one matrix row per address, at most 256), signs each digest with the release key through the shared signing action, one leg per digest (a chart's leg pulls the packaged chart and refuses a digest that is not the listed one or cannot be read), and its last job verifies every listed digest against keys/release-cosign.pub and prints verified N of N. Every refusal is the Go command tools/guards/cmd/release-key-resign; its tests and a test that reads the workflow's wiring run in the tree guards on every pull request, and the rotation steps of docs/RUNBOOKS.md gain the run.
 - id: FND-070
   title: 'Baseline: one fresh provision of `main` as it stands'
   area: FND
@@ -4450,7 +4450,7 @@ packages:
   size: M
   lane: GATE
   depends_on: []
-  after: [FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, SOV-210, SEC-154, CMP-079]
+  after: [FND-130, FND-132, FND-133, FND-134, FND-155, CLD-087, CLD-089, CLD-091, CLD-093, SOV-210, SOV-212, SEC-154, CMP-079]
   touches:
   - .github/workflows/conformance-local.yaml
   - scripts/local-pack.sh
@@ -11929,25 +11929,40 @@ packages:
   epic: SOV-200
   type: test
   wave: W1a
-  size: S
+  size: M
   lane: RAILS
   depends_on: [SOV-210]
   after: []
-  touches: []
+  touches:
+  - .github/workflows/conformance-local.yaml
+  - tests/hermetic/handover/Makefile
+  - tests/hermetic/handover/handover.sh
+  - tests/hermetic/handover/fixtures/handover-steps.txt
+  - tests/hermetic/handover/fixtures/variables.env
+  - tools/guards/README.md
+  - tools/guards/cmd/handover-stub/**
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "make -C tests/hermetic/handover -n bootstrap > /dev/null 2>&1 && test ! -e tools/guards/cmd/handover-stub; echo $?"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd tools/guards && go vet ./cmd/handover-stub && go test -count=1 ./cmd/handover-stub && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestFinaliseEveryCombination|TestFinaliseRefusesUnknownIDAndUsedToken|TestFinaliseBodyRefusals|TestPurgeIncompleteIs500AndKeepsTheToken|TestCustodyEveryCombination|TestCustodyScansTheStores|TestRoutesUnderTheBase|TestSeedRefuses|TestSignV4MatchesTheAWSExample|TestS3ProbeFailsOnAStoreThatDoesNotRefuse|TestAPIProbeFailsOnAStubThatDoesNotRefuse)$' -v ./cmd/handover-stub | grep -c '^--- PASS: Test')\" && test \"$n\" = 11"
+  - id: A2
+    run: "set -o pipefail && make -C tests/hermetic/handover -n handover > /dev/null && make -C tests/hermetic/handover -n assert > /dev/null && out=\"$(make -C tests/hermetic/handover self-test)\" && c=\"$(printf '%s\\n' \"$out\" | grep -c -x 'self-test: [0-9]* cases, 0 failed')\" && test \"$c\" = 1 && s=\"$(printf '%s\\n' \"$out\" | grep -c -E '^ok[[:space:]]+github.com/openova-io/openova/tools/guards/cmd/handover-stub[[:space:]]')\" && test \"$s\" = 1 && n=\"$(printf '%s\\n' \"$out\" | grep -c -x -F -e 'ok   handover_judge: every combination of result, cutoverComplete, halted, retry step and age of the failure (72 cells) gives its exit code' -e 'ok   handover_judge: one line per step with its result and seconds, and each step of the file the chain lacks as absent' -e 'ok   handover_judge: cutoverComplete with no step is not a completed flip' -e 'ok   assert_plan: a lifecycle check that lists local runs when expected-fail or required and a Go file of the suite, else is not-built; others are left out' -e 'ok   assert_manifest: the manifest the suite gets holds the checks of the area SOV only' -e 'ok   coredns_entry: one server block of the zone parent.test answers each name of the parent with its address' -e 'ok   coredns_entry: a name outside the zone parent.test is refused' -e \"ok   services: the registry, then the parent's API, PowerDNS, mail catcher and S3 store, each under a name of the zone\" -e 'ok   variables.env: nothing but the start route starts the flip (HANDOVER_AUTO false), and its hold is 30 seconds' -e 'ok   handover-steps.txt: the six steps of the flip')\" && test \"$n\" = 10"
+  - id: A3
+    run: "set -o pipefail && h=\"$(grep -c -x -F '        run: make -C tests/hermetic/handover handover' .github/workflows/conformance-local.yaml)\" && test \"$h\" = 1 && a=\"$(grep -c -x -F '        run: make -C tests/hermetic/handover assert' .github/workflows/conformance-local.yaml)\" && test \"$a\" = 1 && v=\"$(yq '.jobs[\"handover-hermetic\"].steps[] | select(.run == \"make -C tests/hermetic/handover assert\") | .if' .github/workflows/conformance-local.yaml)\" && test \"$v\" = \"always() && steps.decide.outputs.run == 'true' && steps.bootstrap.outcome == 'success'\" && b=\"$(yq '.jobs[\"handover-hermetic\"].steps[] | select(.name == \"Bootstrap (fixture parent, then two regions on the reduced kit)\") | .id' .github/workflows/conformance-local.yaml)\" && test \"$b\" = bootstrap && python3 scripts/check-pr-jobs.py count"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Parent API stub, PowerDNS, mail catcher, S3 store; make handover; make assert runs the registered lifecycle checks that list run-in local. No result.json.
+  delivers: 'The fixture parent of the hand-over scenario gains the parent''s API (tools/guards/cmd/handover-stub: POST /api/v1/handover/finalise/{id} and GET /api/v1/deployments/{id}/custody over a folder that stands for the parent''s stores, refusing what the parent refuses), PowerDNS, a mail catcher and an S3 store, each probed at start so that it takes its credential and refuses another; make -C tests/hermetic/handover handover gives the parent''s API the child of the pack, starts the flip by POST /api/v1/sovereign/cutover/start and follows its status to its end, printing each step per region with its result and seconds and each step of the six-step flip the chain lacks as absent; make -C tests/hermetic/handover assert runs the gate suite on the pack with --run-in local and the checks of the area SOV, printing those not built yet; both run in the job handover-hermetic after make bootstrap, and the tree guards run the stub''s tests and the scenario''s self-test on every pull request.'
 - id: SOV-220
   title: The console's step list comes from the status response
   area: SOV
@@ -13252,7 +13267,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CLD-080, CLD-107, SEC-190, SOV-070, SOV-080, SOV-120]
-  after: [SOV-210]
+  after: [SOV-210, SOV-212]
   touches:
   - tests/hermetic/handover/fixtures/**
   resources: []
