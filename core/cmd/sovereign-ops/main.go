@@ -21,9 +21,11 @@ import (
 )
 
 // subcommands is the dispatcher's table. A subcommand is one entry here and
-// one package under internal/.
+// one package under internal/; release-refs is the kit reader of
+// release-build alone, so it lives in that package.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
 	"release-build":    releasebuild.Main,
+	"release-refs":     releasebuild.KitRefs,
 	"seed-repo":        seedrepo.Main,
 	"sovereign-object": sovereignobject.Main,
 }
