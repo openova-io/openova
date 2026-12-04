@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T10:30:07Z` |
+| Last refreshed | `2026-12-04T10:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9277](https://github.com/openova-io/openova/issues/9277) | SEC-249 The mail chart's TLS comes from the host's cert-manager | Other |
 | [#9284](https://github.com/openova-io/openova/issues/9284) | NET-224 API without the tier gate | Other |
 | [#9285](https://github.com/openova-io/openova/issues/9285) | SEC-310 SSH certificate authority | Other |
 | [#9289](https://github.com/openova-io/openova/issues/9289) | AIP-145 Task routes: embeddings, rerank and transcription, with their metering | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9639](https://github.com/openova-io/openova/issues/9639) | FND-065 A workflow started by hand signs every pinned image and chart with the r | Other |
 | [#9642](https://github.com/openova-io/openova/issues/9642) | CLD-171 State in the bucket, encrypted; ProviderConfig cloud | Other |
 | [#9644](https://github.com/openova-io/openova/issues/9644) | CTL-178 Lock stage applications to deny | Other |
+| [#9646](https://github.com/openova-io/openova/issues/9646) | CTL-202 DNS records as a step of the organization-controller | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T10:41 | [#9645](https://github.com/openova-io/openova/pull/9645) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:23 | [#9643](https://github.com/openova-io/openova/pull/9643) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:08 | [#9641](https://github.com/openova-io/openova/pull/9641) | #7087 | docs(ledger): plan update |
 | 2026-12-04T09:30 | [#9638](https://github.com/openova-io/openova/pull/9638) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T02:13 | [#9607](https://github.com/openova-io/openova/pull/9607) | #7087 | docs(ledger): plan update |
 | 2026-12-04T02:51 | [#9606](https://github.com/openova-io/openova/pull/9606) | #9603 | refactor(console): the Networking tabs are kept current by t |
 | 2026-12-04T01:36 | [#9605](https://github.com/openova-io/openova/pull/9605) | #7087 | docs(ledger): plan update |
-| 2026-12-04T01:31 | [#9602](https://github.com/openova-io/openova/pull/9602) | #7087 | docs(ledger): plan update |
 
 ---
 
