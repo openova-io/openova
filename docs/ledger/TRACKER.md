@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T17:15:03Z` |
+| Last refreshed | `2026-12-04T17:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T17:26 | [#9687](https://github.com/openova-io/openova/pull/9687) | #7087 | docs(ledger): plan update |
+| 2026-12-04T17:18 | [#9686](https://github.com/openova-io/openova/pull/9686) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:10 | [#9685](https://github.com/openova-io/openova/pull/9685) | #7087 | docs(ledger): plan update |
 | 2026-12-04T16:33 | [#9683](https://github.com/openova-io/openova/pull/9683) | #7087 | docs(ledger): plan update |
 | 2026-12-04T16:20 | [#9682](https://github.com/openova-io/openova/pull/9682) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T15:40 | [#9640](https://github.com/openova-io/openova/pull/9640) | #9639 | feat(release): a workflow started by hand signs every pinned |
 | 2026-12-04T09:30 | [#9638](https://github.com/openova-io/openova/pull/9638) | #7087 | docs(ledger): plan update |
 | 2026-12-04T09:16 | [#9637](https://github.com/openova-io/openova/pull/9637) | #7087 | docs(ledger): plan update |
-| 2026-12-04T08:48 | [#9636](https://github.com/openova-io/openova/pull/9636) | #7087 | docs(ledger): plan update |
-| 2026-12-04T08:22 | [#9633](https://github.com/openova-io/openova/pull/9633) | #7087 | docs(ledger): plan update |
 
 ---
 
