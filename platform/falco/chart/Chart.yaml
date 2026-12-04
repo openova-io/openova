@@ -20,18 +20,19 @@ description: |
   bp-opensearch.
 type: application
 version: 1.0.3
-appVersion: "0.43.1"
+appVersion: "0.45.2"
 keywords: [catalyst, blueprint, falco, security, runtime, ebpf, threat-detection]
 maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
 
-# Pinned to falcosecurity/falco 8.0.2 (appVersion 0.43.1) — current stable
-# on 2026-04-29. Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the
-# version is operator-bumpable via PR + Blueprint release.
+# Pinned to falcosecurity/falco 9.2.2 (appVersion 0.45.2) — the newest
+# release on 2026-12-05, published 2026-10-30 (CMP-098). Per
+# docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the version is
+# operator-bumpable via PR + Blueprint release.
 dependencies:
   - name: falco
-    version: "8.0.2"
+    version: "9.2.2"
     repository: "https://falcosecurity.github.io/charts"
 
 annotations:

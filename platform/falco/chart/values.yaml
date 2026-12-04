@@ -9,7 +9,7 @@
 catalystBlueprint:
   upstream:
     chart: falco
-    version: "8.0.2"
+    version: "9.2.2"
     repo: "https://falcosecurity.github.io/charts"
 
 # ─── Upstream chart values (subchart key: falco) ─────────────────────────
@@ -26,7 +26,7 @@ falco:
   image:
     registry: harbor.openova.io
     repository: proxy-dockerhub/falcosecurity/falco
-    tag: "0.43.1"
+    tag: "0.45.2"
     pullPolicy: IfNotPresent
 
   # falcoctl — the artifact-install initContainer + artifact-follow sidecar
@@ -127,7 +127,8 @@ falco:
     webui:
       enabled: false
 
-  # Service — ClusterIP, port 8765 for gRPC events / health.
+  # Service — ClusterIP, port 9765 of the k8saudit webhook. The sensor has
+  # no gRPC server or output since 0.44 (dropped upstream).
   services:
     - name: k8saudit-webhook
       ports:
