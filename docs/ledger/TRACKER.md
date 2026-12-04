@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T21:15:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T21:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T21:29 | [#9699](https://github.com/openova-io/openova/pull/9699) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
 | 2026-12-04T19:55 | [#9694](https://github.com/openova-io/openova/pull/9694) | #7087 | docs(ledger): plan update |
 | 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
@@ -323,6 +324,7 @@ flowchart LR
 | 2026-12-04T15:44 | [#9678](https://github.com/openova-io/openova/pull/9678) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:39 | [#9677](https://github.com/openova-io/openova/pull/9677) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:12 | [#9674](https://github.com/openova-io/openova/pull/9674) | #7087 | docs(ledger): plan update |
+| 2026-12-04T21:29 | [#9673](https://github.com/openova-io/openova/pull/9673) | #9652 | fix(test): the API's handler and lifecycle tests finish far  |
 | 2026-12-04T14:19 | [#9671](https://github.com/openova-io/openova/pull/9671) | #7087 | docs(ledger): plan update |
 | 2026-12-04T14:14 | [#9670](https://github.com/openova-io/openova/pull/9670) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:20 | [#9668](https://github.com/openova-io/openova/pull/9668) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T12:09 | [#9657](https://github.com/openova-io/openova/pull/9657) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:59 | [#9656](https://github.com/openova-io/openova/pull/9656) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:48 | [#9654](https://github.com/openova-io/openova/pull/9654) | #7087 | docs(ledger): plan update |
-| 2026-12-04T18:45 | [#9652](https://github.com/openova-io/openova/pull/9652) | #4459 | refactor(dns): the records of an Organization are one step o |
-| 2026-12-04T11:12 | [#9649](https://github.com/openova-io/openova/pull/9649) | #7087 | docs(ledger): plan update |
 
 ---
 
