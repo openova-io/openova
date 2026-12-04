@@ -76,17 +76,32 @@ spec:
   runtimeConfigRef:
     name: provider-opentofu
 ---
-# DeploymentRuntimeConfig — grants the provider-opentofu controller the
-# cloud credentials it needs to run `tofu` against the real cloud APIs.
+# DeploymentRuntimeConfig of the provider-opentofu controller pod.
 #
-# The same `cloud-credentials` Secret (namespace flux-system) that
-# provider-hcloud's ProviderConfig consumes is mounted here as env on the
-# CONTROLLER pod. NOTE: the live per-Workspace cloud auth is set by the
-# opentofu-cloud-adoption Composition's spec.forProvider.env[] (HW_*/
-# HCLOUD_*) — see provider-config-opentofu.yaml header — not by this
-# controller env. The cloud-init Tofu module plants the Secret with keys:
-#   hcloud-token        (Hetzner)
-#   huawei-ak / huawei-sk / huawei-project-id / huawei-region (Huawei HCS)
+# CLD-171: the pod no longer takes the Secret cloud-credentials as environment.
+# That envFrom read nothing: it named cloud-credentials in the pod's own
+# namespace crossplane-system, and nothing writes a Secret of that name there
+# (the packs plant it in flux-system only, with no copy), and its keys
+# (hcloud-token, huawei-ak, ...) are names no OpenTofu provider reads. The
+# adoption Workspaces get their cloud auth from the Composition's
+# spec.forProvider.env (HW_* and HCLOUD_TOKEN from flux-system/cloud-credentials,
+# platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml).
+# The credential of the namespaced Workspaces joins the ClusterProviderConfig
+# cloud as a mounted file in SEC-229.
+#
+# CLD-171: the state protection of contract C6. TF_ENCRYPTION is set here once,
+# so no Workspace can opt out: every state and plan the pod writes is encrypted
+# with a data key of the transit key tofu-state of the Sovereign's OpenBao (key
+# provider openbao, the form of spike CLD-050 experiment E3; the block name
+# key_provider.openbao.sovereign is the key under which the state's meta holds
+# the wrapped data key, so it is fixed for good, and the offline drill uses the
+# same name). The token is a file, re-minted every 15 minutes by External
+# Secrets (../../base/tofu-state-token.yaml). While the file is absent or its
+# token is refused, every tofu run fails and writes nothing; the next run after
+# the file appears succeeds with no hand step. The state of the Workspaces of
+# the ClusterProviderConfig cloud is in the bucket; the bucket's key pair is the
+# copy of the Secret object-storage in this namespace (register entry
+# state-backend-bucket).
 apiVersion: pkg.crossplane.io/v1beta1
 kind: DeploymentRuntimeConfig
 metadata:
@@ -110,13 +125,54 @@ spec:
               args:
                 - --max-reconcile-rate=2
                 - --timeout=20m
-              # Cloud creds surfaced as env vars the inline tofu modules
-              # reference via `var`/`TF_VAR_*`. Optional so a Hetzner-only
-              # Sovereign (no huawei-* keys) still starts the controller.
-              envFrom:
-                - secretRef:
-                    name: cloud-credentials
-                    optional: true
+              # The state encryption (see the header of this document). An
+              # unencrypted state is still READ, through the fallback method
+              # adoption, and its next write is encrypted: the adoption
+              # Workspaces hold their state unencrypted in the kubernetes back
+              # end. The fallback never writes: a module that names the
+              # unencrypted method as its own state method still writes
+              # ciphertext, because this configuration's state block takes
+              # precedence. Not enforced: OpenTofu refuses an unencrypted
+              # fallback beside enforced.
+              # The bucket's key pair of the s3 back end of the ClusterProviderConfig
+              # cloud: the copy of flux-system/object-storage in this namespace,
+              # written by the reflector only. Not optional: without it the pod
+              # waits until the copy exists, rather than starting without a key.
+              env:
+                - name: TF_ENCRYPTION
+                  value: |
+                    key_provider "openbao" "sovereign" {
+                      address  = "http://openbao.openbao.svc.cluster.local:8200"
+                      token    = trimspace(file("/var/run/secrets/openova/tofu-state/token"))
+                      key_name = "tofu-state"
+                    }
+                    method "aes_gcm" "sovereign" {
+                      keys = key_provider.openbao.sovereign
+                    }
+                    # SOV-450 deletes this fallback with the adoption path and sets enforced.
+                    method "unencrypted" "adoption" {}
+                    state {
+                      method = method.aes_gcm.sovereign
+                      fallback {
+                        method = method.unencrypted.adoption
+                      }
+                    }
+                    plan {
+                      method = method.aes_gcm.sovereign
+                      fallback {
+                        method = method.unencrypted.adoption
+                      }
+                    }
+                - name: AWS_ACCESS_KEY_ID
+                  valueFrom:
+                    secretKeyRef:
+                      name: object-storage
+                      key: access-key
+                - name: AWS_SECRET_ACCESS_KEY
+                  valueFrom:
+                    secretKeyRef:
+                      name: object-storage
+                      key: secret-key
               # SOV-342: the OpenTofu CLI configuration (the ProviderConfig default
               # copies /etc/opentofu/cli/.tofurc into each Workspace's folder) and the
               # pull credential it names (/etc/opentofu/oci/config.json): providers
@@ -128,6 +184,10 @@ spec:
                   readOnly: true
                 - name: opentofu-pull-credential
                   mountPath: /etc/opentofu/oci
+                  readOnly: true
+                # CLD-171: the OpenBao token of TF_ENCRYPTION, the file token.
+                - name: tofu-state-token
+                  mountPath: /var/run/secrets/openova/tofu-state
                   readOnly: true
               # #4739: resources.requests are MANDATORY. The host-ns Kyverno
               # `resource-requests` + `resource-limits` Enforce policies DENY any
@@ -220,3 +280,11 @@ spec:
                 items:
                   - key: .dockerconfigjson
                     path: config.json
+            # CLD-171: written by External Secrets only (register entry
+            # tofu-state-token). optional: the pod starts before the first token
+            # exists; the kubelet writes the file once the Secret exists, and
+            # until then every tofu run fails on the missing file.
+            - name: tofu-state-token
+              secret:
+                secretName: tofu-state-token
+                optional: true

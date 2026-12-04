@@ -180,14 +180,16 @@ func oldBootstrapSecrets() []liveSecret {
 
 // upgradedBootstrapSecrets are those Secrets as the upgrade must leave them:
 // every type and value as first boot wrote it, and on flux-system/object-storage
-// the four reflector annotations that keep its one copy openbao/object-storage
+// the four reflector annotations that keep its two copies: openbao/object-storage
 // for the OpenBao snapshot backup and its restore drill (SEC-181, register
-// entry openbao-snapshot-bucket). The first boot before SEC-181 wrote none.
+// entry openbao-snapshot-bucket) and crossplane-system/object-storage for the
+// state back end of the provider pod (CLD-171, register entry
+// state-backend-bucket). The first boot before SEC-181 wrote none.
 func upgradedBootstrapSecrets() []liveSecret {
 	out := oldBootstrapSecrets()
 	for i := range out {
 		if out[i].id() == "flux-system/object-storage" {
-			out[i].annotations = reflection("openbao")
+			out[i].annotations = reflection("openbao,crossplane-system")
 		}
 	}
 	return out

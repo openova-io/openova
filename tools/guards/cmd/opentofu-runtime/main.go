@@ -14,10 +14,20 @@
 //	cpu       limits.cpu below N x peakMilli() / maxStretch
 //	memory    limits.memory below the resident provider + N x one plan
 //	read      the runtime config or its container is not found
+//	environment  the container takes environment from a Secret or ConfigMap
+//	          (envFrom): CLD-171 removed the one it had, cloud-credentials,
+//	          which read nothing (no such Secret in its namespace)
+//	encryption   no single TF_ENCRYPTION env of the container as a literal
+//	          block (CLD-171, contract C6: state and plan encrypted, set once
+//	          for the whole pod), or its token is not read with file() from
+//	          the key token of a volume of the Secret tokenSecret; what that
+//	          configuration does is held by encryption_test.go, which runs
+//	          OpenTofu against a stand-in OpenBao
 //
 // Known limits: it reads a subset of YAML as text (block mappings and
-// sequences, plain or double-quoted scalars, one literal block scalar; comment
-// and blank lines are dropped). It runs the script with the host's sh and awk,
+// sequences, plain or double-quoted scalars, literal block scalars; comment
+// and blank lines are dropped, except in the value of TF_ENCRYPTION, which is
+// read as written). It runs the script with the host's sh and awk,
 // not the image's busybox. Whether the throttling and the queue fall with these
 // settings only the Sovereign can show.
 package main
@@ -31,6 +41,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -143,17 +154,95 @@ func scalar(ls []line, k string) string {
 type settings struct {
 	args                                  []string
 	cpu, memory, handler, command, script string
+	envFrom                               bool              // the container takes envFrom
+	encryptionEnvs                        int               // TF_ENCRYPTION entries of its env
+	encryption                            string            // the literal value of TF_ENCRYPTION, as written
+	mounts                                map[string]string // volumeMounts: mountPath => volume name
+	secretVolumes                         map[string]string // volumes of a Secret: volume name => secretName
+}
+
+// The state encryption of the pod (CLD-171): the env that holds the
+// configuration, and the Secret and key whose file holds the OpenBao token.
+const (
+	encryptionEnv = "TF_ENCRYPTION"
+	tokenSecret   = "tofu-state-token"
+	tokenKey      = "token"
+)
+
+// tokenFile is the file the key provider reads its token from.
+var tokenFile = regexp.MustCompile(`(?m)^\s*token\s*=.*\bfile\("([^"]+)"\)`)
+
+// elements are the entries of a block sequence, each with its lines; the
+// `- ` is taken off the first and it is indented as the lines below it.
+func elements(ls []line) [][]line {
+	var out [][]line
+	if len(ls) == 0 {
+		return nil
+	}
+	for i, l := range ls {
+		if l.ind == ls[0].ind && strings.HasPrefix(l.text, "- ") {
+			out = append(out, append([]line{{l.ind + 2, strings.TrimPrefix(l.text, "- ")}}, under(ls, i)...))
+		}
+	}
+	return out
+}
+
+// literalEnv is the value of the env entry name of doc when it is a literal
+// block scalar (`value: |`), read from the raw text: comment lines inside it
+// stay, the indentation of the block is taken off, trailing blank lines are
+// clipped. ok is false when no entry has that name or its value is not a
+// literal block.
+func literalEnv(doc, name string) (string, bool) {
+	ls := strings.Split(doc, "\n")
+	for i := 0; i+1 < len(ls); i++ {
+		if strings.TrimSpace(ls[i]) != "- name: "+name {
+			continue
+		}
+		head := ls[i+1]
+		if strings.TrimSpace(head) != "value: |" {
+			return "", false
+		}
+		ind := len(head) - len(strings.TrimLeft(head, " "))
+		var body []string
+		left := math.MaxInt
+		for _, b := range ls[i+2:] {
+			if strings.TrimSpace(b) == "" {
+				body = append(body, "")
+				continue
+			}
+			bi := len(b) - len(strings.TrimLeft(b, " "))
+			if bi <= ind {
+				break
+			}
+			left = min(left, bi)
+			body = append(body, b)
+		}
+		for len(body) > 0 && body[len(body)-1] == "" {
+			body = body[:len(body)-1]
+		}
+		var out strings.Builder
+		for _, b := range body {
+			if b != "" {
+				b = b[left:]
+			}
+			out.WriteString(b + "\n")
+		}
+		return out.String(), out.Len() > 0
+	}
+	return "", false
 }
 
 func read(text string) (settings, []string) {
 	var s settings
 	var drc []line
+	var raw string
 	for _, doc := range strings.Split(text, "\n---\n") {
 		if ls := linesOf(doc); entry(ls, "kind: DeploymentRuntimeConfig") >= 0 && scalar(path(ls, "metadata"), "name") == "provider-opentofu" {
-			drc = ls
+			drc, raw = ls, doc
 		}
 	}
-	cs := path(drc, "spec", "deploymentTemplate", "spec", "template", "spec", "containers")
+	pod := path(drc, "spec", "deploymentTemplate", "spec", "template", "spec")
+	cs := path(pod, "containers")
 	c := under(cs, entry(cs, "- name: package-runtime"))
 	if len(c) == 0 {
 		return s, []string{"read: no container package-runtime of a DeploymentRuntimeConfig provider-opentofu in " + manifest}
@@ -184,6 +273,22 @@ func read(text string) (settings, []string) {
 		}
 	}
 	s.command = strings.Join(words, " ")
+	s.envFrom = entry(c, "envFrom") >= 0
+	for _, it := range items(path(c, "env")) {
+		if it == "name: "+encryptionEnv {
+			s.encryptionEnvs++
+		}
+	}
+	s.encryption, _ = literalEnv(raw, encryptionEnv)
+	s.mounts, s.secretVolumes = map[string]string{}, map[string]string{}
+	for _, m := range elements(path(c, "volumeMounts")) {
+		s.mounts[scalar(m, "mountPath")] = scalar(m, "name")
+	}
+	for _, v := range elements(path(pod, "volumes")) {
+		if n := scalar(path(v, "secret"), "secretName"); n != "" {
+			s.secretVolumes[scalar(v, "name")] = n
+		}
+	}
 	return s, nil
 }
 
@@ -274,7 +379,7 @@ func check(s settings) []string {
 	if v, ok := quantity(s.memory, []string{"Ki", "Mi", "Gi"}, 1, 1024, 1024*1024); !ok || v < need {
 		out = append(out, fmt.Sprintf("memory: limits.memory %q (Ki, Mi or Gi); %d workers need at least %.0f MiB", s.memory, n, need/1024))
 	}
-	return out
+	return append(out, checkEncryption(s)...)
 }
 
 func checkProbe(s settings, timeout time.Duration) []string {
@@ -325,7 +430,7 @@ func run(root string, stdout io.Writer) int {
 	if len(findings) > 0 {
 		return 1
 	}
-	_, _ = fmt.Fprintf(stdout, "opentofu-runtime: PASS %s: %s, limits cpu %s memory %s, the liveness probe ends a held reconcile\n", manifest, strings.Join(s.args, " "), s.cpu, s.memory)
+	_, _ = fmt.Fprintf(stdout, "opentofu-runtime: PASS %s: %s, limits cpu %s memory %s, the liveness probe ends a held reconcile, %s reads its token from Secret %s\n", manifest, strings.Join(s.args, " "), s.cpu, s.memory, encryptionEnv, tokenSecret)
 	return 0
 }
 
@@ -335,4 +440,27 @@ func main() {
 		wd = "."
 	}
 	os.Exit(run(filepath.Join(wd, "..", ".."), os.Stdout))
+}
+
+// checkEncryption holds the wiring of the state encryption: no environment
+// from an object, one TF_ENCRYPTION as written, and its token read from the
+// key token of a volume of the Secret tokenSecret.
+func checkEncryption(s settings) []string {
+	var out []string
+	if s.envFrom {
+		out = append(out, "environment: container package-runtime takes envFrom; the pod reads no Secret or ConfigMap as environment (CLD-171 removed cloud-credentials, which named no object of its namespace)")
+	}
+	if s.encryptionEnvs != 1 || s.encryption == "" {
+		return append(out, fmt.Sprintf("encryption: %d env entries %s, literal block %t; one literal block is needed, set once for every Workspace of the pod", s.encryptionEnvs, encryptionEnv, s.encryption != ""))
+	}
+	files := tokenFile.FindAllStringSubmatch(s.encryption, -1)
+	if len(files) != 1 {
+		return append(out, fmt.Sprintf("encryption: %s reads its token from %d files with file(); one is needed", encryptionEnv, len(files)))
+	}
+	p := files[0][1]
+	cut := strings.LastIndex(p, "/")
+	if cut <= 0 || p[cut+1:] != tokenKey || s.secretVolumes[s.mounts[p[:cut]]] != tokenSecret {
+		out = append(out, fmt.Sprintf("encryption: %s reads its token from %q, which is not the key %s of a volume of the Secret %s mounted at its folder", encryptionEnv, p, tokenKey, tokenSecret))
+	}
+	return out
 }
