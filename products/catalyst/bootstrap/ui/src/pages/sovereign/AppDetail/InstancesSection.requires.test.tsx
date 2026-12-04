@@ -133,7 +133,15 @@ async function fillRequired() {
   fireEvent.change(await screen.findByTestId('input-instance-name'), { target: { value: 'probe-1' } })
   const orgSel = (await screen.findByTestId('select-instance-org')) as HTMLSelectElement
   await waitFor(() => expect(orgSel.querySelector('option[value="acme"]')).toBeTruthy())
-  fireEvent.change(orgSel, { target: { value: 'acme' } })
+  // Choose Acme the way a browser can: a <select> fires `change` only when the
+  // selection changes. With one Organization the dialog has usually chosen it
+  // already (#5823), and a change event for the Org already chosen runs the
+  // handler that clears the Environment. When that clear lands in the same
+  // React batch as the dialog's own choice of the one Environment, the choice
+  // is lost for good: the effect that makes it does not run again, because
+  // neither of its inputs changed between the two renders, and Create stays
+  // disabled.
+  if (orgSel.value !== 'acme') fireEvent.change(orgSel, { target: { value: 'acme' } })
 }
 
 const OBJECTS: Requirement = { capability: 'object-storage', contract: 'v1', alias: 'objects', optional: true }
