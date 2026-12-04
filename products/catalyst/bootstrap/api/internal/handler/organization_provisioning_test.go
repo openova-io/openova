@@ -129,6 +129,9 @@ func (f *fakeTenantEmitter) EmitOrganizationDeleted(_ context.Context, r store.O
 
 func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeKCClients, *fakeTenantEmitter, *store.TenantRegistry) {
 	t.Helper()
+	// Every Organization this Handler creates resolves the Sovereign console record
+	// (resolveSovereignConsoleIPv4) and takes TestMain's answer, no such host.
+	askSeam(t, seamConsoleLookup)
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {
@@ -1651,6 +1654,9 @@ var _ = readAll
 // ready) plus a primary OTECHFQDN — exercising the full #828 path.
 func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeKCClients, *fakeTenantEmitter, *store.TenantRegistry) {
 	t.Helper()
+	// Every Organization this Handler creates resolves the Sovereign console record
+	// (resolveSovereignConsoleIPv4) and takes TestMain's answer, no such host.
+	askSeam(t, seamConsoleLookup)
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {

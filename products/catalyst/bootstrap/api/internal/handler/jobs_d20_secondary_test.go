@@ -106,6 +106,48 @@ func newK8sCacheWithClusters(t *testing.T, clients map[string]*dynamicfake.FakeD
 	if err != nil {
 		t.Fatalf("NewFactory: %v", err)
 	}
+	// A cluster added from a kubeconfig (one the handler landed) has a rest.Config;
+	// for it AddCluster probed the discovery of the kubeconfig's server for every
+	// Optional kind of this registry, 3 s for each GroupVersion that does not answer.
+	// Such a test takes newK8sCacheForUnreachableClusters; here it fails, named.
+	t.Cleanup(func() {
+		for _, id := range f.Clusters() {
+			if _, err := f.RestConfigFor(id); err == nil {
+				t.Errorf("newK8sCacheWithClusters: cluster %q was added from its kubeconfig, so AddCluster probed the discovery of its server for every Optional kind; a test that lands a kubeconfig takes newK8sCacheForUnreachableClusters", id)
+			}
+		}
+	})
+	return f
+}
+
+// newK8sCacheForUnreachableClusters is the Factory of a test that lands a
+// peer-region kubeconfig through the handler, whose AddCluster then builds a
+// client for the kubeconfig's server: an address (212.72.24.35, 10.179.1.131)
+// no test can reach. AddCluster probes the discovery of each Optional kind's
+// GroupVersion first and waits optionalGVProbeTimeout (3s) for each one that
+// does not answer: 27s per landed kubeconfig for the nine GroupVersions of
+// DefaultKinds, about 290s of the package's 670s (4 December 2026). These tests
+// are about the file, the server rewrite and the registration, never an
+// Optional kind, so the registry holds every default kind but the Optional
+// ones: AddCluster registers the cluster the same way and probes nothing.
+func newK8sCacheForUnreachableClusters(t *testing.T) *k8scache.Factory {
+	t.Helper()
+	reg := k8scache.NewRegistry()
+	for _, k := range k8scache.DefaultKinds {
+		if k.Optional {
+			continue
+		}
+		if err := reg.Add(k); err != nil {
+			t.Fatalf("registry: %v", err)
+		}
+	}
+	f, err := k8scache.NewFactory(k8scache.Config{
+		Logger:   slog.New(slog.NewJSONHandler(io.Discard, nil)),
+		Registry: reg,
+	})
+	if err != nil {
+		t.Fatalf("NewFactory: %v", err)
+	}
 	return f
 }
 
