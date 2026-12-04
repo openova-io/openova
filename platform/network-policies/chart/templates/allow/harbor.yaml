@@ -1,0 +1,98 @@
+{{- /*
+harbor: bp-harbor (kit slot 19). Harbor's nginx, core, portal, jobservice and
+registryctl on 8080, the registry on 5000, its Redis on 6379, the metrics of
+the proxy-cache integrity check on 9090, the database harbor-pg of CNPG
+(5432, status 8000), the sign-on configurator and the Jobs of the chart (the
+seed and birth Jobs of the admin password, the registry projects, the pull
+robot, the database Secret sync), and, in a follower region, the prewarm Job
+of the self-sovereign cutover. Written from the charts, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the gateway serves registry.<sovereign FQDN> and its alias host
+(templates/httproute.yaml of the chart, Service harbor:80 to nginx 8080)
+through the reserved ingress identity, the gateway's own node and the other
+nodes, the entities of the namespace's former gateway rule of
+bp-plane-isolation; after the cutover every pull of the region comes this way
+(containerd of the nodes from step registry-pivot, the source controller of
+Flux from step helmrepository-patches, catalyst-api from step
+catalyst-api-env-patch, the Crossplane package manager from step
+crossplane-provider-pivot, the step pushes of harbor-prewarm); on 8080 the
+callers of harbor-core.harbor.svc, the cutover Jobs of namespace catalyst
+(HARBOR_INTERNAL_URL) (steps harbor-projects, harbor-prewarm and
+crossplane-provider-pivot, the day-two reconciler); the CNPG operator reads
+the status of harbor-pg on 8000; under two regions the Harbor pods of the
+peer region reach this region's Redis on 6379 (harbor-redis-mesh,
+templates/redis-mesh-service.yaml, crossRegion of slot 19); the kubelet
+probes 8080, 5000, 6379, 9090 and 8000.
+Out: the blobs of the registry in the object storage of the region, the
+s3-endpoint of the Secret object-storage (harbor.persistence.imageChartStorage
+of slot 19), .Values.objectStorageEndpoint; the upstream of the two
+pull-through projects, xpkg.upbound.io (proxy-xpkg, created by the cutover's
+step harbor-projects) and the origin registry of the vulnerability database,
+.Values.originRegistry (registryProjects.origin of slot 19); in a follower
+region, the prewarm Job that step harbor-prewarm of the cutover stamps into
+this namespace (secondaryRegions.secondaryHarborNamespace of
+bp-self-sovereign-cutover, templates/secondary-harbor-prewarm-script-configmap.yaml)
+copies the openova-io images and charts from ghcr.io (UPSTREAM_PREFIX, from
+helmRepositories.upstreamPrefix; its blobs from
+pkg-containers.githubusercontent.com), first downloading skopeo, which its
+image lacks, from skopeo.url (a GitHub release on github.com, which answers
+with a redirect to release-assets.githubusercontent.com), and pushes them to
+registry.<sovereignFQDN>, which that step pins to the region's own Gateway,
+so by its DNS name and through the in-cluster gateway on 443; the database
+shared-pg-mesh-rw of namespace shared-data when SOVEREIGN_HARBOR_PG_HOST
+names it, and the peer region's Redis on 6379, both by the key
+io.cilium.k8s.policy.cluster because they may run in the peer region; the
+S3 gateway of SeaweedFS on 8333, where the s3-endpoint names it (the object
+store of the local provider, infra/providers/local/main.tf); the sign-on
+endpoints of auth.<sovereignFQDN>
+(OIDC_ENDPOINT of the core) by its DNS name and through the in-cluster
+gateway on 443; OpenBao on 8200 (the seed and birth Jobs); the API server
+(the Jobs, the configurator, the integrity CronJob, the CNPG instances).
+Left denied: the other upstream registries of the kit (docker.io, quay.io,
+registry.k8s.io, gcr.io, public.ecr.aws): their projects are hosted and
+filled by the cutover's copy of the primary region, which runs in namespace
+catalyst; the follower's copy takes the openova-io artifacts of ghcr.io only.
+catalyst-api of namespace catalyst-system and Keycloak of namespace keycloak,
+which the former entries named and no line of the tree dials (the sign-on of
+Harbor uses auth.<sovereignFQDN>).
+*/ -}}
+{{- define "allow.harbor.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "5000", protocol: TCP}, {port: "6379", protocol: TCP}, {port: "9090", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
+  {{- include "network-policies.urlEgress" .Values.originRegistry | nindent 2 }}
+  - toFQDNs: [{matchName: "xpkg.upbound.io"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toFQDNs: [{matchName: "github.com"}, {matchName: "release-assets.githubusercontent.com"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}, {matchName: {{ printf "registry.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

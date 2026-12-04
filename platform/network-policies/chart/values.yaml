@@ -32,6 +32,33 @@ registryHost: ""
 # The Sovereign's FQDN (SOVEREIGN_FQDN), without a scheme. An allow file
 # names auth.<sovereignFQDN> for the pods of its namespace that call the
 # sign-on endpoints of the realm themselves, on port 443
-# (templates/allow/grafana.yaml: Grafana's token and userinfo requests).
+# (templates/allow/grafana.yaml: Grafana's token and userinfo requests; the
+# allow files of gitea, harbor, newapi and powerdns-admin: their OIDC
+# discovery and token requests), and registry.<sovereignFQDN>, the local
+# registry the self-sovereign cutover points pods at (the allow files of
+# dragonfly, the seed peers, and harbor, the prewarm Job of a follower
+# region), each with the entities ingress, host and remote-node on 443.
 # Empty (the default): no allow file names it.
 sovereignFQDN: ""
+
+# The endpoint of this region's object storage, a URL (the key s3-endpoint of
+# the Secret object-storage, the key slots 19 and 34 read; kit slot 26 reads
+# it with an optional valuesFrom). The allow files of harbor (the
+# registry's blobs) and velero (the backups) name its host, and the names
+# directly under it, on the URL's port (templates/allow/_helpers.tpl,
+# network-policies.urlEgress). Empty (the default): no allow file names it.
+objectStorageEndpoint: ""
+
+# The registry the vulnerability-database project of this region's Harbor
+# pulls through from, a URL (ORIGIN_REGISTRY_SCHEME and ORIGIN_REGISTRY_HOST
+# of contract C5; slot 19 creates the project from the same keys). The allow
+# file of harbor names its host on the URL's port. Empty, or a URL without a
+# host (the slot's value while ORIGIN_REGISTRY_HOST is empty): no rule.
+originRegistry: ""
+
+# The registry the Dragonfly seed peers fetch from (registryMirror of slot 06)
+# when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets one, a URL. The allow file of
+# dragonfly names its host on the URL's port, beside the default of slot 06
+# (ghcr.io and the host of its blobs), which it names always. Empty: no rule
+# beside the default.
+dragonflyUpstreamRegistry: ""

@@ -1,0 +1,61 @@
+{{- /*
+newapi: bp-newapi (kit slot 80). NewAPI on 3000 (and the bridge port 8080 of
+its route), its database of CNPG (5432, status 8000) and the Jobs of the chart
+(the admin seed and promotion, the DSN sync, the readiness gate of the
+ExternalSecret webhook). Written from the charts, not yet from a measured flow
+report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md). The chart keeps its own policies
+on the NewAPI pods (templates/networkpolicy.yaml,
+cilium-ingress-networkpolicy.yaml, crossregion-netpol.yaml), and so their
+egress to the model providers on 443, which a channel names at run time and
+no value of the tree holds; this file admits what every pod of the namespace
+needs.
+In, on 3000 and 8080: the gateway serves newapi.<sovereign FQDN>
+(templates/httproute.yaml of the chart, the Service on 3000 and the bridge
+on 8080) through the reserved ingress identity, the gateway's own node and
+the other nodes; on 3000, catalyst-api of namespace catalyst-system calls
+the admin API (CATALYST_NEWAPI_ADDR, newapi-bp-newapi.newapi.svc:3000), of either region under two regions, where
+the one NewAPI runs in the primary region (crossRegion of slot 80), so by the
+key io.cilium.k8s.policy.cluster. The CNPG operator reads the status of the
+database on 8000; the kubelet probes 3000 and 8000.
+Out: Valkey of namespace valkey on 6379 (REDIS_CONN_STRING); the bus,
+nats-jetstream.nats-system.svc:4222 (the metering of usage); vLLM of
+namespace vllm on 8000 (the channel vllm); the sign-on endpoints of
+auth.<sovereignFQDN> by its DNS name and through the
+in-cluster gateway on 443 (the OIDC endpoints of the admin seed); the
+ExternalSecret webhook of namespace external-secrets-system on its pod port
+10250 (the readiness gate, external-secrets-webhook.external-secrets-system.svc:443);
+the API server (the Jobs and the CNPG instances).
+Left denied: Keycloak of namespace keycloak, which the keycloak entry of
+bp-plane-isolation names and no line of the tree dials (the sign-on of
+NewAPI uses auth.<sovereignFQDN>).
+*/ -}}
+{{- define "allow.newapi.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: vllm}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: external-secrets-system}}]
+    toPorts: [{ports: [{port: "10250", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

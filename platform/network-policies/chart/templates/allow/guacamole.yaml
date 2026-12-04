@@ -1,0 +1,30 @@
+{{- /*
+guacamole: bp-guacamole (kit slot 52), the access controller, HTTP on 8080.
+The session pods it starts in this namespace carry the label
+access.openova.io/session, which no allow object selects: their rules are the
+session fence of the access plane (ACC-104, ACC-108); until it is in place a
+session pod has DNS only (two rows of
+platform/network-policies/audit/intended-denials.yaml). Written from the charts, not yet from a measured
+flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the kubelet probes 8080. No caller dials the access controller yet: the
+guacamole entry of the sign-on gate (slot 13c) is off and names the removed
+web application, and no route serves guacamole.<sovereign FQDN>; the package
+that turns the gate on (ACC-107) adds its rule, for the gate of either region
+by the key io.cilium.k8s.policy.cluster, which replaces the chart's own
+cross-region policy, deleted with NET-163.
+Out: the bus, nats-jetstream.nats-system.svc:4222 (--nats-url, the audit
+events of the sessions); the API server (the access kinds, the session pods,
+the leader election).
+*/ -}}
+{{- define "allow.guacamole.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

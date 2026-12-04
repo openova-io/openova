@@ -45,12 +45,16 @@
 # allow files of platform/network-policies/chart/templates/allow/. Each
 # namespace has a flow its workload needs (allow) and a dial from the namespace
 # default to its main port (deny). reloader renders no Service, so its deny row
-# dials out of it, to a port every namespace may reach (the S3 gateway). falco
+# dials out of it, to a destination outside default deny that admits every
+# source (the gateway's Service, which the policy judges as the entity ingress
+# and which rows of ring 2 reach), so that only the egress of allow-reloader
+# can drop it. falco
 # has no allow row: its one flow out is to DNS names on the internet (the rules
 # and the plugin of falcoctl), which a row cannot name, and nothing dials it but
 # the kubelet. Through a Service the policy judges the pod's port:
 # mimir-gateway 80 is 8080, trivy-trivy-operator 80 is 8080, webhook 443 is
-# 8443, vpa-webhook 443 is 8000, kubernetes 443 is the API server.
+# 8443, vpa-webhook 443 is 8000, kubernetes 443 is the API server,
+# cilium-gateway-cilium-gateway 443 is the entity ingress.
   {"name": "collector-to-mimir", "from": {"namespace": "opentelemetry"}, "to": {"namespace": "mimir", "service": "mimir-gateway", "port": 80}, "expect": "allow"},
   {"name": "collector-to-loki", "from": {"namespace": "opentelemetry"}, "to": {"namespace": "loki", "service": "loki", "port": 3100}, "expect": "allow"},
   {"name": "collector-to-tempo", "from": {"namespace": "opentelemetry"}, "to": {"namespace": "tempo", "service": "tempo", "port": 4317}, "expect": "allow"},
@@ -69,9 +73,66 @@
   {"name": "default-to-tempo", "from": {"namespace": "default"}, "to": {"namespace": "tempo", "service": "tempo", "port": 3200}, "expect": "deny"},
   {"name": "default-to-collector", "from": {"namespace": "default"}, "to": {"namespace": "opentelemetry", "service": "opentelemetry-opentelemetry-collector", "port": 4318}, "expect": "deny"},
   {"name": "default-to-grafana", "from": {"namespace": "default"}, "to": {"namespace": "grafana", "service": "grafana", "port": 80}, "expect": "deny"},
-  {"name": "reloader-to-object-store", "from": {"namespace": "reloader"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "deny"},
+  {"name": "reloader-to-gateway", "from": {"namespace": "reloader"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
   {"name": "default-to-vpa-webhook", "from": {"namespace": "default"}, "to": {"namespace": "vpa", "service": "vpa-webhook", "port": 443}, "expect": "deny"},
   {"name": "default-to-trivy-operator", "from": {"namespace": "default"}, "to": {"namespace": "trivy-system", "service": "trivy-trivy-operator", "port": 80}, "expect": "deny"},
   {"name": "default-to-falco", "from": {"namespace": "default"}, "to": {"namespace": "falco", "service": "falco-k8saudit-webhook", "port": 9765}, "expect": "deny"},
-  {"name": "default-to-sigstore-webhook", "from": {"namespace": "default"}, "to": {"namespace": "sigstore-system", "service": "webhook", "port": 443}, "expect": "deny"}
+  {"name": "default-to-sigstore-webhook", "from": {"namespace": "default"}, "to": {"namespace": "sigstore-system", "service": "webhook", "port": 443}, "expect": "deny"},
+# NET-163: ring 2, platform services, under default deny with the allow files
+# of platform/network-policies/chart/templates/allow/. Each namespace has a
+# flow its workload needs (allow) and a dial from the namespace default to its
+# main port (deny; gitea's is default-to-git above). vllm renders no Service
+# while it is off (the default): it has no allow row, and its deny row dials
+# out of it, to the API server (the Service kubernetes of default), which
+# admits every source and which allow-vllm does not name, so that only the
+# egress of allow-vllm can drop it. The flows of Gitea to the webhook receiver and to the object
+# storage, of catalyst-api to the bus and of the sign-on gate to the billing
+# engine have an allow row each. Every allow row is a flow that a line of a
+# chart or of the code opens.
+# The flows the self-sovereign cutover moves after the install: the source
+# controller of Flux follows the local Gitea (step flux-gitrepository-patch),
+# and the seed peers of Dragonfly (step registry-pivot) and a follower
+# region's prewarm Job in namespace harbor (step harbor-prewarm) reach the
+# local registry, registry.<fqdn>, through the gateway: they dial the
+# gateway's Service, cilium-gateway-cilium-gateway of kube-system, on 443,
+# which the policy judges as the entity ingress. The clones of github.com and
+# ghcr.io that the follower's Jobs make cannot be a row: a row names a
+# Service or an address, never an internet name.
+# A pod of the Organization conformance that holds no credential is denied the
+# filer and the master of SeaweedFS, the path by which spike SVC-250 made an
+# Admin identity. These four rows pass also without allow-seaweedfs, because
+# the Organization's own default-deny-all drops the dial at the source; the
+# rule that the filer and the master stay closed to the Organizations is held
+# by step 3 of TestNetworkPolicies_Ring2 (tests/e2e/bootstrap-kit). Through a
+# Service the policy judges the pod's port: harbor-core 80 is 8080,
+# webhook-receiver 80 is 9292.
+  {"name": "catalyst-api-to-git", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "allow"},
+  {"name": "git-to-webhook-receiver", "from": {"namespace": "gitea"}, "to": {"namespace": "flux-system", "service": "webhook-receiver", "port": 80}, "expect": "allow"},
+  {"name": "git-to-object-store", "from": {"namespace": "gitea"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "allow"},
+  {"name": "catalyst-api-to-bus", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+  {"name": "gate-to-billing-engine", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "allow"},
+  {"name": "llm-gateway-to-cache", "from": {"namespace": "newapi"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "allow"},
+  {"name": "dragonfly-to-registry", "from": {"namespace": "dragonfly"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "allow"},
+  {"name": "registry-prewarm-to-gateway", "from": {"namespace": "harbor"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "allow"},
+  {"name": "flux-to-git", "from": {"namespace": "flux-system"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "allow"},
+  {"name": "catalyst-api-to-llm-gateway", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "newapi", "service": "newapi-bp-newapi", "port": 3000}, "expect": "allow"},
+  {"name": "access-controller-to-bus", "from": {"namespace": "guacamole"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+  {"name": "velero-to-api", "from": {"namespace": "velero"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
+  {"name": "default-to-registry", "from": {"namespace": "default"}, "to": {"namespace": "harbor", "service": "harbor-core", "port": 80}, "expect": "deny"},
+  {"name": "default-to-bus", "from": {"namespace": "default"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "deny"},
+  {"name": "default-to-cache", "from": {"namespace": "default"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "deny"},
+  {"name": "default-to-object-store", "from": {"namespace": "default"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "deny"},
+  {"name": "org-to-filer-http", "from": {"namespace": "conformance"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-filer", "port": 8888}, "expect": "deny"},
+  {"name": "org-to-filer-grpc", "from": {"namespace": "conformance"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-filer", "port": 18888}, "expect": "deny"},
+  {"name": "org-to-master-http", "from": {"namespace": "conformance"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-master", "port": 9333}, "expect": "deny"},
+  {"name": "org-to-master-grpc", "from": {"namespace": "conformance"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-master", "port": 19333}, "expect": "deny"},
+  {"name": "default-to-dragonfly-manager", "from": {"namespace": "default"}, "to": {"namespace": "dragonfly", "service": "dragonfly-manager", "port": 65003}, "expect": "deny"},
+  {"name": "default-to-llm-gateway", "from": {"namespace": "default"}, "to": {"namespace": "newapi", "service": "newapi-bp-newapi", "port": 3000}, "expect": "deny"},
+  {"name": "vllm-to-api", "from": {"namespace": "vllm"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"},
+  {"name": "default-to-access-controller", "from": {"namespace": "default"}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "deny"},
+  {"name": "default-to-billing-engine", "from": {"namespace": "default"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "deny"},
+  {"name": "default-to-velero", "from": {"namespace": "default"}, "to": {"namespace": "velero", "service": "velero", "port": 8085}, "expect": "deny"},
+  {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"}
+
  ]}

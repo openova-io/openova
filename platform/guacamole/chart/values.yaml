@@ -30,8 +30,10 @@ access:
   # Cross-region singleton (#5358, decision A21): slot 52 installs the chart in
   # every region; the controller runs in the primary only (role primary, or
   # enabled false), the secondary reaches it over ClusterMesh. Any other role
-  # fails the render. peerClusters are the clusters whose gate pods
-  # templates/crossregion-netpol.yaml admits. Slot 52 stamps the three from
+  # fails the render. peerClusters are the peer clusters; no template reads
+  # them since the allow file of bp-network-policies
+  # (templates/allow/guacamole.yaml, NET-163) admits the gate pods of either
+  # region by the cluster key. Slot 52 stamps the three from
   # ${SOVEREIGN_ENABLE_CNPG_PAIR}, ${SOVEREIGN_REGION_ROLE} and
   # ${SOVEREIGN_PEER_CLUSTERMESH_NAMES}.
   crossRegion:

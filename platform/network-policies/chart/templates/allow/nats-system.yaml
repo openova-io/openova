@@ -1,0 +1,28 @@
+{{- /*
+nats-system: bp-nats-jetstream (kit slot 07). The NATS servers (clients 4222,
+routes 6222 between the servers of this namespace, monitor 8222), the
+JetStream controller (probes 8081) and nats-box. The servers of one region
+form one cluster; no route, gateway or leaf node reaches the peer region.
+Written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In, on 4222 (nats-jetstream.nats-system.svc): the publishers and consumers of
+the bus, the callers the namespace's former entry of bp-plane-isolation
+admitted: the services of namespace org-services (core/services/*), the
+access controller of namespace guacamole (--nats-url), catalyst-api and the
+controllers of namespace catalyst-system, the metering of namespace newapi,
+the alert relay of namespace mimir and the meter of namespace model-gateway.
+The kubelet probes 8222 and 8081.
+Out: the API server (the JetStream controller reconciles the Stream and
+KeyValue objects).
+*/ -}}
+{{- define "allow.nats-system.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: mimir}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8222", protocol: TCP}, {port: "8081", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

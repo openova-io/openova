@@ -1049,17 +1049,18 @@ func kubectlApply(t *testing.T, manifest string) error {
 // guards the INGRESS allow-list, which is where every gap has landed.
 //
 // The edges below are each backed by a real consumer in the codebase:
-//   - org-services -> {gitea,keycloak,nats-system,valkey, shared-pg}        (BSS/auth/provisioning)
-//   - newapi       -> {keycloak,nats-system,valkey,vllm}                     (admin OIDC, metering, cache, inference)
-//   - guacamole    -> {keycloak,nats-system,seaweedfs}                       (OIDC, audit, recordings)
+//   - org-services -> {keycloak}                                             (BSS/auth)
 //   - grafana      -> {keycloak}                                             (SSO)
-//   - mimir        -> {nats-system}                                          (the alert relay, ADR-0035)
 //
 // The namespaces of ring 1 (loki, mimir, tempo, opentelemetry, grafana among
 // them) are under default deny of bp-network-policies since NET-162 and are no
 // components of this chart; their part of the graph, the webhook of the
 // OpenTelemetry operator and Grafana's gateway route among it, is held by
-// TestNetworkPolicies_Ring1 (ring1_allow_net162_test.go).
+// TestNetworkPolicies_Ring1 (ring1_allow_net162_test.go). The namespaces of
+// ring 2 (gitea, harbor, guacamole, newapi, nats-system, valkey, seaweedfs and
+// vllm among them) followed with NET-163; their part of the graph, the
+// gateway routes of gitea, harbor and newapi among it, is held by
+// TestNetworkPolicies_Ring2 (ring2_allow_net163_test.go).
 func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	root := repoRoot(t)
 	chartDir := filepath.Join(root, "platform", "plane-isolation", "chart")
@@ -1201,13 +1202,7 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	// The known dial graph — TARGET ns -> required SOURCE namespaces.
 	wantEdges := map[string][]string{
 		// SSO IdP — every OIDC consumer's backchannel lands here.
-		"keycloak": {"org-services", "oidc-gate", "newapi", "guacamole", "grafana", "external-secrets-system", "cnpg-system"},
-		// Source forge — provisioning + flux/catalyst pulls.
-		"gitea": {"org-services", "catalyst-system", "external-secrets-system", "cnpg-system"},
-		// Event bus — every publisher.
-		"nats-system": {"org-services", "guacamole", "catalyst-system", "newapi", "mimir"},
-		// Shared object store — its blob-storage consumers (default-off but legitimate).
-		"seaweedfs": {"gitea", "harbor", "loki", "mimir", "tempo", "velero", "guacamole", "catalyst-system"},
+		"keycloak": {"org-services", "oidc-gate", "grafana", "external-secrets-system", "cnpg-system"},
 		// Secrets engine — ESO reads it, CNPG operator manages adjuncts,
 		// bp-sso-bridge logs in each reconciler tick (k8s-auth) to fetch/store
 		// the per-app KC OIDC client_secret bundle, and catalyst-api logs in via
@@ -1217,12 +1212,6 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 		// catalyst-api login times out → every secret/catalyst/* ExternalSecret
 		// goes SecretSyncedError (#4499, Refs #4477 #4277). kom4dc b9f9590b.
 		"openbao": {"external-secrets-system", "cnpg-system", "sso-bridge", "catalyst-system"},
-		// Shared cache — its clients.
-		"valkey": {"org-services", "newapi"},
-		// In-cluster inference channel.
-		"vllm": {"newapi"},
-		// LLM gateway — control-plane callers in catalyst-system.
-		"newapi": {"catalyst-system", "external-secrets-system", "cnpg-system"},
 	}
 
 	for target, sources := range wantEdges {
@@ -1241,7 +1230,7 @@ func TestBootstrapKit_PlaneIsolationDialGraphIsCovered(t *testing.T) {
 	// Gateway-fronted components MUST also carry the ingress-entity CNP — without
 	// it the cilium-gateway/envoy traffic (reserved `ingress` entity, no
 	// namespaceSelector can match) is silently dropped → curl 000/503.
-	wantGatewayCNP := []string{"keycloak", "gitea", "harbor", "openbao", "guacamole", "newapi", "oidc-gate"}
+	wantGatewayCNP := []string{"keycloak", "openbao", "oidc-gate"}
 	for _, ns := range wantGatewayCNP {
 		if !gatewayCNP[ns] {
 			t.Errorf("bp-plane-isolation: gateway-fronted component %q is MISSING its allow-gateway-ingress CiliumNetworkPolicy — public route traffic (reserved `ingress` entity) will be dropped → 000/503. Set gatewayIngress: true on the %q entry", ns, ns)

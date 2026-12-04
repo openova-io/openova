@@ -1,0 +1,52 @@
+{{- /*
+seaweedfs: bp-seaweedfs (kit slot 18) and the Jobs of bp-object-bucket (kit
+slot 63). SeaweedFS's master (9333, gRPC 19333), volume servers (8080, gRPC
+18080), filer (8888, gRPC 18888) and S3 gateway (8333). Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In, on the S3 gateway 8333 (seaweedfs-s3.seaweedfs.svc): the match Jobs of
+namespace machine-ops (the evidence bucket, slot 64); Gitea (objectStorage of
+bp-gitea); Harbor and Velero where the s3-endpoint of the Secret
+object-storage names this gateway (the object store of the local provider,
+infra/providers/local/main.tf; slots 19 and 34 read that key); the CNPG backups of the QA fixtures in namespace
+qa-omantel (products/catalyst qa-fixtures, cnpgBackupEndpointURL); and the
+namespaces of the Organizations, by their label openova.io/tier: the media of
+each Organization's website (bp-wordpress-tenant media.s3, whose own policy
+lets it out to this gateway). The former entry admitted every namespace on
+8333 for these; the Organizations are admitted by their label and the
+platform callers by name. Left out of the former entry's callers: guacamole
+and catalyst-system, which no line of the tree points at this gateway.
+In, on the filer 8888 and 18888: Gitea (the cross-region mirror of its
+object storage, objectStorage.mirror of bp-gitea) and, under two regions,
+the filer.sync of the peer region's SeaweedFS (crossRegionPeerPorts of the
+former entry), by the key io.cilium.k8s.policy.cluster. The kubelet probes
+8333, 8888, 9333 and 8080.
+Out: the filer of the peer region's SeaweedFS on 8888 and 18888 (filer.sync);
+OpenBao on 8200 (the Jobs of bp-object-bucket write the binding of each
+object-storage Context, auth role producer-binding). No pod of the namespace
+calls the API server (the Jobs mount no account token; the servers of
+SeaweedFS have no client of it).
+Left denied: the filer (8888, 18888) and the master (9333, 19333) to every
+other namespace, an Organization's among them: the path by which spike
+SVC-250 (docs/ledger/plan/spikes/SVC-250.md) made an Admin identity with no
+credential.
+*/ -}}
+{{- define "allow.seaweedfs.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: gitea}}, {matchLabels: {io.kubernetes.pod.namespace: harbor}}, {matchLabels: {io.kubernetes.pod.namespace: velero}}, {matchLabels: {io.kubernetes.pod.namespace: qa-omantel}}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+    toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}, {port: "8888", protocol: TCP}, {port: "9333", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

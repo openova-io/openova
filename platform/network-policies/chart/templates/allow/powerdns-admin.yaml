@@ -1,0 +1,42 @@
+{{- /*
+powerdns-admin: bp-powerdns-admin (kit slot 11a). PowerDNS-Admin on 80, its
+database pda-pg of CNPG (5432, status 8000) and the birth Job of its Flask
+key. Written from the charts, not yet from a measured flow report: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
+In, on 80: the sign-on gate of namespace oidc-gate, whose powerdns-admin
+entry (slot 13c) serves pdns-admin.<sovereign FQDN>
+(powerdns-admin-bp-powerdns-admin.powerdns-admin.svc:80). The CNPG operator
+reads the status of pda-pg on 8000; the kubelet probes 80 and 8000.
+Out: the PowerDNS API, powerdns.powerdns.svc:8081 (PDNS_API_URL); the sign-on
+endpoints of auth.<sovereignFQDN> by its DNS name and through the in-cluster
+gateway on 443 (its own OIDC); the database shared-pg-b of namespace
+shared-data when SOVEREIGN_PDA_PG_OWN_CLUSTER is false, whose writable side
+may run in the peer region, so by the key io.cilium.k8s.policy.cluster;
+OpenBao on 8200 (the birth Job); the API server (the Job and the CNPG
+instances).
+*/ -}}
+{{- define "allow.powerdns-admin.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate}}]
+    toPorts: [{ports: [{port: "80", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "80", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns}}]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

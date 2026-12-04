@@ -25,7 +25,12 @@ It stops the render when the rules break the rule template (_README.tpl):
     port 1 to an endPort of 65535 (every port);
   - an endpoint selector that names no namespace by the label
     io.kubernetes.pod.namespace (in matchLabels, or a matchExpressions term
-    with the operator In);
+    with the operator In) and does not name the namespaces of the
+    Organizations by their namespace label openova.io/tier (a matchExpressions
+    term with the key io.cilium.k8s.namespace.labels.openova.io/tier, the
+    operator In and at least one value; the Organization controller and the
+    API set the label on each Organization namespace, and only the Flux
+    account may set it);
   - an entity other than ingress, kube-apiserver, host and remote-node;
   - a range wider than /8 (IPv4) or /16 (IPv6);
   - a DNS name with a wildcard other than one leading "*." or "**." before a
@@ -91,9 +96,12 @@ It stops the render when the rules break the rule template (_README.tpl):
 {{- if and (has .key (list "io.kubernetes.pod.namespace" "k8s:io.kubernetes.pod.namespace")) (eq .operator "In") -}}
 {{- $byTerm = true -}}
 {{- end -}}
+{{- if and (has .key (list "io.cilium.k8s.namespace.labels.openova.io/tier" "k8s:io.cilium.k8s.namespace.labels.openova.io/tier")) (eq .operator "In") .values -}}
+{{- $byTerm = true -}}
+{{- end -}}
 {{- end -}}
 {{- if not (or $byLabel $byTerm) -}}
-{{- fail (printf "%s names an endpoint selector without a namespace (the label io.kubernetes.pod.namespace)" $at) -}}
+{{- fail (printf "%s names an endpoint selector without a namespace (the label io.kubernetes.pod.namespace, or the namespace label openova.io/tier of the Organizations)" $at) -}}
 {{- end -}}
 {{- end -}}
 {{- range concat ($rule.fromEntities | default list) ($rule.toEntities | default list) -}}
@@ -152,5 +160,45 @@ spec:
     {{- with $rules.egress }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
+{{- end -}}
+{{- end -}}
+{{/*
+network-policies.urlEgress: one egress rule of an allow file to the host of a
+URL, for a chart value that names a service outside the cluster by its URL
+(the object storage endpoint, a registry). It is called with the URL, a
+string, and renders one list item in flow style at indentation 0, or nothing.
+
+The port is the one the URL names, else 80 for http and 443 for every other
+scheme. A value without a scheme is read as an https URL, so that a bare host
+still names its host. A host name gets toFQDNs with the name itself and the
+names directly under it (an S3 client may put the bucket in front of the host
+name); an IPv4 address gets toCIDR <address>/32, and an IPv6 address, which a
+URL writes in brackets, toCIDR <address>/128. An empty URL, a URL without a
+host, and a cluster-internal host (a name without a dot, or one ending in .svc
+or .cluster.local, which a namespace rule reaches) render nothing.
+*/}}
+{{- define "network-policies.urlEgress" -}}
+{{- $v := toString (. | default "") -}}
+{{- if and $v (not (contains "://" $v)) -}}
+{{- $v = printf "https://%s" $v -}}
+{{- end -}}
+{{- $u := urlParse $v -}}
+{{- $host := lower ($u.host | default "") -}}
+{{- $port := "" -}}
+{{- if regexMatch ":[0-9]+$" $host -}}
+{{- $port = regexFind "[0-9]+$" $host -}}
+{{- $host = regexReplaceAll ":[0-9]+$" $host "" -}}
+{{- end -}}
+{{- if not $port -}}
+{{- $port = ternary "80" "443" (eq $u.scheme "http") -}}
+{{- end -}}
+{{- if regexMatch "^\\[[0-9a-f:.]+\\]$" $host -}}
+- {toCIDR: [{{ printf "%s/128" (trimAll "[]" $host) | quote }}], toPorts: [{ports: [{port: {{ $port | quote }}, protocol: TCP}]}]}
+{{- else if and (contains "." $host) (not (hasSuffix ".svc" $host)) (not (hasSuffix ".cluster.local" $host)) -}}
+{{- if regexMatch "^[0-9]{1,3}([.][0-9]{1,3}){3}$" $host -}}
+- {toCIDR: [{{ printf "%s/32" $host | quote }}], toPorts: [{ports: [{port: {{ $port | quote }}, protocol: TCP}]}]}
+{{- else -}}
+- {toFQDNs: [{matchName: {{ $host | quote }}}, {matchPattern: {{ printf "*.%s" $host | quote }}}], toPorts: [{ports: [{port: {{ $port | quote }}, protocol: TCP}]}]}
+{{- end -}}
 {{- end -}}
 {{- end -}}

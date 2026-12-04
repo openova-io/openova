@@ -1,0 +1,47 @@
+{{- /*
+chargeback: bp-chargeback (kit slot 13f), in the primary region only. The
+billing engine and its document renderer, each on 8080, the database
+chargeback-pg of CNPG (5432, status 8000) and the Jobs of the chart (the birth
+Job of the master key, the DSN sync). Written from the charts, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md). The chart keeps its own policies
+on the engine and the renderer (templates/cilium-egress-networkpolicy.yaml,
+cilium-ingress-networkpolicy.yaml, docrender's networkpolicy.yaml), and so
+the engine's egress on 443 and 587 to the cloud billing interfaces and the
+mail relay, whose hosts no value of the tree holds, and the admission of the
+marketplace billing service of namespace org-services, which reads the public
+document only (GET ^/api/v1/public/), a rule this file does not widen.
+In, on 8080: the sign-on gate of namespace oidc-gate, which owns
+chargeback.<sovereign FQDN> in every region and reaches the engine of the
+primary region across the mesh (platform/catalyst-edge-routes,
+service-chargeback.yaml), so by the key io.cilium.k8s.policy.cluster. The
+CNPG operator reads the status of chargeback-pg on 8000; the kubelet probes
+8080 and 8000.
+Out: catalyst-api of namespace catalyst-system on 8080 (the enforcement and
+billing calls, PLATFORM_API_URL); the billing service of namespace
+org-services on 8085 (the billing hook: adapter.billingHook.url sets
+BILLING_HOOK_URL, templates/deployment.yaml of the chart, off in slot 13f);
+OpenBao on 8200 (the engine's database credentials, OPENBAO_ADDR, and the
+birth Job); the API server (the adapter's ClusterRole, the Jobs, the CNPG
+instances). The engine has no client of the bus: the change that gives it
+one adds its rule.
+*/ -}}
+{{- define "allow.chargeback.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}]
+    toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

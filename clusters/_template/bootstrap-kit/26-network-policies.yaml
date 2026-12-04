@@ -102,11 +102,28 @@ spec:
   # opentelemetry and grafana (slots 19c to 25, which leave bp-plane-isolation
   # in the same change), reloader, vpa, trivy-system, falco and
   # sigstore-system (slots 28 to 32).
+  # Ring 2, platform services (NET-163): harbor, gitea, nats-system, valkey,
+  # seaweedfs, dragonfly, newapi, vllm, guacamole, chargeback, velero and
+  # powerdns-admin; the eight of them that bp-plane-isolation held leave it in
+  # the same change.
   # registryHost is this region's registry, LOCAL_REGISTRY_HOST of contract C5,
   # with the default of the scanner of slot 30: the allow files of machine-ops
   # and trivy-system let their Jobs fetch the vulnerability database there.
-  # sovereignFQDN: the allow file of grafana lets Grafana reach the sign-on
-  # endpoints of auth.<fqdn>.
+  # sovereignFQDN: the allow files of grafana, gitea, harbor, newapi and
+  # powerdns-admin let them reach the sign-on endpoints of auth.<fqdn>, and
+  # those of dragonfly and harbor the local registry registry.<fqdn>, where
+  # the self-sovereign cutover points the seed peers and the follower
+  # region's prewarm Job.
+  # objectStorageEndpoint: the key s3-endpoint of the Secret object-storage,
+  # the key slots 19 and 34 read; read here with optional: true, so that
+  # without the Secret no rule names it (slots 19 and 34 read it without):
+  # the allow files of harbor and velero let the registry and the backups
+  # reach it.
+  # originRegistry: the registry the vulnerability-database project of
+  # Harbor pulls through from (slot 19, registryProjects.origin).
+  # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
+  # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
+  # dragonfly names the default of slot 06 itself.
   values:
     enabled: true
     enforcedNamespaces:
@@ -121,8 +138,28 @@ spec:
       - trivy-system
       - falco
       - sigstore-system
+      - harbor
+      - gitea
+      - nats-system
+      - valkey
+      - seaweedfs
+      - dragonfly
+      - newapi
+      - vllm
+      - guacamole
+      - chargeback
+      - velero
+      - powerdns-admin
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
     sovereignFQDN: ${SOVEREIGN_FQDN}
+    originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
+    dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
+  valuesFrom:
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: objectStorageEndpoint
+      optional: true
   install:
     timeout: 5m
     disableWait: true

@@ -1,0 +1,753 @@
+package bootstrapkit
+
+// NET-163: ring 2 of default deny, platform services. Kit slot 26
+// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the twelve
+// namespaces of the ring into enforcedNamespaces of bp-network-policies, and
+// each gets its rules from its allow file
+// (platform/network-policies/chart/templates/allow/<namespace>.yaml). Eight of
+// them (gitea, harbor, guacamole, newapi, nats-system, valkey, seaweedfs, vllm)
+// had their rules in bp-plane-isolation, whose dial graph
+// TestBootstrapKit_PlaneIsolationDialGraphIsCovered held; that graph moves here
+// with them.
+//
+// The test renders bp-network-policies with the values of slot 26, as Flux
+// substitutes them (n162SlotValues), plus the value objectStorageEndpoint that
+// the slot reads from the Secret object-storage, and holds:
+//
+//  1. the slot reads objectStorageEndpoint with an optional valuesFrom of the
+//     key s3-endpoint of that Secret, the twelve namespaces are enforced, each
+//     with one allow object, and none of them is still a component of
+//     bp-plane-isolation;
+//  2. every edge of n163Edges is admitted on its port by the egress of its
+//     source and by the ingress of its destination, wherever that side is under
+//     default deny; an edge between the regions needs the key
+//     io.cilium.k8s.policy.cluster in the selector of each side; no side
+//     admits an edge of n163Unconfigured, which nothing in the tree configures;
+//  3. the namespaces of the Organizations, selected by their label
+//     openova.io/tier, are admitted to the S3 gateway of SeaweedFS on 8333 and
+//     to nothing else of any allow object, so the filer and the master stay
+//     closed to them;
+//  4. the helper network-policies.urlEgress makes a DNS rule of a host name
+//     (also one written without a scheme), a /32 of an IPv4 address, a /128 of
+//     an IPv6 address and nothing of a cluster-internal name;
+//  5. the dial table holds, for each namespace of the ring, a row that expects
+//     allow and a row that expects deny (vllm a deny row only: it renders no
+//     Service while it is off), and the named rows of the ring; each namespace
+//     of rings 1 and 2 has a deny row that only its own allow object can drop
+//     (a dial of the namespace default to it, or a dial out of it to a
+//     destination that admits every source, n163OpenTargets), so the row
+//     fails when that object is opened (deleting it does not: the namespace
+//     stays under baseline-default-deny, which drops the dial too); each
+//     allow row of the ring is admitted by the allow objects of its ends;
+//  6. the endpoints that the steps of the self-sovereign cutover point pods at
+//     after the install (platform/self-sovereign-cutover/chart/values.yaml with
+//     the overrides of slot 06a: the local Gitea and Harbor, the public
+//     registry name, the upstream of the mirror and of the prewarm of a
+//     follower region, the download of skopeo that the prewarm makes, the
+//     pull-through upstreams, of which there must be one at least) are
+//     admitted on both sides under default deny, so a step that moves an
+//     endpoint fails here.
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"gopkg.in/yaml.v3"
+)
+
+var n163Ring2 = []string{"harbor", "gitea", "nats-system", "valkey", "seaweedfs", "dragonfly", "newapi", "vllm", "guacamole", "chargeback", "velero", "powerdns-admin"}
+
+// n163ObjectStore is the object storage endpoint the test gives in place of
+// the Secret object-storage.
+const n163ObjectStore = "https://obs.example.test"
+
+var n163Edges = []n162Edge{
+	// The graph bp-plane-isolation held for these namespaces. loki, mimir and
+	// tempo left the callers of seaweedfs with ring 1 (their stores are local).
+	{from: "org-services", to: "gitea", port: 3000},
+	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
+	{from: "cnpg-system", to: "gitea", port: 8000},
+	{from: "entity:ingress", to: "gitea", port: 3000},
+	{from: "entity:ingress", to: "harbor", port: 8080},
+	{from: "cnpg-system", to: "harbor", port: 8000},
+	{from: "entity:ingress", to: "newapi", port: 3000},
+	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
+	{from: "cnpg-system", to: "newapi", port: 8000},
+	{from: "org-services", to: "nats-system", port: 4222},
+	{from: "guacamole", to: "nats-system", port: 4222},
+	{from: "catalyst-system", to: "nats-system", port: 4222},
+	{from: "newapi", to: "nats-system", port: 4222},
+	{from: "mimir", to: "nats-system", port: 4222},
+	{from: "model-gateway", to: "nats-system", port: 4222},
+	{from: "org-services", to: "valkey", port: 6379},
+	{from: "newapi", to: "valkey", port: 6379},
+	{from: "gitea", to: "seaweedfs", port: 8333},
+	{from: "harbor", to: "seaweedfs", port: 8333},
+	{from: "velero", to: "seaweedfs", port: 8333},
+	{from: "seaweedfs", to: "seaweedfs", port: 8888, peer: true},
+	{from: "seaweedfs", to: "seaweedfs", port: 18888, peer: true},
+	{from: "newapi", to: "vllm", port: 8000},
+	{from: "model-gateway", to: "vllm", port: 8000},
+	// Flows of the charts that the former entries did not name.
+	{from: "gitea", to: "gitea", port: 3000, peer: true},
+	{from: "gitea", to: "flux-system", port: 9292},
+	{from: "gitea", to: "seaweedfs", port: 8888},
+	{from: "gitea", to: "seaweedfs", port: 18888},
+	{from: "gitea", to: "keycloak", port: 8080, peer: true},
+	{from: "gitea", to: "dns:auth.t99.omani.works", port: 443},
+	{from: "gitea", to: "openbao", port: 8200},
+	{from: "harbor", to: "harbor", port: 6379, peer: true},
+	{from: "harbor", to: "shared-data", port: 5432, peer: true},
+	{from: "harbor", to: "dns:auth.t99.omani.works", port: 443},
+	{from: "harbor", to: "dns:obs.example.test", port: 443},
+	{from: "harbor", to: "dns:xpkg.upbound.io", port: 443},
+	{from: "harbor", to: "openbao", port: 8200},
+	{from: "machine-ops", to: "seaweedfs", port: 8333},
+	{from: "qa-omantel", to: "seaweedfs", port: 8333},
+	{from: "seaweedfs", to: "openbao", port: 8200},
+	{from: "entity:host", to: "dragonfly", port: 65003},
+	{from: "entity:remote-node", to: "dragonfly", port: 8002},
+	{from: "entity:remote-node", to: "dragonfly", port: 4000},
+	{from: "dragonfly", to: "dns:ghcr.io", port: 443},
+	{from: "dragonfly", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	{from: "dragonfly", to: "entity:remote-node", port: 4000},
+	{from: "newapi", to: "external-secrets-system", port: 10250},
+	{from: "newapi", to: "dns:auth.t99.omani.works", port: 443},
+	{from: "vllm", to: "dns:huggingface.co", port: 443},
+	{from: "entity:host", to: "guacamole", port: 8080},
+	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
+	{from: "chargeback", to: "catalyst-system", port: 8080, app: "catalyst-api"},
+	{from: "chargeback", to: "org-services", port: 8085},
+	{from: "chargeback", to: "openbao", port: 8200},
+	{from: "cnpg-system", to: "chargeback", port: 8000},
+	{from: "velero", to: "dns:obs.example.test", port: 443},
+	{from: "entity:host", to: "velero", port: 8085},
+	{from: "oidc-gate", to: "powerdns-admin", port: 80},
+	{from: "powerdns-admin", to: "powerdns", port: 8081},
+	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
+	{from: "powerdns-admin", to: "dns:auth.t99.omani.works", port: 443},
+	{from: "powerdns-admin", to: "openbao", port: 8200},
+	// The flows the self-sovereign cutover moves after the install, by its
+	// steps (platform/self-sovereign-cutover/chart/templates, in the order of
+	// the label bp.openova.io/cutover-order). Step 6 of the test derives the
+	// same edges from the cutover's own values.
+	// gitea-mirror: the Job of namespace catalyst pushes to the local Gitea;
+	// in a follower region its Job runs in namespace gitea and clones
+	// upstream.repoURL from github.com.
+	{from: "catalyst", to: "gitea", port: 3000},
+	{from: "gitea", to: "dns:github.com", port: 443},
+	// harbor-projects, harbor-prewarm, crossplane-provider-pivot: the Jobs of
+	// namespace catalyst call harbor-core; in a follower region the prewarm Job
+	// runs in namespace harbor, downloads skopeo from its GitHub release
+	// (skopeo.url; github.com redirects to the release-asset host), copies
+	// from ghcr.io and pushes to registry.<fqdn> through the region's gateway.
+	{from: "catalyst", to: "harbor", port: 8080},
+	{from: "harbor", to: "dns:ghcr.io", port: 443},
+	{from: "harbor", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	{from: "harbor", to: "dns:github.com", port: 443},
+	{from: "harbor", to: "dns:" + n163ReleaseAssetHost, port: 443},
+	{from: "harbor", to: "dns:registry.t99.omani.works", port: 443},
+	{from: "harbor", to: "entity:ingress", port: 443},
+	// registry-pivot: containerd of the nodes and the seed peers of Dragonfly
+	// fetch from registry.<fqdn>, served by the gateway; the gateway's proxy
+	// reaches Harbor as the entity ingress, or from a node.
+	{from: "dragonfly", to: "dns:registry.t99.omani.works", port: 443},
+	{from: "dragonfly", to: "entity:ingress", port: 443},
+	{from: "dragonfly", to: "entity:remote-node", port: 443},
+	{from: "entity:host", to: "harbor", port: 8080},
+	{from: "entity:remote-node", to: "harbor", port: 8080},
+	// flux-gitrepository-patch: the source controller of Flux follows the
+	// local Gitea; a follower without its own copy goes through the gateway.
+	{from: "flux-system", to: "gitea", port: 3000},
+	{from: "entity:remote-node", to: "gitea", port: 3000},
+}
+
+// n163Unconfigured are edges that nothing in the tree configures: no side
+// admits them. Every rule of an allow file names the line of a chart or of
+// the code that opens its connection; a flow without one has no rule. The
+// seed peers of Dragonfly are never pointed at harbor-core (the cutover points
+// them at registry.<fqdn>, through the gateway). The billing engine has no
+// client of the bus. No caller dials the access controller yet: the guacamole
+// entry of the sign-on gate is off and no route serves it. Nothing of
+// guacamole or catalyst-system writes to the S3 gateway, and no pod of
+// seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
+// the bridge port of NewAPI, and Harbor and NewAPI sign on through
+// auth.<fqdn>, never at Keycloak's Service.
+var n163Unconfigured = []n162Edge{
+	{from: "dragonfly", to: "harbor", port: 8080},
+	{from: "chargeback", to: "nats-system", port: 4222},
+	{from: "oidc-gate", to: "guacamole", port: 8080},
+	{from: "entity:ingress", to: "guacamole", port: 8080},
+	{from: "entity:remote-node", to: "guacamole", port: 8080},
+	{from: "guacamole", to: "seaweedfs", port: 8333},
+	{from: "catalyst-system", to: "seaweedfs", port: 8333},
+	{from: "seaweedfs", to: "entity:kube-apiserver", port: 443},
+	{from: "catalyst-system", to: "harbor", port: 8080},
+	{from: "catalyst-system", to: "newapi", port: 8080},
+	{from: "harbor", to: "keycloak", port: 8080},
+	{from: "newapi", to: "keycloak", port: 8080},
+}
+
+// n163ReleaseAssetHost is the host GitHub redirects a release download of
+// github.com to (formerly objects.githubusercontent.com).
+const n163ReleaseAssetHost = "release-assets.githubusercontent.com"
+
+// n163OpenTargets are the dial table's destinations that admit every source
+// and are under no default deny, with the peer the policy judges each as: the
+// API server and the gateway's Service (both on 443). A deny row out of a
+// namespace to one of them is dropped by that namespace's egress alone, and
+// only if that egress does not admit the peer on the port.
+var n163OpenTargets = map[string]string{
+	"default/kubernetes":                        "entity:kube-apiserver",
+	"kube-system/cilium-gateway-cilium-gateway": "entity:ingress",
+}
+
+// n163Cutover holds the endpoints of the self-sovereign cutover that move a
+// flow of ring 2: the chart's values with the overrides of slot 06a.
+type n163Cutover struct {
+	ReleaseNS         string
+	HarborInternalURL string
+	HarborPublicURL   string
+	GiteaInternalURL  string
+	RepoURL           string
+	UpstreamPrefix    string
+	ProxyUpstreams    []string
+	FollowerGiteaNS   string
+	FollowerHarborNS  string
+	SkopeoURL         string
+}
+
+// n163CutoverEndpoints reads the cutover's values and slot 06a.
+func n163CutoverEndpoints(t *testing.T, root string) n163Cutover {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "platform", "self-sovereign-cutover", "chart", "values.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		Sovereign struct {
+			HarborInternalURL string `yaml:"harborInternalURL"`
+			HarborPublicURL   string `yaml:"harborPublicURL"`
+			GiteaInternalURL  string `yaml:"giteaInternalURL"`
+		} `yaml:"sovereign"`
+		Upstream struct {
+			RepoURL string `yaml:"repoURL"`
+		} `yaml:"upstream"`
+		HelmRepositories struct {
+			UpstreamPrefix string `yaml:"upstreamPrefix"`
+		} `yaml:"helmRepositories"`
+		Harbor struct {
+			ProxyProjects []struct {
+				UpstreamURL string `yaml:"upstreamURL"`
+			} `yaml:"proxyProjects"`
+		} `yaml:"harbor"`
+		SecondaryRegions struct {
+			GiteaNS  string `yaml:"secondaryGiteaNamespace"`
+			HarborNS string `yaml:"secondaryHarborNamespace"`
+		} `yaml:"secondaryRegions"`
+		Skopeo struct {
+			Version string `yaml:"version"`
+			URL     string `yaml:"url"`
+		} `yaml:"skopeo"`
+	}
+	if err := yaml.Unmarshal(raw, &v); err != nil {
+		t.Fatal(err)
+	}
+	c := n163Cutover{
+		HarborInternalURL: v.Sovereign.HarborInternalURL, HarborPublicURL: v.Sovereign.HarborPublicURL,
+		GiteaInternalURL: v.Sovereign.GiteaInternalURL, RepoURL: v.Upstream.RepoURL,
+		UpstreamPrefix:  v.HelmRepositories.UpstreamPrefix,
+		FollowerGiteaNS: v.SecondaryRegions.GiteaNS, FollowerHarborNS: v.SecondaryRegions.HarborNS,
+		// skopeoFetch (_helpers.tpl of the cutover) downloads printf(url, version).
+		SkopeoURL: strings.Replace(v.Skopeo.URL, "%s", v.Skopeo.Version, 1),
+	}
+	for _, p := range v.Harbor.ProxyProjects {
+		c.ProxyUpstreams = append(c.ProxyUpstreams, p.UpstreamURL)
+	}
+	slot, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "06a-bp-self-sovereign-cutover.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, doc := range strings.Split(string(slot), "\n---") {
+		var hr struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				TargetNamespace string `yaml:"targetNamespace"`
+				Values          struct {
+					Sovereign map[string]any `yaml:"sovereign"`
+				} `yaml:"values"`
+			} `yaml:"spec"`
+		}
+		if yaml.Unmarshal([]byte(doc), &hr) != nil || hr.Kind != "HelmRelease" {
+			continue
+		}
+		c.ReleaseNS = hr.Spec.TargetNamespace
+		for key, to := range map[string]*string{"harborInternalURL": &c.HarborInternalURL, "harborPublicURL": &c.HarborPublicURL, "giteaInternalURL": &c.GiteaInternalURL} {
+			if s, ok := hr.Spec.Values.Sovereign[key].(string); ok && s != "" {
+				*to = strings.ReplaceAll(s, "${SOVEREIGN_FQDN}", "t99.omani.works")
+			}
+		}
+	}
+	if c.ReleaseNS == "" {
+		t.Fatal("slot 06a holds no HelmRelease with a targetNamespace")
+	}
+	return c
+}
+
+// n163Host returns the host of a URL and the namespace of an in-cluster
+// Service host (<service>.<namespace>.svc...), and the URL's port.
+func n163Host(t *testing.T, raw string) (host, ns string, port int) {
+	t.Helper()
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		t.Fatalf("the cutover's endpoint %q is not a URL with a host", raw)
+	}
+	host, port = u.Hostname(), 443
+	if u.Scheme == "http" {
+		port = 80
+	}
+	if p := u.Port(); p != "" {
+		port, _ = strconv.Atoi(p)
+	}
+	if parts := strings.Split(host, "."); len(parts) > 2 && parts[2] == "svc" {
+		ns = parts[1]
+	}
+	return host, ns, port
+}
+
+// n163Render renders bp-network-policies with the substituted values of slot
+// 26 and extra (YAML lines appended to them), and returns the allow objects by
+// namespace, typed and as plain maps.
+func n163Render(t *testing.T, root, helmBin, extra string) (map[string]n162Policy, map[string]map[string]any) {
+	t.Helper()
+	values := filepath.Join(t.TempDir(), "slot-26.yaml")
+	if err := os.WriteFile(values, []byte(n162SlotValues(t, root)+extra), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chart := filepath.Join(root, "platform", "network-policies", "chart")
+	cmd := exec.Command(helmBin, "template", "network-policies", chart, "--namespace", "catalyst-system", "--skip-tests", "-f", values) //nolint:gosec // G204: the helm of the test, the chart of the tree
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("helm template bp-network-policies with the values of slot 26: %v\n%s", err, out)
+	}
+	typed, raw := map[string]n162Policy{}, map[string]map[string]any{}
+	for _, doc := range strings.Split(string(out), "\n---") {
+		var p n162Policy
+		var m map[string]any
+		if yaml.Unmarshal([]byte(doc), &p) != nil || yaml.Unmarshal([]byte(doc), &m) != nil {
+			continue
+		}
+		if ns, ok := strings.CutPrefix(p.Metadata.Name, "allow-"); ok && p.Kind == "CiliumClusterwideNetworkPolicy" {
+			if _, twice := typed[ns]; twice {
+				t.Errorf("the render holds allow-%s twice", ns)
+			}
+			typed[ns], raw[ns] = p, m
+		}
+	}
+	return typed, raw
+}
+
+// n163Rules returns the rules of one direction of a rendered allow object.
+func n163Rules(obj map[string]any, dir string) []map[string]any {
+	spec, _ := obj["spec"].(map[string]any)
+	list, _ := spec[dir].([]any)
+	var out []map[string]any
+	for _, r := range list {
+		if m, ok := r.(map[string]any); ok {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// n163Ports returns the ports of a rule.
+func n163Ports(rule map[string]any) []string {
+	var out []string
+	tps, _ := rule["toPorts"].([]any)
+	for _, tp := range tps {
+		ports, _ := tp.(map[string]any)["ports"].([]any)
+		for _, p := range ports {
+			out = append(out, fmt.Sprint(p.(map[string]any)["port"]))
+		}
+	}
+	return out
+}
+
+// n163OrgSelector reports whether a selector names the namespaces of the
+// Organizations by their label openova.io/tier, and with which values.
+func n163OrgSelector(sel any) (bool, []string) {
+	m, _ := sel.(map[string]any)
+	exprs, _ := m["matchExpressions"].([]any)
+	for _, e := range exprs {
+		x, _ := e.(map[string]any)
+		if strings.TrimPrefix(fmt.Sprint(x["key"]), "k8s:") == "io.cilium.k8s.namespace.labels.openova.io/tier" {
+			var vals []string
+			list, _ := x["values"].([]any)
+			for _, v := range list {
+				vals = append(vals, fmt.Sprint(v))
+			}
+			return x["operator"] == "In", vals
+		}
+	}
+	return false, nil
+}
+
+// n163Egress returns the egress rules of an allow object as JSON lines, for a
+// plain search.
+func n163Egress(obj map[string]any) string {
+	var b strings.Builder
+	for _, r := range n163Rules(obj, "egress") {
+		j, _ := json.Marshal(r)
+		b.Write(j)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// n163CrossAdmits reports whether a rule admits the peer of a side by a selector
+// that holds the cluster key, for an edge between the regions.
+func n163CrossAdmits(rules []n162Rule, ingress bool, peer string, port int) bool {
+	return n162Admits(rules, ingress, peer, port, true, "")
+}
+
+func TestNetworkPolicies_Ring2(t *testing.T) {
+	root := repoRoot(t)
+	helmBin := os.Getenv("HELM_BIN")
+	if helmBin == "" {
+		helmBin = "helm"
+	}
+	if _, err := exec.LookPath(helmBin); err != nil {
+		t.Skipf("helm not on PATH (%v)", err)
+	}
+
+	// 1. The slot reads the object storage endpoint, the ring is enforced with
+	// one allow object each, and it has left bp-plane-isolation.
+	slotRaw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "26-network-policies.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	readsStore := false
+	for _, doc := range strings.Split(string(slotRaw), "\n---") {
+		var hr struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				ValuesFrom []map[string]any `yaml:"valuesFrom"`
+			} `yaml:"spec"`
+		}
+		if yaml.Unmarshal([]byte(doc), &hr) != nil || hr.Kind != "HelmRelease" {
+			continue
+		}
+		for _, v := range hr.Spec.ValuesFrom {
+			if v["kind"] == "Secret" && v["name"] == "object-storage" && v["valuesKey"] == "s3-endpoint" && v["targetPath"] == "objectStorageEndpoint" && v["optional"] == true {
+				readsStore = true
+			}
+		}
+	}
+	if !readsStore {
+		t.Error("slot 26 does not read objectStorageEndpoint from the key s3-endpoint of the Secret object-storage with an optional valuesFrom: the registry and the backups lose their object storage")
+	}
+	allow, raw := n163Render(t, root, helmBin, "objectStorageEndpoint: "+n163ObjectStore+"\n")
+	var slot struct {
+		Enforced []string `yaml:"enforcedNamespaces"`
+	}
+	if err := yaml.Unmarshal([]byte(n162SlotValues(t, root)), &slot); err != nil {
+		t.Fatal(err)
+	}
+	enforced := map[string]bool{}
+	for _, ns := range slot.Enforced {
+		enforced[ns] = true
+	}
+	var pi struct {
+		Components []struct {
+			Namespace string `yaml:"namespace"`
+		} `yaml:"components"`
+	}
+	piRaw, err := os.ReadFile(filepath.Join(root, "platform", "plane-isolation", "chart", "values.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal(piRaw, &pi); err != nil {
+		t.Fatal(err)
+	}
+	inPI := map[string]bool{}
+	for _, c := range pi.Components {
+		inPI[c.Namespace] = true
+	}
+	for _, ns := range n163Ring2 {
+		if !enforced[ns] {
+			t.Errorf("namespace %s of ring 2 is not in enforcedNamespaces of slot 26", ns)
+		}
+		if _, ok := allow[ns]; !ok {
+			t.Errorf("namespace %s of ring 2 has no rendered allow-%s", ns, ns)
+		}
+		if inPI[ns] {
+			t.Errorf("namespace %s of ring 2 is still a component of bp-plane-isolation: its rules belong to its allow file alone", ns)
+		}
+	}
+
+	// 2. Each edge on both of its sides that are under default deny.
+	for _, e := range n163Edges {
+		name := fmt.Sprintf("%s to %s on %d", e.from, e.to, e.port)
+		judged := 0
+		if p, ok := allow[e.from]; ok && enforced[e.from] {
+			judged++
+			if !n162Admits(p.Spec.Egress, false, e.to, e.port, e.peer, e.app) {
+				t.Errorf("%s: the egress of allow-%s does not admit it", name, e.from)
+			}
+		}
+		if p, ok := allow[e.to]; ok && enforced[e.to] {
+			judged++
+			if !n162Admits(p.Spec.Ingress, true, e.from, e.port, false, "") || (e.peer && !strings.HasPrefix(e.from, "entity:") && !n163CrossAdmits(p.Spec.Ingress, true, e.from, e.port)) {
+				t.Errorf("%s: the ingress of allow-%s does not admit it (an edge between the regions needs the cluster key)", name, e.to)
+			}
+		}
+		if judged == 0 {
+			t.Errorf("%s: neither end is under default deny; the edge judges nothing", name)
+		}
+	}
+	for _, e := range n163Unconfigured {
+		if p, ok := allow[e.from]; ok && n162Admits(p.Spec.Egress, false, e.to, e.port, false, "") {
+			t.Errorf("%s to %s on %d: the egress of allow-%s admits it, and nothing in the tree configures it", e.from, e.to, e.port, e.from)
+		}
+		if p, ok := allow[e.to]; ok && n162Admits(p.Spec.Ingress, true, e.from, e.port, false, "") {
+			t.Errorf("%s to %s on %d: the ingress of allow-%s admits it, and nothing in the tree configures it", e.from, e.to, e.port, e.to)
+		}
+	}
+
+	// 3. The Organizations reach the S3 gateway and nothing else.
+	orgRules := 0
+	for ns, obj := range raw {
+		for _, dir := range []string{"ingress", "egress"} {
+			key := map[string]string{"ingress": "fromEndpoints", "egress": "toEndpoints"}[dir]
+			for _, r := range n163Rules(obj, dir) {
+				sels, _ := r[key].([]any)
+				for _, s := range sels {
+					in, vals := n163OrgSelector(s)
+					if !in && vals == nil {
+						continue
+					}
+					orgRules++
+					if ns != "seaweedfs" || dir != "ingress" || !in || strings.Join(vals, ",") != "org,corporate" || strings.Join(n163Ports(r), ",") != "8333" {
+						t.Errorf("allow-%s: a %s rule names the Organizations (In=%v %v) on ports %v; only the ingress of seaweedfs admits them, In [org corporate], on 8333 alone", ns, dir, in, vals, n163Ports(r))
+					}
+				}
+			}
+		}
+	}
+	if orgRules != 1 {
+		t.Errorf("the render holds %d rules that name the Organizations; want 1, the S3 gateway of seaweedfs", orgRules)
+	}
+	if !strings.Contains(n163Egress(raw["harbor"]), `"*.obs.example.test"`) {
+		t.Error("allow-harbor does not name the names under the object storage host (an S3 client may put the bucket in the host name)")
+	}
+
+	// 4. The URL helper on an address with a port and on a cluster-internal name.
+	_, byAddr := n163Render(t, root, helmBin, "objectStorageEndpoint: http://192.0.2.7:9000\n")
+	if eg := n163Egress(byAddr["velero"]); !strings.Contains(eg, `"toCIDR":["192.0.2.7/32"]`) || !strings.Contains(eg, `"port":"9000"`) {
+		t.Errorf("allow-velero with objectStorageEndpoint http://192.0.2.7:9000 does not name 192.0.2.7/32 on 9000:\n%s", eg)
+	}
+	_, inCluster := n163Render(t, root, helmBin, "objectStorageEndpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333\n")
+	if eg := n163Egress(inCluster["velero"]); strings.Contains(eg, "toFQDNs") || strings.Contains(eg, "toCIDR") {
+		t.Errorf("allow-velero names a cluster-internal object storage host by DNS or range; a namespace rule reaches it:\n%s", eg)
+	}
+	_, v6 := n163Render(t, root, helmBin, "objectStorageEndpoint: http://[2001:db8::7]:9000\noriginRegistry: origin.example.test\n")
+	if eg := n163Egress(v6["velero"]); !strings.Contains(eg, `"toCIDR":["2001:db8::7/128"]`) || !strings.Contains(eg, `"port":"9000"`) {
+		t.Errorf("allow-velero with objectStorageEndpoint http://[2001:db8::7]:9000 does not name 2001:db8::7/128 on 9000:\n%s", eg)
+	}
+	if eg := n163Egress(v6["harbor"]); !strings.Contains(eg, `{"matchName":"origin.example.test"}`) {
+		t.Errorf("allow-harbor with originRegistry origin.example.test (no scheme) does not name the host:\n%s", eg)
+	}
+
+	// 5. The dial table.
+	tableRaw, err := os.ReadFile(filepath.Join(root, "tests", "acceptance", "sovereign", "policy-dials.yaml")) //nolint:gosec // G304: a file of this repository
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept strings.Builder
+	for _, line := range strings.Split(string(tableRaw), "\n") {
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			kept.WriteString(line + "\n")
+		}
+	}
+	var table struct {
+		Dials []struct {
+			Name string `json:"name"`
+			From struct {
+				Namespace string `json:"namespace"`
+			} `json:"from"`
+			To struct {
+				Namespace string `json:"namespace"`
+				Service   string `json:"service"`
+				Port      int    `json:"port"`
+			} `json:"to"`
+			Expect string `json:"expect"`
+		} `json:"dials"`
+	}
+	if err := json.Unmarshal([]byte(kept.String()), &table); err != nil {
+		t.Fatalf("the dial table is not JSON once its comment lines are left out: %v", err)
+	}
+	rows, named, canFail := map[string]map[string]bool{}, map[string]string{}, map[string]bool{}
+	for _, d := range table.Dials {
+		named[d.Name] = fmt.Sprintf("%s %s/%s:%d %s", d.From.Namespace, d.To.Namespace, d.To.Service, d.To.Port, d.Expect)
+		// A deny row that only one namespace's allow object can drop: a dial
+		// of the namespace default (under no policy) to it, or a dial out of
+		// it to a destination that admits every source.
+		if d.Expect == "deny" && d.From.Namespace == "default" && enforced[d.To.Namespace] {
+			canFail[d.To.Namespace] = true
+		}
+		if peer, open := n163OpenTargets[d.To.Namespace+"/"+d.To.Service]; d.Expect == "deny" && enforced[d.From.Namespace] && open {
+			canFail[d.From.Namespace] = true
+			if p, ok := allow[d.From.Namespace]; ok && n162Admits(p.Spec.Egress, false, peer, d.To.Port, false, "") {
+				t.Errorf("the dial table row %s expects deny, and the egress of allow-%s admits %s on %d", d.Name, d.From.Namespace, peer, d.To.Port)
+			}
+		}
+		for _, ns := range []string{d.From.Namespace, d.To.Namespace} {
+			if rows[ns] == nil {
+				rows[ns] = map[string]bool{}
+			}
+			rows[ns][d.Expect] = true
+		}
+	}
+	for _, ns := range n163Ring2 {
+		if !rows[ns]["deny"] {
+			t.Errorf("the dial table has no deny row for namespace %s of ring 2", ns)
+		}
+		if ns != "vllm" && !rows[ns]["allow"] {
+			t.Errorf("the dial table has no allow row for namespace %s of ring 2", ns)
+		}
+	}
+	// Each allow row of the ring is a flow the allow files admit, on the pod's
+	// port behind the Service, on every side under default deny: a row is a
+	// flow a line of a chart or of the code opens, never one no rule admits.
+	ring2 := map[string]bool{}
+	for _, ns := range n163Ring2 {
+		ring2[ns] = true
+	}
+	podPortOf := map[string]int{"harbor/harbor-core/80": 8080, "flux-system/webhook-receiver/80": 9292}
+	for _, d := range table.Dials {
+		if d.Expect != "allow" || (!ring2[d.From.Namespace] && !ring2[d.To.Namespace]) {
+			continue
+		}
+		to, port := d.To.Namespace, d.To.Port
+		if peer, open := n163OpenTargets[d.To.Namespace+"/"+d.To.Service]; open {
+			to = peer
+		} else if p, ok := podPortOf[fmt.Sprintf("%s/%s/%d", d.To.Namespace, d.To.Service, d.To.Port)]; ok {
+			port = p
+		}
+		if p, ok := allow[d.From.Namespace]; ok && enforced[d.From.Namespace] && !n162Admits(p.Spec.Egress, false, to, port, false, "") {
+			t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s on %d", d.Name, d.From.Namespace, to, port)
+		}
+		if p, ok := allow[to]; ok && enforced[to] && !n162Admits(p.Spec.Ingress, true, d.From.Namespace, port, false, "") {
+			t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s on %d", d.Name, to, d.From.Namespace, port)
+		}
+	}
+	for _, ns := range append(append([]string{}, n162Ring1...), n163Ring2...) {
+		if !canFail[ns] {
+			t.Errorf("the dial table has no deny row that only allow-%s can drop (from the namespace default to it, or out of it to the API server or the gateway's Service): its deny rows pass whatever its allow object says", ns)
+		}
+	}
+	for name, want := range map[string]string{
+		"git-to-webhook-receiver":     "gitea flux-system/webhook-receiver:80 allow",
+		"git-to-object-store":         "gitea seaweedfs/seaweedfs-s3:8333 allow",
+		"catalyst-api-to-bus":         "catalyst-system nats-system/nats-jetstream:4222 allow",
+		"gate-to-billing-engine":      "oidc-gate chargeback/chargeback:8080 allow",
+		"org-to-filer-http":           "conformance seaweedfs/seaweedfs-filer:8888 deny",
+		"org-to-filer-grpc":           "conformance seaweedfs/seaweedfs-filer:18888 deny",
+		"org-to-master-http":          "conformance seaweedfs/seaweedfs-master:9333 deny",
+		"org-to-master-grpc":          "conformance seaweedfs/seaweedfs-master:19333 deny",
+		"dragonfly-to-registry":       "dragonfly kube-system/cilium-gateway-cilium-gateway:443 allow",
+		"registry-prewarm-to-gateway": "harbor kube-system/cilium-gateway-cilium-gateway:443 allow",
+		"flux-to-git":                 "flux-system gitea/gitea-http:3000 allow",
+		"vllm-to-api":                 "vllm default/kubernetes:443 deny",
+		"reloader-to-gateway":         "reloader kube-system/cilium-gateway-cilium-gateway:443 deny",
+	} {
+		if named[name] != want {
+			t.Errorf("the dial table row %s is %q; want %q", name, named[name], want)
+		}
+	}
+
+	// 6. The flows the self-sovereign cutover moves, from its own values: each
+	// endpoint a step points a pod at after the install is admitted by the
+	// allow files, so a step that moves an endpoint fails here first.
+	cut := n163CutoverEndpoints(t, root)
+	admits := func(step, from, to string, port int) {
+		t.Helper()
+		edge := n162Edge{from: from, to: to, port: port}
+		judged := 0
+		if p, ok := allow[edge.from]; ok && enforced[edge.from] {
+			judged++
+			if !n162Admits(p.Spec.Egress, false, edge.to, edge.port, false, "") {
+				t.Errorf("cutover step %s: %s to %s on %d: the egress of allow-%s does not admit it", step, from, to, port, from)
+			}
+		}
+		if p, ok := allow[edge.to]; ok && enforced[edge.to] {
+			judged++
+			if !n162Admits(p.Spec.Ingress, true, edge.from, edge.port, false, "") {
+				t.Errorf("cutover step %s: %s to %s on %d: the ingress of allow-%s does not admit it", step, from, to, port, to)
+			}
+		}
+		if judged == 0 {
+			t.Errorf("cutover step %s: %s to %s on %d: neither end is under default deny", step, from, to, port)
+		}
+	}
+	podPort := map[int]int{80: 8080} // harbor-core 80 is 8080; Gitea serves 3000 on 3000
+	giteaHost, giteaNS, giteaPort := n163Host(t, cut.GiteaInternalURL)
+	if giteaNS == "" {
+		t.Errorf("sovereign.giteaInternalURL %s names no in-cluster Service", giteaHost)
+	}
+	for _, step := range []string{"gitea-mirror", "gitea-token-mint", "helmrepository-patches"} {
+		admits(step, cut.ReleaseNS, giteaNS, giteaPort)
+	}
+	admits("flux-gitrepository-patch", "flux-system", giteaNS, giteaPort)
+	repoHost, _, repoPort := n163Host(t, cut.RepoURL)
+	admits("gitea-mirror (follower region)", cut.FollowerGiteaNS, "dns:"+repoHost, repoPort)
+	harborHost, harborNS, harborPort := n163Host(t, cut.HarborInternalURL)
+	if harborNS == "" {
+		t.Errorf("sovereign.harborInternalURL %s names no in-cluster Service", harborHost)
+	}
+	if p, ok := podPort[harborPort]; ok {
+		harborPort = p
+	}
+	for _, step := range []string{"harbor-projects", "harbor-prewarm", "crossplane-provider-pivot"} {
+		admits(step, cut.ReleaseNS, harborNS, harborPort)
+	}
+	if len(cut.ProxyUpstreams) == 0 {
+		t.Error("the cutover's values hold no harbor.proxyProjects with an upstreamURL: the upstreams of the pull-through projects are not checked")
+	}
+	for _, up := range cut.ProxyUpstreams {
+		upHost, _, upPort := n163Host(t, up)
+		admits("harbor-projects", harborNS, "dns:"+upHost, upPort)
+	}
+	prefixHost, _, prefixPort := n163Host(t, cut.UpstreamPrefix)
+	admits("harbor-prewarm (follower region)", cut.FollowerHarborNS, "dns:"+prefixHost, prefixPort)
+	if prefixHost == "ghcr.io" {
+		admits("harbor-prewarm (follower region)", cut.FollowerHarborNS, "dns:pkg-containers.githubusercontent.com", 443)
+	}
+	// The prewarm Job's image has no skopeo: skopeo_fetch downloads it from
+	// skopeo.url first, a GitHub release that github.com redirects.
+	skopeoHost, _, skopeoPort := n163Host(t, cut.SkopeoURL)
+	admits("harbor-prewarm (follower region), skopeo", cut.FollowerHarborNS, "dns:"+skopeoHost, skopeoPort)
+	if skopeoHost == "github.com" {
+		admits("harbor-prewarm (follower region), skopeo", cut.FollowerHarborNS, "dns:"+n163ReleaseAssetHost, 443)
+	}
+	publicHost, _, publicPort := n163Host(t, cut.HarborPublicURL)
+	if publicHost != "registry.t99.omani.works" {
+		t.Errorf("slot 06a sets sovereign.harborPublicURL to %s; the allow files name registry.<sovereignFQDN>", cut.HarborPublicURL)
+	}
+	for _, from := range []string{"dragonfly", cut.FollowerHarborNS} {
+		admits("registry-pivot and harbor-prewarm", from, "dns:"+publicHost, publicPort)
+		for _, ent := range []string{"entity:ingress", "entity:host", "entity:remote-node"} {
+			admits("registry-pivot and harbor-prewarm", from, ent, publicPort)
+		}
+	}
+	for _, ent := range []string{"entity:ingress", "entity:host", "entity:remote-node"} {
+		admits("registry-pivot, helmrepository-patches, catalyst-api-env-patch", ent, harborNS, harborPort)
+	}
+}

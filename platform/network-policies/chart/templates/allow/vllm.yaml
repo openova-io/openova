@@ -1,0 +1,26 @@
+{{- /*
+vllm: bp-vllm (kit slot 39). vLLM's OpenAI-compatible server on 8000, which
+renders only while SOVEREIGN_VLLM_ENABLED is true (false by default). Written
+from the charts, not yet from a measured flow report: the 24-hour audit run
+is its proof (platform/network-policies/audit/README.md).
+In, on 8000 (vllm.vllm.svc): NewAPI of namespace newapi (its channel vllm)
+and the model gateway of namespace model-gateway (its back end selfhosted,
+slot 81), the callers the namespace's former entry of bp-plane-isolation
+admitted; the kubelet probes 8000 (/health).
+Out: the Hugging Face Hub on 443, from which vLLM downloads the weights of
+its model at start (vllm.model of slot 39, the model cache is an emptyDir;
+the chart's own policy, off in the slot, names the same egress,
+networkPolicy.allowHuggingfaceEgress): huggingface.co and the hosts that
+serve its files, directly under huggingface.co, hf.co and xethub.hf.co.
+*/ -}}
+{{- define "allow.vllm.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+egress:
+  - toFQDNs: [{matchName: "huggingface.co"}, {matchPattern: "*.huggingface.co"}, {matchPattern: "*.hf.co"}, {matchPattern: "*.xethub.hf.co"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

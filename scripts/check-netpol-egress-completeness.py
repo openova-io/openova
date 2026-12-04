@@ -114,10 +114,6 @@ RENDER_VALUES: dict[str, list[str]] = {
         "cnpgPair.replica.region=rtz-b",
         "cnpgPair.image.tag=16.4",
     ],
-    "platform/guacamole/chart": [
-        "access.enabled=true", "access.crossRegion.enabled=true",
-        "access.crossRegion.peerClusters={peer-b}",
-    ],
     "platform/harbor/chart": ["harborOverlay.networkPolicy.enabled=true"],
     "platform/kserve/chart": ["kserveOverlay.networkPolicy.enabled=true"],
     "platform/model-gateway/chart": ["crdsAndController=false", "auth.issuer=https://console.t99.omani.works", "meter.eventSource=model-gateway/t99.omani.works/rtz-a"],
