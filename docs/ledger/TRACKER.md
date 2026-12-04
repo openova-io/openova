@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T03:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T03:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T03:22 | [#9612](https://github.com/openova-io/openova/pull/9612) | #7087 | docs(ledger): plan update |
+| 2026-12-04T03:15 | [#9609](https://github.com/openova-io/openova/pull/9609) | #7087 | docs(ledger): plan update |
 | 2026-12-04T02:40 | [#9608](https://github.com/openova-io/openova/pull/9608) | #7087 | docs(ledger): plan update |
 | 2026-12-04T02:13 | [#9607](https://github.com/openova-io/openova/pull/9607) | #7087 | docs(ledger): plan update |
 | 2026-12-04T02:51 | [#9606](https://github.com/openova-io/openova/pull/9606) | #9603 | refactor(console): the Networking tabs are kept current by t |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-03T21:37 | [#9571](https://github.com/openova-io/openova/pull/9571) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:35 | [#9570](https://github.com/openova-io/openova/pull/9570) | #7087 | docs(ledger): plan update |
 | 2026-12-03T21:27 | [#9567](https://github.com/openova-io/openova/pull/9567) | #7087 | docs(ledger): plan update |
-| 2026-12-03T22:11 | [#9566](https://github.com/openova-io/openova/pull/9566) | #9557 | feat(openbao): the database engine: one binder for every dat |
-| 2026-12-03T21:00 | [#9565](https://github.com/openova-io/openova/pull/9565) | #7087 | docs(ledger): plan update |
 
 ---
 
