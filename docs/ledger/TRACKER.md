@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T22:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T22:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9320](https://github.com/openova-io/openova/issues/9320) | NET-134 Mesh role on the PKI engine and the issuer sovereign-mesh-ca | Other |
 | [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
 | [#9326](https://github.com/openova-io/openova/issues/9326) | SEC-222 Roll-out: platform/sso-bridge | Other |
 | [#9329](https://github.com/openova-io/openova/issues/9329) | INF-145 Flip INF-G11 once the database is reachable after hand-over | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9690](https://github.com/openova-io/openova/issues/9690) | FND-144 The train publishes the release | Other |
 | [#9693](https://github.com/openova-io/openova/issues/9693) | SEC-291 Database engine across regions | Other |
 | [#9698](https://github.com/openova-io/openova/issues/9698) | BSS-106 The engine publishes the offer and catalyst-api commits it | Other |
+| [#9708](https://github.com/openova-io/openova/issues/9708) | CLD-145 Give live Sovereigns their provider-pack Kustomization | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
+| 2026-12-04T22:20 | [#9704](https://github.com/openova-io/openova/pull/9704) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:11 | [#9703](https://github.com/openova-io/openova/pull/9703) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:07 | [#9702](https://github.com/openova-io/openova/pull/9702) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:48 | [#9701](https://github.com/openova-io/openova/pull/9701) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T14:14 | [#9670](https://github.com/openova-io/openova/pull/9670) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:20 | [#9668](https://github.com/openova-io/openova/pull/9668) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:16 | [#9667](https://github.com/openova-io/openova/pull/9667) | #7087 | docs(ledger): plan update |
-| 2026-12-04T19:10 | [#9666](https://github.com/openova-io/openova/pull/9666) | #9662 | feat(network-policies): the allow files of ring 3, identity, |
-| 2026-12-04T13:09 | [#9665](https://github.com/openova-io/openova/pull/9665) | #7087 | docs(ledger): plan update |
 
 ---
 
