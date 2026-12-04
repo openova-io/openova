@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T05:45:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T06:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9258](https://github.com/openova-io/openova/issues/9258) | SEC-221 Roll-out: platform/keycloak | Other |
-| [#9259](https://github.com/openova-io/openova/issues/9259) | SEC-257 Roll-out: the billing engine's master key is mounted; its key Job is del | Other |
-| [#9260](https://github.com/openova-io/openova/issues/9260) | SOV-761 Kit keys are set at provisioning | Other |
 | [#9262](https://github.com/openova-io/openova/issues/9262) | FND-203 One collector pipeline per cluster | Other |
 | [#9263](https://github.com/openova-io/openova/issues/9263) | NET-226 Organization controller stops writing buildingBlock | Other |
 | [#9264](https://github.com/openova-io/openova/issues/9264) | PRD-207 Gate checks for slice A1 | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9603](https://github.com/openova-io/openova/issues/9603) | CTL-374 Second-rank polls: networking page | Other |
 | [#9610](https://github.com/openova-io/openova/issues/9610) | CTL-376 Second-rank polls: architecture, readiness chip, cloud-list panes | Other |
 | [#9619](https://github.com/openova-io/openova/issues/9619) | SEC-164 The seal key is not left on a node's system disk | Other |
+| [#9620](https://github.com/openova-io/openova/issues/9620) | CTL-370 Second-rank polls: Application detail pages | Other |
+| [#9622](https://github.com/openova-io/openova/issues/9622) | CTL-370 Second-rank polls: Application detail pages | Other |
+| [#9624](https://github.com/openova-io/openova/issues/9624) | NET-325 Public entry on a managed cluster: a load balancer on host ports, no Nod | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T05:56 | [#9623](https://github.com/openova-io/openova/pull/9623) | #7087 | docs(ledger): plan update |
+| 2026-12-04T05:49 | [#9621](https://github.com/openova-io/openova/pull/9621) | #7087 | docs(ledger): plan update |
 | 2026-12-04T05:17 | [#9618](https://github.com/openova-io/openova/pull/9618) | #7087 | docs(ledger): plan update |
 | 2026-12-04T04:30 | [#9617](https://github.com/openova-io/openova/pull/9617) | #7087 | docs(ledger): plan update |
 | 2026-12-04T05:39 | [#9616](https://github.com/openova-io/openova/pull/9616) | #9610 | refactor(console): the reconciler graph, the readiness chip, |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T00:05 | [#9582](https://github.com/openova-io/openova/pull/9582) | #9581 | feat(console): the Machines page from the live stream with f |
 | 2026-12-03T22:29 | [#9580](https://github.com/openova-io/openova/pull/9580) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:01 | [#9579](https://github.com/openova-io/openova/pull/9579) | #9517 | fix(local-pack): the two regions' mesh connects in the insta |
-| 2026-12-04T04:44 | [#9578](https://github.com/openova-io/openova/pull/9578) | #9577 | feat(console): the posture hub, Overview, Workload and Readi |
-| 2026-12-03T22:18 | [#9576](https://github.com/openova-io/openova/pull/9576) | #7087 | docs(ledger): plan update |
 
 ---
 
