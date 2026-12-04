@@ -28314,6 +28314,7 @@ packages:
   - core/controllers/organization/internal/controller/organization_federation_test.go
   - core/controllers/organization/internal/controller/tenant_identity.go
   - core/controllers/organization/internal/controller/tenant_identity_step_test.go
+  - core/controllers/organization/internal/controller/tenant_networking_teardown.go
   - docs/ledger/org-pipeline-parity.md
   - docs/ledger/plan/found/CTL-203.md
   - products/catalyst/bootstrap/api/cmd/api/main.go
@@ -32963,7 +32964,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestRuntime' ./internal/compliance/adapters/)\" && n=\"$(grep -c -E '^--- PASS: TestRuntime(EventSchemaHoldsTheCapturedPayloads|DecodeKeepsTheKeptFieldsOnly|DecodeRefusesWhatIsNoEvent|ACommandLineInTheEventIsAbsentFromTheRow|AggregatesByTopOwnerAndRule|KeepsTheNewestTenEvents|DropsAFindingOlderThanTheReplay|KeepsTheLastReadingUntilTheNextIsComplete|ReadsOnceTheCacheHasSyncedAndResetsItsWait|AReplayedEventOfADeletedPodNeverReadsClean|TimeAloneSendsAChange|ANamespaceThatNoLongerExistsHasNoFinding) ' <<<\"$out\")\" && test \"$n\" = 12"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestRuntime' ./internal/compliance/adapters/)\" && n=\"$(grep -c -E '^--- PASS: TestRuntime(EventSchemaHoldsTheCapturedPayloads|DecodeKeepsTheKeptFieldsOnly|DecodeRefusesWhatIsNoEvent|ACommandLineInTheEventIsAbsentFromTheRow|AggregatesByTopOwnerAndRule|KeepsTheNewestTenEvents|DropsAFindingOlderThanTheReplay|KeepsTheLastReadingUntilTheNextIsComplete|ReadsOnceTheCacheHasSyncedAndResetsItsWait|AReplayedEventOfADeletedPodNeverReadsClean|TimeAloneSendsAChange|ANamespaceThatNoLongerExistsHasNoFinding|IsNotKnownFromADisconnectUntilTheReplayAfterTheReconnect|ADetectionThatChangesNoAnswerSendsNoChange|AnswerOfEveryCombination) ' <<<\"$out\")\" && test \"$n\" = 15"
   - id: A2
     run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v ./internal/compliance/...)\" && n=\"$(grep -c -E '^--- PASS: (TestRuntimeRouteListsOpenFindingsWithTheRowKeysOnly|TestRuntimeRouteStateScopeAndRefusals|TestRuntimeRouteWithNoSourceDeliversNoCluster|TestRuntimeCleanMeasure|TestSubjectsRouteCountsOpenRuntimeFindings|TestRuntimeStateByRuleR|TestLoadModelWithoutARuntimeAxisNeedsNoRuntimeBlock|TestRuntimeNotKnownIsNeverANumber|TestRuntimeUnattributedFindingIsNotKnownForItsNamespace) ' <<<\"$out\")\" && test \"$n\" = 9 && m=\"$(grep -c -E '^    --- PASS: TestLoadModelRules/runtime_' <<<\"$out\")\" && test \"$m\" = 6"
   - id: A3
@@ -32983,7 +32984,7 @@ packages:
   - id: A10
     run: "cd tests/e2e/bootstrap-kit && grep -q -F '{from: \"falco\", to: \"nats-system\", port: 4222}' ring1_allow_net162_test.go && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestNetworkPolicies_Ring[12]$' .)\" && test \"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring[12] ' <<<\"$out\")\" = 2 && cd ../../.. && test \"$(grep -c -F '{\"name\": \"falco-to-bus\", \"from\": {\"namespace\": \"falco\"}, \"to\": {\"namespace\": \"nats-system\", \"service\": \"nats-jetstream\", \"port\": 4222}, \"expect\": \"allow\"}' tests/acceptance/sovereign/policy-dials.yaml)\" = 1 && bash platform/network-policies/chart/tests/render.sh > /dev/null"
   - id: A11
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestComplianceRuleRWiring$' ./internal/handler/)\" && test \"$(grep -c -E '^--- PASS: TestComplianceRuleRWiring ' <<<\"$out\")\" = 1"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^TestCompliance(RuleRWiring|RuntimeChangeOfAnUnattributedFindingNamesItsNamespace)$' ./internal/handler/)\" && test \"$(grep -c -E '^--- PASS: TestCompliance(RuleRWiring|RuntimeChangeOfAnUnattributedFindingNamesItsNamespace) ' <<<\"$out\")\" = 2"
   rollback: revert
   adr: null
   due: null
@@ -32991,7 +32992,7 @@ packages:
     files: 70
     lines: 3900
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: The runtime sensor's side-car publishes every event of the sensor to NATS on the subject catalyst.security.runtime_detected.v1 of contract C3, a flow the allow files of falco and nats-system admit under default deny; catalyst-api reads that subject from the stream of its own region with a consumer that replays 14 days, keeps only the kept fields of each event and aggregates them by rule R into one finding per rule and workload, open until the model's openDays pass with no event or its namespace is deleted, expected while a waiver of runtime/<rule> covers the workload, and unattributed when the cache does not hold its Pod; route R13 lists the findings, the sensor's last event and every other cluster as not delivered, the axis runtime of measure runtime-clean is measured over the API's own cluster only and is never a number for a cluster not delivered, nor while the findings are not known (the cache has not synced, the reading of the stream is lost or not complete, an open unattributed finding in the workload's namespace); every change of the answer, the ones time alone makes included, is pushed as a change frame of kind runtime; the console's Security > Runtime screen reads R13 and is pushed by the compliance stream; the Falco panel that polled, its page, its route GET .../compliance/falco and its request-time cluster reads are deleted; gate check CMP-G16 is built and required.
 - id: CMP-111
