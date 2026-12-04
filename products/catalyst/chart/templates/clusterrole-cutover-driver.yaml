@@ -424,6 +424,13 @@ rules:
   - apiGroups: ["aquasecurity.github.io"]
     resources: ["vulnerabilityreports", "configauditreports", "exposedsecretreports", "rbacassessmentreports", "clusterrbacassessmentreports", "clustercompliancereports"]
     verbs: ["get", "list", "watch"]
+  # INF-170 — the inventory kinds of bp-machine-operations (k8scache kinds
+  # machine, machinesource and machinerun). The Machines page reads them
+  # through the state stream; without this rule the informers are refused.
+  # Read-only: the machine controller writes them.
+  - apiGroups: ["machines.openova.io"]
+    resources: ["machines", "machinesources", "machineruns"]
+    verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────
   # APPLICATION CRD — backs slice I (#1152) install-flow handler +

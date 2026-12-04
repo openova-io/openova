@@ -128,6 +128,15 @@ const (
 	KindCNPGBackup                  = "cnpgbackup"
 )
 
+// The registry names of the inventory kinds of the machine operations
+// Blueprint (INF-170): the machines, the sources that list them and the runs
+// on them. The Machines page of the console reads them from the cache.
+const (
+	KindMachine       = "machine"
+	KindMachineSource = "machinesource"
+	KindMachineRun    = "machinerun"
+)
+
 // The fields of one entry of report.vulnerabilities that
 // TrimVulnerabilityReport keeps, and of one entry of report.secrets that
 // TrimExposedSecretReport keeps. The matched text of a secret (match) and
@@ -370,6 +379,14 @@ var DefaultKinds = []Kind{
 	{Name: KindVeleroBackupStorageLocation, GVR: schema.GroupVersionResource{Group: "velero.io", Version: "v1", Resource: "backupstoragelocations"}, Namespaced: true, Optional: true},
 	{Name: KindCNPGScheduledBackup, GVR: schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "scheduledbackups"}, Namespaced: true, Optional: true},
 	{Name: KindCNPGBackup, GVR: schema.GroupVersionResource{Group: "postgresql.cnpg.io", Version: "v1", Resource: "backups"}, Namespaced: true, Optional: true},
+	// INF-170 — Machine, MachineSource and MachineRun, module kinds of
+	// bp-machine-operations (group machines.openova.io). Optional: a cluster
+	// without the Blueprint serves no such group, so the cache starts without
+	// them and their informers start when the definitions arrive (CMP-016).
+	// Not sensitive: identity, addresses and run state, no secret material.
+	{Name: KindMachine, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machines"}, Namespaced: true, Optional: true},
+	{Name: KindMachineSource, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machinesources"}, Namespaced: true, Optional: true},
+	{Name: KindMachineRun, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machineruns"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//

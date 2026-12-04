@@ -25,6 +25,7 @@ import { LoadBalancersPage } from '../cloud-network/LoadBalancersPage'
 import { PvcsPage } from '../cloud-storage/PvcsPage'
 import { BucketsPage } from '../cloud-storage/BucketsPage'
 import { VolumesPage } from '../cloud-storage/VolumesPage'
+import { MachinesPage } from './MachinesPage'
 import {
   PodsListPage,
   DeploymentsListPage,
@@ -72,6 +73,8 @@ export type CloudListKind =
   | 'vclusters'
   | 'node-pools'
   | 'worker-nodes'
+  // INF-170 — the Machine objects of the machine inventory.
+  | 'machines'
   | 'load-balancers'
   | 'services'
   | 'ingresses'
@@ -157,6 +160,8 @@ export const KIND_TO_REGISTRY: Partial<Record<CloudListKind, string>> = {
   namespaces: 'namespace',
   nodes: 'node',
   persistentvolumes: 'persistentvolume',
+  // INF-170 — the chip counts the Machine objects of the snapshot.
+  machines: 'machine',
   // #5611 — storage.k8s.io/StorageClass. Adding the mapping here is what
   // auto-subscribes the CloudPage SSE (CLOUD_PAGE_K8S_KINDS is derived
   // from this map) AND makes the chip count tally live objects instead
@@ -299,6 +304,7 @@ const ICON_SECRET =
   'M12 2l9 4v6c0 5 -4 9 -9 10 -5 -1 -9 -5 -9 -10V6z'
 const ICON_NS = 'M5 5h14v14H5zM5 9h14M9 5v14'
 const ICON_NODE = ICON_WORKER_NODE
+const ICON_MACHINE = 'M4 4h16v11H4zM8 20h8M12 15v5M8 8h.01M11 8h5'
 const ICON_PV = ICON_PVC
 const ICON_EPS =
   'M5 12a7 7 0 0 0 14 0M5 12a7 7 0 0 1 14 0M12 5v14M9 5h6M9 19h6'
@@ -345,6 +351,7 @@ export const KINDS: readonly CloudKindEntry[] = [
   // Compute & infrastructure
   { id: 'worker-nodes', label: 'Worker Nodes', tagline: 'Server objects of the cloud (Crossplane projection)', hasData: true, Component: WorkerNodesPage, icon: ICON_WORKER_NODE, category: 'compute', primary: false },
   { id: 'nodes', label: 'Nodes', tagline: 'Raw Kubelets reporting to the cluster', hasData: true, Component: NodesListPage, icon: ICON_NODE, category: 'compute', primary: false },
+  { id: 'machines', label: 'Machines', tagline: 'Every machine the inventory sees, with its scan results', hasData: true, Component: MachinesPage, icon: ICON_MACHINE, category: 'compute', primary: false },
   { id: 'namespaces', label: 'Namespaces', tagline: 'Logical partitions', hasData: true, Component: NamespacesListPage, icon: ICON_NS, category: 'config', primary: false },
 
   // Workloads
