@@ -922,7 +922,7 @@ A rotation is not a work package. Its branch is `release-key-rotation/<YYYY-MM-D
    Release-Key-Rotation: sha256:<64 hex>
    ```
    `scripts/check-release-key.py` fails the pull request when the line is missing or names another key, when the record in `SECURITY.md` differs, or when the new key is one that `keys/release-cosign.pub` held before. Wait until every check of the pull request is green.
-2. Hold `main`. From now until step 5, add no other pull request to the merge queue (`.github/rulesets/main.json`) and start no workflow by hand. Wait until the merge queue of `main` is empty (`https://github.com/openova-io/openova/queue/main`) and no run of a workflow that signs is queued or running. From a checkout of `main`, the commands below print each workflow that signs and has such a run. Run them again until the last one prints nothing.
+2. Hold `main`. From now until step 6, add no other pull request to the merge queue (`.github/rulesets/main.json`) and start no workflow by hand. Wait until the merge queue of `main` is empty (`https://github.com/openova-io/openova/queue/main`) and no run of a workflow that signs is queued or running. From a checkout of `main`, the commands below print each workflow that signs and has such a run. Run them again until the last one prints nothing.
    ```sh
    for s in queued in_progress waiting requested pending; do gh api --paginate "repos/openova-io/openova/actions/runs?status=$s&per_page=100" --jq '.workflow_runs[].path'; done | sed 's/@.*//' | sort -u > /tmp/release-key-active.txt
    grep -l 'uses: ./.github/actions/sign-and-attest' .github/workflows/* | sort > /tmp/release-key-signing.txt
@@ -934,9 +934,12 @@ A rotation is not a work package. Its branch is `release-key-rotation/<YYYY-MM-D
    gh secret set RELEASE_COSIGN_PASSWORD --repo openova-io/openova
    ```
 4. Merge the rotation pull request through the merge queue. Once the copy of the policy exists, its merge commit starts `blueprint-release.yaml`: wait until that run is green.
-5. Release the hold.
+5. Sign again with the new key: start `.github/workflows/release-key-resign.yaml` by hand on `main`, the one start by hand the hold allows (`gh workflow run release-key-resign.yaml --ref main`). It builds the bill of materials of `main` with the release builder and publishes nothing; it signs every chart and image under `ghcr.io/openova-io` that the bill lists, one leg per digest, through the shared signing action, and its last job, `verify`, checks every listed digest against `keys/release-cosign.pub`. Wait until the run is green and `verify` prints `verified N of N`. When a leg fails, run the failed jobs again once (`gh run rerun <run> --failed`); a leg that fails twice the same way is not run again. If its error says the token may not write the package (`denied`, `write_package`), an owner of the organization gives this repository write access to that package (its settings, Manage Actions access), then start a new run. If a chart's leg says `has the digest ..., and the release lists ...`, the chart's tag was pushed again after the job `list` read it, which the hold forbids: stop that push, then start a new run, which lists the digest again. If the run still cannot go green, release the hold (step 6) and open an issue that names the run and the legs that failed: no release train publishes until a run on `main` is green (below).
+6. Release the hold.
 
 From step 3 on, never set the old secrets again. If the rotation pull request fails in the merge queue, the hold stays until a corrected rotation pull request has merged. A run of a commit older than the rotation fails at its verify step, because that commit holds the old public half. Do not run it again.
+
+`release-key-resign.yaml` has run green once on `main` after the last rotation and before the first release train that publishes. The images and charts built before the release key existed carry no signature of it, so the first release needs that run even when the key was never rotated. A Sovereign that already holds a digest in its own registry keeps the signatures it copied with that digest, because the closure copy (plan entry SOV-230) skips a digest that is present: after a rotation, the new key's signature reaches it only with the digests it copies afterwards.
 
 ### 2.17 Offline backup of the state key
 

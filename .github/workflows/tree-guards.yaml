@@ -597,6 +597,9 @@ jobs:
       - name: 'check-commerce-offer | The default offer validates against the commerce offer schema and carries its own content hash'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/check-commerce-offer
+      - name: 'release-key-resign | Tests of release-key-resign.yaml, a workflow started by hand that runs on no pull request: its refusals, its matrix, its last check and its wiring (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/release-key-resign
       - name: 'helm-dep-direct | Tests of the guard and of scripts/helm-dep.sh (every rule can fail; a stand-in helm that fails twice, one that always fails)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/helm-dep-direct
