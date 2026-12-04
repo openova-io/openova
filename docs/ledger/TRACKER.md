@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T15:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T16:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T15:48 | [#9680](https://github.com/openova-io/openova/pull/9680) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:44 | [#9678](https://github.com/openova-io/openova/pull/9678) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:39 | [#9677](https://github.com/openova-io/openova/pull/9677) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:12 | [#9674](https://github.com/openova-io/openova/pull/9674) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T07:46 | [#9631](https://github.com/openova-io/openova/pull/9631) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:10 | [#9630](https://github.com/openova-io/openova/pull/9630) | #9624 | feat(network): the public entry of a managed cluster is a lo |
 | 2026-12-04T07:00 | [#9629](https://github.com/openova-io/openova/pull/9629) | #7087 | docs(ledger): plan update |
-| 2026-12-04T07:09 | [#9628](https://github.com/openova-io/openova/pull/9628) | #9619 | fix(cloud-init): first boot shreds the cached user data that |
 
 ---
 
