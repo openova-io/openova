@@ -14,12 +14,18 @@ import (
 )
 
 const (
-	origin  = "origin.test"
-	key     = "/keys/release-cosign.pub"
-	cand    = "20261120T060000Z-4be7a11"
-	version = "1.20261120.60000"
-	kitPath = "openova-io/release/catalyst-kit"
-	bomPath = "openova-io/release/catalyst-bom"
+	origin   = "origin.test"
+	key      = "/keys/release-cosign.pub"
+	otherKey = "/keys/another.pub"
+	cand     = "20261120T060000Z-4be7a11"
+	version  = "1.20261120.60000"
+	kitPath  = "openova-io/release/catalyst-kit"
+	bomPath  = "openova-io/release/catalyst-bom"
+	packPath = "openova-io/provider-packs/example"
+	cands    = "openova-io/release-candidates"
+	candKit  = cands + "/catalyst-kit"
+	candBom  = cands + "/catalyst-bom"
+	candPack = cands + "/provider-packs/example"
 )
 
 func dg(c string) string { return "sha256:" + strings.Repeat(c, 64) }
@@ -42,33 +48,63 @@ func call(args ...string) (int, string, string) {
 }
 
 // The stand-ins of oras 1.2.2 and cosign 2.4.1 keep a registry in the folder $REG:
-// m/<repository>/<digest> is a manifest, t/<repository>/<tag> holds the digest of a tag, and
-// s/<reference> holds the key that signed it. A word of $FAIL that is an oras subcommand makes it
-// fail; $REG/unreadable makes every read fail with another answer than not found; $REG/cp-lands
-// holds the digest a cp writes instead of its own.
+// m/<repository>/<digest> is a manifest and its bytes, b/<repository>/<hex> a blob, and
+// t/<repository>/<tag> holds the digest of a tag. A signature is what cosign 2.4.1 writes: a
+// manifest whose bytes name the key, at the tag sha256-<hex>.sig of the repository of what it
+// signs (and the attestation at .att); cosign verify reads that tag. A word of $FAIL that is an
+// oras subcommand makes it fail, and so does a call whose arguments hold $FAILARGS;
+// $REG/unreadable makes every resolve fail with another answer than not found; $REG/cp-lands
+// holds the digest a cp writes instead of its own; with $REG/sig-lost a cp to a .sig tag writes
+// nothing and succeeds.
 const orasStandIn = `#!/bin/sh
 echo "$*" >> "$REG/calls"
 for f in $FAIL; do [ "$f" = "$1" ] && { echo "Error: $1 refused" >&2; exit 1; }; done
+if [ -n "$FAILARGS" ]; then case "$*" in *"$FAILARGS"*) echo "Error: $* refused" >&2; exit 1 ;; esac; fi
 k() { printf '%s' "$1" | tr '/' '%'; }
+nf() { echo "Error response from registry: failed to resolve digest: $1: not found" >&2; exit 1; }
+at() {
+  case "${1##*/}" in
+  *@*) r=$(k "${1%@*}") d=${1#*@} t= ;;
+  *:*) r=$(k "${1%:*}") d= t=${1##*:} ;;
+  *) r=$(k "$1") d= t= ;;
+  esac
+}
 case "$1" in
 resolve)
   [ -e "$REG/unreadable" ] && { echo "Error: failed to resolve digest: connection refused" >&2; exit 1; }
-  case "$2" in
-  *@*) [ -e "$REG/m/$(k "${2%@*}")/${2#*@}" ] && { echo "${2#*@}"; exit 0; } ;;
-  *) [ -e "$REG/t/$(k "${2%:*}")/${2##*:}" ] && { cat "$REG/t/$(k "${2%:*}")/${2##*:}"; exit 0; } ;;
-  esac
-  echo "Error response from registry: failed to resolve digest: $2: not found" >&2; exit 1 ;;
+  at "$2"
+  if [ -n "$d" ]; then [ -e "$REG/m/$r/$d" ] && { echo "$d"; exit 0; }
+  elif [ -e "$REG/t/$r/$t" ]; then cat "$REG/t/$r/$t"; exit 0; fi
+  nf "$2" ;;
+manifest)
+  [ "$2" = fetch ] || exit 2
+  at "$3"; [ -n "$d" ] && [ -e "$REG/m/$r/$d" ] || nf "$3"
+  cat "$REG/m/$r/$d" ;;
+blob)
+  [ "$2 $3 $4" = "fetch --output -" ] || exit 2
+  at "$5"; [ -n "$d" ] && [ -e "$REG/b/$r/${d#sha256:}" ] || nf "$5"
+  cat "$REG/b/$r/${d#sha256:}" ;;
 cp)
-  [ "$2" = --from-oci-layout ] || exit 2
-  lay=${3%@*} d=${3#*@} repo=${4%:*} tag=${4##*:}
-  [ -s "$lay/blobs/sha256/${d#sha256:}" ] || { echo "Error: $3: not found" >&2; exit 1; }
-  [ -e "$REG/cp-lands" ] && d=$(cat "$REG/cp-lands")
-  mkdir -p "$REG/m/$(k "$repo")" "$REG/t/$(k "$repo")"
-  : > "$REG/m/$(k "$repo")/$d"; echo "$d" > "$REG/t/$(k "$repo")/$tag" ;;
+  if [ "$2" = --from-oci-layout ]; then
+    d=${3#*@} blobs=${3%@*}/blobs/sha256 dst=$4
+    [ -s "$blobs/${d#sha256:}" ] || { echo "Error: $3: not found" >&2; exit 1; }
+    man=$blobs/${d#sha256:}
+  else
+    at "$2"; dst=$3
+    [ -z "$d" ] && [ -e "$REG/t/$r/$t" ] && d=$(cat "$REG/t/$r/$t")
+    [ -n "$d" ] && [ -e "$REG/m/$r/$d" ] || nf "$2"
+    man=$REG/m/$r/$d blobs=$REG/b/$r
+  fi
+  case "$dst" in *.sig) [ -e "$REG/sig-lost" ] && exit 0 ;; esac
+  sd=$d; [ -e "$REG/cp-lands" ] && sd=$(cat "$REG/cp-lands")
+  at "$dst"
+  mkdir -p "$REG/m/$r" "$REG/t/$r" "$REG/b/$r"
+  cat "$man" > "$REG/m/$r/$sd"
+  for b in "$blobs"/*; do [ -f "$b" ] && cat "$b" > "$REG/b/$r/${b##*/}"; done
+  [ -z "$t" ] || echo "$sd" > "$REG/t/$r/$t" ;;
 tag)
-  repo=${2%@*} d=${2#*@}
-  [ -e "$REG/m/$(k "$repo")/$d" ] || { echo "Error response from registry: $2: not found" >&2; exit 1; }
-  echo "$d" > "$REG/t/$(k "$repo")/$3" ;;
+  at "$2"; [ -n "$d" ] && [ -e "$REG/m/$r/$d" ] || { echo "Error response from registry: $2: not found" >&2; exit 1; }
+  echo "$d" > "$REG/t/$r/$3" ;;
 *) exit 2 ;;
 esac
 `
@@ -76,7 +112,10 @@ esac
 const cosignStandIn = `#!/bin/sh
 echo "$*" >> "$REG/cosign-calls"
 [ "$1 $2 $4" = "verify --key --insecure-ignore-tlog=true" ] || exit 2
-grep -qxF -- "$3" "$REG/s/$(printf '%s' "$5" | tr '/' '%')" 2> /dev/null
+r=$(printf '%s' "${5%@*}" | tr '/' '%') d=${5#*@}
+[ -e "$REG/m/$r/$d" ] || exit 1
+s=$(cat "$REG/t/$r/sha256-${d#sha256:}.sig" 2> /dev/null) || exit 1
+grep -qxF -- "$3" "$REG/m/$r/$s" 2> /dev/null
 `
 
 // world is one origin registry with the stand-ins, and the flags that name them.
@@ -97,20 +136,52 @@ func newWorld(t *testing.T) *world {
 	}
 	t.Setenv("REG", w.reg)
 	t.Setenv("FAIL", "")
+	t.Setenv("FAILARGS", "")
 	return w
 }
 
-func (w *world) push(dir string) (int, string, string) {
-	return call("push", "-release-dir", dir, "-origin", origin, "-key", key, "-oras", w.oras, "-cosign", w.cosig)
+// do runs a subcommand with the stand-ins.
+func (w *world) do(sub string, args ...string) (int, string, string) {
+	return call(append(append([]string{sub}, args...), "-oras", w.oras, "-cosign", w.cosig)...)
+}
+
+func (w *world) staged() (int, string, string) {
+	return w.do("staged", "-candidate", cand, "-origin", origin, "-candidates", cands)
+}
+
+func (w *world) stage(dir string) (int, string, string) {
+	return w.do("stage", "-candidate", cand, "-release-dir", dir, "-origin", origin, "-candidates", cands)
+}
+
+func (w *world) record() (int, string, string) {
+	return w.do("record", "-candidate", cand, "-origin", origin, "-candidates", cands, "-key", key)
+}
+
+func (w *world) check(bom, kit string) (int, string, string) {
+	return w.do("check", "-candidate", cand, "-origin", origin, "-candidates", cands, "-bom", bom, "-kit", kit, "-key", key)
+}
+
+func (w *world) promote(verdict, bom, kit, dir string) (int, string, string) {
+	return w.do("promote", "-verdict", verdict, "-candidate", cand, "-origin", origin, "-candidates", cands,
+		"-bom", bom, "-kit", kit, "-release-dir", dir, "-key", key)
 }
 
 func (w *world) channel(dir, ch string) (int, string, string) {
-	return call("channel", "-release-dir", dir, "-origin", origin, "-channel", ch, "-key", key, "-oras", w.oras, "-cosign", w.cosig)
+	return w.do("channel", "-release-dir", dir, "-origin", origin, "-channel", ch, "-key", key)
+}
+
+// standIn runs the stand-in oras itself, as a person at the registry would.
+func (w *world) standIn(args ...string) {
+	cmd := exec.Command(w.oras, args...) //nolint:gosec // the stand-in oras of this test, with arguments of this test
+	if b, err := cmd.CombinedOutput(); err != nil {
+		w.t.Fatalf("oras %v: %v: %s", args, err, b)
+	}
+	w.calls()
 }
 
 func esc(s string) string { return strings.ReplaceAll(s, "/", "%") }
 
-// manifest puts a manifest at the origin, and tag (when set) on it.
+// manifest puts a manifest without bytes at the origin, and tag (when set) on it.
 func (w *world) manifest(repo, digest, tag string) {
 	write(w.t, filepath.Join(w.reg, "m", esc(origin+"/"+repo), digest), "")
 	if tag != "" {
@@ -118,14 +189,51 @@ func (w *world) manifest(repo, digest, tag string) {
 	}
 }
 
-// sign does what the shared signing action does: it signs repo@digest with the release key.
-func (w *world) sign(repo, digest string) {
-	write(w.t, filepath.Join(w.reg, "s", esc(origin+"/"+repo+"@"+digest)), key+"\n")
+// signWith does what the shared signing action does with the key k: it signs and attests
+// repo@digest, in the tags sha256-<hex>.sig and .att of repo.
+func (w *world) signWith(repo, digest, k string) {
+	sig, att := sigTags(digest)
+	for tag, text := range map[string]string{sig: k + "\n", att: "an attestation by " + k + "\n"} {
+		d := digestOf([]byte(repo + "@" + digest + " " + text))
+		write(w.t, filepath.Join(w.reg, "m", esc(origin+"/"+repo), d), text)
+		write(w.t, filepath.Join(w.reg, "t", esc(origin+"/"+repo), tag), d+"\n")
+	}
+}
+
+func (w *world) sign(repo, digest string) { w.signWith(repo, digest, key) }
+
+// signStaged signs every staged artifact of r with the release key.
+func (w *world) signStaged(r built) {
+	w.sign(candPack, r.pack)
+	w.sign(candKit, r.kit)
+	w.sign(candBom, r.bom)
+}
+
+// staging stages r and signs it, as the jobs stage and sign do.
+func (w *world) staging(r built) {
+	if code, _, errw := w.stage(r.dir); code != 0 {
+		w.t.Fatal(errw)
+	}
+	w.signStaged(r)
+	w.calls()
+}
+
+// published puts the packs, the kit and the bill of materials of r at their version tags in the
+// release repository, unsigned.
+func (w *world) published(r built) {
+	w.manifest(packPath, r.pack, version)
+	w.manifest(kitPath, r.kit, version)
+	w.manifest(bomPath, r.bom, version)
 }
 
 func (w *world) tag(repo, tag string) string {
 	b, _ := os.ReadFile(filepath.Join(w.reg, "t", esc(origin+"/"+repo), tag)) // #nosec G304 -- the stand-in registry
 	return strings.TrimSpace(string(b))
+}
+
+// verifies is the answer of the stand-in cosign for repo@digest with the release key.
+func (w *world) verifies(repo, digest string) bool {
+	return registry{origin: origin, cosign: w.cosig, key: key}.signed(repo + "@" + digest)
 }
 
 // calls are the oras calls since the last time, and forgets them.
@@ -136,20 +244,39 @@ func (w *world) calls() string {
 	return string(b)
 }
 
-// state is every manifest, tag and signature of the origin.
-func (w *world) state() string {
+// state is every manifest, blob and tag of the repositories named, or of the origin when none is.
+func (w *world) state(repos ...string) string {
 	var lines []string
-	for _, d := range []string{"m", "t", "s"} {
+	for _, d := range []string{"m", "b", "t"} {
 		_ = filepath.WalkDir(filepath.Join(w.reg, d), func(p string, e fs.DirEntry, err error) error {
-			if err == nil && !e.IsDir() {
+			if err != nil || e.IsDir() {
+				return nil
+			}
+			rel := strings.TrimPrefix(p, w.reg)
+			keep := len(repos) == 0
+			for _, r := range repos {
+				keep = keep || filepath.Dir(rel) == "/"+d+"/"+esc(origin+"/"+r)
+			}
+			if keep {
 				b, _ := os.ReadFile(p) // #nosec G304 -- the stand-in registry
-				lines = append(lines, strings.TrimPrefix(p, w.reg)+"="+string(b))
+				lines = append(lines, rel+"="+string(b))
 			}
 			return nil
 		})
 	}
 	sort.Strings(lines)
 	return strings.Join(lines, "\n")
+}
+
+// writes are the oras calls among calls that write: cp and tag.
+func writes(calls string) []string {
+	var w []string
+	for _, l := range strings.Split(calls, "\n") {
+		if strings.HasPrefix(l, "cp ") || strings.HasPrefix(l, "tag ") {
+			w = append(w, l)
+		}
+	}
+	return w
 }
 
 // built is the output folder of the release builder for version and channel: release.yaml
@@ -175,9 +302,9 @@ func fixture(t *testing.T, ver, ch string, extra ...art) built {
 	r.pack, ps = man("the pack " + ver)
 	idx, _ := json.Marshal(map[string]any{"schemaVersion": 2, "manifests": []descriptor{
 		{MediaType: ociManifest, Digest: r.kit, Size: ks, Annotations: map[string]string{refAnnotation: kitPath + ":" + ver}},
-		{MediaType: ociManifest, Digest: r.pack, Size: ps, Annotations: map[string]string{refAnnotation: "openova-io/provider-packs/example:" + ver}}}})
+		{MediaType: ociManifest, Digest: r.pack, Size: ps, Annotations: map[string]string{refAnnotation: packPath + ":" + ver}}}})
 	write(t, filepath.Join(lay, "index.json"), string(idx))
-	arts := append([]art{{"openova-io/bp-alpha", dg("a"), "chart"}, {"openova-io/provider-packs/example", r.pack, "provider-pack"},
+	arts := append([]art{{"openova-io/bp-alpha", dg("a"), "chart"}, {packPath, r.pack, "provider-pack"},
 		{"proxy-dockerhub/library/nginx", dg("b"), "image"}}, extra...)
 	rel, _ := json.MarshalIndent(map[string]any{"schemaVersion": schemaVersion, "version": ver, "channel": ch,
 		"upgradeFrom": []string{">=1.0.0 <" + ver}, "kit": map[string]string{"path": kitPath, "digest": r.kit}, "artifacts": arts}, "", "  ")
@@ -208,6 +335,10 @@ func verdictFile(t *testing.T, reasons ...string) string {
 	}
 	b, _ := json.Marshal(map[string]any{"checks": rows})
 	return write(t, filepath.Join(t.TempDir(), "verdict.json"), string(b))
+}
+
+func passVerdict(t *testing.T) string {
+	return verdictFile(t, localGreen, "PASS in 2 of 2 records of the pair, candidate "+cand)
 }
 
 // TestVerdictEveryCombination: four kinds of required row beside a green local one and an
@@ -293,50 +424,101 @@ func TestBomIsAFunctionOfReleaseYaml(t *testing.T) {
 	}
 }
 
-func TestPushPublishesThePacksTheKitAndTheBillOfMaterialsLast(t *testing.T) {
-	w := newWorld(t)
+// TestCandidatesRepositoryIsApartFromTheReleases: where each artifact is staged, and every
+// candidates repository that is not apart from the release root is refused.
+func TestCandidatesRepositoryIsApartFromTheReleases(t *testing.T) {
+	plans := func(r built, c string) (plan, error) {
+		rel, raw, bp, err := readRelease(r.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return planOf(rel, raw, bp, c)
+	}
 	r := fixture(t, version, "stable")
-	code, out, errw := w.push(r.dir)
-	pack, kit, bom := origin+"/openova-io/provider-packs/example:"+version, origin+"/"+kitPath+":"+version, origin+"/"+bomPath+":"+version
-	want := "resolve " + pack + "\ncp --from-oci-layout " + r.dir + "/oci@" + r.pack + " " + pack + "\nresolve " + pack + "\n" +
-		"resolve " + kit + "\ncp --from-oci-layout " + r.dir + "/oci@" + r.kit + " " + kit + "\nresolve " + kit + "\n" +
-		"resolve " + bom + "\ncp --from-oci-layout " + r.dir + "/bom@" + r.bom + " " + bom + "\nresolve " + bom + "\n"
-	if calls := w.calls(); code != 0 || calls != want {
-		t.Fatalf("exit %d, oras calls:\n%s\nwant:\n%s\nstderr: %s", code, calls, want, errw)
+	p, err := plans(r, cands)
+	if err != nil {
+		t.Fatal(err)
 	}
-	layer, _ := kitContent(filepath.Join(r.dir, "oci"), r.kit)
-	outputs := "bom-ref=" + origin + "/" + bomPath + "\nbom=" + r.bom + "\nbom-sbom=file:" + r.dir + "/release.yaml\n" +
-		"kit-ref=" + origin + "/" + kitPath + "\nkit=" + r.kit + "\nkit-sbom=file:" + layer + "\nsign=true\n"
-	if out != outputs || w.tag(bomPath, version) != r.bom || w.tag(kitPath, version) != r.kit {
-		t.Fatalf("stdout:\n%s\nwant:\n%s", out, outputs)
-	}
-	if _, err := os.Stat(layer); err != nil || !strings.HasPrefix(layer, r.dir+"/oci/blobs/sha256/") {
-		t.Fatalf("the kit's bill-of-materials source %s is not its layer: %v", layer, err)
+	same(t, "the staged items", p.items, []item{{providerPack, packPath, candPack, r.pack}, {"kit", kitPath, candKit, r.kit}, {"bill of materials", bomPath, candBom, r.bom}})
+	for _, c := range []struct {
+		name, cands string
+		extra       []art
+		want        string
+	}{
+		{"the release repository itself", "openova-io/release", nil, "the candidates repository openova-io/release is not apart from the release repository openova-io/release"},
+		{"a folder inside the release repository", "openova-io/release/candidates", nil, "is not apart from the release repository"},
+		{"a folder that holds the release repository", "openova-io", nil, "the candidates repository openova-io is not apart"},
+		{"not a repository path", "openova-io/Release-Candidates", nil, `"openova-io/Release-Candidates" is not a repository path`},
+		{"a path with a tag", "openova-io/candidates:x", nil, "is not a repository path"},
+		{"an artifact staged onto a path of the release", "openova-io/provider-packs", []art{{"openova-io/provider-packs/catalyst-kit", dg("c"), "provider-pack"}},
+			"places the kit openova-io/release/catalyst-kit at openova-io/provider-packs/catalyst-kit, a path of the release"},
+		{"a provider pack outside the parent of the release root", cands, []art{{"elsewhere/provider-packs/x", dg("c"), "provider-pack"}},
+			"the provider-pack elsewhere/provider-packs/x is outside openova-io"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := plans(fixture(t, version, "stable", c.extra...), c.cands)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("%v; want the refusal %q", err, c.want)
+			}
+		})
 	}
 }
 
-// TestPushSignsOnlyWhatDoesNotVerify: sign=false only when both verify with the release key.
-func TestPushSignsOnlyWhatDoesNotVerify(t *testing.T) {
-	for _, c := range []struct{ bom, kit, sign bool }{{false, false, true}, {true, false, true}, {false, true, true}, {true, true, false}} {
-		t.Run(fmt.Sprintf("bill of materials signed %t, kit signed %t", c.bom, c.kit), func(t *testing.T) {
-			w := newWorld(t)
-			r := fixture(t, version, "stable")
-			if code, _, errw := w.push(r.dir); code != 0 {
-				t.Fatal(errw)
-			}
-			if c.bom {
-				w.sign(bomPath, r.bom)
-			}
-			if c.kit {
-				w.sign(kitPath, r.kit)
-			}
-			before := w.state()
-			w.calls()
-			code, out, errw := w.push(r.dir)
-			if code != 0 || !strings.HasSuffix(out, fmt.Sprintf("\nsign=%t\n", c.sign)) || strings.Contains(w.calls(), "cp ") || w.state() != before {
-				t.Fatalf("exit %d, stdout %s, stderr %s; a second push wrote or did not print sign=%t", code, out, errw, c.sign)
+func TestStagedTellsWhetherTheCandidateWasBuilt(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	if code, out, errw := w.staged(); code != 0 || out != "version="+version+"\nbuilt=false\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %s; want built=false", code, out, errw)
+	}
+	if code, _, errw := w.stage(r.dir); code != 0 {
+		t.Fatal(errw)
+	}
+	if code, out, errw := w.staged(); code != 0 || out != "version="+version+"\nbuilt=true\n" {
+		t.Fatalf("exit %d, stdout %q, stderr %s; want built=true", code, out, errw)
+	}
+	for _, c := range []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{"a candidate that is not <time>-<7 hex>", []string{"-candidate", "rc/" + cand, "-origin", origin, "-candidates", cands}, 1, "is not <yyyymmdd>T<hhmmss>Z-<7 hex>"},
+		{"a candidates repository that is not a path", []string{"-candidate", cand, "-origin", origin, "-candidates", "a b"}, 1, "is not a repository path"},
+		{"no candidates repository", []string{"-candidate", cand, "-origin", origin}, 2, "usage: "},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if code, out, errw := w.do("staged", c.args...); code != c.code || out != "" || !strings.Contains(errw, c.want) {
+				t.Fatalf("exit %d, stdout %q, stderr %s; want exit %d and %q", code, out, errw, c.code, c.want)
 			}
 		})
+	}
+	write(t, filepath.Join(w.reg, "unreadable"), "")
+	if code, _, errw := w.staged(); code != 1 || !strings.Contains(errw, "not measured") {
+		t.Fatalf("exit %d, stderr %s; a registry that cannot be read is not measured", code, errw)
+	}
+}
+
+func TestStagePushesUnderTheCandidateTagTheBillOfMaterialsLast(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	code, out, errw := w.stage(r.dir)
+	pack, kit, bom := origin+"/"+candPack+":"+cand, origin+"/"+candKit+":"+cand, origin+"/"+candBom+":"+cand
+	want := "resolve " + pack + "\ncp --from-oci-layout " + r.dir + "/oci@" + r.pack + " " + pack + "\nresolve " + pack + "\n" +
+		"resolve " + kit + "\ncp --from-oci-layout " + r.dir + "/oci@" + r.kit + " " + kit + "\nresolve " + kit + "\n" +
+		"resolve " + bom + "\ncp --from-oci-layout " + r.dir + "/bom@" + r.bom + " " + bom + "\nresolve " + bom + "\n"
+	if calls := w.calls(); code != 0 || out != "" || calls != want {
+		t.Fatalf("exit %d, stdout %q, oras calls:\n%s\nwant:\n%s\nstderr: %s", code, out, calls, want, errw)
+	}
+	if w.tag(candPack, cand) != r.pack || w.tag(candKit, cand) != r.kit || w.tag(candBom, cand) != r.bom {
+		t.Fatalf("the candidate's tags hold %s %s %s", w.tag(candPack, cand), w.tag(candKit, cand), w.tag(candBom, cand))
+	}
+	if s := w.state(packPath, kitPath, bomPath); s != "" {
+		t.Fatalf("the stage wrote into the release repository:\n%s", s)
+	}
+	// A second stage of the same build writes nothing.
+	before := w.state()
+	if code, _, errw := w.stage(r.dir); code != 0 || len(writes(w.calls())) != 0 || w.state() != before {
+		t.Fatalf("exit %d, stderr %s; a second stage wrote", code, errw)
 	}
 }
 
@@ -354,34 +536,40 @@ func editRelease(t *testing.T, r built, edit func(rel map[string]any)) {
 	write(t, p, string(out))
 }
 
-// TestPushRefuses: each refusal of push, named by its own text, and the pushes tried before it.
-func TestPushRefuses(t *testing.T) {
-	pack := origin + "/openova-io/provider-packs/example:" + version
+// TestStageRefuses: each refusal of stage, named by its own text, and the pushes tried before it.
+func TestStageRefuses(t *testing.T) {
+	pack := origin + "/" + candPack + ":" + cand
 	for _, c := range []struct {
-		name  string
-		setup func(t *testing.T, w *world, r built)
-		extra []art
-		want  string
+		name   string
+		setup  func(t *testing.T, w *world, r built)
+		extra  []art
+		cands  string
+		want   string
+		pushes int
 	}{
-		{"the version tag of the kit holds another digest: a published version never changes", func(t *testing.T, w *world, r built) { w.manifest(kitPath, dg("f"), version) }, nil,
-			kitPath + ":" + version + " holds " + dg("f") + ", not "},
-		{"the version tag of the bill of materials holds another digest", func(t *testing.T, w *world, r built) { w.manifest(bomPath, dg("f"), version) }, nil,
-			bomPath + ":" + version + " holds " + dg("f") + ", not "},
-		{"a version tag that cannot be read is not measured", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "unreadable"), "") }, nil,
-			pack + " cannot be read, so it is not measured"},
-		{"the push fails", func(t *testing.T, w *world, r built) { t.Setenv("FAIL", "cp") }, nil, " " + pack + " failed: "},
-		{"after the push the tag holds another digest", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "cp-lands"), dg("e")) }, nil,
-			pack + ` holds "` + dg("e") + `" after the push`},
+		{"the candidate tag of the kit holds another digest: a candidate is built once", func(t *testing.T, w *world, r built) { w.manifest(candKit, dg("f"), cand) }, nil, "",
+			candKit + ":" + cand + " holds " + dg("f") + ", not ", 1},
+		{"the candidate tag of the bill of materials holds another digest", func(t *testing.T, w *world, r built) { w.manifest(candBom, dg("f"), cand) }, nil, "",
+			candBom + ":" + cand + " holds " + dg("f") + ", not ", 2},
+		{"a tag that cannot be read is not measured", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "unreadable"), "") }, nil, "",
+			pack + " cannot be read, so it is not measured", 0},
+		{"the push fails", func(t *testing.T, w *world, r built) { t.Setenv("FAIL", "cp") }, nil, "", " " + pack + " failed: ", 1},
+		{"after the push the tag holds another digest", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "cp-lands"), dg("e")) }, nil, "",
+			pack + ` holds "` + dg("e") + `" after the push`, 1},
 		{"oras resolve prints what is not a digest", func(t *testing.T, w *world, r built) {
-			w.manifest("openova-io/provider-packs/example", "latest", version)
-		}, nil, "oras resolve " + pack + ` printed "latest", not sha256:`},
+			write(t, filepath.Join(w.reg, "t", esc(origin+"/"+candPack), cand), "latest\n")
+		}, nil, "", "oras resolve " + pack + ` printed "latest", not sha256:`, 0},
+		{"release.yaml of another version than the candidate's", func(t *testing.T, w *world, r built) {
+			editRelease(t, r, func(rel map[string]any) { rel["version"] = "1.20261121.60000" })
+		}, nil, "", "release.yaml is version 1.20261121.60000, not " + version + " of the candidate " + cand, 0},
+		{"the candidates repository is the release repository", nil, nil, "openova-io/release", "is not apart from the release repository openova-io/release", 0},
 		{"the layout holds an entry release.yaml does not list", func(t *testing.T, w *world, r built) {
 			p := filepath.Join(r.dir, "oci", "index.json")
 			b, _ := os.ReadFile(p) // #nosec G304 -- the fixture
 			write(t, p, strings.Replace(string(b), "provider-packs/example:", "provider-packs/other:", 1))
-		}, nil, "/index.json holds openova-io/provider-packs/other:" + version + "@"},
-		{"release.yaml lists a provider pack the layout does not hold", nil, []art{{"openova-io/provider-packs/other", dg("c"), "provider-pack"}},
-			"release.yaml lists the provider pack openova-io/provider-packs/other, which "},
+		}, nil, "", "/index.json holds openova-io/provider-packs/other:" + version + "@", 0},
+		{"release.yaml lists a provider pack the layout does not hold", nil, []art{{"openova-io/provider-packs/other", dg("c"), "provider-pack"}}, "",
+			"release.yaml lists the provider pack openova-io/provider-packs/other, which ", 0},
 		{"the layout does not hold the kit", func(t *testing.T, w *world, r built) {
 			p := filepath.Join(r.dir, "oci", "index.json")
 			b, _ := os.ReadFile(p) // #nosec G304 -- the fixture
@@ -400,37 +588,37 @@ func TestPushRefuses(t *testing.T) {
 			}
 			out, _ := json.Marshal(map[string]any{"schemaVersion": 2, "manifests": keep})
 			write(t, p, string(out))
-		}, nil, "/index.json does not hold the kit " + kitPath},
+		}, nil, "", "/index.json does not hold the kit " + kitPath, 0},
 		{"the kit manifest has not one layer", func(t *testing.T, w *world, r built) {
 			write(t, filepath.Join(r.dir, "oci", "blobs", "sha256", strings.TrimPrefix(r.kit, "sha256:")), `{"layers":[]}`)
-		}, nil, " is not a manifest with one layer"},
+		}, nil, "", " is not a manifest with one layer", 0},
 		{"the layer of the kit is not in the layout", func(t *testing.T, w *world, r built) {
 			if err := os.Remove(filepath.Join(r.dir, "oci", "blobs", "sha256", strings.TrimPrefix(digestOf([]byte("the kit "+version)), "sha256:"))); err != nil {
 				t.Fatal(err)
 			}
-		}, nil, "the layer " + digestOf([]byte("the kit "+version)) + " of the kit is not in "},
+		}, nil, "", "the layer " + digestOf([]byte("the kit "+version)) + " of the kit is not in ", 0},
 		{"release.yaml of another schema", func(t *testing.T, w *world, r built) {
 			p := filepath.Join(r.dir, "release.yaml")
 			b, _ := os.ReadFile(p) // #nosec G304 -- the fixture
 			write(t, p, strings.Replace(string(b), schemaVersion, "release.catalyst.openova.io/v2", 1))
-		}, nil, `schemaVersion is "release.catalyst.openova.io/v2"`},
+		}, nil, "", `schemaVersion is "release.catalyst.openova.io/v2"`, 0},
 		{"a version that cannot be a tag", func(t *testing.T, w *world, r built) {
 			editRelease(t, r, func(rel map[string]any) { rel["version"] = "1.20261120:60000" })
-		}, nil, `the version "1.20261120:60000" cannot be a tag`},
+		}, nil, "", `the version "1.20261120:60000" cannot be a tag`, 0},
 		{"a kit that is not catalyst-kit", func(t *testing.T, w *world, r built) {
 			editRelease(t, r, func(rel map[string]any) {
 				rel["kit"] = map[string]any{"path": "openova-io/release/catalyst-other", "digest": r.kit}
 			})
-		}, nil, "the kit is openova-io/release/catalyst-other@sha256:"},
+		}, nil, "", "the kit is openova-io/release/catalyst-other@sha256:", 0},
 		{"a kit digest that is not sha256: and 64 hex characters", func(t *testing.T, w *world, r built) {
 			editRelease(t, r, func(rel map[string]any) { rel["kit"] = map[string]any{"path": kitPath, "digest": "sha256:abc"} })
-		}, nil, "the kit is " + kitPath + "@sha256:abc, want "},
+		}, nil, "", "the kit is " + kitPath + "@sha256:abc, want ", 0},
 		{"release.yaml lists no artifact", func(t *testing.T, w *world, r built) {
 			editRelease(t, r, func(rel map[string]any) { rel["artifacts"] = []any{} })
-		}, nil, "release.yaml lists no artifact"},
-		{"an artifact without a path", nil, []art{{"", dg("c"), "image"}}, "artifacts[3] is @" + dg("c") + ", want "},
-		{"an artifact digest that is not sha256: and 64 hex characters", nil, []art{{"openova-io/bp-beta", "sha256:abc", "chart"}},
-			"artifacts[3] is openova-io/bp-beta@sha256:abc, want "},
+		}, nil, "", "release.yaml lists no artifact", 0},
+		{"an artifact without a path", nil, []art{{"", dg("c"), "image"}}, "", "artifacts[3] is @" + dg("c") + ", want ", 0},
+		{"an artifact digest that is not sha256: and 64 hex characters", nil, []art{{"openova-io/bp-beta", "sha256:abc", "chart"}}, "",
+			"artifacts[3] is openova-io/bp-beta@sha256:abc, want ", 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -438,21 +626,451 @@ func TestPushRefuses(t *testing.T) {
 			if c.setup != nil {
 				c.setup(t, w, r)
 			}
-			code, out, errw := w.push(r.dir)
+			to := cands
+			if c.cands != "" {
+				to = c.cands
+			}
+			code, out, errw := w.do("stage", "-candidate", cand, "-release-dir", r.dir, "-origin", origin, "-candidates", to)
 			_, refusal, _ := strings.Cut(errw, "::error::release-publish: ")
 			if code != 1 || out != "" || !strings.Contains(refusal, c.want) {
 				t.Fatalf("exit %d, stdout %q, stderr %s; want the refusal %q", code, out, errw, c.want)
 			}
-			if w.tag(bomPath, version) == r.bom {
-				t.Fatal("the bill of materials was published after a refusal")
+			if w.tag(candBom, cand) == r.bom {
+				t.Fatal("the bill of materials was pushed after a refusal")
 			}
 			// The pushes tried before the refusal: the packs, the kit and the bill of materials, in that order.
-			tried := map[string]int{"the version tag of the kit holds another digest: a published version never changes": 1,
-				"the version tag of the bill of materials holds another digest": 2, "the push fails": 1, "after the push the tag holds another digest": 1}
-			if n := strings.Count(w.calls(), "\ncp "); n != tried[c.name] {
-				t.Fatalf("%d pushes were tried, want %d", n, tried[c.name])
+			if n := strings.Count("\n"+w.calls(), "\ncp "); n != c.pushes {
+				t.Fatalf("%d pushes were tried, want %d", n, c.pushes)
+			}
+			if s := w.state(packPath, kitPath, bomPath); s != "" {
+				t.Fatalf("the stage wrote into the release repository:\n%s", s)
 			}
 		})
+	}
+}
+
+// row is one leg of the matrix of the job sign.
+type row struct{ Ref, Digest string }
+
+func rowsOf(t *testing.T, out string) []row {
+	t.Helper()
+	for _, l := range strings.Split(out, "\n") {
+		if m, ok := strings.CutPrefix(l, "unsigned="); ok {
+			var x struct{ Include []row }
+			if err := json.Unmarshal([]byte(m), &x); err != nil {
+				t.Fatal(err)
+			}
+			return x.Include
+		}
+	}
+	t.Fatalf("no unsigned= in %q", out)
+	return nil
+}
+
+func TestRecordPrintsTheDigestsAndWhatIsNotSigned(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	if code, _, errw := w.stage(r.dir); code != 0 {
+		t.Fatal(errw)
+	}
+	w.calls()
+	all := []row{{origin + "/" + candPack, r.pack}, {origin + "/" + candKit, r.kit}, {origin + "/" + candBom, r.bom}}
+	matrix := func(rows ...row) string {
+		var parts []string
+		for _, x := range rows {
+			parts = append(parts, `{"ref":"`+x.Ref+`","digest":"`+x.Digest+`"}`)
+		}
+		return `{"include":[` + strings.Join(parts, ",") + `]}`
+	}
+	head := "version=" + version + "\nbom=" + r.bom + "\nkit=" + r.kit + "\nstaged=" + origin + "/" + candPack + ":" + cand + "@" + r.pack + " " +
+		origin + "/" + candKit + ":" + cand + "@" + r.kit + " " + origin + "/" + candBom + ":" + cand + "@" + r.bom + "\n"
+	for _, c := range []struct {
+		name string
+		sign func()
+		want string
+	}{
+		{"nothing signed: three legs", func() {}, head + "unsigned=" + matrix(all...) + "\nsign=true\n"},
+		{"the kit signed by another key is not signed", func() { w.signWith(candKit, r.kit, otherKey) }, head + "unsigned=" + matrix(all...) + "\nsign=true\n"},
+		{"the kit signed: two legs", func() { w.sign(candKit, r.kit) }, head + "unsigned=" + matrix(all[0], all[2]) + "\nsign=true\n"},
+		{"everything signed: no leg, a re-run signs nothing", func() { w.sign(candPack, r.pack); w.sign(candBom, r.bom) }, head + "unsigned=" + matrix() + "\nsign=false\n"},
+	} {
+		c.sign()
+		before := w.state()
+		if code, out, errw := w.record(); code != 0 || out != c.want || w.state() != before || len(writes(w.calls())) != 0 {
+			t.Fatalf("%s: exit %d, stdout:\n%s\nwant:\n%s\nstderr %s", c.name, code, out, c.want, errw)
+		}
+	}
+}
+
+// timedBom puts at <C>/catalyst-bom:<cand> what oras push writes for release.yaml: a manifest
+// with the time of the push in its annotations, the one difference two builds of one commit
+// showed in the hand-over scenario.
+func (w *world) timedBom(r built) {
+	rel, err := os.ReadFile(filepath.Join(r.dir, "release.yaml")) // #nosec G304 -- the fixture
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	m, _ := json.Marshal(map[string]any{"schemaVersion": 2, "mediaType": ociManifest,
+		"annotations": map[string]string{"org.opencontainers.image.created": "2026-12-04T17:07:45Z"},
+		"layers":      []descriptor{{MediaType: "application/vnd.oci.image.layer.v1.tar", Digest: digestOf(rel), Size: len(rel)}}})
+	write(w.t, filepath.Join(w.reg, "m", esc(origin+"/"+candBom), digestOf(m)), string(m))
+	write(w.t, filepath.Join(w.reg, "b", esc(origin+"/"+candBom), strings.TrimPrefix(digestOf(rel), "sha256:")), string(rel))
+	write(w.t, filepath.Join(w.reg, "t", esc(origin+"/"+candBom), cand), digestOf(m)+"\n")
+}
+
+// TestReadingTheStagedCandidateRefuses: what record, check and promote refuse in the staged
+// candidate, each named by its text.
+func TestReadingTheStagedCandidateRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		stage bool
+		setup func(t *testing.T, w *world, r built)
+		want  string
+	}{
+		{"the candidate is not staged", false, nil, "the candidate " + cand + " is not staged: " + origin + "/" + candBom + ":" + cand + " is not at the origin"},
+		{"a bill of materials with the time of its push is not the one this command writes", false, func(t *testing.T, w *world, r built) { w.timedBom(r) },
+			"which is not the bill of materials this command writes from its release.yaml (" + "sha256:"},
+		{"the tag of the bill of materials names a manifest whose bytes are not of its digest", true, func(t *testing.T, w *world, r built) { w.manifest(candBom, dg("f"), cand) },
+			"oras manifest fetch " + origin + "/" + candBom + "@" + dg("f") + " gave content of "},
+		{"the release.yaml in the bill of materials is of another candidate", true, func(t *testing.T, w *world, r built) {
+			other := fixture(t, "1.20261121.60000", "stable")
+			if code, _, errw := w.do("stage", "-candidate", "20261121T060000Z-4be7a11", "-release-dir", other.dir, "-origin", origin, "-candidates", cands); code != 0 {
+				t.Fatal(errw)
+			}
+			write(t, filepath.Join(w.reg, "t", esc(origin+"/"+candBom), cand), other.bom+"\n")
+		}, "is version 1.20261121.60000, not " + version + " of the candidate " + cand},
+		{"the kit is not at its tag", true, func(t *testing.T, w *world, r built) {
+			if err := os.Remove(filepath.Join(w.reg, "t", esc(origin+"/"+candKit), cand)); err != nil {
+				t.Fatal(err)
+			}
+		}, "the kit " + origin + "/" + candKit + ":" + cand + " that its bill of materials lists is not at the origin"},
+		{"the kit's tag holds another digest", true, func(t *testing.T, w *world, r built) { w.manifest(candKit, dg("f"), cand) },
+			origin + "/" + candKit + ":" + cand + " holds " + dg("f") + ", not "},
+		{"the provider pack's tag holds another digest", true, func(t *testing.T, w *world, r built) { w.manifest(candPack, dg("f"), cand) },
+			origin + "/" + candPack + ":" + cand + " holds " + dg("f") + ", not "},
+		{"the candidates repository cannot be read", true, func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "unreadable"), "") },
+			"cannot be read, so it is not measured"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			r := fixture(t, version, "stable")
+			if c.stage {
+				w.staging(r)
+			}
+			if c.setup != nil {
+				c.setup(t, w, r)
+			}
+			w.calls()
+			for _, sub := range []func() (int, string, string){w.record, func() (int, string, string) { return w.check(r.bom, r.kit) },
+				func() (int, string, string) { return w.promote(passVerdict(t), r.bom, r.kit, t.TempDir()) }} {
+				code, out, errw := sub()
+				_, refusal, _ := strings.Cut(errw, "::error::release-publish: ")
+				if code != 1 || strings.Contains(out, "=") || !strings.Contains(refusal, c.want) {
+					t.Fatalf("exit %d, stdout %q, stderr %s; want the refusal %q", code, out, errw, c.want)
+				}
+			}
+			if s := w.state(packPath, kitPath, bomPath); len(writes(w.calls())) != 0 || s != "" {
+				t.Fatalf("a refusal wrote:\n%s", s)
+			}
+		})
+	}
+}
+
+func TestContentIsTheOneLayerCheckedAgainstItsDigest(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	rel, _ := os.ReadFile(filepath.Join(r.dir, "release.yaml")) // #nosec G304 -- the fixture
+	kitLayer := strings.TrimPrefix(digestOf([]byte("the kit "+version)), "sha256:")
+	for _, c := range []struct{ ref, digest, file, bytes string }{
+		{candBom, r.bom, "release.yaml", string(rel)},
+		{candKit, r.kit, kitLayer, "the kit " + version},
+		{candPack, r.pack, strings.TrimPrefix(digestOf([]byte("the pack "+version)), "sha256:"), "the pack " + version},
+	} {
+		dest := t.TempDir()
+		code, out, errw := w.do("content", "-ref", origin+"/"+c.ref, "-digest", c.digest, "-dest", dest)
+		b, _ := os.ReadFile(filepath.Join(dest, c.file)) // #nosec G304 -- a folder of this test
+		if code != 0 || out != "sbom-source=file:"+filepath.Join(dest, c.file)+"\n" || string(b) != c.bytes {
+			t.Fatalf("%s: exit %d, stdout %q, stderr %s, file %q", c.ref, code, out, errw, b)
+		}
+	}
+	two, _ := json.Marshal(map[string]any{"layers": []descriptor{{Digest: dg("1")}, {Digest: dg("2")}}})
+	write(t, filepath.Join(w.reg, "m", esc(origin+"/"+candKit), digestOf(two)), string(two))
+	for _, c := range []struct {
+		name, ref, digest string
+		setup             func()
+		want              string
+	}{
+		{"nothing at the digest", origin + "/" + candKit, dg("9"), func() {}, "oras manifest fetch " + origin + "/" + candKit + "@" + dg("9") + " failed"},
+		{"a manifest of two layers", origin + "/" + candKit, digestOf(two), func() {}, " is not a manifest with one layer"},
+		{"a manifest whose bytes are not of its digest", origin + "/" + candKit, r.kit, func() {
+			write(t, filepath.Join(w.reg, "m", esc(origin+"/"+candKit), r.kit), "{}")
+		}, "gave content of " + digestOf([]byte("{}"))},
+		{"a layer whose bytes are not of its digest", origin + "/" + candPack, r.pack, func() {
+			write(t, filepath.Join(w.reg, "b", esc(origin+"/"+candPack), strings.TrimPrefix(digestOf([]byte("the pack "+version)), "sha256:")), "another pack")
+		}, "gave content of " + digestOf([]byte("another pack"))},
+		{"a reference without a host", candKit, r.kit, func() {}, "is not <host>/<repository>@sha256:"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			c.setup()
+			code, out, errw := w.do("content", "-ref", c.ref, "-digest", c.digest, "-dest", t.TempDir())
+			if code != 1 || out != "" || !strings.Contains(errw, c.want) {
+				t.Fatalf("exit %d, stdout %q, stderr %s; want %q", code, out, errw, c.want)
+			}
+		})
+	}
+}
+
+// TestCheckRefusesACandidateThatCannotBePromoted: the flight's check before its wipe.
+func TestCheckRefusesACandidateThatCannotBePromoted(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	code, out, errw := w.check(r.bom, r.kit)
+	for _, l := range []string{"| provider-pack " + packPath + " | " + origin + "/" + candPack + ":" + cand + " | " + r.pack + " |",
+		"| kit " + kitPath + " | " + origin + "/" + candKit + ":" + cand + " | " + r.kit + " |",
+		"| bill of materials " + bomPath + " | " + origin + "/" + candBom + ":" + cand + " | " + r.bom + " |"} {
+		if code != 0 || !strings.Contains(out, "\n"+l+"\n") {
+			t.Fatalf("exit %d, stderr %s, stdout without %q:\n%s", code, errw, l, out)
+		}
+	}
+	for _, c := range []struct {
+		name     string
+		bom, kit string
+		setup    func(w *world)
+		want     string
+	}{
+		{"the bill of materials in the candidates repository is not the recorded digest", dg("9"), r.kit, nil,
+			"the bill of materials " + origin + "/" + candBom + ":" + cand + " is " + r.bom + ", not " + dg("9") + " that the job stage recorded"},
+		{"the kit in the candidates repository is not the recorded digest", r.bom, dg("9"), nil,
+			"the kit " + origin + "/" + candKit + ":" + cand + " is " + r.kit + ", not " + dg("9") + " that the job stage recorded"},
+		{"a recorded digest that is not a digest", "sha256:abc", r.kit, nil, `the recorded digests "sha256:abc" and`},
+		{"the bill of materials is not signed", r.bom, r.kit, func(w *world) { w.sign(candKit, r.kit); w.sign(candPack, r.pack) },
+			"the bill of materials " + origin + "/" + candBom + "@" + r.bom + " does not verify with the release key"},
+		{"the kit is not signed", r.bom, r.kit, func(w *world) { w.sign(candBom, r.bom); w.sign(candPack, r.pack) },
+			"the kit " + origin + "/" + candKit + "@" + r.kit + " does not verify with the release key"},
+		{"the provider pack is not signed", r.bom, r.kit, func(w *world) { w.sign(candBom, r.bom); w.sign(candKit, r.kit) },
+			"the provider-pack " + origin + "/" + candPack + "@" + r.pack + " does not verify with the release key"},
+		{"the kit is signed by another key", r.bom, r.kit, func(w *world) { w.signStaged(r); w.signWith(candKit, r.kit, otherKey) },
+			"the kit " + origin + "/" + candKit + "@" + r.kit + " does not verify with the release key (no signature, or one by another key)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			if code, _, errw := w.stage(r.dir); code != 0 {
+				t.Fatal(errw)
+			}
+			if c.setup == nil {
+				w.signStaged(r)
+			} else {
+				c.setup(w)
+			}
+			code, out, errw := w.check(c.bom, c.kit)
+			if code != 1 || out != "" || !strings.Contains(errw, "cannot be promoted") && c.bom != "sha256:abc" || !strings.Contains(errw, c.want) {
+				t.Fatalf("exit %d, stdout %q, stderr %s; want %q", code, out, errw, c.want)
+			}
+		})
+	}
+	if code, _, _ := w.do("check", "-candidate", cand, "-origin", origin, "-candidates", cands, "-bom", r.bom, "-key", key); code != 2 {
+		t.Fatalf("exit %d without -kit, want the usage error", code)
+	}
+}
+
+// promoteWrites are the writes of a promotion of r from nothing, in their order.
+func promoteWrites(r built) []string {
+	var w []string
+	for _, x := range []struct{ cand, rel, digest string }{{candPack, packPath, r.pack}, {candKit, kitPath, r.kit}, {candBom, bomPath, r.bom}} {
+		sig, att := sigTags(x.digest)
+		w = append(w, "cp "+origin+"/"+x.cand+"@"+x.digest+" "+origin+"/"+x.rel,
+			"cp "+origin+"/"+x.cand+":"+sig+" "+origin+"/"+x.rel+":"+sig,
+			"cp "+origin+"/"+x.cand+":"+att+" "+origin+"/"+x.rel+":"+att,
+			"tag "+origin+"/"+x.rel+"@"+x.digest+" "+version)
+	}
+	return w
+}
+
+// TestPromoteCopiesTheRecordedDigestsWithTheirSignaturesAndBuildsNothing: the release repository
+// gets the staged digests by digest, each with its signature and attestation, verified there,
+// then its version tag; the bill of materials last; nothing is pushed from a layout; and a
+// second run writes nothing.
+func TestPromoteCopiesTheRecordedDigestsWithTheirSignaturesAndBuildsNothing(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	staged := w.state(candPack, candKit, candBom)
+	dir := filepath.Join(t.TempDir(), "release")
+	code, out, errw := w.promote(passVerdict(t), r.bom, r.kit, dir)
+	calls := w.calls()
+	same(t, "the writes of the promotion", writes(calls), promoteWrites(r))
+	if code != 0 || strings.Contains(calls, "--from-oci-layout") || strings.Count(out, " promoted from ") != 3 {
+		t.Fatalf("exit %d, stdout %s, stderr %s, oras calls:\n%s", code, out, errw, calls)
+	}
+	// Every version tag is read before the first write.
+	first := strings.Index(calls, "\ncp ")
+	for _, p := range []string{packPath, kitPath, bomPath} {
+		if i := strings.Index(calls, "resolve "+origin+"/"+p+":"+version+"\n"); i < 0 || i > first {
+			t.Fatalf("the version tag of %s is not read before the first write:\n%s", p, calls)
+		}
+	}
+	for _, x := range []struct{ rel, digest string }{{packPath, r.pack}, {kitPath, r.kit}, {bomPath, r.bom}} {
+		if w.tag(x.rel, version) != x.digest || !w.verifies(x.rel, x.digest) {
+			t.Fatalf("%s:%s holds %q, verifies %t", x.rel, version, w.tag(x.rel, version), w.verifies(x.rel, x.digest))
+		}
+	}
+	rel, _ := os.ReadFile(filepath.Join(r.dir, "release.yaml")) // #nosec G304 -- the fixture
+	got, _ := os.ReadFile(filepath.Join(dir, "release.yaml"))   // #nosec G304 -- a folder of this test
+	if string(got) != string(rel) {
+		t.Fatalf("promote wrote release.yaml %q, want the bill of materials' %q", got, rel)
+	}
+	if w.state(candPack, candKit, candBom) != staged {
+		t.Fatal("the promotion changed the candidates repository")
+	}
+	after := w.state()
+	code, out, errw = w.promote(passVerdict(t), r.bom, r.kit, dir)
+	if calls := w.calls(); code != 0 || len(writes(calls)) != 0 || w.state() != after || strings.Count(out, " already, verified") != 3 {
+		t.Fatalf("a second run: exit %d, stdout %s, stderr %s, oras calls:\n%s", code, out, errw, calls)
+	}
+}
+
+// TestPromoteRefuses: each refusal of promote, named by its text. Those before the first write
+// leave the release repository as it was; the others leave no version tag on what failed.
+func TestPromoteRefuses(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		verdict  []string
+		bom, kit string
+		cands    string
+		setup    func(t *testing.T, w *world, r built)
+		want     string
+		written  int // writes tried before the refusal
+	}{
+		{"the verdict did not pass", []string{"pass rule 3: FAIL in hw-1.json"}, "", "", "", nil, "the verdict did not pass for candidate " + cand, 0},
+		{"the verdict is green on a pair of another candidate", []string{"PASS in 2 of 2 records of the pair, candidate 20261113T060000Z-0000000"}, "", "", "", nil,
+			"is green on a pair of candidate 20261113T060000Z-0000000", 0},
+		{"the candidates repository is the release repository", nil, "", "", "openova-io/release", func(t *testing.T, w *world, r built) {
+			w.standIn("cp", "--from-oci-layout", r.dir+"/bom@"+r.bom, origin+"/"+bomPath+":"+cand)
+		}, "the candidates repository openova-io/release is not apart from the release repository openova-io/release", 0},
+		{"the bill of materials in the candidates repository is not the recorded digest", nil, dg("9"), "", "", nil, "is " + "%BOM%" + ", not " + dg("9") + " that the job stage recorded", 0},
+		{"the kit in the candidates repository is not the recorded digest", nil, "", dg("9"), "", nil, "is " + "%KIT%" + ", not " + dg("9") + " that the job stage recorded", 0},
+		{"the bill of materials is not signed", nil, "", "", "", func(t *testing.T, w *world, r built) {
+			_ = os.Remove(filepath.Join(w.reg, "t", esc(origin+"/"+candBom), "sha256-"+strings.TrimPrefix(r.bom, "sha256:")+".sig"))
+		}, "the bill of materials " + origin + "/" + candBom + "@%BOM% does not verify with the release key", 0},
+		{"the provider pack is signed by another key", nil, "", "", "", func(t *testing.T, w *world, r built) { w.signWith(candPack, r.pack, otherKey) },
+			"the provider-pack " + origin + "/" + candPack + "@%PACK% does not verify with the release key", 0},
+		{"the version tag of the provider pack holds another digest", nil, "", "", "", func(t *testing.T, w *world, r built) { w.manifest(packPath, dg("f"), version) },
+			"nothing is promoted, because a published version never changes: " + origin + "/" + packPath + ":" + version + " holds " + dg("f"), 0},
+		{"the version tag of the kit holds another digest", nil, "", "", "", func(t *testing.T, w *world, r built) { w.manifest(kitPath, dg("f"), version) },
+			origin + "/" + kitPath + ":" + version + " holds " + dg("f") + ", not %KIT% of the candidate " + cand, 0},
+		{"the version tag of the bill of materials holds another digest, the last: nothing is copied", nil, "", "", "", func(t *testing.T, w *world, r built) {
+			w.manifest(bomPath, dg("f"), version)
+		}, origin + "/" + bomPath + ":" + version + " holds " + dg("f"), 0},
+		{"a version tag that cannot be read is not measured", nil, "", "", "", func(t *testing.T, w *world, r built) {
+			t.Setenv("FAILARGS", "resolve "+origin+"/"+kitPath+":"+version)
+		}, origin + "/" + kitPath + ":" + version + " cannot be read, so it is not measured", 0},
+		{"the copy of the kit fails", nil, "", "", "", func(t *testing.T, w *world, r built) {
+			t.Setenv("FAILARGS", "cp "+origin+"/"+candKit+"@")
+		}, "oras cp " + origin + "/" + candKit + "@%KIT% " + origin + "/" + kitPath + " failed", 5},
+		{"the copy of the kit's signature fails", nil, "", "", "", func(t *testing.T, w *world, r built) {
+			t.Setenv("FAILARGS", "cp "+origin+"/"+candKit+":sha256-")
+		}, "oras cp " + origin + "/" + candKit + ":sha256-", 6},
+		{"the copy lands at another digest", nil, "", "", "", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "cp-lands"), dg("e")) },
+			"the provider-pack " + origin + "/" + packPath + "@%PACK% is not there after the copy, or does not verify there with the release key: its version tag " + version + " is not set", 3},
+		{"the signature does not arrive with the copy", nil, "", "", "", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "sig-lost"), "") },
+			"the provider-pack " + origin + "/" + packPath + "@%PACK% is not there after the copy, or does not verify there", 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			r := fixture(t, version, "stable")
+			w.staging(r)
+			if c.setup != nil {
+				c.setup(t, w, r)
+			}
+			reasons := c.verdict
+			if reasons == nil {
+				reasons = []string{"PASS in 2 of 2 records of the pair, candidate " + cand}
+			}
+			bom, kit, to := r.bom, r.kit, cands
+			if c.bom != "" {
+				bom = c.bom
+			}
+			if c.kit != "" {
+				kit = c.kit
+			}
+			if c.cands != "" {
+				to = c.cands
+			}
+			want := strings.NewReplacer("%BOM%", r.bom, "%KIT%", r.kit, "%PACK%", r.pack).Replace(c.want)
+			before := w.state(packPath, kitPath, bomPath)
+			dir := filepath.Join(t.TempDir(), "release")
+			code, _, errw := w.do("promote", "-verdict", verdictFile(t, reasons...), "-candidate", cand, "-origin", origin, "-candidates", to,
+				"-bom", bom, "-kit", kit, "-release-dir", dir, "-key", key)
+			_, refusal, _ := strings.Cut(errw, "::error::release-publish: ")
+			if code != 1 || !strings.Contains(refusal, want) {
+				t.Fatalf("exit %d, stderr %s; want the refusal %q", code, errw, want)
+			}
+			if n := len(writes(w.calls())); n != c.written {
+				t.Fatalf("%d writes were tried, want %d", n, c.written)
+			}
+			if c.written == 0 && w.state(packPath, kitPath, bomPath) != before {
+				t.Fatalf("a refusal before the first write changed the release repository:\n%s", w.state(packPath, kitPath, bomPath))
+			}
+			if w.tag(kitPath, version) == r.kit || w.tag(bomPath, version) == r.bom {
+				t.Fatal("a version tag was set on what failed, or after it")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "release.yaml")); err == nil {
+				t.Fatal("promote wrote release.yaml after a refusal")
+			}
+		})
+	}
+}
+
+// TestAPromotionStoppedBetweenTwoStepsIsRepairedByARerun: a promotion that stopped after the
+// kit's copy and before its version tag is finished by a run again, and the release repository
+// is then what one run gives.
+func TestAPromotionStoppedBetweenTwoStepsIsRepairedByARerun(t *testing.T) {
+	one := newWorld(t)
+	r := fixture(t, version, "stable")
+	one.staging(r)
+	if code, _, errw := one.promote(passVerdict(t), r.bom, r.kit, t.TempDir()); code != 0 {
+		t.Fatal(errw)
+	}
+	whole := one.state()
+
+	w := newWorld(t)
+	w.staging(r)
+	t.Setenv("FAILARGS", "tag "+origin+"/"+kitPath+"@")
+	if code, _, errw := w.promote(passVerdict(t), r.bom, r.kit, t.TempDir()); code != 1 || w.tag(packPath, version) != r.pack || w.tag(kitPath, version) != "" || w.tag(bomPath, version) != "" {
+		t.Fatalf("exit %d, stderr %s; the pack's tag %q, the kit's %q", code, errw, w.tag(packPath, version), w.tag(kitPath, version))
+	}
+	t.Setenv("FAILARGS", "")
+	w.calls()
+	code, out, errw := w.promote(passVerdict(t), r.bom, r.kit, t.TempDir())
+	calls := writes(w.calls())
+	same(t, "the writes of the run again", calls, promoteWrites(r)[4:])
+	if code != 0 || !strings.Contains(out, packPath+":"+version+" holds "+r.pack+" already") || w.state() != whole {
+		t.Fatalf("exit %d, stdout %s, stderr %s; the origin after the run again:\n%s\nwant:\n%s", code, out, errw, w.state(), whole)
+	}
+}
+
+// TestPromoteRepairsASignatureMissingAtTheRelease: a version tag that holds the digest but does
+// not verify gets its signature copied again, and nothing else.
+func TestPromoteRepairsASignatureMissingAtTheRelease(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	if code, _, errw := w.promote(passVerdict(t), r.bom, r.kit, t.TempDir()); code != 0 {
+		t.Fatal(errw)
+	}
+	whole := w.state()
+	sig, att := sigTags(r.kit)
+	if err := os.Remove(filepath.Join(w.reg, "t", esc(origin+"/"+kitPath), sig)); err != nil {
+		t.Fatal(err)
+	}
+	w.calls()
+	code, _, errw := w.promote(passVerdict(t), r.bom, r.kit, t.TempDir())
+	same(t, "the writes", writes(w.calls()), []string{"cp " + origin + "/" + candKit + ":" + sig + " " + origin + "/" + kitPath + ":" + sig,
+		"cp " + origin + "/" + candKit + ":" + att + " " + origin + "/" + kitPath + ":" + att})
+	if code != 0 || w.state() != whole {
+		t.Fatalf("exit %d, stderr %s", code, errw)
 	}
 }
 
@@ -477,9 +1095,7 @@ func TestChannelEveryCombination(t *testing.T) {
 			w.manifest(kitPath, dg("1"), "stable")
 			w.manifest(bomPath, dg("2"), "stable")
 			if mask&1 != 0 {
-				if code, _, errw := w.push(r.dir); code != 0 {
-					t.Fatal(errw)
-				}
+				w.published(r)
 			}
 			if mask&2 != 0 {
 				w.sign(bomPath, r.bom)
@@ -488,7 +1104,7 @@ func TestChannelEveryCombination(t *testing.T) {
 				w.sign(kitPath, r.kit)
 			}
 			w.manifest("openova-io/bp-alpha", dg("a"), "")
-			w.manifest("openova-io/provider-packs/example", r.pack, "")
+			w.manifest(packPath, r.pack, "")
 			if mask&8 != 0 {
 				w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
 			}
@@ -496,7 +1112,7 @@ func TestChannelEveryCombination(t *testing.T) {
 			code, out, errw := w.channel(r.dir, "stable")
 			calls := w.calls()
 			moved := w.tag(kitPath, "stable") == r.kit && w.tag(bomPath, "stable") == r.bom
-			kept := w.tag(kitPath, "stable") == dg("1") && w.tag(bomPath, "stable") == dg("2") && !strings.Contains(calls, "\ntag ") && !strings.HasPrefix(calls, "tag ")
+			kept := w.tag(kitPath, "stable") == dg("1") && w.tag(bomPath, "stable") == dg("2") && len(writes(calls)) == 0
 			if mask == 31 && (code != 0 || !moved) || mask != 31 && (code != 1 || !kept) {
 				t.Fatalf("exit %d, moved %t, kept %t, stdout %s, stderr %s, oras calls:\n%s", code, moved, kept, out, errw, calls)
 			}
@@ -504,59 +1120,190 @@ func TestChannelEveryCombination(t *testing.T) {
 	}
 }
 
-// TestChannelMovesOnceAndLast: the kit's channel tag, then the bill of materials' tag; a second
-// run of the whole job for the same candidate pushes, signs and moves nothing.
-func TestChannelMovesOnceAndLast(t *testing.T) {
+// ready is a world where the release r is published, signed and complete at the origin, and the
+// channel holds the previous release.
+func ready(t *testing.T, r built) *world {
 	w := newWorld(t)
-	r := fixture(t, version, "stable")
 	w.manifest("openova-io/bp-alpha", dg("a"), "")
 	w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
-	if code, _, errw := w.push(r.dir); code != 0 {
-		t.Fatal(errw)
-	}
+	w.manifest(kitPath, dg("1"), "stable")
+	w.manifest(bomPath, dg("2"), "stable")
+	w.published(r)
 	w.sign(bomPath, r.bom)
 	w.sign(kitPath, r.kit)
 	w.calls()
+	return w
+}
+
+// TestChannelMovesOnceAndLast: the kit's channel tag, then the bill of materials' tag; a second
+// run moves nothing.
+func TestChannelMovesOnceAndLast(t *testing.T) {
+	r := fixture(t, version, "stable")
+	w := ready(t, r)
 	code, out, errw := w.channel(r.dir, "stable")
 	calls := w.calls()
 	kit, bom := strings.Index(calls, "tag "+origin+"/"+kitPath+"@"+r.kit+" stable\n"), strings.Index(calls, "tag "+origin+"/"+bomPath+"@"+r.bom+" stable\n")
-	if code != 0 || kit < 0 || bom < kit || strings.Count(calls, "tag ") != 2 || strings.Count(out, " moved to ") != 2 {
+	if code != 0 || kit < 0 || bom < kit || len(writes(calls)) != 2 || strings.Count(out, " moved to ") != 2 {
 		t.Fatalf("exit %d, stdout %s, stderr %s, oras calls:\n%s", code, out, errw, calls)
 	}
 	if last := calls[bom:]; strings.Count(last, "\n") != 2 || !strings.HasPrefix(strings.SplitN(last, "\n", 3)[1], "resolve "+origin+"/"+bomPath+":stable") {
 		t.Fatalf("the channel tag of the bill of materials is not the last write:\n%s", calls)
 	}
 	after := w.state()
-	for _, step := range []func() (int, string, string){func() (int, string, string) { return w.push(r.dir) }, func() (int, string, string) { return w.channel(r.dir, "stable") }} {
-		code, out, errw := step()
-		if calls := w.calls(); code != 0 || strings.Contains(calls, "cp ") || strings.Contains(calls, "tag ") || strings.Contains(out, "sign=true") || strings.Contains(out, " moved to ") {
-			t.Fatalf("a second run wrote: exit %d, stdout %s, stderr %s, oras calls:\n%s", code, out, errw, calls)
-		}
-	}
-	if w.state() != after {
-		t.Fatalf("a second run changed the origin:\n%s\nwas:\n%s", w.state(), after)
+	code, out, errw = w.channel(r.dir, "stable")
+	if calls := w.calls(); code != 0 || len(writes(calls)) != 0 || strings.Contains(out, " moved to ") || w.state() != after {
+		t.Fatalf("a second run wrote: exit %d, stdout %s, stderr %s, oras calls:\n%s", code, out, errw, calls)
 	}
 }
 
-// TestFailureBeforeTheChannelLeavesIt runs the steps of the job publish in its order; at the first
-// failure the job ends, and a channel run after it (a step that would run anyway) refuses too:
-// the channel keeps the previous release. Once the cause is gone a run moves it.
+// TestChannelStoppedBetweenTheTwoTagsIsNamedAndRepaired: when the bill of materials' tag cannot
+// move after the kit's did, the refusal names both tags; a run again moves only the one behind.
+func TestChannelStoppedBetweenTheTwoTagsIsNamedAndRepaired(t *testing.T) {
+	r := fixture(t, version, "stable")
+	w := ready(t, r)
+	t.Setenv("FAILARGS", "tag "+origin+"/"+bomPath+"@")
+	code, _, errw := w.channel(r.dir, "stable")
+	want := "the channel stable is apart: " + origin + "/" + kitPath + ":stable holds " + r.kit + " of version " + version + " and " + origin + "/" + bomPath + ":stable does not"
+	if code != 1 || !strings.Contains(errw, want) || w.tag(kitPath, "stable") != r.kit || w.tag(bomPath, "stable") != dg("2") {
+		t.Fatalf("exit %d, stderr %s; want %q", code, errw, want)
+	}
+	t.Setenv("FAILARGS", "")
+	w.calls()
+	code, out, errw := w.channel(r.dir, "stable")
+	same(t, "the writes of the run again", writes(w.calls()), []string{"tag " + origin + "/" + bomPath + "@" + r.bom + " stable"})
+	if code != 0 || w.tag(kitPath, "stable") != r.kit || w.tag(bomPath, "stable") != r.bom || !strings.Contains(out, kitPath+":stable holds "+r.kit) {
+		t.Fatalf("exit %d, stdout %s, stderr %s", code, out, errw)
+	}
+}
+
+// TestChannelRefusesAVersionOfAnotherRelease: everything holds, but the version tag of the kit
+// or of the bill of materials holds the digest of another release.
+func TestChannelRefusesAVersionOfAnotherRelease(t *testing.T) {
+	for _, repo := range []string{kitPath, bomPath} {
+		t.Run(repo, func(t *testing.T) {
+			r := fixture(t, version, "stable")
+			w := ready(t, r)
+			w.manifest(repo, dg("f"), version)
+			if code, _, errw := w.channel(r.dir, "stable"); code != 1 || !strings.Contains(errw, repo+":"+version+" holds "+dg("f")) || w.tag(kitPath, "stable") != dg("1") || w.tag(bomPath, "stable") != dg("2") {
+				t.Fatalf("exit %d, stderr %s", code, errw)
+			}
+		})
+	}
+}
+
+func TestChannelRefusesWhatItCannotRead(t *testing.T) {
+	r := fixture(t, version, "stable")
+	w := ready(t, r)
+	write(t, filepath.Join(w.reg, "unreadable"), "")
+	if code, _, errw := w.channel(r.dir, "stable"); code != 1 || !strings.Contains(errw, "not measured") || w.tag(kitPath, "stable") != dg("1") {
+		t.Fatalf("exit %d, stderr %s", code, errw)
+	}
+	if code, _, _ := call("channel", "-release-dir", r.dir, "-origin", origin, "-key", key); code != 2 {
+		t.Fatalf("exit %d without -channel, want the usage error", code)
+	}
+}
+
+// train runs the jobs of release-train.yaml that this command holds, in their order, against the
+// stand-in origin, with the fixture as what the release builder writes: stage (built? build once,
+// push, record), sign (one leg per row: its content, then the shared action's signature), the
+// flight's check before its wipe, and publish (promote, channel). It returns the job that failed
+// and the outputs of record.
+func (w *world) train(r built, verdict string) (string, map[string]string) {
+	t := w.t
+	rec := map[string]string{}
+	code, out, _ := w.staged()
+	if code != 0 {
+		return "stage", rec
+	}
+	if out == "version="+version+"\nbuilt=false\n" {
+		if code, _, _ := w.stage(r.dir); code != 0 {
+			return "stage", rec
+		}
+	}
+	code, out, _ = w.record()
+	if code != 0 {
+		return "stage", rec
+	}
+	for _, l := range strings.Split(strings.TrimSpace(out), "\n") {
+		k, v, _ := strings.Cut(l, "=")
+		rec[k] = v
+	}
+	if rec["sign"] == "true" {
+		for _, x := range rowsOf(t, out) {
+			code, out, _ := w.do("content", "-ref", x.Ref, "-digest", x.Digest, "-dest", t.TempDir())
+			if _, err := os.Stat(strings.TrimSpace(strings.TrimPrefix(out, "sbom-source=file:"))); code != 0 || err != nil {
+				return "sign", rec
+			}
+			w.sign(strings.TrimPrefix(x.Ref, origin+"/"), x.Digest)
+		}
+	}
+	if code, _, _ := w.check(rec["bom"], rec["kit"]); code != 0 {
+		return "flight", rec
+	}
+	dir := filepath.Join(t.TempDir(), "release")
+	if code, _, _ := w.promote(verdict, rec["bom"], rec["kit"], dir); code != 0 {
+		return "publish", rec
+	}
+	if code, _, _ := w.channel(dir, "stable"); code != 0 {
+		return "publish", rec
+	}
+	return "", rec
+}
+
+// TestTheTrainBuildsOnceAndPublishesThoseDigests is the dry run of the whole order: the release
+// is pushed from a layout once, before the flight, under the candidate's tag; the flight passes
+// its check; publish copies the recorded digests and moves the channel. A second train of the
+// same candidate (a stage exit, a re-run) builds nothing, signs nothing, and writes nothing.
+func TestTheTrainBuildsOnceAndPublishesThoseDigests(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.manifest("openova-io/bp-alpha", dg("a"), "")
+	w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
+	w.manifest(kitPath, dg("1"), "stable")
+	w.manifest(bomPath, dg("2"), "stable")
+	w.calls()
+	failed, rec := w.train(r, passVerdict(t))
+	calls := w.calls()
+	if failed != "" || rec["bom"] != r.bom || rec["kit"] != r.kit || strings.Count(calls, "--from-oci-layout") != 3 {
+		t.Fatalf("the job %q failed; recorded %v; oras calls:\n%s", failed, rec, calls)
+	}
+	if strings.LastIndex(calls, "--from-oci-layout") > strings.Index(calls, "manifest fetch") {
+		t.Fatalf("a push from a layout after the candidate was recorded:\n%s", calls)
+	}
+	for _, x := range []struct{ rel, digest string }{{packPath, r.pack}, {kitPath, r.kit}, {bomPath, r.bom}} {
+		if w.tag(x.rel, version) != x.digest || !w.verifies(x.rel, x.digest) {
+			t.Fatalf("%s:%s holds %q", x.rel, version, w.tag(x.rel, version))
+		}
+	}
+	if w.tag(kitPath, "stable") != r.kit || w.tag(bomPath, "stable") != r.bom {
+		t.Fatal("the channel did not move")
+	}
+	after := w.state()
+	failed, rec = w.train(r, passVerdict(t))
+	if calls := w.calls(); failed != "" || rec["sign"] != "false" || len(writes(calls)) != 0 || w.state() != after {
+		t.Fatalf("a second train of the candidate: the job %q failed, sign=%s, oras calls:\n%s", failed, rec["sign"], calls)
+	}
+}
+
+// TestFailureBeforeTheChannelLeavesIt runs the train; at the first failure the run ends, and a
+// channel run after it (a step that would run anyway) refuses too: the channel keeps the previous
+// release. Once the cause is gone a run moves it.
 func TestFailureBeforeTheChannelLeavesIt(t *testing.T) {
 	pass, red := []string{"PASS in 2 of 2 records of the pair, candidate " + cand}, []string{"pass rule 3: FAIL in hw-1.json"}
 	for _, c := range []struct {
-		name                         string
-		reasons                      []string
-		fail                         string
-		signBom, signKit, incomplete bool
-		failsAt                      string
+		name       string
+		reasons    []string
+		fail       string
+		incomplete bool
+		failsAt    string
 	}{
-		{"the verdict did not pass", red, "", true, true, false, "verdict"},
-		{"the push failed", pass, "cp", true, true, false, "push"},
-		{"the bill of materials was not signed", pass, "", false, true, false, "channel"},
-		{"the kit was not signed", pass, "", true, false, false, "channel"},
-		{"the copy at the origin is incomplete", pass, "", true, true, true, "channel"},
-		{"the channel tag cannot be written", pass, "tag", true, true, false, "channel"},
-		{"nothing fails", pass, "", true, true, false, ""},
+		{"the verdict did not pass", red, "", false, "publish"},
+		{"the push to the candidates repository failed", pass, "cp --from-oci-layout", false, "stage"},
+		{"the content of a leg cannot be read", pass, "blob fetch --output - " + origin + "/" + candKit, false, "sign"},
+		{"the copy into the release repository failed", pass, "cp " + origin + "/" + candKit + "@", false, "publish"},
+		{"the copy at the origin is incomplete", pass, "", true, "publish"},
+		{"the channel tag cannot be written", pass, " stable", false, "publish"},
+		{"nothing fails", pass, "", false, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -567,27 +1314,9 @@ func TestFailureBeforeTheChannelLeavesIt(t *testing.T) {
 			if !c.incomplete {
 				w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
 			}
-			t.Setenv("FAIL", c.fail)
-			job := func() string {
-				if code, _, _ := call("verdict", "-verdict", verdictFile(t, c.reasons...), "-candidate", cand); code != 0 {
-					return "verdict"
-				}
-				if code, _, _ := w.push(r.dir); code != 0 {
-					return "push"
-				}
-				if c.signBom {
-					w.sign(bomPath, r.bom)
-				}
-				if c.signKit {
-					w.sign(kitPath, r.kit)
-				}
-				if code, _, _ := w.channel(r.dir, "stable"); code != 0 {
-					return "channel"
-				}
-				return ""
-			}
-			if at := job(); at != c.failsAt {
-				t.Fatalf("the job failed at %q, want %q", at, c.failsAt)
+			t.Setenv("FAILARGS", c.fail)
+			if at, _ := w.train(r, verdictFile(t, c.reasons...)); at != c.failsAt {
+				t.Fatalf("the train failed at %q, want %q", at, c.failsAt)
 			}
 			if c.failsAt == "" {
 				if w.tag(kitPath, "stable") != r.kit || w.tag(bomPath, "stable") != r.bom {
@@ -599,45 +1328,5 @@ func TestFailureBeforeTheChannelLeavesIt(t *testing.T) {
 				t.Fatalf("exit %d of a channel run after the failure; the channel holds %s and %s", code, w.tag(kitPath, "stable"), w.tag(bomPath, "stable"))
 			}
 		})
-	}
-}
-
-// TestChannelRefusesAVersionOfAnotherRelease: everything holds, but the version tag of the kit
-// or of the bill of materials holds the digest of another release.
-func TestChannelRefusesAVersionOfAnotherRelease(t *testing.T) {
-	for _, repo := range []string{kitPath, bomPath} {
-		t.Run(repo, func(t *testing.T) {
-			w := newWorld(t)
-			r := fixture(t, version, "stable")
-			w.manifest("openova-io/bp-alpha", dg("a"), "")
-			w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
-			if code, _, errw := w.push(r.dir); code != 0 {
-				t.Fatal(errw)
-			}
-			w.sign(bomPath, r.bom)
-			w.sign(kitPath, r.kit)
-			w.manifest(repo, dg("f"), version)
-			if code, _, errw := w.channel(r.dir, "stable"); code != 1 || !strings.Contains(errw, repo+":"+version+" holds "+dg("f")) || w.tag(kitPath, "stable") != "" || w.tag(bomPath, "stable") != "" {
-				t.Fatalf("exit %d, stderr %s", code, errw)
-			}
-		})
-	}
-}
-
-func TestChannelRefusesWhatItCannotRead(t *testing.T) {
-	w := newWorld(t)
-	r := fixture(t, version, "stable")
-	if code, _, errw := w.push(r.dir); code != 0 {
-		t.Fatal(errw)
-	}
-	w.sign(bomPath, r.bom)
-	w.sign(kitPath, r.kit)
-	w.manifest(kitPath, dg("1"), "stable")
-	write(t, filepath.Join(w.reg, "unreadable"), "")
-	if code, _, errw := w.channel(r.dir, "stable"); code != 1 || !strings.Contains(errw, "not measured") || w.tag(kitPath, "stable") != dg("1") {
-		t.Fatalf("exit %d, stderr %s", code, errw)
-	}
-	if code, _, _ := call("channel", "-release-dir", r.dir, "-origin", origin, "-key", key); code != 2 {
-		t.Fatalf("exit %d without -channel, want the usage error", code)
 	}
 }

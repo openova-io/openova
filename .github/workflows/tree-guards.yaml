@@ -600,7 +600,7 @@ jobs:
       - name: 'release-key-resign | Tests of release-key-resign.yaml, a workflow started by hand that runs on no pull request: its refusals, its matrix, its last check and its wiring (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/release-key-resign
-      - name: 'release-publish | Tests of the job publish of release-train.yaml, which runs on no pull request: the verdict of the candidate, the publication at the root origin, the channel moved last and once, and its wiring (every rule can fail)'
+      - name: 'release-publish | Tests of the release of release-train.yaml, which runs on no pull request: the candidate built once and staged apart, the check before the wipe, the verdict, the promotion by digest, the channel moved last and once, and their wiring (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/release-publish
       - name: 'helm-dep-direct | Tests of the guard and of scripts/helm-dep.sh (every rule can fail; a stand-in helm that fails twice, one that always fails)'

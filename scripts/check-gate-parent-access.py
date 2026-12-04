@@ -19,7 +19,7 @@ Rules (LIST: the workflows that may use the access):
       with its secrets for a change of another ref).
   P3  in a workflow of LIST, a job that names the secret or runs the Job script (any command of it
       but --self-test, execution and recipe, which never reach the parent) has no environment
-      gate, has a permission other than contents read and packages write (its own, or else the
+      gate, has a permission other than contents read and packages read or write (its own, or else the
       workflow's; none stated at all fails), or has an if that is not false on pull_request and on
       merge_group, read as rule N2 of scripts/check-pr-jobs.py reads an if (github.event_name is
       known, every other value is unknown, and an unknown if is not false).
@@ -53,7 +53,7 @@ SECRET = "ACCEPTANCE_PARENT_KUBECONFIG"
 SCRIPT = "gate-parent-job.sh"
 ENVIRONMENT = "gate"
 TRIGGERS = {"workflow_dispatch", "workflow_call", "pull_request", "merge_group", "schedule"}
-ALLOWED = {("contents", "read"), ("packages", "write")}
+ALLOWED = {("contents", "read"), ("packages", "read"), ("packages", "write")}
 OUTSIDE = (".github/workflows/foundation-gate.yaml", "outside")
 HERE = os.path.dirname(os.path.abspath(__file__))
 HARMLESS = ("--self-test", "execution", "recipe", "preflight", "targets", "policy")
