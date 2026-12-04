@@ -288,7 +288,7 @@ epics:
 - id: NET-320
   title: 'Epic: the first managed cluster class'
   wave: W3
-  packages: [NET-331, NET-321, NET-322, NET-323, NET-324, NET-326, NET-325, NET-327, NET-328, NET-329]
+  packages: [NET-331, NET-321, NET-322, NET-323, NET-324, NET-325, NET-326, NET-327, NET-328, NET-329]
 - id: SVC-050
   title: 'Epic: function tests for the foundation ring'
   wave: W0
@@ -8782,7 +8782,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-023, CLD-145]
-  after: [FND-011, FND-182, CLD-089, CLD-133, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-342, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-218, SEC-221, NET-020, NET-110, NET-131, NET-132, NET-133, NET-185, NET-324, SVC-040, SVC-041, SVC-060, SVC-136, CTL-620, CTL-801, CMP-075, CMP-079, AIP-201, INF-060]
+  after: [FND-011, FND-182, CLD-089, CLD-133, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-342, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-218, SEC-221, NET-020, NET-110, NET-131, NET-132, NET-133, NET-185, NET-324, NET-325, SVC-040, SVC-041, SVC-060, SVC-136, CTL-620, CTL-801, CMP-075, CMP-079, AIP-201, INF-060]
   touches:
   - clusters/_template/providers/*/sovereign-tls/**
   - clusters/_template/providers/hetzner/values/**
@@ -8837,7 +8837,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-147, CLD-162]
-  after: [FND-011, SOV-151, NET-040, NET-110, NET-131, NET-190, NET-324, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, ACC-102]
+  after: [FND-011, SOV-151, NET-040, NET-110, NET-131, NET-190, NET-324, NET-325, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, ACC-102]
   touches:
   - platform/huawei-cloud-controller/**
   - clusters/_template/providers/huawei/**
@@ -8934,7 +8934,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-104, CLD-121, CLD-144, CLD-161, CLD-166]
-  after: [CLD-075, FND-011, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-111, CLD-114, CLD-115, CLD-116, CLD-133, CLD-167, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-330, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-620, AIP-201, INF-054, INF-060]
+  after: [CLD-075, FND-011, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-111, CLD-114, CLD-115, CLD-116, CLD-133, CLD-167, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-330, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-620, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/huawei/**
   - products/catalyst/bootstrap/api/internal/providers/huawei/**
@@ -9152,7 +9152,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [CLD-050, CLD-066, CLD-087, FND-032, SEC-190, SEC-211]
-  after: [FND-033, FND-034, FND-075, FND-154, FND-157, FND-182, FND-185, FND-205, FND-209, CLD-030, CLD-068, CLD-089, CLD-090, CLD-092, CLD-121, CLD-125, CLD-131, CLD-132, CLD-133, CLD-134, SOV-132, SOV-136, SOV-146, SOV-149, SOV-154, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-330, SOV-335, SOV-342, SOV-343, SOV-721, SOV-723, SOV-761, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-153, SEC-154, SEC-164, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-011, NET-012, NET-013, NET-020, NET-060, NET-097, NET-100, NET-102, NET-103, NET-110, NET-131, NET-132, NET-134, NET-150, NET-172, NET-185, NET-192, NET-210, NET-212, NET-255, NET-322, NET-323, SVC-125, SVC-135, SVC-136, SVC-138, SVC-159, SVC-160, SVC-170, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-620, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-201, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-055, INF-056, INF-057, INF-060, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
+  after: [FND-033, FND-034, FND-075, FND-154, FND-157, FND-182, FND-185, FND-205, FND-209, CLD-030, CLD-068, CLD-089, CLD-090, CLD-092, CLD-121, CLD-125, CLD-131, CLD-132, CLD-133, CLD-134, SOV-132, SOV-136, SOV-146, SOV-149, SOV-154, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-330, SOV-335, SOV-342, SOV-343, SOV-721, SOV-723, SOV-761, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-153, SEC-154, SEC-164, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-011, NET-012, NET-013, NET-020, NET-060, NET-097, NET-100, NET-102, NET-103, NET-110, NET-131, NET-132, NET-134, NET-150, NET-172, NET-185, NET-192, NET-210, NET-212, NET-255, NET-322, NET-323, NET-325, SVC-125, SVC-135, SVC-136, SVC-138, SVC-159, SVC-160, SVC-170, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-620, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-201, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-055, INF-056, INF-057, INF-060, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-105, ACC-114, PRD-207]
   touches:
   - clusters/_template/infrastructure/base/**
   - clusters/_template/infrastructure/providers/base/provider-opentofu.yaml
@@ -11018,7 +11018,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: []
-  after: [SOV-154, FND-037, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-185, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-335, SOV-336, SOV-337, SOV-342, SOV-721, SOV-723, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-164, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-163, NET-185, NET-187, NET-190, NET-324, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, AIP-116, AIP-141, AIP-201, INF-050, INF-054, INF-060, INF-160, ACC-010, ACC-102, ACC-103]
+  after: [SOV-154, FND-037, FND-182, FND-193, FND-203, FND-204, FND-205, FND-209, CLD-023, CLD-030, CLD-040, CLD-064, CLD-066, CLD-068, CLD-086, CLD-089, CLD-113, CLD-131, CLD-132, CLD-133, CLD-134, CLD-141, CLD-142, CLD-185, SOV-020, SOV-130, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-149, SOV-151, SOV-155, SOV-160, SOV-161, SOV-163, SOV-175, SOV-310, SOV-322, SOV-330, SOV-335, SOV-336, SOV-337, SOV-342, SOV-721, SOV-723, SEC-020, SEC-030, SEC-040, SEC-060, SEC-100, SEC-104, SEC-152, SEC-153, SEC-154, SEC-162, SEC-164, SEC-181, SEC-211, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-237, SEC-250, SEC-255, SEC-257, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-020, NET-031, NET-040, NET-096, NET-110, NET-131, NET-132, NET-153, NET-162, NET-163, NET-185, NET-187, NET-190, NET-324, NET-325, NET-331, SVC-060, SVC-130, SVC-137, SVC-138, SVC-139, SVC-220, SVC-275, CTL-041, CTL-120, CTL-130, CTL-132, CTL-174, CTL-346, CTL-348, CTL-620, CTL-801, CMP-036, CMP-075, CMP-079, AIP-116, AIP-141, AIP-201, INF-050, INF-054, INF-060, INF-160, ACC-010, ACC-102, ACC-103]
   touches:
   - infra/providers/_shared/cloudinit-control-plane.tftpl
   - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
@@ -12396,7 +12396,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-310, SOV-330, NET-200]
-  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-164, SEC-181, SEC-205, SEC-211, SEC-212, SEC-213, SEC-216, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-290, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-126, CTL-130, CTL-132, CTL-150, CTL-162, CTL-180, CTL-182, CTL-210, CTL-224, CTL-250, CTL-260, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-620, CTL-801, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
+  after: [FND-011, FND-182, FND-183, FND-184, CLD-023, CLD-030, CLD-092, CLD-094, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-114, CLD-115, CLD-121, CLD-124, CLD-131, CLD-132, CLD-133, SOV-120, SOV-121, SOV-132, SOV-136, SOV-143, SOV-146, SOV-149, SOV-151, SOV-154, SOV-180, SOV-181, SOV-322, SOV-323, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, SEC-095, SEC-096, SEC-153, SEC-154, SEC-164, SEC-181, SEC-205, SEC-211, SEC-212, SEC-213, SEC-216, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-249, SEC-253, SEC-290, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-012, NET-080, NET-170, NET-210, NET-226, NET-323, NET-325, NET-331, SVC-040, SVC-041, SVC-130, SVC-137, SVC-190, SVC-205, SVC-220, CTL-041, CTL-120, CTL-122, CTL-126, CTL-130, CTL-132, CTL-150, CTL-162, CTL-180, CTL-182, CTL-210, CTL-224, CTL-250, CTL-260, CTL-320, CTL-333, CTL-340, CTL-345, CTL-347, CTL-420, CTL-620, CTL-801, CMP-075, BSS-040, AIP-120, AIP-160, AIP-201, INF-054, INF-060, INF-135, ACC-109]
   touches:
   - clusters/_template/bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - clusters/_template/bootstrap-secrets/kustomization.yaml
@@ -12775,7 +12775,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-330]
-  after: [FND-011, FND-014, FND-093, FND-171, FND-182, FND-191, CLD-021, CLD-023, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-109, CLD-111, CLD-112, CLD-113, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, CLD-134, CLD-168, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-137, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-175, SOV-180, SOV-242, SOV-322, SOV-323, SOV-335, SOV-338, SOV-341, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-242, NET-012, NET-020, NET-071, NET-100, NET-110, NET-125, NET-131, NET-132, NET-191, NET-196, NET-210, NET-224, NET-323, SVC-040, SVC-170, SVC-185, SVC-190, SVC-200, SVC-260, SVC-261, CTL-030, CTL-040, CTL-126, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-240, CTL-242, CTL-260, CTL-320, CTL-340, CTL-345, CTL-347, CTL-348, CTL-350, CTL-355, CTL-620, CTL-801, CTL-816, CMP-020, CMP-023, CMP-024, CMP-032, CMP-042, CMP-045, CMP-062, CMP-081, CMP-091, CMP-092, CMP-121, BSS-071, BSS-101, AIP-040, AIP-041, AIP-120, AIP-156, AIP-157, AIP-201, INF-054, INF-060, ACC-109]
+  after: [FND-011, FND-014, FND-093, FND-171, FND-182, FND-191, CLD-021, CLD-023, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-109, CLD-111, CLD-112, CLD-113, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, CLD-134, CLD-168, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-137, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-146, SOV-149, SOV-154, SOV-175, SOV-180, SOV-242, SOV-322, SOV-323, SOV-335, SOV-338, SOV-341, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-242, NET-012, NET-020, NET-071, NET-100, NET-110, NET-125, NET-131, NET-132, NET-191, NET-196, NET-210, NET-224, NET-323, NET-325, SVC-040, SVC-170, SVC-185, SVC-190, SVC-200, SVC-260, SVC-261, CTL-030, CTL-040, CTL-126, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-210, CTL-223, CTL-224, CTL-231, CTL-232, CTL-240, CTL-242, CTL-260, CTL-320, CTL-340, CTL-345, CTL-347, CTL-348, CTL-350, CTL-355, CTL-620, CTL-801, CTL-816, CMP-020, CMP-023, CMP-024, CMP-032, CMP-042, CMP-045, CMP-062, CMP-081, CMP-091, CMP-092, CMP-121, BSS-071, BSS-101, AIP-040, AIP-041, AIP-120, AIP-156, AIP-157, AIP-201, INF-054, INF-060, ACC-109]
   touches:
   - clusters/_template/bootstrap-secrets/kustomization.yaml
   - clusters/_template/bootstrap-secrets/pdm-basicauth.yaml
@@ -13327,7 +13327,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [SOV-140, SOV-435]
-  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-210, CTL-224, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-102, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
+  after: [FND-203, CLD-105, CLD-106, CLD-115, CLD-121, CLD-122, CLD-124, CLD-133, SOV-181, SOV-323, SOV-335, SOV-338, SOV-721, SOV-723, SOV-760, SOV-761, SEC-060, NET-012, NET-041, NET-070, NET-071, NET-213, NET-323, NET-325, SVC-040, SVC-162, SVC-164, SVC-230, SVC-275, SVC-280, CTL-038, CTL-039, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-210, CTL-224, CTL-320, CTL-340, CTL-345, CTL-350, CTL-355, CMP-045, CMP-075, CMP-081, CMP-083, CMP-091, CMP-111, CMP-114, CMP-121, BSS-102, AIP-116, AIP-120, AIP-141, AIP-160, AIP-227, AIP-270, INF-054, INF-160, ACC-109]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -13963,7 +13963,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-723]
-  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-131, NET-132, NET-185, NET-210, NET-323, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-620, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
+  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-131, NET-132, NET-185, NET-210, NET-323, NET-325, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-620, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
   touches:
   - infra/providers/huawei/variables.tf
   - infra/providers/hetzner/variables.tf
@@ -21226,7 +21226,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-132]
-  after: [FND-011, FND-182, CLD-023, CLD-030, CLD-090, CLD-106, CLD-113, CLD-131, CLD-132, CLD-133, CLD-168, SOV-035, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-330, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-153, SEC-154, SEC-164, SEC-212, SEC-218, NET-011, NET-080, NET-185, NET-323, SVC-040, SVC-060, SVC-130, SVC-138, SVC-190, SVC-205, SVC-220, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-333, CTL-347, CTL-620, CTL-801, CMP-020, BSS-040, AIP-120, AIP-153, AIP-201, INF-054, INF-060, INF-135]
+  after: [FND-011, FND-182, CLD-023, CLD-030, CLD-090, CLD-106, CLD-113, CLD-131, CLD-132, CLD-133, CLD-168, SOV-035, SOV-132, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-330, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-153, SEC-154, SEC-164, SEC-212, SEC-218, NET-011, NET-080, NET-185, NET-323, NET-325, SVC-040, SVC-060, SVC-130, SVC-138, SVC-190, SVC-205, SVC-220, CTL-041, CTL-126, CTL-130, CTL-132, CTL-150, CTL-333, CTL-347, CTL-620, CTL-801, CMP-020, BSS-040, AIP-120, AIP-153, AIP-201, INF-054, INF-060, INF-135]
   touches:
   - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
   - products/catalyst/bootstrap/api/internal/handler/clustermesh_test.go
@@ -21704,7 +21704,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-090, NET-011, NET-100, NET-132, NET-166]
-  after: [CLD-131, CLD-132, CLD-133, SOV-132, SOV-310, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, NET-185, NET-210, NET-323, AIP-201, INF-054]
+  after: [CLD-131, CLD-132, CLD-133, SOV-132, SOV-310, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, NET-185, NET-210, NET-323, NET-325, AIP-201, INF-054]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -21788,7 +21788,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-183]
-  after: [CLD-131, CLD-132, CLD-133, SOV-132, SOV-310, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, NET-185, NET-210, NET-323, AIP-201, INF-054]
+  after: [CLD-131, CLD-132, CLD-133, SOV-132, SOV-310, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, NET-185, NET-210, NET-323, NET-325, AIP-201, INF-054]
   touches:
   - infra/providers/huawei/main.tf
   - infra/providers/huawei/variables.tf
@@ -22997,7 +22997,7 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [NET-254, NET-255, NET-256]
-  after: [FND-011, SEC-218, SEC-221, NET-324, SVC-040, SVC-041, SVC-100, CTL-801, CMP-075, CMP-079, CMP-086, CMP-095]
+  after: [FND-011, SEC-218, SEC-221, NET-324, NET-325, SVC-040, SVC-041, SVC-100, CTL-801, CMP-075, CMP-079, CMP-086, CMP-095]
   touches:
   - platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml
   - platform/crossplane-claims/chart/templates/policies/waf-admission.yaml
@@ -23397,28 +23397,42 @@ packages:
   epic: NET-320
   type: new
   wave: W3
-  size: S
+  size: M
   lane: SUBSTRATE
   depends_on: [NET-324]
-  after: [CLD-075, CLD-086, CLD-090, CLD-092, CLD-131, CLD-132, CLD-133, CLD-134, SOV-131, SOV-132, SOV-133, SOV-140, SOV-141, SOV-310, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-150, SEC-152, NET-010, NET-011, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-227, SVC-040, SVC-041, SVC-090, SVC-159, SVC-160, SVC-163, SVC-170, AIP-201, INF-054]
+  after: [CLD-075]
   touches:
-  - infra/providers/huawei/
-  - platform/cilium/
-  - docs/generated/providers.md
+  - clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/cilium-values.yaml
+  - infra/providers/huawei/README.md
+  - infra/providers/huawei/managed_cluster.tf
+  - infra/providers/huawei/outputs.tf
+  - infra/providers/huawei/tests/managed_cluster.tftest.hcl
+  - infra/providers/huawei/variables.tf
+  - platform/cilium/chart/ci/nodeport-render-values.yaml
+  - tests/e2e/bootstrap-kit/managed_cilium_net324_test.go
+  - tests/e2e/bootstrap-kit/managed_gateway_net325_test.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "printf '%s %s\\n' \"$(git ls-files -- docs/ledger/plan/done/NET-324.yaml clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/cilium-values.yaml tests/e2e/bootstrap-kit/managed_cilium_net324_test.go | wc -l)\" \"$(git ls-files -- tests/e2e/bootstrap-kit/managed_gateway_net325_test.go platform/cilium/chart/ci/nodeport-render-values.yaml | wc -l)\""
+    expect: "3 0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && export TF_DATA_DIR=\"$d/data\" && tofu -chdir=infra/providers/huawei init -backend=false -input=false -no-color > \"$d/init.txt\" && tofu -chdir=infra/providers/huawei fmt -check -recursive && tofu -chdir=infra/providers/huawei test -no-color -filter=tests/managed_cluster.tftest.hcl > \"$d/test.txt\" && test \"$(grep -c -x -E '  run \"(managed_cluster_two_pools|managed_gateway_members_are_the_edge_nodes|managed_gateway_members_follow_the_edge_label|managed_gateway_refuses_a_wrong_number_of_edge_nodes|managed_cluster_refuses_no_edge_pool)\"\\.\\.\\. pass' \"$d/test.txt\")\" = 5 && test \"$(grep -c -E '^  run \"managed_[a-z0-9_]+\"\\.\\.\\. pass$' \"$d/test.txt\")\" = 18"
+  - id: A2
+    run: "d=\"$(mktemp -d)\" && cd tests/e2e/bootstrap-kit && g=\"$(gofmt -l managed_gateway_net325_test.go managed_cilium_net324_test.go)\" && test -z \"$g\" && go vet . && NO_COLOR=1 go test -count=1 -run '^TestManaged(Gateway|Cilium)_' -v . > \"$d/test.txt\" 2>&1 && test \"$(grep -c -E '^--- PASS: TestManagedGateway_(ListensOnTheEdgeHostPortsWithNoNodePort|SelectsThePacksEdgeLabel) ' \"$d/test.txt\")\" = 2 && test \"$(grep -c -E '^--- PASS: TestManagedCilium_' \"$d/test.txt\")\" = 11"
+  - id: A3
+    run: "d=\"$(mktemp -d)\" && bash scripts/helm-dep.sh build platform/cilium/chart > \"$d/dep.txt\" 2>&1 && NODEPORT_CHARTS=platform/cilium/chart bash scripts/check-no-nodeports.sh > \"$d/guard.txt\" 2>&1 && test \"$(grep -c -x -F 'OK — platform/cilium/chart renders zero NodePorts.' \"$d/guard.txt\")\" = 1 && helm template cilium platform/cilium/chart --namespace kube-system --include-crds -f platform/cilium/chart/ci/nodeport-render-values.yaml > \"$d/render.yaml\" && test \"$(grep -c -x -F '  gateway-api-hostnetwork-nodelabelselector: \"catalyst.openova.io/node-role=edge\"' \"$d/render.yaml\")\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The gateway of a managed cluster is reached through a load balancer that targets host ports 443 and 80 on labelled nodes. The cloud's own load-balancer controller, which allocates node ports, is not used. No Service in the cluster carries a node port.
+  delivers: 'The provider pack of the reference cloud gives a managed cluster of class cce-standard-vpc a public entry of its own: a load balancer made through the cloud''s load-balancer API, with TCP listeners on 443 and 80 whose members are the nodes of the pools labelled catalyst.openova.io/node-role=edge at host ports 443 and 80, where the class''s Cilium binds its Gateway API listeners in the host network of those nodes only; the service''s own load-balancer controller, which allocates node ports, is not used, no Service of type NodePort or LoadBalancer is rendered, and the node-port guard renders the chart with these values too.'
 - id: NET-326
   title: A managed cluster joins the mesh of a Sovereign
   area: NET
@@ -23428,7 +23442,7 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [NET-324]
-  after: [NET-040, NET-110, NET-131, NET-227, SVC-040, SVC-041, SVC-090, SVC-159, SVC-163, SVC-170]
+  after: [NET-040, NET-110, NET-131, NET-227, NET-325, SVC-040, SVC-041, SVC-090, SVC-159, SVC-163, SVC-170]
   touches:
   - platform/cilium/
   resources: []
@@ -38074,7 +38088,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-141, AIP-320]
-  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-164, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-231, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-290, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-323, SVC-270, SVC-275, CTL-041, CTL-126, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
+  after: [FND-011, FND-182, FND-193, FND-203, CLD-023, CLD-090, CLD-092, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, SOV-030, SOV-132, SOV-135, SOV-136, SOV-146, SOV-149, SOV-151, SOV-154, SOV-310, SOV-322, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-060, SEC-104, SEC-153, SEC-154, SEC-164, SEC-180, SEC-181, SEC-196, SEC-218, SEC-221, SEC-225, SEC-231, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-290, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, NET-010, NET-011, NET-012, NET-020, NET-040, NET-100, NET-110, NET-131, NET-132, NET-185, NET-323, NET-325, SVC-270, SVC-275, CTL-041, CTL-126, CTL-172, CTL-176, CTL-346, CTL-620, AIP-145, AIP-201, AIP-275, INF-050, INF-054, INF-060, INF-160, INF-410]
   touches:
   - products/catalyst/bootstrap/api/internal/modelkeys/**
   - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
