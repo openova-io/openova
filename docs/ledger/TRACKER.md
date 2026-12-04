@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T22:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-04T22:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
 | [#9326](https://github.com/openova-io/openova/issues/9326) | SEC-222 Roll-out: platform/sso-bridge | Other |
 | [#9329](https://github.com/openova-io/openova/issues/9329) | INF-145 Flip INF-G11 once the database is reachable after hand-over | Other |
 | [#9331](https://github.com/openova-io/openova/issues/9331) | AIP-202 Host-side fence: every namespace of an Organization reaches the model ga | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9693](https://github.com/openova-io/openova/issues/9693) | SEC-291 Database engine across regions | Other |
 | [#9698](https://github.com/openova-io/openova/issues/9698) | BSS-106 The engine publishes the offer and catalyst-api commits it | Other |
 | [#9708](https://github.com/openova-io/openova/issues/9708) | CLD-145 Give live Sovereigns their provider-pack Kustomization | Other |
+| [#9710](https://github.com/openova-io/openova/issues/9710) | CMP-150 Regions and producers: the Clusters view | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:20 | [#9704](https://github.com/openova-io/openova/pull/9704) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:11 | [#9703](https://github.com/openova-io/openova/pull/9703) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T14:19 | [#9671](https://github.com/openova-io/openova/pull/9671) | #7087 | docs(ledger): plan update |
 | 2026-12-04T14:14 | [#9670](https://github.com/openova-io/openova/pull/9670) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:20 | [#9668](https://github.com/openova-io/openova/pull/9668) | #7087 | docs(ledger): plan update |
-| 2026-12-04T13:16 | [#9667](https://github.com/openova-io/openova/pull/9667) | #7087 | docs(ledger): plan update |
 
 ---
 
