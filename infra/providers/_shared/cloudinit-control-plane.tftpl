@@ -1432,6 +1432,19 @@ runcmd:
     nohup bash -c "deadline=\$((SECONDS+1800)); while [ \$SECONDS -lt \$deadline ]; do kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml >/dev/null 2>&1 && break; sleep 30; done" >/dev/null 2>&1 &
 %{ endif ~}
 
+  # SEC-164: the last step of the boot's work. Cloud-init keeps the user data,
+  # and with it the OpenBao seal key, under /var/lib/cloud on the system disk:
+  # user-data.txt, user-data.txt.i, cloud-config.txt and obj.pkl of the
+  # instance, and the NoCloud seed of the local pack. shred -u removes them.
+  # Cloud-init writes the first three and obj.pkl again at every boot it runs,
+  # from the metadata service, so the step then turns cloud-init off for later
+  # boots; it keeps the semaphores, so nothing of first boot runs again. A
+  # later boot therefore no longer grows a resized system disk either. A
+  # failure stops the boot script (set -e) before the completion mark.
+  - |
+    find /var/lib/cloud -maxdepth 3 -type f \( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \) -exec shred -u {} +
+    touch /etc/cloud/cloud-init.disabled
+
   # Marker for the catalyst-api provisioner to detect cloud-init is done.
   - mkdir -p /var/lib/catalyst
   - touch /var/lib/catalyst/cloud-init-complete

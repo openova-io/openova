@@ -297,6 +297,14 @@ run "hetzner_render_is_valid" {
     error_message = "SEC-152: /var/lib/catalyst/sovereign-seal-profile.yaml must be ConfigMap flux-system/sovereign-seal-profile with data.kind and data.stanza of the hook, applied by the server-side apply of the cloud-credentials Secret and not shredded."
   }
 
+  # SEC-164: the last runcmd item before the three completion items shreds the
+  # user data that cloud-init keeps under /var/lib/cloud (it holds the seal key)
+  # and turns cloud-init off for later boots, which would write it again.
+  assert {
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 4] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "mkdir -p /var/lib/catalyst" && length(regexall("/var/lib/cloud", output.rendered_cloud_init)) == 1
+    error_message = "SEC-164: the runcmd item before mkdir -p /var/lib/catalyst and the completion mark must shred obj.pkl, user-data* and cloud-config.txt under /var/lib/cloud and then touch /etc/cloud/cloud-init.disabled."
+  }
+
   # SOV-149: first boot pulls no image ahead of time (kubelet pulls on
   # demand), and the registry token never stands in runcmd in plain text:
   # only the pull Secret carries it, base64-encoded.
@@ -560,6 +568,11 @@ run "huawei_render_is_valid" {
   assert {
     condition     = output.seal.key == "render-test-seal-key-32-bytes-ok" && output.seal.profile.data.kind == "static-node-file" && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && ")
     error_message = "SEC-152 (huawei branch): the seal key file and the seal profile must be written and applied as in the hetzner branch."
+  }
+
+  assert {
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 4] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 1] == "sh /var/lib/catalyst/mark cloud-init-complete||true"
+    error_message = "SEC-164 (huawei branch): the runcmd item before the three completion items must shred the user data under /var/lib/cloud and turn cloud-init off, as in the hetzner branch."
   }
 
   # SOV-149 (IPv4-only branch): no pre-pull of the Flux controller images or
