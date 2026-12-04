@@ -19219,7 +19219,7 @@ packages:
     expect: "0 2"
   acceptance:
   - id: A1
-    run: "set -o pipefail; out=\"$(bash platform/secrets-lib/chart/tests/db-regions.sh platform/secrets-lib/chart)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  (R[1-7]|S[1-6]) ')\" && test \"$n\" = 33 && bash platform/secrets-lib/chart/tests/db-binder.sh platform/secrets-lib/chart > /dev/null && d=\"$(mktemp -d)\" && mkdir -p \"$d/fx/templates\" && printf 'apiVersion: v2\\nname: fx\\nversion: 0.1.0\\ndependencies:\\n  - name: secrets-lib\\n    version: 0.1.0\\n    repository: \"file://%s\"\\n' \"$PWD/platform/secrets-lib/chart\" > \"$d/fx/Chart.yaml\" && printf '%s\\n' '{{- include \"openova.dbBinder\" (dict \"ctx\" . \"cluster\" \"app-db\" \"static\" (list (dict \"serviceAccount\" \"app\" \"database\" \"appdb\" \"role\" \"app_user\" \"setRole\" \"appdb_owner\")) \"dynamic\" (list (dict \"serviceAccount\" \"reports\" \"database\" \"appdb\" \"mode\" \"ro\"))) }}' > \"$d/fx/templates/all.yaml\" && bash scripts/helm-dep.sh build \"$d/fx\" > /dev/null && helm template fx \"$d/fx\" --namespace acme > \"$d/r.yaml\" && test \"$(sha256sum < \"$d/r.yaml\" | cut -d ' ' -f 1)\" = 517781d13b94ebc3ba84e910bea07c8a762c2501bc38c96229fc6b731a3e36cf"
+    run: "set -o pipefail; out=\"$(bash platform/secrets-lib/chart/tests/db-regions.sh platform/secrets-lib/chart)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  (R[1-7]|S[1-6]) ')\" && test \"$n\" = 34 && bash platform/secrets-lib/chart/tests/db-binder.sh platform/secrets-lib/chart > /dev/null && d=\"$(mktemp -d)\" && mkdir -p \"$d/fx/templates\" && printf 'apiVersion: v2\\nname: fx\\nversion: 0.1.0\\ndependencies:\\n  - name: secrets-lib\\n    version: 0.1.0\\n    repository: \"file://%s\"\\n' \"$PWD/platform/secrets-lib/chart\" > \"$d/fx/Chart.yaml\" && printf '%s\\n' '{{- include \"openova.dbBinder\" (dict \"ctx\" . \"cluster\" \"app-db\" \"static\" (list (dict \"serviceAccount\" \"app\" \"database\" \"appdb\" \"role\" \"app_user\" \"setRole\" \"appdb_owner\")) \"dynamic\" (list (dict \"serviceAccount\" \"reports\" \"database\" \"appdb\" \"mode\" \"ro\"))) }}' > \"$d/fx/templates/all.yaml\" && bash scripts/helm-dep.sh build \"$d/fx\" > /dev/null && helm template fx \"$d/fx\" --namespace acme > \"$d/r.yaml\" && test \"$(sha256sum < \"$d/r.yaml\" | cut -d ' ' -f 1)\" = 517781d13b94ebc3ba84e910bea07c8a762c2501bc38c96229fc6b731a3e36cf"
   - id: A2
     run: "set -o pipefail; c=platform/cnpg-pair/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/db-engine-render.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  E[1-5] ')\" && test \"$n\" = 5"
   - id: A3
@@ -33065,7 +33065,7 @@ packages:
   due: null
   budget:
     files: 70
-    lines: 3900
+    lines: 3950
   repeatable: false
   ticket_rev: 3
   dropped: false
@@ -42998,7 +42998,7 @@ packages:
   - id: A1
     run: "out=\"$(cd core/cmd/k8s-ws-proxy && go vet ./... && NO_COLOR=1 go test -count=1 -v ./...)\" && test \"$(grep -c -E '^--- PASS: (TestAccessScope_EveryCombination|TestAccessLeg_ExistingWaysAreNotWidened|TestServeHTTP_AccessCertificateScope|TestAccessLeg_OverTLS|TestLoadFromEnv_AccessAuthority) ' <<<\"$out\")\" = 5 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0"
   - id: A2
-    run: "out=\"$(cd core/controllers && go vet ./access/... && NO_COLOR=1 go test -count=1 -v ./access/...)\" && test \"$(grep -c -E '^--- PASS: (TestPodShape|TestPlans_NoSecretInParams|TestPolicyAndMountClass|TestSessionStart_EveryCombination|TestSessionStart_PolicyBeforeMountClassBeforePod|TestSessionEnd_Conditions|TestSessionClose_PodFirstPolicyLast|TestSessionClose_DeletedHalfway|TestSessionClose_FailedAndExpiry|TestSessionReports_ThroughTheInternalPort|TestSessionWatches|TestInternal_Routes|TestSignals_AppliedReleasesOnlyWhatWasSeen|TestSetupSessions_StartsTheReconcilerAndTheInternalPort) ' <<<\"$out\")\" = 14 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0"
+    run: "out=\"$(cd core/controllers && go vet ./access/... && NO_COLOR=1 go test -count=1 -v ./access/...)\" && test \"$(grep -c -E '^--- PASS: (TestPodShape|TestPlans_NoSecretInParams|TestPolicyAndMountClass|TestPodPlan_HandshakeWithTheProxy|TestSessionStart_EveryCombination|TestSessionStart_PolicyBeforeMountClassBeforePod|TestSessionStart_RetryEntersTheRecordedPod|TestSessionActive_StartedAtOnce|TestSessionEnd_Conditions|TestSessionClose_PodFirstPolicyLast|TestSessionClose_DeletedHalfway|TestSessionClose_FailedAndExpiry|TestSessionReports_ThroughTheInternalPort|TestSessionWatches|TestInternal_Routes|TestSignals_AppliedReleasesOnlyWhatWasSeen|TestSetupSessions_StartsTheReconcilerAndTheInternalPort) ' <<<\"$out\")\" = 17 && test \"$(grep -c -E '^--- FAIL' <<<\"$out\")\" = 0"
   - id: A3
     run: "for c in platform/k8s-ws-proxy/chart platform/guacamole/chart; do bash scripts/helm-dep.sh build \"$c\" > /dev/null || exit 1; done && out=\"$(NO_COLOR=1 bash platform/k8s-ws-proxy/chart/tests/mtls-render.sh)\" && test \"$(sed -n '/^\\[mtls-render\\] 7 /,$p' <<<\"$out\" | grep -c '^  ok ')\" = 8 && test \"$(grep -c -e '^  FAIL ' <<<\"$out\")\" = 0 && g=\"$(NO_COLOR=1 bash platform/guacamole/chart/tests/render.sh)\" && grep -q -x -F 'PASS: the files of crds/ is [accessgrant.yaml accesssession.yaml accesstarget.yaml ]' <<<\"$g\" && grep -q -x -F 'All render tests passed.' <<<\"$g\""
   - id: A4
@@ -43012,9 +43012,9 @@ packages:
     files: 60
     lines: 3700
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: The exec proxy accepts, beside its two existing legs, a client certificate of the access authority (the ca.crt of the cert-manager Certificate k8s-ws-proxy-access-trust of the ClusterIssuer openbao-internal, set in slot 51) only for the namespace, pod and container that one of its URI names urn:openova:access:exec:<namespace>:<pod>:<container> states exactly; bp-guacamole defines the kind AccessSession; the access controller turns a session into its own network policy, its mount class and its pod, in that order, each only once the one before is stored, ends it on the first end condition and removes the pod first and the policy last under the finalizer access.openova.io/session-cleanup; its internal port 8081 takes the ready and closed reports of a session's agent from that session pod's address only; gate check ACC-G03 is required.
+  delivers: The exec proxy accepts, beside its two existing legs, a client certificate of the access authority (the ca.crt of the cert-manager Certificate k8s-ws-proxy-access-trust of the ClusterIssuer openbao-internal, set in slot 51) only for the namespace, pod and container that one of its URI names urn:openova:access:exec:<namespace>:<pod>:<container> states exactly; bp-guacamole defines the kind AccessSession; the access controller turns a session into its own network policy, its mount class and its pod, in that order, each only once the one before is stored, the pod it enters recorded before the first, its session pod verifying the proxy by the proxy's own authority, of which only the public certificate reaches it, ends it on the first end condition and removes the pod first and the policy last under the finalizer access.openova.io/session-cleanup; its internal port 8081 takes the ready and closed reports of a session's agent from that session pod's address only; gate check ACC-G03 is required.
 - id: ACC-105
   title: OpenBao roles for the access plane
   area: ACC
