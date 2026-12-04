@@ -6,8 +6,8 @@
  *
  *   R1 /posture   R2 /checks   R3 /findings   R4 /subjects   R5 /subjects/{cluster}/{namespace}/{kind}/{name}
  *   and, for the tiles of the Overview: /vulnerabilities (summary), /resilience (summary),
- *   /decisions and /runtime (the runtime view; a Sovereign whose API does not serve it
- *   answers 404, and the tile reads "n/a" with that answer).
+ *   /decisions and /runtime (route R13, the runtime view of CMP-101; a Sovereign whose API
+ *   does not serve it answers 404, and the tile reads "n/a" with that answer).
  *
  * The posture of a scope (R1) reads the Sovereign scope of the stream: its
  * comparison values change with any subject of the Sovereign.
@@ -108,8 +108,9 @@ export interface SubjectRow {
   counts: Counts
   mandatoryFailing: number
   vulnerabilities: { critical: number; high: number; criticalOverdue: number; fixable: number; scanned: boolean }
-  /** Open runtime findings; absent while the API serves no runtime view. */
-  runtimeOpen?: number
+  /** Open runtime findings; null with runtimeReason when not delivered or not known; absent while the API serves no runtime view. */
+  runtimeOpen?: number | null
+  runtimeReason?: string
 }
 
 export interface DecisionRow {
@@ -280,5 +281,43 @@ export function useDecisions(sov: string) {
 
 /** The runtime findings of the scope (the runtime view). */
 export function useRuntime(sov: string, scope: Scope, region: string) {
-  return useRoute(sov, ['runtime', region], scope, async () => (await getJSON<{ items: Array<{ state: string }> }>(url(sov, '/runtime', scope ?? SOVEREIGN, region, { state: 'open' }))).items, scope)
+  return useRoute(sov, ['runtime', region], scope, () => getJSON<RuntimeAnswer>(url(sov, '/runtime', scope ?? SOVEREIGN, region, { state: 'open' })), scope)
+}
+
+/** One event of a runtime finding: the kept fields route R13 shows. */
+export interface RuntimeEvent {
+  time: string
+  procName: string
+  evtType: string
+  fdName: string
+}
+
+/** One runtime finding of route R13: the events of one rule of the sensor on one workload. */
+export interface RuntimeRow {
+  rule: string
+  priority: string
+  subject: SubjectRef
+  organization: string
+  runsAs: string
+  events: number
+  firstSeen: string
+  lastSeen: string
+  state: 'open' | 'expected'
+  last: RuntimeEvent[]
+  /** The subject is the Pod the events name, which the cluster cache did not hold: its workload is not known. */
+  unattributed: boolean
+}
+
+/** Route R13: the runtime findings, the sensor's last event and the regions whose detections do not reach the API. While known is false the rows are those known last (null: none was ever known) and reason says why. */
+export interface RuntimeAnswer {
+  items: RuntimeRow[] | null
+  known: boolean
+  reason: string
+  sensor: { reporting: boolean; lastEvent: string | null }
+  notDelivered: string[]
+}
+
+/** R13: the runtime findings of the scope, open and expected (the runtime view, CMP-101). */
+export function useRuntimeView(sov: string, scope: Scope, region: string) {
+  return useRoute(sov, ['runtime-view', region], scope, () => getJSON<RuntimeAnswer>(url(sov, '/runtime', scope ?? SOVEREIGN, region)), scope)
 }

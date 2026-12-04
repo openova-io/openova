@@ -56,6 +56,9 @@ func TestLoadModelSample(t *testing.T) {
 	if a := m.Axes[2]; a.Type != AxisTypeMeasure || a.Measure != "runtime-clean" {
 		t.Fatalf("measure axis: %+v", a)
 	}
+	if m.Runtime == nil || *m.Runtime != (RuntimeRules{MinPriority: "warning", OpenDays: 7}) {
+		t.Fatalf("runtime: %+v", m.Runtime)
+	}
 	want := map[string]struct {
 		weight                int
 		mandatory, switchable bool
@@ -164,6 +167,12 @@ func TestLoadModelRules(t *testing.T) {
 		}, `exemptions[0].checks: "*" must be the only item`},
 		{"exemption reason too short", func(o *unstructured.Unstructured) { itemOf(specOf(o), "exemptions", 0)["reason"] = "system" }, "exemptions[0].reason: shorter than 20 characters"},
 		{"exemption owner missing", func(o *unstructured.Unstructured) { delete(itemOf(specOf(o), "exemptions", 0), "owner") }, "exemptions[0].owner: required"},
+		{"runtime missing beside a runtime-clean axis", func(o *unstructured.Unstructured) { delete(specOf(o), "runtime") }, "runtime: required by the axis runtime of measure runtime-clean"},
+		{"runtime minPriority unknown", func(o *unstructured.Unstructured) { runtimeOf(o)["minPriority"] = "loud" }, `runtime.minPriority: "loud" is not one of`},
+		{"runtime minPriority in capitals", func(o *unstructured.Unstructured) { runtimeOf(o)["minPriority"] = "Warning" }, `runtime.minPriority: "Warning" is not one of`},
+		{"runtime minPriority missing", func(o *unstructured.Unstructured) { delete(runtimeOf(o), "minPriority") }, "runtime.minPriority: required"},
+		{"runtime openDays 0", func(o *unstructured.Unstructured) { runtimeOf(o)["openDays"] = 0 }, "runtime.openDays: 0 is outside 1..14"},
+		{"runtime openDays 15", func(o *unstructured.Unstructured) { runtimeOf(o)["openDays"] = 15 }, "runtime.openDays: 15 is outside 1..14"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,5 +189,20 @@ func TestLoadModelRules(t *testing.T) {
 	}
 	if _, err := LoadModel(nil); err == nil {
 		t.Fatal("LoadModel(nil) returned no error")
+	}
+}
+
+func runtimeOf(o *unstructured.Unstructured) map[string]interface{} {
+	return specOf(o)["runtime"].(map[string]interface{})
+}
+
+func TestLoadModelWithoutARuntimeAxisNeedsNoRuntimeBlock(t *testing.T) {
+	obj := loadObject(t, "model-sample.yaml")
+	delete(specOf(obj), "runtime")
+	axes := specOf(obj)["axes"].([]interface{})
+	specOf(obj)["axes"] = axes[:2]
+	m, err := LoadModel(obj)
+	if err != nil || m.Runtime != nil {
+		t.Fatalf("a model with no runtime axis and no runtime block: %v, %+v", err, m)
 	}
 }

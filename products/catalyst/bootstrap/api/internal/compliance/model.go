@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 	"unicode/utf8"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -35,6 +36,7 @@ type Model struct {
 	Exemptions      []Exemption
 	Vulnerability   *VulnerabilityRules // spec.vulnerability (CMP-091); nil when the object has none
 	Frameworks      []Framework         // spec.frameworks (CMP-121), in the object's order; none when the object has none
+	Runtime         *RuntimeRules       // spec.runtime (CMP-101); nil when the object has none
 }
 
 // Level is one band of scores. A score at or above Min and below the Min
@@ -104,6 +106,7 @@ type rawModel struct {
 	Exemptions      *[]rawExemption     `json:"exemptions"`
 	Vulnerability   *rawVulnerability   `json:"vulnerability"`
 	Frameworks      []rawFramework      `json:"frameworks"`
+	Runtime         *rawRuntime         `json:"runtime"`
 }
 
 type rawLevel struct {
@@ -170,7 +173,7 @@ var (
 	}
 	validSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true}
 	validOwnerSides = map[string]bool{"organization": true, "sovereign": true}
-	validMeasures   = map[string]bool{"runtime-clean": true, "memory-efficiency": true}
+	validMeasures   = map[string]bool{MeasureRuntimeClean: true, "memory-efficiency": true}
 )
 
 // LoadModel parses and checks the spec of a ComplianceModel object. It
@@ -198,7 +201,7 @@ func LoadModel(obj *unstructured.Unstructured) (*Model, error) {
 	m := &Model{}
 	for _, step := range []func(*rawModel, *Model) error{
 		loadVersion, loadLevels, loadMandatoryCap, loadSeverityWeights,
-		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability, loadFrameworks,
+		loadGroups, loadAxes, loadChecks, loadExemptions, loadVulnerability, loadFrameworks, loadRuntime,
 	} {
 		if err := step(&raw, m); err != nil {
 			return nil, fmt.Errorf("compliance model: %w", err)
@@ -596,6 +599,64 @@ func loadVulnerability(raw *rawModel, m *Model) error {
 		}
 	}
 	m.Vulnerability = v
+	return nil
+}
+
+// MeasureRuntimeClean is the measure of the runtime detections (rule R, CMP-101).
+const MeasureRuntimeClean = "runtime-clean"
+
+// Priorities are the priorities of the runtime sensor, from the highest to the
+// lowest: the values of spec.runtime.minPriority.
+var Priorities = []string{"emergency", "alert", "critical", "error", "warning", "notice", "informational", "debug"}
+
+// PriorityRank is the place of a priority in Priorities, compared without
+// regard to case; -1 for a text that is none of them.
+func PriorityRank(p string) int {
+	for i, x := range Priorities {
+		if strings.EqualFold(p, x) {
+			return i
+		}
+	}
+	return -1
+}
+
+// RuntimeRules is spec.runtime of the model (rule R): the lowest priority of a
+// runtime finding that counts, and how many days a finding with no new event
+// stays open.
+type RuntimeRules struct {
+	MinPriority string // one of Priorities
+	OpenDays    int    // 1..14
+}
+
+type rawRuntime struct {
+	MinPriority *string `json:"minPriority"`
+	OpenDays    *int    `json:"openDays"`
+}
+
+// loadRuntime reads spec.runtime. The object may leave it out only while no
+// axis has the measure runtime-clean: a model of an older policy chart has
+// neither.
+func loadRuntime(raw *rawModel, m *Model) error {
+	if raw.Runtime == nil {
+		for _, a := range m.Axes {
+			if a.Measure == MeasureRuntimeClean {
+				return fmt.Errorf("runtime: required by the axis %s of measure %s", a.ID, a.Measure)
+			}
+		}
+		return nil
+	}
+	p, err := requiredString("runtime.minPriority", raw.Runtime.MinPriority)
+	if err != nil {
+		return err
+	}
+	if PriorityRank(p) < 0 || p != strings.ToLower(p) {
+		return fmt.Errorf("runtime.minPriority: %q is not one of %s", p, strings.Join(Priorities, ", "))
+	}
+	days, err := requiredInt("runtime.openDays", raw.Runtime.OpenDays, 1, 14)
+	if err != nil {
+		return err
+	}
+	m.Runtime = &RuntimeRules{MinPriority: p, OpenDays: days}
 	return nil
 }
 

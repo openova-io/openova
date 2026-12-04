@@ -341,3 +341,5 @@ products/catalyst/bootstrap/api/internal/giteapr
 platform/opentelemetry/chart/templates/kubelet-egress-cnp.yaml
 platform/vpa/chart/templates/networkpolicy.yaml
 platform/guacamole/chart/templates/crossregion-netpol.yaml
+products/catalyst/bootstrap/ui/src/pages/admin/compliance/FalcoAlerts.tsx
+products/catalyst/bootstrap/ui/src/pages/admin/compliance/RuntimeAlertsPage.tsx

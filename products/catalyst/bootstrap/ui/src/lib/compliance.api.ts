@@ -14,7 +14,6 @@
  */
 
 export {
-  getFalcoEvents,
   getSBOMForPod,
   getSBOMSummary,
   getPolicyByName,
@@ -27,8 +26,6 @@ export {
 } from '@/pages/admin/compliance/compliance.api'
 export type {
   ComplianceResult,
-  FalcoEvent,
-  FalcoEventsResponse,
   ResourceFinding,
   ResourceComplianceResponse,
   VulnerabilitySeverityCounts,

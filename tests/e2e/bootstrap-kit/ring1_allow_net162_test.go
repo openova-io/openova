@@ -26,8 +26,7 @@ package bootstrapkit
 //     which Cilium matches only the local cluster;
 //  4. the dial table tests/acceptance/sovereign/policy-dials.yaml holds, for each
 //     namespace of ring 1, a row that expects allow and a row that expects deny
-//     with the namespace at one of its ends; falco has no allow row (its one
-//     flow out is to DNS names on the internet, which a row cannot name).
+//     with the namespace at one of its ends.
 
 import (
 	"encoding/json"
@@ -73,6 +72,7 @@ var n162Edges = []n162Edge{
 	{from: "entity:kube-apiserver", to: "opentelemetry", port: 9443},
 	{from: "grafana", to: "keycloak", port: 8080, peer: true},
 	{from: "mimir", to: "nats-system", port: 4222},
+	{from: "falco", to: "nats-system", port: 4222}, // the side-car of the runtime sensor publishes on the bus (CMP-101)
 	// Flows of the charts that the former entries did not name.
 	{from: "catalyst-system", to: "mimir", port: 8080},
 	{from: "entity:kube-apiserver", to: "mimir", port: 8443},
@@ -369,7 +369,7 @@ func TestNetworkPolicies_Ring1(t *testing.T) {
 		if !rows[ns]["deny"] {
 			t.Errorf("the dial table has no deny row for namespace %s of ring 1", ns)
 		}
-		if ns != "falco" && !rows[ns]["allow"] {
+		if !rows[ns]["allow"] {
 			t.Errorf("the dial table has no allow row for namespace %s of ring 1", ns)
 		}
 	}

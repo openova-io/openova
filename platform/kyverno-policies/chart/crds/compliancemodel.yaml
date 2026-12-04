@@ -12,8 +12,9 @@
 # (version, levels, mandatoryCap, severityWeights, groups, axes, checks,
 # exemptions), those package internal/compliance/decisions reads (waivers,
 # checks[].waivable; CMP-081), vulnerability, which the loader and rule V
-# read (CMP-091), and frameworks, which the loader and route R15 read
-# (CMP-121); a field enters it with the package that adds its reader.
+# read (CMP-091), frameworks, which the loader and route R15 read
+# (CMP-121), and runtime, which the loader and rule R read (CMP-101); a
+# field enters it with the package that adds its reader.
 # Helm installs this file before the templates; kit slot 27a replaces it on
 # upgrade (install.crds and upgrade.crds CreateReplace).
 apiVersion: apiextensions.k8s.io/v1
@@ -269,6 +270,13 @@ spec:
                             internet: {type: integer, minimum: 1, maximum: 3650}
                             production: {type: integer, minimum: 1, maximum: 3650}
                             other: {type: integer, minimum: 1, maximum: 3650}
+                runtime:
+                  description: Rule R (CMP-101). The runtime detections of the sensor. A runtime finding counts when its highest priority is minPriority or higher, and stays open until openDays pass with no event. Required by the loader while an axis has the measure runtime-clean.
+                  type: object
+                  required: [minPriority, openDays]
+                  properties:
+                    minPriority: {type: string, enum: [emergency, alert, critical, error, warning, notice, informational, debug]}
+                    openDays: {type: integer, minimum: 1, maximum: 14, description: Days with no event after which a runtime finding is closed.}
                 frameworks:
                   description: The frameworks of the model (CMP-121), one item per file model/frameworks/<id>.yaml in file name order. A mapped framework names per control the checks of the model that measure it (the render leaves out a check the model leaves out, and a control left with none); a native framework reads one benchmark report of the scanner. A draft is shown only to a sovereign-admin who asks for drafts. The loader of catalyst-api resolves every check a control names.
                   type: array

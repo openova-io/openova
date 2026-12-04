@@ -2,6 +2,7 @@ package compliance
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -60,6 +61,8 @@ type ReadModel struct {
 	waivers  Waivers // the active waivers of each cluster (WaiversFrom); nil: none
 	// benchmarks lists the scanner's benchmark reports of a cluster for route R15 (BenchmarksFrom, CMP-121); nil: none is read
 	benchmarks func(cluster string) ([]NativeReport, error)
+	// runtime is the source of rule R (RuntimeFrom, CMP-101); nil: no cluster has runtime data
+	runtime RuntimeSource
 
 	mu       sync.RWMutex
 	models   map[string]*Model // the valid model of each cluster
@@ -253,9 +256,14 @@ func ChangeKind(kind string) string {
 	return KindFinding
 }
 
-// Current returns every subject of the cluster that has a finding, in key order.
-func (rm *ReadModel) Current(cluster string) []Subject {
-	return rm.subjectsOf(cluster)
+// Current returns every subject of the cluster that has a finding, in key
+// order; only those of the namespaces, when any are given.
+func (rm *ReadModel) Current(cluster string, namespaces ...string) []Subject {
+	all := rm.subjectsOf(cluster)
+	if len(namespaces) > 0 {
+		all = slices.DeleteFunc(all, func(s Subject) bool { return !slices.Contains(namespaces, s.Key.Namespace) })
+	}
+	return all
 }
 
 // Handles reports whether the read model consumes events of kind: the kinds
@@ -516,13 +524,15 @@ type view struct {
 	subjects  []Subject
 	bySubject map[SubjectKey][]Finding
 	covers    Covers
+	runtime   runtimeView // rule R (CMP-101)
 }
 
 func (rm *ReadModel) view(cluster string) view {
 	m, covers := rm.modelOf(cluster), rm.coversOf(cluster)
+	rv := rm.runtimeOf(m, covers) // before the lock: the source has a lock of its own
 	rm.mu.RLock()
 	cs := rm.clusters[cluster]
-	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers}
+	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers, runtime: rv}
 	var all []Finding
 	if cs != nil {
 		for _, s := range cs.subjects {
@@ -555,7 +565,7 @@ func (v view) posture(scope, id, cluster string, subjects []Subject) (Posture, s
 	if v.model == nil {
 		return Posture{Scope: scope, ID: id, Cluster: cluster}, ReasonModelNotLoaded
 	}
-	return ScopePosture(v.model, scope, id, cluster, subjects, v.findingsOf(subjects), v.covers), ""
+	return ScopePostureMeasured(v.model, scope, id, cluster, subjects, v.findingsOf(subjects), v.covers, v.measure), ""
 }
 
 // Checks returns the checks the cluster is scored with, in model order; nil

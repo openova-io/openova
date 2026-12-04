@@ -402,8 +402,7 @@ var DefaultKinds = []Kind{
 	// Architecturally-correct fix: do NOT register `event` as a cached
 	// kind at all. Consumers that need event data already issue direct
 	// apiserver `EventsV1().Events(ns).List(FieldSelector + Limit)` calls
-	// (see handler/compliance_runtime.go listFalcoK8sEvents and
-	// handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
+	// (see handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
 	// the same pattern — no cache, no informer, no boundedFactory.
 	//
 	// The regression test TestFactory_NoEventInformerRegistered in

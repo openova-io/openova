@@ -107,7 +107,8 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// detail view's Compliance tab (kind+ns+name → its own policy
 	// pass/fail/skip table).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/resource", h.HandleComplianceResource)
-	// The posture routes R1 to R5 and the stream R19 (CMP-045).
+	// The posture routes R1 to R5, the runtime detections R13 (CMP-101) and the
+	// stream R19 (CMP-045).
 	compliance.Register(rg, h.CompliancePosture())
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
@@ -115,10 +116,6 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// The probe of journey J6 (CTL-130): the owner commits one label change of
 	// the placeholder intent-root, and J6 times its push to the writer cluster.
 	rg.Post("/api/v1/sovereigns/{id}/intent/probe", newIntentProbe(d.log, os.Getenv).ServeHTTP)
-	// Wave-2 Family-E (#1583/Family-E): runtime + supply-chain
-	// compliance aggregator: Falco runtime alerts (C11-008). The Trivy
-	// reports are read by compliance.Register, route R12 (CMP-091).
-	rg.Get("/api/v1/sovereigns/{id}/compliance/falco", h.HandleComplianceFalco)
 	// QA-loop iter-11 Fix #48 — Networking page surface. Each
 	// endpoint joins live K8s objects from the in-process k8scache
 	// Indexer (Cilium NetworkPolicies, ClusterMesh ConfigMaps,

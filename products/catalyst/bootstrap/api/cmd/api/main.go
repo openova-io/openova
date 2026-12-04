@@ -396,7 +396,7 @@ func main() {
 			// operator-overridable via env vars per
 			// docs/INVIOLABLE-PRINCIPLES.md #4.
 			compliance := handler.NewComplianceHandler(
-				handler.ComplianceConfig{},
+				handler.ComplianceConfig{RuntimeNATSURL: os.Getenv("CATALYST_NATS_URL")}, // the runtime detections of rule R (CMP-101)
 				log,
 				k8sFactory,
 				newCompliancePolicyRollupPublisherFromEnv(log),

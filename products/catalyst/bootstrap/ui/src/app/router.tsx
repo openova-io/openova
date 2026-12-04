@@ -90,8 +90,6 @@ import { PublishPage as BlueprintPublishPage } from '@/pages/admin/blueprints/Pu
 import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/CuratePage'
 import { SREDashboardPage } from '@/pages/admin/compliance/SREDashboardPage'
 import { PolicyDrilldownPage } from '@/pages/admin/compliance/PolicyDrilldownPage'
-// Wave-2 Family-E (#1583, C11-008): standalone Falco runtime-alerts page.
-import { RuntimeAlertsPage } from '@/pages/admin/compliance/RuntimeAlertsPage'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { SettingsPage } from '@/pages/sovereign/SettingsPage'
 import { NotificationsPage } from '@/pages/sovereign/NotificationsPage'
@@ -1277,16 +1275,6 @@ const adminCompliancePolicyDrilldownRoute = createRoute({
   component: PolicyDrilldownPage,
   beforeLoad: provisionAuthGuard,
 })
-// Wave-2 Family-E (#1583, C11-008): /admin/compliance/runtime — Falco
-// runtime-security alerts feed. Chroot mirror lives below as
-// `consoleComplianceRuntimeRoute`.
-const adminComplianceRuntimeRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/admin/compliance/runtime',
-  component: RuntimeAlertsPage,
-  beforeLoad: provisionAuthGuard,
-})
-
 // Legacy DAG provision view — preserved at a sub-path so existing
 // links and CI smoke tests (which still curl `/provision/legacy/...`)
 // don't 404 mid-rollout.
@@ -1697,14 +1685,6 @@ const consoleCompliancePolicyDrilldownRoute = createRoute({
   path: '/compliance/policy/$policyName',
   component: PolicyDrilldownPage,
 })
-// Wave-2 Family-E (#1583, C11-008): /compliance/runtime — chroot
-// mirror of /admin/compliance/runtime. Standalone Falco runtime-
-// security alerts page so the operator can deep-link directly.
-const consoleComplianceRuntimeRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/compliance/runtime',
-  component: RuntimeAlertsPage,
-})
 // CMP-052 — the posture hub: Overview (/posture) and Readiness
 // (/posture/readiness). The whole view is in the query of the address,
 // which the hub reads and writes itself (pages/sovereign/posture/state.ts).
@@ -1718,6 +1698,14 @@ const consolePostureReadinessRoute = createRoute({
   getParentRoute: () => consoleLayoutRoute,
   path: '/posture/readiness',
   component: () => <PostureLayout tab="readiness" />,
+})
+// CMP-101 — Security › Runtime (S5): the runtime detections of the sensor,
+// pushed by the compliance stream. It replaces the page that polled
+// /compliance/runtime, which is deleted with its panel.
+const consolePostureRuntimeRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/runtime',
+  component: () => <PostureLayout tab="runtime" />,
 })
 
 /**
@@ -2354,8 +2342,6 @@ const routeTree = rootRoute.addChildren([
   // Compliance — slice U (#1096). Mother-side admin routes.
   adminComplianceSREDashboardRoute,
   adminCompliancePolicyDrilldownRoute,
-  // Wave-2 Family-E (#1583, C11-008): standalone Falco runtime alerts.
-  adminComplianceRuntimeRoute,
   legacyProvisionRoute,
   designsRoute,
   designsJobsDepsVizRoute,
@@ -2401,10 +2387,9 @@ const routeTree = rootRoute.addChildren([
     // Compliance dashboards — chroot routes (slice U, #1096).
     consoleSREComplianceRoute,
     consoleCompliancePolicyDrilldownRoute,
-    // Wave-2 Family-E (#1583, C11-008): chroot Falco runtime alerts.
-    consoleComplianceRuntimeRoute,
     consolePostureRoute,
     consolePostureReadinessRoute,
+    consolePostureRuntimeRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains

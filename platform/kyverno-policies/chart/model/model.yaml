@@ -6,7 +6,7 @@
 #
 # version is raised by any change to weights, bands, caps or mappings: it is
 # shown beside every score.
-version: "1.1.0"
+version: "1.2.0"
 levels:
   - name: L5
     min: 90
@@ -89,6 +89,12 @@ axes:
     group: security
     type: checks
     naText: No workload in view has a vulnerability report of the scanner.
+  - id: runtime
+    title: Runtime
+    group: security
+    type: measure
+    measure: runtime-clean
+    naText: No workload in view is judged for runtime detections.
 # The rules of a waiver (CMP-081); crds/compliancemodel.yaml describes each field.
 waivers:
   requiredApprovals: 1
@@ -104,3 +110,9 @@ vulnerability:
     high: {internet: 15, production: 30, other: 60}
     medium: {internet: 30, production: 60, other: 90}
     low: {internet: 90, production: 180, other: 365}
+# Rule R (CMP-101): the lowest priority of a runtime detection that counts,
+# and how many days a runtime finding with no new event stays open;
+# crds/compliancemodel.yaml describes each field.
+runtime:
+  minPriority: warning
+  openDays: 7

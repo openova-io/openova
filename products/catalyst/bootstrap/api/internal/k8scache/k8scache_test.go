@@ -298,9 +298,8 @@ func TestRegistry_AllAndNames(t *testing.T) {
 // image d9e678f, exit 137 OOMKilled — see TBD-V50 evidence).
 //
 // Architecturally-correct fix: events are read directly from the
-// apiserver with FieldSelector + Limit by the two existing consumers
-// (handler/compliance_runtime.go listFalcoK8sEvents,
-// handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
+// apiserver with FieldSelector + Limit by the existing consumer
+// (handler/sovereign.go HandleSovereignJobs). New consumers MUST follow
 // the same pattern — no cache, no informer.
 //
 // A regression that re-registers `event` here will cause an immediate

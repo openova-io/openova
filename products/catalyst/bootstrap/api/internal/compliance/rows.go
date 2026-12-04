@@ -233,7 +233,8 @@ type findingRow struct {
 }
 
 // subjectRow is one subject. Vulnerabilities sums the findings of rule V
-// (CMP-091); the field runtimeOpen comes with CMP-101.
+// (CMP-091); RuntimeOpen counts its open runtime findings of rule R, or is
+// null with RuntimeReason: not delivered, not known (CMP-101).
 type subjectRow struct {
 	Subject          subjectRef          `json:"subject"`
 	Organization     string              `json:"organization"`
@@ -246,6 +247,8 @@ type subjectRow struct {
 	Counts           countsRow           `json:"counts"`
 	MandatoryFailing int                 `json:"mandatoryFailing"`
 	Vulnerabilities  vulnerabilityCounts `json:"vulnerabilities"`
+	RuntimeOpen      *int                `json:"runtimeOpen"`
+	RuntimeReason    string              `json:"runtimeReason"`
 }
 
 // postureOf is the row of a posture the model m scored. ScopePosture gives
@@ -263,14 +266,14 @@ func postureOf(p Posture, m *Model) postureRow {
 // postureRow is route R1: the posture of the scope, its subjects and those
 // failing, and, in comparison, the axis values of the Sovereign.
 func (sc scoped) postureRow(scope, id string) postureRow {
-	out := postureOf(ScopePosture(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), sc.view.covers), sc.model)
+	out := postureOf(ScopePostureMeasured(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), sc.view.covers, sc.view.measure), sc.model)
 	out.Subjects = len(sc.judged)
 	for _, j := range sc.judged {
 		if j.counts.Fail > 0 {
 			out.SubjectsFailing++
 		}
 	}
-	all := ScopePosture(sc.model, ScopeSovereign, "", sc.cluster, sc.view.subjects, sc.view.findingsOf(sc.view.subjects), sc.view.covers)
+	all := ScopePostureMeasured(sc.model, ScopeSovereign, "", sc.cluster, sc.view.subjects, sc.view.findingsOf(sc.view.subjects), sc.view.covers, sc.view.measure)
 	out.Comparison = map[string]*int{}
 	for _, a := range all.Axes {
 		out.Comparison[a.ID] = a.Value
@@ -362,6 +365,7 @@ func (sc scoped) subjectRow(j judged) subjectRow {
 	row := subjectRow{Subject: subjectRef(s.Key), Organization: s.Organization, Environment: s.Environment, Application: s.Application,
 		Exposure: s.Exposure, Score: j.score, Capped: j.capped, Counts: countsRow(j.counts), MandatoryFailing: j.failing,
 		Vulnerabilities: countsOf(sc.view.bySubject[s.Key])}
+	row.RuntimeOpen, row.RuntimeReason = sc.view.runtime.of(s.Key)
 	if j.score != nil {
 		row.Level = sc.model.level(*j.score)
 	}

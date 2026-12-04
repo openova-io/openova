@@ -421,61 +421,9 @@ export const SECURITY_DOMAIN_POLICIES: ReadonlySet<string> = new Set([
   'secret-not-in-env',
 ])
 
-/* ── Wave-2 Family-E: runtime + supply-chain compliance ─────────────
- *
- * Two additional surfaces wired by compliance_runtime.go:
- *   - Falco runtime alerts        (C11-008)
- *   - Trivy SBOM + CVE rollups    (C11-010)
- */
-
-/* ── Falco runtime alerts (C11-008) ─────────────────────────────── */
-
-export interface FalcoEvent {
-  time: string
-  priority: string // EMERGENCY | ALERT | CRITICAL | ERROR | WARNING | NOTICE | INFO | DEBUG
-  rule: string
-  output: string
-  source?: string
-  namespace?: string
-  pod?: string
-  container?: string
-  tags?: string[]
-  hostname?: string
-}
-
-export interface FalcoEventsResponse {
-  items: FalcoEvent[]
-  total: number
-  installed: boolean
-  source: string
-  updatedAt: string
-}
-
-export async function getFalcoEvents(
-  sovereignId: string,
-  opts: { limit?: number; priorities?: readonly string[] } = {},
-): Promise<FalcoEventsResponse> {
-  const params = new URLSearchParams()
-  if (opts.limit !== undefined) params.set('limit', String(opts.limit))
-  if (opts.priorities && opts.priorities.length > 0) {
-    params.set('prio', opts.priorities.join(','))
-  }
-  const qs = params.toString()
-  const url = `${complianceBase(sovereignId)}/falco${qs ? '?' + qs : ''}`
-  const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
-  if (!res.ok) {
-    throw new Error(`falco: HTTP ${res.status}`)
-  }
-  const raw = (await res.json()) as Partial<FalcoEventsResponse> | null
-  const safe = raw ?? {}
-  return {
-    items: Array.isArray(safe.items) ? safe.items : [],
-    total: typeof safe.total === 'number' ? safe.total : 0,
-    installed: !!safe.installed,
-    source: safe.source ?? 'empty',
-    updatedAt: safe.updatedAt ?? new Date().toISOString(),
-  }
-}
+/* The Falco runtime alerts are read by the posture hub, route R13 of the
+ * compliance routes (pages/sovereign/posture/security/RuntimeView.tsx,
+ * CMP-101); the route the helper here called is deleted. */
 
 /* ── Trivy SBOM + CVE (C11-010) ─────────────────────────────────── */
 
