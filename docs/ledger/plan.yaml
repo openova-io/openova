@@ -9019,7 +9019,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-104, CLD-121, CLD-144, CLD-161, CLD-166]
-  after: [CLD-075, FND-011, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-111, CLD-114, CLD-115, CLD-116, CLD-133, CLD-167, CLD-171, CLD-185, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-330, SOV-335, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-620, AIP-201, INF-054, INF-060]
+  after: [CLD-075, FND-011, FND-014, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-108, CLD-111, CLD-112, CLD-114, CLD-115, CLD-116, CLD-124, CLD-133, CLD-167, CLD-171, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-202, CTL-203, CTL-210, CTL-320, CTL-620, CMP-032, CMP-075, CMP-101, AIP-120, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/huawei/**
   - products/catalyst/bootstrap/api/internal/providers/huawei/**
@@ -9028,6 +9028,13 @@ packages:
   - infra/providers/_contract/contract.json
   - infra/providers/_shared/tests/**
   - docs/contracts/c5-kit-keys.txt
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/cloudcall*.go
+  - products/catalyst/bootstrap/api/internal/handler/credentials*.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe*.go
+  - products/catalyst/bootstrap/api/internal/providers/*.go
+  - products/catalyst/bootstrap/api/cmd/api/main*.go
   - docs/generated/providers.md
   resources: []
   flips: []
@@ -9042,7 +9049,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: cloud_api_domain and related variables; defaults removed; adapter TfVars from the effective profile; neutral CLOUD_* substitutes
+  delivers: cloud_api_domain and related variables; defaults removed; adapter TfVars from the effective profile; neutral CLOUD_* substitutes. The adapter's own cloud calls (check of credentials, wipe, list of servers, sweeps) take the cloud's address from the same effective profile, resolved by the engine for the installation the request or the deployment names; the adapter holds no address of its own and a call without one is refused.
 - id: CLD-163
   title: Installation literals leave shared charts and scripts
   area: CLD
