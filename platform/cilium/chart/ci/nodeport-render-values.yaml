@@ -1,0 +1,15 @@
+# The values with which scripts/check-no-nodeports.sh renders this chart a
+# second time and scans that render too (phase 2, ci/nodeport-render-values.yaml):
+# the Gateway API listeners in the host network of the nodes labelled
+# catalyst.openova.io/node-role=edge, as the managed cluster class sets them
+# (NET-325, ADR-0037 MC7; the public load balancer targets host ports 443 and
+# 80 of those nodes). In this mode Cilium's operator gives every Gateway a
+# Service of type ClusterIP: the render must hold no Service of type NodePort
+# and no node port.
+cilium:
+  gatewayAPI:
+    hostNetwork:
+      enabled: true
+      nodes:
+        matchLabels:
+          catalyst.openova.io/node-role: edge

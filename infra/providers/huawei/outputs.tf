@@ -151,7 +151,7 @@ output "network_registry" {
 # names none. api_endpoint is the load balancer that admits the declared
 # sources; api_ca is the cluster's certificate authority (not secret).
 output "managed_cluster" {
-  description = "The managed cluster of var.managed_cluster: its class, its API endpoint and authority, its ranges and its node pools. null when the request names none."
+  description = "The managed cluster of var.managed_cluster: its class, its API endpoint and authority, its ranges, its node pools and the address of its public entry. null when the request names none."
   value = local.managed_on ? {
     code         = var.managed_cluster.code
     class        = var.managed_cluster.class
@@ -163,6 +163,9 @@ output "managed_cluster" {
     pod_cidr     = local.managed_pod_cidr
     service_cidr = local.managed_service_cidr
     node_pools   = { for name, p in huaweicloud_cce_node_pool.managed : name => p.id }
+    # NET-325: the public address of the load balancer whose members are the
+    # edge nodes at host ports 443 and 80.
+    gateway_address = huaweicloud_vpc_eip.managed_gateway[0].address
   } : null
 }
 

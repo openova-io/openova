@@ -1,6 +1,6 @@
 # The values of the platform's Cilium on class cce-standard-vpc that differ
 # from the reference class or that this class must hold whatever the chart's
-# default is: exactly the fields of ADR-0037 MC1. Every other value is the
+# default is: exactly the fields of ADR-0037 MC1 and MC7. Every other value is the
 # reference class's (the slot clusters/_template/bootstrap-kit/01-cilium.yaml
 # and platform/cilium/chart/values.yaml).
 #
@@ -20,6 +20,14 @@
 #     infra/providers/huawei/managed_cluster.tf).
 #   - encryption off: WireGuard between the nodes of a managed cluster is not
 #     measured (MC5, MC10).
+#   - gatewayAPI.hostNetwork (MC7, NET-325): the gateway's Envoy listeners
+#     bind host ports 443 and 80 on the nodes labelled
+#     catalyst.openova.io/node-role=edge only, the members of the public
+#     load balancer of infra/providers/huawei/managed_cluster.tf. In this mode
+#     Cilium makes every Gateway's Service a ClusterIP, so no Service of type
+#     LoadBalancer reaches the service's own load-balancer controller, which
+#     allocates node ports. The Envoy capabilities that the bind needs are the
+#     reference values (envoy.securityContext of platform/cilium/chart).
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
 metadata:
@@ -42,6 +50,12 @@ spec:
       k8sServicePort: 5443
       encryption:
         enabled: false
+      gatewayAPI:
+        hostNetwork:
+          enabled: true
+          nodes:
+            matchLabels:
+              catalyst.openova.io/node-role: edge
     catalystOverlay:
       vpcPodcidrRouteReconciler:
         enabled: false

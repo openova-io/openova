@@ -99,9 +99,21 @@ the one class is `cce-standard-vpc`:
   TCP 5443 to the masters, and its listener admits only the IP group of
   `admin_cidrs`, `provisioner_cidrs` and the Sovereign's own public addresses.
   Its address is in the API server's certificate.
+- the public entry (NET-325, ADR-0037 MC7): at least one pool carries the
+  label `catalyst.openova.io/node-role=edge`. A load balancer of this pack,
+  with its own address, has TCP listeners on 443 and 80 whose members are the
+  nodes of those pools at host ports 443 and 80, where the platform's Cilium
+  binds its Gateway API listeners in the host network (the class's
+  `gatewayAPI.hostNetwork` values). The machines of an edge pool carry the
+  resource tag `catalyst-node-role=edge`, by which the module finds them in
+  the service's node list once the pools exist; a list that holds another
+  number of edge nodes stops the apply. The edge nodes are also in a second
+  security group that admits TCP 443 and 80 from any source, because the
+  listeners pass the client's address through. The service's own
+  load-balancer controller, which allocates node ports, is not used.
 
 Output `managed_cluster` names the class, the API endpoint and authority, the
-ranges and the node pools.
+ranges, the node pools and the address of the public entry (`gateway_address`).
 
 ## Tests
 

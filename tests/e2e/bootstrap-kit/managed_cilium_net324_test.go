@@ -56,7 +56,8 @@ const (
 	mcKey    = "yangtse.io/vpc-router-node-allocated-subnets"
 )
 
-// mcNamed are the fields ADR-0037 MC1 names, with the value the class holds.
+// mcNamed are the fields ADR-0037 MC1 and MC7 name, with the value the class
+// holds (MC7: the gateway's host-network listeners on the edge nodes, NET-325).
 // Every other value of the release is the reference slot's.
 var mcNamed = []struct {
 	path string
@@ -72,6 +73,8 @@ var mcNamed = []struct {
 	{"cilium.k8sServiceHost", "${CILIUM_K8S_SERVICE_HOST}"},
 	{"cilium.k8sServicePort", 5443},
 	{"cilium.encryption.enabled", false},
+	{"cilium.gatewayAPI.hostNetwork.enabled", true},
+	{"cilium.gatewayAPI.hostNetwork.nodes.matchLabels", map[string]any{"catalyst.openova.io/node-role": "edge"}},
 	{"catalystOverlay.vpcPodcidrRouteReconciler.enabled", false},
 }
 
@@ -247,7 +250,7 @@ func mcValueProblems(t *testing.T, managed, reference map[string]any) []string {
 	var p []string
 	for _, f := range mcNamed {
 		if got, ok := mcGet(managed, f.path); !ok || !reflect.DeepEqual(got, f.want) {
-			p = append(p, fmt.Sprintf("%s is %#v, ADR-0037 MC1 wants %#v", f.path, got, f.want))
+			p = append(p, fmt.Sprintf("%s is %#v, ADR-0037 wants %#v", f.path, got, f.want))
 		}
 	}
 	m, r := mcCopy(managed), mcCopy(reference)
@@ -256,7 +259,7 @@ func mcValueProblems(t *testing.T, managed, reference map[string]any) []string {
 		mcDelete(r, f.path)
 	}
 	for _, d := range mcDiff("", m, r) {
-		p = append(p, "a field MC1 does not name differs from the reference slot: "+d)
+		p = append(p, "a field ADR-0037 does not name differs from the reference slot: "+d)
 	}
 	return p
 }
@@ -573,12 +576,15 @@ func TestManagedCilium_ChartRendersTheMechanism(t *testing.T) {
 		}
 	}
 	// What differs from the reference class: WireGuard off (its three keys
-	// gone), no direct node routes, endpoint routes on. Nothing else.
+	// gone), no direct node routes, endpoint routes on, and the gateway's
+	// listeners in the host network of the edge nodes (MC7). Nothing else.
 	wantDiff := []string{
 		"auto-direct-node-routes (\"false\", the slot \"true\")",
 		"enable-endpoint-routes (\"true\", the slot <nil>)",
 		"enable-wireguard (<nil>, the slot \"true\")",
 		"encrypt-node (<nil>, the slot \"true\")",
+		"gateway-api-hostnetwork-enabled (\"true\", the slot \"false\")",
+		"gateway-api-hostnetwork-nodelabelselector (\"catalyst.openova.io/node-role=edge\", the slot \"\")",
 		"wireguard-persistent-keepalive (<nil>, the slot \"0s\")",
 	}
 	if d := mcDiff("", mcm, rcm); !reflect.DeepEqual(d, wantDiff) {

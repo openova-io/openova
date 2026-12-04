@@ -16,6 +16,9 @@
 #     is given, the one that opens TCP and UDP 30000 to 32767 and TCP 22 to
 #     any source (NET-290). Its ingress rules admit the node subnet (the nodes
 #     and the cluster's master addresses) and the pod range, nothing else.
+#     The public entry (NET-325) is a load balancer of this pack whose
+#     members are the edge nodes at host ports 443 and 80, at the end of
+#     this file.
 #   - MC8: containerd node pools; node subnets that use the cloud's internal
 #     name servers (var.managed_cluster.dns_servers); an API endpoint the
 #     provisioner reaches directly, open only to the sources the request
@@ -89,6 +92,37 @@ locals {
       cidr     = pair[1] == "subnet" ? local.managed_subnet_cidr : local.managed_pod_cidr
     }
   }
+
+  # NET-325, MC7: the public entry. An edge pool is a pool whose labels carry
+  # the edge label; the platform's Cilium binds the gateway's host ports on
+  # the nodes with that label only (gatewayAPI.hostNetwork.nodes.matchLabels
+  # of clusters/_template/providers/huawei/cluster-classes/cce-standard-vpc/cilium-values.yaml).
+  # The service lists no pool of a node, so the pack puts a resource tag on
+  # the machines of an edge pool and finds them by it.
+  managed_edge_label_key   = "catalyst.openova.io/node-role"
+  managed_edge_label_value = "edge"
+  managed_edge_tag_key     = "catalyst-node-role"
+  managed_edge_tag_value   = "edge"
+  managed_edge_pools       = local.managed_on ? sort([for name, p in var.managed_cluster.node_pools : name if lookup(p.labels, local.managed_edge_label_key, "") == local.managed_edge_label_value]) : []
+  managed_edge_node_count  = sum(concat([0], [for name in local.managed_edge_pools : var.managed_cluster.node_pools[name].node_count]))
+
+  # The gateway's host ports: the listener, the member and the health check
+  # use the same port. Never a port of the node-port range.
+  managed_gateway_ports = { https = 443, http = 80 }
+
+  # The private addresses of the edge nodes, in a fixed order.
+  managed_edge_addresses = local.managed_on ? sort([
+    for n in data.huaweicloud_cce_nodes.managed[0].nodes : n.private_ip
+    if try(n.tags[local.managed_edge_tag_key], "") == local.managed_edge_tag_value
+  ]) : []
+
+  # One member per edge node and port. The keys come from the request, so
+  # they are known when the plan is made; the address is read after the
+  # pools exist.
+  managed_gateway_members = local.managed_on ? {
+    for pair in setproduct(keys(local.managed_gateway_ports), range(local.managed_edge_node_count)) :
+    "${pair[0]}-${pair[1]}" => { pool = pair[0], index = pair[1] }
+  } : {}
 }
 
 resource "huaweicloud_vpc" "managed" {
@@ -341,10 +375,12 @@ resource "huaweicloud_cce_node_pool" "managed" {
   scall_enable       = false
   availability_zone  = local.managed_az
   subnet_id          = huaweicloud_vpc_subnet.managed[0].id
-  security_groups    = [huaweicloud_networking_secgroup.managed_node[0].id]
+  security_groups    = contains(local.managed_edge_pools, each.key) ? [huaweicloud_networking_secgroup.managed_node[0].id, huaweicloud_networking_secgroup.managed_edge[0].id] : [huaweicloud_networking_secgroup.managed_node[0].id]
   key_pair           = huaweicloud_kps_keypair.main.name
   runtime            = "containerd"
   labels             = each.value.labels
+  # NET-325: the tag by which the public entry finds the nodes of an edge pool.
+  tags = contains(local.managed_edge_pools, each.key) ? { (local.managed_edge_tag_key) = local.managed_edge_tag_value } : null
 
   dynamic "taints" {
     for_each = each.value.taints
@@ -367,4 +403,135 @@ resource "huaweicloud_cce_node_pool" "managed" {
 
   # Nodes pull images at join: the egress path exists first.
   depends_on = [huaweicloud_nat_snat_rule.managed]
+}
+
+# NET-325, MC7: the public entry of the managed cluster. A load balancer of
+# this pack, made through the cloud's load-balancer API, with TCP listeners on
+# 443 and 80 whose members are the edge nodes at host ports 443 and 80, where
+# the platform's Cilium binds its Gateway API listeners in host-network mode
+# (cilium-envoy, NET_BIND_SERVICE kept). The service's own load-balancer
+# controller is not used and no Service of type LoadBalancer is handed to it:
+# with the host network on, Cilium makes every Gateway's Service a ClusterIP.
+# No member, listener or health check uses a port of the node-port range.
+#
+# The listeners pass the client's address through, as the gateway load
+# balancer of the reference regions does, so the edge nodes are in a second
+# security group that admits 443 and 80 from any source. The other nodes stay
+# in the node group alone, and no node has a public address.
+resource "huaweicloud_networking_secgroup" "managed_edge" {
+  count = local.managed_on ? 1 : 0
+
+  name        = "${local.name_prefix}-${var.managed_cluster.code}-edge-sg"
+  description = "Catalyst managed cluster ${var.managed_cluster.code} edge nodes: TCP 443 and 80, the gateway's host ports, from any source through the public load balancer; no node port (ADR-0037 MC7)"
+}
+
+resource "huaweicloud_networking_secgroup_rule" "managed_edge_ingress" {
+  for_each = local.managed_on ? local.managed_gateway_ports : {}
+
+  security_group_id = huaweicloud_networking_secgroup.managed_edge[0].id
+  direction         = "ingress"
+  ethertype         = "IPv4"
+  protocol          = "tcp"
+  port_range_min    = each.value
+  port_range_max    = each.value
+  remote_ip_prefix  = "0.0.0.0/0"
+  description       = "Managed cluster ${var.managed_cluster.code}: gateway host port ${each.value}"
+}
+
+resource "huaweicloud_vpc_eip" "managed_gateway" {
+  count = local.managed_on ? 1 : 0
+
+  publicip {
+    type = "5_bgp"
+  }
+  bandwidth {
+    name        = "${local.name_prefix}-${var.managed_cluster.code}-gateway-bw"
+    size        = 300
+    share_type  = "PER"
+    charge_mode = "traffic"
+  }
+
+  lifecycle {
+    ignore_changes = [tags]
+  }
+}
+
+resource "huaweicloud_elb_loadbalancer" "managed_gateway" {
+  count = local.managed_on ? 1 : 0
+
+  name              = "${local.name_prefix}-${var.managed_cluster.code}-gateway"
+  vpc_id            = huaweicloud_vpc.managed[0].id
+  ipv4_subnet_id    = huaweicloud_vpc_subnet.managed[0].ipv4_subnet_id
+  ipv4_eip_id       = huaweicloud_vpc_eip.managed_gateway[0].id
+  availability_zone = [local.managed_az]
+  description       = "Catalyst managed cluster ${var.managed_cluster.code}: public entry, TCP 443 and 80 to host ports 443 and 80 of the edge nodes; no node port (ADR-0037 MC7)"
+
+  # The same immutable-field guards as the gateway load balancer.
+  lifecycle {
+    ignore_changes = [l4_flavor_id, l7_flavor_id, vpc_id, ipv4_eip_id]
+  }
+}
+
+resource "huaweicloud_elb_pool" "managed_gateway" {
+  for_each = local.managed_on ? local.managed_gateway_ports : {}
+
+  name            = "${local.name_prefix}-${var.managed_cluster.code}-gateway-${each.key}"
+  protocol        = "TCP"
+  lb_method       = "ROUND_ROBIN"
+  loadbalancer_id = huaweicloud_elb_loadbalancer.managed_gateway[0].id
+  description     = "The edge nodes at host port ${each.value}, where Cilium's Envoy listens in the host network; not a node port"
+}
+
+resource "huaweicloud_elb_listener" "managed_gateway" {
+  for_each = local.managed_on ? local.managed_gateway_ports : {}
+
+  loadbalancer_id = huaweicloud_elb_loadbalancer.managed_gateway[0].id
+  name            = "${local.name_prefix}-${var.managed_cluster.code}-gateway-${each.key}"
+  protocol        = "TCP"
+  protocol_port   = each.value
+  default_pool_id = huaweicloud_elb_pool.managed_gateway[each.key].id
+  idle_timeout    = 60
+  description     = "TCP passthrough to host port ${each.value} of the edge nodes; the gateway terminates TLS"
+}
+
+# The nodes of the cluster, read once the pools exist. The service fills the
+# list from its own records; the pack keeps the nodes whose machine carries
+# the edge tag. A list that holds another number of edge nodes than the
+# request's pools stops the apply rather than build a wrong member set.
+data "huaweicloud_cce_nodes" "managed" {
+  count = local.managed_on ? 1 : 0
+
+  cluster_id = huaweicloud_cce_cluster.managed[0].id
+
+  depends_on = [huaweicloud_cce_node_pool.managed]
+
+  lifecycle {
+    postcondition {
+      condition = length([
+        for n in self.nodes : n.private_ip
+        if try(n.tags[local.managed_edge_tag_key], "") == local.managed_edge_tag_value && try(n.private_ip, "") != ""
+      ]) == local.managed_edge_node_count
+      error_message = "The managed cluster lists another number of edge nodes with an address than the node_count of its edge pools: the public entry's members would be wrong. Apply again once the pools' nodes are created."
+    }
+  }
+}
+
+resource "huaweicloud_elb_member" "managed_gateway" {
+  for_each = local.managed_gateway_members
+
+  pool_id       = huaweicloud_elb_pool.managed_gateway[each.value.pool].id
+  address       = local.managed_edge_addresses[each.value.index]
+  protocol_port = local.managed_gateway_ports[each.value.pool]
+  subnet_id     = huaweicloud_vpc_subnet.managed[0].ipv4_subnet_id
+}
+
+resource "huaweicloud_elb_monitor" "managed_gateway" {
+  for_each = local.managed_on ? local.managed_gateway_ports : {}
+
+  pool_id     = huaweicloud_elb_pool.managed_gateway[each.key].id
+  protocol    = "TCP"
+  port        = each.value
+  interval    = 10
+  timeout     = 5
+  max_retries = 3
 }
