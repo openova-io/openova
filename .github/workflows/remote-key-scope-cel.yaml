@@ -15,6 +15,11 @@
 # Downloads: the Go toolchain that the module's go.mod names, the module's
 # dependencies (go.sum), and Helm v3.18.4, the version blueprint-release.yaml
 # pins.
+#
+# kit_test.go (SEC-197) evaluates the ExternalSecrets of the kit layer
+# clusters/_template/infrastructure/base with the same rule and reads the
+# kit, the base Workspaces of the packs and the secret-object register, so
+# a change to any of them runs this workflow too.
 name: remote-key-scope-cel
 
 on:
@@ -24,6 +29,9 @@ on:
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
       - 'core/cmd/cert-manager-dynadot-webhook/go.sum'
+      - 'clusters/_template/**'
+      - 'infra/providers/*/workspaces/**'
+      - 'scripts/secret-guard-baselines/secret-object-register.yaml'
       - '.github/workflows/remote-key-scope-cel.yaml'
   workflow_dispatch:
 
