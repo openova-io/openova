@@ -1,7 +1,7 @@
 // Package handler — user_access.go: REST surface for the Sovereign IAM
 // User-Access editor (issue #323).
 //
-// CRUD endpoints over the UserAccess Claim shape shipped by issue
+// CRUD endpoints over the UserAccess shape shipped by issue
 // #322 (`access.openova.io/v1alpha1`):
 //
 //	GET    /api/v1/deployments/{depId}/admin/user-access
@@ -9,13 +9,13 @@
 //	PUT    /api/v1/deployments/{depId}/admin/user-access/{name}
 //	DELETE /api/v1/deployments/{depId}/admin/user-access/{name}
 //
-// Per docs/INVIOLABLE-PRINCIPLES.md #3 (Crossplane is the ONLY day-2
-// IaC, no bespoke kubectl-apply of RoleBindings) every mutation
-// is expressed as a UserAccess Claim write against the SOVEREIGN
-// cluster's dynamic client. The Crossplane Composition shipped by
-// #322 (useraccess.compose.openova.io) reconciles the claim into
-// per-(application × namespace × role) RoleBindings via
-// provider-kubernetes.
+// The list reads the Sovereign cluster through its dynamic client. A
+// create, change or delete commits the grant's file
+// clusters/<fqdn>/intent/access/<name>.yaml of the fleet repository
+// (package intent, CTL-210); Flux applies it and the
+// useraccess-controller reconciles it into RoleBindings. The route writes
+// nothing to the cluster. Only the Sovereign's own catalyst-api commits
+// its grants: a deployment of another Sovereign answers 409.
 //
 // # Shape (canonical, post #322 merge)
 //
@@ -58,7 +58,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // UserAccess CR group/version/resource (#322 shape — the Claim
@@ -246,41 +248,23 @@ func (h *Handler) CreateUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid-user-access", msg)
 		return
 	}
-	client, err := h.sovereignDynamicClient(dep)
+	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
+	var out intent.Outcome
+	if err == nil {
+		out, err = intent.CreateAccess(r.Context(), d, userAccessToUnstructured(body), intentAuthor(r.Context()), gitwrite.ViaAPI)
+	}
 	if err != nil {
-		writeUserAccessUnavailable(w, err)
+		writeUserAccessRefusal(w, err, "user-access-name-conflict")
 		return
 	}
-	obj := userAccessToUnstructured(body)
-	// UserAccess is a CLUSTER-scoped CRD (Refs #4773) — no namespace on
-	// the object, and Create routes to the cluster-scoped REST path. A
-	// cluster-scoped owner is REQUIRED for the useraccess-controller to
-	// own its cross-namespace RoleBindings + ClusterRoleBindings via
-	// ownerRefs (a namespaced owner cannot).
-	created, err := client.Resource(UserAccessGVR()).Create(r.Context(), obj, metav1.CreateOptions{})
-	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"error":  "user-access-name-conflict",
-				"detail": "useraccess " + body.Name + " already exists",
-			})
-			return
-		}
-		h.log.Warn("user-access: create failed", "depId", depID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "create-failed",
-			"detail": err.Error(),
-		})
-		return
-	}
-	writeJSON(w, http.StatusCreated, unstructuredToUserAccess(created))
+	answerUserAccess(w, d, out, http.StatusCreated)
 }
 
 // UpdateUserAccess — PUT .../admin/user-access/{name}
 //
-// Replace-style update: the handler reads the current Claim, swaps
-// in the request's spec (preserving resourceVersion so concurrent
-// edits surface as 409), and writes back.
+// Replace-style update: the grant's file becomes the request's object
+// as a whole, committed on the file's blob, so that a concurrent edit
+// that outlives three tries surfaces as 409.
 func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "depId")
 	name := chi.URLParam(r, "name")
@@ -303,51 +287,25 @@ func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "invalid-user-access", msg)
 		return
 	}
-	client, err := h.sovereignDynamicClient(dep)
+	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
+	var out intent.Outcome
+	if err == nil {
+		out, err = intent.UpdateAccess(r.Context(), d, name, func(o *unstructured.Unstructured) error {
+			o.Object = userAccessToUnstructured(body).Object
+			return nil
+		}, intentAuthor(r.Context()), gitwrite.ViaAPI)
+	}
 	if err != nil {
-		writeUserAccessUnavailable(w, err)
+		writeUserAccessRefusal(w, err, "concurrent-edit")
 		return
 	}
-	// Find the existing CR (cluster-scoped, Refs #4773).
-	current, _, err := findUserAccessByName(r.Context(), client, name)
-	if err != nil {
-		if errors.Is(err, errUserAccessNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{
-				"error":  "user-access-not-found",
-				"detail": "no useraccess with name " + name,
-			})
-			return
-		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "get-failed",
-			"detail": err.Error(),
-		})
-		return
-	}
-	desired := userAccessToUnstructured(body)
-	desired.SetResourceVersion(current.GetResourceVersion())
-	desired.SetUID(current.GetUID())
-	// No namespace — UserAccess is cluster-scoped; Update routes to the
-	// cluster REST path.
-	updated, err := client.Resource(UserAccessGVR()).Update(r.Context(), desired, metav1.UpdateOptions{})
-	if err != nil {
-		if apierrors.IsConflict(err) {
-			writeJSON(w, http.StatusConflict, map[string]string{
-				"error":  "concurrent-edit",
-				"detail": "the useraccess was modified by another writer; refresh and retry",
-			})
-			return
-		}
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "update-failed",
-			"detail": err.Error(),
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, unstructuredToUserAccess(updated))
+	answerUserAccess(w, d, out, http.StatusOK)
 }
 
 // DeleteUserAccess — DELETE .../admin/user-access/{name}
+//
+// Deletes the grant's file; Flux prunes the UserAccess and the garbage
+// collector its RoleBindings and ClusterRoleBindings (ownerRefs).
 func (h *Handler) DeleteUserAccess(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "depId")
 	name := chi.URLParam(r, "name")
@@ -360,75 +318,60 @@ func (h *Handler) DeleteUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "name-required", "useraccess name is required")
 		return
 	}
-	client, err := h.sovereignDynamicClient(dep)
+	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
+	var out intent.Outcome
+	if err == nil {
+		out, err = intent.DeleteAccess(r.Context(), d, name, intentAuthor(r.Context()), gitwrite.ViaAPI)
+	}
 	if err != nil {
-		writeUserAccessUnavailable(w, err)
+		writeUserAccessRefusal(w, err, "concurrent-edit")
 		return
 	}
-	if err := tryDeleteUserAccess(r.Context(), client, name); err != nil {
-		if errors.Is(err, errUserAccessNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{
-				"error":  "user-access-not-found",
-				"detail": "no useraccess with name " + name,
-			})
-			return
-		}
-		h.log.Warn("user-access: delete failed", "depId", depID, "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error":  "delete-failed",
-			"detail": err.Error(),
-		})
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	answerUserAccess(w, d, out, http.StatusNoContent)
 }
 
 /* ── helpers ───────────────────────────────────────────────────── */
 
-var errUserAccessNotFound = errors.New("user-access: not found")
+// SetAccessIntent wires the access routes to Git (CTL-210).
+func (h *Handler) SetAccessIntent(f func(context.Context) (intent.Deps, error)) { h.accessIntent = f }
 
-// findUserAccessByName lists the cluster-scoped UserAccess CRs and
-// returns the first whose metadata.name matches. Returns the CR + its
-// namespace (empty — the resource is cluster-scoped, Refs #4773), or
-// errUserAccessNotFound on miss. A List by name (rather than a direct
-// Get) is retained so callers get the full object + resourceVersion in
-// one round trip.
-func findUserAccessByName(ctx context.Context, client dynamic.Interface, name string) (*unstructured.Unstructured, string, error) {
-	listIface, err := client.Resource(UserAccessGVR()).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return nil, "", errUserAccessNotFound
-		}
-		return nil, "", err
+// answerUserAccess answers a committed change of a grant: once applied,
+// status with the grant as the cluster holds it (204 and no body for a
+// delete); otherwise 202 with the change (convention 4.5).
+func answerUserAccess(w http.ResponseWriter, d intent.Deps, out intent.Outcome, status int) {
+	if status == http.StatusNoContent && out.State == "" {
+		w.Header().Set("Catalyst-Change-Id", out.ChangeID)
+		w.WriteHeader(status)
+		return
 	}
-	for i := range listIface.Items {
-		it := &listIface.Items[i]
-		if it.GetName() == name {
-			return it, it.GetNamespace(), nil
-		}
+	var body any
+	if obj := intent.Object(d, out); obj != nil {
+		body = unstructuredToUserAccess(obj)
 	}
-	return nil, "", errUserAccessNotFound
+	intent.Answer(w, out, intent.OfferRepo, status, body)
 }
 
-// tryDeleteUserAccess deletes the named cluster-scoped UserAccess CR
-// (Refs #4773). Returns errUserAccessNotFound on miss so the caller can
-// map onto HTTP 404. Deleting the CR cascades the useraccess-controller's
-// materialized RoleBindings / ClusterRoleBindings via ownerRef GC.
-func tryDeleteUserAccess(ctx context.Context, client dynamic.Interface, name string) error {
-	if _, _, err := findUserAccessByName(ctx, client, name); err != nil {
-		return err
+// writeUserAccessRefusal answers a refused change with the codes the
+// routes answered before they moved to Git (conflict, the route's code of
+// a file that moved), and convention 4.5 otherwise (not ready: Retry-After).
+func writeUserAccessRefusal(w http.ResponseWriter, err error, conflict string) {
+	var moved *gitwrite.ConflictError
+	status, code := http.StatusConflict, conflict
+	switch {
+	case errors.Is(err, intent.ErrAccessExists):
+		code = "user-access-name-conflict"
+	case errors.As(err, &moved): // a create's file exists, or a file moved: the route's code
+	case errors.Is(err, intent.ErrNotAPIGrant):
+		code = "user-access-not-api-grant"
+	case errors.Is(err, intent.ErrOtherSovereign):
+		code = "not-intent-sovereign"
+	case errors.Is(err, gitwrite.ErrNotFound):
+		status, code = http.StatusNotFound, "user-access-not-found"
+	default:
+		intent.WriteAccessRefusal(w, err)
+		return
 	}
-	policy := metav1.DeletePropagationForeground
-	err := client.Resource(UserAccessGVR()).Delete(ctx, name, metav1.DeleteOptions{
-		PropagationPolicy: &policy,
-	})
-	if err != nil {
-		if apierrors.IsNotFound(err) {
-			return errUserAccessNotFound
-		}
-		return err
-	}
-	return nil
+	writeJSON(w, status, map[string]string{"error": code, "detail": err.Error()})
 }
 
 // userAccessTierToRole maps the 5-tier RBAC vocabulary used by the

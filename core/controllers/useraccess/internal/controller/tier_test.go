@@ -11,6 +11,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/openova-io/openova/core/controllers/internal/labels"
 )
@@ -370,3 +372,52 @@ var _ = strings.ToLower
 var _ = ctrl.Result{}
 var _ = labels.Wildcard
 var _ = client.MatchingLabels{}
+
+// A grant from Git (its file sets app.kubernetes.io/managed-by: flux) has one
+// writer of its spec, its file: the controller never patches or updates it,
+// still binds the tier's enforced scope (the dev namespace only, no
+// ClusterRoleBinding), and writes the status.
+func TestTierAutoInject_GitGrantSpecIsNeverWrittenStatusIs(t *testing.T) {
+	ua := newUA("git-dev", 1, map[string]any{"user": map[string]any{"keycloakSubject": "git-sub"},
+		"sovereignRef": "omantel", "tierRoleRef": "openova:tier-developer"})
+	ua.SetLabels(map[string]string{LabelTier: "developer", "app.kubernetes.io/managed-by": "flux"})
+	var specWrites []string
+	write := func(op string, obj client.Object) {
+		if _, ok := obj.(*unstructured.Unstructured); ok {
+			specWrites = append(specWrites, op+" "+obj.GetName())
+		}
+	}
+	s := newScheme(t)
+	c := fake.NewClientBuilder().WithScheme(s).WithStatusSubresource(ua.DeepCopy()).
+		WithObjects(ua, mkTierClusterRole("openova:tier-developer", `[{"key":"openova.io/env-type","value":"dev"}]`),
+			mkNS("acme-dev", map[string]string{"openova.io/env-type": "dev"}), mkNS("acme-prod", map[string]string{"openova.io/env-type": "prod"})).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Patch: func(ctx context.Context, cl client.WithWatch, obj client.Object, p client.Patch, o ...client.PatchOption) error {
+				write("patch", obj)
+				return cl.Patch(ctx, obj, p, o...)
+			},
+			Update: func(ctx context.Context, cl client.WithWatch, obj client.Object, o ...client.UpdateOption) error {
+				write("update", obj)
+				return cl.Update(ctx, obj, o...)
+			},
+		}).Build()
+	runReconcile(t, &UserAccessReconciler{Client: c, Scheme: s}, "git-dev")
+
+	got := &unstructured.Unstructured{}
+	got.SetGroupVersionKind(UserAccessGVK())
+	if err := c.Get(context.Background(), types.NamespacedName{Name: "git-dev"}, got); err != nil {
+		t.Fatal(err)
+	}
+	if scopes, found, _ := unstructured.NestedSlice(got.Object, "spec", "scopes"); len(specWrites) != 0 || found {
+		t.Fatalf("the controller wrote the spec of a grant from Git: %v, spec.scopes %v", specWrites, scopes)
+	}
+	if !hasCondition(got, condEnforcedScopeApplied, "True", reasonEnforcedNotInFile) {
+		t.Fatalf("want the status EnforcedScopeApplied=True/%s, status=%v", reasonEnforcedNotInFile, got.Object["status"])
+	}
+	var rbs rbacv1.RoleBindingList
+	var crbs rbacv1.ClusterRoleBindingList
+	if c.List(context.Background(), &rbs) != nil || c.List(context.Background(), &crbs) != nil ||
+		len(rbs.Items) != 1 || rbs.Items[0].Namespace != "acme-dev" || len(crbs.Items) != 0 {
+		t.Fatalf("bindings %d RoleBinding(s) %v, %d ClusterRoleBinding(s); want one RoleBinding in acme-dev", len(rbs.Items), rbs.Items, len(crbs.Items))
+	}
+}

@@ -7,14 +7,15 @@
 //
 // The endpoint is the ergonomic wrapper the multi-grant editor (slice U1)
 // calls when an operator picks a tier and a set of scopes for a target
-// user. It is functionally a `kubectl apply -f` over a UserAccess CR
-// — the find-or-create semantic means an idempotent re-assign with the
-// SAME (user, scope, tier) is a no-op, a re-assign with a DIFFERENT tier
-// rotates the existing CR's tier label + spec.tierRoleRef, and a brand
-// new (user, scope) pair creates a new UserAccess CR.
+// user. It commits a UserAccess grant's file
+// clusters/<fqdn>/intent/access/<name>.yaml (package intent, CTL-210),
+// which Flux applies — the find-or-create semantic means an idempotent
+// re-assign with the SAME (user, scope, tier) is a no-op, a re-assign
+// with a DIFFERENT tier rotates the grant's tier label +
+// spec.tierRoleRef, and a brand new (user, scope) pair adds a grant.
 //
-// Per ADR-0001 §2.7 the UserAccess CR is the audit trail. The endpoint
-// MUST NOT bypass the CR by writing RoleBindings directly.
+// The grant's file is the record of the change. The endpoint MUST NOT
+// bypass the grant by writing RoleBindings directly.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #4 every label key (org / tier /
 // scope) is in the canonical NAMING-CONVENTION.md §6 vocabulary —
@@ -34,7 +35,6 @@ package handler
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -46,8 +46,10 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // isCRDNotInstalledErr — string-fallback detector for the
@@ -301,6 +303,7 @@ type rbacAssignResponse struct {
 	Assigned        bool                    `json:"assigned"`
 	Status          string                  `json:"status,omitempty"`
 	Principal       string                  `json:"principal,omitempty"`
+	outcome         intent.Outcome          // the commit of a created or updated grant
 }
 
 // ── HTTP handler ─────────────────────────────────────────────────────
@@ -430,23 +433,24 @@ func (h *Handler) serveRBACAssign(w http.ResponseWriter, r *http.Request, dep *D
 		writeUserAccessUnavailable(w, err)
 		return
 	}
-	resp, status, prevTier, err := rbacAssignFindOrCreate(r.Context(), client, body, dep)
+	d, err := intent.AccessReady(r.Context(), h.accessIntent, deploymentFQDN(dep))
 	if err != nil {
-		// CRD-not-installed on the Sovereign side surfaces from the
-		// dynamic client as a NotFound with the literal "the server
-		// could not find the requested resource" — the
-		// useraccess-controller CRD ships separately from catalyst-api
-		// and may legitimately not be reconciled yet on a fresh
-		// Sovereign. C6-006 / #1739 hit this path: the handler used to
-		// stamp a generic 500 + `rbac-assign-failed`, hiding the real
-		// gap. Surface 503 + the canonical sovereign-cluster-unavailable
-		// envelope so the FE can render a "RBAC not provisioned yet —
-		// retry once useraccess CRD reconciles" hint, matching the
-		// shape every other UserAccess handler emits.
-		if apierrors.IsNotFound(err) || isCRDNotInstalledErr(err) {
-			writeUserAccessUnavailable(w, fmt.Errorf("useraccess CRD not installed on Sovereign cluster (yet); reconcile useraccess-controller and retry: %w", err))
-			return
-		}
+		writeUserAccessRefusal(w, err, "rbac-assign-failed")
+		return
+	}
+	resp, status, prevTier, err := rbacAssignFindOrCreate(r.Context(), client, d, intentAuthor(r.Context()), body, dep)
+	switch {
+	case err != nil && status == 0:
+		writeUserAccessRefusal(w, err, "rbac-assign-failed")
+		return
+	case err != nil && isCRDNotInstalledErr(err):
+		// The list of the grants found no useraccess CRD on the
+		// Sovereign (C6-006 / #1739): 503 + the canonical
+		// sovereign-cluster-unavailable envelope, so the FE can render
+		// "RBAC not provisioned yet — retry once the CRD reconciles".
+		writeUserAccessUnavailable(w, fmt.Errorf("useraccess CRD not installed on Sovereign cluster (yet); reconcile useraccess-controller and retry: %w", err))
+		return
+	case err != nil:
 		h.log.Warn("rbac.assign: find-or-create failed", "depId", depID, "err", err)
 		writeJSON(w, status, map[string]string{
 			"error":  "rbac-assign-failed",
@@ -463,14 +467,24 @@ func (h *Handler) serveRBACAssign(w http.ResponseWriter, r *http.Request, dep *D
 		resp.Principal = strings.TrimSpace(body.User.KeycloakSubject)
 	}
 
-	// Emit audit event after a successful CR write. Per ADR-0001 §3 the
+	// Emit the audit event after the grant is committed (the commit is
+	// the record; the event feeds the stream). Per ADR-0001 §3 the
 	// canonical transport is the catalyst.audit JetStream subject; the
 	// audit Bus mirrors to NATS when CATALYST_NATS_URL is set and serves
 	// the in-process /audit/rbac listing endpoint regardless. Nil-tolerant:
 	// when the Bus isn't wired (tests, no-NATS dev) the call is a no-op.
 	h.publishRBACAssignAudit(r.Context(), depID, body, resp, prevTier)
 
-	writeJSON(w, status, resp)
+	if resp.Applied == "no-op" {
+		writeJSON(w, status, resp)
+		return
+	}
+	// Once applied, the route's own body with the change; else 202.
+	var legacy any
+	if resp.outcome.State == "" {
+		legacy = resp
+	}
+	intent.Answer(w, resp.outcome, intent.OfferRepo, status, legacy)
 }
 
 // writeRBACAssignForbidden emits the canonical 403 envelope for
@@ -670,49 +684,34 @@ func (h *Handler) publishRBACAssignAudit(
 // rbacAssignMaxRetries is the cap on the race-tolerant 409 retry loop.
 // The EnsureUser pattern uses the same shape: try once, on 409 re-list
 // + re-evaluate, retry once more. Bounded retries avoid live-locking
-// on a hot-path CR.
+// on a hot-path grant.
 const rbacAssignMaxRetries = 2
-
-// rbacAssignNamespace — namespace for UserAccess CRs.
-//
-// EMPTY, and it must stay empty: useraccesses.access.openova.io is a
-// plain CLUSTER-scoped CRD (Refs #4773 — the former Crossplane-Claim
-// coupling is gone). It MUST be cluster-scoped because the
-// useraccess-controller materializes RoleBindings into the target
-// application/org/env namespaces and ClusterRoleBindings for
-// wildcard/empty-scope grants, owning each via an ownerReference — a
-// namespaced owner can own NEITHER a cross-namespace RoleBinding (the GC
-// deletes it) NOR a cluster-scoped ClusterRoleBinding (invalid ownerRef).
-//
-// Because the value is "", `obj.SetNamespace(rbacAssignNamespace)`
-// removes the namespace field (apimachinery SetNamespace("") deletes it)
-// and `client.Resource(gvr).Namespace(rbacAssignNamespace)` routes to the
-// cluster-scoped REST path /apis/access.openova.io/v1alpha1/useraccesses,
-// which is exactly what a cluster-scoped CRD serves.
-const rbacAssignNamespace = ""
 
 // rbacAssignFindOrCreate runs the 3-path logic:
 //
-//  1. List UserAccess CRs filtered by tier-label + keycloak-subject
+//  1. List the live UserAccess grants (cluster-scoped, Refs #4773) and
+//     keep those of catalyst-api (intent.APIGrant) for the subject
 //  2. Find one with the SAME scope set
-//     - same tier  → no-op (HTTP 200)
-//     - diff tier  → update tier label + spec.tierRoleRef (HTTP 200)
-//  3. No match    → create new UserAccess (HTTP 201)
+//     - same tier  → no-op, nothing committed (HTTP 200)
+//     - diff tier  → commit the tier label + spec.tierRoleRef (HTTP 200)
+//  3. No match    → commit a new grant's file (HTTP 201)
 //
-// Race-tolerant: on a 409 conflict during create or update, the loop
-// re-lists and re-evaluates, retrying once. Two concurrent creators
-// for the same (user, scope) thus converge to the no-op or update path
-// rather than surfacing a 409 to the operator.
+// A commit is the grant's file in Git (package intent, CTL-210); the
+// change is resp.outcome. Race-tolerant: a file that another writer
+// created or moved in between is a conflict, and the loop re-lists and
+// re-evaluates once more, so two concurrent creators for the same
+// (user, scope) converge to the no-op or update path.
 //
 // Returns the response body, the HTTP status code, the previous tier
 // (when the path was Updated; "" otherwise — the audit-emit on the
 // handler side surfaces tier rotation as a sibling rbac-tier-changed
-// event), and any error.
-// On success, status is 200 (no-op | updated) or 201 (created).
-// On failure, status is 5xx.
+// event), and any error: status 0 when the commit was refused (the
+// caller answers it with writeUserAccessRefusal), 5xx or 409 otherwise.
 func rbacAssignFindOrCreate(
 	ctx context.Context,
 	client dynamic.Interface,
+	d intent.Deps,
+	author gitwrite.Identity,
 	body rbacAssignRequest,
 	dep *Deployment,
 ) (rbacAssignResponse, int, string, error) {
@@ -722,86 +721,74 @@ func rbacAssignFindOrCreate(
 
 	var lastErr error
 	for attempt := 0; attempt < rbacAssignMaxRetries; attempt++ {
-		// 1. List candidate UserAccess CRs. Filter happens in-memory
-		//    on the keycloak-subject because the CRD doesn't index on
-		//    spec fields and a label-selector for the subject UUID is
-		//    expensive to set up at write time. List sizes are bounded
-		//    to (users × applications) per Sovereign — typically <1000.
-		listIface, err := client.Resource(UserAccessGVR()).Namespace("").List(ctx, metav1.ListOptions{})
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				// CRD not installed yet → fall through to create. The
-				// create will surface its own NotFound for the missing
-				// CRD with a more actionable error to the caller.
-				resp, status, err := rbacAssignCreate(ctx, client, body, wantScope, wantTier, dep)
-				return resp, status, "", err
-			}
+		// 1. List candidate grants. Filter happens in-memory on the
+		//    keycloak-subject because the CRD doesn't index on spec
+		//    fields. List sizes are bounded to (users × applications)
+		//    per Sovereign — typically <1000. No CRD yet lists nothing.
+		var items []unstructured.Unstructured
+		listIface, err := client.Resource(UserAccessGVR()).List(ctx, metav1.ListOptions{})
+		switch {
+		case err == nil:
+			items = listIface.Items
+		case !apierrors.IsNotFound(err):
 			return rbacAssignResponse{}, http.StatusInternalServerError, "", fmt.Errorf("list useraccesses: %w", err)
 		}
-		match := rbacAssignFindMatch(listIface.Items, keycloakSubject, wantScope)
-		if match != nil {
-			currentTier := strings.ToLower(rbacAssignReadTierLabel(match))
-			if currentTier == wantTier {
-				// Path 2a: same scope, same tier → no-op.
-				return rbacAssignResponse{
-					UserAccess: rbacAssignUserAccessRef{
-						Name:      match.GetName(),
-						UID:       string(match.GetUID()),
-						Namespace: match.GetNamespace(),
-					},
-					TierClusterRole: tierClusterRolePrefix + wantTier,
-					Applied:         "no-op",
-				}, http.StatusOK, currentTier, nil
+		match := rbacAssignFindMatch(items, keycloakSubject, wantScope)
+		if match == nil {
+			// Path 3: no match → create.
+			resp, status, err := rbacAssignCreate(ctx, d, author, body, wantScope, wantTier, dep)
+			if gitwrite.IsConflict(err) {
+				lastErr = err
+				continue
 			}
-			// Path 2b: same scope, different tier → update tier label
-			// + spec.tierRoleRef. Use ResourceVersion to surface a 409
-			// on concurrent edit; the loop re-evaluates and retries.
-			updated, err := rbacAssignUpdateTier(ctx, client, match, wantTier)
-			if err != nil {
-				if apierrors.IsConflict(err) {
-					// Concurrent writer mutated the CR — retry the
-					// list+evaluate cycle. After rbacAssignMaxRetries
-					// attempts, surface the conflict.
-					lastErr = err
-					continue
-				}
-				return rbacAssignResponse{}, http.StatusInternalServerError, currentTier, fmt.Errorf("update useraccess tier: %w", err)
-			}
-			return rbacAssignResponse{
-				UserAccess: rbacAssignUserAccessRef{
-					Name:      updated.GetName(),
-					UID:       string(updated.GetUID()),
-					Namespace: updated.GetNamespace(),
-				},
-				TierClusterRole: tierClusterRolePrefix + wantTier,
-				Applied:         "updated",
-			}, http.StatusOK, currentTier, nil
+			return resp, status, "", err
 		}
-		// Path 3: no match → create.
-		resp, status, err := rbacAssignCreate(ctx, client, body, wantScope, wantTier, dep)
-		if err != nil && apierrors.IsAlreadyExists(err) {
-			// Concurrent creator won the race for the same name. Retry
-			// the list+evaluate cycle so we catch their CR and either
-			// no-op (same tier) or update it (different tier).
+		currentTier := strings.ToLower(rbacAssignReadTierLabel(match))
+		resp := rbacAssignResponse{
+			UserAccess:      rbacAssignUserAccessRef{Name: match.GetName(), UID: string(match.GetUID())},
+			TierClusterRole: tierClusterRolePrefix + wantTier,
+			Applied:         "no-op",
+		}
+		if currentTier == wantTier {
+			// Path 2a: same scope, same tier → no-op.
+			return resp, http.StatusOK, currentTier, nil
+		}
+		// Path 2b: same scope, different tier → commit the tier.
+		out, err := intent.UpdateAccess(ctx, d, match.GetName(), func(o *unstructured.Unstructured) error {
+			labels := o.GetLabels()
+			if labels == nil {
+				labels = map[string]string{}
+			}
+			labels[labelTier] = wantTier
+			o.SetLabels(labels)
+			return unstructured.SetNestedField(o.Object, tierClusterRolePrefix+wantTier, "spec", "tierRoleRef")
+		}, author, gitwrite.ViaAPI)
+		if gitwrite.IsConflict(err) {
 			lastErr = err
 			continue
 		}
 		if err != nil {
-			return resp, status, "", err
+			return rbacAssignResponse{}, 0, currentTier, err
 		}
-		return resp, status, "", nil
+		resp.Applied, resp.outcome = "updated", out
+		return resp.applied(d), http.StatusOK, currentTier, nil
 	}
-	if lastErr != nil {
-		return rbacAssignResponse{}, http.StatusConflict, "", fmt.Errorf("rbac-assign: gave up after %d retries: %w", rbacAssignMaxRetries, lastErr)
-	}
-	// Loop exited without an error or a return — defensive; should be
-	// unreachable in practice.
-	return rbacAssignResponse{}, http.StatusInternalServerError, "", errors.New("rbac-assign: unexpected loop exit")
+	return rbacAssignResponse{}, http.StatusConflict, "", fmt.Errorf("rbac-assign: gave up after %d retries: %w", rbacAssignMaxRetries, lastErr)
 }
 
-// rbacAssignCreate composes a fresh UserAccess CR from the request and
-// POSTs it. Returns 201 on success, 4xx/5xx on schema or apiserver
-// errors. The created CR carries:
+// applied fills the grant's reference from the object as the cluster
+// holds it once the change is applied; the name alone before that.
+func (resp rbacAssignResponse) applied(d intent.Deps) rbacAssignResponse {
+	if obj := intent.Object(d, resp.outcome); obj != nil {
+		resp.UserAccess = rbacAssignUserAccessRef{Name: obj.GetName(), UID: string(obj.GetUID())}
+	}
+	return resp
+}
+
+// rbacAssignCreate composes a fresh UserAccess from the request and
+// commits its file (intent.CreateAccess): 201 once applied. A file of
+// that name is a *gitwrite.ConflictError (the caller re-lists); any
+// other refusal has status 0. The grant carries:
 //   - metadata.labels[catalyst.openova.io/tier] = <tier>
 //   - metadata.labels[catalyst.openova.io/managed-by] = "rbac-assign"
 //   - spec.user.keycloakSubject (or keycloakGroups, eventually)
@@ -810,7 +797,8 @@ func rbacAssignFindOrCreate(
 //   - spec.scopes[] = normalized scope set
 func rbacAssignCreate(
 	ctx context.Context,
-	client dynamic.Interface,
+	d intent.Deps,
+	author gitwrite.Identity,
 	body rbacAssignRequest,
 	wantScope []rbacAssignScopeBody,
 	wantTier string,
@@ -819,15 +807,13 @@ func rbacAssignCreate(
 	keycloakSubject := strings.TrimSpace(body.User.KeycloakSubject)
 	name := rbacAssignName(keycloakSubject, body.User.Email, wantScope)
 
+	// UserAccess is CLUSTER-scoped (Refs #4773): the grant carries no
+	// namespace, so the useraccess-controller can own the
+	// ClusterRoleBindings and the cross-namespace RoleBindings it emits.
 	obj := &unstructured.Unstructured{}
 	obj.SetAPIVersion(userAccessGroup + "/" + userAccessVersion)
 	obj.SetKind("UserAccess")
 	obj.SetName(name)
-	// UserAccess is CLUSTER-scoped (Refs #4773): rbacAssignNamespace is
-	// "" so this removes any namespace field and the Create below routes
-	// to the cluster REST path. Kept as an explicit call so the intent
-	// (no namespace) is obvious next to SetName.
-	obj.SetNamespace(rbacAssignNamespace)
 	obj.SetLabels(map[string]string{
 		labelTier:                        wantTier,
 		"catalyst.openova.io/managed-by": "rbac-assign",
@@ -854,54 +840,26 @@ func rbacAssignCreate(
 	}
 	_ = unstructured.SetNestedMap(obj.Object, spec, "spec")
 
-	created, err := client.Resource(UserAccessGVR()).Namespace(rbacAssignNamespace).Create(ctx, obj, metav1.CreateOptions{})
+	out, err := intent.CreateAccess(ctx, d, obj, author, gitwrite.ViaAPI)
 	if err != nil {
-		// Caller distinguishes IsAlreadyExists for the retry loop.
-		return rbacAssignResponse{}, http.StatusInternalServerError, err
+		return rbacAssignResponse{}, 0, err
 	}
-	return rbacAssignResponse{
-		UserAccess: rbacAssignUserAccessRef{
-			Name:      created.GetName(),
-			UID:       string(created.GetUID()),
-			Namespace: created.GetNamespace(),
-		},
+	resp := rbacAssignResponse{
+		UserAccess:      rbacAssignUserAccessRef{Name: name},
 		TierClusterRole: tierClusterRolePrefix + wantTier,
 		Applied:         "created",
-	}, http.StatusCreated, nil
-}
-
-// rbacAssignUpdateTier patches the tier label + spec.tierRoleRef on an
-// existing UserAccess CR. Preserves resourceVersion so concurrent edits
-// surface as a 409 — the caller retries via the find-or-create loop.
-func rbacAssignUpdateTier(
-	ctx context.Context,
-	client dynamic.Interface,
-	current *unstructured.Unstructured,
-	wantTier string,
-) (*unstructured.Unstructured, error) {
-	desired := current.DeepCopy()
-	labels := desired.GetLabels()
-	if labels == nil {
-		labels = map[string]string{}
+		outcome:         out,
 	}
-	labels[labelTier] = wantTier
-	desired.SetLabels(labels)
-	_ = unstructured.SetNestedField(
-		desired.Object,
-		tierClusterRolePrefix+wantTier,
-		"spec", "tierRoleRef",
-	)
-	// UserAccess is CLUSTER-scoped (Refs #4773) — Update routes to the
-	// cluster REST path. The CR carries no namespace.
-	return client.Resource(UserAccessGVR()).Update(ctx, desired, metav1.UpdateOptions{})
+	return resp.applied(d), http.StatusCreated, nil
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
 
-// rbacAssignFindMatch scans the candidate list for a UserAccess CR
-// whose keycloak-subject + scope set matches the request. The scope
-// match is exact-set-equality (sorted by key+value before compare).
-// Returns nil if no candidate matches.
+// rbacAssignFindMatch scans the candidate list for a grant of
+// catalyst-api (intent.APIGrant: never the organization-controller's or
+// a chart's, which catalyst-api does not change) whose keycloak-subject
+// + scope set matches the request. The scope match is exact-set-equality
+// (sorted by key+value before compare). Returns nil if none matches.
 func rbacAssignFindMatch(
 	items []unstructured.Unstructured,
 	keycloakSubject string,
@@ -913,7 +871,7 @@ func rbacAssignFindMatch(
 		// spec.user; we check both keycloakSubject and keycloakGroups
 		// (a future enhancement; today only subject-based grants flow
 		// through /rbac/assign).
-		if rbacAssignReadKeycloakSubject(item) != keycloakSubject {
+		if !intent.APIGrant(item) || rbacAssignReadKeycloakSubject(item) != keycloakSubject {
 			continue
 		}
 		// Match scope set.
@@ -1082,13 +1040,18 @@ func fnv32a(s string) uint32 {
 // `sovereign-<sovereignRef>` to the live target). Mirrors the slug
 // normalization applied to user-authored UserAccess CRs.
 func rbacAssignSovereignRef(dep *Deployment) string {
+	return rbacAssignSlug(deploymentFQDN(dep))
+}
+
+// deploymentFQDN is the Sovereign FQDN of dep: its result's, else its request's.
+func deploymentFQDN(dep *Deployment) string {
 	if dep == nil {
 		return ""
 	}
 	if dep.Result != nil && strings.TrimSpace(dep.Result.SovereignFQDN) != "" {
-		return rbacAssignSlug(dep.Result.SovereignFQDN)
+		return strings.TrimSpace(dep.Result.SovereignFQDN)
 	}
-	return rbacAssignSlug(dep.Request.SovereignFQDN)
+	return strings.TrimSpace(dep.Request.SovereignFQDN)
 }
 
 // rbacAssignSlug reduces a FQDN like "omantel.omani.works" to the

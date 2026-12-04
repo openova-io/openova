@@ -4,17 +4,18 @@
 // Test strategy mirrors user_access_test.go: a fake dynamic client
 // seeded with the UserAccess GVR's list-kind, an installed Deployment
 // with a temp-file kubeconfig path so sovereignDynamicClient resolves,
+// an accessSim that plays Flux for the committed grant files (CTL-210),
 // and a per-test chi router that registers only the endpoint under
 // test.
 //
 // Three find-or-create paths exercised:
-//   - created  (no match exists; new CR posted)
+//   - created  (no match exists; a new grant's file committed)
 //   - no-op    (match exists with the same tier; idempotent re-assign)
 //   - updated  (match exists with a different tier; tier rotated)
 //
-// Plus the race-tolerant 409 retry: a fake reactor that returns
-// AlreadyExists on the first Create call and succeeds on the second
-// (after a fresh List discovers the racing CR).
+// Plus the race-tolerant 409 retry: a concurrent creator commits the
+// same grant's file after the first list; the create is refused and a
+// fresh list discovers the racing grant.
 package handler
 
 import (
@@ -26,12 +27,13 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 func registerRBACAssignRoute(r chi.Router, h *Handler) {
@@ -43,16 +45,13 @@ func registerRBACAccessMatrixRoute(r chi.Router, h *Handler) {
 }
 
 // rbacUserAccessFromAssign composes a UserAccess CR shaped the way
-// HandleRBACAssign emits it — tier label, tierRoleRef, scopes[].
-// Stamps rbacAssignNamespace on the CR to match the on-cluster shape
-// (UserAccess is a namespaced Crossplane Claim per
-// platform/crossplane-claims/chart/templates/xrds/useraccess.yaml).
+// HandleRBACAssign emits it — tier label, tierRoleRef, scopes[];
+// cluster-scoped, so it carries no namespace (Refs #4773).
 func rbacUserAccessFromAssign(name, subject, tier string, scopes []rbacAssignScopeBody) *unstructured.Unstructured {
 	u := &unstructured.Unstructured{}
 	u.SetAPIVersion("access.openova.io/v1alpha1")
 	u.SetKind("UserAccess")
 	u.SetName(name)
-	u.SetNamespace(rbacAssignNamespace)
 	u.SetLabels(map[string]string{
 		labelTier:                        tier,
 		"catalyst.openova.io/managed-by": "rbac-assign",
@@ -87,6 +86,7 @@ func TestHandleRBACAssign_CreatesNewWhenNoMatch(t *testing.T) {
 	factory, client := fakeUserAccessDynamicFactory()
 	h.dynamicFactory = factory
 	dep := installUserAccessDeployment(t, h, "dep-rbac-create")
+	sim := wireAccessSim(t, h, func() dynamic.Interface { return client })
 
 	body := rbacAssignRequest{
 		User: rbacAssignUserBody{KeycloakSubject: "alice"},
@@ -111,11 +111,12 @@ func TestHandleRBACAssign_CreatesNewWhenNoMatch(t *testing.T) {
 	if resp.TierClusterRole != "openova:tier-developer" {
 		t.Fatalf("tierClusterRole: got %q", resp.TierClusterRole)
 	}
-	// Verify the CR was actually created with the right shape.
-	// Read via rbacAssignNamespace — the Create path now stamps
-	// catalyst-system on the CR (TBD-C6-006-followup fix). Reading
-	// with the wrong namespace returns NotFound on a real apiserver.
-	got, err := client.Resource(UserAccessGVR()).Namespace(rbacAssignNamespace).Get(
+	// The route committed the grant's file and nothing else; Flux (the
+	// test's accessSim) applied it with the right shape.
+	if rec.Header().Get("Catalyst-Change-Id") == "" || sim.fileOf(t, resp.UserAccess.Name) == nil {
+		t.Fatalf("the create committed no file: change %q", rec.Header().Get("Catalyst-Change-Id"))
+	}
+	got, err := client.Resource(UserAccessGVR()).Get(
 		context.Background(), resp.UserAccess.Name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("get: %v", err)
@@ -179,6 +180,7 @@ func TestHandleRBACAssign_UpdatesTierOnSameScope(t *testing.T) {
 	factory, client := fakeUserAccessDynamicFactory(existing)
 	h.dynamicFactory = factory
 	dep := installUserAccessDeployment(t, h, "dep-rbac-update")
+	sim := wireAccessSim(t, h, func() dynamic.Interface { return client })
 
 	body := rbacAssignRequest{
 		User:  rbacAssignUserBody{KeycloakSubject: "alice"},
@@ -200,9 +202,12 @@ func TestHandleRBACAssign_UpdatesTierOnSameScope(t *testing.T) {
 	if resp.TierClusterRole != "openova:tier-admin" {
 		t.Fatalf("tierClusterRole: got %q", resp.TierClusterRole)
 	}
-	// Verify the CR was actually mutated. Read from the canonical
-	// namespace (TBD-C6-006-followup: UserAccess is namespaced).
-	got, err := client.Resource(UserAccessGVR()).Namespace(rbacAssignNamespace).Get(
+	// The tier is committed to the grant's file, which the seeded grant
+	// got by adoption, and Flux (accessSim) applied it.
+	if file := sim.fileOf(t, existing.GetName()); file == nil || file.GetLabels()[labelTier] != "admin" {
+		t.Fatalf("the grant's file after the update: %v", file)
+	}
+	got, err := client.Resource(UserAccessGVR()).Get(
 		context.Background(), existing.GetName(), metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("get after update: %v", err)
@@ -219,14 +224,20 @@ func TestHandleRBACAssign_UpdatesTierOnSameScope(t *testing.T) {
 // ── A1: race-tolerant 409 retry ───────────────────────────────────────
 
 // TestHandleRBACAssign_RetriesOn409 — a concurrent creator wins the
-// race for a fresh (subject, scope) tuple. The first Create call from
-// HandleRBACAssign returns AlreadyExists; the loop re-lists, finds the
-// racing CR, and converges to a no-op (since the tier matches).
+// race for a fresh (subject, scope) tuple: it commits the same grant's
+// file after the route's first list. The route's create finds the file
+// (a conflict, nothing committed); the loop re-lists, finds the racing
+// grant once Flux applied it, and converges to a no-op (the tier
+// matches).
 func TestHandleRBACAssign_RetriesOn409(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, client := fakeUserAccessDynamicFactory()
 	h.dynamicFactory = factory
 	dep := installUserAccessDeployment(t, h, "dep-rbac-409")
+	sim := wireAccessSim(t, h, func() dynamic.Interface { return client })
+	if _, err := sim.deps(context.Background()); err != nil { // the adoption at start: nothing to adopt
+		t.Fatal(err)
+	}
 
 	scopes := []rbacAssignScopeBody{
 		{Key: "openova.io/application", Value: "wordpress"},
@@ -234,50 +245,17 @@ func TestHandleRBACAssign_RetriesOn409(t *testing.T) {
 	existingName := rbacAssignName("alice", "", normalizeScopeSlice(scopes))
 
 	var listCount atomic.Int32
-	// Reactor: on the FIRST Create call, simulate a racing creator by
-	// (a) inserting the CR into the tracker via a side channel, and
-	// (b) returning AlreadyExists. Subsequent List calls will see it.
-	dynamicClient := client
-	dynamicClient.PrependReactor("create", "useraccesses", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		ca, ok := a.(clienttesting.CreateAction)
-		if !ok {
-			return false, nil, nil
-		}
-		// Only intercept the very first create; subsequent calls fall
-		// through to the default handler (so the test doesn't infinite-
-		// loop if the retry decides to create anew).
-		if listCount.Load() == 1 { // listCount==1 means: we've seen one List but not yet a successful Create
-			// Simulate the racing creator landing the same CR.
-			racing := rbacUserAccessFromAssign(existingName, "alice", "admin", scopes)
-			racing.SetUID("racing-uid")
-			racing.SetResourceVersion("1")
-			_ = ca // unused
-			// Return AlreadyExists — the next list will surface the
-			// same name via the seed.
-			return true, nil, apierrors.NewAlreadyExists(
-				schema.GroupResource{Group: userAccessGroup, Resource: userAccessResource},
-				existingName)
-		}
-		return false, nil, nil
-	})
-	// Track List calls so the create reactor knows which try is which.
-	dynamicClient.PrependReactor("list", "useraccesses", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		c := listCount.Add(1)
-		if c == 2 {
-			// On the second list (after the first Create returned 409),
-			// inject the racing CR via the tracker so the matcher finds
-			// it. We do this by side-effecting the tracker directly.
-			// Seed with the canonical namespace so the subsequent
-			// rbacAssignCreate sees AlreadyExists on its tracker.Create
-			// (Tracker.Create's last arg is the namespace it routes the
-			// stored object into). Refs TBD-C6-006-followup.
-			_ = client.Tracker().Create(
-				schema.GroupVersionResource{
-					Group: userAccessGroup, Version: userAccessVersion, Resource: userAccessResource,
-				},
-				rbacUserAccessFromAssign(existingName, "alice", "admin", scopes),
-				rbacAssignNamespace,
-			)
+	client.PrependReactor("list", "useraccesses", func(clienttesting.Action) (bool, runtime.Object, error) {
+		racing := rbacUserAccessFromAssign(existingName, "alice", "admin", scopes)
+		switch listCount.Add(1) {
+		case 1: // the racing creator commits the same grant's file
+			b, err := intent.Serialize(racing)
+			if err != nil {
+				return true, nil, err
+			}
+			sim.Put(intent.OfferRepo, intent.AccessPath("omantel.omani.works", existingName), b)
+		case 2: // and Flux applies it
+			_ = client.Tracker().Create(UserAccessGVR(), racing, "")
 		}
 		return false, nil, nil
 	})
@@ -296,8 +274,9 @@ func TestHandleRBACAssign_RetriesOn409(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Applied != "no-op" {
-		t.Fatalf("applied: got %q want no-op (after retry); body=%s", resp.Applied, rec.Body.String())
+	if resp.Applied != "no-op" || listCount.Load() != 2 || len(sim.Commits()) != 0 {
+		t.Fatalf("applied %q after %d lists and %d commits; want no-op after 2 lists and none; body=%s",
+			resp.Applied, listCount.Load(), len(sim.Commits()), rec.Body.String())
 	}
 }
 
@@ -605,31 +584,17 @@ func TestHandleRBACAssign_RejectsUnknownTierWith400(t *testing.T) {
 }
 
 // TestHandleRBACAssign_CreateIsClusterScoped pins the cluster-scoped
-// Create for UserAccess (Refs #4773). UserAccess is a plain CLUSTER-scoped
-// CRD — the Create must route to the cluster REST path (empty action
-// namespace) and the object must carry NO metadata.namespace, so the
-// useraccess-controller can own its cross-namespace RoleBindings +
-// ClusterRoleBindings via ownerRefs. This test asserts both are empty on
-// the wire — the inverse of the old namespaced-Claim assertion.
+// grant for UserAccess (Refs #4773). UserAccess is a plain CLUSTER-scoped
+// CRD — the committed file must carry NO metadata.namespace, so that Flux
+// applies it cluster-scoped and the useraccess-controller can own its
+// cross-namespace RoleBindings + ClusterRoleBindings via ownerRefs; and
+// the file lies at clusters/<fqdn>/intent/access/<name>.yaml.
 func TestHandleRBACAssign_CreateIsClusterScoped(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	factory, client := fakeUserAccessDynamicFactory()
 	h.dynamicFactory = factory
 	dep := installUserAccessDeployment(t, h, "dep-rbac-ns-stamp")
-
-	var createdNs atomic.Value // string
-	var objNs atomic.Value     // string
-	client.PrependReactor("create", "useraccesses", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		ca, ok := a.(clienttesting.CreateAction)
-		if !ok {
-			return false, nil, nil
-		}
-		createdNs.Store(ca.GetNamespace())
-		if u, ok := ca.GetObject().(*unstructured.Unstructured); ok {
-			objNs.Store(u.GetNamespace())
-		}
-		return false, nil, nil
-	})
+	sim := wireAccessSim(t, h, func() dynamic.Interface { return client })
 
 	body := rbacAssignRequest{
 		User: rbacAssignUserBody{KeycloakSubject: "alice-ns-stamp"},
@@ -643,14 +608,71 @@ func TestHandleRBACAssign_CreateIsClusterScoped(t *testing.T) {
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("status: got %d want 201; body=%s", rec.Code, rec.Body.String())
 	}
-	if got := createdNs.Load(); got != "" {
-		t.Errorf("Create action namespace: got %q want \"\" (UserAccess is cluster-scoped — Create must route to the cluster REST path, Refs #4773)", got)
+	name := rbacAssignName("alice-ns-stamp", "", normalizeScopeSlice(body.Scope))
+	commits := sim.Commits()
+	want := "clusters/omantel.omani.works/intent/access/" + name + ".yaml"
+	if len(commits) != 1 || len(commits[0].Paths) != 1 || commits[0].Paths[0] != want {
+		t.Fatalf("commits = %+v; want one of %s", commits, want)
 	}
-	if got := objNs.Load(); got != "" {
-		t.Errorf("object metadata.namespace: got %q want \"\" (cluster-scoped CR carries no namespace)", got)
+	file := sim.fileOf(t, name)
+	if file == nil {
+		t.Fatalf("no file at %s", want)
 	}
-	if rbacAssignNamespace != "" {
-		t.Fatal("rbacAssignNamespace must be empty — UserAccess is a cluster-scoped CRD (Refs #4773)")
+	if _, has, _ := unstructured.NestedFieldNoCopy(file.Object, "metadata", "namespace"); has {
+		t.Errorf("the file carries metadata.namespace %q; a cluster-scoped grant carries none (Refs #4773)", file.GetNamespace())
+	}
+}
+
+// A create or a tier change that Flux has not applied within the sync wait
+// answers 202 with the change and the grant as its one target.
+func TestHandleRBACAssign_Answers202WhenNotApplied(t *testing.T) {
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	factory, client := fakeUserAccessDynamicFactory(rbacUserAccessFromAssign(rbacAssignName("bob", "", nil), "bob", "viewer", nil))
+	h.dynamicFactory = factory
+	dep := installUserAccessDeployment(t, h, "dep-rbac-202")
+	sim := wireAccessSim(t, h, func() dynamic.Interface { return client })
+	if _, err := sim.deps(context.Background()); err != nil { // the adoption of bob's grant, applied
+		t.Fatal(err)
+	}
+	sim.off = true
+	for i, subject := range []string{"alice", "bob"} {
+		body := rbacAssignRequest{User: rbacAssignUserBody{KeycloakSubject: subject}, Tier: "admin"}
+		rec := callUserAccess(t, h, http.MethodPost, "/api/v1/sovereigns/"+dep.ID+"/rbac/assign", body, registerRBACAssignRoute)
+		var b struct {
+			ChangeID string `json:"changeId"`
+			Targets  []struct{ Name string }
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &b)
+		name := rbacAssignName(subject, "", nil)
+		file := sim.fileOf(t, name)
+		if rec.Code != http.StatusAccepted || b.ChangeID == "" || b.ChangeID != rec.Header().Get("Catalyst-Change-Id") || len(b.Targets) != 1 || b.Targets[0].Name != name ||
+			len(sim.Commits()) != i+2 || file == nil || file.GetLabels()[labelTier] != "admin" {
+			t.Fatalf("%s's grant not applied: %d %s, %d commits; want 202 with the change of its file", subject, rec.Code, rec.Body.String(), len(sim.Commits()))
+		}
+	}
+}
+
+// The find of /rbac/assign passes over a grant of another component (the
+// organization-controller's, with an owner reference) for the same subject
+// and scopes: the route commits a grant of its own and leaves that one alone.
+func TestHandleRBACAssign_LeavesAnotherComponentsGrantAlone(t *testing.T) {
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	owned := rbacUserAccessFromAssign("acme-alice", "alice", "viewer", nil)
+	owned.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: "acme", UID: "u1"}})
+	factory, client := fakeUserAccessDynamicFactory(owned)
+	h.dynamicFactory = factory
+	dep := installUserAccessDeployment(t, h, "dep-rbac-other-component")
+	sim := wireAccessSim(t, h, func() dynamic.Interface { return client })
+	body := rbacAssignRequest{User: rbacAssignUserBody{KeycloakSubject: "alice"}, Tier: "admin"}
+	rec := callUserAccess(t, h, http.MethodPost, "/api/v1/sovereigns/"+dep.ID+"/rbac/assign", body, registerRBACAssignRoute)
+	var resp rbacAssignResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+	if rec.Code != http.StatusCreated || resp.Applied != "created" || resp.UserAccess.Name != rbacAssignName("alice", "", nil) {
+		t.Fatalf("status %d, body %s; want 201 with a grant of catalyst-api", rec.Code, rec.Body.String())
+	}
+	got, err := client.Resource(UserAccessGVR()).Get(context.Background(), "acme-alice", metav1.GetOptions{})
+	if err != nil || got.GetLabels()[labelTier] != "viewer" || sim.fileOf(t, "acme-alice") != nil {
+		t.Fatalf("the organization-controller's grant was changed: %v, %v", got, err)
 	}
 }
 

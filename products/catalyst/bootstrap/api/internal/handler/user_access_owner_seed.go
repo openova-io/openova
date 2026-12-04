@@ -1,5 +1,5 @@
-// user_access_owner_seed.go — auto-seed owner UserAccess CR on chroot
-// at handover (DoD gate D21).
+// user_access_owner_seed.go — auto-seed the owner's UserAccess grant on
+// chroot at handover (DoD gate D21).
 //
 // D21 (docs/SOVEREIGN-MULTI-REGION-DOD.md):
 //
@@ -9,59 +9,57 @@
 // Verified on t132 (2026-05-16) that a fresh Sovereign returns
 // `{"items":[]}` from /admin/user-access — Keycloak group membership in
 // `sovereign-admins` is established by the handover flow, but no
-// UserAccess CR exists for the operator, so the /users page is empty.
+// UserAccess grant exists for the operator, so the /users page is empty.
 //
-// This helper closes the gap: after auth_handover.go's
-// `keycloak.EnsureUser` succeeds, it upserts a UserAccess CR that the
-// existing useraccess Composition (issue #322) reconciles into per-app
-// RoleBindings on the Sovereign cluster, so the operator surfaces in
-// /users as the canonical owner-tier identity.
+// This helper closes the gap: after the handover, and at catalyst-api's
+// start (cmd/api runBakeTimeOwnerSeed), it commits the owner's grant
+// clusters/<fqdn>/intent/access/<name>.yaml (package intent, CTL-210).
+// Flux applies it and the useraccess-controller binds it, so the
+// operator surfaces in /users as the canonical owner-tier identity.
 //
 // # Architect-first
 //
-// The CR shape mirrors `userAccessToUnstructured` in user_access.go
-// verbatim — same group/version/kind, same `spec.user`,
-// `spec.sovereignRef`, `spec.applications` keys, same dynamic-client
-// seam used by `CreateUserAccess`. The CR's owner-tier hint is stamped
-// via `catalyst.openova.io/user-email` annotation, matching the read
+// The grant's shape mirrors `userAccessToUnstructured` in user_access.go
+// — same group/version/kind, same `spec.user`, `spec.sovereignRef` keys,
+// committed through the same intent.CreateAccess as `CreateUserAccess`.
+// The grant's owner-tier hint is stamped via the
+// `catalyst.openova.io/user-email` annotation, matching the read
 // pattern at rbac_matrix.go:309-315 (rbacAssignReadEmailHint).
 //
 // # Tier mapping
 //
 // The 5-tier RBAC model (rbac_matrix.go:282 canonicalTierOrder) places
-// `owner` at level 50, but the UserAccess CRD's per-application grant
-// (user_access.go:86-90 userAccessRoles) only accepts admin|editor|viewer.
-// The same lossy mapping `userAccessTierToRole("owner") → "admin"`
-// (user_access.go:379-387) is used here for the wildcard "*" app entry.
-// The /rbac/assign path remains the canonical way to bind the owner
-// tier ClusterRole directly; this helper is just enough to make the
-// operator visible in /users on first handover.
+// `owner` at level 50; the grant binds the owner-tier ClusterRole
+// through spec.tierRoleRef (see buildOwnerUserAccessUnstructured).
+// The /rbac/assign path remains the canonical way to bind a tier; this
+// helper is just enough to make the operator visible in /users on first
+// handover.
 //
 // # Idempotency
 //
 // Multiple handovers of the same operator (e.g. re-handover after a
-// browser session expires) MUST NOT error. AlreadyExists on Create is
-// folded to a nil return. The helper is safe to call on every handover.
+// browser session expires) MUST NOT error. A grant of that name that
+// has its file, or runs, is folded to a nil return: the helper is safe
+// to call on every handover and at every start.
 //
 // # Best-effort
 //
-// If the UserAccess CRD is not installed yet (the access.openova.io
-// chart may roll later than catalyst-api), or the dynamic client is
-// unavailable for any other reason, the helper returns an error. The
-// caller (auth_handover.go) MUST log and continue — the operator's
-// session is more important than this CR, and D21 will be satisfied on
-// the next handover after the CRD rolls.
+// If the access routes' dependencies are not ready (the informer cache
+// has not synced, Git is unreachable), the helper returns the error.
+// The caller MUST log and continue — the operator's session is more
+// important than this grant, and D21 is satisfied on the next try.
 package handler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // userAccessOwnerEmailAnnotation is the canonical key the rbac_matrix
@@ -70,25 +68,20 @@ import (
 const userAccessOwnerEmailAnnotation = "catalyst.openova.io/user-email"
 
 // userAccessOwnerNamePrefix is the deterministic name prefix for the
-// auto-seeded owner CR. The full name is
+// auto-seeded owner grant. The full name is
 // `useraccess-owner-<sanitized-email>` truncated to RFC 1123's 63-char
-// limit (the apiserver rejects longer names with a 422).
+// limit.
 const userAccessOwnerNamePrefix = "useraccess-owner-"
 
-// userAccessOwnerNamespace — EMPTY. useraccesses.access.openova.io is a
-// plain CLUSTER-scoped CRD (Refs #4773). The owner CR carries no
-// namespace; SetNamespace("") removes the field and the Create routes to
-// the cluster REST path. Cluster scope is REQUIRED here: the owner CR
-// grants openova:tier-owner with empty scopes → the useraccess-controller
-// emits a cluster-scoped ClusterRoleBinding, which only a cluster-scoped
-// owner may own via an ownerRef.
-const userAccessOwnerNamespace = ""
-
-// EnsureOwnerUserAccess creates an owner-tier UserAccess CR for the
-// operator who just completed PIN-login + handover, if one does not
-// already exist. Idempotent: AlreadyExists is folded to a nil return.
+// EnsureOwnerUserAccess commits an owner-tier UserAccess grant for the
+// operator who completed PIN-login + handover, if none exists yet.
+// deps gives the access routes' dependencies (intent.AccessReady); the
+// grant is committed for sovereignFQDN, which must be the Sovereign
+// this catalyst-api commits for. Idempotent: a grant of that name with
+// a file, or running, is a nil return.
 //
-// The CR shape:
+// The grant (cluster-scoped, Refs #4773, so that the owner-tier
+// ClusterRoleBinding the controller emits can be owned by it):
 //
 //	apiVersion: access.openova.io/v1alpha1
 //	kind: UserAccess
@@ -100,42 +93,28 @@ const userAccessOwnerNamespace = ""
 //	  user:
 //	    keycloakSubject: <email>        # realm uses email-as-username
 //	  sovereignRef: <fqdn-first-label>  # rbacAssignSlug-equivalent
-//	  applications:
-//	    - app: "*"                      # wildcard: every Application
-//	      role: admin                   # owner → admin per tierToRole
-//
-// sovereignRef is derived from sovereignFQDN's first DNS label, matching
-// rbacAssignSlug at rbac_assign.go:986-995 so the same provider-kubernetes
-// ProviderConfig (`sovereign-<slug>`) resolves the Claim.
+//	  tierRoleRef: openova:tier-owner
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md #10 (credential hygiene) the
 // operator's email is logged at Info, never the JWT contents.
-func EnsureOwnerUserAccess(ctx context.Context, client dynamic.Interface, email, sovereignFQDN string) error {
+func EnsureOwnerUserAccess(ctx context.Context, deps func(context.Context) (intent.Deps, error), email, sovereignFQDN string) error {
 	email = strings.TrimSpace(email)
 	if email == "" {
 		return fmt.Errorf("EnsureOwnerUserAccess: email is required")
 	}
-	if client == nil {
-		return fmt.Errorf("EnsureOwnerUserAccess: dynamic client is nil")
-	}
-
-	name := ownerUserAccessName(email)
-	sovRef := rbacAssignSlug(sovereignFQDN)
-
-	obj := buildOwnerUserAccessUnstructured(name, email, sovRef)
-	// UserAccess is CLUSTER-scoped (Refs #4773): userAccessOwnerNamespace
-	// is "" so this removes any namespace field and the Create routes to
-	// the cluster REST path — required so the owner-tier ClusterRoleBinding
-	// the controller emits can be owned by this CR via an ownerRef.
-	obj.SetNamespace(userAccessOwnerNamespace)
-	_, err := client.Resource(UserAccessGVR()).
-		Create(ctx, obj, metav1.CreateOptions{})
+	d, err := intent.AccessReady(ctx, deps, sovereignFQDN)
 	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			// Re-handover for the same operator: nothing to do.
-			return nil
-		}
-		return fmt.Errorf("create owner UserAccess %q: %w", name, err)
+		return fmt.Errorf("EnsureOwnerUserAccess: %w", err)
+	}
+	name := ownerUserAccessName(email)
+	obj := buildOwnerUserAccessUnstructured(name, email, rbacAssignSlug(sovereignFQDN))
+	_, err = intent.CreateAccess(ctx, d, obj, gitwrite.Identity{}, gitwrite.ViaController)
+	if gitwrite.IsConflict(err) || errors.Is(err, intent.ErrAccessExists) {
+		// Re-handover for the same operator: nothing to do.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("commit owner UserAccess %q: %w", name, err)
 	}
 	return nil
 }
@@ -170,9 +149,9 @@ func ownerUserAccessName(email string) string {
 	return full
 }
 
-// buildOwnerUserAccessUnstructured composes the dynamic-client payload
-// for the owner CR. Shape mirrors userAccessToUnstructured exactly so
-// the existing Composition (issue #322) reconciles it without surprise.
+// buildOwnerUserAccessUnstructured composes the owner's grant as it is
+// committed. Shape mirrors userAccessToUnstructured so the
+// useraccess-controller reconciles it without surprise.
 func buildOwnerUserAccessUnstructured(name, email, sovereignRef string) *unstructured.Unstructured {
 	obj := &unstructured.Unstructured{}
 	obj.SetAPIVersion(userAccessGroup + "/" + userAccessVersion)

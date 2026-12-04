@@ -1,12 +1,13 @@
 // main_test.go — coverage for the bake-time owner UserAccess seed
-// goroutine wired into main() (TBD-A34 / issue #1891). The goroutine
-// converges D21 (owner UserAccess CR) at catalyst-api boot WITHOUT
-// requiring an operator PIN-login + /auth/handover.
+// (TBD-A34 / issue #1891) that setK8sCache starts. The seed converges
+// D21 (the owner's grant) at catalyst-api boot WITHOUT requiring an
+// operator PIN-login + /auth/handover, by committing the grant's file
+// through the access routes' dependencies (CTL-210).
 //
-// The runBakeTimeOwnerSeed function is exercised directly here — the
-// goroutine wrapper in main() is just `go runBakeTimeOwnerSeed(...)`
-// so a synchronous unit test against the function covers the same
-// code path without the goroutine-scheduling surface.
+// runBakeTimeOwnerSeed is exercised directly here — the call in
+// setK8sCache is just `go runBakeTimeOwnerSeed(...)`, so a synchronous
+// unit test against the function covers the same code path without the
+// goroutine-scheduling surface.
 package main
 
 import (
@@ -16,14 +17,12 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clientgofeatures "k8s.io/client-go/features"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 )
 
 // TestDisableWatchListClient_TurnsGateOff is the #4071 regression guard.
@@ -45,17 +44,19 @@ func TestDisableWatchListClient_TurnsGateOff(t *testing.T) {
 	}
 }
 
-// newBakeTimeSeedFakeClient — mirrors the fake-dynamic-client pattern
-// in handler/user_access_owner_seed_test.go::newOwnerSeedFakeClient
-// (UserAccess GVR + UserAccessList list-kind on a fresh Scheme). Lives
-// here so this _test.go file is self-contained and doesn't depend on
-// any unexported handler-package helpers.
-func newBakeTimeSeedFakeClient(seed ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	scheme := runtime.NewScheme()
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
-		handler.UserAccessGVR(): "UserAccessList",
-	}, seed...)
+// bakeTimeSeedDeps gives the access routes' dependencies over a fake Git
+// and a cache that shows nothing: a commit is not applied within the sync
+// wait, which the seed takes as done (the routes would answer 202).
+func bakeTimeSeedDeps(t *testing.T) (func(context.Context) (intent.Deps, error), *fake.Writer) {
+	t.Helper()
+	w := fake.New()
+	t.Cleanup(w.Close)
+	d := intent.Deps{Git: w, Cache: emptyCache{}, ClusterID: "c1", FQDN: "omantel.omani.works", SyncWait: 10 * time.Millisecond}
+	return func(context.Context) (intent.Deps, error) { return d, nil }, w
 }
+
+// ownerSeedPath is the file of the owner's grant of the tests.
+const ownerSeedPath = "clusters/omantel.omani.works/intent/access/useraccess-owner-emrah-baysal-at-openova-io.yaml"
 
 // captureLogger returns a slog.Logger that writes JSON lines into the
 // returned buffer. Tests assert on the buffer's content to confirm the
@@ -68,49 +69,41 @@ func captureLogger() (*slog.Logger, *bytes.Buffer) {
 
 // TestRunBakeTimeOwnerSeed_SeedsWhenChrootEnvsSet proves the canonical
 // happy path: chroot mode (SOVEREIGN_FQDN set) + OPERATOR_EMAIL set +
-// in-cluster dynamic client present → an owner UserAccess CR is
-// created (cluster-scoped, Refs #4773) within the first attempt.
+// the access dependencies present → the owner's grant is committed as
+// its file within the first attempt.
 func TestRunBakeTimeOwnerSeed_SeedsWhenChrootEnvsSet(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "omantel.omani.works")
 	t.Setenv("OPERATOR_EMAIL", "emrah.baysal@openova.io")
 
-	client := newBakeTimeSeedFakeClient()
+	deps, w := bakeTimeSeedDeps(t)
 	log, buf := captureLogger()
 
-	runBakeTimeOwnerSeed(context.Background(), log, client)
+	runBakeTimeOwnerSeed(context.Background(), log, deps)
 
-	// Assert: a cluster-scoped UserAccess CR exists with the canonical
-	// owner-seed name. We re-use the same lookup path the handler tests
-	// do — the CR shape is covered exhaustively over there; this test
-	// only proves the boot wiring fires.
-	const wantName = "useraccess-owner-emrah-baysal-at-openova-io"
-	got, err := client.Resource(handler.UserAccessGVR()).
-		Get(context.Background(), wantName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatalf("expected owner UserAccess %q after bake-time seed; got err %v", wantName, err)
+	// The grant's shape is covered in the handler tests; this test only
+	// proves the boot wiring commits it.
+	commits := w.Commits()
+	if len(commits) != 1 || len(commits[0].Paths) != 1 || commits[0].Paths[0] != ownerSeedPath {
+		t.Fatalf("commits = %+v; want one of %s", commits, ownerSeedPath)
 	}
-	if got.GetName() != wantName {
-		t.Errorf("CR name: got %q want %q", got.GetName(), wantName)
-	}
-
 	// Log should carry the converged Info line so an operator can
-	// confirm bake-time seeding fired without scraping the CR.
+	// confirm bake-time seeding fired without reading Git.
 	if !strings.Contains(buf.String(), "owner auto-seeded at bake-time") {
 		t.Errorf("expected converged Info log; got %s", buf.String())
 	}
 }
 
-// TestRunBakeTimeOwnerSeed_SkipsOnNilDynamicClient proves the
-// out-of-cluster path (CI / smoke / local dev) is a clean no-op.
-func TestRunBakeTimeOwnerSeed_SkipsOnNilDynamicClient(t *testing.T) {
+// TestRunBakeTimeOwnerSeed_SkipsWithoutDependencies proves the path
+// without an informer cache (CI / smoke / local dev) is a clean no-op.
+func TestRunBakeTimeOwnerSeed_SkipsWithoutDependencies(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "omantel.omani.works")
 	t.Setenv("OPERATOR_EMAIL", "emrah.baysal@openova.io")
 
 	log, buf := captureLogger()
 	runBakeTimeOwnerSeed(context.Background(), log, nil)
 
-	if !strings.Contains(buf.String(), "out-of-cluster") {
-		t.Errorf("expected out-of-cluster skip log; got %s", buf.String())
+	if !strings.Contains(buf.String(), "no informer cache") {
+		t.Errorf("expected no-informer-cache skip log; got %s", buf.String())
 	}
 }
 
@@ -121,21 +114,13 @@ func TestRunBakeTimeOwnerSeed_SkipsOnMotherMode(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "")
 	t.Setenv("OPERATOR_EMAIL", "emrah.baysal@openova.io")
 
-	client := newBakeTimeSeedFakeClient()
+	deps, w := bakeTimeSeedDeps(t)
 	log, buf := captureLogger()
-	runBakeTimeOwnerSeed(context.Background(), log, client)
+	runBakeTimeOwnerSeed(context.Background(), log, deps)
 
-	// No CR should have been created.
-	list, err := client.Resource(handler.UserAccessGVR()).
-		Namespace("").
-		List(context.Background(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatalf("list: %v", err)
+	if n := len(w.Commits()); n != 0 {
+		t.Fatalf("expected no commit in mother mode; got %d", n)
 	}
-	if len(list.Items) != 0 {
-		t.Fatalf("expected 0 CRs in mother mode; got %d", len(list.Items))
-	}
-
 	if !strings.Contains(buf.String(), "SOVEREIGN_FQDN unset") {
 		t.Errorf("expected mother-mode skip log; got %s", buf.String())
 	}
@@ -149,52 +134,39 @@ func TestRunBakeTimeOwnerSeed_SkipsOnEmptyOperatorEmail(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "omantel.omani.works")
 	t.Setenv("OPERATOR_EMAIL", "")
 
-	client := newBakeTimeSeedFakeClient()
+	deps, w := bakeTimeSeedDeps(t)
 	log, buf := captureLogger()
-	runBakeTimeOwnerSeed(context.Background(), log, client)
+	runBakeTimeOwnerSeed(context.Background(), log, deps)
 
-	list, err := client.Resource(handler.UserAccessGVR()).
-		Namespace("").
-		List(context.Background(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatalf("list: %v", err)
+	if n := len(w.Commits()); n != 0 {
+		t.Fatalf("expected no commit when OPERATOR_EMAIL empty; got %d", n)
 	}
-	if len(list.Items) != 0 {
-		t.Fatalf("expected 0 CRs when OPERATOR_EMAIL empty; got %d", len(list.Items))
-	}
-
 	if !strings.Contains(buf.String(), "OPERATOR_EMAIL unset") {
 		t.Errorf("expected OPERATOR_EMAIL-unset skip log; got %s", buf.String())
 	}
 }
 
 // TestRunBakeTimeOwnerSeed_IdempotentReRun proves a second invocation
-// (simulating Pod restart) returns cleanly without error or duplicate
-// CR. Covers the production case where catalyst-api rolls and the
+// (simulating Pod restart) returns cleanly without error or a second
+// commit. Covers the production case where catalyst-api rolls and the
 // goroutine fires a second time over an already-seeded chroot.
 func TestRunBakeTimeOwnerSeed_IdempotentReRun(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "omantel.omani.works")
 	t.Setenv("OPERATOR_EMAIL", "emrah.baysal@openova.io")
 
-	client := newBakeTimeSeedFakeClient()
+	deps, w := bakeTimeSeedDeps(t)
 	logA, _ := captureLogger()
-	runBakeTimeOwnerSeed(context.Background(), logA, client)
+	runBakeTimeOwnerSeed(context.Background(), logA, deps)
 
-	// Second run — must be a no-op (AlreadyExists folded to nil).
+	// Second run — must be a no-op (the grant's file exists).
 	logB, bufB := captureLogger()
-	runBakeTimeOwnerSeed(context.Background(), logB, client)
+	runBakeTimeOwnerSeed(context.Background(), logB, deps)
 
-	list, err := client.Resource(handler.UserAccessGVR()).
-		Namespace("").
-		List(context.Background(), metav1.ListOptions{})
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(list.Items) != 1 {
-		t.Fatalf("expected exactly 1 CR after idempotent re-run; got %d", len(list.Items))
+	if n := len(w.Commits()); n != 1 {
+		t.Fatalf("expected exactly 1 commit after an idempotent re-run; got %d", n)
 	}
 	// Second run still logs the Info converged line (because
-	// EnsureOwnerUserAccess folds AlreadyExists to nil and returns
+	// EnsureOwnerUserAccess folds an existing grant to nil and returns
 	// success — the second goroutine reports it auto-seeded too).
 	if !strings.Contains(bufB.String(), "owner auto-seeded at bake-time") {
 		t.Errorf("expected converged log on second run; got %s", bufB.String())

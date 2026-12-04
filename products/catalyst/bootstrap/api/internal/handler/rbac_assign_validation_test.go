@@ -234,12 +234,31 @@ func TestHandleRBACAssign_WireShape_HappyPath_TC128_TC375(t *testing.T) {
 		t.Errorf("response missing \"assigned\":true literal; body=%s", bodyStr)
 	}
 	// TC-128 must_not_contain ["500", "403"] — neither should appear
-	if strings.Contains(bodyStr, "500") {
+	stable := withoutChangeIdentifiers(t, rec.Body.Bytes())
+	if strings.Contains(stable, "500") {
 		t.Errorf("happy path body must not contain '500'; body=%s", bodyStr)
 	}
-	if strings.Contains(bodyStr, "403") {
+	if strings.Contains(stable, "403") {
 		t.Errorf("happy path body must not contain '403'; body=%s", bodyStr)
 	}
+}
+
+// withoutChangeIdentifiers is the JSON body without the identifier and the
+// commit SHA of the change, which the answer of a committed grant carries
+// (CTL-210): both are random, and a hex SHA holds "403" or "500" by chance.
+func withoutChangeIdentifiers(t *testing.T, body []byte) string {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		t.Fatalf("decode body: %v; body=%s", err, body)
+	}
+	delete(m, "changeId")
+	delete(m, "commit")
+	b, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 // TestHandleRBACAssign_WireShape_BadEmailFormat_TC167 — TC-167:
@@ -371,7 +390,7 @@ func TestHandleRBACAssign_WireShape_AdminCanGrant_TC165(t *testing.T) {
 	if !strings.Contains(bodyStr, "applied") {
 		t.Errorf("response missing 'applied' literal; body=%s", bodyStr)
 	}
-	if strings.Contains(bodyStr, "403") {
+	if strings.Contains(withoutChangeIdentifiers(t, rec.Body.Bytes()), "403") {
 		t.Errorf("admin-ok body must not contain '403'; body=%s", bodyStr)
 	}
 }
