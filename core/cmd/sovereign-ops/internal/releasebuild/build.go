@@ -128,12 +128,14 @@ type chartJob struct {
 	slots []*slot
 }
 
-func build(ctx context.Context, in input, d deps) ([]string, error) {
+// readValueSets reads each value set of tree; the first must set every key
+// of registryKeys.
+func readValueSets(tree string, valueSets []string) ([]map[string]string, error) {
 	var sets []map[string]string
-	for _, s := range in.valueSets {
+	for _, s := range valueSets {
 		vars := map[string]string{}
 		for _, f := range strings.Split(s, "+") {
-			b, err := os.ReadFile(filepath.Join(in.tree, filepath.FromSlash(f))) // #nosec G304 -- a value file of the commit
+			b, err := os.ReadFile(filepath.Join(tree, filepath.FromSlash(f))) // #nosec G304 -- a value file of the commit
 			if err == nil {
 				err = parseVars(f, b, vars)
 			}
@@ -143,12 +145,27 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		sets = append(sets, vars)
 	}
-	v := sets[0]
 	for _, k := range registryKeys {
-		if v[k] == "" {
-			return nil, fmt.Errorf("the value set %s does not set %s", in.valueSets[0], k)
+		if sets[0][k] == "" {
+			return nil, fmt.Errorf("the value set %s does not set %s", valueSets[0], k)
 		}
 	}
+	return sets, nil
+}
+
+// xpkgPathOf maps a Crossplane package to its path in the release.
+func xpkgPathOf(v map[string]string) func(ref) (string, error) {
+	return func(r ref) (string, error) {
+		return v["REGISTRY_PATH_XPKG"] + "/" + strings.TrimPrefix(r.Repo, v["REGISTRY_PATH_XPKG"]+"/"), nil
+	}
+}
+
+func build(ctx context.Context, in input, d deps) ([]string, error) {
+	sets, err := readValueSets(in.tree, in.valueSets)
+	if err != nil {
+		return nil, err
+	}
+	v := sets[0]
 	k8sMin := strings.SplitN(v["K3S_VERSION"], "+", 2)[0]
 	k8sMax := k8sMin
 	if p := strings.Split(k8sMin, "."); len(p) == 3 {
@@ -210,11 +227,8 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 		}
 		images = append(images, found...)
 	}
-	xpkgPath := func(r ref) (string, error) {
-		return v["REGISTRY_PATH_XPKG"] + "/" + strings.TrimPrefix(r.Repo, v["REGISTRY_PATH_XPKG"]+"/"), nil
-	}
 	arts, problems = resolveAll(ctx, d, images, m.path, release.KindImage, arts, problems)
-	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPath, release.KindXpkg, arts, problems)
+	arts, problems = resolveAll(ctx, d, kit.xpkgs, xpkgPathOf(v), release.KindXpkg, arts, problems)
 	if len(problems) > 0 {
 		sort.Strings(problems)
 		return nil, fmt.Errorf("%d references cannot be resolved to a digest:\n  %s", len(problems), strings.Join(problems, "\n  "))
@@ -323,11 +337,8 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 			continue
 		}
 		seen[f.value] = true
-		r, err := parseRef(f.value)
-		var p, digest string
-		if err == nil {
-			p, err = pathOf(r)
-		}
+		r, p, err := place(f.value, pathOf)
+		var digest string
 		if err == nil {
 			digest, err = d.resolve(ctx, r)
 		}
@@ -342,6 +353,17 @@ func resolveAll(ctx context.Context, d deps, list []found, pathOf func(ref) (str
 		arts = append(arts, a)
 	}
 	return arts, problems
+}
+
+// place parses one reference and maps it to its path in the release: what
+// the build does with a reference before it asks a registry.
+func place(s string, pathOf func(ref) (string, error)) (ref, string, error) {
+	r, err := parseRef(s)
+	if err != nil {
+		return r, "", err
+	}
+	p, err := pathOf(r)
+	return r, p, err
 }
 
 // dedupe merges the artifacts with one path and digest; their tags join.

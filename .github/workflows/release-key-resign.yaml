@@ -1,0 +1,147 @@
+# release-key-resign.yaml - sign with the release key every chart and image under
+# ghcr.io/openova-io that a release of main lists, and verify each (FND-065): a build signs
+# only what it builds. A rotation runs it after the two secrets changed (docs/RUNBOOKS.md
+# 2.16). By hand, on main only. Every refusal is tools/guards/cmd/release-key-resign, whose
+# tests (also of this wiring) are a step of tree-guards; this file only calls it.
+#   list    refuses a ref that is not main, builds the bill of materials of this commit
+#           (scripts/release-tool, version 0.0.0-resign on channel edge, which no release
+#           takes; published nowhere) and keeps one row per address, at most 256.
+#   sign    one leg per row through .github/actions/sign-and-attest; a chart's leg pulls the
+#           chart and refuses a digest that is not the listed one. At most 8 legs at once
+#           (20 runner places in the organization); fail-fast off.
+#   verify  after every leg, also a failed one: prints "verified N of N" or fails.
+name: release-key-resign
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-key-resign
+  cancel-in-progress: false
+
+jobs:
+  list:
+    name: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+      - name: Refuse a run that is not on main
+        run: cd tools/guards && go run ./cmd/release-key-resign on-main -ref "$GITHUB_REF"
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build the bill of materials of this commit (published nowhere)
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          (cd core/cmd/sovereign-ops && go build -o "$RUNNER_TEMP/bin/sovereign-ops" .)
+          PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$GITHUB_SHA" \
+            --version 0.0.0-resign --channel edge --out "$RUNNER_TEMP/release"
+      - name: One row per chart and image digest under ghcr.io/openova-io
+        id: list
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml") > "$RUNNER_TEMP/matrix.json"
+          { printf 'matrix='; cat "$RUNNER_TEMP/matrix.json"; } >> "$GITHUB_OUTPUT"
+
+  sign:
+    name: sign ${{ matrix.kind }} ${{ matrix.name }}@${{ matrix.digest }}
+    needs: list
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.list.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - if: matrix.kind == 'chart'
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+      - if: matrix.kind == 'chart'
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pull the chart and check that its digest is the listed one
+        id: chart
+        if: matrix.kind == 'chart'
+        env:
+          NAME: ${{ matrix.name }}
+          VERSION: ${{ matrix.version }}
+          DIGEST: ${{ matrix.digest }}
+        run: cd tools/guards && go run ./cmd/release-key-resign chart -name "$NAME" -version "$VERSION" -digest "$DIGEST" -dest "$RUNNER_TEMP/chart" >> "$GITHUB_OUTPUT"
+      - name: Sign with the release key and attest
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ matrix.name }}
+          digest: ${{ matrix.digest }}
+          sbom-source: ${{ steps.chart.outputs.sbom-source }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+  verify:
+    name: verify
+    needs: [list, sign]
+    if: ${{ !cancelled() && needs.list.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Install cosign v2.4.1, the version of the shared action (checksum-verified)
+        run: |
+          set -euo pipefail
+          sum=8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b
+          mkdir -p "$RUNNER_TEMP/cosign"
+          curl -fsSL -o "$RUNNER_TEMP/cosign/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "${sum}  $RUNNER_TEMP/cosign/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign/cosign"
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Verify every listed digest against keys/release-cosign.pub
+        env:
+          MATRIX: ${{ needs.list.outputs.matrix }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$MATRIX" > "$RUNNER_TEMP/matrix.json"
+          cd tools/guards
+          go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/cosign/cosign"

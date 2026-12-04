@@ -824,6 +824,14 @@ CILIUMVALUES
             SECONDARY_EDGE_SUSPEND: "${sovereign_region_role == "primary" ? "true" : "false"}"
             SOVEREIGN_REGIONS_JSON: '${sovereign_regions_json}'
             SOVEREIGN_CONFIGURED_REGIONS_YAML: '${sovereign_configured_regions_yaml}'
+            # CLD-171: bucket, endpoint and region of the state back end of the
+            # ClusterProviderConfig cloud (clusters/_template/infrastructure/base/
+            # provider-config-cloud.yaml), from the template values the Secret
+            # object-storage is built from. They name no key: the key pair stays
+            # in that Secret.
+            OBJECT_STORAGE_BUCKET: ${jsonencode(object_storage_bucket_name)}
+            OBJECT_STORAGE_ENDPOINT: ${jsonencode(object_storage_endpoint)}
+            OBJECT_STORAGE_REGION: ${jsonencode(object_storage_region)}
 %{ if provider_substitutes_yaml != "" ~}
             ${indent(12, chomp(provider_substitutes_yaml))}
 %{ endif ~}

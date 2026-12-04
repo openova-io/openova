@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T14:00:02Z` |
+| Last refreshed | `2026-12-04T17:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9299](https://github.com/openova-io/openova/issues/9299) | AIP-135 Nightly record for the checks that need a real model | Other |
-| [#9302](https://github.com/openova-io/openova/issues/9302) | ACC-109 Delete the fabricated session surface in the API | Other |
-| [#9303](https://github.com/openova-io/openova/issues/9303) | AIP-170 Model gateway and tool server resolve inside Organization vclusters | Other |
 | [#9304](https://github.com/openova-io/openova/issues/9304) | SEC-341 Upstream pods to injection: Keycloak | Other |
 | [#9305](https://github.com/openova-io/openova/issues/9305) | SEC-345 Upstream pods to injection: PowerDNS and its administration interface | Other |
 | [#9312](https://github.com/openova-io/openova/issues/9312) | SVC-360 Delete the unused backing-service generator (after the topology freeze) | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9655](https://github.com/openova-io/openova/issues/9655) | CLD-144 Provider overlays replace provider-named flags | Other |
 | [#9662](https://github.com/openova-io/openova/issues/9662) | NET-164 Allow rules and enforcement, ring 3 (identity, data, edge helpers) | Other |
 | [#9669](https://github.com/openova-io/openova/issues/9669) | BSS-090 The engine's bus client and outbox | Other |
+| [#9672](https://github.com/openova-io/openova/issues/9672) | CTL-203 Identity clients as a step of the organization-controller | Other |
+| [#9675](https://github.com/openova-io/openova/issues/9675) | ACC-104 Session kind and reconciler, kind pod, and the exec certificate scoped t | Other |
+| [#9676](https://github.com/openova-io/openova/issues/9676) | SEC-197 The hand-over inputs Secret | Other |
 
 ---
 
@@ -307,36 +307,36 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T16:33 | [#9683](https://github.com/openova-io/openova/pull/9683) | #7087 | docs(ledger): plan update |
+| 2026-12-04T16:20 | [#9682](https://github.com/openova-io/openova/pull/9682) | #7087 | docs(ledger): plan update |
+| 2026-12-04T16:46 | [#9681](https://github.com/openova-io/openova/pull/9681) | #9676 | feat(secrets): the hand-over inputs Secret of catalyst-infra |
+| 2026-12-04T15:48 | [#9680](https://github.com/openova-io/openova/pull/9680) | #7087 | docs(ledger): plan update |
+| 2026-12-04T15:44 | [#9678](https://github.com/openova-io/openova/pull/9678) | #7087 | docs(ledger): plan update |
+| 2026-12-04T15:39 | [#9677](https://github.com/openova-io/openova/pull/9677) | #7087 | docs(ledger): plan update |
+| 2026-12-04T15:12 | [#9674](https://github.com/openova-io/openova/pull/9674) | #7087 | docs(ledger): plan update |
+| 2026-12-04T14:19 | [#9671](https://github.com/openova-io/openova/pull/9671) | #7087 | docs(ledger): plan update |
+| 2026-12-04T14:14 | [#9670](https://github.com/openova-io/openova/pull/9670) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:20 | [#9668](https://github.com/openova-io/openova/pull/9668) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:16 | [#9667](https://github.com/openova-io/openova/pull/9667) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:09 | [#9665](https://github.com/openova-io/openova/pull/9665) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:01 | [#9664](https://github.com/openova-io/openova/pull/9664) | #7087 | docs(ledger): plan update |
 | 2026-12-04T12:55 | [#9661](https://github.com/openova-io/openova/pull/9661) | #7087 | docs(ledger): plan update |
+| 2026-12-04T15:20 | [#9659](https://github.com/openova-io/openova/pull/9659) | fix(test): the hand-over scenario's pruned kit holds no file |  |
 | 2026-12-04T12:09 | [#9657](https://github.com/openova-io/openova/pull/9657) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:59 | [#9656](https://github.com/openova-io/openova/pull/9656) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:48 | [#9654](https://github.com/openova-io/openova/pull/9654) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:12 | [#9649](https://github.com/openova-io/openova/pull/9649) | #7087 | docs(ledger): plan update |
+| 2026-12-04T14:36 | [#9648](https://github.com/openova-io/openova/pull/9648) | #9642 | feat(crossplane): Workspace state in the bucket, encrypted w |
 | 2026-12-04T10:48 | [#9647](https://github.com/openova-io/openova/pull/9647) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:41 | [#9645](https://github.com/openova-io/openova/pull/9645) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:23 | [#9643](https://github.com/openova-io/openova/pull/9643) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:08 | [#9641](https://github.com/openova-io/openova/pull/9641) | #7087 | docs(ledger): plan update |
+| 2026-12-04T15:40 | [#9640](https://github.com/openova-io/openova/pull/9640) | #9639 | feat(release): a workflow started by hand signs every pinned |
 | 2026-12-04T09:30 | [#9638](https://github.com/openova-io/openova/pull/9638) | #7087 | docs(ledger): plan update |
 | 2026-12-04T09:16 | [#9637](https://github.com/openova-io/openova/pull/9637) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:48 | [#9636](https://github.com/openova-io/openova/pull/9636) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:22 | [#9633](https://github.com/openova-io/openova/pull/9633) | #7087 | docs(ledger): plan update |
 | 2026-12-04T07:58 | [#9632](https://github.com/openova-io/openova/pull/9632) | #7087 | docs(ledger): plan update |
-| 2026-12-04T07:46 | [#9631](https://github.com/openova-io/openova/pull/9631) | #7087 | docs(ledger): plan update |
-| 2026-12-04T08:10 | [#9630](https://github.com/openova-io/openova/pull/9630) | #9624 | feat(network): the public entry of a managed cluster is a lo |
-| 2026-12-04T07:00 | [#9629](https://github.com/openova-io/openova/pull/9629) | #7087 | docs(ledger): plan update |
-| 2026-12-04T07:09 | [#9628](https://github.com/openova-io/openova/pull/9628) | #9619 | fix(cloud-init): first boot shreds the cached user data that |
-| 2026-12-04T06:29 | [#9627](https://github.com/openova-io/openova/pull/9627) | #7087 | docs(ledger): plan update |
-| 2026-12-04T07:13 | [#9626](https://github.com/openova-io/openova/pull/9626) | #9620 | refactor(console): the application detail page and its tabs  |
-| 2026-12-04T06:01 | [#9625](https://github.com/openova-io/openova/pull/9625) | #7087 | docs(ledger): plan update |
-| 2026-12-04T05:56 | [#9623](https://github.com/openova-io/openova/pull/9623) | #7087 | docs(ledger): plan update |
-| 2026-12-04T05:49 | [#9621](https://github.com/openova-io/openova/pull/9621) | #7087 | docs(ledger): plan update |
-| 2026-12-04T05:17 | [#9618](https://github.com/openova-io/openova/pull/9618) | #7087 | docs(ledger): plan update |
-| 2026-12-04T04:30 | [#9617](https://github.com/openova-io/openova/pull/9617) | #7087 | docs(ledger): plan update |
-| 2026-12-04T05:39 | [#9616](https://github.com/openova-io/openova/pull/9616) | #9610 | refactor(console): the reconciler graph, the readiness chip, |
 
 ---
 

@@ -21,9 +21,17 @@
 //
 //	cd tools/guards && go run ./cmd/handover-kit           write the file
 //	cd tools/guards && go run ./cmd/handover-kit -check    write nothing; exit 1 when the committed file differs
+//	cd tools/guards && go run ./cmd/handover-kit -prune <tree> -keep <file>
 //
-// Exit codes: 0 written or in sync; 1 -check found the committed file stale or absent; 2 an input
-// is missing, cannot be read, or breaks a rule above. It reads YAML with yq (v4).
+// -prune is the prune of the fixture source (prune_tree of tests/hermetic/handover/handover.sh,
+// rules in prune.go): <file> names the slot files that stay, one per line; it prints, sorted and
+// relative to <tree>, every entry of the tree's clusters/_template/bootstrap-kit but
+// kustomization.yaml that the file does not name, and every file of clusters/_template that only
+// removed files name, to closure (a folder whose every file goes as the folder). It writes
+// nothing, and fails when a removed file holds a reference it cannot classify.
+//
+// Exit codes: 0 written, in sync or pruned; 1 -check found the committed file stale or absent; 2
+// an input is missing, cannot be read, or breaks a rule above. It reads YAML with yq (v4).
 package main
 
 import (
@@ -310,7 +318,12 @@ func run(root string, check bool, stdout, stderr io.Writer) int {
 
 func main() {
 	check := flag.Bool("check", false, "write nothing; exit 1 when the committed file differs")
+	prune := flag.String("prune", "", "a tree: print the paths of its clusters/_template that go with the slot files -keep does not name")
+	keep := flag.String("keep", "", "with -prune: the file of the slot file names that stay, one per line")
 	flag.Parse()
+	if *prune != "" || *keep != "" {
+		os.Exit(runPrune(*prune, *keep, os.Stdout, os.Stderr))
+	}
 	top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "handover-kit: the repository root cannot be found: %v\n", err)

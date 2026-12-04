@@ -1,0 +1,77 @@
+# The OpenBao token of the state encryption (CLD-171; ADR-0018, decision S21;
+# contract C6, section State protection).
+#
+# The provider pod's TF_ENCRYPTION (../providers/base/provider-opentofu.yaml)
+# reaches the transit key tofu-state with a token it reads as the file
+# /var/run/secrets/openova/tofu-state/token, from the Secret
+# crossplane-system/tofu-state-token (register entry tofu-state-token, class K:
+# OpenTofu's key provider for OpenBao accepts only a token). External Secrets
+# writes that Secret and nothing else does: every 15 minutes the generator below
+# logs in to OpenBao as the service account eso-reader of crossplane-system
+# (auth role tofu-state-mint) and creates a token of token role tofu-state: an
+# orphan, not renewable, at most one hour, policy tofu-state (update on
+# transit/datakey/plaintext/tofu-state and transit/decrypt/tofu-state only).
+# bp-openbao writes the role, the policies and the key
+# (platform/openbao/chart/templates/_config.tpl). There is no long-lived token:
+# a token outlives its successor by at most 45 minutes and is never renewed.
+#
+# The form is the one of the peer token of bp-external-secrets-stores
+# (platform/external-secrets-stores/chart/templates/clustersecretstore-peers.yaml):
+# a VaultDynamicSecret generator and an ExternalSecret that refreshes it. Token
+# create answers in its auth section, not in data, so resultType is Auth and the
+# template keeps only client_token, under the key token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eso-reader
+  namespace: crossplane-system
+  labels:
+    catalyst.openova.io/component: crossplane
+automountServiceAccountToken: false
+---
+apiVersion: generators.external-secrets.io/v1alpha1
+kind: VaultDynamicSecret
+metadata:
+  name: tofu-state-token
+  namespace: crossplane-system
+  labels:
+    catalyst.openova.io/component: crossplane
+    catalyst.openova.io/secret-backend: openbao
+spec:
+  method: POST
+  path: auth/token/create/tofu-state
+  resultType: Auth
+  provider:
+    server: http://openbao.openbao.svc.cluster.local:8200
+    auth:
+      kubernetes:
+        mountPath: kubernetes
+        role: tofu-state-mint
+        serviceAccountRef:
+          name: eso-reader
+---
+apiVersion: external-secrets.io/v1beta1
+kind: ExternalSecret
+metadata:
+  name: tofu-state-token
+  namespace: crossplane-system
+  labels:
+    catalyst.openova.io/component: crossplane
+    catalyst.openova.io/secret-backend: openbao
+  annotations:
+    secrets.openova.io/register-id: tofu-state-token
+spec:
+  refreshInterval: 15m
+  target:
+    name: tofu-state-token
+    creationPolicy: Owner
+    template:
+      engineVersion: v2
+      data:
+        token: "{{ .client_token }}"
+  dataFrom:
+    - sourceRef:
+        generatorRef:
+          apiVersion: generators.external-secrets.io/v1alpha1
+          kind: VaultDynamicSecret
+          name: tofu-state-token
