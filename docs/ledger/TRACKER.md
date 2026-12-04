@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T09:45:02Z` |
+| Last refreshed | `2026-12-04T10:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -325,6 +325,7 @@ flowchart LR
 | 2026-12-04T04:30 | [#9617](https://github.com/openova-io/openova/pull/9617) | #7087 | docs(ledger): plan update |
 | 2026-12-04T05:39 | [#9616](https://github.com/openova-io/openova/pull/9616) | #9610 | refactor(console): the reconciler graph, the readiness chip, |
 | 2026-12-04T07:59 | [#9615](https://github.com/openova-io/openova/pull/9615) | #9519 | fix(kit): a release's Job made before the policies exist can |
+| 2026-12-04T09:52 | [#9614](https://github.com/openova-io/openova/pull/9614) | #9595 | feat(network-policies): ring 2, platform services, runs unde |
 | 2026-12-04T03:37 | [#9613](https://github.com/openova-io/openova/pull/9613) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:22 | [#9612](https://github.com/openova-io/openova/pull/9612) | #7087 | docs(ledger): plan update |
 | 2026-12-04T04:14 | [#9611](https://github.com/openova-io/openova/pull/9611) | #9588 | fix(ops-records): the decider's wait is decided by its clock |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T01:31 | [#9602](https://github.com/openova-io/openova/pull/9602) | #7087 | docs(ledger): plan update |
 | 2026-12-04T02:30 | [#9601](https://github.com/openova-io/openova/pull/9601) | #9598 | test(console): browser specifications of the Machines page;  |
 | 2026-12-04T02:35 | [#9600](https://github.com/openova-io/openova/pull/9600) | #5823 | fix(console): two unit tests of the sovereign-admin console  |
-| 2026-12-04T02:50 | [#9599](https://github.com/openova-io/openova/pull/9599) | #9596 | feat(chargeback): the billing engine logs in to its database |
 
 ---
 
