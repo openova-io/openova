@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T00:00:03Z` |
+| Last refreshed | `2026-12-04T00:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-03T22:57 | [#9586](https://github.com/openova-io/openova/pull/9586) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:53 | [#9585](https://github.com/openova-io/openova/pull/9585) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:36 | [#9583](https://github.com/openova-io/openova/pull/9583) | #7087 | docs(ledger): plan update |
+| 2026-12-04T00:05 | [#9582](https://github.com/openova-io/openova/pull/9582) | #9581 | feat(console): the Machines page from the live stream with f |
 | 2026-12-03T22:29 | [#9580](https://github.com/openova-io/openova/pull/9580) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:18 | [#9576](https://github.com/openova-io/openova/pull/9576) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:23 | [#9575](https://github.com/openova-io/openova/pull/9575) | #9574 | feat(cilium): the first boot of a managed cluster installs t |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-03T18:45 | [#9548](https://github.com/openova-io/openova/pull/9548) | #9547 | feat(observability): the ruler evaluates every declared obje |
 | 2026-12-03T18:09 | [#9546](https://github.com/openova-io/openova/pull/9546) | #7087 | docs(ledger): plan update |
 | 2026-12-03T19:06 | [#9545](https://github.com/openova-io/openova/pull/9545) | #9535 | test(network-policies): a Go command summarises the flows of |
-| 2026-12-03T17:56 | [#9544](https://github.com/openova-io/openova/pull/9544) | #7087 | docs(ledger): plan update |
 
 ---
 
