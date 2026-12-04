@@ -13421,9 +13421,10 @@ packages:
   wave: W1b
   size: S
   lane: SUBSTRATE
-  depends_on: [SOV-435]
-  after: [FND-011, CLD-114, SOV-175, SVC-040, SVC-041, CTL-345]
+  depends_on: [SOV-435, CLD-171]
+  after: [FND-011, CLD-068, CLD-114, SOV-175, SVC-040, SVC-041, CTL-345]
   touches:
+  - clusters/_template/infrastructure/providers/base/provider-opentofu.yaml
   - platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml
   - platform/crossplane-claims/chart/templates/xrds/cloudadoption.yaml
   - clusters/_template/infrastructure/base/adoption-claims.yaml
@@ -13446,7 +13447,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: CloudAdoption, its definition, ProviderConfig default, the adoption hook with its call at phase1_watch.go:1624 and the archive yes/no check are removed. Lines 1608 and 1651 are not touched.
+  delivers: CloudAdoption, its definition, ProviderConfig default, the adoption hook with its call at phase1_watch.go:1624 and the archive yes/no check are removed. Lines 1608 and 1651 are not touched. With the last state that was ever written unencrypted gone, the state encryption of the provider pod loses its read fallback for unencrypted state and is set enforced, and a test shows that an unencrypted state is then refused.
 - id: SOV-510
   title: The catalogue is the verified kit artifact
   area: SOV
