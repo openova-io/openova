@@ -656,12 +656,13 @@ checks:
 - id: CLD-G05
   title: Unit Workspace state is in the bucket and is ciphertext; no state Secret exists
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Unit Workspace state is in the bucket and is ciphertext; no state Secret exists
+  implementation: tests/acceptance/sovereign/internal/suite/check_state_canary.go
   delivered_by: CLD-171
 - id: CLD-G06
   title: Crossplane upgrade leaves Workspaces and packages intact

@@ -26,10 +26,11 @@
 # wait:false (sacred-thin: the adoption seam reconciles async, off Phase-1; the
 # provider PACKAGE pull is a day-2 surface that must never gate convergence).
 # 5m timeout so a stuck apply self-releases the revision lock on schedule
-# (issue #492). NO postBuild: the placeholder CloudAdoption's only token
-# (SOVEREIGN_FQDN) is now a static `pending-generation` (it is a no-op the
-# post-handover generator overwrites with the real-FQDN claims), so this
-# renders identically on every Sovereign with no substitution.
+# (issue #492). CLD-171: postBuild reads sovereign-variables, as the
+# Kustomization infrastructure-providers does, for the three kit keys
+# OBJECT_STORAGE_BUCKET, OBJECT_STORAGE_ENDPOINT and OBJECT_STORAGE_REGION that
+# the state back end of the ClusterProviderConfig cloud names
+# (../base/provider-config-cloud.yaml).
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -48,3 +49,7 @@ spec:
     - name: sovereign-tls
   wait: false
   timeout: 5m
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables

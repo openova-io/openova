@@ -187,6 +187,12 @@ components:
                                    # role secrets-birth). Without this carve-out nothing is
                                    # written, and on a fresh install the Secret
                                    # gitea-admin-secret never exists, on one region too.
+      - crossplane-system          # CLD-171: the provider-opentofu pod encrypts every
+                                   # Workspace state with the OpenBao key provider of its
+                                   # TF_ENCRYPTION at openbao.openbao.svc:8200 (transit key
+                                   # tofu-state). Without this carve-out every tofu run of the
+                                   # pod times out, the adoption Workspaces' too
+                                   # (tests/openbao-crossplane-ingress.sh).
     allowIngressFromLabelledNamespaces:
       # SEC-259: the birth and seed Jobs of an Organization's namespace log in at
       # openbao.openbao.svc:8200 as auth role org-birth-<tier> (bp-openbao values
