@@ -39259,22 +39259,29 @@ packages:
   depends_on: [FND-161, INF-160, INF-170]
   after: []
   touches:
-  - products/catalyst/bootstrap/ui/e2e/gate/machines/**
   - docs/ledger/gates.yaml
+  - products/catalyst/bootstrap/ui/e2e/gate/machines/lib.ts
+  - products/catalyst/bootstrap/ui/e2e/gate/machines/machines.spec.ts
   resources: []
   flips: [INF-G12]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test -d products/catalyst/bootstrap/ui/e2e/gate/machines; echo $?"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "python3 scripts/acceptance-gate.py validate --base origin/main --body-file <(echo 'Work-Package: INF-175') && test \"$(awk '/^- id: /{f=($3==\"INF-G12\")} f&&/^  (state|runs_in|implementation): /{print $2}' docs/ledger/gates.yaml | tr '\\n' ' ')\" = 'required [cloud] products/catalyst/bootstrap/ui/e2e/gate/machines '"
+  - id: A2
+    run: "cd products/catalyst/bootstrap/ui && npm ci --no-audit --no-fund && npx tsc --noEmit -p e2e/gate && npx eslint e2e/gate/machines && m=\"$(mktemp)\" && python3 ../../../../scripts/acceptance-gate.py export > \"$m\" && c=\"$(node --experimental-strip-types e2e/gate/checks.ts \"$m\" cloud)\" && l=\"$(node --experimental-strip-types e2e/gate/checks.ts \"$m\" local)\" && test \"$(printf '%s\\n' \"$c\" | grep -cx INF-G12)\" = 1 && test \"$(printf '%s\\n' \"$l\" | grep -cx INF-G12)\" = 0 && p=\"$(NO_COLOR=1 GATE_MANIFEST=\"$m\" GATE_FQDN=gate.invalid GATE_CHECKS=INF-G12 npx playwright test -c e2e/gate/playwright.config.ts --list)\" && test \"$(printf '%s\\n' \"$p\" | grep -cx 'Total: 3 tests in 1 file')\" = 1 && test \"$(printf '%s\\n' \"$p\" | grep -c -E '^  \\[INF-G12\\] › machines/machines\\.spec\\.ts:[0-9]+:[0-9]+ › INF-G12 ')\" = 3"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: The folder of browser specifications for this area's console pages with one specification for the Machines page, and check INF-G12 set to required.
+  delivers: The folder products/catalyst/bootstrap/ui/e2e/gate/machines holds the browser specification of the Machines page, which compares the page with the Machine objects, their reports and the machine sources of both regions, and gate check INF-G12 is required with that folder as its implementation, run by the cloud pack only.
 - id: INF-210
   title: 'Spike: composite resource in an Organization''s release, changed placement, moved Primary'
   area: INF
