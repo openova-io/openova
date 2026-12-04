@@ -4,7 +4,10 @@
 # Runs the pull-request workflows of .github/workflows that apply to the head of one pull
 # request of openova-io/openova, under act, on this machine, and writes the result of every
 # job as a commit status on the head commit (context = the name GitHub gives the job's check).
-# With workflow files after the number, only those of the selected ones run.
+# With workflow files after the number, only those of the selected ones run: the command a
+# status of the runner's error names ("runner error, not the change's: ...; by hand: sh
+# /opt/ownci/src/run-pr.sh <pr> <workflow>"), on the machine of the head once its run has
+# ended; it writes those jobs again with their real result.
 #
 #   1. fetches every branch and the head into /var/lib/ci/repo.git and checks out the merge of
 #      the head into the base (HEAD^1 = base, HEAD^2 = head), as GitHub's checkout of a pull
@@ -164,13 +167,18 @@ mb="$(git -C "$src" merge-base "$base_sha" "$head_sha")"
 git -C "$src" diff --name-only --no-renames "$mb" "$head_sha" > "$run/changed.txt"
 ownci select -repo "$src" -changed "$run/changed.txt" -base-ref "$base_ref" -action synchronize \
   -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
+# selection-head.tsv: the head's whole selection; selection.tsv: the workflows this run runs (all,
+# or those named: a run started by hand, run-pr.sh <pr> <workflow>, or a held install). A
+# context two workflows of the head share is combined from every part of the head's selection
+# (ownci restate, watch).
+awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection-head.tsv"
 if [ -n "$only" ]; then
   : > "$run/selection.tsv"
   for wf in $only; do
-    awk -F'\t' -v wf="$wf" '$1 == "run" && $2 == wf' "$run/selection-all.tsv" >> "$run/selection.tsv"
+    awk -F'\t' -v wf="$wf" '$2 == wf' "$run/selection-head.tsv" >> "$run/selection.tsv"
   done
 else
-  awk -F'\t' '$1 == "run"' "$run/selection-all.tsv" > "$run/selection.tsv"
+  cp "$run/selection-head.tsv" "$run/selection.tsv"
 fi
 log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$run/selection.tsv" | sort -u | wc -l) workflows, $(wc -l < "$run/selection.tsv") jobs selected"
 # Ruling 275 (batch mode): the install check (host-jobs.txt, third word "install") gates no
@@ -180,7 +188,9 @@ log "base $base_sha; $(wc -l < "$run/changed.txt") changed paths; $(cut -f2 "$ru
 if ! grep -q -x -F "$pr" /var/lib/ci/queue/install-prs 2> /dev/null; then
   for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt"); do
     awk -F'\t' -v w="$w" '$2 == w {print $5}' "$run/selection.tsv" | sort -u > "$run/install-skipped.txt"
-    awk -F'\t' -v w="$w" '$2 != w' "$run/selection.tsv" > "$run/selection.tsv.new" && mv "$run/selection.tsv.new" "$run/selection.tsv"
+    for s in selection.tsv selection-head.tsv; do
+      awk -F'\t' -v w="$w" '$2 != w' "$run/$s" > "$run/$s.new" && mv "$run/$s.new" "$run/$s"
+    done
     while read -r job; do
       [ -n "$job" ] || continue
       ownci status -repo "$REPO" -sha "$head_sha" -context "$job" -state success \
@@ -199,8 +209,23 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg base
   pull_request: ($pr[0] | .base.sha = $base), repository: $repo[0],
   organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$run/event.json"
 
+# The head's earlier results of the workflows this run does not run (ownci earlier): a context
+# they share with a workflow of this run is combined from them too, by the watchers (the file is
+# in the run folder, which light-remote.sh copies) and by ownci restate. Every run of the head
+# runs on this machine, and light-remote.sh brings each remote workflow's lines back here. No
+# file (they could not be read): those parts are error of the runner, never success.
+if ownci earlier -head "$work" -run "$run" -select "$run/selection.tsv" -head-select "$run/selection-head.tsv" > "$run/earlier.tsv.new"; then
+  mv "$run/earlier.tsv.new" "$run/earlier.tsv"
+else
+  rm -f "$run/earlier.tsv.new"
+  log "the head's earlier results could not be read: a context shared with a workflow this run does not run is written error"
+fi
+
 # 4. Pending for every job, then the runs.
-ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO"
+ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO" || {
+  log "the pending statuses could not be posted: run-pr.sh stops, nothing has run"
+  exit 1
+}
 ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
   -description "waits until every selected job of this head has ended ($(hostname))"
 awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
@@ -274,13 +299,24 @@ excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1;
   ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$run/selection-all.tsv" | sort -u | paste -s -d, -)"
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
+# In a run of some of the head's workflows (started by hand), a part this run does not run is
+# the head's earlier result of it (earlier.tsv). A post that failed: after the light workflows
+# the run goes on (the same statuses are posted again once the host workflows have ended); the
+# last time it stops, exit 1, and says how to post them by hand.
 [ ! -e "$run/stopped" ] || exit 143
-ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci restate -select "$run/selection.tsv" -head-select "$run/selection-head.tsv" -earlier "$run/earlier.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" ||
+  log "the shared contexts could not be posted: they are posted again once the host workflows have ended"
+ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted: it is posted again once the host workflows have ended"
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
-ownci restate -select "$run/selection.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || log "the shared contexts could not be written"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted"
+ownci restate -select "$run/selection.tsv" -head-select "$run/selection-head.tsv" -earlier "$run/earlier.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || {
+  log "the shared contexts could not be posted: run-pr.sh stops; by hand: ownci restate -select $run/selection.tsv -head-select $run/selection-head.tsv -earlier $run/earlier.tsv -results $run/results.tsv -sha $head_sha -repo $REPO, then ownci gate -repo $REPO -sha $head_sha -exclude '$excl'"
+  exit 1
+}
+ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || {
+  log "ci-gate could not be posted: run-pr.sh stops; by hand: ownci gate -repo $REPO -sha $head_sha -exclude '$excl'"
+  exit 1
+}
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"

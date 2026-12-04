@@ -3,7 +3,10 @@
 # mode (light or host), PR, wf, EVENT, heavy_others, q (the queue folder of the mode), ticket
 # (this workflow's ticket in it), QD (the state folder, /var/lib/ci/queue) and HOST_LOCK.
 #
-# A workflow starts when its ticket is the first one and the machine has room (room). Admission
+# A workflow starts when its ticket is the first one and the machine has room (room): a light
+# one while the 1-minute load is under the machine's vCPUs and no host workflow is in its
+# bring-up, a host one while the load is under half the vCPUs (with the caps below), and either
+# only while the machine does not wait on its disk (io_pressure). Admission
 # is one at a time on the machine (admit, $QD/admit.lock): the caps are checked, the start time is
 # recorded and the workflow is counted (running, heavy) under that one lock, for the workflows
 # of this machine's runs and those another machine starts here (light-remote.sh) alike, so two
@@ -13,6 +16,24 @@
 room() {
   free_kb="$(awk '$1 == "MemAvailable:" {print $2}' /proc/meminfo)"
   [ "$free_kb" -gt $(( ${OWNCI_MIN_FREE_GB:-16} * 1024 * 1024 )) ] || return 1
+  # The machine's vCPUs and its 1-minute load (OWNCI_VCPUS and OWNCI_LOADAVG only for the tests).
+  vcpus="${OWNCI_VCPUS:-$(nproc)}"
+  load="$(awk '{print int($1)}' "${OWNCI_LOADAVG:-/proc/loadavg}")"
+  # No start, light or host, while the machine waits on its disk: some task waited for it in
+  # OWNCI_MAX_IO_PRESSURE (25; a host workflow: 10) per cent or more of the last 10 seconds. On
+  # 4 December the machines stood at a load of 34 with 2 of 16 cores busy: the load was disk wait
+  # (iowait 25 to 39 %, "some avg10" 38 %, about 900 synchronous writes a second on the system
+  # disk, 119 of 125 GB of memory free), which the load rule below reads as work. When the file
+  # cannot be read the load rule alone decides, and the log says so once.
+  io_max="${OWNCI_MAX_IO_PRESSURE:-25}"
+  [ "$mode" != host ] || io_max="${OWNCI_MAX_IO_PRESSURE:-10}"
+  io="$(io_pressure)"
+  if [ "$io" = unknown ]; then
+    [ -n "${io_said:-}" ] || echo "run-workflow: $wf: ${OWNCI_PSI_IO:-/proc/pressure/io} cannot be read: the load rule alone decides its start"
+    io_said=1
+  else
+    [ "$io" -lt "$io_max" ] || return 1
+  fi
   if [ "$mode" = host ]; then
     # $QD/host.hold, when it exists, lists the only pull requests whose install
     # may start (one number per line): for example while main cannot install, only its fix.
@@ -24,6 +45,18 @@ room() {
     if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
       return 1
     fi
+    # A host workflow (two regions of the local pack: the install, the mesh test, the registry
+    # test) starts only while the 1-minute load is under half the vCPUs. On 4 December 11 of 21
+    # started at a load of 8 or more (up to 33) and the loads peaked at 13 to 69; at 31 a
+    # "docker run --rm" took 37 s instead of 0.4 s: act's own Docker calls passed their
+    # deadlines and failed jobs that had passed. OWNCI_HOST_MAX_LOAD can only lower it.
+    # Bounded: light workflows may keep the load between half the vCPUs and the vCPUs for hours,
+    # so after OWNCI_HOST_LOAD_WAIT (1800) seconds in the queue (wait_turn's waited) a host
+    # workflow starts under the light workflows' limit, the vCPUs.
+    host_max=$((vcpus / 2))
+    [ "${OWNCI_HOST_MAX_LOAD:-$host_max}" -ge "$host_max" ] || host_max="$OWNCI_HOST_MAX_LOAD"
+    [ "${waited:-0}" -lt "${OWNCI_HOST_LOAD_WAIT:-1800}" ] || host_max="$vcpus"
+    [ "$load" -lt "$host_max" ] || return 1
     exec 6> "$HOST_LOCK"
     flock -n 6 || return 1
     return 0
@@ -32,9 +65,10 @@ room() {
   # pull request 9493 the install's 40-minute limit ran out at a 1-minute load of 35 to 47,
   # with the kit core one release short of Ready. Then at most OWNCI_MAX_LIGHT_BESIDE_HOST (6)
   # light workflows run and the load limit is OWNCI_MAX_LOAD_BESIDE_HOST (16).
-  # No new light workflow while the 1-minute load is above the machine's cores (measured 10:52:
-  # ci-runner-1 at load 29 on 16 cores with 10 places).
-  max_load="${OWNCI_MAX_LOAD:-$(nproc)}"
+  # No new light workflow while the 1-minute load is at or above the machine's vCPUs, whatever
+  # a machine's own limit says (measured 10:52: ci-runner-1 at load 29 on 16 cores with 10
+  # places; 4 December: ci-runner-3, allowed 32, at load 31).
+  max_load="${OWNCI_MAX_LOAD:-$vcpus}"
   max_light="${OWNCI_MAX_LIGHT:-10}"
   exec 4> "$HOST_LOCK"
   if ! flock -n 4; then
@@ -44,8 +78,18 @@ room() {
     flock -u 4
   fi
   exec 4>&-
-  load="$(awk '{print int($1)}' /proc/loadavg)"
+  [ "$max_load" -le "$vcpus" ] || max_load="$vcpus"
   [ "$load" -lt "$max_load" ] || return 1
+  # Nor while a host workflow is in its bring-up: the first OWNCI_HOST_BRINGUP (600) seconds
+  # after its admission ($QD/host.bringup: "<end in ms> <pid>", written by admit), while its
+  # process lives. The load it is about to add does not show in the 1-minute load yet (4
+  # December: its first 10 minutes took the load from 4 to 18, from 15 to 47).
+  if [ -s "$QD/host.bringup" ]; then
+    read -r bringup_end bringup_pid < "$QD/host.bringup" || true
+    if [ -n "${bringup_pid:-}" ] && kill -0 "$bringup_pid" 2> /dev/null && [ "$(date +%s%3N)" -lt "${bringup_end:-0}" ]; then
+      return 1
+    fi
+  fi
   # A machine being kept free ($QD/drain, for a measured install) takes no light
   # workflow; and no new one while its running job containers (act-*) reach its cores: one
   # admitted workflow can start a whole matrix at once, before the load shows it (12:31:
@@ -95,6 +139,15 @@ room() {
   return 0
 }
 
+# io_pressure: the share of the last 10 seconds in which some task of the machine waited for its
+# disk ("some avg10" of /proc/pressure/io; OWNCI_PSI_IO only for the tests), in whole percent, or
+# "unknown" when the file is not there or cannot be read (a kernel without pressure stall
+# information).
+io_pressure() {
+  io_v="$(awk '$1 == "some" { for (i = 2; i <= NF; i++) if ($i ~ /^avg10=[0-9]+(\.[0-9]+)?$/) { print int(substr($i, 7)); exit } }' "${OWNCI_PSI_IO:-/proc/pressure/io}" 2> /dev/null)" || io_v=""
+  case "$io_v" in '' | *[!0-9]*) echo unknown ;; *) echo "$io_v" ;; esac
+}
+
 # admit: room, under the machine's one admission lock.
 admit() {
   exec 5> "$QD/admit.lock"
@@ -106,6 +159,8 @@ admit() {
     # The admissions of the machine, one line each: the recorded start (ms), the mode, the workflow.
     echo "${admitted_ms:-$(date +%s%3N)} $mode $wf" >> "$QD/admitted.log"
     [ -z "$heavy_others" ] || [ "$mode" != light ] || echo "$heavy_others" > "$QD/heavy/$$"
+    # A host workflow's bring-up: no light workflow starts beside it until its end (room).
+    [ "$mode" != host ] || echo "$((${admitted_ms:-$(date +%s%3N)} + ${OWNCI_HOST_BRINGUP:-600} * 1000)) $$" > "$QD/host.bringup"
     : > "$QD/running/$$"
   fi
   flock -u 5

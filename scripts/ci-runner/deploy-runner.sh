@@ -8,7 +8,8 @@
 # one rename of current, so its scripts and its binary change together; a script or an ownci that
 # runs keeps the copy it started with (the three newest releases are kept).
 #
-#   1. builds the release here (go vet, go test, go build) in a staging folder;
+#   1. builds the release here (go vet, go test, go build, test-queue.sh rules,
+#      test-leftovers.sh, test-run-workflow.sh, test-leak-check.sh) in a staging folder;
 #   2. stages it on every other machine over the private network (rsync to <release>.stage, then
 #      a rename to <release>);
 #   3. only when every machine has it, switches every machine (this one last).
@@ -42,6 +43,12 @@ if [ ! -x "$rel/ownci" ]; then
     go vet ./...
     go test -count=1 ./...
     CGO_ENABLED=0 go build -trimpath -o "$stage/ownci" .
+    # The admission rules of the queue, the wait for a job's containers, what run-workflow.sh does
+    # around the plays of a workflow and the leak check of the kept outputs.
+    sh ../test-queue.sh rules
+    sh ../test-leftovers.sh
+    sh ../test-run-workflow.sh
+    sh ../test-leak-check.sh
   )
   rm -rf "$rel"
   mv "$stage" "$rel"
