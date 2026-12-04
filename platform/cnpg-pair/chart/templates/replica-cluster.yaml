@@ -248,8 +248,10 @@ spec:
   # by-name global-service merge). CNPG re-points `rw` at whatever
   # instance is current, so the alias tracks promotion/demotion with
   # no chart change (#3740 idiom).
-  {{- if .Values.cnpgPair.clusterMesh.enabled }}
+  {{- $dbRoles := include "cnpg-pair.dbManagedRoles" . }}
+  {{- if or .Values.cnpgPair.clusterMesh.enabled $dbRoles }}
   managed:
+  {{- if .Values.cnpgPair.clusterMesh.enabled }}
     services:
       additional:
         - selectorType: rw
@@ -271,6 +273,8 @@ spec:
                   port: 5432
                   targetPort: 5432
                   protocol: TCP
+  {{- end }}
+  {{- with $dbRoles }}{{ . | nindent 4 }}{{ end }}
   {{- end }}
 
   # `hot_standby` is intentionally OMITTED — see primary-cluster.yaml

@@ -22,6 +22,11 @@ Input: a dict
              A user is a member of group role <database>_<mode> and its
              sessions take that role at login, so what it creates belongs
              to the group, never to the user.
+  regions    (optional, SEC-291) {name, self, primary, peers}: a database
+             across regions (openova.dbRegions, _db-regions.tpl). Absent, or
+             with no peer, everything below is as for one region, byte for
+             byte; across regions only the binder Job and the static roles
+             change, as _db-regions.tpl says.
   A serviceAccount is a DNS label, a database, role or setRole
   [a-z_][a-z0-9_]* (a database at most 50 characters, so its group roles fit
   63); a role is none of postgres, streaming_replica, openbao_dbadmin,
@@ -145,9 +150,10 @@ Settings, under .Values.openova.secrets (all optional):
 {{- if ne $set "" }}{{ $_ := set $v "setRole" $set }}{{ end -}}
 {{- $_ := set $roles $name ($v | toJson) -}}
 {{- end -}}
+{{- $rg := include "openova.dbRegions" (dict "in" . "ns" $ns "cluster" $cluster) | fromJson -}}
 {{- if $roles -}}
 {{- $sa := include "openova.secretsReleaseName" (dict "spec" (dict "perRelease" true) "name" "openbao-db-binder" "ctx" $ctx "where" "openova.dbBinder: ServiceAccount <release>-openbao-db-binder") -}}
-{{- $script := include "openova.dbBinderScript" . -}}
+{{- $script := include "openova.dbBinderScript" (dict "rg" $rg) -}}
 {{- $names := keys $roles | sortAlpha -}}
 {{- $lines := list -}}
 {{- range $names }}{{ $lines = append $lines (printf "%s=%s" . (index $roles .)) }}{{ end -}}
@@ -197,6 +203,21 @@ rules:
   - apiGroups: [""]
     resources: [pods/exec]
     verbs: [get, create]
+{{- if $rg.multi }}
+  # Across regions (SEC-291) the same identity runs the rotator: it reads
+  # whether External Secrets wrote the copies of a static role, and writes
+  # its status.
+  - apiGroups: [external-secrets.io]
+    resources: [pushsecrets]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ printf "%s-openbao-db-rotation" $rg.name | quote }}]
+    verbs: [get, patch]
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -214,6 +235,7 @@ subjects:
   - kind: ServiceAccount
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
+{{- if or (not $rg.multi) $rg.owner }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -324,6 +346,10 @@ spec:
         - name: cache
           emptyDir:
             sizeLimit: 64Mi
+{{- end }}
+{{- if $rg.multi }}
+{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rg "sa" $sa "roles" $roles "image" $image "addr" $addr) }}
+{{- end }}
 {{- end -}}
 {{- end -}}
 
@@ -338,6 +364,7 @@ standard input of psql and jq; it is never an argument, an environment
 value or a line of the log, and psql runs it with statement logging off.
 */ -}}
 {{- define "openova.dbBinderScript" -}}
+{{- $multi := .rg.multi -}}
 #!/bin/sh
 # openbao-db-bind (SEC-290): the database engine of one CloudNativePG cluster.
 set -eu
@@ -511,14 +538,31 @@ jq -n --rawfile pw "$WORK_DIR/mgmt" --arg roles "${ROLES# }" \
     allowed_roles: ($roles | split(" ")), password_authentication: "scram-sha-256", max_connection_lifetime: "5s",
     verify_connection: true}' > "$WORK_DIR/config.json"
 rm -f "$WORK_DIR/mgmt"
+{{- if $multi }}
+# Across regions a user's name carries the mark of the region whose store
+# issued it (SEC-291), so the reaper of a later primary knows that its own
+# store holds no lease of it (openova.dbReaperScript). OpenBao reads
+# username_template from the connection (db/config), never from a role; each
+# region writes its own connection, so each region's users carry its mark.
+jq --arg u "dbe-{{ .rg.mark }}-${LB}random 20 | lowercase${RB}-${LB}unix_time${RB}" '. + {username_template: $u}' "$WORK_DIR/config.json" > "$WORK_DIR/config2.json" \
+  || { rm -f "$WORK_DIR/config2.json"; die "adding username_template to the connection failed"; }
+mv "$WORK_DIR/config2.json" "$WORK_DIR/config.json"
+{{- end }}
 o="$(bao POST "db/config/$CONN" "$WORK_DIR/config.json")" || true
 rm -f "$WORK_DIR/config.json"
 case "$(last "$o")" in 200|204) say "connection db/config/$CONN written" ;; *) die "writing db/config/$CONN failed (HTTP $(last "$o")): $(body "$o")" ;; esac
+{{- if not $multi }}
 while read -r n sa db role setrole; do
   jq -n --arg db "$CONN" --arg u "$role" '{db_name: $db, username: $u, rotation_period: "720h"}' > "$WORK_DIR/role.json"
   o="$(bao POST "db/static-roles/$n" "$WORK_DIR/role.json")" || true
   case "$(last "$o")" in 200|204) say "static role db/static-roles/$n ($role) written" ;; *) die "writing db/static-roles/$n failed (HTTP $(last "$o")): $(body "$o")" ;; esac
 done < "$WORK_DIR/static"
+{{- else }}
+# Across regions the rotator writes and rotates the static roles, and only in
+# the region whose view of the primary the other region shares
+# (openova.dbRotatorScript, SEC-291): never this Job.
+[ ! -s "$WORK_DIR/static" ] || say "static roles: the rotator writes them"
+{{- end }}
 N="${LB}name${RB}"
 while read -r n sa db mode ttl; do
   g="${db}_${mode}"

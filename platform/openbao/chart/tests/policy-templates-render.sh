@@ -41,10 +41,13 @@
 #   T8  the database engine (SEC-290): policy db-binder, exactly the text
 #       below (create, update and read on the connection, static and dynamic
 #       roles of the caller's own namespace, update on rotate-role there,
-#       nothing else), and role db-binder (service accounts openbao-db-binder
+#       delete on its static roles and read of its views of the regions at
+#       secret/data/openova/apps/<ns>/db.regions/ (SEC-291), nothing else),
+#       and role db-binder (service accounts openbao-db-binder
 #       and *-openbao-db-binder of any namespace, audience openbao, 15m /
 #       1h); policy workload reads the caller's own db/creds/<ns>.<sa>.* and
-#       db/static-creds/<ns>.<sa>.*; with engines.db null no db/ mount, no
+#       db/static-creds/<ns>.<sa>.* and (SEC-291) the copies of a static
+#       role at secret/data/openova/apps/+/db.static/<ns>/<sa>/; with engines.db null no db/ mount, no
 #       policy or role db-binder, and workload is the two mounted/ lines.
 #
 # Vacuity: the checker must fail on a render whose eso-ns policy may read
@@ -81,9 +84,9 @@ NS='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_
 SA='{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_name}}'
 want_policy() {  # $1 name $2 key name -> the exact text the chart must render
   case "$1" in
-    workload) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" ;;
+    workload) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\npath "db/creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "db/static-creds/%s.%s.*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/+/db.static/%s/%s/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" "$NS" "$SA" "$NS" "$SA" "$NS" "$SA" ;;
     workload-nodb) printf 'path "mounted/data/%s/sa/%s/*" {\n  capabilities = ["read"]\n}\npath "mounted/data/%s/shared/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$SA" "$NS" ;;
-    db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
+    db-binder) printf 'path "db/config/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/roles/%s.*" {\n  capabilities = ["create", "update", "read"]\n}\npath "db/static-roles/%s.*" {\n  capabilities = ["create", "update", "read", "delete"]\n}\npath "db/rotate-role/%s.*" {\n  capabilities = ["update"]\n}\npath "secret/data/openova/apps/%s/db.regions/*" {\n  capabilities = ["read"]\n}\n' "$NS" "$NS" "$NS" "$NS" "$NS" ;;
     eso-ns) printf 'path "mounted/data/%s/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/%s/*" {\n  capabilities = ["read", "delete"]\n}\npath "secret/data/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read"]\n}\npath "secret/metadata/openova/apps/%s/*" {\n  capabilities = ["create", "update", "read", "list", "delete"]\n}\n' "$NS" "$NS" "$NS" "$NS" ;;
     tofu-state) printf 'path "transit/datakey/plaintext/%s" {\n  capabilities = ["update"]\n}\npath "transit/decrypt/%s" {\n  capabilities = ["update"]\n}\n' "$2" "$2" ;;
     tofu-state-backup) printf 'path "transit/backup/%s" {\n  capabilities = ["read"]\n}\n' "$2" ;;
