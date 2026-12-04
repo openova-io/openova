@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T20:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-04T20:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-04T19:55 | [#9694](https://github.com/openova-io/openova/pull/9694) | #7087 | docs(ledger): plan update |
 | 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
+| 2026-12-04T20:04 | [#9691](https://github.com/openova-io/openova/pull/9691) | #9690 | feat(release): the release train publishes the release of a  |
 | 2026-12-04T18:44 | [#9688](https://github.com/openova-io/openova/pull/9688) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:26 | [#9687](https://github.com/openova-io/openova/pull/9687) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:18 | [#9686](https://github.com/openova-io/openova/pull/9686) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T18:45 | [#9652](https://github.com/openova-io/openova/pull/9652) | #4459 | refactor(dns): the records of an Organization are one step o |
 | 2026-12-04T11:12 | [#9649](https://github.com/openova-io/openova/pull/9649) | #7087 | docs(ledger): plan update |
 | 2026-12-04T14:36 | [#9648](https://github.com/openova-io/openova/pull/9648) | #9642 | feat(crossplane): Workspace state in the bucket, encrypted w |
-| 2026-12-04T10:48 | [#9647](https://github.com/openova-io/openova/pull/9647) | #7087 | docs(ledger): plan update |
 
 ---
 
