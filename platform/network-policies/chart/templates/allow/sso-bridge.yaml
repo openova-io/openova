@@ -1,0 +1,24 @@
+{{- /*
+sso-bridge: bp-sso-bridge (kit slot 13b). One Deployment, the reconciler,
+whose probes read a file (no network probe), and the release's function
+test. Written from the charts, not yet from a measured flow report: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
+In: nothing. The chart renders no Service.
+Out: Keycloak on 8080, the admin API at KC_ADDR (the key addr of the Secret
+bp-keycloak reflects into this namespace, http://keycloak.keycloak.svc,
+Service port 80 to the pod's 8080), a ClusterMesh global Service whose
+backend may run in the peer region, so by the key
+io.cilium.k8s.policy.cluster; OpenBao on 8200 (openbao.addr, the login and
+the sign-on client secrets); the API server (the reconciler and the
+function test).
+*/ -}}
+{{- define "allow.sso-bridge.rules" }}
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

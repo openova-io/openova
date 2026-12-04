@@ -32,10 +32,12 @@ each allow object and stops the render on a rule that breaks the template.
 | `enabled` | `true` | `false` renders nothing at all. The kit slot sets it to `true`. |
 | `enforcedNamespaces` | `[]` | The namespaces under default deny. Each entry is a namespace name; another value stops the render. The list grows ring by ring, with the allow file of each namespace. |
 | `registryHost` | `""` | This region's registry host (`LOCAL_REGISTRY_HOST`). The allow files of `machine-ops` and `trivy-system` let their Jobs fetch the vulnerability database there on 443. |
-| `sovereignFQDN` | `""` | The Sovereign's FQDN. The allow files of `grafana`, `gitea`, `harbor`, `newapi` and `powerdns-admin` let them reach `auth.<sovereignFQDN>` on 443, those of `dragonfly` and `harbor` `registry.<sovereignFQDN>` (the local registry after the self-sovereign cutover), each by its DNS name and through the gateway. |
+| `sovereignFQDN` | `""` | The Sovereign's FQDN. The allow files of `grafana`, `gitea`, `harbor`, `newapi` and `powerdns-admin` let them reach `auth.<sovereignFQDN>` on 443, those of `dragonfly`, `harbor` and `catalyst` `registry.<sovereignFQDN>` (the local registry after the self-sovereign cutover), each by its DNS name and through the gateway; that of `catalyst` `console.<sovereignFQDN>` on 443 for the front-door samples of the cutover's step `egress-block-test`; those of `catalyst-system` and `org-services` `mail.<sovereignFQDN>` on 587. |
 | `objectStorageEndpoint` | `""` | This region's object storage, a URL (kit slot 26 reads the key `s3-endpoint` of the Secret `object-storage`, optional). The allow files of `harbor` and `velero` name its host, and the names directly under it, on the URL's port. |
 | `originRegistry` | `""` | The registry Harbor's vulnerability-database project pulls through from, a URL (`ORIGIN_REGISTRY_SCHEME` and `ORIGIN_REGISTRY_HOST`). The allow file of `harbor` names its host. |
 | `dragonflyUpstreamRegistry` | `""` | The registry the Dragonfly seed peers fetch from when `SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY` sets one, a URL. The allow file of `dragonfly` names its host, beside the default of slot 06 (`ghcr.io` and the host of its blobs), which it names always. |
+| `providerAPICIDRs` | `[]` | The address ranges of the cloud's own API (`PROVIDER_API_CIDRS_YAML`, the list kit slot 06a gives the deny-egress hold). The allow file of `catalyst-system` names them on 443, and no other rule names them. While the namespace baseline of `bp-catalyst-platform` (`products/catalyst/chart/templates/network-policies/baseline-catalyst-system.yaml`) stands, it lets every pod of `catalyst-system` out to the entity world on 443 and four other ports, and Cilium admits the union: this rule restricts nothing until that baseline is deleted (NET-166). |
+| `parentDomains` | `[]` | The parent domains of the Sovereign, a list of maps with the key `name` (`PARENT_DOMAINS_YAML`). The allow file of `org-services` lets the provisioning service probe the console of an Organization, a name under one of them, at the Sovereign's front door on 443. |
 
 With the default values the chart renders `baseline-deny-metadata` only.
 
@@ -46,10 +48,27 @@ Kit slot 26 enforces `machine-ops` and ring 1, observability and scanners:
 `vllm`, `guacamole`, `chargeback`, `velero` and `powerdns-admin`. Their allow
 files are written from the charts and from the steps of the self-sovereign
 cutover (`platform/self-sovereign-cutover`), which re-point the registry, the
-Git source and the mirrors after the install: an allow file of ring 2 admits a
+Git source and the mirrors after the install: an allow file admits a
 flow both before the cutover and after the step that moves it. The 24-hour
 audit run of [`audit/README.md`](audit/README.md) is their proof. The flows they leave denied on purpose are the rows of
 [`audit/intended-denials.yaml`](audit/intended-denials.yaml).
+
+Ring 3, identity, data and edge helpers, has its allow files in the chart and
+is not yet enforced: `keycloak`, `oidc-gate`, `sso-bridge`, `cnpg`,
+`shared-data`, `powerdns`, `external-dns`, `catalyst` (the Jobs of the
+self-sovereign cutover), `catalyst-system`, `org-services` and `reflector`.
+Their namespaces hold the flows no local run makes (public DNS, the cutover,
+the front door), so kit slot 26 lists them only after the 24-hour audit run
+has compared its flow report with their rules (NET-166). Until then the kit
+test `tests/e2e/bootstrap-kit/ring3_allow_net164_test.go` judges them by a
+render of the chart with the ring enforced, and their rows of the dial table
+are marked as rows of a ring not yet enforced. Three of their files use the
+list `pods` of the rule template: `catalyst`, whose rules for an outside host
+select the Jobs that fetch from it and never the test Job of the cutover's
+deny-egress hold; `powerdns`, whose name servers (the `dnsdist` pods alone)
+answer the internet on port 53 and whose zone-bootstrap Job alone reads the
+parent's referral; and `org-services`, whose provisioning service alone
+probes the console of an Organization at the front door.
 
 ## Proof
 

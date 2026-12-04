@@ -1,0 +1,32 @@
+{{- /*
+cnpg: bp-cnpg-pair (kit slot 16b; SOVEREIGN_ENABLE_CNPG_PAIR, off by
+default). The primary and the replica Cluster of the pair (PostgreSQL 5432,
+status 8000), one in each region, the dr-promoter and dr-failback
+Deployments, the failover-readiness probe and the release's function test.
+Written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In, on 5432: the pods of this namespace in the peer region, by the key
+io.cilium.k8s.policy.cluster: the replica Cluster streams from the primary
+(externalClusters of templates/replica-cluster.yaml and, on a re-clone,
+templates/primary-cluster.yaml, through the ClusterMesh Services of the
+pair) and the dr-promoter probes the primary there (PRIMARY_MESH_HOST). The
+CNPG operator reads the status of each instance on 8000; the kubelet probes
+8000.
+Out: the same pods of the peer region on 5432; the API server (the
+dr-promoter and dr-failback, the CNPG instances).
+*/ -}}
+{{- define "allow.cnpg.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

@@ -1,0 +1,65 @@
+{{- /*
+powerdns: bp-powerdns (kit slot 11). The PowerDNS server (DNS on 5353, the
+REST API and its webserver on 8081), dnsdist in front of it (DNS on 53, a
+host port 53 on every node when dnsdist.hostPortMode is on), the database
+pdns-pg of CNPG (5432, status 8000), the zone-bootstrap Job, the seed Job of
+the API key and the release's function test. Written from the charts, not
+yet from a measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In, on 8081: the gateway serves pdns.<sovereign FQDN> (templates/api-httproute.yaml
+of the chart) through the reserved ingress identity, the gateway's own node
+and the other nodes; ExternalDNS of namespace external-dns (--pdns-server);
+PowerDNS-Admin of namespace powerdns-admin (PDNS_API_URL); catalyst-api of
+namespace catalyst-system (CATALYST_POWERDNS_API_URL); the DNS-01 webhook of
+namespace cert-manager for the Sovereign's own zone (ownZone.host of slot
+49); the PDM status seeder of the QA fixtures of bp-catalyst-platform, namespace
+qa-omantel, while they are on (PDNS_API_URL of templates/qa-fixtures/pdm-qa.yaml
+of that chart). The CNPG operator reads the status of pdns-pg on 8000; the kubelet
+probes 53, 8081 and 8000. dnsdist reaches the server on 5353 in this
+namespace.
+In, on 53 over UDP and TCP, from the internet, to the dnsdist pods only
+(label app.kubernetes.io/name=dnsdist, the list pods): the Sovereign's name
+servers answer the world (NET-185: every provider pack sets
+POWERDNS_DNSDIST_HOSTPORT, so dnsdist binds the host port 53 in its own pod
+network namespace, templates/dnsdist.yaml lines 88 to 98, and a query from
+outside arrives with the identity world; SOV-310: the parent delegates the
+Sovereign's zone to them; gate check NET-G19 asks them an SOA over UDP and
+TCP from outside).
+Out: OpenBao on 8200 (the seed Job); the API server (the zone-bootstrap Job,
+the seed Job, the CNPG instances). From the zone-bootstrap Job only (label
+catalyst.openova.io/component=zone-bootstrap, the list pods): TCP 53 at the
+name servers of the parent zone, whose referral for the delegated zone it
+reads without recursion (templates/zone-bootstrap-job.yaml lines 509 to 517,
+called at 583). The parent writes the delegation into a zone of its own
+PowerDNS (products/catalyst/bootstrap/api/internal/provisioner/delegation.go),
+whose name servers are those the pool-domain manager writes,
+ns1.openova.io, ns2.openova.io and ns3.openova.io (PDM_NAMESERVERS unset,
+core/pool-domain-manager/cmd/pdm/main.go line 235); the Job looks their
+addresses up through the cluster resolver, so the names admit them.
+*/ -}}
+{{- define "allow.powerdns.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: external-dns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: qa-omantel}}]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "53", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {app.kubernetes.io/name: dnsdist}
+    ingress:
+      - fromEntities: [world]
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+  - matchLabels: {catalyst.openova.io/component: zone-bootstrap}
+    egress:
+      - toFQDNs: [{matchName: "ns1.openova.io"}, {matchName: "ns2.openova.io"}, {matchName: "ns3.openova.io"}]
+        toPorts: [{ports: [{port: "53", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

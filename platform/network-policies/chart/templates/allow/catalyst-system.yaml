@@ -1,0 +1,125 @@
+{{- /*
+catalyst-system: the control plane of bp-catalyst-platform (kit slot 13):
+catalyst-api and catalyst-ui on 8080, the Organization, Application,
+Environment and user-access controllers (health 8081), the catalogue
+service (8080) and the chart's Jobs (the Gitea token, the catalogue and the
+Organization repositories, the Flux credentials, the secrets birth); the
+tool server of bp-openova-mcp (slot 13d, 8080); the WebSocket proxy of
+bp-k8s-ws-proxy (slot 51, 8080); the continuum controller of bp-continuum
+(slot 62: health 8081, the peers' observations 8082). The projector of
+services/ is off. Written from the charts and the code, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In, on 8080: the gateway serves console.<sovereign FQDN>, api.<sovereign FQDN>
+and mcp.<sovereign FQDN> (templates/httproute.yaml of bp-catalyst-platform and
+of bp-openova-mcp) through the reserved ingress identity, the gateway's own
+node and the other nodes; Keycloak of namespace keycloak, of either region,
+the identity provider catalyst-pin (catalystAPIInternalURL of bp-keycloak);
+the billing engine of namespace chargeback (the platform adapter, slot
+13f); the collector of namespace opentelemetry (its receiver
+prometheus/catalyst-api); the model gateway of namespace model-gateway (the
+signer key set, jwksURL of slot 81); the pods of the Organizations, by their
+namespace label openova.io/tier and of either region, to catalyst-api and
+the tool server (agentPlaneServices of the Organization controller). On 8082
+the continuum controller of the peer region (PEER_URL_TEMPLATE). The kubelet
+probes 8080 and 8081.
+Out: Gitea of namespace gitea on 3000, of either region (CATALYST_GITEA_URL,
+CATALYST_GITOPS_REPO_URL, the controllers' giteaURL, the catalogue, the
+continuum controller and the Jobs); the event bus of namespace nats-system on
+4222 (CATALYST_NATS_URL); the PowerDNS API of namespace powerdns on 8081
+(CATALYST_POWERDNS_API_URL); Keycloak of namespace keycloak on 8080, of either
+region (CATALYST_KC_ADDR); NewAPI of namespace newapi on 3000, of either
+region (CATALYST_NEWAPI_ADDR); OpenBao on 8200 (CATALYST_OPENBAO_ADDR); Mimir's
+query frontend of namespace mimir on 8080 (CATALYST_MIMIR_URL); the
+Organization gateway and catalogue of namespace org-services on 8080 and 8082
+(the voucher, purchase and catalogue clients); the simulation statistics of
+Axon of namespace axon on 3001 (the model simulator); the continuum
+controller of the peer region on 8082; the API server; the API server of the
+follower region on 6443, the private address of its control-plane node in the
+kubeconfigs catalyst-api keeps for the follower (the force reconcile of a
+stalled release and the gateway reconciler of the follower,
+handler/cutover_secondary_kubeconfigs.go), a node of the ClusterMesh and so
+the entity remote-node (no value of the kit holds that address); the
+gateway's Service cilium-gateway-<gateway> on 443, which the serving probe of
+the Application controller and of the continuum observer dials
+(core/controllers/pkg/serving/serving.go lines 191 to 206) and which Cilium
+judges as the entity ingress; the central PowerDNS
+pdns.openova.io and the pool-domain manager pool.openova.io on 443
+(CATALYST_POOL_POWERDNS_API_URL, the Organization controller's
+poolPowerdnsURL, POOL_DOMAIN_MANAGER_URL); the Sovereign's mail relay
+mail.<sovereignFQDN> on 587 (the PIN mail, CATALYST_SMTP_HOST from the Secret
+bp-stalwart-sovereign writes), by its DNS name and as the relay's pods of
+namespace platform; the cloud's own API on 443 at the ranges of
+providerAPICIDRs (the cloud clients of catalyst-api); on UDP
+53 the five public resolvers the propagation panel of the parent domains
+asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
+784, dialled at line 850; CATALYST_DNS_PROPAGATION_RESOLVERS is set by no
+chart).
+Left denied: the cloud's API by its DNS name, on a cloud whose API has no
+fixed range and whose providerAPICIDRs is empty; no kit key carries that
+name and a shared file may not name a cloud (a row of
+audit/intended-denials.yaml and the found file).
+Beside it the chart's own namespace baseline
+(templates/network-policies/baseline-catalyst-system.yaml of
+bp-catalyst-platform) selects every pod of this namespace and lets it out to
+the entity world on 443, 587, 465, 25 and 6443, and to and from the entities
+host and remote-node on every port. Cilium admits the union of every policy that
+selects a pod, so while that baseline stands the narrower rules of this
+file add nothing on those ports, and this file narrows nothing; NET-166
+deletes the baseline (found file).
+*/ -}}
+{{- define "allow.catalyst-system.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: chargeback}}, {matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8082", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns}}]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: newapi}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: mimir}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8082", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: axon}}]
+    toPorts: [{ports: [{port: "3001", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8082", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEntities: [remote-node]
+    toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+  - toEntities: [ingress]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toFQDNs: [{matchName: "pdns.openova.io"}, {matchName: "pool.openova.io"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toCIDR: ["8.8.8.8/32", "1.1.1.1/32", "9.9.9.9/32", "208.67.222.222/32", "4.2.2.1/32"]
+    toPorts: [{ports: [{port: "53", protocol: UDP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform}}]
+    toPorts: [{ports: [{port: "587", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "mail.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "587", protocol: TCP}]}]
+{{- end }}
+{{- with .Values.providerAPICIDRs }}
+  - toCIDR: {{ toJson . }}
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

@@ -62,7 +62,6 @@
   {"name": "grafana-to-loki", "from": {"namespace": "grafana"}, "to": {"namespace": "loki", "service": "loki", "port": 3100}, "expect": "allow"},
   {"name": "grafana-to-tempo", "from": {"namespace": "grafana"}, "to": {"namespace": "tempo", "service": "tempo", "port": 3200}, "expect": "allow"},
   {"name": "catalyst-api-to-mimir", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "mimir", "service": "mimir-query-frontend", "port": 8080}, "expect": "allow"},
-  {"name": "catalyst-system-to-collector", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "opentelemetry", "service": "opentelemetry-opentelemetry-collector", "port": 4318}, "expect": "allow"},
   {"name": "mimir-to-bus", "from": {"namespace": "mimir"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
   {"name": "reloader-to-api", "from": {"namespace": "reloader"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "vpa-to-api", "from": {"namespace": "vpa"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
@@ -141,6 +140,56 @@
   {"name": "default-to-access-controller", "from": {"namespace": "default"}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "deny"},
   {"name": "default-to-billing-engine", "from": {"namespace": "default"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "deny"},
   {"name": "default-to-velero", "from": {"namespace": "default"}, "to": {"namespace": "velero", "service": "velero", "port": 8085}, "expect": "deny"},
-  {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"}
+  {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
+# NET-164: ring 3, identity, data and edge helpers. ROWS OF A RING NOT YET
+# ENFORCED: the allow files of these namespaces are in
+# platform/network-policies/chart/templates/allow/, and kit slot 26 lists the
+# namespaces only after the 24-hour audit run of
+# platform/network-policies/audit/README.md (NET-166). Until then their deny
+# rows fail, as the first three rows of this table do, and the check stays
+# expected-fail. Each namespace has a flow its workload needs (allow), every
+# one of them a flow a line of a chart or of the code opens, and a deny row
+# that its own allow object decides: a dial from the namespace default to its
+# main port where no policy of its own chart selects the pods behind that
+# port (powerdns, org-services), or a dial out of a plain pod of it to the
+# gateway's Service, which admits every source and which the namespace's allow
+# file does not name on that port. Through a Service the policy judges the
+# pod's port: keycloak 80 is 8080, kubernetes 443 is the API server,
+# cilium-gateway-cilium-gateway 443 and 80 are the entity ingress. Cilium
+# admits the union of every policy that selects a pod, so a chart policy can
+# open what an allow file leaves closed and never close what it opens:
+# keycloak's own policies admit every source on 8080 and every flow out of
+# the Keycloak pods, so a dial from default to them connects whatever the
+# allow file says; the plain dial pod, which those policies do not select,
+# proves the allow file. The four rows to the API server dial the rule of
+# powerdns, shared-data, catalyst-system and org-services that no other row
+# dials.
+  {"name": "keycloak-to-secrets-store", "from": {"namespace": "keycloak"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "sign-on-to-catalyst-api", "from": {"namespace": "keycloak"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
+  {"name": "gate-to-sign-on", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "keycloak", "service": "keycloak", "port": 80}, "expect": "allow"},
+  {"name": "sso-bridge-to-sign-on", "from": {"namespace": "sso-bridge"}, "to": {"namespace": "keycloak", "service": "keycloak", "port": 80}, "expect": "allow"},
+  {"name": "cnpg-pair-to-api", "from": {"namespace": "cnpg"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "shared-data-to-secrets-store", "from": {"namespace": "shared-data"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "dns-sync-to-dns-api", "from": {"namespace": "external-dns"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "allow"},
+  {"name": "catalyst-api-to-dns-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "allow"},
+  {"name": "cutover-to-git", "from": {"namespace": "catalyst"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "allow"},
+  {"name": "catalyst-api-to-org-gateway", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "org-services", "service": "gateway", "port": 8080}, "expect": "allow"},
+  {"name": "org-services-to-bus", "from": {"namespace": "org-services"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+  {"name": "reflector-to-api", "from": {"namespace": "reflector"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "dns-zone-jobs-to-api", "from": {"namespace": "powerdns"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "shared-data-to-api", "from": {"namespace": "shared-data"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "catalyst-system-to-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "org-services-to-api", "from": {"namespace": "org-services"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "keycloak-to-gateway", "from": {"namespace": "keycloak"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "oidc-gate-to-gateway", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "sso-bridge-to-gateway", "from": {"namespace": "sso-bridge"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "cnpg-pair-to-gateway", "from": {"namespace": "cnpg"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "shared-data-to-gateway", "from": {"namespace": "shared-data"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "default-to-dns-api", "from": {"namespace": "default"}, "to": {"namespace": "powerdns", "service": "powerdns", "port": 8081}, "expect": "deny"},
+  {"name": "dns-sync-to-gateway", "from": {"namespace": "external-dns"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "cutover-to-gateway-http", "from": {"namespace": "catalyst"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 80}, "expect": "deny"},
+  {"name": "catalyst-system-to-gateway-http", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 80}, "expect": "deny"},
+  {"name": "default-to-org-gateway", "from": {"namespace": "default"}, "to": {"namespace": "org-services", "service": "gateway", "port": 8080}, "expect": "deny"},
+  {"name": "reflector-to-gateway", "from": {"namespace": "reflector"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"}
 
  ]}

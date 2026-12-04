@@ -36,8 +36,12 @@ registryHost: ""
 # allow files of gitea, harbor, newapi and powerdns-admin: their OIDC
 # discovery and token requests), and registry.<sovereignFQDN>, the local
 # registry the self-sovereign cutover points pods at (the allow files of
-# dragonfly, the seed peers, and harbor, the prewarm Job of a follower
-# region), each with the entities ingress, host and remote-node on 443.
+# dragonfly, the seed peers, harbor, the prewarm Job of a follower region, and
+# catalyst, the step Jobs of the cutover), each with the entities ingress,
+# host and remote-node on 443. The allow file of catalyst names
+# console.<sovereignFQDN> on 443 for the front-door samples of the cutover's
+# egress-block-test step; those of catalyst-system and org-services name
+# mail.<sovereignFQDN>, the Sovereign's mail relay, on 587.
 # Empty (the default): no allow file names it.
 sovereignFQDN: ""
 
@@ -62,3 +66,20 @@ originRegistry: ""
 # (ghcr.io and the host of its blobs), which it names always. Empty: no rule
 # beside the default.
 dragonflyUpstreamRegistry: ""
+
+# The address ranges of the cloud's own API, a list of CIDRs (the cloud
+# profile's API ranges, kit key PROVIDER_API_CIDRS_YAML, the same list slot 06a
+# gives the deny-egress hold of the self-sovereign cutover). The allow file of
+# catalyst-system names them on 443 for the cloud clients of catalyst-api.
+# Each entry is a range of /8 or narrower (IPv6 /16), which the rule helper
+# enforces. Empty (the default): no rule.
+providerAPICIDRs: []
+
+# The parent domains of the Sovereign, a list of maps with the key name (kit
+# key PARENT_DOMAINS_YAML, `[{name: <apex>, role: <primary|org-pool>}]`, the
+# list kit slots 09, 11 and 12a read). The console of an Organization is a
+# name under one of them (console.<organization>.<parent>), served at the
+# Sovereign's own front door: the allow file of org-services lets the
+# provisioning service probe it there on 443, by the names under each parent
+# domain. Empty (the default): no rule.
+parentDomains: []

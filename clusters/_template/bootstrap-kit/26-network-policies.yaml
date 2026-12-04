@@ -124,6 +124,20 @@ spec:
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
   # from when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY sets it; the allow file of
   # dragonfly names the default of slot 06 itself.
+  # Ring 3, identity, data and edge helpers (NET-164): keycloak, oidc-gate,
+  # sso-bridge, cnpg, shared-data, powerdns, external-dns, catalyst (the step
+  # Jobs of the self-sovereign cutover), catalyst-system, org-services and
+  # reflector have their allow files in the chart, and are NOT in the list
+  # below: NET-166 enforces them after the 24-hour audit run of
+  # platform/network-policies/audit/README.md has compared its flow report
+  # with their rules. The two values below are read by those files only.
+  # providerAPICIDRs: the address ranges of the cloud's own API, the list slot
+  # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow file of
+  # catalyst-system lets the cloud clients of catalyst-api reach them on 443.
+  # parentDomains: the parent domains of the Sovereign (PARENT_DOMAINS_YAML,
+  # the list slots 09, 11 and 12a read): the allow file of org-services lets
+  # the provisioning service probe the console of an Organization, a name
+  # under one of them, at the Sovereign's front door on 443.
   values:
     enabled: true
     enforcedNamespaces:
@@ -154,6 +168,8 @@ spec:
     sovereignFQDN: ${SOVEREIGN_FQDN}
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
+    providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
+    parentDomains: ${PARENT_DOMAINS_YAML:=[]}
   valuesFrom:
     - kind: Secret
       name: object-storage

@@ -19,22 +19,30 @@
 #       nothing while <ns> is not enforced and exactly one object,
 #       allow-<ns>, while it is. The dummy's object is exactly the one
 #       written out below: the pods of <ns> that are not session pods,
-#       same-namespace traffic both ways, then the dummy's own rules. A file
-#       net-yml.yml that calls the helper stops the render.
+#       same-namespace traffic both ways, then the dummy's own rules. The
+#       object of the file net-pods.yaml, whose rules hold the list pods, is
+#       exactly the one written out below too: each entry is one rule of
+#       specs, for the pods of net-pods that are not session pods and carry
+#       the entry's labels. A file net-yml.yml that calls the helper stops
+#       the render.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
 #       kube-apiserver, host and remote-node, a range wider than /8 or /16,
 #       an open DNS wildcard, an endpoint selector without a namespace (nor
 #       the Organizations by their label openova.io/tier, operator In), a
-#       key outside the rule template), and renders each rule of the list
-#       accepted.txt, an ordinary port and an ordinary port range among them.
+#       key outside the rule template, the entity world outside the ingress
+#       of a pods entry, a pods entry that is no list entry, names no pod
+#       label, names the namespace, has a term whose operator is not In,
+#       holds no rule or a broken rule), and renders each rule of the list
+#       accepted.txt, an ordinary port, an ordinary port range and a pods
+#       entry admitting the world on 53 among them.
 #   R6  An entry of enforcedNamespaces that is not a namespace name, a
 #       namespace named twice, or a value that is not a list (a string,
 #       false, 0, an empty string, a map) stops the render.
 #
 # The test then proves that it can fail: it changes a copy of the chart in
-# twenty-seven ways, one or more per rule, and each copy must fail its rule.
+# thirty-four ways, one or more per rule, and each copy must fail its rule.
 #
 # Usage: bash tests/render.sh [CHART_DIR]
 # Needs: bash, helm, and the usual text tools. No cluster.
@@ -147,6 +155,87 @@ spec:
           protocol: TCP
 EOF
 
+# The allow file with the list pods that the test adds to the same copy, and
+# its object.
+cat > "$TMP/net-pods.yaml" <<'EOF'
+{{- define "allow.net-pods.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+pods:
+  - matchLabels: {app: dns}
+    ingress:
+      - fromEntities: [world]
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+  - matchExpressions: [{key: step, operator: In, values: [fetch]}]
+    egress:
+      - toFQDNs: [{matchName: "git.upstream.example"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}
+EOF
+cat > "$TMP/expected-pods.yaml" <<'EOF'
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: allow-net-pods
+spec:
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: net-pods
+    matchExpressions:
+      - key: access.openova.io/session
+        operator: DoesNotExist
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: net-pods
+    - fromEntities:
+      - host
+      toPorts:
+      - ports:
+        - port: "8081"
+          protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: net-pods
+specs:
+  - endpointSelector:
+      matchLabels:
+        io.kubernetes.pod.namespace: net-pods
+        app: dns
+      matchExpressions:
+        - key: access.openova.io/session
+          operator: DoesNotExist
+    ingress:
+      - fromEntities:
+        - world
+        toPorts:
+        - ports:
+          - port: "53"
+            protocol: UDP
+          - port: "53"
+            protocol: TCP
+  - endpointSelector:
+      matchLabels:
+        io.kubernetes.pod.namespace: net-pods
+      matchExpressions:
+        - key: access.openova.io/session
+          operator: DoesNotExist
+        - key: step
+          operator: In
+          values:
+          - fetch
+    egress:
+      - toFQDNs:
+        - matchName: git.upstream.example
+        toPorts:
+        - ports:
+          - port: "443"
+            protocol: TCP
+EOF
+
 # The broken rules of R5: <name>|<what the helper must say>|<rules>. @P@ is
 # a valid port list, so that each case breaks one rule only.
 P='toPorts: [{ports: [{port: "443", protocol: TCP}]}]'
@@ -180,7 +269,19 @@ notin-selector|without a namespace|ingress: [{fromEndpoints: [{matchExpressions:
 tier-notin|without a namespace|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: NotIn, values: [org]}]}], @P@}]
 tier-no-value|without a namespace|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: []}]}], @P@}]
 rule-key|holds the key toServices;|egress: [{toServices: [{k8sService: {serviceName: x, namespace: y}}], @P@}]
-deny-key|only ingress and egress are allowed|egressDeny: [{toEntities: [host]}]
+deny-key|only ingress, egress and pods are allowed|egressDeny: [{toEntities: [host]}]
+world-ingress|names the entity world;|ingress: [{fromEntities: [world], @P@}]
+pods-map|pods is not a list|pods: {matchLabels: {app: dns}}
+pod-not-map|pods entry 0 is not a map|pods: [dns]
+pod-key|pods entry 0 holds the key toPorts;|pods: [{matchLabels: {app: dns}, toPorts: []}]
+pod-no-label|pods entry 0 names no pod label|pods: [{egress: [{toEntities: [host], @P@}]}]
+pod-ns-label|names the namespace label io.kubernetes.pod.namespace;|pods: [{matchLabels: {io.kubernetes.pod.namespace: other}, egress: [{toEntities: [host], @P@}]}]
+pod-ns-term|names the namespace label k8s:io.kubernetes.pod.namespace;|pods: [{matchExpressions: [{key: "k8s:io.kubernetes.pod.namespace", operator: In, values: [other]}], egress: [{toEntities: [host], @P@}]}]
+pod-notin|with the operator NotIn;|pods: [{matchExpressions: [{key: app, operator: NotIn, values: [dns]}], egress: [{toEntities: [host], @P@}]}]
+pod-no-rule|pods entry 0 holds no rule|pods: [{matchLabels: {app: dns}}]
+pod-world-egress|names the entity world;|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [world], @P@}]}]
+pod-all|names the entity all;|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [all], @P@}]}]
+pod-no-port|pods entry 0: egress rule 0 names no port|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [host]}]}]
 EOF
 # The rules of R5 that the helper must render: <name>|<rules>.
 sed "s/@P@/$P/g" > "$TMP/accepted.txt" <<'EOF'
@@ -192,6 +293,8 @@ by-term|egress: [{toEndpoints: [{matchExpressions: [{key: io.kubernetes.pod.name
 by-prefix|ingress: [{fromEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": flux-system, app: web}}], @P@}]
 by-org-tier|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}], @P@}]
 port-range|egress: [{toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}], toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8080", endPort: 8090, protocol: TCP}, {port: "1", endPort: 1024, protocol: UDP}]}]}]
+pod-world|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
+pod-term|pods: [{matchExpressions: [{key: app, operator: In, values: [a, b]}], egress: [{toFQDNs: [{matchName: "git.upstream.example"}], @P@}]}]
 EOF
 
 # The values of R6 that must stop the render: <name>|<helm flag>|<value>.
@@ -337,6 +440,16 @@ check_chart() {
     echo "R4: the object allow-net-dummy is not exactly the one written out in this test"
     bad=1
   fi
+  cp "$TMP/net-pods.yaml" "$w/dummy/templates/allow/net-pods.yaml"
+  if ! render "$w/dummy" "$w/pods-own.yaml" --skip-tests --set 'enforcedNamespaces={net-pods}'; then
+    echo "R4: the render of the pods dummy with net-pods enforced failed: $(tr '\n' ' ' < "$w/pods-own.yaml.err" | cut -c1-200)"
+    return 1
+  fi
+  object "$w/pods-own.yaml" allow-net-pods "$w/pods.yaml"
+  if ! cmp -s "$w/pods.yaml" "$TMP/expected-pods.yaml"; then
+    echo "R4: the object allow-net-pods (an allow file with the list pods) is not exactly the one written out in this test"
+    bad=1
+  fi
 
   printf '{{- define "allow.net-yml.rules" }}\ningress: []\n{{- end }}\n{{- include "network-policies.allow" . }}\n' \
     > "$w/dummy/templates/allow/net-yml.yml"
@@ -449,10 +562,17 @@ mutant range-width    R5 "$H" 's|{{- if or (eq \$cidr "") (lt \$len \$min) -}}|{
 mutant fqdn-ok        R5 "$H" 's|{{- if or (contains "\*" \$name) (not (contains "\." \$name)) -}}|{{- if eq $name "*" -}}|'
 mutant port-spelling  R5 "$H" 's|(not (regexMatch "^\[1-9\]|(not (regexMatch "^[0-9]|'
 mutant every-port-ok  R5 "$H" 's|{{- if and \.endPort (eq (atoi \$port) 1)|{{- if and false (eq (atoi $port) 1)|'
+mutant pod-namespace  R4 "$H" 's|^        io\.kubernetes\.pod\.namespace: {{ \$ns }}$|        app.kubernetes.io/part-of: any|'
+mutant pod-session    R4 "$H" 's|^        - key: access\.openova\.io/session$|        - key: access.openova.io/other|'
+mutant pod-label-ok   R5 "$H" 's|{{- if not \$labelled -}}|{{- if false -}}|'
+mutant pod-world-all  R5 "$H" 's|{{- if and \$set\.pod (eq \$dir "ingress") -}}|{{- if true -}}|'
+mutant pod-unchecked  R5 "$H" 's|{{- \$sets = append \$sets (dict "at" \$pat "rules" \$entry "pod" true) -}}|{{- /* not checked */ -}}|'
+mutant pod-ns-ok      R5 "$H" 's|{{- if has \$key (list "io\.kubernetes\.pod\.namespace" "k8s:io\.kubernetes\.pod\.namespace") -}}|{{- if false -}}|'
+mutant pod-in-ok      R5 "$H" 's|{{- if not (and (eq \.operator "In") \.values) -}}|{{- if false -}}|'
 
-if [ "$mutants" != "27" ]; then
-  echo "FAIL: self-test ran $mutants changed copies, expected 27." >&2
+if [ "$mutants" != "34" ]; then
+  echo "FAIL: self-test ran $mutants changed copies, expected 34." >&2
   exit 1
 fi
-echo "  PASS: self-test, 27 changed copies of the chart each fail their rule"
+echo "  PASS: self-test, 34 changed copies of the chart each fail their rule"
 echo "[render] all green."
