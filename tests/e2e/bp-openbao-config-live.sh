@@ -53,7 +53,11 @@
 #   L10 SEC-196, on A: the hand-over identity sovereign-ops (a stand-in with
 #       the policies of the rendered role) creates, updates and reads back the
 #       hand-over inputs below secret/data/catalyst/tofu/ and a cloud
-#       credential below catalyst/cloud/; reads the hand-over archive and
+#       credential below catalyst/cloud/, and (SEC-197) the hand-over inputs
+#       at openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1, and is
+#       refused a neighbouring name of catalyst-infra, its listing, the
+#       inputs' metadata delete and the same name in another namespace;
+#       reads the hand-over archive and
 #       cannot rewrite it; is refused every other catalyst/ value, the
 #       mothership cloud path, sso/, the metadata listing, the inputs'
 #       metadata delete, mounted/ and the key backup; uses the state key; and
@@ -514,6 +518,21 @@ AR="$BAO_ADDR/v1/secret/data/catalyst/tofu-phase0-archive"
   && pass "L10 sovereign-ops creates, updates and reads back the hand-over inputs at secret/data/catalyst/tofu/sovereign-base-inputs" || fail "L10 sovereign-ops could not write or read back the hand-over inputs"
 [ "$(code "${O[@]}" -X POST -d '{"data":{"k":"c1"}}' "$CL")" = 200 ] && has "$("${CURL[@]}" "${O[@]}" "$CL")" '"data":{"k":"c1"}' \
   && pass "L10 sovereign-ops writes and reads back a cloud credential at secret/data/catalyst/cloud/p1/sovereign" || fail "L10 sovereign-ops could not write or read a cloud credential"
+# SEC-197: the hand-over inputs that External Secrets reads in catalyst-infra.
+CI="$BAO_ADDR/v1/secret/data/openova/apps/catalyst-infra"
+[ "$(code "${O[@]}" -X POST -d '{"data":{"password":"one"}}' "$CI/sovereign-base-secret-inputs/e1")" = 200 ] \
+  && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"two"}}' "$CI/sovereign-base-secret-inputs/e1")" = 200 ] \
+  && has "$("${CURL[@]}" "${O[@]}" "$CI/sovereign-base-secret-inputs/e1")" '"data":{"password":"two"}' \
+  && pass "L10 sovereign-ops creates, updates and reads back the hand-over inputs at secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1" \
+  || fail "L10 sovereign-ops could not write or read back the hand-over inputs of catalyst-infra"
+for p in other/e1 sovereign-base-secret-inputs-x/e1; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"password":"n"}}' "$CI/$p"; done
+[ "$(code "${O[@]}" "$CI/other/e1")" = 403 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$CI/other/e1")" = 403 ] \
+  && [ "$(code "${O[@]}" "$CI/sovereign-base-secret-inputs-x/e1")" = 403 ] && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$CI/sovereign-base-secret-inputs-x/e1")" = 403 ] \
+  && [ "$(code "${O[@]}" -X LIST "$BAO_ADDR/v1/secret/metadata/openova/apps/catalyst-infra")" = 403 ] \
+  && [ "$(code "${O[@]}" -X DELETE "$BAO_ADDR/v1/secret/metadata/openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1")" = 403 ] \
+  && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$BAO_ADDR/v1/secret/data/openova/apps/catalyst/sovereign-base-secret-inputs/e1")" = 403 ] \
+  && pass "L10 sovereign-ops is refused a neighbouring name of catalyst-infra (other, sovereign-base-secret-inputs-x), the listing, the inputs' metadata delete and the same name in another namespace" \
+  || fail "L10 sovereign-ops reached beyond the hand-over inputs of catalyst-infra"
 for p in catalyst/tofu-phase0-archive catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
 has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR")" = 403 ] \
   && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
