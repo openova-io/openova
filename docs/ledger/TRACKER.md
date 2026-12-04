@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T09:30:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-04T09:45:02Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T09:30 | [#9638](https://github.com/openova-io/openova/pull/9638) | #7087 | docs(ledger): plan update |
 | 2026-12-04T09:16 | [#9637](https://github.com/openova-io/openova/pull/9637) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:48 | [#9636](https://github.com/openova-io/openova/pull/9636) | #7087 | docs(ledger): plan update |
 | 2026-12-04T08:22 | [#9633](https://github.com/openova-io/openova/pull/9633) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T02:30 | [#9601](https://github.com/openova-io/openova/pull/9601) | #9598 | test(console): browser specifications of the Machines page;  |
 | 2026-12-04T02:35 | [#9600](https://github.com/openova-io/openova/pull/9600) | #5823 | fix(console): two unit tests of the sovereign-admin console  |
 | 2026-12-04T02:50 | [#9599](https://github.com/openova-io/openova/pull/9599) | #9596 | feat(chargeback): the billing engine logs in to its database |
-| 2026-12-04T01:12 | [#9597](https://github.com/openova-io/openova/pull/9597) | #7087 | docs(ledger): plan update |
 
 ---
 
