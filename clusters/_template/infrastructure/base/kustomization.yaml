@@ -46,6 +46,11 @@ kind: Kustomization
 #                              every 15 minutes, and their service account;
 #   - state-canary           — the permanent canary Workspace that gate check
 #                              CLD-G05 reads.
+# SEC-197 adds the hand-over inputs:
+#   - sovereign-base-secret-inputs — the store and the ExternalSecret that
+#                              fill Secret catalyst-infra/sovereign-base-secret-
+#                              inputs from the value the hand-over writes; not
+#                              ready, and no Secret, until then.
 # These are applied together with the ProviderConfig default: a missing kind
 # (External Secrets or the namespaced kinds not yet served) or the namespace
 # catalyst-infra (kit slot 64) not yet there holds this layer until the next
@@ -55,3 +60,4 @@ resources:
   - provider-config-cloud.yaml
   - tofu-state-token.yaml
   - state-canary.yaml
+  - sovereign-base-secret-inputs.yaml

@@ -85,39 +85,16 @@ type OrganizationGitOpsWriter interface {
 	DeleteTenantOverlay(ctx context.Context, rec store.OrganizationProvisionRecord) (string, error)
 }
 
-// OrganizationDNSProvisioner provisions DNS for the Organization's
-// `console.<host>` either via PowerDNS (free-subdomain) or by
-// validating an operator-supplied CNAME (BYO).
-//
-// The free-subdomain method takes a `parentZone` parameter so the
-// multi-domain Sovereign (epic #825) can write records under any of
-// its role:org-pool zones; on a single-domain Sovereign the wired
-// caller supplies OTECHFQDN, preserving #804 behaviour.
+// OrganizationDNSChecker validates the operator-supplied CNAME of an
+// Organization on its own domain (BYO). The pipeline writes no DNS record:
+// the organization-controller is the one writer of an Organization's names
+// (CTL-202), and its teardown deletes them.
 //
 // The BYO method takes an `acceptedTargets` slice so the validator
 // accepts a CNAME pointing at ANY parent in the pool, not just the
 // primary OTECHFQDN. The slice MUST be non-empty; nil/empty falls
 // back to the legacy single-target path for backward compat.
-type OrganizationDNSProvisioner interface {
-	// ProvisionFreeSubdomain creates A/CNAME records for
-	// `console.<subdomain>.<parentZone>` plus the per-app sister
-	// hostnames. Idempotent; returns nil on "record already exists
-	// with the same RDATA" outcomes.
-	//
-	// #4732(3): consoleIPv4 targets the Org console record at the
-	// DEDICATED console gateway/ELB front door (#4053/#4718) — the same
-	// door `console.<sovereign-fqdn>` serves; the app hosts + per-Org
-	// wildcard stay on ingressIPv4 (the shared gateway). Empty
-	// consoleIPv4 falls back to ingressIPv4.
-	ProvisionFreeSubdomain(ctx context.Context, subdomain, parentZone, ingressIPv4, consoleIPv4 string) error
-	// DeprovisionFreeSubdomain removes the per-Org pool A-records that
-	// ProvisionFreeSubdomain wrote (console + app sister hosts under
-	// <subdomain>.<parentZone>). Called on Organization delete so a stale
-	// record does not survive the Org and point a later same-slug re-prov at
-	// a DEAD console-ELB IP — the #4459 Console-000 poisoning. Idempotent:
-	// deleting an already-absent rrset is a 2xx no-op on PowerDNS, so this is
-	// safe to call even when the Org never provisioned DNS.
-	DeprovisionFreeSubdomain(ctx context.Context, subdomain, parentZone string) error
+type OrganizationDNSChecker interface {
 	// ValidateBYOCNAME resolves `console.<byo_domain>` and confirms
 	// it CNAMEs to one of acceptedTargets (or, when nil/empty, to
 	// the supplied legacyTarget). Returns a structured error when the
@@ -171,7 +148,7 @@ type OrganizationParentDomain struct {
 type OrganizationDeps struct {
 	Store            *store.OrganizationProvisionStore
 	GitOps           OrganizationGitOpsWriter
-	DNS              OrganizationDNSProvisioner
+	DNS              OrganizationDNSChecker
 	KeycloakClients  OrganizationKeycloakClientProvisioner
 	Events           OrganizationEventEmitter
 	TenantRegistry   *store.TenantRegistry
@@ -1241,20 +1218,9 @@ func (h *Handler) HandleDeleteOrganization(w http.ResponseWriter, r *http.Reques
 			}
 		}
 	}
-	// #4459 — remove the per-Org pool DNS records so a later same-slug re-prov
-	// does not inherit a stale console/app A-record pointing at a DEAD ELB IP
-	// (Console 000). Best-effort + idempotent (delete of an absent rrset is a
-	// 2xx no-op), mirroring the overlay/registry teardowns above. Free-subdomain
-	// mode only: a BYO-domain Org's records live in the customer's own zone.
-	if deps.DNS != nil && rec.DomainMode == store.OrganizationDomainFreeSubdomain {
-		parentZone := strings.TrimSpace(rec.ParentDomain)
-		if parentZone == "" {
-			parentZone = rec.OTECHFQDN
-		}
-		if err := deps.DNS.DeprovisionFreeSubdomain(r.Context(), rec.Subdomain, parentZone); err != nil {
-			h.log.Warn("org-tenant: DNS deprovision best-effort failed", "err", err, "subdomain", rec.Subdomain)
-		}
-	}
+	// #4459 — the per-Org DNS records are deleted by the organization-controller's
+	// teardown (teardownTenantDNS) when the Organization the delete above removes
+	// goes, the one writer of those records since CTL-202.
 
 	rec.State = store.STSDeleted
 	rec.LastError = ""
@@ -1409,42 +1375,22 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		rec = persist(rec)
 	}
 
-	// Step 3 — dns_provisioned.
+	// Step 3 — dns_provisioned. The pipeline writes no DNS record: the
+	// organization-controller writes the names of a free subdomain in its DNS
+	// step once the Organization record this pipeline creates exists (CTL-202,
+	// condition DNSReady). An Organization on its own domain has its CNAME
+	// checked here.
 	if rec.State == store.STSBPChartsInstalled {
-		if deps.DNS != nil {
-			switch rec.DomainMode {
-			case store.OrganizationDomainFreeSubdomain:
-				// Multi-domain Sovereign (#825): use the chosen parent
-				// zone, falling back to OTECHFQDN for single-domain
-				// back-compat (#804).
-				parentZone := strings.TrimSpace(rec.ParentDomain)
-				if parentZone == "" {
-					parentZone = rec.OTECHFQDN
-				}
-				// #4732(3): the Org console record must target the
-				// DEDICATED console gateway/ELB, not the shared
-				// gateway. The authoritative source that exists on
-				// EVERY Sovereign with zero extra config is the
-				// Sovereign's own console A-record
-				// (`console.<OTECHFQDN>` → console ELB EIP, written
-				// at prov time). Resolve it here; empty on failure
-				// falls back to the shared ingress IP inside
-				// ProvisionFreeSubdomain (prior behaviour).
-				consoleIPv4 := resolveSovereignConsoleIPv4(ctx, rec.OTECHFQDN)
-				if err := deps.DNS.ProvisionFreeSubdomain(ctx, rec.Subdomain, parentZone, deps.OTECHIngressIPv4, consoleIPv4); err != nil {
-					return failTransient(rec, "dns", err)
-				}
-			case store.OrganizationDomainBYO:
-				// BYO mode (#828 §C generalisation): the operator's
-				// CNAME may point at ANY parent in the pool. Build the
-				// accepted-targets list from the live pool composition.
-				accepted := []string{rec.OTECHFQDN}
-				for _, p := range h.poolDomainsForOrgCreate(deps) {
-					accepted = append(accepted, p.Name)
-				}
-				if err := deps.DNS.ValidateBYOCNAME(ctx, rec.BYODomain, rec.OTECHFQDN, accepted...); err != nil {
-					return failTerminal(rec, "dns", "BYO CNAME validation failed: "+err.Error())
-				}
+		if deps.DNS != nil && rec.DomainMode == store.OrganizationDomainBYO {
+			// BYO mode (#828 §C generalisation): the operator's
+			// CNAME may point at ANY parent in the pool. Build the
+			// accepted-targets list from the live pool composition.
+			accepted := []string{rec.OTECHFQDN}
+			for _, p := range h.poolDomainsForOrgCreate(deps) {
+				accepted = append(accepted, p.Name)
+			}
+			if err := deps.DNS.ValidateBYOCNAME(ctx, rec.BYODomain, rec.OTECHFQDN, accepted...); err != nil {
+				return failTerminal(rec, "dns", "BYO CNAME validation failed: "+err.Error())
 			}
 		}
 		rec.State = store.STSDNSProvisioned

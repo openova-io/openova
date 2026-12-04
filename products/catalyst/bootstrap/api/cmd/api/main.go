@@ -718,53 +718,10 @@ func main() {
 					Agenity:   os.Getenv("CATALYST_ORG_BP_AGENITY_VER"),
 				},
 			}
-			// DNS provisioner — wraps PowerDNS for free-subdomain
-			// writes; falls back to a no-op when env unset.
-			//
-			// #4215: read CATALYST_POWERDNS_API_URL — the canonical name
-			// used by every other PowerDNS reader (main.go:353,
-			// parent_domains.go, the chart api-deployment templates) and
-			// the only name the deployment actually sets. The legacy
-			// CATALYST_POWERDNS_URL was never wired, so this org-tenant DNS
-			// provisioner was permanently no-op'd → new Orgs never got their
-			// console.<slug>.<pool> A-record → ERR_NAME_NOT_RESOLVED on the
-			// post-signup redirect (the #4179 funnel landing).
-			pdnsURL := os.Getenv("CATALYST_POWERDNS_API_URL")
-			pdnsKey := os.Getenv("CATALYST_POWERDNS_API_KEY")
-			localWriter := handler.NewPowerDNSWriter(pdnsURL, pdnsKey)
-			// #4218: pool-domain (omani.*) console A-records must be
-			// written to the CENTRAL authoritative PowerDNS (pdns.openova.io)
-			// with the CENTRAL pool key — NOT the Sovereign-local PowerDNS,
-			// which hosts only the Sovereign's own FQDN zone and has no
-			// omani.works zone (PATCH 404). On a production Sovereign the
-			// marketplace runs on the Sovereign domain while Orgs provision
-			// on separate omani.* pool domains, so the free-subdomain write
-			// (console.<slug>.<pool>) targets the central server. The pool
-			// env pair is independent of the local CATALYST_POWERDNS_API_*
-			// (which stays pointed at the local server for the #827/#829
-			// multi-zone admin flow). When the pool env is unset (a
-			// single-PowerDNS Sovereign where the pool IS the local zone)
-			// the provisioner falls back to localWriter automatically.
-			poolURL := os.Getenv("CATALYST_POOL_POWERDNS_API_URL")
-			poolKey := os.Getenv("CATALYST_POOL_POWERDNS_API_KEY")
-			poolWriter := handler.NewPowerDNSWriter(poolURL, poolKey)
-			if localWriter != nil || poolWriter != nil {
-				tdeps.DNS = handler.DefaultOrganizationDNSProvisioner{
-					Writer:     localWriter,
-					PoolWriter: poolWriter,
-				}
-				switch {
-				case poolWriter != nil:
-					log.Info("org-tenant: powerdns writer wired (pool-domain free-subdomain writes target central pdns)",
-						"local_url", pdnsURL, "pool_url", poolURL)
-				default:
-					log.Info("org-tenant: powerdns writer wired (local pdns only; no pool env — single-PowerDNS Sovereign)",
-						"local_url", pdnsURL)
-				}
-			} else {
-				tdeps.DNS = handler.NoopOrganizationDNSProvisioner{}
-				log.Info("org-tenant: powerdns env unset; using no-op DNS provisioner")
-			}
+			// DNS check — the BYO CNAME validator of the pipeline. The pipeline
+			// writes no DNS record: the organization-controller is the one writer
+			// of an Organization's names (CTL-202, condition DNSReady).
+			tdeps.DNS = handler.DefaultOrganizationDNSChecker{}
 			// Keycloak client verifier — uses the same SA token as the
 			// user-create hook (CATALYST_ORG_KC_SA_TOKEN).
 			tdeps.KeycloakClients = handler.ChartBootstrapKeycloakProvisioner{

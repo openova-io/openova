@@ -88,15 +88,15 @@ func TestReconcileTenantDNS_WritesConsoleAndWildcard(t *testing.T) {
 	}
 
 	rrsets, _ := cap.body["rrsets"].([]any)
-	if len(rrsets) != 2 {
-		t.Fatalf("rrsets: got %d, want 2 (console + wildcard)", len(rrsets))
+	if len(rrsets) != 6 {
+		t.Fatalf("rrsets: got %d, want 6 (console, wildcard and the four Application hosts)", len(rrsets))
 	}
 	names := map[string]map[string]any{}
 	for _, rs := range rrsets {
 		m := rs.(map[string]any)
 		names[m["name"].(string)] = m
 	}
-	for _, wantName := range []string{"console.f4179done.omani.works.", "*.f4179done.omani.works."} {
+	for _, wantName := range []string{"console.f4179done.omani.works.", "*.f4179done.omani.works.", "wordpress.f4179done.omani.works.", "openclaw.f4179done.omani.works.", "mail.f4179done.omani.works.", "keycloak.f4179done.omani.works."} {
 		m, ok := names[wantName]
 		if !ok {
 			t.Fatalf("missing rrset %q (have %v)", wantName, keysOf(names))
@@ -259,8 +259,8 @@ func TestReconcileTenantDNS_SelfHealsViaLiveSecretRead(t *testing.T) {
 		t.Errorf("X-API-Key: got %q, want reflected-pool-key (proves the LIVE read was used, not the empty env)", cap.apiKey)
 	}
 	rrsets, _ := cap.body["rrsets"].([]any)
-	if len(rrsets) != 2 {
-		t.Fatalf("rrsets: got %d, want 2 (console + wildcard)", len(rrsets))
+	if len(rrsets) != 6 {
+		t.Fatalf("rrsets: got %d, want 6 (console, wildcard and the four Application hosts)", len(rrsets))
 	}
 }
 
@@ -311,8 +311,8 @@ func TestReconcileTenantDNS_SelfHealsViaSourceSecretRead(t *testing.T) {
 		t.Errorf("X-API-Key: got %q, want source-pool-key (proves the SOURCE-secret fallback was used, not the missing destination)", cap.apiKey)
 	}
 	rrsets, _ := cap.body["rrsets"].([]any)
-	if len(rrsets) != 2 {
-		t.Fatalf("rrsets: got %d, want 2 (console + wildcard)", len(rrsets))
+	if len(rrsets) != 6 {
+		t.Fatalf("rrsets: got %d, want 6 (console, wildcard and the four Application hosts)", len(rrsets))
 	}
 }
 

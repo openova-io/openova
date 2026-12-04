@@ -659,8 +659,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 5 {
-		t.Fatalf("expected 5 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned), got %d: %+v",
+	if len(got.Status.Conditions) != 6 {
+		t.Fatalf("expected 6 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
 	}
 	// #3687 (fold #3669): Ready is honestly False until the vCluster HR
@@ -883,7 +883,7 @@ func TestReconcile_SlugMetadataMismatch(t *testing.T) {
 	if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if len(got.Status.Conditions) != 1 ||
+	if len(got.Status.Conditions) != 2 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
 		got.Status.Conditions[0].Reason != "SlugMetadataMismatch" {
@@ -1437,7 +1437,7 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 	}
 	// The Ready condition is downgraded to False/PerOrgRealmFailed (realm
 	// is auth-critical — unlike iac-bootstrap which is non-fatal).
-	if len(got.Status.Conditions) != 1 ||
+	if len(got.Status.Conditions) != 2 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
 		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" {
@@ -1786,20 +1786,20 @@ func TestTeardownTenantNetworking_CascadesAndIsSelective(t *testing.T) {
 		t.Errorf("HTTPRoute should be deleted, get err = %v (want NotFound)", err)
 	}
 
-	// 4. DNS: two rrsets PATCHed with changetype=DELETE on the pool zone.
+	// 4. DNS: six rrsets PATCHed with changetype=DELETE on the pool zone.
 	if want := "/api/v1/servers/localhost/zones/omani.homes."; cap.path != want {
 		t.Errorf("PATCH path: got %q, want %q", cap.path, want)
 	}
 	rrsets, _ := cap.body["rrsets"].([]any)
-	if len(rrsets) != 2 {
-		t.Fatalf("DNS rrsets: got %d, want 2 (console + wildcard DELETE)", len(rrsets))
+	if len(rrsets) != 6 {
+		t.Fatalf("DNS rrsets: got %d, want 6 (console, wildcard and the four Application hosts DELETE)", len(rrsets))
 	}
 	dnsNames := map[string]map[string]any{}
 	for _, rs := range rrsets {
 		m := rs.(map[string]any)
 		dnsNames[m["name"].(string)] = m
 	}
-	for _, wantName := range []string{"console.acme.omani.homes.", "*.acme.omani.homes."} {
+	for _, wantName := range []string{"console.acme.omani.homes.", "*.acme.omani.homes.", "wordpress.acme.omani.homes.", "openclaw.acme.omani.homes.", "mail.acme.omani.homes.", "keycloak.acme.omani.homes."} {
 		m, ok := dnsNames[wantName]
 		if !ok {
 			t.Fatalf("missing DELETE rrset %q (have %v)", wantName, keysOf(dnsNames))

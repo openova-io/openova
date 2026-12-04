@@ -6,7 +6,6 @@
 package handler
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -187,7 +186,7 @@ var (
 func TestWipe_ReleasesTheOrganizationRecordSets(t *testing.T) {
 	ours := sharedNames(orgAlpha, orgBeta)
 	theirs := sharedNames(orgOther)
-	if len(ours) != 4 || len(theirs) != 2 {
+	if len(ours) != 12 || len(theirs) != 6 {
 		t.Fatalf("vacuity: ours=%q theirs=%q", ours, theirs)
 	}
 	fake, srv := newFakeOrgPDNS(t, append(slices.Clone(ours), theirs...))
@@ -285,37 +284,5 @@ func TestWipe_NoOrganizationsMakesNoOrganizationDNSCall(t *testing.T) {
 	got := report.OrgRecordSets
 	if got == nil || len(got.Released) != 0 || len(got.Left) != 0 || got.NotEnumerated != "" {
 		t.Errorf("orgRecordSets = %+v, want empty", got)
-	}
-}
-
-// TestOrganizationRecordSetNames_WriterAndWipeShareOneFunction asserts the
-// engine's writer (organization_dns.go) writes the record sets the wipe
-// releases: both come from orgdns. The organization-controller's writer is
-// asserted the same way in core/controllers (tenant_dns_shared_names_test.go).
-func TestOrganizationRecordSetNames_WriterAndWipeShareOneFunction(t *testing.T) {
-	var mu sync.Mutex
-	var written []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw, _ := io.ReadAll(r.Body)
-		var body struct {
-			RRSets []pdnsRRSet `json:"rrsets"`
-		}
-		_ = json.Unmarshal(raw, &body)
-		mu.Lock()
-		for _, rs := range body.RRSets {
-			written = append(written, rs.Name)
-		}
-		mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer srv.Close()
-	p := DefaultOrganizationDNSProvisioner{PoolWriter: NewPowerDNSWriter(srv.URL, "pool-key")}
-	if err := p.ProvisionFreeSubdomain(context.Background(), "alpha", "omani.homes", "212.72.24.14", ""); err != nil {
-		t.Fatalf("ProvisionFreeSubdomain: %v", err)
-	}
-	for _, n := range orgdns.RecordSetNames(orgAlpha) {
-		if !slices.Contains(written, n) {
-			t.Errorf("the writer did not write %s, the name the wipe releases (wrote %q)", n, written)
-		}
 	}
 }
