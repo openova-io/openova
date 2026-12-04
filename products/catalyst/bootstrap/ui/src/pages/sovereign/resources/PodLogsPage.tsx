@@ -14,7 +14,9 @@
  *   #2 (quality)       — no "(pending live stream)" placeholder.
  *   #3 (event-driven)  — WebSocket binary frames per the X1/X2 contract.
  *   #4 (never hardcode)— logs URL via logsWebSocketURL(); pod object
- *                         fetched via getResource().
+ *                         fetched via getResource() once, then kept
+ *                         current by the state stream (CTL-372,
+ *                         resourcesLive.ts reducePod).
  *
  * Per `feedback_per_issue_playwright_verification.md` the page surfaces
  * matrix-asserted tokens TC-223: "xterm","Follow","Container"; TC-226:
@@ -22,13 +24,14 @@
  */
 
 import { useParams, useSearch, Link } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
 
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { PortalShell } from '../PortalShell'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { LogViewer } from '@/widgets/cloud-list/LogViewer'
 import { getResource } from '@/pages/sovereign/cloud-list/resource.api'
+import { reducePod } from './resourcesLive'
 
 export interface PodLogsSearch {
   previous?: boolean
@@ -55,12 +58,13 @@ export function PodLogsPage() {
 
   // Fetch the Pod object so the LogViewer can populate its container
   // picker + so we render Container + Status badges in the header.
-  const podQuery = useQuery({
+  const podQuery = useLiveQuery({
     queryKey: ['pod', deploymentId, ns, name],
-    queryFn: ({ signal }) => getResource(deploymentId, 'pod', ns, name, signal),
+    queryFn: () => getResource(deploymentId, 'pod', ns, name),
+    sovereignId: deploymentId,
+    kinds: ['pod'],
+    reduce: reducePod(ns, name),
     enabled: !!deploymentId && !!ns && !!name,
-    refetchInterval: 30_000,
-    staleTime: 5_000,
   })
 
   const pod = podQuery.data ?? null

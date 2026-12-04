@@ -2,9 +2,9 @@
  * ResourcesListPage — full target-state Resources surface (qa-loop
  * iter-12 Fix #50). Replaces the iter-6 stub at
  * `pages/sovereign/stubs/ResourcesListPage.tsx` ("Resource list
- * (pending live data binding)") with a TanStack-Query-backed table
- * that subscribes to the live `/api/v1/sovereigns/{id}/k8s/{kind}`
- * REST surface every 15s.
+ * (pending live data binding)") with a table of the
+ * `/api/v1/sovereigns/{id}/k8s/{kind}` REST surface, read once and kept
+ * current by the Sovereign's state stream (CTL-372, useLiveQuery).
  *
  * URL contracts:
  *   /app/$deploymentId/resources                         — kind landing
@@ -14,9 +14,10 @@
  * Per docs/INVIOLABLE-PRINCIPLES.md:
  *   #1 (waterfall)         — every kind ships full-shape on first cut.
  *   #2 (quality)           — no "(pending live data)" placeholders.
- *   #3 (event-driven)      — TanStack Query polling at 15s interval +
- *                             refetchOnWindowFocus = the change-budget
- *                             stays well under the SSE-grade graph.
+ *   #3 (event-driven)      — a change or deletion of a shown object is
+ *                             applied in place from the state stream; a
+ *                             new object reads the list once
+ *                             (resourcesLive.ts reduceList).
  *   #4 (never hardcode)    — kind catalogue + columns derive from
  *                             RESOURCE_KINDS in resources.api.ts.
  *
@@ -29,8 +30,8 @@
 
 import { useMemo, useState } from 'react'
 import { useParams, useSearch, Link } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
 
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { PortalShell } from '../PortalShell'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
@@ -44,6 +45,7 @@ import {
   regionOf,
   type KindEntry,
 } from './resources.api'
+import { reduceList } from './resourcesLive'
 
 export interface ResourcesListSearch {
   search?: string
@@ -313,16 +315,13 @@ export function ResourcesListPage() {
       ? '/app'
       : `/app/${deploymentId}`
 
-  const query = useQuery({
+  const query = useLiveQuery({
     queryKey: ['k8s-list', deploymentId, kindEntry.registry, ns],
-    queryFn: ({ signal }) =>
-      listK8s(deploymentId, kindEntry.registry, {
-        namespace: ns || undefined,
-        signal,
-      }),
+    queryFn: () => listK8s(deploymentId, kindEntry.registry, { namespace: ns || undefined }),
+    sovereignId: deploymentId,
+    kinds: [kindEntry.registry],
+    reduce: reduceList(kindEntry.registry, ns),
     enabled: !!deploymentId,
-    refetchInterval: 15_000,
-    staleTime: 5_000,
   })
 
   // Sort state — Restarts on Pods is sortable per TC-269. Default order is
