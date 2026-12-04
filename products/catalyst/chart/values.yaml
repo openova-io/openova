@@ -2922,7 +2922,7 @@ migrations:
 # the stage. A new stage is one entry in each map and one baseline line.
 intentLock:
   stages:
-    applications: audit
+    applications: deny
     organizations: audit
     access: audit
     environments: audit
