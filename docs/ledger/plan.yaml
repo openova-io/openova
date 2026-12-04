@@ -21697,17 +21697,17 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Eleven allow files enforced, kube-system last
+  delivers: Eleven allow files of ring 4, each rule naming the line that dials it, judged by a render of the chart with the ring enforced and by dial rows; the ring is not yet in the kit's enforced list, which NET-166 does after the audit run, kube-system last.
 - id: NET-166
   title: Enforce everywhere and delete the old policy charts
   area: NET
   epic: NET-160
   type: delete
   wave: W1a
-  size: S
+  size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, FND-203, FND-204, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-257, SEC-259, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-346, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, INF-050, INF-160]
+  after: [NET-055, FND-011, FND-203, FND-204, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-257, SEC-259, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-346, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, INF-050, INF-160]
   touches:
   - platform/plane-isolation/**
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
@@ -21718,6 +21718,9 @@ packages:
   - tests/e2e/bootstrap-kit/main_test.go
   - scripts/expected-bootstrap-deps.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
+  - clusters/_template/bootstrap-kit/26-network-policies.yaml
+  - platform/network-policies/audit/**
+  - tools/guards/cmd/summarise-audit-flows/**
   resources: []
   flips: [NET-G06]
   implements: []
@@ -21731,7 +21734,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: plane-isolation chart and slot, placeholder chart and replaced templates deleted; all dial rows mandatory
+  delivers: Rings 3 and 4 enter the kit's enforced list, kube-system last, once the 24-hour audit run of the gate environment has a flow report in which every observed flow is admitted by a rule and every rule has an observed flow or names the line that dials it; a command compares the report with the rendered allow objects and fails on either gap. keycloak and oidc-gate leave plane-isolation with it. plane-isolation chart and slot, placeholder chart and replaced templates deleted; all dial rows mandatory
 - id: NET-170
   title: 'Organization fence: two host-side deny objects for the Organization''s own pods'
   area: NET
