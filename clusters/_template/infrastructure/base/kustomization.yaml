@@ -36,5 +36,22 @@ kind: Kustomization
 #
 # Referenced by the top-level ../kustomization.yaml, the config entrypoint on
 # every cloud.
+#
+# CLD-171 adds the state of the namespaced Workspaces (contract C6):
+#   - provider-config-cloud  — ClusterProviderConfig cloud, the s3 back end in
+#                              the Sovereign's bucket (kit keys OBJECT_STORAGE_*,
+#                              substituted by infrastructure-config);
+#   - tofu-state-token       — the generator and the ExternalSecret that mint the
+#                              OpenBao token of the provider pod's TF_ENCRYPTION
+#                              every 15 minutes, and their service account;
+#   - state-canary           — the permanent canary Workspace that gate check
+#                              CLD-G05 reads.
+# These are applied together with the ProviderConfig default: a missing kind
+# (External Secrets or the namespaced kinds not yet served) or the namespace
+# catalyst-infra (kit slot 64) not yet there holds this layer until the next
+# retry, as the provider's own kinds did before.
 resources:
   - provider-config-opentofu.yaml
+  - provider-config-cloud.yaml
+  - tofu-state-token.yaml
+  - state-canary.yaml

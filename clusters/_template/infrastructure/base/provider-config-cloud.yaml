@@ -1,0 +1,51 @@
+# ClusterProviderConfig cloud (CLD-171, contract C6:
+# docs/contracts/c6-crossplane-conventions.md, sections ProviderConfig and State).
+#
+# Every Workspace of the namespaced kind (opentofu.m.upbound.io) names it:
+# spec.providerConfigRef {kind: ClusterProviderConfig, name: cloud}. Its one
+# job here is the state back end: s3, in the Sovereign's bucket, key
+# terraform.tfstate under workspace_key_prefix tofu-state, so the state of a
+# Workspace with the external name N is the object tofu-state/N/terraform.tfstate.
+# No state lives in a Kubernetes Secret or on the provider pod's disk (the
+# disk is lost at every restart). Spike CLD-050, experiment E2, ran this back
+# end with these settings (docs/ledger/plan/spikes/CLD-050.md).
+#
+# The bucket, endpoint and region are the kit keys OBJECT_STORAGE_BUCKET,
+# OBJECT_STORAGE_ENDPOINT and OBJECT_STORAGE_REGION of ConfigMap
+# flux-system/sovereign-variables (docs/contracts/c5-kit-keys.txt), written at
+# first boot from the template values the Secret object-storage is built from;
+# the Kustomization infrastructure-config substitutes them. The key pair is not
+# here: the provider pod reads it from the copy of the Secret object-storage in
+# its namespace, as AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY
+# (../providers/base/provider-opentofu.yaml). Every state and plan is encrypted
+# by the TF_ENCRYPTION of that pod, so no Workspace can write one in the clear.
+#
+# The cloud credential is not part of this object yet: no Workspace of it reads
+# one before the unit modules, and the store holds the value only from the
+# hand-over on. SEC-229 adds it as a credentials file (source Filesystem) when
+# it writes the value. The CLI configuration of the provider mirror joins in
+# CLD-172. The adoption Workspaces keep their cluster-scoped ProviderConfig
+# default (./provider-config-opentofu.yaml) until SOV-450 removes them.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: ClusterProviderConfig
+metadata:
+  name: cloud
+  labels:
+    catalyst.openova.io/component: crossplane
+spec:
+  configuration: |
+    terraform {
+      backend "s3" {
+        bucket                      = "${OBJECT_STORAGE_BUCKET}"
+        key                         = "terraform.tfstate"
+        workspace_key_prefix        = "tofu-state"
+        region                      = "${OBJECT_STORAGE_REGION}"
+        endpoints                   = { s3 = "${OBJECT_STORAGE_ENDPOINT}" }
+        use_path_style              = true
+        skip_credentials_validation = true
+        skip_region_validation      = true
+        skip_requesting_account_id  = true
+        skip_metadata_api_check     = true
+        skip_s3_checksum            = true
+      }
+    }
