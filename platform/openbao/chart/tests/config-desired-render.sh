@@ -46,7 +46,9 @@
 #       without a service account, each with its own message.
 #   C9  SEC-196 (shell, yq and jq): policy sovereign-ops has exactly create,
 #       update and read below catalyst/tofu/ and catalyst/cloud/ of the kv
-#       mount, read of the hand-over archive and read + delete of its
+#       mount and (SEC-197) below openova/apps/catalyst-infra/sovereign-base-
+#       secret-inputs/, reaching no neighbouring name, metadata or namespace
+#       of that path, read of the hand-over archive and read + delete of its
 #       metadata; role sovereign-ops binds service account sovereign-ops in
 #       the namespace of the FIRST stateKey.jobIdentities entry, audience
 #       openbao, policies sovereign-ops and tofu-state, 15m / 1h, written after
@@ -353,6 +355,9 @@ path "secret/data/catalyst/tofu/*" {
 path "secret/data/catalyst/cloud/*" {
   capabilities = ["create", "update", "read"]
 }
+path "secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs/*" {
+  capabilities = ["create", "update", "read"]
+}
 path "secret/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
@@ -360,10 +365,29 @@ path "secret/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
 }
 EOF
+# reaches <render> <path>: a path pattern of policy sovereign-ops covers the
+# path (a trailing * matches any rest, as OpenBao's glob; the policy has no +).
+reaches() {
+  local p
+  while IFS= read -r p; do
+    case "$p" in *'*') [ "${2#"${p%\*}"}" != "$2" ] && return 0 ;; *) [ "$p" = "$2" ] && return 0 ;; esac
+  done < <(desired "$1" sys.policies.acl.sovereign-ops.json | jq -r .policy | sed -n 's/^path "\(.*\)" {$/\1/p')
+  return 1
+}
+sovops_inputs_only() {  # $1 render: the inputs' name of catalyst-infra, and no neighbour of it
+  reaches "$1" secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 \
+    && ! reaches "$1" secret/data/openova/apps/catalyst-infra/other/e1 \
+    && ! reaches "$1" secret/data/openova/apps/catalyst-infra/sovereign-base-secret-inputs-x/e1 \
+    && ! reaches "$1" secret/data/openova/apps/catalyst-infra/sovereign-base-inputs/e1 \
+    && ! reaches "$1" secret/metadata/openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 \
+    && ! reaches "$1" secret/data/openova/apps/catalyst/sovereign-base-secret-inputs/e1
+}
 "${R[@]}" --set-json 'stateKey.jobIdentities=[{"serviceAccount":"handover","namespace":"hand-over"},{"serviceAccount":"provider","namespace":"crossplane-system"}]' > "$TMP/sovops-first.yaml"
 "${R[@]}" --set-json 'stateKey.jobIdentities=[]' > "$TMP/sovops-none.yaml"
-check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/ and catalyst/cloud/, read of the hand-over archive, read + delete of its metadata, nothing else" \
+check "C9 policy sovereign-ops: create + update + read below catalyst/tofu/, catalyst/cloud/ and the hand-over inputs of catalyst-infra (SEC-197), read of the hand-over archive, read + delete of its metadata, nothing else" \
   same_policy "$TMP/default.yaml" sovereign-ops "$TMP/want-sovops.hcl"
+check "C9 policy sovereign-ops reaches openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1 and no neighbouring name, metadata or namespace of it (SEC-197)" \
+  sovops_inputs_only "$TMP/default.yaml"
 check "C9 role sovereign-ops binds sovereign-ops of catalyst, audience openbao, policies sovereign-ops and tofu-state, 15m / 1h" \
   same_role "$TMP/default.yaml" sovereign-ops '{"audience":"openbao","bound_service_account_names":["sovereign-ops"],"bound_service_account_namespaces":["catalyst"],"max_ttl":"1h","policies":["sovereign-ops","tofu-state"],"ttl":"15m"}'
 check "C9 the default writes the policy sovereign-ops, then the role, once each" \

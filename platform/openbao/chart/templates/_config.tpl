@@ -381,12 +381,19 @@ account sovereign-ops, role sovereign-ops): writes and reads the hand-over
 inputs below catalyst/tofu/ and the cloud credentials below catalyst/cloud/ of
 the legacy prefix, reads the hand-over archive and deletes it (its metadata,
 so every version). No list, no other value. Not the human group sovereign-ops
-of sso-configure, which maps to policy sovereign-admin. */ -}}
+of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
+inputs that External Secrets reads into Secret
+catalyst-infra/sovereign-base-secret-inputs, below that one name of the
+namespace's apps prefix and no other
+(clusters/_template/infrastructure/base/sovereign-base-secret-inputs.yaml). */ -}}
 {{- define "openbao.policy.sovereign-ops" -}}
 path "{{ .kv }}/data/catalyst/tofu/*" {
   capabilities = ["create", "update", "read"]
 }
 path "{{ .kv }}/data/catalyst/cloud/*" {
+  capabilities = ["create", "update", "read"]
+}
+path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
   capabilities = ["create", "update", "read"]
 }
 path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
