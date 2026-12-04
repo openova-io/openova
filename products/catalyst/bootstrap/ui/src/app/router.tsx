@@ -92,6 +92,7 @@ import { SREDashboardPage } from '@/pages/admin/compliance/SREDashboardPage'
 import { PolicyDrilldownPage } from '@/pages/admin/compliance/PolicyDrilldownPage'
 // Wave-2 Family-E (#1583, C11-008): standalone Falco runtime-alerts page.
 import { RuntimeAlertsPage } from '@/pages/admin/compliance/RuntimeAlertsPage'
+import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { SettingsPage } from '@/pages/sovereign/SettingsPage'
 import { NotificationsPage } from '@/pages/sovereign/NotificationsPage'
 // Sovereign-mode /console/* routes use the same canonical components as
@@ -1704,6 +1705,20 @@ const consoleComplianceRuntimeRoute = createRoute({
   path: '/compliance/runtime',
   component: RuntimeAlertsPage,
 })
+// CMP-052 — the posture hub: Overview (/posture) and Readiness
+// (/posture/readiness). The whole view is in the query of the address,
+// which the hub reads and writes itself (pages/sovereign/posture/state.ts).
+// The pages above keep working until CMP-053 deletes them.
+const consolePostureRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture',
+  component: () => <PostureLayout tab="overview" />,
+})
+const consolePostureReadinessRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/readiness',
+  component: () => <PostureLayout tab="readiness" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2388,6 +2403,8 @@ const routeTree = rootRoute.addChildren([
     consoleCompliancePolicyDrilldownRoute,
     // Wave-2 Family-E (#1583, C11-008): chroot Falco runtime alerts.
     consoleComplianceRuntimeRoute,
+    consolePostureRoute,
+    consolePostureReadinessRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains

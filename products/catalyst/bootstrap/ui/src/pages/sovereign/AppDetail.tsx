@@ -733,7 +733,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
             <ComplianceTab
               sovereignId={deploymentId}
               applicationName={componentId}
-              disableStream={disableStream}
+              application={apiAppQuery}
             />
           </div>
         ) : appTab === 'logs' ? (

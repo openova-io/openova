@@ -1,0 +1,117 @@
+/**
+ * WorkloadPanel — screen S2 of the posture hub (CMP-052), the hub narrowed
+ * to one workload (wl=): why the workload scores what it scores.
+ *
+ * Tiles: score and level, checks failing, waived, not measured. One row per
+ * check of the model (route R5), joined with the check's weight, mandatory
+ * flag, mode and source (route R2 on the workload's scope). A row opens the
+ * drawer (open=<check>) with what was found, the evidence object and the fix.
+ */
+import { Link } from '@tanstack/react-router'
+import { colsOf } from './state'
+import { errorSentence, useChecks, useSubject, type CheckRow, type FindingRow } from './api'
+import type { Hub } from './PostureLayout'
+import { DataTable } from './kit/DataTable'
+import { Drawer } from './kit/Drawer'
+import { Tile, Tiles } from './kit/Tile'
+import type { Column } from './kit/table'
+
+const owner = (side: string) => (side === 'sovereign' ? 'sovereign-admin' : 'Organization')
+
+export function WorkloadPanel({ hub }: { hub: Hub }) {
+  const { sov, state: s, scope, region, go } = hub
+  const detail = useSubject(sov, s.wl)
+  const checks = useChecks(sov, scope, region)
+  const byId = new Map((checks.data ?? []).map((c) => [c.id, c]))
+  const d = detail.data
+  if (detail.error) return <p data-testid="posture-workload-error" className="text-sm text-[var(--color-text-dim)]">{errorSentence(detail.error)}</p>
+  if (!d) return <p className="text-sm text-[var(--color-text-dim)]">Reading the workload…</p>
+  const count = (r: string) => d.findings.filter((f) => f.result === r).length
+  const rows = d.findings.filter((f) => (!s.result || f.result === s.result) && (!s.owner || f.ownerSide === s.owner))
+  const opened = d.findings.find((f) => f.check === s.open)
+  const sub = d.subject
+  return (
+    <div data-testid="posture-workload" data-wl={s.wl}>
+      <p className="mb-2 text-sm text-[var(--color-text)]">
+        {sub.subject.kind} {sub.subject.namespace}/{sub.subject.name} · Organization {sub.organization || 'none'} · Application {sub.application || 'none'} · exposure {sub.exposure}
+      </p>
+      <Tiles>
+        <Tile id="score" label="Score and level" value={sub.score} reason="No check of this workload has a result." hint={`${sub.level ? `level ${sub.level}` : ''}${sub.capped ? ', capped: a mandatory check fails' : ''}`} />
+        <Tile id="failing" label="Checks failing" value={count('fail')} />
+        <Tile id="waived" label="Waived" value={count('waived')} />
+        <Tile id="not-measured" label="Not measured" value={count('not-measured')} />
+      </Tiles>
+      <DataTable
+        testId="posture-checks-of-workload"
+        rows={rows}
+        columns={checkColumns(byId)}
+        rowKey={(f) => f.check}
+        sort={s.sort}
+        group={s.group}
+        cols={colsOf(s)}
+        onTable={(c) => go(c)}
+        onRow={(f) => go({ open: f.check })}
+        exportName="posture-workload-checks"
+        empty="No check of the model matches the filters."
+      />
+      {opened ? (
+        <Drawer title={byId.get(opened.check)?.title || opened.check} onClose={() => go({ open: '' })}>
+          <FindingDetail f={opened} />
+        </Drawer>
+      ) : null}
+    </div>
+  )
+}
+
+function checkColumns(byId: Map<string, CheckRow>): Column<FindingRow>[] {
+  return [
+    { id: 'check', label: 'Check', value: (f) => byId.get(f.check)?.title || f.check },
+    { id: 'result', label: 'Result', value: (f) => f.result },
+    { id: 'found', label: 'What was found', value: (f) => f.message || null },
+    { id: 'fix', label: 'Fix', value: (f) => f.remediation || null },
+    { id: 'weight', label: 'Weight', value: (f) => byId.get(f.check)?.weight ?? null },
+    { id: 'mandatory', label: 'Mandatory', value: (f) => (byId.has(f.check) ? (byId.get(f.check)?.mandatory ? 'yes' : 'no') : null) },
+    { id: 'mode', label: 'Mode', value: (f) => byId.get(f.check)?.mode ?? null },
+    { id: 'source', label: 'Source', value: (f) => byId.get(f.check)?.source ?? null },
+    { id: 'owner', label: 'Who fixes', value: (f) => owner(f.ownerSide) },
+  ]
+}
+
+/** One finding: the result, what was found, the evidence object, the fix and who must make it. */
+export function FindingDetail({ f }: { f: FindingRow }) {
+  const e = f.evidence
+  return (
+    <dl data-testid="posture-finding" className="grid grid-cols-[8rem_1fr] gap-1 text-xs">
+      <dt>Result</dt>
+      <dd>{f.result}{f.reportedResult !== f.result ? ` (the producer reported ${f.reportedResult})` : ''}</dd>
+      <dt>What was found</dt>
+      <dd>{f.message || 'No producer reported a result for this check.'}</dd>
+      <dt>Evidence</dt>
+      <dd>
+        {e ? (
+          <Link
+            to="/cloud/resource/$kind/$ns/$name/$tab"
+            params={{ kind: e.kind.toLowerCase(), ns: e.namespace || '_', name: e.name, tab: 'yaml' }}
+            data-testid="posture-evidence"
+          >
+            {e.apiVersion} {e.kind} {e.namespace ? `${e.namespace}/` : ''}{e.name}
+          </Link>
+        ) : (
+          'none'
+        )}
+      </dd>
+      <dt>Observed</dt>
+      <dd>{f.observedAt ?? 'never'}</dd>
+      <dt>Fix</dt>
+      <dd>{f.remediation || 'none given'}</dd>
+      <dt>Who fixes</dt>
+      <dd>{owner(f.ownerSide)}</dd>
+      {f.decision ? (
+        <>
+          <dt>Decision</dt>
+          <dd>{f.decision} ({f.decisionState})</dd>
+        </>
+      ) : null}
+    </dl>
+  )
+}

@@ -285,10 +285,8 @@ func (sc scoped) hasCheck(id string) bool {
 	return false
 }
 
-// subjectSorts maps ?sort= of route R4 to the tag of its listing.
-var subjectSorts = map[string]string{"score": tagSubjectScore, "name": tagSubjectName, "fail": tagSubjectFail}
-
-// R4 GET /subjects?sort=score|name|fail&result=
+// R4 GET /subjects?sort=<column>|-<column>&result=: a column of
+// subjectSorts, ascending, or descending with "-" before it.
 func (d Deps) subjects(w http.ResponseWriter, r *http.Request) {
 	_, q, sc, ok := d.read(w, r)
 	if !ok {
@@ -299,15 +297,15 @@ func (d Deps) subjects(w http.ResponseWriter, r *http.Request) {
 		sortBy = "score"
 	}
 	res, err := resultOf(r)
-	if _, known := subjectSorts[sortBy]; err == nil && !known {
-		err = badParameter{"sort", "one of score, name, fail"}
+	if _, known := subjectSortValue(strings.TrimPrefix(sortBy, "-"), subjectRow{}); err == nil && !known {
+		err = badParameter{"sort", "one of " + strings.Join(subjectSorts, ", ") + ", with - before it for the descending order"}
 	}
 	if err != nil {
 		answer(w, err)
 		return
 	}
 	rows, keys := sc.subjectRows(sortBy, res)
-	from, to, next, err := page(keys, subjectSorts[sortBy], q.cursor, q.limit)
+	from, to, next, err := page(keys, tagSubjects+"-"+sortBy, q.cursor, q.limit)
 	if err != nil {
 		answer(w, err)
 		return

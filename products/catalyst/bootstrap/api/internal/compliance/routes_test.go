@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -135,6 +136,33 @@ func TestSubjectRouteOneRowPerCheck(t *testing.T) {
 	for _, path := range []string{"/subjects/c/acme/Deployment/nope", "/subjects/other/acme/Deployment/web", "/subjects/c/_/Namespace/acme"} {
 		if code, body := serve(t, rm, path); code != http.StatusNotFound || body["error"] != "scope-not-found" {
 			t.Errorf("GET %s: HTTP %d %v, want 404 scope-not-found", path, code, body)
+		}
+	}
+}
+
+// R1 names each axis with the title and group of the model, and counts the
+// subjects of the scope and those with a check whose effective result is fail:
+// web fails replicas and db fails nodeport; prom fails probes in an exempt
+// namespace and coredns is exempt from every check.
+func TestPostureRouteNamesAxesAndCountsSubjects(t *testing.T) {
+	rm := postureFixture(t, true)
+	rm.models["c"].Axes[0].Title, rm.models["c"].Axes[2].Title = "Reliability", "Exposure"
+	for query, want := range map[string]string{
+		"":                                      "4|2",
+		"?scope=organization&scopeId=acme":      "2|2",
+		"?scope=application&scopeId=acme/web":   "1|1",
+		"?scope=namespace&scopeId=c/monitoring": "1|0",
+	} {
+		code, body := serve(t, rm, "/posture"+query)
+		if code != http.StatusOK {
+			t.Fatalf("R1 %s: HTTP %d %v", query, code, body)
+		}
+		if got := pick([]any{body}, "subjects", "subjectsFailing")[0]; got != want {
+			t.Errorf("R1 %s subjects|subjectsFailing %q, want %q", query, got, want)
+		}
+		axes := pick(body["axes"], "id", "title", "group")
+		if wantAxes := []string{"reliability|Reliability|run", "capacity||run", "exposure|Exposure|security", "runtime||security"}; !reflect.DeepEqual(axes, wantAxes) {
+			t.Errorf("R1 %s axes %q, want %q", query, axes, wantAxes)
 		}
 	}
 }
@@ -280,7 +308,10 @@ func TestSubjectsRouteSortsAndPages(t *testing.T) {
 	for query, want := range map[string][]string{
 		"":                       {"db|33|true|1", "web|88|false|0", "prom|100|false|0", "coredns|null|false|0"},
 		"?sort=name":             {"db|33|true|1", "web|88|false|0", "coredns|null|false|0", "prom|100|false|0"},
-		"?sort=fail":             {"db|33|true|1", "web|88|false|0", "coredns|null|false|0", "prom|100|false|0"},
+		"?sort=fail":             {"coredns|null|false|0", "prom|100|false|0", "db|33|true|1", "web|88|false|0"},
+		"?sort=-fail":            {"db|33|true|1", "web|88|false|0", "coredns|null|false|0", "prom|100|false|0"},
+		"?sort=-score":           {"prom|100|false|0", "web|88|false|0", "db|33|true|1", "coredns|null|false|0"},
+		"?sort=-name":            {"prom|100|false|0", "coredns|null|false|0", "web|88|false|0", "db|33|true|1"},
 		"?result=exempt":         {"prom|100|false|0", "coredns|null|false|0"},
 		"?sort=name&result=fail": {"db|33|true|1", "web|88|false|0"},
 	} {
@@ -292,6 +323,129 @@ func TestSubjectsRouteSortsAndPages(t *testing.T) {
 			t.Errorf("R4 %s in pages of 1: %q, want %q", query, paged, want)
 		}
 	}
+}
+
+// manyFixture is cluster c scored with testModel and the two checks of rule V
+// (so that the read model keeps their findings): n workloads w000, w001, …
+// in nine namespaces and two kinds, of four Organizations and seven
+// Applications (one workload in four has neither), of three exposures (one
+// in three has none), each failing another set of checks. Four workloads in
+// five are scanned, each with its own critical, high and fixable counts (0
+// among them); the fifth has no scan, so no value in those columns.
+func manyFixture(t *testing.T, n int) *ReadModel {
+	t.Helper()
+	res, by := factsResolver{}, map[string][]Finding{}
+	for i := 0; i < n; i++ {
+		k := SubjectKey{Cluster: "c", Namespace: fmt.Sprintf("ns-%d", i%9), Kind: []string{"Deployment", "StatefulSet"}[i%2], Name: fmt.Sprintf("w%03d", i)}
+		s := Subject{Key: k, Exposure: []string{"production", "internal", ""}[i%3]}
+		if i%4 != 3 {
+			s.Organization, s.Application = fmt.Sprintf("org-%d", i%4), fmt.Sprintf("app-%d", i%7)
+		}
+		res[k] = s
+		for c, check := range []string{"replicas", "probes", "requests", "nodeport"} {
+			r := Pass
+			if i%(c+2) == 0 {
+				r = Fail
+			}
+			by["r"] = append(by["r"], Finding{Check: check, Source: SourceKyverno, Subject: k, Result: r, Message: check,
+				Evidence: ObjectRef{APIVersion: "wgpolicyk8s.io/v1alpha2", Kind: "PolicyReport", Namespace: k.Namespace, Name: "r"}})
+		}
+		for c, check := range []string{CheckVulnerabilityCritical, CheckVulnerabilityHigh} {
+			if i%5 == 4 {
+				break
+			}
+			total := i * (2*c + 3) % (4*c + 7)
+			r := Pass
+			if total > 0 {
+				r = Fail
+			}
+			by["r"] = append(by["r"], Finding{Check: check, Source: SourceTrivyVulnerability, Subject: k, Result: r,
+				Properties: map[string]string{"total": fmt.Sprint(total), "overdue": "0", "fixable": fmt.Sprint(total / (1 + i%3))}})
+		}
+	}
+	rm := NewReadModel(nil, res, fakeAdapter{by: by})
+	m := testModel()
+	m.Checks = append(m.Checks, Check{ID: CheckVulnerabilityCritical, Source: SourceTrivyVulnerability, Axis: "exposure", Severity: "critical", Weight: 8},
+		Check{ID: CheckVulnerabilityHigh, Source: SourceTrivyVulnerability, Axis: "exposure", Severity: "high", Weight: 4})
+	rm.models["c"] = m
+	rm.Apply(report("r", k8scache.EventAdded))
+	return rm
+}
+
+// subjectLess orders two lines "cluster|kind|namespace|name|scanned|value" of
+// route R4 in a column, as the route must: no value last in either order,
+// then the name ascending; a vulnerability count of a subject not scanned is
+// no value.
+func subjectLess(a, b, column string, desc bool) bool {
+	pa, pb := strings.Split(a, "|"), strings.Split(b, "|")
+	na, nb := strings.Join(pa[:4], "\x00"), strings.Join(pb[:4], "\x00")
+	if column == "name" {
+		return na != nb && (na < nb) != desc
+	}
+	none := func(p []string) bool {
+		return p[5] == "null" || p[5] == "" || p[4] == "false" && strings.Contains("critical high fixable", column)
+	}
+	switch {
+	case none(pa) || none(pb):
+		if none(pa) != none(pb) {
+			return none(pb)
+		}
+		return na < nb
+	case pa[5] == pb[5]:
+		return na < nb
+	}
+	va, errA := strconv.Atoi(pa[5])
+	vb, errB := strconv.Atoi(pb[5])
+	if errA == nil && errB == nil {
+		return (va < vb) != desc
+	}
+	return (pa[5] < pb[5]) != desc
+}
+
+func TestSubjectsRouteSortsEveryColumnBothWaysAcrossPages(t *testing.T) {
+	rm := manyFixture(t, 130)
+	field := map[string]string{"score": "score", "name": "subject.name", "fail": "counts.fail", "mandatory": "mandatoryFailing",
+		"critical": "vulnerabilities.critical", "high": "vulnerabilities.high", "fixable": "vulnerabilities.fixable", "exposure": "exposure",
+		"organization": "organization", "application": "application", "region": "subject.cluster"}
+	for _, column := range []string{"score", "name", "fail", "mandatory", "critical", "high", "fixable", "exposure", "organization", "application", "region"} {
+		fields := []string{"subject.cluster", "subject.kind", "subject.namespace", "subject.name", "vulnerabilities.scanned", field[column]}
+		rows := pick(serveItems(t, rm, "/subjects?limit=500"), fields...)
+		if len(rows) != 130 {
+			t.Fatalf("R4: %d subjects, want 130", len(rows))
+		}
+		seen := map[string]bool{}
+		for _, r := range rows {
+			seen[strings.Join(strings.Split(r, "|")[4:], "|")] = true
+		}
+		if strings.Contains("critical high fixable", column) && (!seen["false|0"] || !seen["true|0"] || len(seen) < 5) {
+			t.Fatalf("R4 %s: values %v; want subjects not scanned, scanned with 0 and several other counts", column, seen)
+		}
+		for _, sortBy := range []string{column, "-" + column} {
+			want := append([]string(nil), rows...)
+			sort.SliceStable(want, func(a, b int) bool { return subjectLess(want[a], want[b], column, sortBy != column) })
+			if got := pages(t, rm, "/subjects?sort="+sortBy, 100, fields...); !reflect.DeepEqual(got, want) {
+				t.Errorf("R4 sort=%s in pages of 100: %q, want %q", sortBy, got, want)
+			}
+		}
+	}
+	top, scores := pick(serveItems(t, rm, "/subjects?sort=-score&limit=100"), "score")[0], pick(serveItems(t, rm, "/subjects?sort=name&limit=500"), "score")
+	for _, s := range scores {
+		if n, _ := strconv.Atoi(s); s != "null" && n > mustAtoi(t, top) {
+			t.Fatalf("R4 sort=-score: the first row scores %s, while a subject of a later page scores %s", top, s)
+		}
+	}
+	if code, body := serve(t, rm, "/subjects?sort=-score&cursor="+encodeKey("subjects-score", "0")); code != http.StatusBadRequest || str(body["parameter"]) != "cursor" {
+		t.Errorf("a cursor of the ascending order in the descending one: HTTP %d %v, want 400 invalid-parameter cursor", code, body)
+	}
+}
+
+func mustAtoi(t *testing.T, s string) int {
+	t.Helper()
+	n, err := strconv.Atoi(s)
+	if err != nil {
+		t.Fatalf("%q is not a number", s)
+	}
+	return n
 }
 
 func TestACursorSurvivesARowThatLeaves(t *testing.T) {

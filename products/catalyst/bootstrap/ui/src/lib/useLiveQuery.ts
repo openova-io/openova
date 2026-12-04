@@ -3,22 +3,29 @@
  * (CTL-360).
  *
  *   1. The page names a query key, a fetcher, and what the data depends on:
- *      Kubernetes kinds (the state stream of the Sovereign) and/or the jobs
- *      of a deployment (the jobs stream).
+ *      Kubernetes kinds (the state stream of the Sovereign), the jobs of a
+ *      deployment (the jobs stream) and/or a scope of the compliance routes
+ *      (the compliance stream, CMP-052).
  *   2. The hook reads once over HTTP.
  *   3. It subscribes to the shared streams of src/lib/liveStream.ts (one
  *      EventSource per stream endpoint and Sovereign for the whole tab).
  *   4. A Kubernetes event updates the cached value in place when `reduce`
  *      returns one, leaves the query alone when `reduce` returns UNCHANGED,
- *      else invalidates the query; a jobs hint invalidates it. Invalidations
+ *      else invalidates the query; a jobs hint and a compliance frame that
+ *      concerns the query invalidate it. Invalidations
  *      of one query key are coalesced: the first event starts a 250 ms window
- *      and the query is invalidated once at its end.
+ *      (or the longer one a query names for the compliance stream) and the
+ *      query is invalidated once at its end.
  *   5. While a stream it depends on is disconnected the query polls every
  *      60 seconds (`live` is false). When the stream opens again the query is
  *      invalidated once and the poll stops.
  *
+ * A query that reads the compliance routes names its scope (`compliance`):
+ * a change frame of the compliance stream whose scopes include it, or whose
+ * kinds include `policy`, invalidates it, and so does a resync frame.
+ *
  * The streams are refused here, in one place, to an Organization session:
- * catalyst-api's OrgScopeGuard answers both stream endpoints with 403 for it,
+ * catalyst-api's OrgScopeGuard answers every stream endpoint with 403 for it,
  * and a refused EventSource would reconnect with back-off for as long as the
  * page is open. Every subscription of the console goes through this file
  * (useLiveQuery, or useK8sEvents for code that keeps no query), so no page
@@ -40,9 +47,17 @@ import {
   type UseQueryResult,
 } from '@tanstack/react-query'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
-import { subscribeJobs, subscribeK8s, type JobsHint, type K8sStreamEvent } from './liveStream'
+import {
+  subscribeCompliance,
+  subscribeJobs,
+  subscribeK8s,
+  type ComplianceFrame,
+  type ComplianceScopeRef,
+  type JobsHint,
+  type K8sStreamEvent,
+} from './liveStream'
 
-export type { JobsHint, K8sStreamEvent } from './liveStream'
+export type { ComplianceFrame, ComplianceScopeRef, JobsHint, K8sStreamEvent } from './liveStream'
 
 /** The poll of a query while a stream it depends on is disconnected. */
 export const FALLBACK_POLL_MS = 60_000
@@ -73,6 +88,14 @@ export interface LiveOptions<T> {
   reduce?: (current: T | undefined, ev: K8sStreamEvent) => T | typeof UNCHANGED | undefined
   /** Which jobs hints concern this query (every hint when absent). */
   jobsHint?: (h: JobsHint) => boolean
+  /**
+   * Subscribe to the compliance stream of `sovereignId`: the scope the query
+   * reads from the compliance routes, or true for the Sovereign scope, which
+   * every change frame names (complianceFrameConcerns).
+   */
+  compliance?: boolean | ComplianceScopeRef
+  /** The window in which the frames of the compliance stream make one invalidation (INVALIDATE_WINDOW_MS when absent). */
+  complianceWindowMs?: number
   enabled?: boolean
   retry?: boolean | number
   /** Keep the last value while a new read is in flight (no flicker through an empty state). */
@@ -81,8 +104,13 @@ export interface LiveOptions<T> {
 
 const windows = new WeakMap<QueryClient, Map<string, ReturnType<typeof setTimeout>>>()
 
-/** Invalidates a query once at the end of a 250 ms window that the first call opens. */
-export function invalidateSoon(qc: QueryClient, queryKey: readonly unknown[]): void {
+/**
+ * Invalidates a query once at the end of a window (250 ms unless given) that
+ * the first call opens. A longer window is the floor of a costly read: when it
+ * ends while the query is read, another window opens, so that read never
+ * starts over one in flight.
+ */
+export function invalidateSoon(qc: QueryClient, queryKey: readonly unknown[], ms = INVALIDATE_WINDOW_MS): void {
   let open = windows.get(qc)
   if (!open) {
     open = new Map()
@@ -91,14 +119,28 @@ export function invalidateSoon(qc: QueryClient, queryKey: readonly unknown[]): v
   const h = hashKey(queryKey)
   if (open.has(h)) return
   const pending = open
-  pending.set(
-    h,
-    setTimeout(() => {
-      pending.delete(h)
-      void qc.invalidateQueries({ queryKey, exact: true })
-    }, INVALIDATE_WINDOW_MS),
-  )
+  const end = () => {
+    if (ms > INVALIDATE_WINDOW_MS && qc.isFetching({ queryKey, exact: true }) > 0) return void pending.set(h, setTimeout(end, ms))
+    pending.delete(h)
+    void qc.invalidateQueries({ queryKey, exact: true })
+  }
+  pending.set(h, setTimeout(end, ms))
 }
+
+/**
+ * Whether a frame of the compliance stream concerns a query that reads the
+ * scope: a resync; a change frame that names the scope (a workload id without
+ * regard to case, as the routes match it); a change frame of kind `policy`,
+ * which names only the Sovereign while the mode it changes is a column of the
+ * checks of every scope.
+ */
+export function complianceFrameConcerns(f: ComplianceFrame, scope: ComplianceScopeRef): boolean {
+  if (f.type === 'resync' || f.kinds.includes('policy')) return true
+  const same = (a: string, b: string) => (scope.scope === 'workload' ? a.toLowerCase() === b.toLowerCase() : a === b)
+  return f.scopes.some((s) => s.scope === scope.scope && same(s.id, scope.id))
+}
+
+const SOVEREIGN_SCOPE: ComplianceScopeRef = { scope: 'sovereign', id: '' }
 
 /**
  * Whether this session may open the streams: not in an Organization session
@@ -138,6 +180,8 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
   // deployment id: '') keeps `live` false, so the query polls.
   const needK8s = kinds.length > 0
   const needJobs = o.jobsDeploymentId !== undefined
+  const scope = o.compliance === true ? SOVEREIGN_SCOPE : o.compliance || null
+  const needCompliance = scope !== null
   // Which subscription reported which state. A state reported for another
   // subscription (the Sovereign, the kinds or the deployment changed, or the
   // query is disabled) reads as closed, so no state is reset by hand. Not
@@ -146,17 +190,20 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
   const kindsKey = [...kinds].sort().join(',')
   const k8sId = enabled && allowed && needK8s && o.sovereignId ? `${o.sovereignId}|${kindsKey}` : ''
   const jobsId = enabled && allowed && o.jobsDeploymentId ? o.jobsDeploymentId : ''
+  const compId = enabled && allowed && scope && o.sovereignId ? `${o.sovereignId}|${scope.scope}|${scope.id}` : ''
   const [k8sState, setK8sState] = useState({ id: '', open: false })
   const [jobsState, setJobsState] = useState({ id: '', open: false })
+  const [compState, setCompState] = useState({ id: '', open: false })
   const k8sOpen = k8sId !== '' && k8sState.id === k8sId && k8sState.open
   const jobsOpen = jobsId !== '' && jobsState.id === jobsId && jobsState.open
-  const live = (!needK8s || k8sOpen) && (!needJobs || jobsOpen)
+  const compOpen = compId !== '' && compState.id === compId && compState.open
+  const live = (!needK8s || k8sOpen) && (!needJobs || jobsOpen) && (!needCompliance || compOpen)
   // Whether an open stream keeps the value current. A query that depends on
   // no stream (no kinds, no deployment: a page that stopped following a
   // finished deployment) is live, so it is not polled, but nothing pushes
   // it: it keeps the QueryClient's staleTime and reads again on a window
   // focus or a remount.
-  const pushed = (needK8s || needJobs) && live
+  const pushed = (needK8s || needJobs || needCompliance) && live
 
   // The latest options, read by the stream callbacks without resubscribing on every render.
   const latest = useRef(o)
@@ -212,6 +259,19 @@ export function useLiveQuery<T>(o: LiveOptions<T>): UseQueryResult<T, Error> & {
       },
     })
   }, [qc, jobsId])
+
+  useEffect(() => {
+    if (compId === '') return
+    const [sovereignId, sc, id] = compId.split('|')
+    const mine = { scope: sc, id }
+    return subscribeCompliance(sovereignId, {
+      state: (open) => setCompState({ id: compId, open }),
+      reconnected: () => invalidateSoon(qc, latest.current.queryKey, latest.current.complianceWindowMs),
+      event: (f) => {
+        if (complianceFrameConcerns(f, mine)) invalidateSoon(qc, latest.current.queryKey, latest.current.complianceWindowMs)
+      },
+    })
+  }, [qc, compId])
 
   return Object.assign(query, { live })
 }

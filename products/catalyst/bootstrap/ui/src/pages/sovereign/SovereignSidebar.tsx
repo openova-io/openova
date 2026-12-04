@@ -126,10 +126,10 @@ function deriveActiveSection(pathname: string, hash = ''): ActiveSection {
   // (/catalog/$blueprintName → CatalogDetail).
   if (/^\/catalog(\/|$)/.test(pathname)) return 'catalog'
   if (/^\/jobs(\/|$)/.test(pathname)) return 'jobs'
-  // /sre/compliance + /sec/compliance + /compliance/* all highlight
-  // the Compliance nav entry (Wave 5.62a, Refs #2318 / #1096). The
-  // entry's to: '/sre/compliance' is the SRE dashboard landing; the
-  // page links onward to SecLead and PolicyDrilldown.
+  // /posture(/*) (the hub the entry opens, CMP-052) and the older
+  // /sre/compliance + /sec/compliance + /compliance/* pages all highlight
+  // the Compliance nav entry.
+  if (/^\/posture(\/|$)/.test(pathname)) return 'compliance'
   if (/^\/(sre|sec)\/compliance(\/|$)/.test(pathname)) return 'compliance'
   if (/^\/compliance(\/|$)/.test(pathname)) return 'compliance'
   if (/^\/users(\/|$)/.test(pathname)) return 'users'

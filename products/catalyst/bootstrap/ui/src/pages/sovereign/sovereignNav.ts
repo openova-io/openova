@@ -79,20 +79,17 @@ export const FLAT_NAV: FlatNavItem[] = [
   },
   // #3958 — the standalone Reconciliation entry is GONE; reconcilers now
   // merge into the unified Cloud graph (the Cloud entry).
-  // Compliance (Wave 5.62a, Refs #2318 / #1096): expose the existing
-  // SRE / SecLead compliance dashboards (mounted at /sre/compliance +
-  // /sec/compliance in router.tsx) via a single Sidebar entry. Lands
-  // on the SRE dashboard by default; the page links to the SecLead
-  // dashboard + policy drill-downs internally. Backend pipeline is
-  // already shipped (20 baseline Kyverno policies in bp-kyverno-
-  // policies, 6 in Enforce post-Wave-5.53, SSE stream from catalyst-
-  // api at /api/v1/compliance/stream).
+  // Compliance: the posture hub (CMP-052) at /posture — Overview,
+  // Readiness and the workload view, on the posture routes of the
+  // compliance read model, pushed by the compliance stream. The older
+  // dashboards (/sre/compliance and /compliance/*) stay reachable until
+  // CMP-053 deletes them.
   //
   // Icon: shield with checkmark — fits the single-stroke family.
   {
     id: 'compliance',
     label: 'Compliance',
-    to: '/sre/compliance',
+    to: '/posture',
     icon: 'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z',
   },
   {
