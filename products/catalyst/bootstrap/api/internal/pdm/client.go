@@ -482,6 +482,48 @@ func (c *Client) Release(ctx context.Context, poolDomain, subdomain string) erro
 	}
 }
 
+// SetNameServers calls POST /api/v1/registrar/{registrar}/set-ns: the
+// registrar of domain, signed in with token, delegates it to nameServers, each
+// host registered first at glueIP when it is set (issue #900); the parent's
+// pool delegation of SOV-330 uses it too. Any answer but 200 is an error. It
+// waits up to setNSTimeout, longer than the client's own timeout: the registrar
+// registers each name-server host before it sets them.
+func (c *Client) SetNameServers(ctx context.Context, registrar, domain, token string, nameServers []string, glueIP string) error {
+	body := map[string]any{"domain": domain, "token": token, "nameservers": nameServers}
+	if glueIP != "" {
+		body["glueIP"] = glueIP
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	u := fmt.Sprintf("%s/api/v1/registrar/%s/set-ns", c.BaseURL, url.PathEscape(registrar))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	slow := *c
+	if c.HTTP != nil && c.HTTP.Timeout > 0 && c.HTTP.Timeout < setNSTimeout {
+		hc := *c.HTTP
+		hc.Timeout = setNSTimeout
+		slow.HTTP = &hc
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := slow.do(req)
+	if err != nil {
+		return fmt.Errorf("pdm set-ns: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("pdm set-ns %s status %d: %s", domain, resp.StatusCode, truncate(string(respBody), 256))
+	}
+	return nil
+}
+
+// setNSTimeout bounds a set-ns call (the Day-2 registrar step allowed 30 s before it used this client).
+const setNSTimeout = 30 * time.Second
+
 func truncate(s string, max int) string {
 	if len(s) <= max {
 		return s

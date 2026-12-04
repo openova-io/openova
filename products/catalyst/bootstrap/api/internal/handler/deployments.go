@@ -28,6 +28,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +39,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -225,6 +227,7 @@ type Deployment struct {
 	// 200 response used to return directly. Nil until the first wipe
 	// completes.
 	lastWipeReport *wipeResponse
+	reapAfter      time.Duration // how long the wiped record stays in memory for the stream's last frames: 0 is 60 s (SOV-330: tests shorten it)
 
 	// liveRegionCensus / liveRegionCensusDegraded / liveRegionCensusAt —
 	// #5600. The most recent per-region HelmRelease census RE-DERIVED FROM
@@ -269,7 +272,8 @@ type Deployment struct {
 //
 // All operational/runtime state (Result, TofuState, kubeconfig path on
 // Result.KubeconfigPath, PDM bearer hash, pdm reservation token,
-// component states, error string, finishedAt) is zeroed. The slim
+// component states, error string, finishedAt) is zeroed, but for the
+// name servers of a Sovereign whose pool delegation is owed (SOV-330). The slim
 // shape is what is persisted by FinaliseHandover (issue #453) instead
 // of deleting the record entirely — deletion would 404 the redirect
 // fetch and the customer console would never be reached.
@@ -295,6 +299,13 @@ func (d *Deployment) SlimForHandover(adoptedAt time.Time) *Deployment {
 	orgName := d.Request.OrgName
 	orgEmail := d.Request.OrgEmail
 	sovereignFQDN := d.Request.SovereignFQDN
+	orgNames := d.Request.OrgNames // SOV-330: the kept decision and each pool domain's registrar outlive the handover
+	orgNames.PoolZones, orgNames.Delegated = slices.Clone(orgNames.PoolZones), slices.Clone(orgNames.Delegated)
+	pools := slices.DeleteFunc(slices.Clone(d.Request.ParentDomains), func(pd provisioner.ParentDomain) bool { return pd.Role != provisioner.ParentDomainRoleOrgPool })
+	var result *provisioner.Result // the Sovereign's name servers, names and address, while a pool delegation is owed: the parent takes it up at its start
+	if len(provisioner.PoolZonesOwed(orgNames, d.Result)) > 0 {
+		result = &provisioner.Result{NameServers: slices.Clone(d.Result.NameServers)}
+	}
 	d.mu.Unlock()
 
 	return &Deployment{
@@ -308,7 +319,10 @@ func (d *Deployment) SlimForHandover(adoptedAt time.Time) *Deployment {
 			OrgName:       orgName,
 			OrgEmail:      orgEmail,
 			SovereignFQDN: sovereignFQDN,
+			OrgNames:      orgNames,
+			ParentDomains: pools,
 		},
+		Result:    result,
 		StartedAt: startedAt,
 		// FinishedAt is also "adoptedAt" semantically — set to the same
 		// stamp so the wizard's terminal-state surfaces show a coherent
@@ -577,6 +591,54 @@ func startDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
 		dep.mu.Unlock()
 		h.persistDeployment(dep)
 	})
+	startPoolZoneDelegation(h, dep, result) // SOV-330: the Organization pool domains, given whole to this Sovereign
+}
+
+// startPoolZoneDelegation gives, on a parent only (poolRegistrarHere), the pool domains of dep to its Sovereign (SOV-330,
+// provisioner.StartPoolZoneDelegation) and keeps each one given in the record the handler then holds (the slim one after a handover).
+func startPoolZoneDelegation(h *Handler, dep *Deployment, result *provisioner.Result) {
+	dep.mu.Lock()
+	names, domains, here := dep.Request.OrgNames, append([]provisioner.ParentDomain(nil), dep.Request.ParentDomains...), poolRegistrarHere(dep.Request.SovereignFQDN)
+	names.Delegated = append([]string(nil), names.Delegated...)
+	dep.mu.Unlock()
+	if !here {
+		return
+	}
+	provisioner.StartPoolZoneDelegation(orgnames.RegistrarOf(h.pdm, h.dynadotAPIKey, h.dynadotAPISecret), names, domains, result, func(ev provisioner.Event) { h.emitWatchEvent(dep, ev) }, func(zone string) {
+		cur := dep
+		if v, ok := h.deployments.Load(dep.ID); ok {
+			cur = v.(*Deployment)
+		}
+		cur.mu.Lock()
+		cur.Request.OrgNames.Delegated = append(cur.Request.OrgNames.Delegated, zone)
+		cur.mu.Unlock()
+		h.persistDeployment(cur)
+	})
+}
+
+// poolRegistrarHere: only a parent (it has the pool-domain manager, POOL_DOMAIN_MANAGER_URL) runs the registrar step of
+// the pool domains of the Sovereign fqdn, never for the record of its own Sovereign (one a child imported at the handover).
+func poolRegistrarHere(fqdn string) bool {
+	return strings.TrimSpace(os.Getenv("POOL_DOMAIN_MANAGER_URL")) != "" && (!isChroot() || !strings.EqualFold(strings.TrimSpace(fqdn), strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))))
+}
+
+var orgPoolMu sync.Mutex // SOV-330: CreateDeployment holds it from its check to its Store, so two creates never take one pool domain
+
+// holdersBeside returns, each read under its lock, every deployment other than id that is not released
+// (provisioner.Holder): a wiped one whose pool domain was not given back still counts (SOV-330).
+func holdersBeside(h *Handler, id string) (out []provisioner.Holder) {
+	h.deployments.Range(func(_, v any) bool {
+		if dep, ok := v.(*Deployment); ok && dep.ID != id {
+			dep.mu.Lock()
+			o := provisioner.Holder{ID: dep.ID, Wiped: dep.Status == "wiped", Request: dep.Request}
+			dep.mu.Unlock()
+			if !o.Released() {
+				out = append(out, o)
+			}
+		}
+		return true
+	})
+	return out
 }
 
 // persistDeployment serializes the current state under the lock and writes it.
@@ -628,6 +690,8 @@ func (h *Handler) restoreFromStore() {
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
 		if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped" {
 			startDelegation(h, dep, dep.Result) // SOV-310: a delegation decided and not completed is taken up again
+		} else if len(provisioner.PoolZonesOwed(dep.Request.OrgNames, dep.Result)) > 0 && dep.Status != "wiping" && dep.Status != "wiped" {
+			startPoolZoneDelegation(h, dep, dep.Result) // SOV-330: the pool zones decided and not delegated are taken up again
 		}
 		// If the load step rewrote a stuck in-flight status to failed,
 		// re-persist so the on-disk state matches what we serve. This
@@ -1575,6 +1639,15 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	// owner field.
 	ownerEmail := sessionEmail
 
+	orgPoolMu.Lock() // SOV-330: held from the check below to the Store of the deployment
+	defer orgPoolMu.Unlock()
+	holders := holdersBeside(h, "")
+	decided := provisioner.Decided(req, holders, canonicalOrgPoolDomains)
+	if why := provisioner.OrgPoolRefusal(decided, holders, canonicalOrgPoolDomains); why != "" { // SOV-330: refused before anything is reserved
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "org-pool-domain-taken", "detail": why + ": an Organization pool domain is given whole to one Sovereign"})
+		return
+	}
+
 	dep := &Deployment{
 		ID:                   id,
 		Status:               "provisioning",
@@ -1628,6 +1701,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dep.Request.ZoneDelegation = provisioner.DecideZoneDelegation(dep.Request) // SOV-310: decided once, kept by every retry
+	dep.Request.OrgNames = decided.OrgNames                                    // SOV-330: decided once with the zone (a central one with its served set), kept by every retry
 	h.deployments.Store(id, dep)
 
 	// Persist the freshly-created deployment row before kicking off

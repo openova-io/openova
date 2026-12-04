@@ -1,8 +1,10 @@
 // Package orgdns names the DNS record sets the platform writes for an
 // Organization's public hostname: `console.<label>.<parent>` and
-// `*.<label>.<parent>`. The organization-controller writes them into the pool
-// zone the parent's PowerDNS serves (tenant_dns.go); the engine of the parent
-// deletes them when it wipes the Sovereign that holds the Organization
+// `*.<label>.<parent>`. The organization-controller writes them (tenant_dns.go):
+// into the pool zone the parent's PowerDNS serves, or, on a Sovereign whose
+// Organization names are local (SOV-330), into the zone of its own PowerDNS
+// that LocalZone names; the engine of the parent deletes the central ones when
+// it wipes the Sovereign that holds the Organization
 // (products/catalyst/bootstrap/api/internal/handler/wipe_org_dns.go). Both
 // compute the names here, so the writer and the wipe cannot drift.
 package orgdns
@@ -74,4 +76,15 @@ func RecordSetNames(o Org) []string {
 		names = append(names, Name(prefix, label, parent))
 	}
 	return names
+}
+
+// LocalZone returns the zone of the Sovereign's own PowerDNS that holds the
+// Organization's record sets when its names are local (SOV-330): the pool
+// zone of a customer Organization, the Sovereign's own zone for an internal
+// one (the first zone of Parent). "" when the Organization has none.
+func LocalZone(o Org) string {
+	if _, zones := Parent(o); len(zones) > 0 {
+		return zones[0]
+	}
+	return ""
 }

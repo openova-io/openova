@@ -36,6 +36,11 @@
 // catalyst-system as `pool-powerdns-api-credentials`. The org-controller runs in
 // catalyst-system too, so it reads the SAME bridged secret — no new bridge.
 //
+// SOV-330, THE ONE SWITCH: where the parent decided that the Organization names
+// are local (kit key ORG_DNS=local, rendered as CATALYST_ORG_DNS), every name
+// goes into the zone of the Sovereign's OWN PowerDNS that holds it (localOrgDNS)
+// and no request reaches the central server, which keeps the other Sovereigns.
+//
 // TARGET IP: the console host must resolve to the dedicated console-ELB EIP
 // (#4053 blast-radius isolation; e.g. 212.72.24.33), NOT the shared/primary LB.
 // That value lives only in the catalyst-api deployment record (tofu output
@@ -63,6 +68,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -118,8 +125,16 @@ func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organiz
 	}
 	subdomain := orgdns.Label(o)
 
-	baseURL := strings.TrimSpace(r.PoolPowerDNSURL)
-	if baseURL == "" {
+	baseURL, apiKey := strings.TrimSpace(r.PoolPowerDNSURL), ""
+	switch local := localOrgDNS(); {
+	case local.on:
+		// SOV-330: the names go into the zone of the Sovereign's own PowerDNS
+		// that holds them; no request reaches the parent.
+		if local.key == "" {
+			return false, local.missing(org.Name)
+		}
+		baseURL, apiKey, zones = local.url, local.key, []string{orgdns.LocalZone(o)}
+	case baseURL == "":
 		// No central-pdns endpoint configured at all (CATALYST_POOL_POWERDNS_API_URL
 		// unset) — a single-PowerDNS / Catalyst-Zero Sovereign where there is no
 		// separate central pool server. Genuine no-op, not a failure: the
@@ -129,13 +144,13 @@ func (r *Reconciler) reconcileTenantDNS(ctx context.Context, org *orgapi.Organiz
 			"organization", org.Name, "have_url", false,
 			"have_key", strings.TrimSpace(r.PoolPowerDNSAPIKey) != "")
 		return false, nil
+	default:
+		// The endpoint IS configured. Resolve the central pool key — prefer the
+		// env-frozen value, but when it is empty fall back to a LIVE read of the
+		// bridged Secret (the #4290/#4179 self-heal for the reflector-fills-after-
+		// Pod-start race; see resolvePoolPowerDNSAPIKey).
+		apiKey = r.resolvePoolPowerDNSAPIKey(ctx)
 	}
-
-	// The endpoint IS configured. Resolve the central pool key — prefer the
-	// env-frozen value, but when it is empty fall back to a LIVE read of the
-	// bridged Secret (the #4290/#4179 self-heal for the reflector-fills-after-
-	// Pod-start race; see resolvePoolPowerDNSAPIKey).
-	apiKey := r.resolvePoolPowerDNSAPIKey(ctx)
 
 	if apiKey == "" {
 		// The endpoint IS configured (this Sovereign expects a central pool
@@ -234,7 +249,16 @@ func (r *Reconciler) teardownTenantDNS(ctx context.Context, org *orgapi.Organiza
 	// the Org and point a later same-slug re-prov at a DEAD console-ELB IP (the
 	// exact #4459 poisoning this teardown exists to prevent). Now teardown
 	// works whenever the write path worked.
-	apiKey := r.resolvePoolPowerDNSAPIKey(ctx)
+	apiKey := ""
+	if local := localOrgDNS(); local.on {
+		// SOV-330: the names were written into the Sovereign's own PowerDNS.
+		if local.key == "" {
+			return false, local.missing(org.Name)
+		}
+		baseURL, apiKey, zones = local.url, local.key, []string{orgdns.LocalZone(o)}
+	} else {
+		apiKey = r.resolvePoolPowerDNSAPIKey(ctx)
+	}
 	if baseURL == "" || apiKey == "" {
 		// No central-pdns writer wired — nothing this controller can delete.
 		r.Log.Info("tenant-dns teardown: skipped — central pool PowerDNS not wired (or key not yet reflected)",
@@ -529,4 +553,35 @@ func (r *Reconciler) poolZoneFor(ctx context.Context, baseURL, apiKey string, zo
 		}
 	}
 	return "", fmt.Errorf("no zone to write into")
+}
+
+// localOrgDNSTarget is the Sovereign's own PowerDNS in local mode (SOV-330).
+type localOrgDNSTarget struct {
+	on       bool
+	url, key string
+}
+
+// The Service of kit slot 11 and the mounted file of the key bp-powerdns
+// generates (its copy powerdns-org-dns-api-key); the tests replace them.
+var (
+	localOrgDNSURL     = "http://powerdns.powerdns.svc.cluster.local:8081"
+	localOrgDNSKeyFile = "/var/run/secrets/org-dns/api-key"
+)
+
+// localOrgDNS reads the switch CATALYST_ORG_DNS on every call and, with
+// "local", the key file, which the reflector fills after the Pod starts.
+func localOrgDNS() localOrgDNSTarget {
+	if strings.TrimSpace(os.Getenv("CATALYST_ORG_DNS")) != "local" {
+		return localOrgDNSTarget{}
+	}
+	key := ""
+	if raw, err := os.ReadFile(filepath.Clean(localOrgDNSKeyFile)); err == nil {
+		key = strings.TrimSpace(string(raw))
+	}
+	return localOrgDNSTarget{on: true, url: localOrgDNSURL, key: key}
+}
+
+// missing is the retried error of a local switch whose key is not readable yet.
+func (l localOrgDNSTarget) missing(org string) error {
+	return fmt.Errorf("the names of Organization %q are written into the Sovereign's own PowerDNS (CATALYST_ORG_DNS=local), whose key is not readable yet (%s at %s)", org, localOrgDNSKeyFile, l.url)
 }

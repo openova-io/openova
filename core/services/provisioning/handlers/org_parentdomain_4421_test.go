@@ -28,12 +28,14 @@ func TestResolveOrgParentDomain_4999(t *testing.T) {
 			// the console DNS/TLS/route, AND the apps generator all follow it.
 			name:        "served payload pick is honored",
 			appsPool:    "omani.homes",
+			poolDomains: []string{"omani.homes", "omani.rest"}, // the pool domains given to this Sovereign
 			payloadPool: "omani.rest",
 			want:        "omani.rest",
 		},
 		{
 			name:        "served omani.trade pick is honored",
 			appsPool:    "omani.homes",
+			poolDomains: []string{"omani.homes", "omani.trade"},
 			payloadPool: "omani.trade",
 			want:        "omani.trade",
 		},
@@ -82,8 +84,17 @@ func TestResolveOrgParentDomain_4999(t *testing.T) {
 		{
 			name:        "normalizes case + whitespace + leading dot (served pick)",
 			appsPool:    "omani.homes",
+			poolDomains: []string{"omani.homes", "omani.rest"},
 			payloadPool: "  .Omani.Rest  ",
 			want:        "omani.rest",
+		},
+		{
+			// SOV-330: a pool domain is given whole to one Sovereign, so with no
+			// served set configured no pick is served: the apps pool wins.
+			name:        "empty served set serves only the apps pool",
+			appsPool:    "omani.homes",
+			payloadPool: "omani.rest",
+			want:        "omani.homes",
 		},
 	}
 	for _, tc := range cases {
@@ -115,7 +126,7 @@ func TestResolveParentDomain_ConsoleAppsLockstep_4999(t *testing.T) {
 
 	// A served pick is honored — the Org CR zone AND (via the scoped clone) the
 	// app-host zone both become omani.rest, so they stay aligned on the pick.
-	if got := resolveOrgParentDomain(appsPool, nil, "omani.rest"); got != "omani.rest" {
+	if got := resolveOrgParentDomain(appsPool, []string{appsPool, "omani.rest"}, "omani.rest"); got != "omani.rest" {
 		t.Errorf("served pick: Org CR pool = %q; want the honored omani.rest", got)
 	}
 
@@ -139,7 +150,7 @@ func TestCreateOrganizationCR_HonorsServedPick_NoFail_4999(t *testing.T) {
 		Producer:         pub,
 		AppsParentDomain: "omani.homes", // Sovereign primary apps pool
 		SovereignFQDN:    "test.omani.works",
-		// PoolDomains nil → the canonical four .omani.X served zones.
+		PoolDomains:      []string{"omani.homes", "omani.rest"}, // the pool domains given to this Sovereign
 	}
 	data := tenantCreatedPayload{
 		ID:           "tenant-abc",

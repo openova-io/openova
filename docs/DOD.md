@@ -481,8 +481,22 @@ source — pool TLDs are not hardcoded in tests).
 | Pattern | Example | Notes |
 |---|---|---|
 | `<orgslug>.omani.homes` | `acme.omani.homes` | **Default** — first NS-ready entry in registration order per `core/services/sme/sme_tenant.go:514-521`. |
-| `<orgslug>.omani.rest` | `acme.omani.rest` | Pool alternate. |
-| `<orgslug>.omani.trade` | `acme.omani.trade` | Pool alternate. **Note: singular `trade`, not `trades`** — earlier docs that said `omani.trades` are wrong; do not reintroduce the plural. |
+| `<orgslug>.omani.rest` | `acme.omani.rest` | Pool domain; served by the Sovereign it is given to, or centrally. |
+| `<orgslug>.omani.trade` | `acme.omani.trade` | Pool domain; served by the Sovereign it is given to, or centrally. **Note: singular `trade`, not `trades`** — earlier docs that said `omani.trades` are wrong; do not reintroduce the plural. |
+
+The Organization pool domains are given out one Sovereign at a time: the
+parent gives a pool domain whole to one Sovereign at provisioning, delegates it
+to that Sovereign's PowerDNS (the names of its name servers,
+`ns<i>.<sovereign-fqdn>`) and takes it back at the wipe; a
+create that would be given a pool domain another Sovereign holds locally or
+serves centrally is refused, and a wiped Sovereign whose pool domain was not
+given back still holds it until its wipe runs again. A central Sovereign (two
+regions) is never refused only because another holds a pool domain locally: it
+serves, from the parent's zone, the Organization pool domains it names and the
+seeded pool domains that no Sovereign holds locally when it is created; the
+first of them is its apps pool, so it is refused when a domain it names is held
+locally by another. One created before this rule serves all four, so while it
+lives no pool domain is given to a Sovereign locally.
 
 The tenant console URL pattern is `console.<orgslug>.<pool-tld>` — e.g.
 `console.acme.omani.homes`. Additional tenant-installed apps are reachable at
@@ -525,7 +539,7 @@ Principle #11 violation.
 | Fresh prov on a clean LE quota | `t<NN>.omani.works` | Default; cheapest, most stable. |
 | LE rate-limit on `omani.works` | `t<NN>.omantel.biz` | Same Catalyst NS records, different LE quota. |
 | Tenant Organization signup, default | `<orgslug>.omani.homes` | First NS-ready entry; quietest pool TLD. |
-| `omani.homes` pool exhausted in a Sovereign | `<orgslug>.omani.rest` then `<orgslug>.omani.trade` | Round-robin within the operator's pool config. |
+| `omani.homes` given to another Sovereign | `<orgslug>.omani.rest` or `<orgslug>.omani.trade`, whichever is free | A pool domain serves one Sovereign at a time. |
 | Any test or walk artifact | NEVER `openova.io` / `omantel.openova.io` / `eventforge.io` / `Nova Cloud` | Reserved for mothership / marketing surfaces only; appearance in a tenant test = Principle #11 violation. |
 
 ### Domain hygiene checks

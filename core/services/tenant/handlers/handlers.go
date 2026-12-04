@@ -98,8 +98,8 @@ type Handler struct {
 	AppsParentDomain string
 
 	// PoolDomains is the served org-pool TLD set (#4999) — env
-	// TENANT_POOL_DOMAINS, defaulting to the canonical four .omani.X zones when
-	// empty (see pool_domains.go). resolveOrgParentDomain honors a funnel pick
+	// TENANT_POOL_DOMAINS, the pool domains given to this Sovereign; empty serves
+	// none but AppsParentDomain (SOV-330, see pool_domains.go). resolveOrgParentDomain honors a funnel pick
 	// only when it is in this set, so a customer can provision a 2nd Org on a
 	// DIFFERENT served TLD instead of being collapsed onto AppsParentDomain.
 	PoolDomains []string
@@ -812,8 +812,8 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 // and the org-controller CR they mint — agree on the pool.
 //
 // #4999 (Refs #3376): HONOR the customer's funnel-selected pool TLD when the
-// Sovereign actually SERVES it (poolDomains, defaulting to the canonical four
-// .omani.X zones). The per-Org console DNS/TLS/route AND the apps generator both
+// Sovereign actually SERVES it (poolDomains, the pool domains given to this
+// Sovereign; SOV-330). The per-Org console DNS/TLS/route AND the apps generator both
 // render under THAT zone, so "two Orgs on two different TLDs" (Pillar-1) holds
 // without re-breaking the #4421 invariant (console-pool == apps-pool) — both
 // simply move together to the chosen zone instead of being collapsed onto the

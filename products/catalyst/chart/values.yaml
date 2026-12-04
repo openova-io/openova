@@ -50,6 +50,22 @@ global:
   # orchestrator writes the per-Sovereign overlay. TBD-A15 (t24 zero-
   # touch, 2026-05-18, issue #1844).
   sovereignSelfDeploymentId: ""
+  # SOV-330, from kit slot 13. orgDNS (kit key ORG_DNS): `local` when the parent
+  # decided that this Sovereign's Organization names live in zones its own
+  # PowerDNS serves; catalyst-api and the organization controller then write
+  # every name there with the key generated in the cluster (the copy
+  # powerdns-org-dns-api-key of bp-powerdns), never to the parent. `central`:
+  # the central write of a Sovereign of two regions or created before.
+  orgDNS: central
+  # wildcardCertIssuer (WILDCARD_CERT_ISSUER): with orgDNS local, the issuer of
+  # the own zone named on every per-Organization certificate.
+  wildcardCertIssuer: ""
+  # sovereignMode (SOVEREIGN_MODE): only `mothership` renders POOL_DOMAIN_MANAGER_URL.
+  sovereignMode: sovereign
+  # orgPoolDomains (ORG_POOL_DOMAINS): the pool domains this Sovereign serves,
+  # comma-separated; empty serves the apps pool only on a local Sovereign, and
+  # orgServices.provisioning.seededPoolDomains on a central one recorded before.
+  orgPoolDomains: ""
   # defaultStorageClass — the storage class of this Sovereign (CLD-030).
   # The bootstrap-kit slot 13 sets it from the kit key
   # SOVEREIGN_CNPG_STORAGE_CLASS. The provisioning Deployment passes it as
@@ -2300,6 +2316,8 @@ orgServices:
     # marketplace wizard offers). Empty preserves Catalyst-Zero/contabo (no
     # per-Org public route).
     tenantParentDomain: ""
+    # seededPoolDomains (SOV-330): the pool domains the parent seeds (global.orgPoolDomains).
+    seededPoolDomains: omani.homes,omani.rest,omani.trade,omani.works
     # vclusterImageRegistry (#3760, Refs #3376 #3754): the Sovereign-local
     # Harbor host the per-tenant vCluster images pull through (proxy-cache).
     # vcluster 0.33.x renders TWO ghcr.io images in the StatefulSet

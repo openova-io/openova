@@ -15,6 +15,7 @@ Configuration (no hardcoded values per docs/INVIOLABLE-PRINCIPLES.md #4):
     catalyst-api uses (single source of truth — issue #957/#1052 trail).
 */ -}}
 {{- if .Values.controllers.organization.enabled }}
+{{- $orgDNSLocal := eq (.Values.global.orgDNS | default "central") "local" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -315,6 +316,15 @@ spec:
               value: {{ (.Values.sovereign).regionId | default "" | quote }}
             - name: SOVEREIGN_FQDN
               value: {{ .Values.global.sovereignFQDN | default "" | quote }}
+            # CATALYST_ORG_DNS (SOV-330): the one switch, global.orgDNS; `local` writes every
+            # Organization name into the Sovereign's own PowerDNS with the key mounted below
+            # and takes the per-Organization certificate from the issuer of the own zone.
+            - name: CATALYST_ORG_DNS
+              value: {{ .Values.global.orgDNS | default "central" | quote }}
+            {{- if $orgDNSLocal }}
+            - name: CATALYST_CONSOLE_TLS_CLUSTER_ISSUER
+              value: {{ required "global.wildcardCertIssuer (the issuer of the own zone) is required when global.orgDNS is local" .Values.global.wildcardCertIssuer | quote }}
+            {{- end }}
             {{- range $k, $v := .Values.controllers.organization.env }}
             - name: {{ $k | quote }}
               value: {{ $v | quote }}
@@ -352,6 +362,11 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
+            {{- if $orgDNSLocal }}
+            - name: org-dns
+              mountPath: /var/run/secrets/org-dns
+              readOnly: true
+            {{- end }}
       volumes:
         - name: openbao-token
           projected:
@@ -360,6 +375,13 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
+        {{- if $orgDNSLocal }}
+        # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
+        - name: org-dns
+          secret:
+            secretName: powerdns-org-dns-api-key
+            optional: true
+        {{- end }}
       {{- with .Values.controllers.organization.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

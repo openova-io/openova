@@ -42,6 +42,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgrecords"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -673,6 +675,10 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 		if err := provisioner.RemoveDelegation(dnsCtx, provisioner.DelegationZonesOf(h.powerdnsZoneClient), fqdn, dep.Request.ZoneDelegation, dep.Result, func(level, msg string) { emit("wipe", level, msg) }); err != nil {
 			report.Errors = append(report.Errors, "sovereign dns teardown: "+err.Error())
 		}
+		// SOV-330: each Organization pool domain the Sovereign was delegated goes back to the parent's name servers at its registrar and is forgotten; one another deployment now holds locally is only forgotten.
+		if err := provisioner.RemovePoolZoneDelegation(dnsCtx, orgnames.RegistrarOf(h.pdm, h.dynadotAPIKey, h.dynadotAPISecret), provisioner.ParentNameServersOf(h.powerdnsZoneClient), func() provisioner.OrgNames { return keptOrgNames(dep) }, dep.Request.ParentDomains, func(zone string) bool { return provisioner.HeldLocally(holdersBeside(h, id), zone) }, func(zone string) { forgetPoolZone(h, dep, zone) }, func(level, msg string) { emit("wipe", level, msg) }); err != nil {
+			report.Errors = append(report.Errors, "sovereign dns teardown: "+err.Error())
+		}
 		dnsCancel()
 	}
 	// Step 2c — release them again, now that no organization-controller re-asserts them; this pass is reported.
@@ -817,9 +823,12 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, creds map[string]stri
 	// in-memory deployment (with its pdmPoolDomain/pdmSubdomain pointers)
 	// must survive so ReleaseSubdomain can retry the orphaned pool
 	// allocation. Reaping it here is what made the manual recovery 404.
-	if !pdmReleaseFailed {
+	// SOV-330: a pool domain still delegated (its give-back failed) keeps the deployment, which holds it, until the wipe runs again.
+	if poolHeld := keptOrgNames(dep).Delegated; len(poolHeld) > 0 {
+		emit("wipe", "warn", "the Organization pool domains "+strings.Join(poolHeld, ", ")+" are still delegated to this Sovereign, which keeps holding them: run the wipe again")
+	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed {
 		go func() {
-			time.Sleep(60 * time.Second)
+			time.Sleep(reap)
 			h.deployments.Delete(id)
 		}()
 	}
@@ -1209,4 +1218,21 @@ func (h *Handler) tofuWorkDir() string {
 		return v
 	}
 	return "/var/lib/catalyst/tofu"
+}
+
+// keptOrgNames is a copy of dep's kept decision on its Organization names (SOV-330).
+func keptOrgNames(dep *Deployment) provisioner.OrgNames {
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	names := dep.Request.OrgNames
+	names.Delegated = slices.Clone(names.Delegated)
+	return names
+}
+
+// forgetPoolZone forgets zone, given back to the parent at the wipe or held locally by another, as delegated to dep's Sovereign, and keeps the record (SOV-330).
+func forgetPoolZone(h *Handler, dep *Deployment, zone string) {
+	dep.mu.Lock()
+	dep.Request.OrgNames.Delegated = slices.DeleteFunc(slices.Clone(dep.Request.OrgNames.Delegated), func(z string) bool { return z == zone })
+	dep.mu.Unlock()
+	h.persistDeployment(dep)
 }

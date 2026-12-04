@@ -14,21 +14,10 @@ import (
 	"strings"
 )
 
-// defaultPoolTLDs is the canonical OpenOva-managed org-pool free-subdomain set.
-// It matches core/services/domain/store.AllowedTLDs, the marketplace /addons
-// picker (core/marketplace/src/components/AddonsStep.svelte), and catalyst-api's
-// CATALYST_ORG_POOL_DOMAINS seed (sovereign_parent_domains.go). All four are
-// PowerDNS-delegated + DNS-01-wired on every Sovereign, so provisioning a
-// customer Org under any of them is safe. Used as the served set when
-// TENANT_POOL_DOMAINS is unset, so a fresh Sovereign honors the funnel TLD
-// choice with no extra config.
-var defaultPoolTLDs = []string{"omani.rest", "omani.works", "omani.trade", "omani.homes"}
-
 // PoolDomainsFromEnv reads the operator-overridable served-pool set from
-// TENANT_POOL_DOMAINS (comma-separated FQDNs). Empty → nil (resolveOrgParentDomain
-// falls back to defaultPoolTLDs). Wired onto the Handler in main.go so the set is
-// data-driven (Inviolable Principle #4) yet needs no config on a canonical
-// Sovereign.
+// TENANT_POOL_DOMAINS (comma-separated FQDNs). Empty → nil: no pick but the
+// Sovereign's apps pool (TENANT_PARENT_DOMAIN) is served. Wired onto the Handler
+// in main.go so the set is data-driven (Inviolable Principle #4).
 func PoolDomainsFromEnv() []string {
 	raw := strings.TrimSpace(os.Getenv("TENANT_POOL_DOMAINS"))
 	if raw == "" {
@@ -49,18 +38,17 @@ func normalizePoolZone(z string) string {
 	return strings.ToLower(strings.TrimPrefix(strings.TrimSpace(z), "."))
 }
 
-// isServedPoolDomain reports whether tld is a pool zone this Sovereign serves.
-// An empty configured set falls back to the canonical defaultPoolTLDs.
+// isServedPoolDomain reports whether tld is a pool zone this Sovereign serves:
+// one of the configured set. An Organization pool domain is given whole to one
+// Sovereign (SOV-330), so no set of pool domains is served by every Sovereign
+// and an empty configured set serves none: resolveOrgParentDomain then falls
+// back to the apps pool.
 func isServedPoolDomain(tld string, configured []string) bool {
 	tld = normalizePoolZone(tld)
 	if tld == "" {
 		return false
 	}
-	set := configured
-	if len(set) == 0 {
-		set = defaultPoolTLDs
-	}
-	for _, z := range set {
+	for _, z := range configured {
 		if normalizePoolZone(z) == tld {
 			return true
 		}

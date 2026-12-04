@@ -899,6 +899,13 @@ type Request struct {
 	// written into once it is completed: zero for a deployment created before
 	// SOV-310, which is never delegated. Any value of a create request is replaced.
 	ZoneDelegation ZoneDelegation `json:"zoneDelegation,omitzero"`
+
+	// OrgNames — the parent's decision on where the names of the Sovereign's
+	// Organizations live (DecideOrgNames, SOV-330), set by the handler right
+	// after ZoneDelegation and kept for every retry, with the pool zones it
+	// has delegated: zero, the central write, for a deployment created before
+	// it. Any value of a create request is replaced.
+	OrgNames OrgNames `json:"orgNames,omitzero"`
 }
 
 // gitopsBranchPattern lists the Git refs a deployment request may name:
@@ -3528,6 +3535,16 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 			return nil, fmt.Errorf("variables document: kitKeys holds %s, a key of contract C5", key)
 		}
 		doc[key] = value
+	}
+	// SOV-330: the one switch of the child's writers of Organization names and
+	// the pool domains it serves, set by the parent's kept decision alone.
+	delete(doc, OrgDNSKitKey)
+	delete(doc, OrgPoolsKitKey)
+	if req.OrgNames.Local {
+		doc[OrgDNSKitKey] = OrgDNSLocal
+	}
+	if len(req.OrgNames.PoolZones) > 0 {
+		doc[OrgPoolsKitKey] = strings.Join(req.OrgNames.PoolZones, ",")
 	}
 	if _, err := upstream.FromMap(doc); err != nil {
 		return nil, fmt.Errorf("variables document: %w", err)
