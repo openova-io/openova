@@ -56,7 +56,7 @@
 #
 # DIR is HANDOVER_DIR, default $RUNNER_TEMP/handover or /tmp/handover. Requires bash, git, go, kubectl,
 # docker, openssl, curl, jq, yq (v4), helm, oras and cosign; parent also needs sudo -n for the line
-# of /etc/hosts. --self-test needs bash, jq, yq, git and kubectl. Nothing publishes a port and nothing uses a
+# of /etc/hosts. --self-test needs bash, jq, yq, git, go and kubectl. Nothing publishes a port and nothing uses a
 # node port: the machines reach the registry on the pack's own network.
 # Exit codes: 0 pass; 1 fail; 2 wrong usage.
 set -euo pipefail
@@ -98,26 +98,25 @@ kit_slots() {
   printf '%s\n' "$out"
 }
 
-# prune_tree <tree> <file of slot names>: makes an extracted tree the fixture source. In
-# clusters/_template/bootstrap-kit only the named slot files stay, and kustomization.yaml lists
-# them in the order of the file; of clusters/_template/providers only the local pack's overlay
-# stays, without local-path.yaml (its chart source is a GitRepository, which release-build
-# refuses: no registry holds that chart by digest) and without the entry of that file in the
-# overlay's kustomization.yaml; of infra/providers every pack folder (one with a pack.yaml) but
-# local goes. Then both kustomization.yaml files must build (kubectl kustomize, with the load
-# restrictor off as Flux runs it). Exit 1 when a named slot file is not in the tree, or when
-# either does not build after the prune.
+# prune_tree <tree> <file of slot names>: makes an extracted tree the fixture source. Of
+# clusters/_template/providers only the local pack's overlay stays, without local-path.yaml (its
+# chart source is a GitRepository, which release-build refuses: no registry holds that chart by
+# digest) and without the entry of that file in the overlay's kustomization.yaml; of
+# infra/providers every pack folder (one with a pack.yaml) but local goes. Then, in
+# clusters/_template/bootstrap-kit, only the named slot files stay, and with every slot file that
+# goes, every file of clusters/_template that only removed files name goes too, to closure: a
+# folder a removed Flux Kustomization applies, as clusters/_template/sovereign-object of slot 12b,
+# whose Job takes its image tag from that slot's images entry (tools/guards/cmd/handover-kit
+# -prune computes it, and refuses a removed file that names a path it cannot classify). Every
+# path removed that way is printed. kustomization.yaml of bootstrap-kit lists the named slot
+# files in the order of the file. Then both kustomization.yaml files must build (kubectl
+# kustomize, with the load restrictor off as Flux runs it). Exit 1 when a named slot file is not
+# in the tree, when handover-kit refuses the prune, or when either does not build after it.
 prune_tree() {
-  local t=$1 list=$2 kit="$1/clusters/_template/bootstrap-kit" own="$1/clusters/_template/providers/local/kit" f d
+  local t list kit own f d gone
+  t=$(cd "$1" && pwd) && list=$(realpath "$2") || return 1
+  kit="$t/clusters/_template/bootstrap-kit" own="$t/clusters/_template/providers/local/kit"
   while IFS= read -r f; do [ -f "$kit/$f" ] || return 1; done < "$list"
-  for f in "$kit"/*; do
-    [ "$(basename "$f")" = kustomization.yaml ] && continue
-    grep -q -x -F -- "$(basename "$f")" "$list" || rm -rf "$f"
-  done
-  {
-    printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n'
-    sed 's/^/  - /' "$list"
-  } > "$kit/kustomization.yaml"
   for d in "$t"/clusters/_template/providers/*/; do
     [ "$(basename "$d")" = local ] || rm -rf "$d"
   done
@@ -126,6 +125,18 @@ prune_tree() {
   for d in "$t"/infra/providers/*/; do
     [ -f "$d/pack.yaml" ] && [ "$(basename "$d")" != local ] && rm -rf "$d"
   done
+  gone=$(cd "$ROOT/tools/guards" && go run ./cmd/handover-kit -prune "$t" -keep "$list") || return 1
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "$f" in clusters/_template/?* ) ;; *) return 1 ;; esac
+    case "/$f/" in */../* | */./* ) return 1 ;; esac
+    rm -rf "${t:?}/$f"
+    echo "$f"
+  done <<< "$gone"
+  {
+    printf 'apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n'
+    sed 's/^/  - /' "$list"
+  } > "$kit/kustomization.yaml"
   for d in "$kit" "$own"; do
     kubectl kustomize --load-restrictor LoadRestrictionsNone "$d" > /dev/null || return 1
   done
@@ -353,7 +364,8 @@ cmd_parent() {
   kit_slots "$ROOT/$KIT/kustomization.yaml" > "$DIR/slots.txt" || die "$KIT lists no slot file of the shared kit"
   git -C "$ROOT" archive --format=tar HEAD clusters/_template infra/providers tests/fixtures/variables | tar -x -C "$DIR/src" \
     || die "the source could not be extracted from HEAD"
-  prune_tree "$DIR/src" "$DIR/slots.txt" || die "a slot file of $KIT is not in the tree"
+  prune_tree "$DIR/src" "$DIR/slots.txt" > "$DIR/pruned.txt" || die "the source could not be pruned to the reduced kit $KIT (above)"
+  log "pruned: $(grep -c . "$DIR/pruned.txt") paths of clusters/_template go with the slots the reduced kit leaves out ($DIR/pruned.txt)"
   ( cd "$DIR/src" && git init -q && git add -A && GIT_AUTHOR_DATE=2026-01-01T00:00:00Z GIT_COMMITTER_DATE=2026-01-01T00:00:00Z \
       git -c user.name=handover-fixture -c user.email=fixture@parent.test commit -q -m "fixture source of $(git -C "$ROOT" rev-parse HEAD)" ) \
     || die "the fixture source could not be committed"
@@ -545,6 +557,7 @@ self_test() {
   # The cases of prune_tree, kit_suspends and kit_releases build kits with kubectl: without it
   # they fail, here and in CI; they are never skipped.
   expect 0 "kubectl: on PATH (prune_tree, kit_suspends and kit_releases build kits with it)" command -v kubectl
+  expect 0 "go: on PATH (prune_tree runs tools/guards/cmd/handover-kit -prune; the kit check runs sovereign-ops release-refs)" command -v go
 
   # prune_tree on a throw-away tree of objects kustomize builds. cm <name>: one ConfigMap.
   cm() { printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: %s\n' "$1"; }
@@ -580,10 +593,41 @@ self_test() {
   expect 1 "prune_tree: a listed slot file that is not in the tree is refused" prune_tree "$t/tree" "$t/list2"
   stand_in "$t/tree3" 02-b.yaml
   expect 1 "prune_tree: an overlay that does not build after the prune (it names a slot file the prune removed) is refused" prune_tree "$t/tree3" "$t/list"
-  # The fixture source of this tree: its kit folders, pruned to the slot files of the reduced kit.
-  mkdir -p "$t/real/clusters" "$t/real/infra/providers"
+  # A removed slot whose Flux Kustomizations apply folders of the kit (as slot 12b applies
+  # clusters/_template/sovereign-object): the folder only it names goes with it, the folder a kept
+  # file names too stays. fk <name> <folder> [<source kind>]: one Flux Kustomization.
+  fk() { printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n  namespace: flux-system\nspec:\n  path: ./clusters/_template/%s\n  sourceRef:\n    kind: %s\n    name: openova\n' "$1" "$2" "${3:-GitRepository}"; }
+  # lines <file>: its lines joined by "|".
+  lines() { tr '\n' '|' < "$1" | sed 's/|$//'; }
+  stand_in "$t/tree4" 01-a.yaml
+  { fk only-b only-b; echo ---; fk shared-b shared; } > "$t/tree4/clusters/_template/bootstrap-kit/02-b.yaml"
+  fk shared shared > "$t/tree4/clusters/_template/root/root.yaml"
+  mkdir -p "$t/tree4/clusters/_template/only-b" "$t/tree4/clusters/_template/shared"
+  cm only > "$t/tree4/clusters/_template/only-b/x.yaml"
+  cm shared > "$t/tree4/clusters/_template/shared/x.yaml"
+  expect 0 "prune_tree: a removed slot that applies folders of the kit is pruned" prune_tree "$t/tree4" "$t/list"
+  same "prune_tree: the folder only the removed slot applies goes with it, and every removed path is printed" \
+    "clusters/_template/bootstrap-kit/02-b.yaml|clusters/_template/bootstrap-kit/placement.yaml|clusters/_template/only-b" lines "$t/out"
+  same "prune_tree: the folder a kept file applies too stays" "x.yaml" listing "$t/tree4/clusters/_template/shared"
+  stand_in "$t/tree5" 01-a.yaml
+  fk only-b only-b OCIRepository > "$t/tree5/clusters/_template/bootstrap-kit/02-b.yaml"
+  expect 1 "prune_tree: a removed slot that names a path in a source the prune does not read is refused" prune_tree "$t/tree5" "$t/list"
+  # The fixture source of this tree: its kit folders and value sets, pruned to the slot files of
+  # the reduced kit. Then release-build's own reader (sovereign-ops release-refs, no registry) must
+  # find every image and package of the kit with a tag or a digest: a file the prune kept of a
+  # slot it removed lacks what that slot gave it (the Job of clusters/_template/sovereign-object
+  # takes its image tag from the images entry of slot 12b), and release-build would ask a
+  # registry for it under the tag latest.
+  mkdir -p "$t/real/clusters" "$t/real/infra/providers" "$t/real/tests/fixtures"
   cp -r "$ROOT/clusters/_template" "$t/real/clusters/"
+  cp -r "$ROOT/tests/fixtures/variables" "$t/real/tests/fixtures/"
   expect 0 "prune_tree: the fixture source of this tree builds after the prune to the reduced kit" prune_tree "$t/real" "$t/slots"
+  # The self-test runs in tree-guards too, under the Go of tools/guards, where setup-go sets
+  # GOTOOLCHAIN=local: auto builds sovereign-ops with the Go its go.mod names.
+  ( cd "$ROOT/core/cmd/sovereign-ops" && GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o "$t/sovereign-ops" . ) > "$t/ops-build.log" 2>&1 \
+    || cat "$t/ops-build.log"
+  expect 0 "release-refs: in the fixture source of this tree every image and package the kit names has a tag or a digest" \
+    "$t/sovereign-ops" release-refs --tree "$t/real"
 
   # ready_judge on stand-in HelmRelease lists.
   printf 'a/one\na/two\nb/three\n' > "$t/want"
