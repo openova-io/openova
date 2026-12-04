@@ -23,7 +23,8 @@
     {"count": 1, "metric": "go_sleep", "owner": "SOV", "path": "tools/guards/cmd/image-path/main.go", "reason": "pre-flight tool, not the platform: a bounded re-read (10 minutes) of a blob the origin fills by itself after its manifest is asked for; a registry offers no watch"},
     {"count": 1, "metric": "shell_loop", "owner": "FND", "path": "platform/seaweedfs/chart/templates/filer-sync.yaml", "reason": "after a failed filer.sync start (exit 0) the supervisor polls the gRPC port of the peer region's filer and of the local filer every 5 s, with no time limit, until both accept; no event exists for a port in another cluster; it replaces the kubelet's restart back-off"},
     {"count": 1, "metric": "shell_loop", "owner": "SEC", "path": "platform/secrets-lib/chart/templates/_birth.tpl", "reason": "the birth Job logs in again every 30 s, writing nothing, only while its region's OpenBao answers 403 service account name not authorized (a bp-openbao from before the per-release account); OpenBao announces no role change to a Job, and a Job that fails instead is never run again"},
-    {"count": 1, "metric": "ui_refetch", "owner": "CTL", "path": "products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts", "reason": "60-second poll only while the stream is disconnected"}
+    {"count": 1, "metric": "ui_refetch", "owner": "CTL", "path": "products/catalyst/bootstrap/ui/src/lib/useLiveQuery.ts", "reason": "60-second poll only while the stream is disconnected"},
+    {"count": 1, "metric": "ui_refetch", "owner": "CMP", "path": "products/catalyst/bootstrap/ui/src/pages/admin/compliance/FalcoAlerts.tsx", "reason": "the Falco alerts of the compliance area are read every 30 seconds until package CMP-101 pushes the runtime detections"}
   ],
   "counts": {
     "go_sleep": {
@@ -99,21 +100,16 @@
       "products/catalyst/bootstrap/ui/src/pages/admin/parent-domains/PropagationPanel.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/DecommissionPage.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/FlowPage.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/HandoverRedirectBanner.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/widgets/cloud-list/EventsPanel.tsx": 1
+      "products/catalyst/bootstrap/ui/src/pages/sovereign/HandoverRedirectBanner.tsx": 1
     },
     "ui_refetch": {
-      "products/catalyst/bootstrap/ui/src/components/ReadinessChip.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/admin/compliance/FalcoAlerts.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx": 2,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/EndpointsTab.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/InstancesSection.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/LogsTab.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/ResourcesTab.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/SettingsTab.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/useResolvedPlacement.ts": 2,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/Architecture.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/cloud-list/ControllerLogsPane.tsx": 1
+      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/useResolvedPlacement.ts": 2
     }
   },
   "schema": "openova.io/guard-baseline/v1"

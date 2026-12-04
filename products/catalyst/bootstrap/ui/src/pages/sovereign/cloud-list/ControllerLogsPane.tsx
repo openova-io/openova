@@ -24,13 +24,17 @@
  * The pane is presentation only; the fetch contract lives in
  * lib/reconciler-manage.api.ts and is shared with ReconcileTab, so both
  * surfaces tail the same window (LOG_TAIL_LINES) and cannot drift.
+ *
+ * The tail is read once and again when the state stream changes the
+ * object (a reconcile writes its status), not on a clock (CTL-376,
+ * src/lib/liveCloud.ts reduceObjectOf). A kind the stream does not carry
+ * (OCIRepository, HelmRepository, HelmChart) is read every 60 seconds by
+ * the hook.
  */
 
-import { useQuery } from '@tanstack/react-query'
 import { fetchReconcilerLogs } from '@/lib/reconciler-manage.api'
-
-/** Poll interval for the live tail — the reconcile loop is minutes-scale. */
-export const CONTROLLER_LOG_POLL_MS = 5_000
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import { reduceObjectOf, streamKindOf } from '@/lib/liveCloud'
 
 export interface ControllerLogsPaneProps {
   deploymentId: string
@@ -49,15 +53,19 @@ export function ControllerLogsPane({
   name,
   testId,
 }: ControllerLogsPaneProps) {
-  const logsQuery = useQuery({
+  const kind = wireKind.toLowerCase()
+  const logsQuery = useLiveQuery({
     // Same key shape as ReconcileTab's so the two surfaces share one cache
-    // entry instead of double-polling the controller.
+    // entry instead of reading the controller twice.
     queryKey: ['reconciler-logs', deploymentId, wireKind, ns, name],
     queryFn: () => fetchReconcilerLogs(deploymentId, wireKind, ns || '', name),
     enabled: !!deploymentId && !!wireKind && !!name,
-    refetchInterval: CONTROLLER_LOG_POLL_MS,
-    staleTime: CONTROLLER_LOG_POLL_MS,
-    placeholderData: (prev) => prev,
+    // A kind the stream does not carry is never asked of it: no Sovereign,
+    // so the hook reads on its 60-second fallback.
+    sovereignId: streamKindOf(kind) ? deploymentId : '',
+    kinds: [kind],
+    reduce: reduceObjectOf(kind, ns || '', name),
+    keepPrevious: true,
   })
 
   return (
