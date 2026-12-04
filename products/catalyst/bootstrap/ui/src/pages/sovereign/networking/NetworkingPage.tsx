@@ -8,9 +8,10 @@
  *   #2  quality    — no "pending live data" placeholder text;
  *                   every row traces back to a real K8s object via
  *                   the `/sovereigns/{id}/networking/{slug}` endpoint.
- *   #3  event-driven — TanStack Query polls + the SSE handler wires
- *                   into the same `/k8s/stream` Factory the dashboard
- *                   uses for fresh updates.
+ *   #3  event-driven — each tab reads its endpoint once through
+ *                   useLiveQuery and reads it again only when the
+ *                   Sovereign's state stream shows that what the tab
+ *                   shows changed (CTL-374, networkingLive.ts); no clock.
  *   #4  never hardcode — endpoint URLs derive from `networking.api`,
  *                   slug labels from a single SLUG_LABELS table.
  *
@@ -28,7 +29,7 @@
  */
 
 import { useParams } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 import { PortalShell } from '../PortalShell'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import {
@@ -37,6 +38,16 @@ import {
   getNetworkingNetBird,
   getNetworkingHubble,
 } from './networking.api'
+import {
+  CLUSTERMESH_KINDS,
+  HUBBLE_KINDS,
+  NETBIRD_KINDS,
+  POLICY_KINDS,
+  reduceClusterMesh,
+  reduceHubble,
+  reduceNetBird,
+  reducePolicies,
+} from './networkingLive'
 
 const SLUG_LABELS: Record<string, string> = {
   policies: 'Policies',
@@ -123,12 +134,13 @@ function NetworkingTabs({
 /* ────────────────────────────────────────────────────────────────── */
 
 function PoliciesTab({ sovereignId }: { sovereignId: string }) {
-  const q = useQuery({
+  const q = useLiveQuery({
     queryKey: ['networking', sovereignId, 'policies'],
     queryFn: () => getNetworkingPolicies(sovereignId),
+    sovereignId,
+    kinds: POLICY_KINDS,
+    reduce: reducePolicies,
     enabled: !!sovereignId,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
   })
 
   if (q.isLoading) {
@@ -209,12 +221,13 @@ function PoliciesTab({ sovereignId }: { sovereignId: string }) {
 /* ────────────────────────────────────────────────────────────────── */
 
 function ClusterMeshTab({ sovereignId }: { sovereignId: string }) {
-  const q = useQuery({
+  const q = useLiveQuery({
     queryKey: ['networking', sovereignId, 'clustermesh'],
     queryFn: () => getNetworkingClusterMesh(sovereignId),
+    sovereignId,
+    kinds: CLUSTERMESH_KINDS,
+    reduce: reduceClusterMesh,
     enabled: !!sovereignId,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
   })
 
   if (q.isLoading) return <Loading testId="clustermesh-loading" />
@@ -300,12 +313,13 @@ function ClusterMeshTab({ sovereignId }: { sovereignId: string }) {
 /* ────────────────────────────────────────────────────────────────── */
 
 function NetBirdTab({ sovereignId }: { sovereignId: string }) {
-  const q = useQuery({
+  const q = useLiveQuery({
     queryKey: ['networking', sovereignId, 'netbird'],
     queryFn: () => getNetworkingNetBird(sovereignId),
+    sovereignId,
+    kinds: NETBIRD_KINDS,
+    reduce: reduceNetBird,
     enabled: !!sovereignId,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
   })
 
   if (q.isLoading) return <Loading testId="netbird-loading" />
@@ -400,12 +414,13 @@ function NetBirdTab({ sovereignId }: { sovereignId: string }) {
 /* ────────────────────────────────────────────────────────────────── */
 
 function HubbleTab({ sovereignId }: { sovereignId: string }) {
-  const q = useQuery({
+  const q = useLiveQuery({
     queryKey: ['networking', sovereignId, 'hubble'],
     queryFn: () => getNetworkingHubble(sovereignId),
+    sovereignId,
+    kinds: HUBBLE_KINDS,
+    reduce: reduceHubble,
     enabled: !!sovereignId,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
   })
 
   if (q.isLoading) return <Loading testId="hubble-loading" />
