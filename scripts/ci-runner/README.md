@@ -50,7 +50,10 @@ memory are available and:
   workflows of every head to the other machines first;
 - **either**: the machine does not wait on its disk: "some avg10" of `/proc/pressure/io` (the
   share of the last 10 seconds in which some task waited for the disk) is under
-  `OWNCI_MAX_IO_PRESSURE` (25 for a light workflow, 10 for a host one). On 4 December the
+  `OWNCI_MAX_IO_PRESSURE` (25 for a light workflow, 10 for a host one; a host one that has
+  waited `OWNCI_HOST_LOAD_WAIT` in the queue is held to 25, as the light ones are, so a steady
+  disk load they run beside does not hold it for ever; the queue's line every 5 minutes names
+  the rule it waits on). On 4 December the
   machines stood at a load of 34 with 2 of 16 cores busy: that load was disk wait (iowait 25 to
   39 %, "some avg10" 38 %, about 900 synchronous writes a second on the system disk, 119 of 125
   GB of memory free), which the load rule reads as work. A machine whose kernel has no such file
@@ -196,9 +199,12 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    other status of the head is `success`; the description names the red ones. A command that
    posts (`ownci status`, `gate`, `restate`, `supersede`, `queue`, `watch`) tries each of its
    posts and exits 1 when a status is not on GitHub as it last wrote it (for `watch`: a job whose
-   last post failed); `run-pr.sh` then stops (after the light workflows it goes
-   on, since it posts the same statuses again once the host workflows have ended), and its log
-   names the command that posts them by hand.
+   last post failed). `run-pr.sh` never stops on a failed post: it logs it with the command
+   that posts it by hand, makes every later post all the same (`ci-gate` last, whatever
+   `restate` did), and exits 1 at its end. A context shared by several workflows one part of
+   which is a runner's error keeps "runner error, not the change's" and the by-hand command
+   in its description, whoever writes it (`watch` or `restate`): the cause is shortened, then
+   the list of parts, to fit GitHub's 140 characters.
 
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.log` (one per job), `act-<workflow>.jsonl`,
 and per run `run-<time>-<pid>/` with the checkout, the event, the selection, `results.tsv`, the
@@ -340,7 +346,7 @@ Kubernetes Service of type NodePort.
 The machines run the runner of `main`. A change is made in a small pull request off `main`,
 reviewed and merged, then deployed by hand on ci-runner-1: `sh /opt/ownci/src/deploy-runner.sh`.
 It builds and tests the release of `main` (`scripts/ci-runner` and `ownci`: `go test`, `test-queue.sh
-rules`, `test-leftovers.sh`, `test-run-workflow.sh`, `test-leak-check.sh`) under
+rules`, `test-leftovers.sh`, `test-run-workflow.sh`, `test-run-pr.sh`, `test-leak-check.sh`) under
 `/opt/ownci/releases/<commit>/`, stages it on every machine, and only then switches each machine
 by one rename of `/opt/ownci/current` (`/opt/ownci/src` and `/usr/local/bin/ownci` point into it),
 so scripts and binary change together; it exits 1 naming the machine when a stage or a switch

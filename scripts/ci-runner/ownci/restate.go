@@ -25,6 +25,7 @@ func runRestate(args []string) error {
 	selPath := fs.String("select", "", "this run's selection (the workflows it runs)")
 	headSel := fs.String("head-select", "", "the head's whole selection (run-pr.sh: selection-head.tsv): a context is shared among all its workflows (default: -select)")
 	earlierPath := fs.String("earlier", "", "the results of the head's earlier runs of the workflows this run does not run (ownci earlier)")
+	prNum := fs.String("pr", "", "the pull request (0 or none: main's head), for the command a part that is a runner's error names to run its workflow again by hand")
 	results := fs.String("results", "", "results.tsv of the run")
 	repo := fs.String("repo", "openova-io/openova", "owner/name")
 	sha := fs.String("sha", "", "head commit of the pull request")
@@ -34,7 +35,7 @@ func runRestate(args []string) error {
 		return err
 	}
 	if *selPath == "" || *results == "" || *sha == "" {
-		return fmt.Errorf("usage: ownci restate -select F -results F -sha S [-head-select F -earlier F]")
+		return fmt.Errorf("usage: ownci restate -select F -results F -sha S [-head-select F -earlier F -pr N]")
 	}
 	run, err := readSelection(*selPath)
 	if err != nil {
@@ -46,7 +47,7 @@ func runRestate(args []string) error {
 			return err
 		}
 	}
-	states, err := restated(run, head, *results, *earlierPath)
+	states, err := restated(run, head, *results, *earlierPath, *prNum)
 	if err != nil {
 		return err
 	}
@@ -73,7 +74,9 @@ func runRestate(args []string) error {
 // (earlierPath, ownci earlier), and error of the runner when those give none, never success
 // and never left out. A context with no part in this run is left as the run that ran its parts
 // wrote it.
-func restated(run, head []selJob, results, earlierPath string) (map[string][2]string, error) {
+// A part that is a runner's error (error, or no result) keeps runnerErrorNote and the command
+// that runs its workflow again by hand (pr; runnerNote) in the description.
+func restated(run, head []selJob, results, earlierPath, pr string) (map[string][2]string, error) {
 	if head == nil {
 		head = run
 	}
@@ -110,6 +113,11 @@ func restated(run, head []selJob, results, earlierPath string) (map[string][2]st
 			continue
 		}
 		st, d := aggregate(name, wfs, state)
+		if note := runnerNote(name, wfs, state, pr); note != "" {
+			// The note names the parts without a result: in the list they are plain error.
+			_, parts := aggregateParts(name, wfs, state, "error")
+			d = fitShared(st, parts, note)
+		}
 		out[name] = [2]string{st, d}
 	}
 	return out, nil
@@ -199,6 +207,13 @@ func sharedContexts(all []selJob) map[string][]string {
 // pending, then success; a part without a known state is pending, one with noResult error) and a
 // description naming each.
 func aggregate(name string, wfs []string, state map[string]string) (string, string) {
+	agg, parts := aggregateParts(name, wfs, state, noResultNote)
+	return agg, fmt.Sprintf("%s (%s)", agg, strings.Join(parts, ", "))
+}
+
+// aggregateParts is aggregate's state and its parts, "<name> <label>"; a part with noResult is
+// labelled none.
+func aggregateParts(name string, wfs []string, state map[string]string, none string) (string, []string) {
 	rank := map[string]int{"success": 0, "pending": 1, "failure": 2, "error": 2}
 	agg, parts := "success", []string{}
 	for _, f := range wfs {
@@ -207,7 +222,7 @@ func aggregate(name string, wfs []string, state map[string]string) (string, stri
 		switch s {
 		case "success", "pending", "failure", "error":
 		case noResult:
-			s, label = "error", noResultNote
+			s, label = "error", none
 		default:
 			s, label = "pending", "pending"
 		}
@@ -216,7 +231,38 @@ func aggregate(name string, wfs []string, state map[string]string) (string, stri
 		}
 		parts = append(parts, strings.TrimSuffix(strings.TrimSuffix(filepath.Base(f), ".yaml"), ".yml")+" "+label)
 	}
-	return agg, fmt.Sprintf("%s (%s)", agg, strings.Join(parts, ", "))
+	return agg, parts
+}
+
+// runnerNote is the description of the parts of a shared context that are a runner's error (an
+// error in results.tsv is only ever the runner's: runnerErr, a full disk; or no result of the
+// head): runnerErrorNote, those parts, and the command that runs their workflows again by hand
+// (byHandOf). "" when no part is.
+func runnerNote(name string, wfs []string, state map[string]string, pr string) string {
+	var errs, none, files []string
+	for _, f := range wfs {
+		n := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(f), ".yaml"), ".yml")
+		switch state[f+"\t"+name] {
+		case "error":
+			errs = append(errs, n)
+		case noResult:
+			none = append(none, n)
+		default:
+			continue
+		}
+		files = append(files, f)
+	}
+	var cause []string
+	if len(errs) > 0 {
+		cause = append(cause, "in "+strings.Join(errs, ", "))
+	}
+	if len(none) > 0 {
+		cause = append(cause, "no result of "+strings.Join(none, ", ")+" for this head")
+	}
+	if len(files) == 0 {
+		return ""
+	}
+	return runnerErrorDesc(strings.Join(cause, "; "), byHandOf(pr, "pull_request", "", files...))
 }
 
 // runEarlier prints, in the form of results.tsv, what the head's earlier runs recorded of each

@@ -221,13 +221,26 @@ else
   log "the head's earlier results could not be read: a context shared with a workflow this run does not run is written error"
 fi
 
-# 4. Pending for every job, then the runs.
-ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO" || {
-  log "the pending statuses could not be posted: run-pr.sh stops, nothing has run"
-  exit 1
+# 4. Pending for every job, then the runs. A post that failed never stops the run (fourth review
+# of pull request 9653, B1: a failed pending post ended it before anything ran and before
+# ci-gate's first post, and no workflow of the head ever ran): it is logged, every later post is
+# still made, ci-gate last (post_end), and run-pr.sh exits 1 at its end (post_failed).
+# post_pending posts pending for every job, then ci-gate's; returns 1 when a post failed.
+post_pending() {
+  pending_rc=0
+  ownci queue -select "$run/selection.tsv" -logdir "$work" -sha "$head_sha" -repo "$REPO" || {
+    pending_rc=1
+    log "a pending status could not be posted: the run goes on; each job's watcher posts its status"
+  }
+  ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
+    -description "waits until every selected job of this head has ended ($(hostname))" || {
+    pending_rc=1
+    log "ci-gate's pending could not be posted: the run goes on; ci-gate is posted when the light workflows have ended"
+  }
+  return "$pending_rc"
 }
-ownci status -repo "$REPO" -sha "$head_sha" -context ci-gate -state pending \
-  -description "waits until every selected job of this head has ended ($(hostname))"
+post_failed=0
+post_pending || post_failed=1
 awk -F'\t' '$4 == "host" {print $2}' "$run/selection.tsv" | sort -u > "$run/host-workflows.txt"
 awk -F'\t' '$4 == "light" {print $2}' "$run/selection.tsv" | sort -u | grep -v -x -F -f "$run/host-workflows.txt" > "$run/light-workflows.txt" || true
 # A "bind" workflow (host-jobs.txt) runs on the machine but is queued as a light one.
@@ -300,26 +313,33 @@ excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1;
 # A context two workflows share (a job of the same name in each) is written once more from the
 # run's results first: a part that ran on another machine was not known to the other's watcher.
 # In a run of some of the head's workflows (started by hand), a part this run does not run is
-# the head's earlier result of it (earlier.tsv). A post that failed: after the light workflows
-# the run goes on (the same statuses are posted again once the host workflows have ended); the
-# last time it stops, exit 1, and says how to post them by hand.
+# the head's earlier result of it (earlier.tsv).
+# post_end posts the shared contexts (ownci restate), then ci-gate, after the light workflows and
+# again after the host workflows. A failed post never keeps ci-gate from being posted (fourth
+# review of pull request 9653, B1: one failed post of the last restate stopped the run before
+# the post that ends ci-gate, and ci-gate stayed pending until a new head). Returns 1 when a
+# post failed, after logging the command that posts it by hand.
+post_end() {
+  end_rc=0
+  ownci restate -select "$run/selection.tsv" -head-select "$run/selection-head.tsv" -earlier "$run/earlier.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" -pr "$pr" || {
+    end_rc=1
+    log "the shared contexts could not be posted; by hand: ownci restate -select $run/selection.tsv -head-select $run/selection-head.tsv -earlier $run/earlier.tsv -results $run/results.tsv -sha $head_sha -repo $REPO -pr $pr"
+  }
+  ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || {
+    end_rc=1
+    log "ci-gate could not be posted; by hand: ownci gate -repo $REPO -sha $head_sha -exclude '$excl'"
+  }
+  return "$end_rc"
+}
 [ ! -e "$run/stopped" ] || exit 143
-ownci restate -select "$run/selection.tsv" -head-select "$run/selection-head.tsv" -earlier "$run/earlier.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" ||
-  log "the shared contexts could not be posted: they are posted again once the host workflows have ended"
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could not be posted: it is posted again once the host workflows have ended"
+post_end || log "a post failed: the same statuses are posted again once the host workflows have ended"
 wait "$host_pid" || true
 [ ! -e "$run/stopped" ] || exit 143
-ownci restate -select "$run/selection.tsv" -head-select "$run/selection-head.tsv" -earlier "$run/earlier.tsv" -results "$run/results.tsv" -sha "$head_sha" -repo "$REPO" || {
-  log "the shared contexts could not be posted: run-pr.sh stops; by hand: ownci restate -select $run/selection.tsv -head-select $run/selection-head.tsv -earlier $run/earlier.tsv -results $run/results.tsv -sha $head_sha -repo $REPO, then ownci gate -repo $REPO -sha $head_sha -exclude '$excl'"
-  exit 1
-}
-ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || {
-  log "ci-gate could not be posted: run-pr.sh stops; by hand: ownci gate -repo $REPO -sha $head_sha -exclude '$excl'"
-  exit 1
-}
+post_end || post_failed=1
 
 # 6. The results of this run's workflows.
 log "results (workflow, context, state, seconds, log):"
 # The latest try of each job (ownci results): a line of an earlier try is history.
 ownci results -file "$run/results.tsv" || true
 if ! ownci results -file "$run/results.tsv" -select "$run/selection-ran.tsv" -check > /dev/null 2>&1; then exit 1; fi
+[ "$post_failed" = 0 ] || { log "a status could not be posted (the log above names it and the command that posts it by hand)"; exit 1; }

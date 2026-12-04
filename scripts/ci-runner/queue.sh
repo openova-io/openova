@@ -24,15 +24,20 @@ room() {
   # 4 December the machines stood at a load of 34 with 2 of 16 cores busy: the load was disk wait
   # (iowait 25 to 39 %, "some avg10" 38 %, about 900 synchronous writes a second on the system
   # disk, 119 of 125 GB of memory free), which the load rule below reads as work. When the file
-  # cannot be read the load rule alone decides, and the log says so once.
+  # cannot be read the load rule alone decides, and the log says so once. Bounded as the load
+  # rule is: a host workflow that waited OWNCI_HOST_LOAD_WAIT (1800) seconds in the queue starts
+  # under the light workflows' limit, so a steady disk load that light workflows still start
+  # beside never holds it for ever (fourth review of pull request 9653, I2). room_why names the
+  # rule that refused, for wait_turn's line.
+  room_why=""
   io_max="${OWNCI_MAX_IO_PRESSURE:-25}"
-  [ "$mode" != host ] || io_max="${OWNCI_MAX_IO_PRESSURE:-10}"
+  if [ "$mode" = host ] && [ "${waited:-0}" -lt "${OWNCI_HOST_LOAD_WAIT:-1800}" ]; then io_max="${OWNCI_MAX_IO_PRESSURE:-10}"; fi
   io="$(io_pressure)"
   if [ "$io" = unknown ]; then
     [ -n "${io_said:-}" ] || echo "run-workflow: $wf: ${OWNCI_PSI_IO:-/proc/pressure/io} cannot be read: the load rule alone decides its start"
     io_said=1
   else
-    [ "$io" -lt "$io_max" ] || return 1
+    [ "$io" -lt "$io_max" ] || { room_why="the machine waits on its disk: io pressure $io %, limit $io_max %"; return 1; }
   fi
   if [ "$mode" = host ]; then
     # $QD/host.hold, when it exists, lists the only pull requests whose install
@@ -56,7 +61,7 @@ room() {
     host_max=$((vcpus / 2))
     [ "${OWNCI_HOST_MAX_LOAD:-$host_max}" -ge "$host_max" ] || host_max="$OWNCI_HOST_MAX_LOAD"
     [ "${waited:-0}" -lt "${OWNCI_HOST_LOAD_WAIT:-1800}" ] || host_max="$vcpus"
-    [ "$load" -lt "$host_max" ] || return 1
+    [ "$load" -lt "$host_max" ] || { room_why="load $load, limit $host_max"; return 1; }
     exec 6> "$HOST_LOCK"
     flock -n 6 || return 1
     return 0
@@ -79,7 +84,7 @@ room() {
   fi
   exec 4>&-
   [ "$max_load" -le "$vcpus" ] || max_load="$vcpus"
-  [ "$load" -lt "$max_load" ] || return 1
+  [ "$load" -lt "$max_load" ] || { room_why="load $load, limit $max_load"; return 1; }
   # Nor while a host workflow is in its bring-up: the first OWNCI_HOST_BRINGUP (600) seconds
   # after its admission ($QD/host.bringup: "<end in ms> <pid>", written by admit), while its
   # process lives. The load it is about to add does not show in the 1-minute load yet (4
@@ -182,8 +187,9 @@ wait_turn() {
     first="$(ls "$q" | awk -F_ -v pf="$QD/priority" '
       BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
       { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
+    room_why=""
     if [ "$first" = "${ticket##*/}" ] && admit; then break; fi
-    [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"
+    [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s${room_why:+; $room_why})"
     sleep 2
     waited=$((waited + 2))
   done

@@ -7,9 +7,10 @@
 # its bring-up; a host workflow only while the load is under half the vCPUs (OWNCI_HOST_MAX_LOAD
 # can only lower it), under the vCPUs once it waited OWNCI_HOST_LOAD_WAIT (1800 s), and its
 # admission starts its bring-up. Neither starts while some task waited for the disk in
-# OWNCI_MAX_IO_PRESSURE (25; a host workflow 10) per cent of the last 10 seconds or more ("some
-# avg10" of /proc/pressure/io, here a fixture file below, at or above the limit); without that
-# file the load rule alone decides, and the log says so once.
+# OWNCI_MAX_IO_PRESSURE (25; a host workflow 10, 25 once it waited OWNCI_HOST_LOAD_WAIT) per cent
+# of the last 10 seconds or more ("some avg10" of /proc/pressure/io, here a fixture file below,
+# at or above the limit); without that file the load rule alone decides, and the log says so
+# once. A refusal names the rule that refused (wait_turn logs it).
 #
 # Without an argument, also: ten light workflows ask the queue at the same moment; they must
 # start one at a time, at least OWNCI_LIGHT_GAP (10) seconds apart: the starts the queue records
@@ -60,7 +61,9 @@ if [ "${1:-}" = admit ] || [ "${1:-}" = twice ]; then
   . "$here/queue.sh"
   if [ "$1" = twice ]; then admit || true; fi
   admit
-  exit $?
+  rc=$?
+  [ -z "${room_why:-}" ] || echo "refused: $room_why"
+  exit "$rc"
 fi
 export OWNCI_MIN_FREE_GB=0 OWNCI_MAX_JOBS=100000 OWNCI_VCPUS=16
 # The disk wait of the machine (io_pressure): fixtures of /proc/pressure/io. Every case reads
@@ -122,6 +125,9 @@ expect "light with no pressure file at load 16 of 16 vCPUs" 1 light 16.2 OWNCI_P
 expect "host at an io pressure of 9.99" 0 host 2 OWNCI_PSI_IO="$P/host-below"
 expect "host at an io pressure of 10.00" 1 host 2 OWNCI_PSI_IO="$P/host-at"
 expect "host at an io pressure of 24.99 (under the light limit)" 1 host 2 OWNCI_PSI_IO="$P/light-below"
+expect "host at an io pressure of 24.99 after 30 minutes in the queue (the light limit)" 0 host 2 OWNCI_PSI_IO="$P/light-below" waited=1800
+expect "host at an io pressure of 24.99 after 29 minutes in the queue" 1 host 2 OWNCI_PSI_IO="$P/light-below" waited=1740
+expect "host at an io pressure of 25.00 after 30 minutes in the queue" 1 host 2 OWNCI_PSI_IO="$P/light-at" waited=1800
 expect "host with no pressure file: the load rule alone" 0 host 2 OWNCI_PSI_IO="$P/none"
 expect "host with no pressure file at load 8 of 16 vCPUs" 1 host 8.0 OWNCI_PSI_IO="$P/none"
 [ "$(io_pressure_of "$P/dec4")" = 38 ] || { echo "test-queue: FAILED: io_pressure of the 4 December fixture is $(io_pressure_of "$P/dec4"), want 38"; rc=1; }
@@ -131,8 +137,13 @@ d="$(mktemp -d)"
 mkdir -p "$d/light" "$d/running" "$d/heavy"
 said="$(OWNCI_PSI_IO="$P/none" sh "$0" twice "$d" light 2 2> /dev/null | grep -c "cannot be read: the load rule alone decides")" || true
 [ "$said" = 1 ] || { echo "test-queue: FAILED: with no pressure file the log said so $said times in two admissions, want once"; rc=1; }
+# A refusal names its rule (wait_turn logs it every 5 minutes).
+why="$(OWNCI_PSI_IO="$P/host-at" sh "$0" admit "$d" host 2 2> /dev/null)" || true
+case "$why" in *"io pressure 10 %, limit 10 %"*) ;; *) echo "test-queue: FAILED: a host refused at an io pressure of 10 said \"$why\", want the io rule named"; rc=1 ;; esac
+why="$(sh "$0" admit "$d" light 16.2 2> /dev/null)" || true
+case "$why" in *"load 16, limit 16"*) ;; *) echo "test-queue: FAILED: a light refused at load 16 said \"$why\", want the load rule named"; rc=1 ;; esac
 rm -rf "$d"
-[ "$rc" -eq 0 ] && echo "test-queue: light under the vCPUs and not in a host bring-up; host under half the vCPUs, under the vCPUs after 30 minutes in the queue; neither at an io pressure of 25 (host: 10) or more, the load rule alone when it cannot be read"
+[ "$rc" -eq 0 ] && echo "test-queue: light under the vCPUs and not in a host bring-up; host under half the vCPUs, under the vCPUs after 30 minutes in the queue; neither at an io pressure of 25 (host: 10 until 30 minutes in the queue) or more, the load rule alone when it cannot be read; a refusal names its rule"
 [ "${1:-}" = rules ] && exit "$rc"
 
 check() { # <queue folder> <what>

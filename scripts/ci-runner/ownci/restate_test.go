@@ -123,7 +123,7 @@ func TestARunByHandOfOnePartOfASharedContextReadsEveryPart(t *testing.T) {
 		}
 		writeFile(t, headSel, sel.String())
 		writeFile(t, runSel, strings.SplitAfter(sel.String(), "\n")[0])
-		st, err := restated(run, head, filepath.Join(handRun, "results.tsv"), earlier)
+		st, err := restated(run, head, filepath.Join(handRun, "results.tsv"), earlier, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -165,13 +165,14 @@ func TestARunByHandOfOnePartOfASharedContextReadsEveryPart(t *testing.T) {
 	// No file of the earlier results (ownci earlier could not read them): error, never success.
 	dir := t.TempDir()
 	writeFile(t, filepath.Join(dir, "results.tsv"), "a.yaml\tbuild\tsuccess\t30\tx.log\t1\tbuild\n")
-	st, err := restated(run, head, filepath.Join(dir, "results.tsv"), filepath.Join(dir, "earlier.tsv"))
+	st, err := restated(run, head, filepath.Join(dir, "results.tsv"), filepath.Join(dir, "earlier.tsv"), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st["build"][0] != "error" || !strings.Contains(st["build"][1], noResultNote) {
+	if st["build"][0] != "error" || !strings.Contains(st["build"][1], "no result of w for this head") {
 		t.Errorf("no earlier results: build %q, want error naming the part with no result", st["build"])
 	}
+	keepsRunnersError(t, "no earlier results", st["build"][1], "sh /opt/ownci/src/run-main.sh w.yaml")
 }
 
 // ownci earlier takes each workflow from the newest earlier run of the head that ran it (an

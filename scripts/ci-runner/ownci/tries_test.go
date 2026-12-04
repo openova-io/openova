@@ -50,7 +50,7 @@ func TestASharedContextIsTheWorstOfTheLatestTries(t *testing.T) {
 		t.Fatalf("round 4: %v, want the full disk", err)
 	}
 	all := append(append([]selJob{}, *s1[0], *s1[1]), *s2[0])
-	st, err := restated(all, nil, filepath.Join(dir, "results.tsv"), "")
+	st, err := restated(all, nil, filepath.Join(dir, "results.tsv"), "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

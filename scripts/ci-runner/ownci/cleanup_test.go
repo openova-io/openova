@@ -475,6 +475,74 @@ func TestGateCountsARunnersErrorRedAndEnds(t *testing.T) {
 	if v, _ := gateVerdict("ci-gate", []commitStatus{{Context: "build", State: "error", Description: strings.TrimPrefix(posted, "error: ")}}); v != "failure" {
 		t.Errorf("ci-gate on the watcher's shared context: %s, want failure", v)
 	}
+	keepsRunnersError(t, "the watcher, its own part success", strings.TrimPrefix(posted, "error: "), "sh /opt/ownci/src/run-pr.sh 9653 w.yaml")
+}
+
+// keepsRunnersError fails the test when the description d of a shared context one part of which
+// is a runner's error lost runnerErrorNote or the by-hand command (again), or is longer than the
+// 140 characters GitHub keeps (post would cut its end).
+func keepsRunnersError(t *testing.T, what, d, again string) {
+	t.Helper()
+	if !strings.Contains(d, runnerErrorNote) || !strings.HasSuffix(d, "; by hand: "+again) || len([]rune(d)) > 140 {
+		t.Errorf("%s: %q (%d characters), want runnerErrorNote and %q whole, in 140 characters", what, d, len([]rune(d)), again)
+	}
+}
+
+// Fourth review of pull request 9653, I1: a runner's error on a context five workflows share
+// ("build"; it is a job of 24 workflows) lost its note and its by-hand command, in the form a
+// watcher writes (the list of parts put in front, post cut the end) and in the form ownci
+// restate writes (the parts alone). Both keep them, within 140 characters.
+func TestASharedContextKeepsARunnersErrorAndItsCommand(t *testing.T) {
+	wfs := []string{"a.yaml", "b.yaml", "c.yaml", "d.yaml", "w.yaml"}
+	why := "act stopped in a container cleanup before it, and then again before every later job of the workflow"
+	// The watcher of w.yaml, whose own part is the runner's error.
+	w, dir := newFixtureWatcher(t, 1, &selJob{ID: "build", Name: "build", File: "w.yaml"})
+	w.pr = "9653"
+	w.shared = map[string][]string{"build": wfs}
+	for _, f := range wfs[:4] {
+		if err := os.WriteFile(filepath.Join(dir, "state", fileName("build")+"@"+fileName(stem(f))), []byte("success\tsuccess in 1s\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.runnerErr(&entry{job: w.jobs["build"], context: "build"}, why)
+	posted := w.p.lastPosted("build")
+	if !strings.HasPrefix(posted, "error: error (w error, 4 success); ") {
+		t.Errorf("the watcher posted %q, want error naming its own part and counting the 4 others", posted)
+	}
+	keepsRunnersError(t, "the watcher, its own part the runner's error", strings.TrimPrefix(posted, "error: "), "sh /opt/ownci/src/run-pr.sh 9653 w.yaml")
+	// ownci restate, from the run's results: w's part error, c's part not run and without a result.
+	var sel []selJob
+	var res strings.Builder
+	for _, f := range wfs {
+		sel = append(sel, selJob{ID: "build", Name: "build", File: f})
+		switch f {
+		case "w.yaml":
+			res.WriteString(f + "\tbuild\terror\t60\tbuild.log\t1\tbuild\n")
+		case "c.yaml":
+		default:
+			res.WriteString(f + "\tbuild\tsuccess\t5\tbuild.log\t1\tbuild\n")
+		}
+	}
+	results := filepath.Join(t.TempDir(), "results.tsv")
+	if err := os.WriteFile(results, []byte(res.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := append(append([]selJob{}, sel[:2]...), sel[3:]...)
+	st, err := restated(run, sel, results, "", "9653")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st["build"][0] != "error" || !strings.HasPrefix(st["build"][1], "error (c error, w error, 3 success); ") {
+		t.Errorf("restate: %q, want error naming c and w and counting the 3 others", st["build"])
+	}
+	keepsRunnersError(t, "ownci restate", st["build"][1], "sh /opt/ownci/src/run-pr.sh 9653 c.yaml w.yaml")
+	if v, _ := gateVerdict("ci-gate", []commitStatus{{Context: "build", State: st["build"][0], Description: st["build"][1]}}); v != "failure" {
+		t.Errorf("ci-gate on restate's shared context: %s, want failure", v)
+	}
+	// A part with no runner's error keeps the form it had.
+	if d := fitShared("success", []string{"a success", "w success"}, "success in 1s"); d != "success (a success, w success); success in 1s" {
+		t.Errorf("fitShared without a runner's error: %q", d)
+	}
 }
 
 // needTool fails the test when a tool that the runner's image and machines have (yq) is not on

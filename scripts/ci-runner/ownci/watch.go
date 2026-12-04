@@ -987,14 +987,89 @@ const runnerErrorNote = "runner error, not the change's:"
 // run-pr.sh for a pull request, run-main.sh for main's head (a pull_request event with PR 0),
 // run-push.sh for a release (push, workflow_dispatch).
 func (w *watcher) againByHand() string {
+	return byHandOf(w.pr, w.event, w.p.sha, w.workflow)
+}
+
+// byHandOf is the command that starts the workflows wfs again by hand (againByHand), for a part of
+// a shared context too (ownci restate, partOf).
+func byHandOf(pr, event, sha string, wfs ...string) string {
+	names := strings.Join(wfs, " ")
 	switch {
-	case w.pr != "" && w.pr != "0":
-		return "sh /opt/ownci/src/run-pr.sh " + w.pr + " " + w.workflow
-	case w.event == "pull_request" || w.event == "":
-		return "sh /opt/ownci/src/run-main.sh " + w.workflow
+	case pr != "" && pr != "0":
+		return "sh /opt/ownci/src/run-pr.sh " + pr + " " + names
+	case event == "pull_request" || event == "":
+		return "sh /opt/ownci/src/run-main.sh " + names
 	default:
-		return "sh /opt/ownci/src/run-push.sh " + w.p.sha + " " + w.workflow
+		return "sh /opt/ownci/src/run-push.sh " + sha + " " + names
 	}
+}
+
+// sharedDesc is the description of a context two or more workflows share: its state (agg) and
+// parts ("<name> <label>", list), then this part's own description; when a part is a runner's
+// error, that error's description (this part's own first, else the first part's that has one)
+// in place of it, so the context keeps runnerErrorNote and the by-hand command whatever part
+// wrote it last.
+func sharedDesc(agg string, list []string, own string, parts []sharedPart) string {
+	note := own
+	if !strings.HasPrefix(own, runnerErrorNote) {
+		for _, p := range parts {
+			if strings.HasPrefix(p.note, runnerErrorNote) {
+				note = p.note
+				break
+			}
+		}
+	}
+	return fitShared(agg, list, note)
+}
+
+// fitShared is "<agg> (<list>); <note>" within the 140 characters GitHub keeps. post cuts from
+// the end, so a runner's error (runnerErrorDesc) is fitted here, and runnerErrorNote and the
+// by-hand command stay whole (fourth review of pull request 9653, I1: they were cut, the command
+// first): the cause is shortened, to 20 characters at the least, while the list of parts fits;
+// else the parts that are success are counted, not named, the cause is shortened further, and
+// last the list.
+func fitShared(agg string, list []string, note string) string {
+	d := agg + " (" + strings.Join(list, ", ") + "); " + note
+	cause, again, ok := strings.Cut(strings.TrimPrefix(note, runnerErrorNote+" "), "; by hand: ")
+	if len([]rune(d)) <= 140 || !ok || !strings.HasPrefix(note, runnerErrorNote+" ") {
+		return d
+	}
+	room := 140 - len([]rune("; "+runnerErrorNote+" ; by hand: "+again))
+	s, c := []rune(agg+" ("+strings.Join(list, ", ")+")"), []rune(cause)
+	if len(s)+min(len(c), 20) <= room {
+		return string(s) + "; " + runnerErrorNote + " " + string(shorten(c, room-len(s))) + "; by hand: " + again
+	}
+	var named []string
+	n := 0
+	for _, p := range list {
+		if strings.HasSuffix(p, " success") {
+			n++
+			continue
+		}
+		named = append(named, p)
+	}
+	if n > 0 {
+		named = append(named, fmt.Sprintf("%d success", n))
+	}
+	s = []rune(agg + " (" + strings.Join(named, ", ") + ")")
+	if len(s)+len(c) > room {
+		c = shorten(c, max(1, room-len(s)))
+	}
+	if len(s)+len(c) > room {
+		s = shorten(s, max(1, room-len(c)))
+	}
+	return string(s) + "; " + runnerErrorNote + " " + string(c) + "; by hand: " + again
+}
+
+// shorten is r cut to n characters, the last one "…".
+func shorten(r []rune, n int) []rune {
+	if len(r) <= n {
+		return r
+	}
+	if n < 1 {
+		return nil
+	}
+	return append(append([]rune{}, r[:n-1]...), '…')
 }
 
 // runnerErrorDesc is the description of a runner's error: runnerErrorNote, the cause, and the
@@ -1160,7 +1235,7 @@ func (w *watcher) report(e *entry, state, desc string) {
 		for _, f := range fs {
 			if f == w.workflow {
 				// Its own part as it is now, not as its state file reads (a write that failed).
-				parts = append(parts, sharedPart{name: fileName(stem(f)), state: state, label: state})
+				parts = append(parts, sharedPart{name: fileName(stem(f)), state: state, label: state, note: desc})
 				continue
 			}
 			parts = append(parts, w.partOf(dir, e.context, f))
@@ -1180,7 +1255,7 @@ func (w *watcher) report(e *entry, state, desc string) {
 			}
 			others = append(others, p.name+" "+p.label)
 		}
-		desc = fmt.Sprintf("%s (%s); %s", agg, strings.Join(others, ", "), desc)
+		desc = sharedDesc(agg, others, desc, parts)
 	}
 	if err := w.p.post(e.context, agg, desc, ""); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
@@ -1193,18 +1268,25 @@ func (w *watcher) report(e *entry, state, desc string) {
 	}
 }
 
-// sharedPart is one part of a shared context: its workflow's name in the description, its state
-// and how the description names it.
-type sharedPart struct{ name, state, label string }
+// sharedPart is one part of a shared context: its workflow's name in the description, its state,
+// how the description names it, and its own description (note; a runner's error keeps it in the
+// shared one, sharedDesc).
+type sharedPart struct{ name, state, label, note string }
 
-// partOf is the part of workflow f in the shared context ctx (report).
+// partOf is the part of workflow f in the shared context ctx (report). A part this run does not
+// run that is a runner's error (an earlier one, or no result) names the command that runs f.
 func (w *watcher) partOf(dir, ctx, f string) sharedPart {
 	name := fileName(stem(f))
 	if w.runWfs != nil && !w.runWfs[f] {
-		if s := w.before.state(f + "\t" + ctx); s != noResult {
+		again := byHandOf(w.pr, w.event, w.p.sha, f)
+		switch s := w.before.state(f + "\t" + ctx); s {
+		case noResult:
+			return sharedPart{name: name, state: "error", label: "error", note: runnerErrorDesc("no result of "+name+" for this head", again)}
+		case "error":
+			return sharedPart{name: name, state: s, label: s, note: runnerErrorDesc("in "+name+" (its log has the cause)", again)}
+		default:
 			return sharedPart{name: name, state: s, label: s}
 		}
-		return sharedPart{name: name, state: "error", label: noResultNote}
 	}
 	return readPart(filepath.Join(dir, fileName(ctx)+"@"+name), name)
 }
@@ -1213,11 +1295,11 @@ func (w *watcher) partOf(dir, ctx, f string) sharedPart {
 // holds no state.
 func readPart(path, name string) sharedPart {
 	b, err := os.ReadFile(path) //nolint:gosec // G304: a state file of this head's own log folder
-	s, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
+	s, d, _ := strings.Cut(strings.TrimSpace(string(b)), "\t")
 	if err != nil || (s != "success" && s != "pending" && s != "failure" && s != "error") {
 		return sharedPart{name: name, state: "pending", label: "pending"}
 	}
-	return sharedPart{name: name, state: s, label: s}
+	return sharedPart{name: name, state: s, label: s, note: d}
 }
 
 // runQueue posts pending for every selected job whose name is known before it runs (a matrix
