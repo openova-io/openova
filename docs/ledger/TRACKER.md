@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T21:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-04T21:15:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9319](https://github.com/openova-io/openova/issues/9319) | FND-185 Restore drills as gate checks | Other |
 | [#9320](https://github.com/openova-io/openova/issues/9320) | NET-134 Mesh role on the PKI engine and the issuer sovereign-mesh-ca | Other |
 | [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
 | [#9326](https://github.com/openova-io/openova/issues/9326) | SEC-222 Roll-out: platform/sso-bridge | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9689](https://github.com/openova-io/openova/issues/9689) | CLD-172 The ClusterProviderConfig cloud and the provisioning engine read the Ope | Other |
 | [#9690](https://github.com/openova-io/openova/issues/9690) | FND-144 The train publishes the release | Other |
 | [#9693](https://github.com/openova-io/openova/issues/9693) | SEC-291 Database engine across regions | Other |
+| [#9698](https://github.com/openova-io/openova/issues/9698) | BSS-106 The engine publishes the offer and catalyst-api commits it | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
 | 2026-12-04T19:55 | [#9694](https://github.com/openova-io/openova/pull/9694) | #7087 | docs(ledger): plan update |
 | 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
 | 2026-12-04T20:04 | [#9691](https://github.com/openova-io/openova/pull/9691) | #9690 | feat(release): the release train publishes the release of a  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T11:48 | [#9654](https://github.com/openova-io/openova/pull/9654) | #7087 | docs(ledger): plan update |
 | 2026-12-04T18:45 | [#9652](https://github.com/openova-io/openova/pull/9652) | #4459 | refactor(dns): the records of an Organization are one step o |
 | 2026-12-04T11:12 | [#9649](https://github.com/openova-io/openova/pull/9649) | #7087 | docs(ledger): plan update |
-| 2026-12-04T14:36 | [#9648](https://github.com/openova-io/openova/pull/9648) | #9642 | feat(crossplane): Workspace state in the bucket, encrypted w |
 
 ---
 
