@@ -4650,7 +4650,7 @@ packages:
   size: S
   lane: GATE
   depends_on: [FND-141, SOV-225, FND-062, FND-064, FND-065]
-  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, NET-164, SVC-137, CTL-620, CTL-815]
+  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, SVC-137, CTL-620, CTL-815]
   touches:
   - .github/workflows/release-train.yaml
   - docs/RUNBOOKS.md
@@ -13505,7 +13505,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-032, SEC-190, SOV-080, SOV-420]
-  after: [FND-027, FND-029, FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-076, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SOV-723, SEC-010, SEC-060, SEC-061, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-164, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
+  after: [FND-027, FND-029, FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-209, CLD-030, CLD-076, CLD-121, CLD-125, SOV-171, SOV-175, SOV-310, SOV-723, SEC-010, SEC-060, SEC-061, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, BSS-030, BSS-060, BSS-102, AIP-040, AIP-042, AIP-106, AIP-120, AIP-131, AIP-135, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-114, PRD-207]
   touches:
   - core/cmd/sovereign-ops/internal/restore/**
   - tests/hermetic/handover/assert/
@@ -13757,7 +13757,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [FND-032, SOV-520]
-  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, NET-164, SVC-137, CTL-815]
+  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, SVC-137, CTL-815]
   touches:
   - core/cmd/sovereign-ops/internal/bundle/**
   - docs/RUNBOOKS.md
@@ -14078,7 +14078,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [SOV-723]
-  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-065, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-171, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-131, NET-132, NET-164, NET-185, NET-210, NET-323, NET-325, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-620, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
+  after: [FND-011, FND-014, FND-020, FND-027, FND-029, FND-037, FND-045, FND-056, FND-064, FND-065, FND-072, FND-141, FND-153, CLD-076, CLD-080, CLD-086, CLD-090, CLD-101, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-132, CLD-134, CLD-171, CLD-185, SOV-030, SOV-131, SOV-132, SOV-133, SOV-134, SOV-135, SOV-140, SOV-141, SOV-145, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-761, SEC-020, SEC-030, SEC-040, SEC-060, SEC-073, SEC-125, SEC-126, SEC-127, SEC-150, SEC-152, SEC-154, SEC-180, SEC-181, SEC-190, NET-010, NET-011, NET-012, NET-020, NET-100, NET-131, NET-132, NET-185, NET-210, NET-323, NET-325, SVC-040, SVC-060, SVC-070, SVC-137, SVC-161, SVC-220, CTL-150, CTL-620, CTL-815, AIP-030, AIP-201, INF-054, INF-135]
   touches:
   - infra/providers/huawei/variables.tf
   - infra/providers/hetzner/variables.tf
@@ -16431,7 +16431,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [SEC-130, SEC-162, SOV-720, SOV-721]
-  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, NET-164, SVC-137, CTL-815]
+  after: [FND-027, FND-029, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SEC-190, SVC-137, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   - scripts/sec-migrate-existing-sovereign.sh
@@ -21640,10 +21640,10 @@ packages:
   after: [FND-011]
   touches:
   - clusters/_template/bootstrap-kit/26-network-policies.yaml
-  - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
-  - docs/RUNBOOKS.md
   - platform/network-policies/README.md
   - platform/network-policies/audit/intended-denials.yaml
+  - platform/network-policies/chart/templates/allow/_README.tpl
+  - platform/network-policies/chart/templates/allow/_helpers.tpl
   - platform/network-policies/chart/templates/allow/catalyst-system.yaml
   - platform/network-policies/chart/templates/allow/catalyst.yaml
   - platform/network-policies/chart/templates/allow/cnpg.yaml
@@ -21655,15 +21655,9 @@ packages:
   - platform/network-policies/chart/templates/allow/reflector.yaml
   - platform/network-policies/chart/templates/allow/shared-data.yaml
   - platform/network-policies/chart/templates/allow/sso-bridge.yaml
+  - platform/network-policies/chart/tests/render.sh
   - platform/network-policies/chart/values.yaml
-  - platform/plane-isolation/chart/templates/tests/function-test.yaml
-  - platform/plane-isolation/chart/tests/function-test-render.sh
-  - platform/plane-isolation/chart/values.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
-  - tests/e2e/bootstrap-kit/function_test_bound_test.go
-  - tests/e2e/bootstrap-kit/main_test.go
-  - tests/e2e/bootstrap-kit/ring1_allow_net162_test.go
-  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
   - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   resources: []
   flips: []
@@ -21676,17 +21670,17 @@ packages:
   - id: A1
     run: "d=\"$(mktemp -d)\" && (cd tests/e2e/bootstrap-kit && go vet ./... && NO_COLOR=1 go test -count=1 -v -run '^TestNetworkPolicies_Ring3$' . > \"$d/ring3.out\") && test \"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring3 ' \"$d/ring3.out\")\" = 1 && (cd tests/acceptance/sovereign && NO_COLOR=1 go test -count=1 -run '^TestReadDialTable_Repository$' ./internal/suite/)"
   - id: A2
-    run: "for n in keycloak oidc-gate sso-bridge cnpg shared-data powerdns external-dns catalyst catalyst-system org-services reflector; do test -f \"platform/network-policies/chart/templates/allow/$n.yaml\" || exit 1; done && bash platform/network-policies/chart/tests/render.sh && test \"$(grep -c -x -E '  - namespace: (keycloak|oidc-gate)( .*)?' platform/plane-isolation/chart/values.yaml)\" = 0 && bash scripts/helm-dep.sh build platform/plane-isolation/chart > /dev/null && bash platform/plane-isolation/chart/tests/render-contract.sh && bash platform/plane-isolation/chart/tests/function-test-render.sh"
+    run: "for n in keycloak oidc-gate sso-bridge cnpg shared-data powerdns external-dns catalyst catalyst-system org-services reflector; do test -f \"platform/network-policies/chart/templates/allow/$n.yaml\" || exit 1; done && d=\"$(mktemp -d)\" && bash platform/network-policies/chart/tests/render.sh > \"$d/render.out\" && grep -q -x -F '  PASS: self-test, 34 changed copies of the chart each fail their rule' \"$d/render.out\""
   - id: A3
-    run: "d=\"$(mktemp -d)\" && grep -q -x -F '    providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}' clusters/_template/bootstrap-kit/26-network-policies.yaml && helm template network-policies platform/network-policies/chart --skip-tests --set 'enforcedNamespaces={catalyst-system,org-services}' --set 'providerAPICIDRs={192.0.2.0/24}' > \"$d/np.yaml\" && test \"$(grep -c -x -F '      - 192.0.2.0/24' \"$d/np.yaml\")\" = 1 && test \"$(grep -c -x -F '      - matchName: whois.iana.org' \"$d/np.yaml\")\" = 1 && ! helm template network-policies platform/network-policies/chart --skip-tests --set 'enforcedNamespaces={catalyst-system}' --set 'providerAPICIDRs={0.0.0.0/0}' > \"$d/wide.out\" 2>&1 && grep -q -F 'names the range 0.0.0.0/0, wider than /8' \"$d/wide.out\""
+    run: "d=\"$(mktemp -d)\" && f=clusters/_template/bootstrap-kit/26-network-policies.yaml && grep -q -x -F '    providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}' \"$f\" && grep -q -x -F '    parentDomains: ${PARENT_DOMAINS_YAML:=[]}' \"$f\" && ! grep -q -x -E '      - (keycloak|oidc-gate|sso-bridge|cnpg|shared-data|powerdns|external-dns|catalyst|catalyst-system|org-services|reflector)' \"$f\" && helm template network-policies platform/network-policies/chart --skip-tests --set 'enforcedNamespaces={keycloak,oidc-gate,sso-bridge,cnpg,shared-data,powerdns,external-dns,catalyst,catalyst-system,org-services,reflector}' --set 'providerAPICIDRs={192.0.2.0/24}' --set sovereignFQDN=t99.omani.works > \"$d/np.yaml\" && test \"$(grep -c -x -F 'kind: CiliumClusterwideNetworkPolicy' \"$d/np.yaml\")\" = 13 && test \"$(grep -c -x -F '      - 192.0.2.0/24' \"$d/np.yaml\")\" = 1 && test \"$(grep -c -x -F '        - world' \"$d/np.yaml\")\" = 1 && test \"$(grep -c -x -F '      - matchName: whois.iana.org' \"$d/np.yaml\")\" = 1 && ! helm template network-policies platform/network-policies/chart --skip-tests --set 'enforcedNamespaces={catalyst-system}' --set 'providerAPICIDRs={0.0.0.0/0}' > \"$d/wide.out\" 2>&1 && grep -q -F 'names the range 0.0.0.0/0, wider than /8' \"$d/wide.out\""
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: Kit slot 26 puts the eleven namespaces of ring 3 (keycloak, oidc-gate, sso-bridge, cnpg, shared-data, powerdns, external-dns, catalyst, catalyst-system, org-services and reflector) under default deny of bp-network-policies, each with an allow file in which every rule names the line of a chart or of the code that opens its connection; keycloak and oidc-gate leave bp-plane-isolation, whose function test now judges openbao, the cloud API ranges of the kit reach catalyst-system on 443 alone, and the dial table holds an allowed and a denied dial for each namespace.
+  delivers: Eleven allow files of ring 3, each rule naming the line that dials it, judged by a render of the chart with the ring enforced and by dial rows; the ring is not yet in the kit's enforced list, which NET-166 does after the audit run.
 - id: NET-165
   title: Allow rules and enforcement, ring 4 (kernel)
   area: NET
@@ -37554,7 +37548,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [AIP-203, SOV-724, AIP-141]
-  after: [FND-011, FND-193, FND-203, FND-204, CLD-114, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SOV-330, SEC-104, SEC-212, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-096, NET-135, NET-162, NET-163, NET-164, SVC-270, SVC-275, CTL-041, CTL-126, CTL-130, CTL-132, CTL-182, CTL-202, CTL-203, CTL-250, CTL-260, CTL-346, CTL-420, CTL-801, INF-050, INF-160, ACC-103]
+  after: [FND-011, FND-193, FND-203, FND-204, CLD-114, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SOV-330, SEC-104, SEC-212, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-250, SEC-257, SEC-259, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-096, NET-135, NET-162, NET-163, SVC-270, SVC-275, CTL-041, CTL-126, CTL-130, CTL-132, CTL-182, CTL-202, CTL-203, CTL-250, CTL-260, CTL-346, CTL-420, CTL-801, INF-050, INF-160, ACC-103]
   touches:
   - clusters/_template/bootstrap-kit/86-bp-kagent.yaml
   - clusters/_template/bootstrap-kit/kustomization.yaml
@@ -40609,7 +40603,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [INF-515]
-  after: [CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, NET-164, SVC-137, CTL-620, CTL-815]
+  after: [CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SVC-137, CTL-620, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []
@@ -42372,7 +42366,7 @@ packages:
   size: S
   lane: CONTRACTS
   depends_on: [MIG-133, MIG-144]
-  after: [CLD-076, SOV-010, SOV-723, SEC-110, SEC-126, SEC-180, SEC-181, NET-164, SVC-137, SVC-162, CTL-620, CTL-815, BSS-020]
+  after: [CLD-076, SOV-010, SOV-723, SEC-110, SEC-126, SEC-180, SEC-181, SVC-137, SVC-162, CTL-620, CTL-815, BSS-020]
   touches:
   - docs/RUNBOOKS.md
   - docs/STATUS.md
@@ -43401,7 +43395,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-020, ACC-030, ACC-112, SEC-310]
-  after: [FND-011, FND-037, FND-064, FND-065, FND-141, CLD-076, SOV-723, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-254, SEC-259, SEC-290, NET-164, SVC-137, CTL-620, CTL-815, INF-160, INF-410]
+  after: [FND-011, FND-037, FND-064, FND-065, FND-141, CLD-076, SOV-723, SEC-080, SEC-126, SEC-180, SEC-181, SEC-196, SEC-197, SEC-200, SEC-225, SEC-254, SEC-259, SEC-290, SVC-137, CTL-620, CTL-815, INF-160, INF-410]
   touches:
   - platform/guacamole/chart/crds/accesstarget.yaml
   - core/controllers/access/api/v1alpha1/types.go
@@ -43501,7 +43495,7 @@ packages:
   size: XS
   lane: CONTRACTS
   depends_on: [ACC-133, CMP-121]
-  after: [FND-037, FND-064, FND-065, FND-141, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, NET-164, SVC-137, CTL-620, CTL-815]
+  after: [FND-037, FND-064, FND-065, FND-141, CLD-076, SOV-723, SEC-126, SEC-180, SEC-181, SVC-137, CTL-620, CTL-815]
   touches:
   - docs/RUNBOOKS.md
   resources: []

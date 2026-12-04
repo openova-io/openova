@@ -30,7 +30,7 @@ checks:
   title: No standing credential
   owner: ACC
   state: not-built
-  runs_in: [local, cloud]
+  runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
