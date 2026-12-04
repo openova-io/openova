@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T19:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T19:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9312](https://github.com/openova-io/openova/issues/9312) | SVC-360 Delete the unused backing-service generator (after the topology freeze) | Other |
 | [#9319](https://github.com/openova-io/openova/issues/9319) | FND-185 Restore drills as gate checks | Other |
 | [#9320](https://github.com/openova-io/openova/issues/9320) | NET-134 Mesh role on the PKI engine and the issuer sovereign-mesh-ca | Other |
 | [#9321](https://github.com/openova-io/openova/issues/9321) | SVC-135 The Blueprint proofs check becomes required | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9676](https://github.com/openova-io/openova/issues/9676) | SEC-197 The hand-over inputs Secret | Other |
 | [#9689](https://github.com/openova-io/openova/issues/9689) | CLD-172 The ClusterProviderConfig cloud and the provisioning engine read the Ope | Other |
 | [#9690](https://github.com/openova-io/openova/issues/9690) | FND-144 The train publishes the release | Other |
+| [#9693](https://github.com/openova-io/openova/issues/9693) | SEC-291 Database engine across regions | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
 | 2026-12-04T18:44 | [#9688](https://github.com/openova-io/openova/pull/9688) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:26 | [#9687](https://github.com/openova-io/openova/pull/9687) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:18 | [#9686](https://github.com/openova-io/openova/pull/9686) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T14:36 | [#9648](https://github.com/openova-io/openova/pull/9648) | #9642 | feat(crossplane): Workspace state in the bucket, encrypted w |
 | 2026-12-04T10:48 | [#9647](https://github.com/openova-io/openova/pull/9647) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:41 | [#9645](https://github.com/openova-io/openova/pull/9645) | #7087 | docs(ledger): plan update |
-| 2026-12-04T10:23 | [#9643](https://github.com/openova-io/openova/pull/9643) | #7087 | docs(ledger): plan update |
 
 ---
 
