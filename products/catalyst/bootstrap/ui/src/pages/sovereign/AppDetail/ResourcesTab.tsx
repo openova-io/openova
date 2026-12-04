@@ -19,13 +19,14 @@
  * literals on every render even when the API list returns zero items.
  */
 
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 
 import { API_BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
+import { reduceSelection } from './appDetailLive'
 
 interface KindSpec {
   /** Plural URL segment used to build the resource-detail href. */
@@ -260,13 +261,18 @@ function ResourceKindTable({
   disableNetwork,
   cloudPath,
 }: ResourceKindTableProps) {
-  const q = useQuery({
+  // CTL-370: read once and again when the state stream changes an object
+  // of this kind that the selector chooses in the namespace, or one the
+  // table holds (appDetailLive.ts reduceSelection).
+  const q = useLiveQuery({
     queryKey: ['app-resources', sovereignId, namespace, labelSelector, kind.singular],
-    queryFn: ({ signal }) =>
-      fetchKindList(sovereignId, kind.singular, namespace, labelSelector, signal),
+    queryFn: () => fetchKindList(sovereignId, kind.singular, namespace, labelSelector),
+    sovereignId,
+    kinds: [kind.singular],
+    reduce: reduceSelection<K8sObject[]>(kind.singular, namespace, labelSelector, (items) =>
+      items.map((it) => it.metadata?.name ?? ''),
+    ),
     enabled: !disableNetwork && !!sovereignId && !!namespace && !!labelSelector,
-    refetchInterval: 30_000,
-    staleTime: 15_000,
   })
 
   const items = q.data ?? []

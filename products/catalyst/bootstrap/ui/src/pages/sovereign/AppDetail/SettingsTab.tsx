@@ -17,6 +17,7 @@
 
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 
 import {
   getApplicationStatus,
@@ -28,6 +29,7 @@ import {
 import { InstallForm } from '@/widgets/install/InstallForm'
 import { UpgradeDialog } from '@/widgets/install/UpgradeDialog'
 import { UninstallDialog } from '@/widgets/install/UninstallDialog'
+import { STATUS_KINDS, reduceApplicationStatus } from './appDetailLive'
 
 export interface SettingsTabProps {
   sovereignId: string
@@ -84,11 +86,15 @@ export function SettingsTab({
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  const statusQ = useQuery({
+  // CTL-370: read once and again when the state stream changes the
+  // Application or its HelmRelease (appDetailLive.ts reduceApplicationStatus).
+  const statusQ = useLiveQuery({
     queryKey: ['application-status', sovereignId, applicationName, namespace, orgScoped],
     queryFn: () => getApplicationStatus(sovereignId, applicationName, namespace, { orgScoped }),
+    sovereignId,
+    kinds: STATUS_KINDS,
+    reduce: reduceApplicationStatus(applicationName, namespace ?? ''),
     enabled: !initialApp && !!sovereignId && !!applicationName,
-    refetchInterval: 10_000,
   })
   const app: ApplicationStatus | undefined = initialApp ?? statusQ.data
 

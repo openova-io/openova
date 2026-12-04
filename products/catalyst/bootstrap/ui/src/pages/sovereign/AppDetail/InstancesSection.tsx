@@ -40,6 +40,8 @@ import {
 } from '@/lib/installRefs.api'
 import { getHierarchicalInfrastructure } from '@/lib/infrastructure.types'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import { INSTANCES_KINDS, reduceInstances } from './appDetailLive'
 import {
   ALL_MODES,
   MULTI_REGION_MODES as SHARED_MULTI_REGION_MODES,
@@ -114,13 +116,18 @@ export function InstancesSection({
 }) {
   const [dialogOpen, setDialogOpen] = useState(false)
   const qc = useQueryClient()
+  const { deploymentId } = useResolvedDeploymentId()
 
-  const instancesQuery = useQuery({
+  // CTL-370: read once and again when the state stream changes an
+  // Application of this Blueprint or a HelmRelease of its chart
+  // (appDetailLive.ts reduceInstances).
+  const instancesQuery = useLiveQuery({
     queryKey: ['blueprint-instances', blueprint],
     queryFn: () => getApplicationInstances(blueprint),
+    sovereignId: deploymentId ?? '',
+    kinds: INSTANCES_KINDS,
+    reduce: reduceInstances(blueprint),
     enabled: !!blueprint,
-    staleTime: 15_000,
-    refetchInterval: 15_000,
     retry: 1,
   })
 

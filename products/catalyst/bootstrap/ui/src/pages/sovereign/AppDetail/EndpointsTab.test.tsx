@@ -44,6 +44,7 @@ function renderTab(overrides: Partial<React.ComponentProps<typeof EndpointsTab>>
     withProviders(
       <EndpointsTab
         applicationName="shop"
+        sovereignId="d-1"
         appUID="uid-123"
         externalURL=""
         sovereignFQDN="t99.omani.works"

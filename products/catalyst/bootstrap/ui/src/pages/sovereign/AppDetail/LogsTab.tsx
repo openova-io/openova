@@ -18,12 +18,13 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 
 import { API_BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
 import { loadTokens } from '@/shared/lib/oidc'
+import { reduceSelection } from './appDetailLive'
 
 export interface LogsTabProps {
   /** Application name (matches app.kubernetes.io/instance). */
@@ -125,13 +126,16 @@ export function LogsTab({
 }: LogsTabProps) {
   const effectiveLabelSelector =
     labelSelector?.trim() || `app.kubernetes.io/instance=${applicationName}`
-  const podsQ = useQuery({
+  // CTL-370: read once and again when the state stream changes a Pod the
+  // selector chooses in the namespace, or one the picker holds
+  // (appDetailLive.ts reduceSelection).
+  const podsQ = useLiveQuery({
     queryKey: ['app-logs-pods', sovereignId, namespace, effectiveLabelSelector],
-    queryFn: ({ signal }) =>
-      fetchAppPods(sovereignId, namespace, effectiveLabelSelector, signal),
+    queryFn: () => fetchAppPods(sovereignId, namespace, effectiveLabelSelector),
+    sovereignId,
+    kinds: ['pod'],
+    reduce: reduceSelection<PodOption[]>('pod', namespace, effectiveLabelSelector, (pods) => pods.map((p) => p.name)),
     enabled: !disableNetwork && !!sovereignId && !!namespace && !!effectiveLabelSelector,
-    refetchInterval: 30_000,
-    staleTime: 15_000,
   })
 
   const pods: PodOption[] = useMemo(() => podsQ.data ?? [], [podsQ.data])

@@ -102,15 +102,7 @@
       "products/catalyst/bootstrap/ui/src/pages/sovereign/FlowPage.tsx": 1,
       "products/catalyst/bootstrap/ui/src/pages/sovereign/HandoverRedirectBanner.tsx": 1
     },
-    "ui_refetch": {
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail.tsx": 2,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/EndpointsTab.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/InstancesSection.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/LogsTab.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/ResourcesTab.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/SettingsTab.tsx": 1,
-      "products/catalyst/bootstrap/ui/src/pages/sovereign/AppDetail/useResolvedPlacement.ts": 2
-    }
+    "ui_refetch": {}
   },
   "schema": "openova.io/guard-baseline/v1"
 }

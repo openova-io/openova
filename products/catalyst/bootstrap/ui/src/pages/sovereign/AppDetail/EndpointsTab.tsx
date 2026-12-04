@@ -13,11 +13,14 @@
  * (ResolvedEndpoint) matches the Go json tags verbatim.
  */
 
-import { useQuery } from '@tanstack/react-query'
 import { listEndpoints, type ResolvedEndpoint } from '@/lib/catalog.api'
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import { ENDPOINTS_KINDS, reduceEndpoints } from './appDetailLive'
 
 interface EndpointsTabProps {
   applicationName: string
+  /** The Sovereign whose state stream carries the Application (CTL-370). */
+  sovereignId: string
   /** Application CR uid — the {id} path param for the endpoints API. */
   appUID: string
   /** Front-door URL fallback while the list query loads or is empty. */
@@ -27,16 +30,20 @@ interface EndpointsTabProps {
 
 export function EndpointsTab({
   applicationName,
+  sovereignId,
   appUID,
   externalURL,
   sovereignFQDN,
 }: EndpointsTabProps) {
-  const endpointsQuery = useQuery({
+  // CTL-370: read once and again when the state stream changes the
+  // Application of this uid (appDetailLive.ts reduceEndpoints).
+  const endpointsQuery = useLiveQuery({
     queryKey: ['app-endpoints', appUID],
     queryFn: () => listEndpoints(appUID),
+    sovereignId,
+    kinds: ENDPOINTS_KINDS,
+    reduce: reduceEndpoints(appUID),
     enabled: !!appUID,
-    staleTime: 15_000,
-    refetchInterval: 30_000,
     retry: 1,
   })
 
