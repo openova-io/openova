@@ -1,0 +1,42 @@
+# Cases 2 and 3 of the suite mutate-on-update as the two policies patch them.
+# The CLI applies the policies of a suite one after the other to a resource,
+# so each holds both labels, and nothing else is added.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: openbao-config
+  namespace: openbao
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: openbao-config}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: openbao-config
+        catalyst.openova.io/application: openbao-config
+        policy.cilium.io/enforced: "true"
+    spec:
+      containers:
+        - name: reconcile
+          image: harbor.openova.io/proxy-dockerhub/library/alpine:3.20
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: openbao-backup
+  namespace: openbao
+spec:
+  schedule: "0 2 * * *"
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: openbao-backup
+            catalyst.openova.io/application: openbao-backup
+            policy.cilium.io/enforced: "true"
+        spec:
+          restartPolicy: OnFailure
+          containers:
+            - name: snapshot
+              image: harbor.openova.io/proxy-quay/openbao/openbao:2.7.2

@@ -22,6 +22,13 @@ CANONICAL FIX (MUTATE, not VALIDATE):
   are the K8s-recommended convention so coverage is broad without
   patching every upstream chart.
 
+  A Job is stamped when it is created, never on an UPDATE: its Pod template
+  is immutable once it exists, and a Job created before this policy (bp-openbao,
+  kit slot 08) refused every later write, the upgrade and rollback of its
+  release and the garbage collector's removal of its finalizer (the paragraph
+  on Jobs of templates/mutate/00-stamp-cilium-enforced-label.yaml; suite
+  tests/mutate-on-update).
+
   Why MUTATE over VALIDATE:
     A VALIDATE policy would reject Pods missing the label — that
     breaks every existing chart on a fresh prov. MUTATE silently
@@ -90,7 +97,12 @@ spec:
       - apiGroups: ["batch"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["cronjobs", "jobs"]
+        resources: ["cronjobs"]
+      # The Pod template of a Job is immutable: CREATE alone (see the header).
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
   variables:
     # The labels of the Pod, or of the Pod template of a controller kind.
     - name: labels

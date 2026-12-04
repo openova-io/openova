@@ -13,7 +13,8 @@ metadata:
     policies.kyverno.io/severity: medium
     policies.kyverno.io/description: >-
       MUTATE policy: stamp `policy.cilium.io/enforced: "true"` on every Pod,
-      and on the Pod template of every Deploy/SS/DS/RS/RC/Job/CronJob, that
+      and on the Pod template of every Deploy/SS/DS/RS/RC/CronJob, and of
+      every Job when it is created, that
       lacks it, so the 09-cilium-l7-mtls VALIDATE
       baseline admits it. Runs in the mutating-webhook phase BEFORE the
       validate phase of the same admission request.
@@ -38,7 +39,12 @@ spec:
       - apiGroups: ["batch"]
         apiVersions: ["v1"]
         operations: ["CREATE", "UPDATE"]
-        resources: ["cronjobs", "jobs"]
+        resources: ["cronjobs"]
+      # The Pod template of a Job is immutable: CREATE alone (see the header).
+      - apiGroups: ["batch"]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["jobs"]
   variables:
     # The labels of the Pod, or of the Pod template of a controller kind.
     - name: labels

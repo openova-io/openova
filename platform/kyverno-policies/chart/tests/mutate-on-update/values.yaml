@@ -1,0 +1,10 @@
+# Every resource of the suite mutate-on-update is admitted as an UPDATE: the
+# write of an object that exists (a Helm upgrade or rollback, the garbage
+# collector removing a finalizer). The Kyverno CLI v1.19.2 matches the
+# operations of a MutatingPolicy's resourceRules against request.operation.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+metadata:
+  name: values
+globalValues:
+  request.operation: UPDATE
