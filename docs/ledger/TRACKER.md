@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T14:15:04Z` |
+| Last refreshed | `2026-12-04T14:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9299](https://github.com/openova-io/openova/issues/9299) | AIP-135 Nightly record for the checks that need a real model | Other |
 | [#9302](https://github.com/openova-io/openova/issues/9302) | ACC-109 Delete the fabricated session surface in the API | Other |
 | [#9303](https://github.com/openova-io/openova/issues/9303) | AIP-170 Model gateway and tool server resolve inside Organization vclusters | Other |
 | [#9304](https://github.com/openova-io/openova/issues/9304) | SEC-341 Upstream pods to injection: Keycloak | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9655](https://github.com/openova-io/openova/issues/9655) | CLD-144 Provider overlays replace provider-named flags | Other |
 | [#9662](https://github.com/openova-io/openova/issues/9662) | NET-164 Allow rules and enforcement, ring 3 (identity, data, edge helpers) | Other |
 | [#9669](https://github.com/openova-io/openova/issues/9669) | BSS-090 The engine's bus client and outbox | Other |
+| [#9672](https://github.com/openova-io/openova/issues/9672) | CTL-203 Identity clients as a step of the organization-controller | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T14:19 | [#9671](https://github.com/openova-io/openova/pull/9671) | #7087 | docs(ledger): plan update |
 | 2026-12-04T14:14 | [#9670](https://github.com/openova-io/openova/pull/9670) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:20 | [#9668](https://github.com/openova-io/openova/pull/9668) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:16 | [#9667](https://github.com/openova-io/openova/pull/9667) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T05:56 | [#9623](https://github.com/openova-io/openova/pull/9623) | #7087 | docs(ledger): plan update |
 | 2026-12-04T05:49 | [#9621](https://github.com/openova-io/openova/pull/9621) | #7087 | docs(ledger): plan update |
 | 2026-12-04T05:17 | [#9618](https://github.com/openova-io/openova/pull/9618) | #7087 | docs(ledger): plan update |
-| 2026-12-04T04:30 | [#9617](https://github.com/openova-io/openova/pull/9617) | #7087 | docs(ledger): plan update |
 
 ---
 
