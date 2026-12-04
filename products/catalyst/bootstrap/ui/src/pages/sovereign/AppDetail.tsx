@@ -78,6 +78,8 @@ import { LogsTab } from './AppDetail/LogsTab'
 import { SettingsTab } from './AppDetail/SettingsTab'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { EndpointsTab } from './AppDetail/EndpointsTab'
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import { DETAIL_KINDS, INSTANCES_KINDS, reduceApplicationDetail, reduceInstances } from './AppDetail/appDetailLive'
 
 /**
  * Tab ids — matrix-canonical seam.
@@ -190,13 +192,17 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   // of real K8s objects. Fix: always fetch the API detail so
   // `apiApp.targetNamespace` is populated regardless of wizard state.
   // The synthesisedApp path remains gated on `!wizardApp` below.
+  // CTL-370: read once and again when the state stream changes the
+  // Application, its HelmRelease, its HTTPRoutes or its Continuum
+  // (AppDetail/appDetailLive.ts reduceApplicationDetail).
   const needsApiFallback = !wizardApp && !!deploymentId && !!componentId
-  const apiAppQuery = useQuery({
+  const apiAppQuery = useLiveQuery({
     queryKey: ['sov-application', deploymentId, componentId, orgScoped],
     queryFn: async () => getApplication(deploymentId, componentId, undefined, { orgScoped }),
+    sovereignId: deploymentId,
+    kinds: DETAIL_KINDS,
+    reduce: reduceApplicationDetail(componentId),
     enabled: !!deploymentId && !!componentId,
-    staleTime: 30_000,
-    refetchInterval: 30_000,
     retry: 1,
   })
   const apiApp: ApplicationDetailResponse | null | undefined = apiAppQuery.data
@@ -333,12 +339,13 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
   // Caught live on hw86 walk 2026-06-03 — only path to a non-empty
   // appUID for non-bp-named Application instances.
   const directUID = apiApp?.uid?.trim() ?? ''
-  const fallbackInstancesQuery = useQuery({
+  const fallbackInstancesQuery = useLiveQuery({
     queryKey: ['appdetail-fallback-instances', componentId],
     queryFn: () => getApplicationInstances(componentId),
+    sovereignId: deploymentId,
+    kinds: INSTANCES_KINDS,
+    reduce: reduceInstances(componentId),
     enabled: !!componentId && !directUID,
-    staleTime: 30_000,
-    refetchInterval: 30_000,
     retry: 1,
   })
   const appUID = directUID || (fallbackInstancesQuery.data?.items?.[0]?.id?.trim() ?? '')
@@ -763,6 +770,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
           <div role="tabpanel" data-testid="app-tab-endpoints-panel" className="app-tabpanel">
             <EndpointsTab
               applicationName={componentId}
+              sovereignId={deploymentId}
               appUID={appUID}
               externalURL={appExternalURL}
               sovereignFQDN={sovereignFQDN}

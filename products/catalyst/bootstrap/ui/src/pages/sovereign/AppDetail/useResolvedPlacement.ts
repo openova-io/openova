@@ -27,7 +27,7 @@
  */
 
 import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useLiveQuery } from '@/lib/useLiveQuery'
 
 import { getApplicationPlacement, getApplicationStatus } from '@/lib/catalog.api'
 import type { ObjectStatus } from '@/lib/objectStatus'
@@ -37,6 +37,7 @@ import {
   derivePattern,
   targetsFromLegacy,
 } from '@/shared/lib/placement'
+import { PLACEMENT_KINDS, STATUS_KINDS, reducePlacement, reduceApplicationStatus } from './appDetailLive'
 
 export interface ApplicationStatus {
   name: string
@@ -137,15 +138,20 @@ export function useResolvedPlacement({
   // printed "n/a — bootstrap component" on a page whose own header read Ready
   // (UAT rows 67, 69).
   //
-  // So: ask for every component, and keep #3656's actual concern by backing
-  // off the moment the endpoint tells us it has nothing (retry:false + the
-  // error-aware interval below). One 404 per mount, never a loop.
+  // So: ask for every component, and keep #3656's actual concern: no retry,
+  // and no clock (CTL-370). The status is read once and again only when the
+  // state stream changes the Application or its HelmRelease
+  // (appDetailLive.ts reduceApplicationStatus), so a 404 is never a loop;
+  // without a stream (an Organization session, or while it reconnects) the
+  // live hook reads it every 60 seconds.
   const statusEnabled = !initialApp && !!sovereignId && !!applicationName
-  const statusQ = useQuery({
+  const statusQ = useLiveQuery({
     queryKey: ['application-status', sovereignId, applicationName, namespace, refreshTick, orgScoped],
     queryFn: () => getApplicationStatus(sovereignId, applicationName, namespace, { orgScoped }),
+    sovereignId,
+    kinds: STATUS_KINDS,
+    reduce: reduceApplicationStatus(applicationName, namespace ?? ''),
     enabled: statusEnabled,
-    refetchInterval: (query) => (query.state.status === 'error' ? false : 10_000),
     retry: false,
   })
 
@@ -179,11 +185,15 @@ export function useResolvedPlacement({
   // resolve their real active-active targets. Wizard installs (non-bootstrap)
   // keep their namespace — no regression.
   const placementNamespace = isBootstrap ? undefined : namespace
-  const placementQ = useQuery({
+  // CTL-370: read once and again when the state stream changes a Pod of
+  // the component (appDetailLive.ts reducePlacement), not on a clock.
+  const placementQ = useLiveQuery({
     queryKey: ['application-placement', sovereignId, applicationName, placementNamespace, refreshTick],
     queryFn: () => getApplicationPlacement(sovereignId, applicationName, placementNamespace),
+    sovereignId,
+    kinds: PLACEMENT_KINDS,
+    reduce: reducePlacement(applicationName, placementNamespace ?? ''),
     enabled: !disableNetwork && !!sovereignId && !!applicationName,
-    refetchInterval: 30_000,
     retry: false,
   })
   const runtimeTargets: PlacementTarget[] = useMemo(() => {
