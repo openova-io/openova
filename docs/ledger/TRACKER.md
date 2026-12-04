@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T19:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-04T19:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -323,6 +323,7 @@ flowchart LR
 | 2026-12-04T14:14 | [#9670](https://github.com/openova-io/openova/pull/9670) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:20 | [#9668](https://github.com/openova-io/openova/pull/9668) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:16 | [#9667](https://github.com/openova-io/openova/pull/9667) | #7087 | docs(ledger): plan update |
+| 2026-12-04T19:10 | [#9666](https://github.com/openova-io/openova/pull/9666) | #9662 | feat(network-policies): the allow files of ring 3, identity, |
 | 2026-12-04T13:09 | [#9665](https://github.com/openova-io/openova/pull/9665) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:01 | [#9664](https://github.com/openova-io/openova/pull/9664) | #7087 | docs(ledger): plan update |
 | 2026-12-04T12:55 | [#9661](https://github.com/openova-io/openova/pull/9661) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T10:48 | [#9647](https://github.com/openova-io/openova/pull/9647) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:41 | [#9645](https://github.com/openova-io/openova/pull/9645) | #7087 | docs(ledger): plan update |
 | 2026-12-04T10:23 | [#9643](https://github.com/openova-io/openova/pull/9643) | #7087 | docs(ledger): plan update |
-| 2026-12-04T10:08 | [#9641](https://github.com/openova-io/openova/pull/9641) | #7087 | docs(ledger): plan update |
 
 ---
 
