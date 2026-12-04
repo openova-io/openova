@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T05:15:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-04T05:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9257](https://github.com/openova-io/openova/issues/9257) | BSS-101 Package offer, the default offer, and the controller's table built from  | Other |
 | [#9258](https://github.com/openova-io/openova/issues/9258) | SEC-221 Roll-out: platform/keycloak | Other |
 | [#9259](https://github.com/openova-io/openova/issues/9259) | SEC-257 Roll-out: the billing engine's master key is mounted; its key Job is del | Other |
 | [#9260](https://github.com/openova-io/openova/issues/9260) | SOV-761 Kit keys are set at provisioning | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9598](https://github.com/openova-io/openova/issues/9598) | INF-175 Browser specifications for the machine pages; check INF-G12 | Other |
 | [#9603](https://github.com/openova-io/openova/issues/9603) | CTL-374 Second-rank polls: networking page | Other |
 | [#9610](https://github.com/openova-io/openova/issues/9610) | CTL-376 Second-rank polls: architecture, readiness chip, cloud-list panes | Other |
+| [#9619](https://github.com/openova-io/openova/issues/9619) | SEC-164 The seal key is not left on a node's system disk | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T05:17 | [#9618](https://github.com/openova-io/openova/pull/9618) | #7087 | docs(ledger): plan update |
 | 2026-12-04T04:30 | [#9617](https://github.com/openova-io/openova/pull/9617) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:37 | [#9613](https://github.com/openova-io/openova/pull/9613) | #7087 | docs(ledger): plan update |
 | 2026-12-04T03:22 | [#9612](https://github.com/openova-io/openova/pull/9612) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T04:44 | [#9578](https://github.com/openova-io/openova/pull/9578) | #9577 | feat(console): the posture hub, Overview, Workload and Readi |
 | 2026-12-03T22:18 | [#9576](https://github.com/openova-io/openova/pull/9576) | #7087 | docs(ledger): plan update |
 | 2026-12-03T22:23 | [#9575](https://github.com/openova-io/openova/pull/9575) | #9574 | feat(cilium): the first boot of a managed cluster installs t |
-| 2026-12-03T21:45 | [#9573](https://github.com/openova-io/openova/pull/9573) | #7087 | docs(ledger): plan update |
 
 ---
 
