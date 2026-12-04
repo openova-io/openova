@@ -42,9 +42,6 @@ import (
 // whose boundary state we control.
 func newOrgPipelineHandlerWithCRs(t *testing.T, crs ...*unstructured.Unstructured) (*Handler, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	// Every Organization this Handler creates resolves the Sovereign console record
-	// (resolveSovereignConsoleIPv4) and takes TestMain's answer, no such host.
-	askSeam(t, seamConsoleLookup)
 
 	// The pipeline's step-7 console-TLS finaliser polls the console Gateway
 	// for listener admission and spends its whole 60s budget against a fake

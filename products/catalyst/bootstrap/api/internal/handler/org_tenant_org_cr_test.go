@@ -30,9 +30,6 @@ import (
 // the file, which the sim applies to the fake apiserver as Flux does.
 func newOrgTenantHandlerWithDynamic(t *testing.T) (*Handler, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
-	// Every Organization this Handler creates resolves the Sovereign console record
-	// (resolveSovereignConsoleIPv4) and takes TestMain's answer, no such host.
-	askSeam(t, seamConsoleLookup)
 	// The pipeline's step-7 console-TLS finaliser polls the console Gateway for
 	// listener admission against a fake client that has no Gateway: it spent its
 	// whole 60s budget in TestCreateOrgTenant_MintsOrganizationCR. Shrink it the
