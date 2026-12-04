@@ -6,6 +6,19 @@
 # (scripts/local-pack.sh up).
 # <workflow file> <job id>
 conformance-local.yaml conformance-local install
+# The hand-over scenario (tests/hermetic/handover/handover.sh): a fixture parent registry with a
+# bind mount of the job's own folder, one line of /etc/hosts written with sudo -n, then two
+# regions of the local pack. Its if is false on a pull request; it runs on a start by hand
+# (dispatch.sh: run-pr.sh or run-main.sh with OWNCI_DISPATCH=conformance-local.yaml
+# OWNCI_DISPATCH_JOB=handover-hermetic), through the host queue and the host lock.
+# A third word "hand": the job runs only on a start by hand. A pull request run never runs it and
+# never writes over what a start by hand of the head wrote (ownci status -keep-hand). When the
+# change touches a path the job names (the line paths='...' of its step decide, read from the
+# workflow: ownci hand), ci-gate requires a start by hand of it: its status reads pending "needs a
+# start by hand (<command>)" until one writes its result, and ci-gate is posted again when that
+# start ends (the worst status wins). A change that touches none of its paths is not judged on it
+# (success "skipped").
+conformance-local.yaml handover-hermetic hand
 test-mesh-hermetic.yaml mesh-hermetic
 registry-drain.yaml registry-drain
 # The hermetic tests start containers with bind mounts of the job's own folders (-v "$WORK/srv:/ept");

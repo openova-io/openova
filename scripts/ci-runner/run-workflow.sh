@@ -22,12 +22,21 @@ here="$(cd "$(dirname "$0")" && pwd)"
 HOME="${HOME:-/root}"
 export HOME
 # This machine's own limits (for example the light machine: OWNCI_MAX_LIGHT=14).
-if [ -f /etc/ownci/machine.env ]; then . /etc/ownci/machine.env; fi
+machine_env="${OWNCI_MACHINE_ENV:-/etc/ownci/machine.env}"
+# shellcheck source=/dev/null
+if [ -f "$machine_env" ]; then . "$machine_env"; fi
+# The runner's state on the machine (the queue, the locks, the caches): /var/lib/ci; another
+# folder only in the tests (OWNCI_STATE, test-hand-run.sh).
+ST="${OWNCI_STATE:-/var/lib/ci}"
 . "$run/head.env"
 stem="${wf%.y*ml}"
 file="$run/src/.github/workflows/$wf"
 # The event act plays: pull_request (run-pr.sh), push or workflow_dispatch (run-push.sh, the
-# runner's push mode, which releases).
+# runner's push mode, which releases: release=true), or workflow_dispatch started by hand
+# (OWNCI_HAND=1, dispatch.sh: run-pr.sh and run-main.sh with OWNCI_DISPATCH), a check run that is
+# never the release side: the secrets of job-secrets.txt, no job dropped, nothing published.
+release=false
+if [ "${OWNCI_EVENT:-pull_request}" != pull_request ] && [ "${OWNCI_HAND:-}" != 1 ]; then release=true; fi
 EVENT="${OWNCI_EVENT:-pull_request}"
 heavy_others="$(awk -v wf="$wf" '$1 == wf {print $2; exit}' "$here/heavy-workflows.txt" 2> /dev/null)"
 case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workflow: unknown event $EVENT"; exit 2 ;; esac
@@ -36,7 +45,7 @@ case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workfl
 # runs from a copy without them.
 drops="$(awk -v wf="$wf" '$1 == wf {print}' "$here/step-drop.txt")"
 jdrops=""
-if [ "$EVENT" != pull_request ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print $2}' "$here/job-drop-push.txt")"; fi
+if [ "$release" = true ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print $2}' "$here/job-drop-push.txt")"; fi
 maps="$(awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$here/uses-map.txt" | while read -r from to; do
   grep -q -F "uses: $from" "$file" && echo "$from $to"
 done || true)"
@@ -68,7 +77,7 @@ N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$" yq -i '.name = strenv(N)' "$ru
     J="$job" yq -i 'del(.jobs[strenv(J)])' "$run/variants/$wf"
     echo "run-workflow: $wf runs without its job $job (job-drop-push.txt)"
   done
-  if [ "$EVENT" != pull_request ]; then
+  if [ "$release" = true ]; then
     # The registry credential is the registry login of the release workflows only: the logins
     # to ghcr.io (docker/login-action's password, helm registry login) read it as
     # OWNCI_REGISTRY_TOKEN; GITHUB_TOKEN is the API token of push-secrets.txt.
@@ -90,7 +99,7 @@ file="$run/variants/$wf"
 # Push mode releases: until main has them, the release signing key of the runner
 # (keys/release-cosign.pub, pull request 9494) and the signing action that signs with it when
 # there is no Actions identity token (pull request 9492) go into this run's checkout, said here.
-if [ "$EVENT" != pull_request ]; then
+if [ "$release" = true ]; then
   # GitHub's checkout of a push to main (or a dispatch on main) is the branch main at that
   # commit, tracking origin/main: a release step that commits and runs a plain "git push"
   # (services-build.yaml's deploy job) failed on a detached head, "You are not currently on a
@@ -99,8 +108,9 @@ if [ "$EVENT" != pull_request ]; then
     git -C "$run/src" checkout -q -B main HEAD
     git -C "$run/src" branch -q --set-upstream-to=origin/main main 2> /dev/null || true
   fi
-  if ! cmp -s /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"; then
-    cp /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"
+  release_key="${OWNCI_RELEASE_KEY:-/etc/ownci/release-cosign.pub}"
+  if ! cmp -s "$release_key" "$run/src/keys/release-cosign.pub"; then
+    cp "$release_key" "$run/src/keys/release-cosign.pub"
     echo "run-workflow: keys/release-cosign.pub of this checkout is not the runner's release key: the rotated public half (pull request 9494) is put in the run folder's checkout"
   fi
   act_action="$run/src/.github/actions/sign-and-attest/action.yaml"
@@ -122,6 +132,11 @@ if [ "$onhost" = true ]; then
 else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"
 fi
+# The jobs of a host workflow run one after another: each brings the local pack up under the same
+# names (its machines catalyst-sov-* after one fixture, the registry handover-parent-registry), so
+# two at once clash. A workflow_dispatch of conformance-local.yaml selects both conformance-local
+# and handover-hermetic; act would start them together (--concurrent-jobs 2).
+[ "$mode" != host ] || OWNCI_CONCURRENT_JOBS=1
 
 # The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
 # own environment, so a value never passes through a dotenv file (a regex would be mangled)
@@ -142,7 +157,7 @@ while read -r w name src; do
   eval "$name=\$(cat \"\$src\"); export $name"
   secret_flags="$secret_flags -s $name"
   leak_pairs="$leak_pairs $name=$src"
-done < "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )"
+done < "$here/$( [ "$release" = false ] && echo job-secrets.txt || echo push-secrets.txt )"
 if [ "$token_src" != - ]; then
   GITHUB_TOKEN="$(cat "$token_src")"
   export GITHUB_TOKEN
@@ -169,11 +184,13 @@ play() {
   # gives every run the id 1. The acceptance suite names its record's producer from them, and
   # acceptance-gate.py refuses a record without the workflow (pull request 9493).
   ref="refs/pull/$PR/merge"
-  [ "$EVENT" = pull_request ] || ref=refs/heads/main
+  [ "$EVENT" = pull_request ] || ref="${EVENT_REF:-refs/heads/main}"
   set -- --env "GITHUB_WORKFLOW=$WF_NAME" --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
     --env "GITHUB_RUN_ID=$(date +%s)$$"
+  # A start by hand of one job (dispatch.sh): act runs that job alone.
+  if [ -n "${OWNCI_DISPATCH_JOB:-}" ]; then set -- "$@" -j "$OWNCI_DISPATCH_JOB"; fi
   copts="--label $label"
-  if [ "$EVENT" != pull_request ]; then
+  if [ "$release" = true ]; then
     # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
     set -- "$@" --env OWNCI_DISPATCH_DIR=/ownci-dispatch
     copts="$copts -v $run/dispatch:/ownci-dispatch"
@@ -211,8 +228,8 @@ play() {
     --artifact-server-port "$port" \
     --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --network "${ACT_NETWORK:-host}" \
-    --cache-server-path /var/lib/ci/cache \
-    --action-cache-path /var/lib/ci/actions \
+    --cache-server-path "$ST/cache" \
+    --action-cache-path "$ST/actions" \
     --use-new-action-cache \
     --container-options "$copts"
 }
@@ -224,9 +241,9 @@ play() {
 # memory available, at most OWNCI_MAX_LIGHT (10) light workflows running, and OWNCI_LIGHT_GAP (10) seconds since
 # the last start, so that the load of one start shows before the next. Host (the install
 # check): one at a time, /var/lib/ci/host.lock, and the same memory floor.
-mkdir -p /var/lib/ci/locks
-QD=/var/lib/ci/queue
-HOST_LOCK=/var/lib/ci/host.lock
+mkdir -p "$ST/locks"
+QD="$ST/queue"
+HOST_LOCK="$ST/host.lock"
 q="$QD/$mode"
 mkdir -p "$q" "$QD/running" "$QD/heavy"
 ticket="$q/${OWNCI_PRIORITY:-1.9999999999}_$(printf '%07d' "$PR")_$$_$stem"
@@ -238,12 +255,15 @@ label="ownci.run=$(basename "$run")-$stem"
 # are leftovers. The additive plan of conformance-local names its machines after a fixed
 # fixture (catalyst-sov-example-test-01234567), not after the head: a stopped run left that
 # network behind and the next install failed on "network ... already exists" (pull request 9493).
+# So are the fixture parent of the hand-over scenario (tests/hermetic/handover/handover.sh: the
+# container handover-parent-registry and the volume handover-parent-data): its parent step stops
+# on "the container ... exists: run down first" after a stopped run.
 pack_leftovers() {
   for kind in container volume network; do
     all=""
     [ "$kind" != container ] || all=-a
     # shellcheck disable=SC2086 # $all is one flag or none
-    ids="$(docker "$kind" ls -q $all --filter "name=catalyst-sov-" 2> /dev/null || true)"
+    ids="$(docker "$kind" ls -q $all --filter "name=catalyst-sov-" --filter "name=handover-parent-" 2> /dev/null || true)"
     # shellcheck disable=SC2086 # a list of ids
     [ -z "$ids" ] || docker "$kind" rm -f $ids > /dev/null 2>&1 || true
   done
@@ -322,7 +342,7 @@ if [ "$mode" = host ]; then
       rm -f "$pack.shim"
     fi
     if grep -q LOCAL_PACK_REGISTRY_MIRROR "$pack" 2> /dev/null; then
-      LOCAL_PACK_REGISTRY_MIRROR="$(cat /var/lib/ci/regcache/registries.yaml)"
+      LOCAL_PACK_REGISTRY_MIRROR="$(cat "$ST/regcache/registries.yaml")"
       export LOCAL_PACK_REGISTRY_MIRROR
       echo "run-workflow: the pack's machines pull through the registry caches (/var/lib/ci/regcache)"
     fi
@@ -349,7 +369,7 @@ echo "run-workflow: $wf starts after ${waited}s in the queue"
 uses_services=false
 if grep -q -E '^[[:space:]]+services:' "$file"; then
   uses_services=true
-  exec 5> /var/lib/ci/services.lock
+  exec 5> "$ST/services.lock"
   flock 5
   OWNCI_CONCURRENT_JOBS=1
 fi
@@ -368,7 +388,7 @@ sweep_services() {
 # runs never wait for each other's.
 port_locks=""
 take_lock() {
-  d="/var/lib/ci/locks/$1.d"
+  d="$ST/locks/$1.d"
   said=0
   while ! mkdir "$d" 2> /dev/null; do
     o="$(cat "$d/pid" 2> /dev/null)"
@@ -381,24 +401,10 @@ take_lock() {
   port_locks="$port_locks $d"
 }
 
-# sweep_leftovers: before each attempt, the containers no running job can own go: neither an
-# act job container nor a registry cache (ownci-regcache-*), and created before the oldest job
-# that runs on this machine (an ownci watch) started; and a container of a fixed name of this
-# workflow (cnames), whose lock this run holds.
-sweep_leftovers() {
-  oldest="$(ps -eo etimes=,args= | awk '$2 ~ /(^|\/)ownci$/ && $3 == "watch" {print $1}' | sort -n | tail -n 1)"
-  cutoff=$(($(date +%s) - ${oldest:-0} - 60))
-  docker ps -a --format '{{.ID}} {{.Names}} {{.CreatedAt}}' | awk '$2 !~ /^act-/ && $2 !~ /^ownci-regcache-/' |
-    while read -r id name created; do
-      c="$(date -d "$(printf '%s' "$created" | awk '{print $1, $2, $3}')" +%s 2> /dev/null)" || continue
-      [ "$c" -lt "$cutoff" ] || continue
-      docker rm -f "$id" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $name (created $created, before every job that runs here)"
-    done
-  for c in $cnames; do
-    docker rm -f "$c" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $c (a fixed name of $wf)"
-  done
-  return 0
-}
+# sweep_leftovers (sweep.sh), before each attempt: the containers of dead runs go, never one of a
+# run in progress on this machine, whoever started it.
+# shellcheck source=sweep.sh
+. "$here/sweep.sh"
 
 # A workflow that binds a fixed port of the machine (job containers share the host's network,
 # as GitHub's runner does) runs alone among the workflows that bind that port, and its jobs one
@@ -442,7 +448,7 @@ for c in $cnames; do take_lock "name-$c" "the container name $c"; done
 uses_kind=false
 if grep -q -E 'kind create cluster|helm/kind-action|kind-action@' "$file"; then uses_kind=true; fi
 if [ "$uses_kind" = true ]; then
-  exec 8> /var/lib/ci/kind.lock
+  exec 8> "$ST/kind.lock"
   flock 8
   before="$(kind get clusters 2> /dev/null || true)"
 fi
@@ -469,6 +475,11 @@ if [ "$rc" -eq 75 ]; then
   fi
   sweep_services
   sweep_leftovers
+  # On the machine, the pack and the hand-over fixture of the first attempt go too: this run holds
+  # the host lock, so they are its own, and a second attempt of handover-hermetic stops on "the
+  # container handover-parent-registry exists: run down first" when the first one's Down did not
+  # remove it.
+  [ "$mode" != host ] || pack_leftovers
   play || rc=$?
 fi
 [ -z "$metrics_pid" ] || kill "$metrics_pid" 2> /dev/null || true

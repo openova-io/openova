@@ -60,7 +60,11 @@ not started yet to it.
 sets none, or an expression) is ended by `ownci watch`: its status becomes `error` "timed out on
 the runner", the run of its workflow is stopped and its other unfinished jobs get `error` too;
 the logs stay. `end-run.sh <pid> <sha> <description>` ends a run by hand, by its own process
-tree.
+tree, and the statuses of that run only: the timer's run's pending ones become `error` with the
+description; a start by hand's own run (its folder under `/var/lib/ci/hand/`) turns its pending
+"started by hand: ..." statuses into `error` "ended by hand: <description>", so a job the change
+requires needs a start by hand again (and the timer's next run writes its command again). Then
+`ci-gate` is posted with the hand rule, as the run's own paths post it.
 
 ## Registry caches (`regcache.sh`)
 
@@ -188,6 +192,86 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
 - **Logs.** `/var/lib/ci/push/<commit>/`: one log per job, `results.tsv`, the run folders
   (checkout, event, selection, `out-<workflow>.txt`).
 
+## A start by hand: one workflow or one job as `workflow_dispatch` (`dispatch.sh`)
+
+A job that GitHub runs only on a start by hand or in a merge group (`if: github.event_name !=
+'pull_request'`; for example `handover-hermetic` of `conformance-local.yaml`, the hand-over
+scenario) never runs in a pull request's run, and the merge queue is not played here. It is
+started by hand, as root on a machine of the runner, on a pull request's head or on `main`:
+
+```sh
+# on a pull request's head: what `gh workflow run conformance-local.yaml --ref <its branch>` starts
+OWNCI_DISPATCH=conformance-local.yaml OWNCI_DISPATCH_JOB=handover-hermetic \
+  sh /opt/ownci/src/run-pr.sh <pull request number> [name=value ...]
+# on main's head
+OWNCI_DISPATCH=conformance-local.yaml OWNCI_DISPATCH_JOB=handover-hermetic \
+  sh /opt/ownci/src/run-main.sh [name=value ...]
+```
+
+- **The event.** act plays `workflow_dispatch` from GitHub's payload: `ref`
+  (`refs/heads/<branch>`), `inputs` (one string per `name=value` word), `workflow`, `repository`,
+  `organization`, `sender`. The checkout is the commit itself on that branch (a pull request's
+  head, not its merge with `main`), so `github.sha` is that commit. A job whose `if` is
+  `github.event_name != 'pull_request'` runs; one whose `if` is `github.event_name ==
+  'pull_request'` is skipped. Without `OWNCI_DISPATCH_JOB` every job of the workflow runs; with
+  it, that job alone (act `-j`; a job that needs another is refused: start the whole workflow).
+  A workflow without a `workflow_dispatch` trigger, or one of `not-run.txt`, is refused with the
+  reason.
+- **A check, never a release.** The secrets are those of `job-secrets.txt` for that workflow, as
+  on a pull request: no `push-secrets.txt`, no job left out by `job-drop-push.txt`, no registry
+  credential, no release key, no recorded `gh workflow run`; nothing is published.
+  `run-push.sh -dispatch` stays the release side.
+- **Where it runs.** On the machine where it is started, queued as a pull request's workflow: a
+  job of `host-jobs.txt` on the machine itself through the host queue and the host lock, the
+  others in the light queue. The jobs of a host workflow run one after another: each brings the
+  local pack up under the same names.
+- **Statuses.** On a pull request's head each job's result is a commit status under the job's
+  name whose description starts with "started by hand". `ci-gate` is posted again when the start
+  begins (pending while it runs) and when it ends, from every status of the head, the start's
+  result among them, the worst winning, and from every context of the head's pull_request
+  selection (`dispatch_gate`: `ownci gate -expect selection-pr.tsv`): a context the pull
+  request's own run has not written yet is not ended, so `ci-gate` reads pending "the pull
+  request's own run has not reported yet" and a start by hand never makes it green alone (a head
+  the poller never runs keeps that). On `main` no status is written. Logs under
+  `/var/lib/ci/hand/<pr>-<head>/` (the timer's folder of the head is not touched) and
+  `/var/lib/ci/main/<sha>/`. A host start by hand that waits under the install hold
+  (`host.hold`, not naming its pull request) says "held" in its statuses, as the timer's run does.
+- **The gate.** A job that runs only on a start by hand has the third word `hand` in
+  `host-jobs.txt` (`handover-hermetic`). The timer's run of a head never runs it and never writes
+  over what a start by hand of that head wrote (`ownci status -keep-hand`). When the change
+  touches a path the job names (the line `paths='...'` of its step `decide`, read from the
+  workflow by `ownci hand`), `ci-gate` requires a start by hand of it: the job's status reads
+  pending "needs a start by hand (`<command>`)", and `ci-gate` counts the job only by a status a
+  start by hand wrote (`ownci gate -hand`), never by a skip. A change that touches none of its
+  paths is not judged on it ("skipped"). The command is
+  `OWNCI_DISPATCH=conformance-local.yaml OWNCI_DISPATCH_JOB=handover-hermetic sh /opt/ownci/src/run-pr.sh <pr>`.
+
+`handover-hermetic` (`tests/hermetic/handover/handover.sh`) needs of the machine: a fixture
+registry container `handover-parent-registry` (volume `handover-parent-data`) on the default
+bridge that bind-mounts a folder of the job (so a job container cannot run it), one line of
+`/etc/hosts` marked `# handover-hermetic` written and removed with `sudo -n`, yq, cosign and oras
+installed into `/usr/local/bin` (yq and cosign at the runner's own versions), a `docker login
+ghcr.io` with the registry pull credential, the network to the upstream registries, then two
+regions of the local pack on the reduced kit (120 minutes at most). After a stopped run,
+`run-workflow.sh` clears that registry and its volume with the pack's machines when the next host
+workflow starts, and a host workflow clears them before its own second attempt.
+
+**Leftovers (`sweep.sh`).** Before each attempt of a workflow the containers of dead runs go,
+never a container of a run in progress on the machine, whoever started it: an `ownci watch`, a
+live process with a mark in `/var/lib/ci/queue/running`, or a process that has the host lock
+open while it is locked. A run's age is the time since it was admitted (its mark's), not since
+it began to wait: a ticket that only waits in the queue owns no container (a waiting workflow
+opens the host lock only to try it, under the admission lock, and closes it again when it is not
+its turn; the sweep looks for the host lock's holders under that same lock). The sweeping run and
+its descendants are left out (its `docker events` inherits the host lock), so what its own first
+attempt left goes. A container goes when it is not an act job container or a registry cache and
+was created more than 60 s before the oldest of those runs was admitted; one of a fixed name of
+the workflow (`docker run --name`) whatever its age, since
+the run holds that name's lock (a finished run of `intent-lock-apiserver.yaml` leaves
+`lock-k3s`, and a kept one fails the next run, 9517). Only containers: no volume, no
+network. On 4 December only an `ownci watch` counted, and a light workflow removed the registry
+of a host job started by hand through the queue 16 minutes into it.
+
 ## Install on a fresh machine (Ubuntu 24.04)
 
 ```sh
@@ -245,6 +329,23 @@ poller copies no script or binary and logs a machine that runs another release. 
 that runs keeps its own `run-push.sh` but runs the new release for its next workflows: deploy
 when no `ownci-push-*` unit runs, or check that chain's verdict after.
 
+The tests of a release run in the repository's layout: `scripts/ci-runner` and the files of the
+repository they read, listed in `test-reads.txt` (`.github/workflows/conformance-local.yaml`),
+archived from the commit (`build_release`). A deploy-runner.sh older than that list archives
+`scripts/ci-runner` alone, so run the one of the commit:
+`git -C /var/lib/ci/repo.git show main:scripts/ci-runner/deploy-runner.sh > /root/deploy-runner.sh && sh /root/deploy-runner.sh`
+(after a fetch of the mirror). `sh deploy-runner.sh -stage <folder> [<ref>]` runs that build and
+its tests alone, from `OWNCI_GIT` (default `/var/lib/ci/repo.git`), and stages or switches no
+machine. It writes only into a new folder it makes under `<folder>` (`release.XXXXXX`, made
+by `mktemp -d`; `<folder>` is made when it is not there) and removes nothing else; it refuses `/`,
+the folder it runs in (`.`), the home folder, `/var/lib/ci`, `/opt/ownci` and a folder that holds
+a `.git`, before it writes anything (`test-deploy-stage.sh`).
+
+The runner's tests run on every pull request that changes `scripts/ci-runner`
+(`test-ungated-trees.yaml`): ownci's Go tests, and the shell tests `test-deploy-stage.sh`,
+`test-dispatch.sh`, `test-hand-run.sh`, `test-queue.sh` and `test-sweep.sh`, each failing the step
+on its own failure.
+
 ## What it does not cover
 
 - **Statuses are not check runs.** `ci-gate.yaml` judges the Actions API's check runs, which
@@ -253,8 +354,9 @@ when no `ownci-push-*` unit runs, or check that chain's verdict after.
   packages to ghcr.io on a pull request (no condition on the event), so its `test` and
   `regenerate` jobs do not run here either.
 - **merge_group, schedule.** The `pull_request` event is played by the timer, `push` and
-  `workflow_dispatch` by `run-push.sh` by hand; the merge queue's own checks and the scheduled
-  workflows are not.
+  `workflow_dispatch` by `run-push.sh` by hand (the release side), and `workflow_dispatch` as a
+  check by a start by hand (`dispatch.sh`); the merge queue's own checks and the scheduled
+  workflows are not: a job meant for a merge group is proven by a start by hand.
 - **Secrets** other than those of `job-secrets.txt` are absent from pull request runs (the
   release keys are only in push mode; the Harbor robot token nowhere): every step that uses
   them is conditioned on another event, except where noted in a workflow's own log.
