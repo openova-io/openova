@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T01:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-04T01:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9251](https://github.com/openova-io/openova/issues/9251) | SEC-236 Roll-out: platform/powerdns-admin | Other |
 | [#9256](https://github.com/openova-io/openova/issues/9256) | AIP-160 Simulation credential routes | Other |
 | [#9257](https://github.com/openova-io/openova/issues/9257) | BSS-101 Package offer, the default offer, and the controller's table built from  | Other |
 | [#9258](https://github.com/openova-io/openova/issues/9258) | SEC-221 Roll-out: platform/keycloak | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9595](https://github.com/openova-io/openova/issues/9595) | NET-163 Allow rules and enforcement, ring 2 (platform services) | Other |
 | [#9596](https://github.com/openova-io/openova/issues/9596) | SEC-300 Dynamic database users for one first-party service | Other |
 | [#9598](https://github.com/openova-io/openova/issues/9598) | INF-175 Browser specifications for the machine pages; check INF-G12 | Other |
+| [#9603](https://github.com/openova-io/openova/issues/9603) | CTL-374 Second-rank polls: networking page | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-04T01:36 | [#9605](https://github.com/openova-io/openova/pull/9605) | #7087 | docs(ledger): plan update |
+| 2026-12-04T01:31 | [#9602](https://github.com/openova-io/openova/pull/9602) | #7087 | docs(ledger): plan update |
 | 2026-12-04T01:12 | [#9597](https://github.com/openova-io/openova/pull/9597) | #7087 | docs(ledger): plan update |
 | 2026-12-04T01:08 | [#9594](https://github.com/openova-io/openova/pull/9594) | #7087 | docs(ledger): plan update |
 | 2026-12-04T00:22 | [#9593](https://github.com/openova-io/openova/pull/9593) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-03T20:02 | [#9556](https://github.com/openova-io/openova/pull/9556) | #7087 | docs(ledger): plan update |
 | 2026-12-03T19:22 | [#9555](https://github.com/openova-io/openova/pull/9555) | #7087 | docs(ledger): plan update |
 | 2026-12-03T20:26 | [#9554](https://github.com/openova-io/openova/pull/9554) | #9475 | fix(kit): the platform release installs beside the Git serve |
-| 2026-12-03T20:04 | [#9553](https://github.com/openova-io/openova/pull/9553) | #9552 | refactor(charts): remove lookup from the platform Applicatio |
-| 2026-12-03T18:38 | [#9551](https://github.com/openova-io/openova/pull/9551) | #7087 | docs(ledger): plan update |
 
 ---
 
