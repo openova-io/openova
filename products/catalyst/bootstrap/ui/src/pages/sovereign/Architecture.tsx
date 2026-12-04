@@ -11,7 +11,10 @@
  *
  * The body is delegated to `ArchitectureGraphPage` in the
  * `widgets/architecture-graph` package; this file is the thin adapter
- * over `useCloud()` that ALSO polls the reconciliation set.
+ * over `useCloud()` that ALSO reads the reconciliation set, once, and
+ * again only when the state stream or a jobs hint changes a reconciler
+ * the graph shows (CTL-376, src/lib/liveCloud.ts reduceReconcilers and
+ * isReconcileLeafHint).
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md:
  *   #1 (waterfall) — every UI affordance ships in this first cut.
@@ -19,15 +22,11 @@
  *      or the type/edge palette in widgets/architecture-graph/types.ts.
  */
 
-import { useQuery } from '@tanstack/react-query'
 import { ArchitectureGraphPage, type K8sSnapshot } from '@/widgets/architecture-graph'
 import { fetchReconciliationDAG, type ReconciliationDAG } from '@/lib/reconciliation.api'
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import { RECONCILER_GRAPH_KINDS, isReconcileLeafHint, reduceReconcilers } from '@/lib/liveCloud'
 import { useCloud } from './CloudPage'
-
-/** Live poll cadence for the reconciler set — a reconcile loop is
- *  continuous; a few seconds keeps the unified graph fresh through
- *  convergence without hammering the API. */
-const RECON_POLL_MS = 4_000
 
 export function Architecture() {
   const {
@@ -44,13 +43,16 @@ export function Architecture() {
   // declarative non-Flux reconcilers (cert-manager / CNPG /
   // External-Secrets / Catalyst CRs). The same fetch the deleted
   // /reconciliation page used; here it feeds the unified canvas.
-  const reconQuery = useQuery<ReconciliationDAG>({
+  const reconQuery = useLiveQuery<ReconciliationDAG>({
     queryKey: ['reconciliation-dag', deploymentId],
     queryFn: () => fetchReconciliationDAG(deploymentId),
     enabled: !!deploymentId,
-    refetchInterval: RECON_POLL_MS,
-    staleTime: RECON_POLL_MS,
-    placeholderData: (prev) => prev,
+    sovereignId: deploymentId,
+    kinds: RECONCILER_GRAPH_KINDS,
+    reduce: reduceReconcilers,
+    jobsDeploymentId: deploymentId,
+    jobsHint: isReconcileLeafHint,
+    keepPrevious: true,
   })
 
   return (

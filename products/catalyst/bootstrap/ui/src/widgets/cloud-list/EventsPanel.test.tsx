@@ -3,11 +3,17 @@
  * events with regarding-object filter.
  */
 
-import { describe, it, expect, afterEach } from 'vitest'
-import { render, screen, cleanup } from '@testing-library/react'
+import { describe, it, expect, afterEach, vi } from 'vitest'
+import { render as renderBare, screen, cleanup } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
 import { EventsPanel } from './EventsPanel'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
+
+// The panel reads through useLiveQuery (CTL-376), so it renders inside a
+// QueryClient, as in the app; the session scope is not what these tests read.
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }) }))
+const render = (ui: React.ReactElement) => renderBare(<QueryClientProvider client={new QueryClient()}>{ui}</QueryClientProvider>)
 
 afterEach(() => cleanup())
 

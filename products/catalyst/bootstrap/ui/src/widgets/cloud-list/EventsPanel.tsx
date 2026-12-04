@@ -8,13 +8,18 @@
  * .name` match the focused resource.
  *
  * Per docs/INVIOLABLE-PRINCIPLES.md:
- *   #3 (event-driven) — no polling; the SSE delta drives re-render.
+ *   #3 (event-driven) — no polling: the apiserver-direct list is read once
+ *      and again when the state stream changes the focused resource
+ *      (CTL-376, src/lib/liveCloud.ts reduceObjectOf); a kind the stream
+ *      does not carry is read every 60 seconds by the hook.
  *   #4 (never hardcode) — colour palette is exported constants.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo } from 'react'
 
 import { API_BASE } from '@/shared/config/urls'
+import { useLiveQuery } from '@/lib/useLiveQuery'
+import { reduceObjectOf, streamKindOf } from '@/lib/liveCloud'
 import type { K8sObject } from '@/widgets/architecture-graph/useK8sCacheStream'
 
 // Palette is intentionally module-private to keep this file
@@ -113,59 +118,41 @@ function normalizeEvent(ev: K8sObject): NormalizedEvent {
   }
 }
 
+async function fetchEventsFor(deploymentId: string, kind: string, ns: string, name: string): Promise<ApiserverEvent[]> {
+  const nsSeg = ns !== '' ? encodeURIComponent(ns) : '_'
+  const url = `${API_BASE}/v1/sovereigns/${encodeURIComponent(deploymentId)}/k8s/events-for/${encodeURIComponent(kind)}/${nsSeg}/${encodeURIComponent(name)}?limit=200`
+  const r = await fetch(url)
+  if (!r.ok) throw new Error(`HTTP ${r.status}`)
+  const j = await r.json()
+  return Array.isArray(j.events) ? j.events : []
+}
+
 export function EventsPanel({ allEvents, ns, name, kindCanonical, deploymentId, isLoading }: EventsPanelProps) {
   // G89 #2636: apiserver-direct events fetch (TBD-V50 forbids caching
-  // events as a k8scache kind — they're unbounded). Refetch every 15s
-  // for soft live-updates; the SSE-derived `allEvents` is kept as a
-  // fallback for tests/legacy paths but is empty in practice.
-  const [apiEvents, setApiEvents] = useState<ApiserverEvent[]>([])
-  const [fetching, setFetching] = useState<boolean>(!!deploymentId)
-  const [fetchErr, setFetchErr] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!deploymentId || !name || !kindCanonical) {
-      setFetching(false)
-      return
-    }
-    let aborted = false
-    const ac = new AbortController()
-    const nsSeg = ns && ns !== '' ? encodeURIComponent(ns) : '_'
-    const url = `${API_BASE}/v1/sovereigns/${encodeURIComponent(deploymentId)}/k8s/events-for/${encodeURIComponent(kindCanonical)}/${nsSeg}/${encodeURIComponent(name)}?limit=200`
-    const tick = async () => {
-      try {
-        const r = await fetch(url, { signal: ac.signal })
-        if (!r.ok) {
-          if (!aborted) {
-            setFetchErr(`HTTP ${r.status}`)
-            setFetching(false)
-          }
-          return
-        }
-        const j = await r.json()
-        if (!aborted) {
-          setApiEvents(Array.isArray(j.events) ? j.events : [])
-          setFetchErr(null)
-          setFetching(false)
-        }
-      } catch (e) {
-        if (!aborted) {
-          setFetchErr(String(e))
-          setFetching(false)
-        }
-      }
-    }
-    tick()
-    const interval = setInterval(tick, 15_000)
-    return () => {
-      aborted = true
-      ac.abort()
-      clearInterval(interval)
-    }
-  }, [deploymentId, kindCanonical, ns, name])
+  // events as a k8scache kind — they're unbounded). Read again when the
+  // focused resource changes on the state stream; the SSE-derived
+  // `allEvents` is kept as a fallback for tests/legacy paths but is empty
+  // in practice.
+  const streamKind = kindCanonical.toLowerCase()
+  const q = useLiveQuery<ApiserverEvent[]>({
+    queryKey: ['events-for', deploymentId ?? '', kindCanonical, ns ?? '', name],
+    queryFn: () => fetchEventsFor(deploymentId ?? '', kindCanonical, ns ?? '', name),
+    enabled: !!deploymentId && !!name && !!kindCanonical,
+    // A kind the stream does not carry is never asked of it: no Sovereign,
+    // so the hook reads on its 60-second fallback.
+    sovereignId: streamKindOf(streamKind) ? deploymentId ?? '' : '',
+    kinds: [streamKind],
+    reduce: reduceObjectOf(streamKind, ns ?? '', name),
+    keepPrevious: true,
+    retry: false,
+  })
+  const apiEvents = q.data
+  const fetching = q.isLoading
+  const fetchErr = q.error ? q.error.message : null
 
   const events = useMemo<NormalizedEvent[]>(() => {
     // Prefer the apiserver-direct list when present.
-    if (apiEvents.length > 0) {
+    if (apiEvents && apiEvents.length > 0) {
       const norm = apiEvents.map(normalizeApiserverEvent)
       norm.sort((a, b) => b.timestamp.localeCompare(a.timestamp))
       return norm

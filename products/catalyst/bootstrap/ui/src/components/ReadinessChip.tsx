@@ -24,16 +24,24 @@
  * told an operation is running (DECISION: banner + toggle, never an
  * auto-flip-back — founder-agreed).
  *
- * Self-contained data: the chip polls GET /api/v1/deployments/{id} on a
- * short interval (independent of the SSE machinery in useDeploymentEvents,
- * which closes once status flips ready) so it stays fresh THROUGH a
- * post-ready cutover. Per docs/INVIOLABLE-PRINCIPLES.md #4 the poll URL is
- * built from API_BASE, never inlined.
+ * Self-contained data: the chip reads GET /api/v1/deployments/{id}
+ * (independent of the SSE machinery in useDeploymentEvents, which closes
+ * once status flips ready) and reads it again on a hint of a job that
+ * changed and on a HelmRelease event (and once more after the server's
+ * 30-second census window), so it stays fresh THROUGH a post-ready
+ * cutover without a clock (CTL-376, src/lib/liveCloud.ts reduceReadiness,
+ * censusFollowUpMs and isReadinessHint). While the deployment provisions
+ * the hook reads it every 60 seconds as well. Per
+ * docs/INVIOLABLE-PRINCIPLES.md #4 the URL is built from API_BASE, never
+ * inlined.
  */
 
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useRef } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { API_BASE } from '@/shared/config/urls'
+import { useLiveQuery, type K8sStreamEvent } from '@/lib/useLiveQuery'
+import { READINESS_KINDS, censusFollowUpMs, isReadinessHint, reduceReadiness } from '@/lib/liveCloud'
 
 /** The four chip states, in render-precedence order (see deriveChipState). */
 export type ChipState = 'converging' | 'operation' | 'degraded' | 'ready'
@@ -53,6 +61,8 @@ export interface ReadinessSnapshot {
   status?: string
   secondaryDegraded?: boolean
   operationInProgress?: boolean
+  /** Where the server took the census of secondaryDegraded from (live-watchers, live-list, phase1-snapshot). */
+  regionCensusSource?: string
 }
 
 /**
@@ -123,22 +133,17 @@ const CHIP_TONE: Record<ChipState, ChipTone> = {
   },
 }
 
-/** Poll cadence for the chip's own status query (ms). Short enough that a
- *  cutover start/finish is reflected promptly, long enough not to hammer
- *  the API. */
-const CHIP_POLL_MS = 5_000
-
 export interface ReadinessChipProps {
-  /** Resolved deployment id — drives both the poll and the Dashboard link. */
+  /** Resolved deployment id — drives both the read and the Dashboard link. */
   deploymentId: string
-  /** Test seam — synthetic snapshot bypassing the live poll. */
+  /** Test seam — synthetic snapshot bypassing the live read. */
   snapshotOverride?: ReadinessSnapshot | null
-  /** Test seam — disable the network poll (jsdom). */
+  /** Test seam — disable the network read (jsdom). */
   disablePoll?: boolean
 }
 
 /**
- * useReadinessSnapshot polls GET /deployments/{id} and returns the
+ * useReadinessSnapshot reads GET /deployments/{id} and returns the
  * status projection the chip reads. Kept tiny + independent of
  * useDeploymentEvents so the chip stays live after the SSE stream closes.
  */
@@ -146,8 +151,28 @@ function useReadinessSnapshot(
   deploymentId: string,
   enabled: boolean,
 ): ReadinessSnapshot | null {
-  const q = useQuery<ReadinessSnapshot | null>({
-    queryKey: ['readiness-chip', deploymentId],
+  const queryKey = ['readiness-chip', deploymentId]
+  const qc = useQueryClient()
+  // The state stream is opened once the chip holds an answer of a
+  // deployment that is not provisioning. While it provisions (or before the
+  // first answer, or after a refused read) the status decides the chip and
+  // no event announces the end of Phase 1: no state stream, so the hook
+  // reads it every 60 seconds besides on the jobs hints.
+  const held = qc.getQueryData<ReadinessSnapshot | null>(queryKey)
+  const streamed = held != null && !IN_FLIGHT_STATUSES.has((held.status ?? '').trim().toLowerCase())
+  // A read that a HelmRelease event started may be answered with a census
+  // the server held from before the event (liveCloud.ts censusFollowUpMs):
+  // its answer reads once more after the server's census window, and the
+  // read of a newer event moves that read later.
+  const eventRead = useRef(false)
+  const followUp = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const reduce = (current: ReadinessSnapshot | null | undefined, ev: K8sStreamEvent) => {
+    const next = reduceReadiness(current, ev)
+    if (next === undefined) eventRead.current = true
+    return next
+  }
+  const q = useLiveQuery<ReadinessSnapshot | null>({
+    queryKey,
     queryFn: async () => {
       const res = await fetch(
         `${API_BASE}/v1/deployments/${encodeURIComponent(deploymentId)}`,
@@ -157,10 +182,23 @@ function useReadinessSnapshot(
       return (await res.json()) as ReadinessSnapshot
     },
     enabled: enabled && !!deploymentId,
-    refetchInterval: CHIP_POLL_MS,
-    staleTime: CHIP_POLL_MS,
-    placeholderData: (prev) => prev,
+    sovereignId: streamed ? deploymentId : '',
+    kinds: READINESS_KINDS,
+    reduce,
+    jobsDeploymentId: deploymentId,
+    jobsHint: isReadinessHint,
+    keepPrevious: true,
   })
+  const { isFetching, dataUpdatedAt, errorUpdatedAt, data } = q
+  useEffect(() => {
+    if (isFetching || !eventRead.current) return
+    eventRead.current = false
+    clearTimeout(followUp.current)
+    const ms = censusFollowUpMs(data)
+    followUp.current =
+      ms > 0 ? setTimeout(() => void qc.invalidateQueries({ queryKey: ['readiness-chip', deploymentId], exact: true }), ms) : undefined
+  }, [isFetching, dataUpdatedAt, errorUpdatedAt, data, qc, deploymentId])
+  useEffect(() => () => clearTimeout(followUp.current), [])
   return q.data ?? null
 }
 
