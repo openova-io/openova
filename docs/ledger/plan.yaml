@@ -13364,7 +13364,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: infrastructure-facts, sovereign-base-inputs and observe-only Workspace sovereign-base committed; step ownership-pivot in the chain; check SOV.04
+  delivers: infrastructure-facts, sovereign-base-inputs and observe-only Workspace sovereign-base committed; step ownership-pivot in the chain; check SOV.04. The step, as sovereign-ops, writes the hand-over inputs once at the store path that SEC-197 reads (openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1).
 - id: SOV-430
   title: 'Parent side of the release: release token, purge, custody scan and report'
   area: SOV
@@ -16649,10 +16649,12 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-196, CLD-171]
-  after: [FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SOV-330, SOV-342, SEC-060, SEC-096, SEC-153, SEC-154, SEC-181, SEC-213, SEC-221, SEC-223, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-253, SEC-290, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, CTL-130]
+  after: [FND-011, FND-183, FND-184, SOV-143, SOV-310, SOV-322, SOV-323, SOV-330, SOV-342, SEC-010, SEC-060, SEC-096, SEC-153, SEC-154, SEC-163, SEC-180, SEC-181, SEC-192, SEC-200, SEC-213, SEC-221, SEC-223, SEC-225, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-249, SEC-250, SEC-253, SEC-254, SEC-259, SEC-290, SEC-310, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, SVC-040, SVC-041, SVC-070, SVC-136, SVC-139, SVC-270, CTL-126, CTL-130, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - clusters/_template/infrastructure/base/**
   - scripts/secret-guard-baselines/secret-object-register.yaml
+  - platform/openbao/chart/templates/_config.tpl
+  - platform/openbao/chart/tests/**
   resources: []
   flips: []
   implements: []
@@ -16666,7 +16668,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: 'The ExternalSecret that fills Secret catalyst-infra/sovereign-base-secret-inputs, in clusters/_template/infrastructure/base/, with its class K register entry. legacyKeyMap does not grow: the key lives under the prefix the key-scope rule admits for that namespace; the ticket names the exact path and its writer.'
+  delivers: 'The ExternalSecret that fills Secret catalyst-infra/sovereign-base-secret-inputs, in clusters/_template/infrastructure/base/, with its class K register entry. legacyKeyMap does not grow: the key lives under the prefix the key-scope rule admits for that namespace; the path is openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1, and the policy sovereign-ops may create, update and read exactly that path and nothing beside it. The writer is the ownership-pivot step of SOV-420; until it has written, the ExternalSecret is not ready and no Secret exists.'
 - id: SEC-198
   title: Remove the transitional cloud-credential Secrets
   area: SEC
