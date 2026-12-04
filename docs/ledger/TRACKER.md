@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-04T15:15:05Z` |
+| Last refreshed | `2026-12-04T15:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -315,6 +315,7 @@ flowchart LR
 | 2026-12-04T13:09 | [#9665](https://github.com/openova-io/openova/pull/9665) | #7087 | docs(ledger): plan update |
 | 2026-12-04T13:01 | [#9664](https://github.com/openova-io/openova/pull/9664) | #7087 | docs(ledger): plan update |
 | 2026-12-04T12:55 | [#9661](https://github.com/openova-io/openova/pull/9661) | #7087 | docs(ledger): plan update |
+| 2026-12-04T15:20 | [#9659](https://github.com/openova-io/openova/pull/9659) | fix(test): the hand-over scenario's pruned kit holds no file |  |
 | 2026-12-04T12:09 | [#9657](https://github.com/openova-io/openova/pull/9657) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:59 | [#9656](https://github.com/openova-io/openova/pull/9656) | #7087 | docs(ledger): plan update |
 | 2026-12-04T11:48 | [#9654](https://github.com/openova-io/openova/pull/9654) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T06:29 | [#9627](https://github.com/openova-io/openova/pull/9627) | #7087 | docs(ledger): plan update |
 | 2026-12-04T07:13 | [#9626](https://github.com/openova-io/openova/pull/9626) | #9620 | refactor(console): the application detail page and its tabs  |
 | 2026-12-04T06:01 | [#9625](https://github.com/openova-io/openova/pull/9625) | #7087 | docs(ledger): plan update |
-| 2026-12-04T05:56 | [#9623](https://github.com/openova-io/openova/pull/9623) | #7087 | docs(ledger): plan update |
 
 ---
 
