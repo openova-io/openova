@@ -226,8 +226,12 @@ if [ -s "$run/host-workflows.txt" ] && [ -f "$hold" ] && ! grep -q -x -F "$pr" "
     done
   done < "$run/host-workflows.txt"
   log "installs held: $(tr '\n' ' ' < "$run/host-workflows.txt")"
+  cp "$run/host-workflows.txt" "$run/held.txt"
   : > "$run/host-workflows.txt"
 fi
+# The jobs this run judges: its selection without the held installs (ownci results -check).
+touch "$run/held.txt"
+awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") == 0' "$run/selection.tsv" > "$run/selection-ran.tsv"
 
 (
   n=0
@@ -282,4 +286,4 @@ ownci gate -repo "$REPO" -sha "$head_sha" -exclude "$excl" || log "ci-gate could
 log "results (workflow, context, state, seconds, log):"
 # The latest try of each job (ownci results): a line of an earlier try is history.
 ownci results -file "$run/results.tsv" || true
-if ! ownci results -file "$run/results.tsv" -check > /dev/null 2>&1; then exit 1; fi
+if ! ownci results -file "$run/results.tsv" -select "$run/selection-ran.tsv" -check > /dev/null 2>&1; then exit 1; fi

@@ -333,7 +333,7 @@ while [ -s "$chain" ]; do
     done
     main_before="$(git -C "$CI/repo.git" rev-parse refs/heads/main)"
     # The latest try of each job decides (ownci results): a line of an earlier try is history.
-    if [ "$rc" -ne 0 ] || ! ownci results -file "$run/results.tsv" -workflow "$wf" -check > /dev/null 2>&1; then
+    if [ "$rc" -ne 0 ] || ! ownci results -file "$run/results.tsv" -workflow "$wf" -select "$run/selection.tsv" -check > /dev/null 2>&1; then
       failed="$wf ($event of $sha), run $run"
       break 2
     fi

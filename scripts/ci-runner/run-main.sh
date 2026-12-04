@@ -44,10 +44,10 @@ jq -n --slurpfile pr "$run/pr.json" --slurpfile repo "$run/repo.json" --arg sha 
   pull_request: ($pr[0] | .head.sha = $sha | .base.sha = $sha | .head.ref = "main" | .base.ref = "main"),
   repository: $repo[0], organization: {login: $repo[0].owner.login}, sender: $pr[0].user}' > "$run/event.json"
 ownci select -repo "$run/src" -changed "$run/changed.txt" -base-ref main -action synchronize \
-  -host-jobs "$here/host-jobs.txt" -all > "$run/selection-all.tsv"
+  -host-jobs "$here/host-jobs.txt" -any-paths "$(printf '%s,' "$@")" -all > "$run/selection-all.tsv"
 : > "$run/selection.tsv"
 for wf in "$@"; do
-  # Every named workflow runs: its jobs as the selection lists them, or all its jobs.
+  # Every named workflow runs: ownci select applies no path filter to it (-any-paths).
   awk -F'\t' -v wf="$wf" '$2 == wf && $1 == "run"' "$run/selection-all.tsv" >> "$run/selection.tsv"
 done
 echo "run-main: main at $sha; $(wc -l < "$run/selection.tsv") jobs of $# workflows; run folder $run"

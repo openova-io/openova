@@ -18,6 +18,7 @@ type result struct {
 	Seconds                  int
 	Log                      string
 	Try                      int
+	Job                      string // the job's id; "" in a line written before ids were written
 }
 
 // latestResults is the one reader of results.tsv (run-pr.sh, run-push.sh, run-main.sh and ownci
@@ -49,6 +50,9 @@ func latestResults(path string) ([]result, error) {
 		}
 		if len(f) > 5 {
 			r.Try, _ = strconv.Atoi(f[5])
+		}
+		if len(f) > 6 {
+			r.Job = f[6]
 		}
 		if t, ok := latest[r.Workflow]; !ok || r.Try > t {
 			latest[r.Workflow] = r.Try
@@ -96,6 +100,7 @@ func runResults(args []string) error {
 	file := fl.String("file", "", "results.tsv of the run")
 	wf := fl.String("workflow", "", "only the jobs of this workflow file")
 	check := fl.Bool("check", false, "exit 1 when a job of the latest try did not pass")
+	selPath := fl.String("select", "", "with -check: the run's selection; a selected job with no line of its workflow's latest try did not pass")
 	if err := fl.Parse(args); err != nil {
 		return err
 	}
@@ -111,8 +116,18 @@ func runResults(args []string) error {
 		if *wf != "" && r.Workflow != *wf {
 			continue
 		}
-		fmt.Printf("%s\t%s\t%s\t%d\t%s\t%d\n", r.Workflow, r.Context, r.State, r.Seconds, r.Log, r.Try)
+		fmt.Printf("%s\t%s\t%s\t%d\t%s\t%d\t%s\n", r.Workflow, r.Context, r.State, r.Seconds, r.Log, r.Try, r.Job)
 		if !passed(r.State) {
+			bad++
+		}
+	}
+	if *check && *selPath != "" {
+		all, err := readSelection(*selPath)
+		if err != nil {
+			return err
+		}
+		for _, j := range unjudged(all, rs, *wf) {
+			fmt.Printf("%s\t%s\tpending\t0\t-\t-\n", j.File, j.Name)
 			bad++
 		}
 	}
@@ -120,4 +135,45 @@ func runResults(args []string) error {
 		return fmt.Errorf("%d job(s) of the latest try did not pass", bad)
 	}
 	return nil
+}
+
+// unjudged lists the selected jobs (of workflow wf, or of all) that have no line among the
+// latest results: a workflow whose only try died before it judged them has no line of them at
+// all, and results alone cannot know them. A job's lines are those that name its id (every
+// combination of a matrix, whatever gives the matrix: keys or an expression); a line written
+// before ids were written counts for the job whose name it is, or begins with "<name> (" (a
+// combination) or with the name's text before its first expression.
+func unjudged(all []selJob, rs []result, wf string) []selJob {
+	var out []selJob
+	for _, j := range all {
+		if wf != "" && j.File != wf {
+			continue
+		}
+		prefix := j.Name
+		if i := strings.Index(prefix, "${{"); i >= 0 {
+			prefix = prefix[:i]
+		}
+		found := false
+		for _, r := range rs {
+			if r.Workflow != j.File {
+				continue
+			}
+			if r.Job != "" {
+				if r.Job == j.ID {
+					found = true
+					break
+				}
+				continue
+			}
+			if r.Context == j.Name || strings.HasPrefix(r.Context, j.Name+" (") ||
+				(prefix != j.Name && prefix != "" && strings.HasPrefix(r.Context, prefix)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			out = append(out, j)
+		}
+	}
+	return out
 }

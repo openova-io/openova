@@ -1,0 +1,3 @@
+run	blueprint-release.yaml	detect	light	detect	-	-	paths: platform/cnpg-pair/chart/templates/application-cr.yaml; asks to write actions,contents,id-token,packages
+run	blueprint-release.yaml	build	light	build	-	detect	paths: platform/cnpg-pair/chart/templates/application-cr.yaml; asks to write actions,contents,id-token,packages
+run	blueprint-release.yaml	umbrella-follow	light	Umbrella follows a catalogue move (FND-018)	-	detect,build	paths: platform/cnpg-pair/chart/templates/application-cr.yaml; asks to write actions,contents,id-token,packages; job asks to write actions,contents
