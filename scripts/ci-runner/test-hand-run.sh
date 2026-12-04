@@ -156,6 +156,7 @@ EOF
   git -C "$1" -c init.defaultBranch=main init -q
   git -C "$1" -c user.name=x -c user.email=x@x add -A
   git -C "$1" -c user.name=x -c user.email=x@x commit -q -m fixture
+  git -C "$1" update-ref refs/remotes/origin/main HEAD
   git -C "$1" checkout -q -B fix/hand
 }
 # shellcheck source=dispatch.sh
@@ -207,6 +208,9 @@ grep -q 'password: ${{ secrets.GITHUB_TOKEN }}' "$run/variants/hand.yaml" 2> /de
 [ ! -e "$T/ci/7" ] || fail "A: the timer's folder of the head was made"
 grep -q "^ownci note=\[started by hand\] queue " "$T/calls" || fail "A: the pending statuses of the start do not say started by hand"
 grep -q "^ownci note=\[started by hand\] watch " "$T/calls" || fail "A: the statuses of the jobs do not say started by hand"
+grep -q -F "ownci note=[started by hand] select -repo $run/pr-merge -changed $run/pr-changed.txt " "$T/calls" ||
+  fail "A: the head's pull_request selection was not made on the head merged into main ($run/pr-merge): $(grep ' select ' "$T/calls")"
+[ ! -e "$run/pr-merge" ] || fail "A: the merge's tree $run/pr-merge stays"
 g="ownci note=[] gate -repo o/r -sha $sha -exclude conformance-local -hand $run/hand.tsv -expect $run/selection-pr.tsv"
 [ "$(grep -c -x -F "$g" "$T/calls")" = 2 ] || fail "A: ci-gate was not posted twice as '$g': $(grep ' gate ' "$T/calls")"
 awk -v g="$g" '$0 == "act 2" {a = 1} a && $0 == g {f = 1} END {exit !f}' "$T/calls" || fail "A: ci-gate was not posted after act ended"

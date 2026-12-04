@@ -229,7 +229,9 @@ OWNCI_DISPATCH=conformance-local.yaml OWNCI_DISPATCH_JOB=handover-hermetic \
   name whose description starts with "started by hand". `ci-gate` is posted again when the start
   begins (pending while it runs) and when it ends, from every status of the head, the start's
   result among them, the worst winning, and from every context of the head's pull_request
-  selection (`dispatch_gate`: `ownci gate -expect selection-pr.tsv`): a context the pull
+  selection, made on the head merged into its base's head as the timer's run makes it
+  (`hand_scope`; `dispatch_gate`: `ownci gate -expect selection-pr.tsv`; a matrix job counts by
+  its name as written or the name of one of its combinations): a context the pull
   request's own run has not written yet is not ended, so `ci-gate` reads pending "the pull
   request's own run has not reported yet" and a start by hand never makes it green alone (a head
   the poller never runs keeps that). On `main` no status is written. Logs under

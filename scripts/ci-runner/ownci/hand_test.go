@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -306,9 +307,24 @@ func checkoutWithChecks(t *testing.T) string {
 	return co
 }
 
+// gitIn runs git in dir as the runner's checkout is made, without the configuration of the
+// machine running the test; it gives git's output.
+func gitIn(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // handHarness runs the runner's own shell functions (dispatch.sh) with this package's ownci, the
 // real host-jobs.txt and not-run.txt and a checkout of checkoutWithChecks, against a stand-in for
-// GitHub's statuses.
+// GitHub's statuses. The checkout (co) is a git repository as run-pr.sh makes it for a start by
+// hand: the head on its branch fix/x, its base's head as origin/main (the same commit, unless a
+// test moves main on).
 type handHarness struct {
 	t     *testing.T
 	gh    *fakeGitHub
@@ -316,12 +332,17 @@ type handHarness struct {
 	token string
 	self  string
 	here  string
+	co    string
 	env   []string
 }
 
 func newHandHarness(t *testing.T) *handHarness {
 	t.Helper()
-	h := &handHarness{t: t, gh: &fakeGitHub{posts: map[string][]commitStatus{}}}
+	h := &handHarness{t: t, gh: &fakeGitHub{posts: map[string][]commitStatus{}}, co: checkoutWithChecks(t)}
+	gitIn(t, h.co, "init", "-q", "-b", "fix/x")
+	gitIn(t, h.co, "add", "-A")
+	gitIn(t, h.co, "commit", "-q", "-m", "the head")
+	gitIn(t, h.co, "update-ref", "refs/remotes/origin/main", "HEAD")
 	srv := httptest.NewServer(h.gh)
 	t.Cleanup(srv.Close)
 	h.url = srv.URL
@@ -337,7 +358,8 @@ func newHandHarness(t *testing.T) *handHarness {
 		t.Fatal(err)
 	}
 	h.env = append(os.Environ(), "OWNCI_TEST_BIN="+h.self, "OWNCI_TEST_TOKEN="+h.token, "OWNCI_API_URL="+h.url,
-		"here="+h.here, "REPO=o/r", "CO="+checkoutWithChecks(t), "KUBECONFIG=/dev/null", "OWNCI_STATUS_NOTE=")
+		"here="+h.here, "REPO=o/r", "CO="+h.co, "KUBECONFIG=/dev/null", "OWNCI_STATUS_NOTE=",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	return h
 }
 
@@ -653,6 +675,163 @@ func TestTheGateOfAStartByHandCountsThePullRequestsSelection(t *testing.T) {
 	}
 }
 
+// A matrix job of the head's pull_request selection counts by the statuses its run writes
+// (fourth review of pull request 9663, finding 1): the name of a combination (contextName: the
+// matrix expressions filled in, or the name and the values in brackets), or its name as written
+// when it never ran; a status whose name only begins like it does not count. The case of the
+// review: a change of conformance-local.yaml, a path of handover-hermetic, also selects a
+// workflow of every workflow change whose job is a matrix (test-ungated-trees.yaml, go-modules):
+// once the timer's run has reported and the start by hand is green, ci-gate is green.
+func TestTheGateOfAStartByHandCountsAMatrixJobByItsCombinations(t *testing.T) {
+	h := newHandHarness(t)
+	wf := "name: matrix\non:\n  pull_request:\n    paths:\n      - '.github/workflows/**'\njobs:\n" +
+		"  go-modules:\n    name: go test — ${{ matrix.module }}\n    strategy:\n      matrix:\n        module: [core/a, core/b]\n" +
+		"    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n" +
+		"  build:\n    strategy:\n      matrix:\n        os: [linux]\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n"
+	if err := os.WriteFile(filepath.Join(h.co, ".github", "workflows", "matrix.yaml"), []byte(wf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, h.co, "add", "-A")
+	gitIn(t, h.co, "commit", "-q", "-m", "a workflow of matrix jobs")
+	gitIn(t, h.co, "update-ref", "refs/remotes/origin/main", "HEAD")
+	changed := ".github/workflows/conformance-local.yaml"
+	for _, c := range []struct {
+		name, sha string
+		ctxs      []string
+		want      string
+		names     []string
+	}{
+		{"every combination green", "m1m1", []string{"go test — core/a", "go test — core/b", "build (linux)"}, "success: ", nil},
+		{"no status of the matrix jobs", "m2m2", nil, "pending: " + notReported, []string{"go test — ${{ matrix.module }} (no status)", "build (no status)"}},
+		{"the matrix jobs never ran (their names as written)", "m3m3", []string{"go test — ${{ matrix.module }}", "build"}, "success: ", nil},
+		{"names that only begin like theirs", "m4m4", []string{"go test", "builder (linux)", "build (linux"}, "pending: " + notReported, []string{"go test — ${{ matrix.module }} (no status)", "build (no status)"}},
+	} {
+		run := h.handRun(c.sha, changed)
+		if c.sha == "m1m1" {
+			b, _ := fs.ReadFile(os.DirFS(run), "selection-pr.tsv")
+			for _, l := range []string{"run\tmatrix.yaml\tgo-modules\tlight\tgo test — ${{ matrix.module }}\tmodule\t", "run\tmatrix.yaml\tbuild\tlight\tbuild\tos\t", "\thandover-hermetic\t"} {
+				if !strings.Contains(string(b), l) {
+					t.Fatalf("the head's pull_request selection has no line %q:\n%s", l, b)
+				}
+			}
+		}
+		h.green(c.sha)
+		for _, ctx := range c.ctxs {
+			h.gh.post(c.sha, commitStatus{Context: ctx, State: "success", Description: "success in 1m"})
+		}
+		h.hand(c.sha, run, "success", "success in 40m")
+		got := h.gh.status(c.sha, "ci-gate")
+		if !strings.HasPrefix(got, c.want) {
+			t.Errorf("%s: ci-gate %q, want %q...", c.name, got, c.want)
+		}
+		for _, n := range c.names {
+			if !strings.Contains(got, n) {
+				t.Errorf("%s: ci-gate %q does not name %q", c.name, got, n)
+			}
+		}
+	}
+}
+
+// combinationOf, the rule itself: the matrix expressions of a name stand for any text, the rest
+// of the name for itself; a name without one stands for the name and the values in brackets.
+func TestTheNameOfACombinationOfAMatrixJob(t *testing.T) {
+	for _, c := range []struct {
+		name, ctx string
+		want      bool
+	}{
+		{"go test — ${{ matrix.module }}", "go test — core/services/auth", true},
+		{"go test — ${{matrix.module}} on ${{ matrix.os }}", "go test — a on linux", true},
+		{"chart/tests/*.sh — ${{ matrix.path }}", "chart/tests/*.sh — platform/x", true},
+		{"chart/tests/*.sh — ${{ matrix.path }}", "chart/tests/a.sh — platform/x", false},
+		{"x.y ${{ matrix.a }}", "xzy 1", false},
+		{"go test — ${{ matrix.module }}", "go test", false},
+		{"go test — ${{ matrix.module }}", "lint", false},
+		{"build", "build (linux, 1.26)", true},
+		{"build", "builder (linux)", false},
+		{"build", "build (linux", false},
+		{"build", "build", false},
+	} {
+		if got := combinationOf(c.name, c.ctx); got != c.want {
+			t.Errorf("combinationOf(%q, %q) = %v, want %v", c.name, c.ctx, got, c.want)
+		}
+	}
+}
+
+// The selection a start by hand's ci-gate counts is the one the timer's run of the head makes, on
+// the head merged into its base's head (fourth review of pull request 9663, finding 2): on a head
+// behind main, a job main renamed counts by its new name, which the timer's run writes, never by
+// the old one of the head's own tree. The merge's tree is removed again and the head's checkout
+// stays as it was. A head that does not merge has no selection (the timer's run then writes no
+// status): ci-gate stays pending.
+func TestTheSelectionOfAStartByHandIsOfTheHeadMergedIntoItsBase(t *testing.T) {
+	h := newHandHarness(t)
+	checks := filepath.Join(h.co, ".github", "workflows", "checks.yaml")
+	old, err := os.ReadFile(checks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rename := func(to string) {
+		t.Helper()
+		if err := os.WriteFile(checks, []byte(strings.Replace(string(old), "  unit:\n", "  "+to+":\n", 1)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, h.co, "commit", "-q", "-a", "-m", "unit is "+to)
+	}
+	// main moves on: it renames the job unit.
+	gitIn(t, h.co, "checkout", "-q", "--detach")
+	rename("unit-renamed")
+	gitIn(t, h.co, "update-ref", "refs/remotes/origin/main", "HEAD")
+	gitIn(t, h.co, "checkout", "-q", "fix/x")
+	head := gitIn(t, h.co, "rev-parse", "HEAD")
+	clean := func(what, run string) {
+		t.Helper()
+		if _, err := os.Stat(filepath.Join(run, "pr-merge")); !os.IsNotExist(err) {
+			t.Errorf("%s: the merge's tree stays (%v)", what, err)
+		}
+		if got := gitIn(t, h.co, "worktree", "list", "--porcelain"); strings.Count(got, "worktree ") != 1 {
+			t.Errorf("%s: the checkout keeps another worktree:\n%s", what, got)
+		}
+		if got := gitIn(t, h.co, "symbolic-ref", "--short", "HEAD") + " " + gitIn(t, h.co, "rev-parse", "HEAD"); got != "fix/x "+head {
+			t.Errorf("%s: the head's checkout is at %s, want fix/x %s", what, got, head)
+		}
+	}
+	status := func(sha string, ctxs ...string) {
+		for _, c := range ctxs {
+			h.gh.post(sha, commitStatus{Context: c, State: "success", Description: "success in 1m"})
+		}
+		h.gh.post(sha, commitStatus{Context: "conformance-local", State: "success", Description: "skipped: the install is judged on main (ruling 275), not on a pull request"})
+	}
+
+	run := h.handRun("r1r1", "tests/hermetic/handover/handover.sh")
+	b, err := os.ReadFile(filepath.Join(run, "selection-pr.tsv"))
+	if err != nil {
+		t.Fatalf("no selection of the head merged into main: %v", err)
+	}
+	if !strings.Contains(string(b), "\tunit-renamed\t") || strings.Contains(string(b), "\tunit\t") {
+		t.Errorf("the selection is not of the head merged into main (unit-renamed, never unit):\n%s", b)
+	}
+	clean("a head behind main", run)
+	status("r1r1", "lint", "unit-renamed")
+	h.hand("r1r1", run, "success", "success in 40m")
+	if got := h.gh.status("r1r1", "ci-gate"); !strings.HasPrefix(got, "success: ") {
+		t.Errorf("a head behind main whose own run reported (unit-renamed): ci-gate %q, want success", got)
+	}
+
+	// The head renames the same job otherwise: it does not merge into main.
+	rename("unit-head")
+	head = gitIn(t, h.co, "rev-parse", "HEAD")
+	run = h.handRun("r2r2", "tests/hermetic/handover/handover.sh")
+	if _, err := os.Stat(filepath.Join(run, "selection-pr.tsv")); !os.IsNotExist(err) {
+		t.Errorf("a head that does not merge has a selection (%v)", err)
+	}
+	clean("a head that does not merge", run)
+	status("r2r2", "lint", "unit-head", "unit-renamed")
+	h.hand("r2r2", run, "success", "success in 40m")
+	if got := h.gh.status("r2r2", "ci-gate"); !strings.HasPrefix(got, "pending: "+notReported) {
+		t.Errorf("a head that does not merge: ci-gate %q, want pending, %q", got, notReported)
+	}
+}
+
 // end-run.sh ends a start by hand's own run (third review of pull request 9663, finding 4): the
 // statuses of its selection that still read "started by hand: ..." (pending) end as error "ended
 // by hand: <description>", so that a killed start does not read as running for ever; ci-gate is
@@ -751,6 +930,37 @@ func TestEndingARunEndsOnlyItsOwnStatuses(t *testing.T) {
 	if got := gh.status(tsha, "ci-gate"); !strings.HasPrefix(got, "failure: ") {
 		t.Errorf("2. ci-gate after the timer's run was ended: %q, want failure\n%s", got, out)
 	}
+
+	// 3. A start by hand of matrix jobs (fourth review, the nit on end-run.sh): the status of each
+	// combination ends too (contextName: the expressions filled in, or the name and the values in
+	// brackets); another start's status of a job whose name only begins like one of them, or
+	// differs where the name has a character of a shell pattern (*), stays.
+	msha := "efef"
+	mine := []string{"go test — core/a", "go test — core/b", "build (linux)", "chart/tests/*.sh — platform/x"}
+	others := []string{"builder (linux)", "chart/tests/a.sh — platform/x"}
+	for _, c := range append(append([]string{}, mine...), others...) {
+		gh.post(msha, commitStatus{Context: c, State: "pending", Description: "started by hand: running on ci-runner-2"})
+	}
+	out = endRun(msha, func(pid int) {
+		dir := filepath.Join(state, "hand", "9663-"+msha, "run-20261205T000000Z-"+strconv.Itoa(pid))
+		h.handRunIn(dir, msha, "tests/hermetic/handover/handover.sh")
+		sel := "run\tm.yaml\tgo-modules\tlight\tgo test — ${{ matrix.module }}\tmodule\t-\tx\n" +
+			"run\tm.yaml\tbuild\tlight\tbuild\tos\t-\tx\n" +
+			"run\tm.yaml\tchart-tests\tlight\tchart/tests/*.sh — ${{ matrix.path }}\t-\t-\tx\n"
+		if err := os.WriteFile(filepath.Join(dir, "selection.tsv"), []byte(sel), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, c := range mine {
+		if got, want := gh.status(msha, c), "error: ended by hand: timed out on the runner"; got != want {
+			t.Errorf("3. the start by hand's status of the combination %s: %q, want %q\n%s", c, got, want, out)
+		}
+	}
+	for _, c := range others {
+		if got, want := gh.status(msha, c), "pending: started by hand: running on ci-runner-2"; got != want {
+			t.Errorf("3. another start's status %s: %q, want it as it was %q", c, got, want)
+		}
+	}
 }
 
 // The runner's tests run on every pull request that changes what they read (third review of
@@ -758,7 +968,9 @@ func TestEndingARunEndsOnlyItsOwnStatuses(t *testing.T) {
 // (../dispatch.sh, ../end-run.sh, ../host-jobs.txt, ../test-reads.txt) and the files of
 // test-reads.txt, and the deploy runs them; the runner's shell tests (test-*.sh) run nowhere else.
 // test-ungated-trees.yaml starts both: its pull_request and push paths match every one of those
-// files, and a step names every test-*.sh of the runner's folder.
+// files, and a step in the runner's folder runs every test-*.sh of it: its loop `for t in <tests>;
+// do` runs each with `if sh "./$t"; then` (fourth review, the nit on this test: a name written
+// anywhere in a step, an echo of it, ran nothing).
 func TestTheRunnersTestsRunWhenTheirInputsChange(t *testing.T) {
 	raw, err := yqJSON(repoFile(t, ".github/workflows/test-ungated-trees.yaml"))
 	if err != nil {
@@ -776,6 +988,7 @@ func TestTheRunnersTestsRunWhenTheirInputsChange(t *testing.T) {
 		Jobs map[string]struct {
 			Steps []struct {
 				Run string `json:"run"`
+				Dir string `json:"working-directory"`
 			} `json:"steps"`
 		} `json:"jobs"`
 	}
@@ -816,15 +1029,22 @@ func TestTheRunnersTestsRunWhenTheirInputsChange(t *testing.T) {
 	if err != nil || len(tests) == 0 {
 		t.Fatalf("no shell test of the runner: %v", err)
 	}
-	var runs strings.Builder
+	loop := regexp.MustCompile(`(?m)^\s*for t in ([^;\n]+); do\s*$`)
+	ran := map[string]bool{}
 	for _, j := range wf.Jobs {
 		for _, s := range j.Steps {
-			runs.WriteString(s.Run + "\n")
+			m := loop.FindStringSubmatch(s.Run)
+			if m == nil || s.Dir != "scripts/ci-runner" || !strings.Contains(s.Run, `if sh "./$t"; then`) {
+				continue
+			}
+			for _, n := range strings.Fields(m[1]) {
+				ran[n] = true
+			}
 		}
 	}
 	for _, f := range tests {
-		if !strings.Contains(runs.String(), filepath.Base(f)) {
-			t.Errorf("no step of test-ungated-trees.yaml runs the runner's shell test %s", filepath.Base(f))
+		if !ran[filepath.Base(f)] {
+			t.Errorf("no step of test-ungated-trees.yaml runs the runner's shell test %s (in scripts/ci-runner, a loop `for t in ...; do` with `if sh \"./$t\"; then`)", filepath.Base(f))
 		}
 	}
 }

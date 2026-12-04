@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -156,9 +157,11 @@ func handRequired(all []commitStatus, required map[string]bool) []commitStatus {
 // anything, so a missing one means that run has not reported. A head the poller never runs keeps it.
 const notReported = "the pull request's own run has not reported yet"
 
-// readExpected reads the contexts of the run lines of a selection (ownci select -all: decision,
-// workflow, job id, mode, context, ...): every job of the head's pull_request selection, each of
-// which the pull request's own run writes.
+// readExpected reads the job names of the run lines of a selection (ownci select -all: decision,
+// workflow, job id, mode, name as written, matrix keys, ...): every job of the head's
+// pull_request selection, each of which the pull request's own run writes. The value tells a
+// matrix job (keys, or a name with an expression, as runQueue and restate tell it): its run
+// writes the names of its combinations (contextName), or its name as written when it never ran.
 func readExpected(path string) (map[string]bool, error) {
 	lines, err := readLines(path)
 	if err != nil {
@@ -167,24 +170,51 @@ func readExpected(path string) (map[string]bool, error) {
 	exp := map[string]bool{}
 	for _, l := range lines {
 		if f := strings.Split(l, "\t"); len(f) >= 5 && f[0] == "run" && f[4] != "" {
-			exp[f[4]] = true
+			exp[f[4]] = (len(f) >= 6 && f[5] != "-" && f[5] != "") || strings.Contains(f[4], "${{")
 		}
 	}
 	return exp, nil
 }
 
-// expectAll gives, for each context of expected that has no status in all and is not required
-// of a start by hand (handRequired adds those), a pending one: not ended. A context ci-gate does
-// not judge (an install check) counts here too: the pull request's own run writes it (its skip,
-// or its run), so a missing one also means that run has not reported.
+// combinationOf tells whether ctx is the name the watcher gives a combination of the matrix job
+// named name (contextName): the name with each matrix expression filled in, or, when the name
+// holds none, the name followed by the values in brackets.
+func combinationOf(name, ctx string) bool {
+	if !matrixExpr.MatchString(name) {
+		return strings.HasPrefix(ctx, name+" (") && strings.HasSuffix(ctx, ")")
+	}
+	parts := matrixExpr.Split(name, -1)
+	for i := range parts {
+		parts[i] = regexp.QuoteMeta(parts[i])
+	}
+	re, err := regexp.Compile("^" + strings.Join(parts, ".*") + "$")
+	return err == nil && re.MatchString(ctx)
+}
+
+// expectAll gives, for each job of expected that has no status in all and is not required of a
+// start by hand (handRequired adds those), a pending one: not ended. A matrix job has a status
+// when its name as written or a combination of it has one. A context ci-gate does not judge (an
+// install check) counts here too: the pull request's own run writes it (its skip, or its run),
+// so a missing one also means that run has not reported.
 func expectAll(all []commitStatus, expected, required map[string]bool) []commitStatus {
 	have := map[string]bool{}
 	for _, s := range all {
 		have[s.Context] = true
 	}
+	reported := func(name string, matrix bool) bool {
+		if have[name] {
+			return true
+		}
+		for _, s := range all {
+			if matrix && combinationOf(name, s.Context) {
+				return true
+			}
+		}
+		return false
+	}
 	var missing []string
-	for c := range expected {
-		if !have[c] && !required[c] {
+	for c, matrix := range expected {
+		if !required[c] && !reported(c, matrix) {
 			missing = append(missing, c)
 		}
 	}

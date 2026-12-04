@@ -9,8 +9,9 @@
 #     a start by hand ("started by hand: ...", its own run, dispatch.sh) and the timer's "needs a
 #     start by hand (...)", which stay as they are;
 #   - a start by hand's own run (<state>/hand/<pr>-<head>/, dispatch_work): each status of its
-#     selection that still reads "started by hand: ..." and pending becomes error "ended by hand:
-#     <description>". That is no longer a start by hand's status (ownci isHand): ci-gate counts a
+#     selection (a matrix job's: each of its combinations) that still reads "started by hand:
+#     ..." and pending becomes error "ended by hand: <description>". That is no longer a start
+#     by hand's status (ownci isHand): ci-gate counts a
 #     job the change requires as needing a start by hand again, and the timer's next run writes its
 #     command again (ownci status -keep-hand keeps only a start by hand's). The timer's statuses stay.
 # Then ci-gate is posted with the hand rule, as the run's own paths post it: a start by hand's with
@@ -58,7 +59,30 @@ for p in $pids; do kill -TERM "$p" 2> /dev/null; done
 echo "end-run: ended the run tree of $pid ($(echo "$pids" | wc -w) processes)"
 if [ -n "$hrun" ]; then
   # A start by hand's own run: only the contexts of its selection, only while they read as its own.
-  cut -f5 "$hrun/selection.tsv" 2> /dev/null | sort -u > "$hrun/ended-contexts.txt"
+  # One shell pattern per job, its name standing for itself; a matrix job's (keys, or a name with
+  # an expression) also stands for the names of its combinations (ownci contextName): each matrix
+  # expression any text, or, when the name holds none, the name and the values in brackets.
+  tab="$(printf '\t')"
+  # shellcheck disable=SC2016 # the workflow's own expression, literally
+  cut -f5,6 "$hrun/selection.tsv" 2> /dev/null | sort -u | while IFS="$tab" read -r jn jk; do
+    jp="$(printf '%s\n' "$jn" | sed 's/[][*?\\]/\\&/g')"
+    jm="$(printf '%s\n' "$jp" | sed 's/\${{[[:space:]]*matrix\.[A-Za-z0-9_-]*[[:space:]]*}}/*/g')"
+    echo "$jp"
+    if [ "$jm" != "$jp" ]; then
+      echo "$jm"
+    elif [ "$jk" != - ]; then
+      echo "$jp (*)"
+    else
+      case "$jn" in *'${{'*) echo "$jp (*)" ;; esac
+    fi
+  done > "$hrun/ended-contexts.txt"
+  ended() {
+    while IFS= read -r ep; do
+      # shellcheck disable=SC2254 # a pattern of ended-contexts.txt, a glob by intent
+      case "$1" in $ep) return 0 ;; esac
+    done < "$hrun/ended-contexts.txt"
+    return 1
+  }
   sel='select(.description // "" | startswith("started by hand: "))'
   edesc="ended by hand: $desc"
 else
@@ -68,7 +92,7 @@ fi
 curl -fsS -H @"${OWNCI_AUTH_HEADER:-/root/.config/ownci/auth.header}" "${OWNCI_API_URL:-https://api.github.com}/repos/$REPO/commits/$sha/status?per_page=100&page=1" |
   jq -r ".statuses[] | select(.state == \"pending\") | $sel | .context" | while read -r ctx; do
     [ "$ctx" = ci-gate ] && continue
-    if [ -n "$hrun" ] && ! grep -q -x -F "$ctx" "$hrun/ended-contexts.txt"; then continue; fi
+    if [ -n "$hrun" ] && ! ended "$ctx"; then continue; fi
     ownci status -repo "$REPO" -sha "$sha" -context "$ctx" -state error -description "$edesc"
   done
 if [ -n "$hrun" ]; then

@@ -111,16 +111,30 @@ hand_gate() {
 }
 
 # hand_scope <run folder> <pr>: what ci-gate judges on the head when a start by hand posts it, as
-# the timer's run of the head judges it (run-pr.sh): <run>/selection-pr.tsv, the pull_request
-# selection of the head's changed paths (<run>/pr-changed.txt; removed when ownci select fails,
-# so that ci-gate waits for the pull request's own run), and <run>/hand.tsv, its jobs of a start
-# by hand. The run folder holds src (the checkout) and head.env (BASE_REF).
+# the timer's run of the head judges it (run-pr.sh), on the tree that run tests: the head merged
+# into its base's head (<run>/pr-merge, a worktree of src, removed again). <run>/selection-pr.tsv
+# is the pull_request selection of the head's changed paths (<run>/pr-changed.txt) there, and
+# <run>/hand.tsv its jobs of a start by hand. selection-pr.tsv is left out when the head does not
+# merge (the timer's run then writes no status) or ownci select fails, so that ci-gate waits for
+# the pull request's own run. The run folder holds src (the head on its branch, its base's head
+# as origin/<base>) and head.env (BASE_REF).
 hand_scope() {
-  if ! ownci select -repo "$1/src" -changed "$1/pr-changed.txt" -base-ref "$(sed -n 's/^BASE_REF=//p' "$1/head.env")" \
-    -action synchronize -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$1/selection-pr.tsv"; then
-    rm -f "$1/selection-pr.tsv"
+  hs_base="$(sed -n 's/^BASE_REF=//p' "$1/head.env")"
+  hs_tree="$1/pr-merge"
+  rm -f "$1/selection-pr.tsv"
+  if git -C "$1/src" worktree add -q --detach "$hs_tree" "origin/$hs_base" > "$1/pr-merge.log" 2>&1 &&
+    git -C "$hs_tree" -c user.name=ownci -c user.email=ownci@users.noreply.github.com -c commit.gpgsign=false \
+      merge -q --no-ff -m "Merge the head into $hs_base" "$(git -C "$1/src" rev-parse HEAD)" >> "$1/pr-merge.log" 2>&1; then
+    if ! ownci select -repo "$hs_tree" -changed "$1/pr-changed.txt" -base-ref "$hs_base" -action synchronize \
+      -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$1/selection-pr.tsv"; then
+      rm -f "$1/selection-pr.tsv"
+    fi
+    hand_jobs "$hs_tree" "$1/pr-changed.txt" "$2" "$1/hand.tsv"
+  else
+    echo "hand_scope: the head could not be merged into origin/$hs_base ($1/pr-merge.log): ci-gate waits for the pull request's own run"
+    hand_jobs "$1/src" "$1/pr-changed.txt" "$2" "$1/hand.tsv"
   fi
-  hand_jobs "$1/src" "$1/pr-changed.txt" "$2" "$1/hand.tsv"
+  git -C "$1/src" worktree remove --force "$hs_tree" 2> /dev/null || { rm -rf "$hs_tree"; git -C "$1/src" worktree prune; }
 }
 
 # dispatch_gate <run folder> <head>: ci-gate posted by a start by hand (dispatch_run, end-run.sh):

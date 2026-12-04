@@ -86,8 +86,9 @@ trap 'rm -rf "$tmp"; : > "$work/.done"; [ "$(cat "$work/run-pr.pid" 2> /dev/null
 trap 'log "stopped"; : > "$run/stopped"; exit 143' TERM INT
 cp "$tmp/pr.json" "$run/pr.json"
 api "repos/$REPO" > "$run/repo.json"
-# The checkouts of runs of this head older than a day go; the logs stay.
-find "$work" -mindepth 2 -maxdepth 2 -name src -path "$work/run-*" -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
+# The checkouts of runs of this head older than a day go (src, and the merge tree of a start by
+# hand, pr-merge, should hand_scope have been stopped before it removed it); the logs stay.
+find "$work" -mindepth 2 -maxdepth 2 \( -name src -o -name pr-merge \) -path "$work/run-*" -mmin +1440 -exec rm -rf {} + 2> /dev/null || true
 
 # 1. The mirror (every branch, as checkout with fetch-depth 0 has them) and the merge.
 (
