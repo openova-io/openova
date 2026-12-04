@@ -2261,10 +2261,11 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
 
 # NET-131 — the three keys of the mesh layer
 # (clusters/_template/sovereign-tls/cilium-mesh-values.yaml). With two regions
-# each control plane's ConfigMap sovereign-variables turns the mesh on, in
-# authMode migration, and names the OTHER region as its one peer: that region's
-# cluster name, its control-plane EIP and the mesh dial port, from the network
-# registry. With one region no key of the mesh layer is set (mesh off).
+# each control plane's ConfigMap sovereign-variables turns the mesh on and
+# names the OTHER region as its one peer: that region's cluster name, its
+# control-plane EIP and the mesh dial port, from the network registry. With one
+# region no key of the mesh layer is set (mesh off). The value of the third key,
+# the authentication mode, is the case of mesh_auth_mode_cluster_net132.
 run "mesh_layer_keys_net131" {
   command = plan
 
@@ -2291,10 +2292,9 @@ run "mesh_layer_keys_net131" {
 
   assert {
     condition = alltrue([for c in ["me-east-215-a", "me-east-215-b"] :
-      strcontains(local.cp_flux_bootstrap_by_region[c], "\n      CILIUM_MESH_ENABLED: \"true\"\n") &&
-      strcontains(local.cp_flux_bootstrap_by_region[c], "\n      CILIUM_MESH_AUTH_MODE: \"migration\"\n")
+      strcontains(local.cp_flux_bootstrap_by_region[c], "\n      CILIUM_MESH_ENABLED: \"true\"\n")
     ])
-    error_message = "NET-131: with two regions every control plane must set CILIUM_MESH_ENABLED \"true\" and CILIUM_MESH_AUTH_MODE \"migration\"."
+    error_message = "NET-131: with two regions every control plane must set CILIUM_MESH_ENABLED \"true\"."
   }
   assert {
     condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n      CILIUM_MESH_PEERS_JSON: '[{\"ips\":[\"203.0.113.10\"],\"name\":\"t99-me-east-b\",\"port\":12379}]'\n")
@@ -2331,5 +2331,43 @@ run "mesh_layer_keys_absent_with_one_region_net131" {
   assert {
     condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n      CLUSTER_MESH_NAME: ") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "CILIUM_MESH_")
     error_message = "NET-131: a single-region Sovereign must set no key of the mesh layer (the mesh stays off)."
+  }
+}
+
+# NET-132 — the authentication mode of the mesh. Every region's mesh
+# certificates come from the one shared issuer sovereign-mesh-ca, so with two
+# regions each control plane's ConfigMap sovereign-variables sets the mesh
+# layer's third key exactly once, to cluster: each region dials its peers as
+# its own etcd user. The value migration (the layer's default) is set nowhere.
+run "mesh_auth_mode_cluster_net132" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "me-east-215-a"
+        cloud_region       = "me-east-215"
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      },
+      {
+        code               = "me-east-215-b"
+        cloud_region       = "me-east-215"
+        role               = "secondary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 2
+      }
+    ]
+  }
+
+  assert {
+    condition = alltrue([for c in ["me-east-215-a", "me-east-215-b"] :
+      length(regexall("CILIUM_MESH_AUTH_MODE: ", local.cp_flux_bootstrap_by_region[c])) == 1 &&
+      strcontains(local.cp_flux_bootstrap_by_region[c], "\n      CILIUM_MESH_AUTH_MODE: \"cluster\"\n")
+    ])
+    error_message = "NET-132: with two regions every control plane must set CILIUM_MESH_AUTH_MODE exactly once, to \"cluster\"."
   }
 }
