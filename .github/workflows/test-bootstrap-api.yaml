@@ -125,6 +125,19 @@ jobs:
     defaults:
       run:
         working-directory: products/catalyst/bootstrap/api
+    # The time limit of one package's tests (go test -timeout; Go's default is
+    # the same 10m, now stated). Measured on the CI runner in the two days to 4
+    # December 2026: internal/handler took 458 s to 574 s and internal/lifecycle
+    # 266 s to 596 s, and both timed out at 10m on loaded runners (pull requests
+    # 9648, 9652). Their tests were made faster at the cause (a live DNS lookup,
+    # a catalog read and a discovery probe of an unreachable cluster waited out
+    # per test, a real retry backoff, process-bound tests that share nothing run
+    # one after another): under -race on an 8-core development machine handler
+    # went from 670 s to 211 s and lifecycle from 290 s to 50 s, so the slowest
+    # package now needs about a third of the limit. internal/jobs, not touched
+    # by that repair, took 30 s to 329 s on the CI runner by machine load.
+    env:
+      GO_TEST_TIMEOUT: 10m
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -156,4 +169,4 @@ jobs:
         run: go vet ./...
 
       - name: Run unit + integration tests
-        run: go test -race -count=1 ./...
+        run: go test -race -count=1 -timeout "$GO_TEST_TIMEOUT" ./...

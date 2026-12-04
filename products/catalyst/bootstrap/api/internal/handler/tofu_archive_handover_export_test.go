@@ -68,6 +68,9 @@ func TestPostTofuArchive_Retries503ThenSucceeds(t *testing.T) {
 	// The child returns 503 ("not handover target") for the first 2 hits
 	// — its OpenBao k8s-auth login is still settling — then flips to 200.
 	// The export MUST retry the 5xx and land the archive, not give up.
+	// The backoff ceiling the other retry tests set (handover_export_retry_test.go):
+	// at the production 5s start the two retries slept 15s of real time.
+	t.Setenv("CATALYST_HANDOVER_EXPORT_MAX_BACKOFF_SECONDS", "0.05")
 	recv := &fakeArchiveReceiver{firstStatus: http.StatusServiceUnavailable, flipAfter: 2}
 	srv := httptest.NewServer(recv.handler())
 	defer srv.Close()
@@ -77,9 +80,8 @@ func TestPostTofuArchive_Retries503ThenSucceeds(t *testing.T) {
 		Timeout:   5 * time.Second,
 		Transport: newRoundTripperToServer(srv),
 	}
-	// Shrink the first backoff implicitly by relying on the 5s starting
-	// sleep — bound the whole call so a regression (giving up on 503)
-	// surfaces as a fast failure rather than a 5-minute hang.
+	// Bound the whole call so a regression (giving up on 503) surfaces as a
+	// fast failure rather than a 5-minute hang.
 	done := make(chan struct{})
 	go func() {
 		h.postTofuArchiveWithRetry(client, "https://api.x.example/api/v1/handover/tofu-archive", []byte(`{"files":{"a":"YQ=="}}`), "d")

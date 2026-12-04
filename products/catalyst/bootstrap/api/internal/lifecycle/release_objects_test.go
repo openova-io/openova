@@ -474,6 +474,7 @@ func deliveryChecks(t *testing.T, r *runFixture) (problems []string, sent map[st
 }
 
 func TestReleaseDeliveryObjectsOfTheCutoverChartAreValidAndAreItsRender(t *testing.T) {
+	t.Parallel()
 	r, req := realChartDryRun(t)
 	problems, sent := deliveryChecks(t, r)
 	for _, p := range problems {
@@ -601,6 +602,7 @@ func renderedDaemonSet(t *testing.T, name string) map[string]any {
 // for v2, and the primary's pivot.sh. The primary's own DaemonSet stays in the
 // render.
 func TestReleaseDeliveryPivotsTheRegistryOfEveryRegion(t *testing.T) {
+	t.Parallel()
 	r, _ := realChartDryRun(t)
 	sent := r.sentObjects()
 	for _, k := range []string{"primary.ConfigMap.cutover-follower-registry-pivot-release", "primary.ConfigMap.registry-pivot-script-release",
@@ -775,6 +777,7 @@ nested: {defaultMode: 0400, optional: yes}
 `
 
 func TestReleaseYAMLReaderIsTheKubernetesReader(t *testing.T) {
+	t.Parallel()
 	script := filepath.Join(repoRoot(t), cutoverChartPath, "files/release/release-run.sh")
 	reader := shellFunctions(t, script, "helm_local", "k8s_json")
 	if got, want := readAs(t, reader, yamlVersionTraps), asKubernetes(t, yamlVersionTraps); !equality.Semantic.DeepEqual(got, want) {
@@ -825,6 +828,7 @@ func TestReleaseYAMLReaderIsTheKubernetesReader(t *testing.T) {
 
 // The checks of (a) themselves: each refuses what the API server refused.
 func TestReleaseObjectChecksRefuseWhatTheAPIServerRefuses(t *testing.T) {
+	t.Parallel()
 	job := func(mode any, mount string, extra map[string]any) map[string]any {
 		c := map[string]any{"name": "prewarm", "image": "alpine/k8s:1.31.4", "volumeMounts": []any{map[string]any{"name": mount, "mountPath": "/x"}}}
 		for k, v := range extra {
@@ -866,6 +870,7 @@ const refuseTwo = "^primary\\.Job\\.\n^region-b\\.ConfigMap\\.sovereign-release-
 // server refuses, not the first; a delivery whose objects are refused creates
 // none of them, and removes the pull credential.
 func TestReleaseServerDryRunNamesEveryRefusalAndCreatesNothing(t *testing.T) {
+	t.Parallel()
 	wants := []string{"the API server refuses 2 of", "Job catalyst/sovereign-release-delivery: Error from server (Invalid)",
 		"ConfigMap gitea/sovereign-release-scripts in region-b (promote): Error from server (Invalid)"}
 
@@ -922,6 +927,7 @@ func TestReleaseServerDryRunNamesEveryRefusalAndCreatesNothing(t *testing.T) {
 // A delivery Job whose Pod starts no container (on a node that cannot start
 // Pods, say) is named in the state while the delivery waits for it.
 func TestReleaseDeliveryNamesAPodThatStartsNoContainer(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, false)
 	r.env = append(r.env, "DELIVERY_STALL_SECONDS=0")
 	r.write(r.stub, "pods.json", `{"items": [{"metadata": {"name": "sovereign-release-delivery-x7k2p"}, "spec": {"nodeName": "worker-3"},

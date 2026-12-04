@@ -465,7 +465,7 @@ func TestSecondaryKubeconfigSecret_ConvergedPassWritesNothing(t *testing.T) {
 func TestSecondaryKubeconfigSecret_DeliveryKicksTheMaterializer(t *testing.T) {
 	h, fake, _ := materializerFixture(t, 2)
 	h.secondaryKubeconfigSecretInterval = time.Hour
-	h.k8sCache = newK8sCacheWithClusters(t, nil)
+	h.k8sCache = newK8sCacheForUnreachableClusters(t)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -71,7 +71,7 @@ func newCompletenessTestHandler(t *testing.T, dir string) *Handler {
 	t.Setenv("SOVEREIGN_FQDN", "") // mothership: no dial-based self-heal in unit tests
 	return &Handler{
 		log:      slog.New(slog.NewJSONHandler(io.Discard, nil)),
-		k8sCache: newK8sCacheWithClusters(t, nil),
+		k8sCache: newK8sCacheForUnreachableClusters(t),
 	}
 }
 

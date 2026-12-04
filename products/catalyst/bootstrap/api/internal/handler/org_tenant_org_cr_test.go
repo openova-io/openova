@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -29,6 +30,16 @@ import (
 // the file, which the sim applies to the fake apiserver as Flux does.
 func newOrgTenantHandlerWithDynamic(t *testing.T) (*Handler, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
+	// The pipeline's step-7 console-TLS finaliser polls the console Gateway for
+	// listener admission against a fake client that has no Gateway: it spent its
+	// whole 60s budget in TestCreateOrgTenant_MintsOrganizationCR. Shrink it the
+	// way newOrgPipelineHandlerWithCRs and org_console_tls_test.go do.
+	prevBudget, prevInterval := orgConsoleListenerAdmitBudget, orgConsoleListenerAdmitPollInterval
+	orgConsoleListenerAdmitBudget = 50 * time.Millisecond
+	orgConsoleListenerAdmitPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() {
+		orgConsoleListenerAdmitBudget, orgConsoleListenerAdmitPollInterval = prevBudget, prevInterval
+	})
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {

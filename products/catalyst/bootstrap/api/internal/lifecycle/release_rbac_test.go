@@ -541,6 +541,7 @@ func allowed(rules []rbacv1.PolicyRule, q apiRequest) bool {
 // TestReleaseScriptCallsAreGrantedToTheirAccount: every kubectl call of every
 // path of a delivery, against the RBAC of the account that makes it.
 func TestReleaseScriptCallsAreGrantedToTheirAccount(t *testing.T) {
+	t.Parallel()
 	sa, rules := runnerRBAC(t)
 	peerIsClusterAdmin(t)
 	calls := replayEveryReleasePath(t)
@@ -667,6 +668,7 @@ func TestReleaseScriptCallsAreGrantedToTheirAccount(t *testing.T) {
 // the runner had: Jobs create, get, list, watch. The model must refuse it, and
 // must allow the create that replaces it.
 func TestReleaseRBACModelRefusesTheServerSideApplyOfAJob(t *testing.T) {
+	t.Parallel()
 	attempt5 := []rbacv1.PolicyRule{
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"create"}},
 		{APIGroups: []string{"batch"}, Resources: []string{"jobs"}, Verbs: []string{"get", "list", "watch"}},

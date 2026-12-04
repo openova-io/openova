@@ -364,6 +364,7 @@ func (r *runFixture) followerRef(ref string) string {
 }
 
 func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id}
@@ -421,6 +422,7 @@ func TestReleaseRunDeliversToEveryRegion(t *testing.T) {
 }
 
 func TestReleaseRunConflictInAFollowerMovesNoRegion(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id}
@@ -439,6 +441,7 @@ func TestReleaseRunConflictInAFollowerMovesNoRegion(t *testing.T) {
 }
 
 func TestReleaseRunDryRun(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, DryRun: true}
@@ -501,6 +504,7 @@ func registryConfig(bucket string) string {
 // follower's running set only: the state must not report it as a gap (the
 // first delivery to hw307 did, though both regions' Harbor store in one bucket).
 func TestReleaseStageTellsWhetherAFollowerRegistrySharesThePrimaryStorage(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, primary, follower string
 		covered                 bool
@@ -516,6 +520,7 @@ func TestReleaseStageTellsWhetherAFollowerRegistrySharesThePrimaryStorage(t *tes
 			"covered: the candidate's step 03 mirrors the release's pins into every follower registry"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			step03 := step03Marker(candidateCutover)
 			if c.covered {
@@ -564,6 +569,7 @@ func (r *runFixture) followerGit(args ...string) string {
 // alone; the primary's main stays the commit it was. A rollback of b then puts
 // b's recorded main back as one commit on top of the promoted one.
 func TestReleaseRunPromotesOneRegionAndRollsItBack(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, Region: "region-b"}
@@ -628,6 +634,7 @@ func TestReleaseRunPromotesOneRegionAndRollsItBack(t *testing.T) {
 // b's promote recorded and a rollback of b still restores the main of before.
 // A whole request after that rollback leaves b rolled back.
 func TestReleaseRunWholeRequestKeepsWhatARegionRequestPromoted(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	region, whole := releaseRequest{Candidate: id, Region: "region-b"}, releaseRequest{Candidate: id}
@@ -676,6 +683,7 @@ func TestReleaseRunWholeRequestKeepsWhatARegionRequestPromoted(t *testing.T) {
 // SOV-521: without a region every region is promoted as before, the followers
 // first, and the state records what each promote moved.
 func TestReleaseRunWholePromoteIsFollowersFirstAndRecordsEachRegion(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id}
@@ -703,6 +711,7 @@ func TestReleaseRunWholePromoteIsFollowersFirstAndRecordsEachRegion(t *testing.T
 // each region it reaches (promoteRegion) before it pushes it. A write of either
 // that fails stops it there: no region it did not record is pushed.
 func TestReleaseRunPromoteStopsWhereItCannotRecordWhatItReaches(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, fail string
 		region     string // the region whose promoteRegion write fails; "" for phase promoting
@@ -713,6 +722,7 @@ func TestReleaseRunPromoteStopsWhereItCannotRecordWhatItReaches(t *testing.T) {
 		{"that it reached the primary", `"promoteRegion":"primary"`, "primary", true},
 	} {
 		t.Run("cannot record "+c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, _ := f.candidate(1, f.laterRelease)
 			req := releaseRequest{Candidate: id}
@@ -751,6 +761,7 @@ func TestReleaseRunPromoteStopsWhereItCannotRecordWhatItReaches(t *testing.T) {
 // SOV-521: a rollback is refused, with nothing pushed, when the region's main
 // moved after the promote, and when no promote is recorded for it.
 func TestReleaseRunRollbackRefusals(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, _ := f.candidate(1, f.laterRelease)
 	req := releaseRequest{Candidate: id, Region: "region-b"}
@@ -802,6 +813,7 @@ func TestReleaseRunRollbackRefusals(t *testing.T) {
 // the stage refuses it and nothing moves. A whole delivery of the same
 // candidate runs as before.
 func TestReleaseRunRegionRequestNeedsACandidateWithThePhaseRollback(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, func(w string) {
 		f.candidateCutoverRelease(step03Marker(candidateCutover))(w)
@@ -842,6 +854,7 @@ func TestReleaseRunRegionRequestNeedsACandidateWithThePhaseRollback(t *testing.T
 // mechanism (stage, then deliver: compose, prewarm, promote) moves region b
 // only; the delivery Job's promote gets the region from compose.
 func TestReleaseRunDeliversOneRegionThroughTheCandidatesMechanism(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.candidateCutoverRelease(step03Marker(candidateCutover)))
 	req := releaseRequest{Candidate: id, Credential: &testCredential, Region: "region-b"}
@@ -908,6 +921,7 @@ func step11(t *testing.T) *corev1.ConfigMap {
 // The bootstrap's stage runs step 11's provider-pivot.sh with step 11's own
 // settings when the installed chart carries it, and nothing of it otherwise.
 func TestReleaseBootstrapCarriesTheProviderPivotOfStep11(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		extra []runtime.Object
 		want  string
@@ -947,6 +961,7 @@ func TestReleaseBootstrapCarriesTheProviderPivotOfStep11(t *testing.T) {
 // the environment the bootstrap gives it, takes the candidate's line and
 // applies step 11's rewrite again; without step 11's file it refuses, as before.
 func TestReleaseStageReappliesTheProviderPivotOfStep11(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	in, err := readReleaseInputs(context.Background(), fake.NewSimpleClientset(append(installed(false, false), step11(t))...), testNS)
 	if err != nil {
@@ -1019,6 +1034,7 @@ func (r *runFixture) retriesOneEviction(file string) {
 // stops), and keeps the region an earlier promote reached. A read that fails is
 // read again; when none answers the Pod stops, and the state names what moved.
 func TestReleaseDeliveryJobResumesAfterAnEviction(t *testing.T) {
+	t.Parallel()
 	const moved = "Promoted: region-b."
 	for _, c := range []struct{ name, evict, fail, read, phase, want string }{
 		{"evicted before it records its prewarm", `"prewarmedBy"`, "", "", "delivered", ""},
@@ -1028,6 +1044,7 @@ func TestReleaseDeliveryJobResumesAfterAnEviction(t *testing.T) {
 		{"its record of the prewarm cannot be written", "", `"prewarmedBy"`, "", "failed", "it cannot record its end (prewarmedBy)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			r, req := credentialFixture(t, false, false)
 			if out, code := r.run("stage", req); code != 0 {
 				t.Fatalf("stage: exit %d\n%s", code, out)
@@ -1064,8 +1081,10 @@ func TestReleaseDeliveryJobResumesAfterAnEviction(t *testing.T) {
 // A follower Job whose first Pod an eviction takes runs a second, and its result
 // is that Pod's log: kubectl logs job/<job> would read the evicted one.
 func TestReleaseFollowerJobResultIsItsCurrentPods(t *testing.T) {
+	t.Parallel()
 	for _, job := range []string{"sovereign-release-stage-region-b", "sovereign-release-promote-region-b"} {
 		t.Run(job, func(t *testing.T) {
+			t.Parallel()
 			r, req := credentialFixture(t, false, false)
 			r.write(r.stub, "evict-follower", "^"+job+"$\n")
 			out, code := r.run("stage", req)
@@ -1086,6 +1105,7 @@ func TestReleaseFollowerJobResultIsItsCurrentPods(t *testing.T) {
 // and deliver waits for that Job; when it cannot read whether one exists, it
 // stops, and nothing is staged again.
 func TestReleaseBootstrapResumesAfterAnEviction(t *testing.T) {
+	t.Parallel()
 	r, req := credentialFixture(t, false, false)
 	r.write(r.stub, "patch-kill", `"region-b\.stage"`+"\n")
 	if out, code := r.run("stage", req); code == 0 {

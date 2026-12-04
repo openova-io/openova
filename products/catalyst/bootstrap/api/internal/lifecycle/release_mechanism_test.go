@@ -13,6 +13,7 @@ import (
 // later release. Here the installed step 03 fails whenever it runs, and the
 // delivery still succeeds, with the candidate's step 03 and release scripts.
 func TestReleaseDeliveryRunsTheCandidatesMechanism(t *testing.T) {
+	t.Parallel()
 	f := newFixture(t)
 	id, cand := f.candidate(1, f.candidateCutoverRelease(step03Marker(candidateCutover)))
 	req := releaseRequest{Candidate: id, Credential: &testCredential}
@@ -71,6 +72,7 @@ func TestReleaseDeliveryRunsTheCandidatesMechanism(t *testing.T) {
 // The bootstrap refuses, by name, a mechanism it cannot verify; a dry run says
 // so too, and nothing moves.
 func TestReleaseStageRefusesAMechanismItCannotVerify(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name   string
 		change func(f *fixture) func(w string)
@@ -109,6 +111,7 @@ func TestReleaseStageRefusesAMechanismItCannotVerify(t *testing.T) {
 		}, "cannot read the installed cutover HelmRelease flux-system/bp-self-sovereign-cutover"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
 			f := newFixture(t)
 			id, _ := f.candidate(1, c.change(f))
 			req := releaseRequest{Candidate: id, DryRun: true}
