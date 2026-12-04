@@ -48,8 +48,9 @@ never identity — no duplication across instances.
 
 - **Deployment** (2 replicas, Guaranteed QoS, distroless numeric-nonroot uid,
   read-only rootfs, `/healthz`+`/readyz` probes) serving the API + embedded UI.
-- **CNPG `Cluster`** (private, gated on the CRD) + placeholder-DSN Secret +
-  post-install sync Job — the pattern-A database wiring from `bp-newapi`.
+- **CNPG `Cluster`** (private, gated on the CRD) and the database binder of
+  platform/secrets-lib: the engine logs in as users that OpenBao issues
+  (SEC-300); no Secret holds a password it uses.
 - **HTTPRoute** `chargeback.<sovereign-fqdn>` on the Cilium gateway (fail-closed:
   no resolvable host ⇒ no route), + the two CiliumNetworkPolicies with the
   mandatory DNS carve-out.

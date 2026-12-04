@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,15 +48,30 @@ func (s *Store) PackageIncludedLines() bool { return s.packageLinesOff.Load() ==
 // New returns a Store over an open connection pool.
 func New(db *sql.DB) *Store { return &Store{db: db} }
 
-// Open connects to Postgres and pings it.
+// MaxConnLifetime is the longest a pooled connection stays open.
+const MaxConnLifetime = 30 * time.Minute
+
+// Open connects to Postgres with a DSN that carries its own credentials and
+// pings it: a run off a Sovereign (the tests, cmd/seed-history, a
+// workstation). On a Sovereign the engine opens through OpenDB with the
+// connector of its OpenBao database role (internal/baocreds, SEC-300).
 func Open(ctx context.Context, dsn string) (*sql.DB, error) {
-	db, err := sql.Open("postgres", dsn)
+	c, err := pq.NewConnector(dsn)
 	if err != nil {
 		return nil, err
 	}
+	return OpenDB(ctx, c, MaxConnLifetime)
+}
+
+// OpenDB opens the pool over a connector and pings it. A pooled connection is
+// closed after lifetime, at most MaxConnLifetime; the engine passes
+// baocreds.Source.ConnLifetime, so a connection is closed before OpenBao
+// drops its user.
+func OpenDB(ctx context.Context, c driver.Connector, lifetime time.Duration) (*sql.DB, error) {
+	db := sql.OpenDB(c)
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(4)
-	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxLifetime(min(lifetime, MaxConnLifetime))
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, err

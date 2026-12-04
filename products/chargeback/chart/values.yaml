@@ -1,10 +1,9 @@
 # bp-chargeback — default values (EPIC #6723, ADR-0014).
 #
-# Inviolable Principle #4: no hardcoded secrets. The database DSN is
-# composed at runtime from CNPG's own `<cluster>-app` Secret by the
-# post-install sync Job; the master key is born once in the secret store
-# (generatedSecrets below) and never rendered by Helm. Nothing sensitive is
-# a literal here.
+# Inviolable Principle #4: no hardcoded secrets. The engine logs in to its
+# database as users that OpenBao issues (cnpg below, SEC-300); the master
+# key is born once in the secret store (generatedSecrets below) and never
+# rendered by Helm. Nothing sensitive is a literal here.
 
 # Sovereign primary FQDN (e.g. hw305.omani.works). The bootstrap-kit slot
 # stamps ${SOVEREIGN_FQDN}. Derives the HTTPRoute host chargeback.<fqdn>
@@ -125,13 +124,22 @@ generatedSecrets:
     scope: sa
     sharedAcrossRegions: true
 
-# ── Database (private CNPG Cluster, platform/newapi pattern A) ───────────
+# ── Database (private CNPG Cluster) ─────────────────────────────────────
+# The engine logs in as users that the database engine of OpenBao issues
+# (SEC-300): the chart's binder Job (templates/db-credentials.yaml, the one
+# binder of platform/secrets-lib) writes role
+# db/roles/<namespace>.<serviceAccount>.<database>.rw, and the engine reads
+# a user there with its own projected token (internal/baocreds). No Secret
+# holds a password the engine uses. enabled must stay true: the engine has
+# no other way to its database.
 cnpg:
   enabled: true
   database: chargeback
-  # DATABASE_URL placeholder Secret name. Empty = <fullname>-db-dsn.
-  dsnSecretName: ""
   sslMode: require
+  # The lease of each user, <n>s, <n>m or <n>h, at most 24h. OpenBao drops a
+  # user earlier when the login token that read it ends (role workload: 15
+  # minutes); the engine replaces its user at half the shorter of the two.
+  userTtl: 1h
   cluster:
     instances: 1
     imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4
@@ -182,16 +190,11 @@ cnpg:
       max_parallel_workers: "6"
       parallel_setup_cost: "100"
     affinity: {}
-  # Init-container gate: the binary applies migrations at startup (spec §1)
-  # so it must not start on the empty placeholder DSN. Polls the mounted
-  # Secret file until the sync Job has populated it.
-  dsnGate:
-    image: harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
-    timeoutSeconds: 600
-  # Second init-container gate: after the DSN is written, wait until the
-  # database accepts connections (pg_isready, cnpg.cluster.imageName) so the
-  # binary never starts against a primary that is not serving yet and exits.
-  # A bounded wait: past the budget the init container fails loudly.
+  # Init-container gate: the binary applies migrations at startup (spec §1),
+  # so wait until the database accepts connections (pg_isready,
+  # cnpg.cluster.imageName) and the binary never starts against a primary
+  # that is not serving yet and exits. A bounded wait: past the budget the
+  # init container fails loudly.
   databaseGate:
     timeoutSeconds: 900
 
@@ -289,7 +292,9 @@ networkPolicy:
 # ── ServiceAccount ────────────────────────────────────────────────────────
 # Phase 0 reads NOTHING from the Kubernetes API (the platform collector's
 # informers are lane D), so the pod's ServiceAccount carries ZERO RBAC and
-# no token mount. The two hook Jobs use their own scoped SAs.
+# no token mount (its OpenBao token is a projected volume of audience
+# openbao, SEC-300). The birth Job and the database binder Job of
+# platform/secrets-lib use their own scoped SAs.
 serviceAccount:
   create: true
   name: ""

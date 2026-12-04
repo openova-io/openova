@@ -29,19 +29,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- /*
-Hook-resource labels: managed-by=flux (single key). The kyverno
-flux-managed Enforce policy denies a hook Job without it → the hook fails
-→ the release rolls back (the bp-newapi hookLabels idiom, hw133 #3374).
-*/ -}}
-{{- define "chargeback.hookLabels" -}}
-app.kubernetes.io/name: {{ include "chargeback.name" . }}
-app.kubernetes.io/instance: {{ .Release.Name }}
-app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
-app.kubernetes.io/managed-by: flux
-catalyst.openova.io/blueprint: bp-chargeback
-{{- end -}}
-
-{{- /*
 chargeback.image — repository:tag honoring the cutover step-07
 global.imageRegistry pivot seam (#4885/#4892): when set, strip the leading
 registry host off the repository and re-prefix with the pivot registry so
@@ -172,8 +159,23 @@ creates — the one drift that would leave the feature silently answering 503.
 {{- printf "%s-pg" (include "chargeback.fullname" .) -}}
 {{- end -}}
 
-{{- define "chargeback.dsnSecretName" -}}
-{{- default (printf "%s-db-dsn" (include "chargeback.fullname" .)) .Values.cnpg.dsnSecretName -}}
+{{- /*
+chargeback.databaseURL (SEC-300) — the address of the Cluster's read-write
+Service and database, with no credential: the engine logs in as a user that
+OpenBao issues for chargeback.dbRole (internal/baocreds).
+*/ -}}
+{{- define "chargeback.databaseURL" -}}
+{{- printf "postgres://%s-rw.%s.svc.cluster.local:5432/%s?sslmode=%s" (include "chargeback.cnpgClusterName" .) .Release.Namespace (.Values.cnpg.database | default "chargeback") (.Values.cnpg.sslMode | default "require") -}}
+{{- end -}}
+
+{{- /*
+chargeback.dbRole (SEC-300) — the dynamic role of the database engine of
+OpenBao that the billing pod reads, <namespace>.<serviceAccount>.<database>.rw:
+the name openova.dbBinder of platform/secrets-lib gives the entry
+templates/db-credentials.yaml hands it.
+*/ -}}
+{{- define "chargeback.dbRole" -}}
+{{- printf "%s.%s.%s.rw" .Release.Namespace (include "chargeback.serviceAccountName" .) (.Values.cnpg.database | default "chargeback") -}}
 {{- end -}}
 
 {{- /*

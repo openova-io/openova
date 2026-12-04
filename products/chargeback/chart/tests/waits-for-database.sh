@@ -6,16 +6,15 @@
 #
 # Asserts on the rendered Deployment, and RUNS the rendered wait script with
 # a stand-in pg_isready:
-#   1. initContainers are [wait-for-database-url, wait-for-database], in that
-#      order (the DSN must exist before its host is read);
+#   1. initContainers are [wait-for-database] (SEC-300: the DSN Secret and its
+#      gate are gone);
 #   2. wait-for-database runs the CNPG image (cnpg.cluster.imageName, pivoted
-#      by global.imageRegistry), mounts the DSN read-only, requests == limits;
+#      by global.imageRegistry), mounts nothing, requests == limits;
 #   3. its budget is cnpg.databaseGate.timeoutSeconds;
 #   4. run: the database refuses twice then accepts -> exit 0, pg_isready was
-#      asked host and port of the DSN (never the password) with a user name
+#      asked the host and port of the Cluster's -rw Service with a user name
 #      (without one it exits 3 for the Pod's uid), every attempt logged;
-#   5. run: the database never accepts within the budget -> exit 1, loud;
-#   6. cnpg.enabled=false -> no init container at all.
+#   5. run: the database never accepts within the budget -> exit 1, loud.
 #
 # Usage: tests/waits-for-database.sh [chart_dir]
 set -euo pipefail
@@ -38,13 +37,13 @@ dep='select(.kind == "Deployment" and .metadata.name == "chargeback") | .spec.te
 
 render "$TMP/def.yaml"
 names="$(yq ea "$dep | [.initContainers[].name] | join(\",\")" "$TMP/def.yaml")"
-[ "$names" = "wait-for-database-url,wait-for-database" ] || fail "initContainers are [$names], want [wait-for-database-url,wait-for-database]"
+[ "$names" = "wait-for-database" ] || fail "initContainers are [$names], want [wait-for-database]"
 
 gate="$dep | .initContainers[] | select(.name == \"wait-for-database\")"
 image="$(yq ea "$gate | .image" "$TMP/def.yaml")"
 want_image="$(yq '.cnpg.cluster.imageName' "$chart_dir/values.yaml")"
 [ "$image" = "$want_image" ] || fail "wait-for-database image $image, want cnpg.cluster.imageName $want_image"
-[ "$(yq ea "$gate | .volumeMounts[] | select(.name == \"dsn\") | .readOnly" "$TMP/def.yaml")" = "true" ] || fail "wait-for-database does not mount the DSN read-only"
+[ "$(yq ea "$gate | .volumeMounts | length" "$TMP/def.yaml")" = "0" ] || fail "wait-for-database mounts a volume: it reads no DSN (SEC-300)"
 [ "$(yq ea "$gate | (.resources.requests | to_json) == (.resources.limits | to_json)" "$TMP/def.yaml")" = "true" ] || fail "wait-for-database requests != limits"
 grep -q '^budget=900$' <<<"$(yq ea "$gate | .command[2]" "$TMP/def.yaml")" || fail "budget is not cnpg.databaseGate.timeoutSeconds (900)"
 
@@ -57,7 +56,7 @@ case "$pimage" in harbor.local.example/*) ;; *) fail "global.imageRegistry pivot
 # passwd entry in the CNPG image: with no user name (-U or PGUSER) it gives
 # up before connecting and pg_isready exits 3 ("no attempt"). sleep and date
 # share a fake clock, so a gate that never succeeds fails the test at once.
-mkdir -p "$TMP/bin" "$TMP/dsn"
+mkdir -p "$TMP/bin"
 cat > "$TMP/bin/pg_isready" <<'STUB'
 #!/bin/sh
 case " $* " in
@@ -77,10 +76,9 @@ cat > "$TMP/bin/date" <<'STUB'
 cat "$STUB_CLOCK" 2>/dev/null || echo 0
 STUB
 chmod +x "$TMP/bin/pg_isready" "$TMP/bin/sleep" "$TMP/bin/date"
-printf 'postgres://chargeback:s3cr%%40t@chargeback-pg-rw:5432/chargeback?sslmode=require' > "$TMP/dsn/DATABASE_URL"
 
 run_gate() { # rendered-file, fails-before-success -> exit code
-  yq ea "$gate | .command[2]" "$1" | sed "s#/dsn/DATABASE_URL#$TMP/dsn/DATABASE_URL#g" > "$TMP/gate.sh"
+  yq ea "$gate | .command[2]" "$1" > "$TMP/gate.sh"
   rm -f "$TMP/count" "$TMP/calls" "$TMP/clock"
   set +e
   PGUSER= STUB_LOG="$TMP/calls" STUB_COUNT="$TMP/count" STUB_CLOCK="$TMP/clock" STUB_FAILS="$2" PATH="$TMP/bin:$PATH" \
@@ -95,16 +93,12 @@ run_gate() { # rendered-file, fails-before-success -> exit code
 
 run_gate "$TMP/def.yaml" 2 || fail "the database accepted on the 3rd attempt but the gate exited non-zero: $(cat "$TMP/err")"
 [ "$(cat "$TMP/count")" = "3" ] || fail "pg_isready asked $(cat "$TMP/count") times, want 3"
-grep -q -- '-h chargeback-pg-rw -p 5432' "$TMP/calls" || fail "pg_isready not asked host/port of the DSN: $(head -1 "$TMP/calls")"
-if grep -q 's3cr' "$TMP/calls" "$TMP/out" "$TMP/err"; then fail "the password reached pg_isready or the log"; fi
-[ "$(grep -c 'waiting for database chargeback-pg-rw:5432' "$TMP/out")" = "2" ] || fail "each refused attempt is not logged: $(cat "$TMP/out")"
+grep -q -x -- '-q -h chargeback-pg-rw.chargeback.svc.cluster.local -p 5432 -U postgres -t 5' "$TMP/calls" || fail "pg_isready not asked the host and port of the Cluster's -rw Service: $(head -1 "$TMP/calls")"
+[ "$(grep -c 'waiting for database chargeback-pg-rw.chargeback.svc.cluster.local:5432' "$TMP/out")" = "2" ] || fail "each refused attempt is not logged: $(cat "$TMP/out")"
 grep -q 'accepts connections' "$TMP/out" || fail "success is not logged"
 
 render "$TMP/short.yaml" --set cnpg.databaseGate.timeoutSeconds=1
 if run_gate "$TMP/short.yaml" 1000000; then fail "the gate exited 0 although the database never accepted"; fi
 grep -q 'did not accept connections within 1s' "$TMP/err" || fail "an exhausted budget is not reported: $(cat "$TMP/err")"
-
-render "$TMP/nocnpg.yaml" --set cnpg.enabled=false
-[ "$(yq ea "$dep | .initContainers | length" "$TMP/nocnpg.yaml")" = "0" ] || fail "cnpg.enabled=false still renders init containers"
 
 echo "PASS: chargeback waits for its database (bounded, logged) before the binary starts"

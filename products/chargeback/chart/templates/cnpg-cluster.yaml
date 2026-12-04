@@ -1,13 +1,21 @@
 {{- /*
-Private CNPG Cluster for chargeback (platform/newapi pattern A, #943/#1834).
+Private CNPG Cluster for chargeback.
 
-CNPG auto-creates the `<cluster>-app` Secret (username + password) and the
-`<cluster>-rw` Service. The chart never reads that Secret at render time:
-templates/db-dsn-secret.yaml renders an EMPTY DATABASE_URL placeholder and
-templates/database-secret-sync-job.yaml (post-install/post-upgrade hook)
-composes the DSN from the CNPG password and PATCHes it in — a Helm `lookup`
-races CNPG on every fresh Sovereign (the source Secret only exists AFTER
-this HelmRelease applies) and committed an empty password on t32 (#1834).
+CNPG creates the `<cluster>-rw` Service the engine dials. The engine logs in
+as a user that the database engine of OpenBao issues (SEC-300,
+templates/db-credentials.yaml): no Secret holds a password it uses. The
+roles that engine needs are declared below (variant C of spike SEC-280,
+docs/ledger/plan/spikes/SEC-280.md):
+  - the initdb owner keeps its `<cluster>-app` Secret, which the operator
+    needs, and is declared login false, so that Secret opens no session;
+  - the group role `<database>_rw`, of which every issued user is a member
+    and whose role its sessions take at login, is a member of the owner, so
+    the engine's migrations may change the tables the owner holds; what they
+    create belongs to `<database>_rw`, never to a user;
+  - the management role openbao_dbadmin is NOT here: the binder makes it as
+    the superuser inside the primary instance, outside managed.roles.
+No superuser login over the network: the binder runs psql over the local
+socket of the primary instance.
 
 Capabilities gate: the Cluster MUST NOT render on a cluster where bp-cnpg
 has not yet registered `postgresql.cnpg.io/v1` (cold install would fail
@@ -49,6 +57,18 @@ spec:
     initdb:
       database: {{ .Values.cnpg.database | default "chargeback" | quote }}
       owner: {{ .Values.cnpg.cluster.owner | default "chargeback" | quote }}
+  # SEC-300: the roles of the database engine (header).
+  managed:
+    roles:
+      - name: {{ .Values.cnpg.cluster.owner | default "chargeback" | quote }}
+        ensure: present
+        login: false
+      - name: {{ printf "%s_rw" (.Values.cnpg.database | default "chargeback") | quote }}
+        ensure: present
+        login: false
+        inRoles:
+          - {{ .Values.cnpg.cluster.owner | default "chargeback" | quote }}
+  enableSuperuserAccess: false
   {{- with .Values.cnpg.cluster.resources }}
   resources:
     {{- toYaml . | nindent 4 }}
