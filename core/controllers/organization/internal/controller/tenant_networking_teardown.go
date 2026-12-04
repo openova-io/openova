@@ -133,7 +133,7 @@ func (r *Reconciler) teardownTenantNetworking(ctx context.Context, org *orgapi.O
 		note(err)
 	}
 	// 5. Concrete per-Org console callback on the sovereign realm's catalyst-ui
-	// client (#6509). The up-path (reconcileConsoleRedirectURI) appended
+	// client (#6509). The identity step (identityStep, CTL-203) appended
 	// `https://console.<slug>.<parent>/*` to that SHARED client's redirectUris;
 	// like the Gateway listener pair it carries no ownerRef the GC follows, so
 	// without an explicit deregister dead callbacks accumulate on catalyst-ui on

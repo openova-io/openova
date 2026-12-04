@@ -44,7 +44,6 @@ func newOrgTenantHandlerWithDynamic(t *testing.T) (*Handler, *dynamicfake.FakeDy
 		Store:            tenantStore,
 		GitOps:           &fakeGitOps{},
 		DNS:              &fakeDNS{},
-		KeycloakClients:  &fakeKCClients{},
 		Events:           &fakeTenantEmitter{},
 		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",

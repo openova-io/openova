@@ -683,9 +683,8 @@ func main() {
 
 		// Organization tenant provisioning pipeline (issue #804) — same
 		// directory as the user-provision store. Wires the GitOps
-		// overlay writer (uses CATALYST_GITOPS_* env), DNS provisioner
-		// (PowerDNS for free-subdomain, net.LookupCNAME for BYO), and
-		// the chart-bootstrap-aware Keycloak client verifier.
+		// overlay writer (uses CATALYST_GITOPS_* env) and the BYO CNAME
+		// check (net.LookupCNAME).
 		if orgTenantStore, err := store.NewOrganizationProvisionStore(dir); err != nil {
 			log.Warn("org-tenant-store: init failed; /org/tenants will return 503",
 				"err", err,
@@ -722,12 +721,9 @@ func main() {
 			// writes no DNS record: the organization-controller is the one writer
 			// of an Organization's names (CTL-202, condition DNSReady).
 			tdeps.DNS = handler.DefaultOrganizationDNSChecker{}
-			// Keycloak client verifier — uses the same SA token as the
-			// user-create hook (CATALYST_ORG_KC_SA_TOKEN).
-			tdeps.KeycloakClients = handler.ChartBootstrapKeycloakProvisioner{
-				Log:     log,
-				SAToken: os.Getenv("CATALYST_ORG_KC_SA_TOKEN"),
-			}
+			// The pipeline checks no identity client: the organization-controller
+			// registers the Organization's console callback (CTL-203, condition
+			// IdentityReady).
 			// Pull the tenant registry the Organization-user wiring just set so
 			// the pipeline can register console.<host> on completion.
 			h.SetOrganizationDeps(tdeps)

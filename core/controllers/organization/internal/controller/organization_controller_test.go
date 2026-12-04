@@ -659,9 +659,14 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 6 {
-		t.Fatalf("expected 6 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady), got %d: %+v",
+	if len(got.Status.Conditions) != 7 {
+		t.Fatalf("expected 7 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
+	}
+	// CTL-203: the identity step ran; the Organization has no console host of
+	// its own, so it registered nothing.
+	if c := got.Status.Conditions[6]; c.Type != "IdentityReady" || c.Status != "Unknown" || c.Reason != "NotAttempted" {
+		t.Errorf("expected IdentityReady=Unknown/NotAttempted at index 6, got %+v", c)
 	}
 	// #3687 (fold #3669): Ready is honestly False until the vCluster HR
 	// is Ready AND the namespace is Active. In this fake cluster neither
@@ -883,10 +888,12 @@ func TestReconcile_SlugMetadataMismatch(t *testing.T) {
 	if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
 		t.Fatalf("get: %v", err)
 	}
-	if len(got.Status.Conditions) != 2 ||
+	if len(got.Status.Conditions) != 3 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
-		got.Status.Conditions[0].Reason != "SlugMetadataMismatch" {
+		got.Status.Conditions[0].Reason != "SlugMetadataMismatch" ||
+		got.Status.Conditions[2].Type != "IdentityReady" ||
+		got.Status.Conditions[2].Reason != "NotAttempted" {
 		t.Errorf("expected SlugMetadataMismatch False condition, got %+v",
 			got.Status.Conditions)
 	}
@@ -1437,10 +1444,11 @@ func TestReconcile_PerOrgRealm_ErrorFailsReconcile(t *testing.T) {
 	}
 	// The Ready condition is downgraded to False/PerOrgRealmFailed (realm
 	// is auth-critical — unlike iac-bootstrap which is non-fatal).
-	if len(got.Status.Conditions) != 2 ||
+	if len(got.Status.Conditions) != 3 ||
 		got.Status.Conditions[0].Type != "Ready" ||
 		got.Status.Conditions[0].Status != "False" ||
-		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" {
+		got.Status.Conditions[0].Reason != "PerOrgRealmFailed" ||
+		got.Status.Conditions[2].Type != "IdentityReady" {
 		t.Errorf("expected Ready=False/PerOrgRealmFailed, got %+v", got.Status.Conditions)
 	}
 }

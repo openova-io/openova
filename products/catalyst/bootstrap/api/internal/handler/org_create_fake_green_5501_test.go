@@ -70,7 +70,6 @@ func newOrgPipelineHandlerWithCRs(t *testing.T, crs ...*unstructured.Unstructure
 		Store:            tenantStore,
 		GitOps:           &fakeGitOps{},
 		DNS:              &fakeDNS{},
-		KeycloakClients:  &fakeKCClients{},
 		Events:           &fakeTenantEmitter{},
 		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
