@@ -1,0 +1,25 @@
+{{- /*
+velero: bp-velero (kit slot 34) or the Velero chart of kit slot 34a, release
+velero; one of them runs, by the cloud. The Velero server, metrics and probes
+on 8085, and the CRD upgrade Job. Written from the charts, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the kubelet probes 8085. Nothing scrapes the metrics.
+Out: the backup storage location, the s3-endpoint of the Secret
+object-storage (configuration.backupStorageLocation of both slots),
+.Values.objectStorageEndpoint; the S3 gateway of SeaweedFS on 8333, where the
+s3-endpoint names it (the object store of the local provider,
+infra/providers/local/main.tf); the API server (the server and the Job).
+*/ -}}
+{{- define "allow.velero.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
+egress:
+  {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

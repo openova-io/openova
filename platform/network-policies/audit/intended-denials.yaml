@@ -4,11 +4,17 @@
 # its reason. A drop that the 24-hour audit run of README.md or a gate run
 # shows for a namespace of a ring is either a row of this file, a deny row of
 # tests/acceptance/sovereign/policy-dials.yaml, or a missing allow rule.
-# Rows of ring 1, observability and scanners (NET-162), are written from the
-# charts, as the allow files are.
+# Rows of ring 1, observability and scanners (NET-162), and of ring 2, platform
+# services (NET-163), are written from the charts, as the allow files are.
 - {namespace: loki, direction: egress, peer: stats.grafana.org, port: 443, reason: "the usage report of Loki (analytics.reporting_enabled is not set, so it is on); a Sovereign reports nothing to a vendor"}
 - {namespace: mimir, direction: egress, peer: stats.grafana.org, port: 443, reason: "the usage report of Mimir (usage_stats is not switched off); a Sovereign reports nothing to a vendor"}
 - {namespace: grafana, direction: egress, peer: grafana.com, port: 443, reason: "the update checks of Grafana and of its plugins (analytics.check_for_updates); a Sovereign takes its versions from its Blueprints"}
 - {namespace: grafana, direction: egress, peer: stats.grafana.org, port: 443, reason: "the usage report of Grafana (analytics.reporting_enabled is not set, so it is on); a Sovereign reports nothing to a vendor"}
 - {namespace: trivy-system, direction: egress, peer: "gcr.io, registry.k8s.io, quay.io and their blob hosts", port: 443, reason: "a scan Job of an image named by one of these registries; the kit's images are named by harbor.openova.io, ghcr.io and Docker Hub, which the allow file names"}
 - {namespace: opentelemetry, direction: ingress, peer: "every namespace but catalyst-system", port: 4318, reason: "OTLP from a workload outside catalyst-system: the collector admits the callers the namespace's former entry of bp-plane-isolation admitted, and an Organization's workloads stay outside the platform's collector"}
+- {namespace: seaweedfs, direction: ingress, peer: "every namespace that is neither an Organization (label openova.io/tier) nor named in the allow file", port: 8333, reason: "the namespace's former entry of bp-plane-isolation admitted every namespace on the S3 gateway for the media of the Organizations; the Organizations are admitted by their label and the platform callers by name"}
+- {namespace: seaweedfs, direction: ingress, peer: "the Organizations and every namespace not named in the allow file", port: "8888, 18888, 9333, 19333", reason: "the filer and the master of SeaweedFS: spike SVC-250 (docs/ledger/plan/spikes/SVC-250.md) made an Admin identity with no credential through them"}
+- {namespace: gitea, direction: ingress, peer: "every namespace", port: 2222, reason: "Gitea's SSH (Service gitea-ssh): no route serves it and no caller of the tree dials it"}
+- {namespace: harbor, direction: egress, peer: "docker.io, quay.io, registry.k8s.io, gcr.io, public.ecr.aws and their blob hosts", port: 443, reason: "the projects of the registry chain are hosted and filled by the cutover's copy of the primary region, which runs in namespace catalyst; the follower region's copy in this namespace takes only the openova-io artifacts of ghcr.io, and only proxy-xpkg and the vulnerability-database project pull through"}
+- {namespace: guacamole, direction: ingress, peer: "every peer, to the session pods (label access.openova.io/session)", port: "every port", reason: "the session pods are selected by baseline-default-deny and by no allow object: their own rules are the session fence of the access plane (ACC-104, ACC-108), which admits what a session needs; until it is in place nothing reaches a session pod"}
+- {namespace: guacamole, direction: egress, peer: "every peer but DNS, from the session pods", port: "every port", reason: "as the row above: the session fence of the access plane (ACC-104, ACC-108) writes what a session pod sends; until it is in place a session pod sends DNS only"}

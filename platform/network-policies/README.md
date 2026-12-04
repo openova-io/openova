@@ -29,18 +29,26 @@ each allow object and stops the render on a rule that breaks the template.
 
 | Value | Default | Meaning |
 |---|---|---|
-| `enabled` | `true` | `false` renders nothing at all. The kit slot sets it to `false` today. |
+| `enabled` | `true` | `false` renders nothing at all. The kit slot sets it to `true`. |
 | `enforcedNamespaces` | `[]` | The namespaces under default deny. Each entry is a namespace name; another value stops the render. The list grows ring by ring, with the allow file of each namespace. |
 | `registryHost` | `""` | This region's registry host (`LOCAL_REGISTRY_HOST`). The allow files of `machine-ops` and `trivy-system` let their Jobs fetch the vulnerability database there on 443. |
-| `sovereignFQDN` | `""` | The Sovereign's FQDN. The allow file of `grafana` lets Grafana reach `auth.<sovereignFQDN>` on 443. |
+| `sovereignFQDN` | `""` | The Sovereign's FQDN. The allow files of `grafana`, `gitea`, `harbor`, `newapi` and `powerdns-admin` let them reach `auth.<sovereignFQDN>` on 443, those of `dragonfly` and `harbor` `registry.<sovereignFQDN>` (the local registry after the self-sovereign cutover), each by its DNS name and through the gateway. |
+| `objectStorageEndpoint` | `""` | This region's object storage, a URL (kit slot 26 reads the key `s3-endpoint` of the Secret `object-storage`, optional). The allow files of `harbor` and `velero` name its host, and the names directly under it, on the URL's port. |
+| `originRegistry` | `""` | The registry Harbor's vulnerability-database project pulls through from, a URL (`ORIGIN_REGISTRY_SCHEME` and `ORIGIN_REGISTRY_HOST`). The allow file of `harbor` names its host. |
+| `dragonflyUpstreamRegistry` | `""` | The registry the Dragonfly seed peers fetch from when `SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY` sets one, a URL. The allow file of `dragonfly` names its host, beside the default of slot 06 (`ghcr.io` and the host of its blobs), which it names always. |
 
 With the default values the chart renders `baseline-deny-metadata` only.
 
 Kit slot 26 enforces `machine-ops` and ring 1, observability and scanners:
 `loki`, `mimir`, `tempo`, `opentelemetry`, `grafana`, `reloader`, `vpa`,
-`trivy-system`, `falco` and `sigstore-system`. Their allow files are written
-from the charts; the 24-hour audit run of [`audit/README.md`](audit/README.md)
-is their proof. The flows they leave denied on purpose are the rows of
+`trivy-system`, `falco` and `sigstore-system`; and ring 2, platform services:
+`harbor`, `gitea`, `nats-system`, `valkey`, `seaweedfs`, `dragonfly`, `newapi`,
+`vllm`, `guacamole`, `chargeback`, `velero` and `powerdns-admin`. Their allow
+files are written from the charts and from the steps of the self-sovereign
+cutover (`platform/self-sovereign-cutover`), which re-point the registry, the
+Git source and the mirrors after the install: an allow file of ring 2 admits a
+flow both before the cutover and after the step that moves it. The 24-hour
+audit run of [`audit/README.md`](audit/README.md) is their proof. The flows they leave denied on purpose are the rows of
 [`audit/intended-denials.yaml`](audit/intended-denials.yaml).
 
 ## Proof

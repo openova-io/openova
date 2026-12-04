@@ -1,0 +1,47 @@
+{{- /*
+dragonfly: bp-dragonfly (kit slot 06). The manager (REST 8080, gRPC 65003),
+the scheduler (gRPC 8002), the seed peers (upload 4000, proxy 4001) and the
+manager's MySQL and Redis; the client of each node is a DaemonSet on the
+host network, which pod policy does not select. Written from the charts, not
+yet from a measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the clients on the nodes, as the entities host and remote-node, reach
+the manager on 65003 (manager.addr of the client's configuration), the
+scheduler on 8002 and the seed peers' upload port 4000 (the pieces of an
+image); the kubelet probes 6379 (the TCP probe of the Redis replicas).
+Out: the registry the seed peers fetch from (proxy.registryMirror.addr of slot
+06). Before the self-sovereign cutover: its default ghcr.io, which serves its
+blobs from pkg-containers.githubusercontent.com, and the host of
+.Values.dragonflyUpstreamRegistry when SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY
+sets another. After its step registry-pivot
+(templates/04-registry-pivot-daemonset.yaml of bp-self-sovereign-cutover sets
+registryMirror.addr of the ConfigMap dragonfly-seed-client to
+sovereign.harborPublicURL, https://registry.<sovereignFQDN> of slot 06a): the
+local Harbor through the Gateway on 443, by its DNS name and by the entities
+ingress, host and remote-node, because step harbor-prewarm pins that name in
+the cluster DNS to the Gateway's Service and the Gateway's own node may serve
+it; rendered when .Values.sovereignFQDN is set. The upload port 4000 of the
+clients on the nodes, from which a seed peer may fetch a piece.
+Left denied: harbor-core of namespace harbor; no value of the tree points the
+seed peers at it.
+*/ -}}
+{{- define "allow.dragonfly.rules" }}
+ingress:
+  - fromEntities: [host, remote-node]
+    toPorts: [{ports: [{port: "65003", protocol: TCP}, {port: "8002", protocol: TCP}, {port: "4000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+egress:
+  - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  {{- include "network-policies.urlEgress" .Values.dragonflyUpstreamRegistry | nindent 2 }}
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "registry.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEntities: [host, remote-node]
+    toPorts: [{ports: [{port: "4000", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

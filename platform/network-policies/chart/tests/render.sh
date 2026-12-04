@@ -25,7 +25,8 @@
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
 #       kube-apiserver, host and remote-node, a range wider than /8 or /16,
-#       an open DNS wildcard, an endpoint selector without a namespace, a
+#       an open DNS wildcard, an endpoint selector without a namespace (nor
+#       the Organizations by their label openova.io/tier, operator In), a
 #       key outside the rule template), and renders each rule of the list
 #       accepted.txt, an ordinary port and an ordinary port range among them.
 #   R6  An entry of enforcedNamespaces that is not a namespace name, a
@@ -176,6 +177,8 @@ fqdn-inner|names the DNS name api.*.example;|egress: [{toFQDNs: [{matchPattern: 
 open-selector|without a namespace|egress: [{toEndpoints: [{}], @P@}]
 label-selector|without a namespace|ingress: [{fromEndpoints: [{matchLabels: {app: web}}], @P@}]
 notin-selector|without a namespace|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.kubernetes.pod.namespace, operator: NotIn, values: [gitea]}]}], @P@}]
+tier-notin|without a namespace|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: NotIn, values: [org]}]}], @P@}]
+tier-no-value|without a namespace|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: []}]}], @P@}]
 rule-key|holds the key toServices;|egress: [{toServices: [{k8sService: {serviceName: x, namespace: y}}], @P@}]
 deny-key|only ingress and egress are allowed|egressDeny: [{toEntities: [host]}]
 EOF
@@ -187,6 +190,7 @@ fqdn-pattern|egress: [{toFQDNs: [{matchPattern: "*.example.com"}, {matchPattern:
 cloud-range|egress: [{toCIDR: [100.64.0.0/10, 192.0.2.10, "2001:db8::/32"], @P@}, {toCIDRSet: [{cidr: 203.0.113.0/24}], @P@}]
 by-term|egress: [{toEndpoints: [{matchExpressions: [{key: io.kubernetes.pod.namespace, operator: In, values: [gitea]}]}], @P@}]
 by-prefix|ingress: [{fromEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": flux-system, app: web}}], @P@}]
+by-org-tier|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}], @P@}]
 port-range|egress: [{toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}], toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8080", endPort: 8090, protocol: TCP}, {port: "1", endPort: 1024, protocol: UDP}]}]}]
 EOF
 

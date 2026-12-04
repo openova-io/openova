@@ -35,8 +35,15 @@ The rules of an allow file:
   1. One object per namespace, one file per object.
   2. Every rule names a peer and at least one port, and no other key. A peer
      is a namespace, by the label io.kubernetes.pod.namespace in each endpoint
-     selector; one of the entities ingress, kube-apiserver, host and
-     remote-node; a range; or, for egress, a DNS name.
+     selector; the namespaces of the Organizations, whose names are not fixed,
+     by their namespace label openova.io/tier (the key
+     io.cilium.k8s.namespace.labels.openova.io/tier, operator In); one of the
+     entities ingress, kube-apiserver, host and remote-node; a range; or, for
+     egress, a DNS name. A peer that may run in the other region also names
+     the key io.cilium.k8s.policy.cluster with Exists, without which Cilium
+     matches only the local cluster. A chart value that names a service
+     outside the cluster by its URL becomes a rule by the helper
+     network-policies.urlEgress (_helpers.tpl).
   3. A webhook or conversion server admits kube-apiserver and remote-node on
      its webhook port.
   4. Internet egress is a toFQDNs rule or a toCIDR list taken from the cloud
@@ -47,10 +54,19 @@ The rules of an allow file:
      in decimal without a leading zero), and the range from the port 1 to
      the endPort 65535. The helper stops the render on each of them.
   5. The rules come from the flows the namespace really has, measured, not
-     from what its chart might do.
+     from what its chart might do. Each rule has a line of a chart or of the
+     code that opens its connection (for an ingress rule, the listener and
+     its caller); a flow without one gets no rule, and the change that adds
+     the flow adds its rule. The steps of the self-sovereign cutover
+     (platform/self-sovereign-cutover) re-point the registry, the Git source
+     and the mirrors after the install, so a flow that only exists after a
+     step is in no chart default: it is admitted both before the step and
+     after it, the local endpoint by its namespace, or through the gateway by
+     its DNS name and the entities ingress, host and remote-node on 443.
 
 THE STANDING RULE. A change that adds a kit namespace, or that adds a flow to
-a namespace in enforcedNamespaces, carries in its own pull request:
+a namespace in enforcedNamespaces (a step of the cutover that moves one
+included), carries in its own pull request:
   - the allow file of that namespace, new or changed, by the rule template;
   - for a new namespace, its entry in enforcedNamespaces;
   - one row with expect allow (a flow its workload needs) and one row with

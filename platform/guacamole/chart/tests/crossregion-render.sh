@@ -2,13 +2,15 @@
 # bp-guacamole — cross-region render test (#5358, ADR-0033 decision A21). The
 # controller runs in the primary only; the Service access-controller renders in
 # both regions as a ClusterMesh global Service whose backends only the primary
-# exports; the CiliumNetworkPolicy admits the peer region's gate pods to 8080.
+# exports. The peer region's gate pods reach the controller on 8080 through the
+# allow file of bp-network-policies (templates/allow/guacamole.yaml, NET-163);
+# the chart renders no network policy of its own.
 # Every case has the cilium.io/v2 and apps.openova.io/v1 APIs, the slot's
 # bootstrapOwned values and a digest, and compares the full list of objects:
-#   1. primary + a peer: controller, Service shared "true", policy, Application
-#   2. secondary + a peer: Service shared "false" and the policy, nothing else
-#   3. crossRegion off, role secondary, a peer: controller, no mesh annotations, no policy
-#   4. primary, no peer: no policy
+#   1. primary + a peer: controller, Service shared "true", Application, no policy
+#   2. secondary + a peer: Service shared "false", nothing else
+#   3. crossRegion off, role secondary, a peer: controller, no mesh annotations
+#   4. primary, no peer: controller, Application
 #   5. role standby: the render fails and names the role
 
 set -euo pipefail
@@ -40,7 +42,6 @@ CONTROLLER="$(printf '%s\n' "ClusterRole /bp-guacamole-access-controller" "Clust
   "RoleBinding guacamole/access-controller-leader-election" "ServiceAccount guacamole/access-controller")"
 ALWAYS="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmissionPolicy /access-kinds-writers" \
   "ValidatingAdmissionPolicyBinding /access-kinds-writers")"
-POLICY="CiliumNetworkPolicy guacamole/access-controller-crossregion-ingress"
 APP="Application guacamole/guacamole"
 
 # render <case> <want objects> <helm args...>: the full sorted list of objects is <want>.
@@ -56,17 +57,11 @@ annotations() {
   yq -N -o=json -I=0 'select(.kind == "Service") | .metadata.annotations' "$TMP/$1.yaml"
 }
 
-render primary "$(printf '%s\n' "$CONTROLLER" "$ALWAYS" "$POLICY" "$APP")" \
+render primary "$(printf '%s\n' "$CONTROLLER" "$ALWAYS" "$APP")" \
   --set access.crossRegion.enabled=true --set access.crossRegion.role=primary --set 'access.crossRegion.peerClusters={peer-mesh-b}'
 same "the Service annotations of the primary" "$(annotations primary)" '{"service.cilium.io/global":"true","service.cilium.io/shared":"true"}'
-yq 'select(.kind == "CiliumNetworkPolicy")' "$TMP/primary.yaml" > "$TMP/policy.yaml"
-same "the pods the policy selects" "$(yq -N -o=json -I=0 '.spec.endpointSelector.matchLabels' "$TMP/policy.yaml")" \
-  '{"app.kubernetes.io/name":"access-controller","app.kubernetes.io/instance":"guacamole"}'
-same "the sources the policy admits" "$(yq -N -o=json -I=0 '.spec.ingress[0].fromEndpoints' "$TMP/policy.yaml")" \
-  '[{"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"In","values":["peer-mesh-b"]},{"key":"k8s:io.kubernetes.pod.namespace","operator":"In","values":["oidc-gate"]}],"matchLabels":{"app.kubernetes.io/name":"bp-oidc-gate"}}]'
-same "the ports the policy admits" "$(yq -N -o=json -I=0 '.spec.ingress[0].toPorts' "$TMP/policy.yaml")" '[{"ports":[{"port":"8080","protocol":"TCP"}]}]'
 
-render secondary "$(printf '%s\n' "$ALWAYS" "$POLICY")" \
+render secondary "$ALWAYS" \
   --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary --set 'access.crossRegion.peerClusters={peer-mesh-a}'
 same "the Service annotations of the secondary" "$(annotations secondary)" '{"service.cilium.io/global":"true","service.cilium.io/shared":"false"}'
 

@@ -1,0 +1,20 @@
+{{- /*
+valkey: bp-valkey (kit slot 17). The primary and the replicas of Valkey on
+6379; the replicas replicate from the primary inside this namespace. Written
+from the charts, not yet from a measured flow report: the 24-hour audit run
+is its proof (platform/network-policies/audit/README.md).
+In, on 6379: the clients the namespace's former entry of bp-plane-isolation
+and the chart's own policy admit (valkey.networkPolicy.extraIngress of
+platform/valkey/chart/values.yaml): the services of namespace org-services
+(VALKEY_ADDR) and NewAPI of namespace newapi (REDIS_CONN_STRING); the kubelet
+probes 6379 (the TCP probe of the replicas).
+Out: nothing but DNS.
+*/ -}}
+{{- define "allow.valkey.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

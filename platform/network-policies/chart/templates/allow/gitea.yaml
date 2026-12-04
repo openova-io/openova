@@ -1,0 +1,85 @@
+{{- /*
+gitea: bp-gitea (kit slot 10). Gitea on 3000 (HTTP) and 2222 (SSH), the
+database gitea-pg of CNPG (5432, status 8000), the sign-on configurator and
+the Jobs of the chart (the seed Job of the admin credential, the platform
+repositories, the git-data guard, the mirror backfill). Written from the
+charts, not yet from a measured flow report: the 24-hour audit run is its
+proof (platform/network-policies/audit/README.md).
+In, on 3000: the gateway serves gitea.<sovereign FQDN> (templates/httproute.yaml
+of the chart) through the reserved ingress identity, the gateway's own node
+and the other nodes; Flux's source-controller of namespace flux-system pulls
+every GitRepository at gitea-http.gitea.svc:3000 (the sovereign-region
+source, the catalogue, every Organization's source); in namespace
+catalyst-system catalyst-api, the Organization, Application and Environment
+controllers and the continuum controller, of either region under two
+regions (clusters/_template/sovereign-region/multi-region/gitea-sync-ingress.yaml),
+so by the key io.cilium.k8s.policy.cluster; the provisioning service of
+namespace org-services (core/services/provisioning/github/client.go); the
+cutover Jobs of namespace catalyst (the steps gitea-mirror, harbor-prewarm,
+helmrepository-patches, catalyst-api-env-patch, gitea-token-mint,
+vcluster-registry-pivot and crossplane-provider-pivot, and the day-two
+reconciler, read or write the mirrored repository at GITEA_INTERNAL_URL);
+after step flux-gitrepository-patch the source controller of Flux follows that
+repository here, and a follower region's source controller follows it
+through gitea.<sovereign FQDN> and the gateway when the follower has no Gitea
+copy of its own; the Gitea pods of the peer
+region (their push mirrors). The CNPG operator reads the status of gitea-pg
+on 8000; the kubelet probes 3000 and 8000.
+Out: Keycloak of namespace keycloak on 8080 and the sign-on endpoints of
+auth.<sovereignFQDN> by its DNS name and through the in-cluster gateway on
+443 (the in-cluster and the public discovery URL of the sign-on configurator,
+the token requests of Gitea); the webhook receiver of Flux,
+webhook-receiver.flux-system.svc (pod port 9292), which every push calls
+(ALLOWED_HOST_LIST of the chart, clusters/_template/sovereign-region/base/receiver.yaml);
+the object storage of SeaweedFS, the S3 gateway on 8333 and the filer on 8888
+and 18888 (objectStorage and its cross-region mirror, off by default); the
+Gitea pods of the peer region on 3000 (the push mirrors and the mirror
+backfill, clusters/_template/sovereign-region/multi-region/gitea-follower-egress.yaml);
+OpenBao on 8200 (the seed Job); the API server (the configurator, the Jobs,
+the CNPG instances); in a follower region, github.com on 443: step
+gitea-mirror of the self-sovereign cutover (and its opt-in CronJob
+mirror-resync) stamps a Job into this namespace
+(secondaryRegions.secondaryGiteaNamespace of bp-self-sovereign-cutover,
+templates/secondary-mirror-script-configmap.yaml) that clones upstream.repoURL,
+https://github.com/openova-io/openova, and pushes it to this region's Gitea;
+the in-region Job of step helmrepository-patches
+(templates/secondary-pivot-script-configmap.yaml) dials this region's Gitea
+alone, which the namespace's own rule admits.
+Left denied: SSH on 2222 (Service gitea-ssh), which no route serves and no
+caller of the tree dials.
+*/ -}}
+{{- define "allow.gitea.rules" }}
+ingress:
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: flux-system}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}, {matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+  - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: flux-system}}]
+    toPorts: [{ports: [{port: "9292", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}, {port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toFQDNs: [{matchName: "github.com"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}
