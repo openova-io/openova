@@ -80,9 +80,14 @@ var canonicalOrgPoolDomains = []string{
 }
 
 // chrootEnsureOrgPoolSeed tops up dep.Request.ParentDomains with any
-// missing canonical org-pool entries. No-op when:
+// missing org-pool entry of the pool domains it serves: the served set of a
+// central decision (Request.OrgNames.PoolZones, SOV-330), else every
+// canonical one. No-op when:
 //   - dep is nil
 //   - we are not in chroot mode (SOVEREIGN_FQDN unset)
+//   - the parent decided that the Sovereign's Organization names are local
+//     (Request.OrgNames, SOV-330): its pool domains are exactly the ones
+//     given to it at provisioning, each whole to one Sovereign
 //   - every canonical entry is already present
 //
 // When at least one row is appended, the function persists the
@@ -96,6 +101,14 @@ func (h *Handler) chrootEnsureOrgPoolSeed(dep *Deployment) int {
 		return 0
 	}
 	dep.mu.Lock()
+	if dep.Request.OrgNames.Local {
+		dep.mu.Unlock()
+		return 0
+	}
+	served := canonicalOrgPoolDomains
+	if len(dep.Request.OrgNames.PoolZones) > 0 {
+		served = dep.Request.OrgNames.PoolZones
+	}
 	// Dedup against existing org-pool entries only — a row with
 	// role=primary on the same name does NOT count as "already
 	// present" for pool purposes. The customer-facing /addons picker
@@ -114,7 +127,7 @@ func (h *Handler) chrootEnsureOrgPoolSeed(dep *Deployment) int {
 	}
 	now := time.Now().UTC()
 	appended := 0
-	for _, name := range canonicalOrgPoolDomains {
+	for _, name := range served {
 		if _, ok := presentPool[name]; ok {
 			continue
 		}
@@ -137,7 +150,7 @@ func (h *Handler) chrootEnsureOrgPoolSeed(dep *Deployment) int {
 		h.log.Info("chroot: seeded canonical org-pool parent domains",
 			"depId", dep.ID,
 			"appended", appended,
-			"pool", canonicalOrgPoolDomains,
+			"pool", served,
 		)
 	}
 	return appended

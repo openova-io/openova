@@ -604,6 +604,10 @@ spec:
             # CATALYST_POWERDNS_API_URL above).
             - name: CATALYST_POWERDNS_SERVER_ID
               value: "localhost"
+            # CATALYST_ORG_DNS (SOV-330) — the one switch of the writers of
+            # Organization names; this mothership writes them centrally.
+            - name: CATALYST_ORG_DNS
+              value: "central"
             # ── /auth/handover Keycloak service-account (issue #606) ──────────
             # CATALYST_KC_ADDR — Keycloak base URL. Defaults to in-cluster
             # service FQDN in code; override here for non-standard Sovereign

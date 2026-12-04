@@ -71,8 +71,8 @@ type Handler struct {
 	AppsParentDomain string
 
 	// PoolDomains is the served org-pool TLD set (#4999) — env
-	// TENANT_POOL_DOMAINS, defaulting to the canonical four .omani.X zones when
-	// empty (see pool_domains.go). resolveOrgParentDomain honors a customer's
+	// TENANT_POOL_DOMAINS, the pool domains given to this Sovereign; empty serves
+	// none but AppsParentDomain (SOV-330, see pool_domains.go). resolveOrgParentDomain honors a customer's
 	// funnel pick only when it is in this set (else it falls back to
 	// AppsParentDomain), so a 2nd Org can provision under a DIFFERENT served TLD.
 	// The apps generator follows the SAME resolved zone (applyTenantChangePerOrg

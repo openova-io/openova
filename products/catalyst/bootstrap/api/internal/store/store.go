@@ -275,6 +275,7 @@ type RedactedRequest struct {
 	GitopsBranch            string                     `json:"gitopsBranch,omitempty"`
 	KitKeys                 map[string]string          `json:"kitKeys,omitempty"`       // kit keys of the variables document; none holds a secret (contract C5, rule 5)
 	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
+	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
 }
 
 // Redact returns a RedactedRequest derived from req with every
@@ -328,6 +329,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		GitopsBranch:            req.GitopsBranch,
 		KitKeys:                 maps.Clone(req.KitKeys),
 		ZoneDelegation:          req.ZoneDelegation,
+		OrgNames:                req.OrgNames,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -422,6 +424,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		GitopsBranch:            r.GitopsBranch,
 		KitKeys:                 maps.Clone(r.KitKeys),
 		ZoneDelegation:          r.ZoneDelegation,
+		OrgNames:                r.OrgNames,
 	}
 }
 

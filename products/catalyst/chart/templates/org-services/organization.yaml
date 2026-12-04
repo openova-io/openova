@@ -116,8 +116,13 @@ spec:
             # `.Values.orgServices.provisioning.tenantParentDomain` so the tenant +
             # provisioning services can NEVER drift. Empty preserves the legacy
             # behaviour (honour the funnel pick verbatim).
+            # SOV-330: without an org-pool entry, the first pool domain this Sovereign serves;
+            # a local Sovereign given none takes its own zone (global.sovereignFQDN), which its PowerDNS serves.
             - name: TENANT_PARENT_DOMAIN
-              value: {{ .Values.orgServices.provisioning.tenantParentDomain | default "" | quote }}
+              value: {{ .Values.orgServices.provisioning.tenantParentDomain | default (.Values.global.orgPoolDomains | default "" | splitList "," | first) | default (eq (.Values.global.orgDNS | default "central") "local" | ternary (.Values.global.sovereignFQDN | default "") "") | quote }}
+            # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
+            - name: TENANT_POOL_DOMAINS
+              value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
           resources:
             requests:
               cpu: 25m

@@ -94,6 +94,19 @@ generatedSecrets:
             reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "cert-manager"
           data:
             api-key: "{{ .password }}"
+      # SOV-330: mounted by the writers of Organization names in catalyst-system.
+      - name: powerdns-org-dns-api-key
+        template:
+          labels:
+            catalyst.openova.io/blueprint: bp-powerdns
+            catalyst.openova.io/component: org-dns-writers
+          annotations:
+            reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+            reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "catalyst-system"
+            reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+            reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst-system"
+          data:
+            api-key: "{{ .password }}"
   webserver-password:
     delivery: synced
     epoch: 1

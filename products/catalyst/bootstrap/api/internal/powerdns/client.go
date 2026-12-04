@@ -223,6 +223,50 @@ func (c *Client) ZoneExists(ctx context.Context, name string) (bool, error) {
 	}
 }
 
+// ZoneNameServers returns the names, without the trailing dot, of the NS set at
+// the apex of the zone name; a zone that does not exist is an error (SOV-330).
+func (c *Client) ZoneNameServers(ctx context.Context, name string) ([]string, error) {
+	if c.BaseURL == "" || c.APIKey == "" {
+		return nil, errors.New("powerdns: BaseURL or APIKey not set")
+	}
+	zone := strings.TrimSuffix(strings.TrimSpace(name), ".") + "."
+	u := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s", c.BaseURL, c.ServerID, zone)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, fmt.Errorf("powerdns: build request: %w", err)
+	}
+	req.Header.Set("X-API-Key", c.APIKey)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("powerdns: do request: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("powerdns: get zone %q status %d: %s", name, resp.StatusCode, truncate(string(respBody), 256))
+	}
+	var body struct {
+		RRSets []struct {
+			Name, Type string
+			Records    []Record
+		} `json:"rrsets"`
+	}
+	if err := json.Unmarshal(respBody, &body); err != nil {
+		return nil, fmt.Errorf("powerdns: decode zone %q: %w", name, err)
+	}
+	out := []string{}
+	for _, rr := range body.RRSets {
+		if strings.EqualFold(rr.Name, zone) && rr.Type == "NS" {
+			for _, r := range rr.Records {
+				if !r.Disabled {
+					out = append(out, strings.TrimSuffix(strings.ToLower(r.Content), "."))
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
 // DeleteZone deletes the zone name (DELETE /api/v1/servers/<serverID>/zones/
 // <zone>). A zone that does not exist is no error. The parent uses it when it
 // delegates a Sovereign's zone (SOV-310, provisioner/delegation.go): a copy of

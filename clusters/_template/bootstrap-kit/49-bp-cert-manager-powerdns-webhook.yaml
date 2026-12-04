@@ -57,9 +57,11 @@
 # (platform/powerdns/chart/values.yaml generatedSecrets). Only a Sovereign
 # whose zone the parent delegates to it (its kept decision, one region only)
 # names that pair in its kit key WILDCARD_CERT_ISSUER, fixed at its first
-# boot by the provider module from that decision. Every other Sovereign, and every
-# Organization's name, keeps the two issuers below and the central path,
-# which this change leaves as they were.
+# boot by the provider module from that decision. Every other Sovereign keeps
+# the two issuers below and the central path. SOV-330: the pair has one more
+# solver per Organization pool domain (ownZone.parentDomains); the
+# per-Organization certificates use the pair only on a Sovereign whose
+# Organization names are local (kit key ORG_DNS), else the central issuers.
 #
 # Credentials: the chart's apiKeySecretRef points at a Secret named
 # `powerdns-api-credentials` in the cert-manager namespace. That Secret's
@@ -167,6 +169,10 @@ spec:
     ownZone:
       zone: "${SOVEREIGN_FQDN}"
       host: "http://powerdns.powerdns.svc.cluster.local:8081"
+      # SOV-330: one more solver of the pair per Organization pool domain (the
+      # entries of role org-pool), on the same PowerDNS: the per-Organization
+      # certificates of a Sovereign whose Organization names are local.
+      parentDomains: ${PARENT_DOMAINS_YAML:=[]}
 
     # ─── Paired ClusterIssuer ───────────────────────────────────────────
     # Operator opts in here; the chart's default render skips this

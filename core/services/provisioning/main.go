@@ -275,7 +275,7 @@ func main() {
 		// stamps always equals the pool the apps-HTTPRoute renders under.
 		AppsParentDomain: gitops.ResolveParentDomain(tenantParentDomain),
 		// #4999: served org-pool TLD set (env TENANT_POOL_DOMAINS; nil → the
-		// canonical four .omani.X zones) so createOrganizationCR + the apps
+		// apps pool only, SOV-330) so createOrganizationCR + the apps
 		// generator HONOR the customer's chosen served pool TLD.
 		PoolDomains:    handlers.PoolDomainsFromEnv(),
 		PerOrgGitops:   perOrgGitops,

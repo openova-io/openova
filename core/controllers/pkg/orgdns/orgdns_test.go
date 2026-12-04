@@ -58,3 +58,23 @@ func TestParentZones(t *testing.T) {
 		t.Fatalf("Parent = %q %q", parent, zones)
 	}
 }
+
+// SOV-330: on a Sovereign whose Organization names are local, a customer
+// Organization's names live in its pool zone and an internal one's in the
+// Sovereign's own zone, never in the zone above it.
+func TestLocalZone(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		org  Org
+		want string
+	}{
+		{"customer, pool", Org{Slug: "acme", Kind: "customer", ParentDomain: "omani.homes", SovereignRef: "t1.omani.works"}, "omani.homes"},
+		{"internal", Org{Slug: "t1-omani-works", Kind: "internal", SovereignRef: "T1.omani.works"}, "t1.omani.works"},
+		{"customer, no pool", Org{Slug: "acme", Kind: "customer", SovereignRef: "t1.omani.works"}, ""},
+		{"internal, sovereign of two labels", Org{Slug: "x", Kind: "internal", SovereignRef: "omani.works"}, ""},
+	} {
+		if got := LocalZone(c.org); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

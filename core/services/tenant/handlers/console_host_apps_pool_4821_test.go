@@ -38,10 +38,11 @@ func TestResolveOrgParentDomain_HonorsServedPick(t *testing.T) {
 			// The #4999 core: funnel offered omani.rest (a served pool zone),
 			// apps pool is omani.homes → HONOR the pick. (Pre-#4999 this returned
 			// omani.homes and dropped the customer's choice.)
-			name:       "served_pick_is_honored",
-			appsPool:   "omani.homes",
-			funnelPick: "omani.rest",
-			want:       "omani.rest",
+			name:        "served_pick_is_honored",
+			appsPool:    "omani.homes",
+			poolDomains: []string{"omani.homes", "omani.rest"}, // the pool domains given to this Sovereign
+			funnelPick:  "omani.rest",
+			want:        "omani.rest",
 		},
 		{
 			// Funnel pick agrees with the apps pool → no change.
@@ -93,10 +94,19 @@ func TestResolveOrgParentDomain_HonorsServedPick(t *testing.T) {
 		{
 			// Casing + surrounding whitespace + a leading dot are normalised, and
 			// the (served) pick still wins.
-			name:       "pick_normalised_and_honored",
+			name:        "pick_normalised_and_honored",
+			appsPool:    "omani.homes",
+			poolDomains: []string{"omani.homes", "omani.rest"},
+			funnelPick:  "  .Omani.Rest  ",
+			want:        "omani.rest",
+		},
+		{
+			// SOV-330: a pool domain is given whole to one Sovereign, so with no
+			// served set configured no pick is served: the apps pool wins.
+			name:       "empty_served_set_serves_only_the_apps_pool",
 			appsPool:   "omani.homes",
-			funnelPick: "  .Omani.Rest  ",
-			want:       "omani.rest",
+			funnelPick: "omani.rest",
+			want:       "omani.homes",
 		},
 	}
 	for _, tc := range cases {
@@ -122,7 +132,7 @@ func TestConsoleHost_HonorsServedFunnelPick(t *testing.T) {
 	)
 
 	// Mirror CreateOrg: the persisted Tenant.ParentDomain is the RESOLVED pool.
-	resolved := resolveOrgParentDomain(appsPool, nil, funnelPick)
+	resolved := resolveOrgParentDomain(appsPool, []string{appsPool, funnelPick}, funnelPick) // both given to this Sovereign
 	tenant := &store.Tenant{Subdomain: slug, ParentDomain: resolved}
 
 	got := deriveTenantConsoleHost(tenant)

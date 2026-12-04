@@ -20,6 +20,11 @@
 #      with and without values.ownZone; given a commit as the second
 #      argument, also the same as that commit's chart renders them with the
 #      values of kit slot 49 (the acceptance command gives origin/main).
+#   Z4 SOV-330: with Organization pool domains among the parent domains of
+#      kit slot 49 (ownZone.parentDomains, role org-pool), each issuer of the
+#      pair has one solver per zone, the own zone first: dnsZones of exactly
+#      that zone, the in-cluster API host and the Secret
+#      powerdns-webhook-api-key; an entry of another role gets none.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -63,7 +68,8 @@ pass "Z1 the default render holds no issuer of the own zone"
 
 # Z2
 yq 'select(.kind == "HelmRelease") | .spec.values' "$slot" \
-  | sed -e 's/\${SOVEREIGN_FQDN}/t1.sov.test/g' -e 's/\${PDNS_API_HOST:=\([^}]*\)}/\1/g' > "$tmp/slot.yaml"
+  | sed -e 's/\${SOVEREIGN_FQDN}/t1.sov.test/g' -e 's/\${PDNS_API_HOST:=\([^}]*\)}/\1/g' \
+    -e 's/\${PARENT_DOMAINS_YAML:=\[\]}/[{name: "sov.test", role: "primary"}]/' > "$tmp/slot.yaml"
 left="$(grep -v '^[[:space:]]*#' "$tmp/slot.yaml" | grep '\${' || true)"
 [ -z "$left" ] || fail "Z2 a Flux variable of slot 49 is left: $left"
 "$helm" template cert-manager-powerdns-webhook "$chart_dir" -n cert-manager -f "$tmp/slot.yaml" > "$tmp/slot-render.yaml"
@@ -97,3 +103,18 @@ for name in $central; do
   done
 done
 pass "Z3 the issuers of the central path are byte for byte those rendered without the own zone${base:+ and those of $base}"
+
+# Z4
+sed -e 's/{name: "sov.test", role: "primary"}/{name: "sov.test", role: "primary"}, {name: "pool.test", role: "org-pool"}, {name: "Pool2.Test.", role: "org-pool"}, {name: "other.test", role: "other"}/' "$tmp/slot.yaml" > "$tmp/slot-pools.yaml"
+grep -q 'name: "pool.test", role: "org-pool"' "$tmp/slot-pools.yaml" || fail "Z4 the parent domains of slot 49 hold no Organization pool domain to test with"
+"$helm" template cert-manager-powerdns-webhook "$chart_dir" -n cert-manager -f "$tmp/slot-pools.yaml" > "$tmp/pools-render.yaml"
+for name in letsencrypt-dns01-prod-own-zone letsencrypt-dns01-staging-own-zone; do
+  issuer "$tmp/pools-render.yaml" "$name" > "$tmp/own.yaml"
+  got="$(yq '[(.spec.acme.solvers | length | tostring), (.spec.acme.solvers[0].selector.dnsZones | join(",")), (.spec.acme.solvers[1].selector.dnsZones | join(",")), (.spec.acme.solvers[2].selector.dnsZones | join(","))] | join(" ")' "$tmp/own.yaml")"
+  [ "$got" = "3 t1.sov.test pool.test pool2.test" ] || fail "Z4 $name solves '$got', want '3 t1.sov.test pool.test pool2.test'"
+  for i in 1 2; do
+    got="$(yq "[.spec.acme.solvers[$i].dns01.webhook.config.host, .spec.acme.solvers[$i].dns01.webhook.config.apiKeySecretRef.name, .spec.acme.solvers[$i].dns01.webhook.config.apiKeySecretRef.key] | join(\" \")" "$tmp/own.yaml")"
+    [ "$got" = "http://powerdns.powerdns.svc.cluster.local:8081 powerdns-webhook-api-key api-key" ] || fail "Z4 $name solver $i writes to '$got'"
+  done
+done
+pass "Z4 each issuer of the own zone has one solver per Organization pool domain, on the Sovereign's own PowerDNS"

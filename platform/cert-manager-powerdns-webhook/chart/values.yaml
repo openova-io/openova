@@ -211,8 +211,8 @@ powerdns:
 # ─── The ClusterIssuers of the Sovereign's own zone (SOV-310) ────────────
 # A pair of ClusterIssuers of their own, `name` (production) and
 # `stagingName` (staging), with the ACME directories, the email and the
-# staging switch of clusterIssuer below. Their one DNS-01 solver writes the
-# challenges of the names of `zone` into the Sovereign's own PowerDNS: its
+# staging switch of clusterIssuer below. Their DNS-01 solver for `zone` writes
+# the challenges of its names into the Sovereign's own PowerDNS: its
 # API at `host`, its key in the Secret `apiKeySecretRef` of the cert-manager
 # namespace; serverID and TTL are those of `powerdns`. The two issuers of
 # clusterIssuer do not change. Rendered only when clusterIssuer.enabled and
@@ -228,6 +228,9 @@ ownZone:
     key: api-key
   name: letsencrypt-dns01-prod-own-zone
   stagingName: letsencrypt-dns01-staging-own-zone
+  # SOV-330: the parent domains (kit slot 49, PARENT_DOMAINS_YAML); each entry of
+  # role org-pool gets one more solver of the pair, on the same PowerDNS and key.
+  parentDomains: []
 
 # ─── ClusterIssuer (paired with the webhook) ─────────────────────────────
 # Rendered into a single ClusterIssuer named letsencrypt-dns01-prod-

@@ -344,7 +344,8 @@ func organizationCommerceBlock(data tenantCreatedPayload) (map[string]any, bool)
 // EFFECTIVE pool, gitops.ResolveParentDomain(TENANT_PARENT_DOMAIN), non-empty on
 // any real Sovereign) so we NEVER provision under a zone the Sovereign can't
 // serve. Only a degenerate Sovereign with no apps pool wired falls through to the
-// raw pick. poolDomains defaults to the canonical four .omani.X zones when unset.
+// raw pick. An empty poolDomains serves no pick (SOV-330: a pool domain is given
+// whole to one Sovereign).
 func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, payloadParentDomain string) string {
 	pick := normalizePoolZone(payloadParentDomain)
 	if pick != "" && isServedPoolDomain(pick, poolDomains) {

@@ -123,6 +123,7 @@ func TestListParentDomains_PrimaryFromEnv(t *testing.T) {
 
 func TestAddParentDomain_ValidationErrors(t *testing.T) {
 	t.Setenv("CATALYST_PRIMARY_DOMAIN", "")
+	t.Setenv("POOL_DOMAIN_MANAGER_URL", "http://pdm.test") // a parent: only a parent asks the registrar token (SOV-330)
 	h := &Handler{log: slog.Default()}
 
 	cases := []struct {

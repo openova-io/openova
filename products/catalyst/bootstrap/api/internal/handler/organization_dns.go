@@ -25,101 +25,26 @@
 package handler
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
-	"net/http"
 	"strings"
 	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 )
 
-// PowerDNSWriter is a minimal PowerDNS API client matching the subset
-// the Organization pipeline needs: PATCH zones/<zone> with one or more
-// RRsets. Kept narrow on purpose — the orchestrator never lists,
-// creates, or deletes whole zones (the otech zone already exists).
-type PowerDNSWriter struct {
-	BaseURL    string
-	ServerID   string // PowerDNS server identifier; "localhost" by default
-	APIKey     string
-	HTTPClient *http.Client
-}
+// The PowerDNS client of the Organization pipeline, with its one switch
+// (SOV-330), lives in internal/orgnames; these names keep its callers unchanged.
+type (
+	PowerDNSWriter = orgnames.PowerDNSWriter
+	pdnsRRSet      = orgnames.RRSet
+	pdnsRecord     = orgnames.Record
+)
 
-// NewPowerDNSWriter returns a configured client. Empty baseURL or
-// apiKey returns nil so the orchestrator can fall back to the no-op
-// writer below.
-func NewPowerDNSWriter(baseURL, apiKey string) *PowerDNSWriter {
-	if strings.TrimSpace(baseURL) == "" || strings.TrimSpace(apiKey) == "" {
-		return nil
-	}
-	return &PowerDNSWriter{
-		BaseURL:    strings.TrimRight(baseURL, "/"),
-		ServerID:   "localhost",
-		APIKey:     apiKey,
-		HTTPClient: &http.Client{Timeout: 30 * time.Second},
-	}
-}
-
-// pdnsRRSet is the API shape the orchestrator emits.
-type pdnsRRSet struct {
-	Name       string       `json:"name"`
-	Type       string       `json:"type"`
-	TTL        int          `json:"ttl"`
-	ChangeType string       `json:"changetype"`
-	Records    []pdnsRecord `json:"records"`
-}
-
-type pdnsRecord struct {
-	Content  string `json:"content"`
-	Disabled bool   `json:"disabled"`
-}
-
-// PatchRRSets PATCHes a list of RRsets. PowerDNS REPLACE is the only
-// changetype the orchestrator uses — idempotent, re-runnable, and the
-// canonical "create or update" shape per the PowerDNS HTTP API.
-func (w *PowerDNSWriter) PatchRRSets(ctx context.Context, zone string, rrsets []pdnsRRSet) error {
-	body := struct {
-		RRSets []pdnsRRSet `json:"rrsets"`
-	}{RRSets: rrsets}
-	raw, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("marshal: %w", err)
-	}
-	srv := w.ServerID
-	if srv == "" {
-		srv = "localhost"
-	}
-	url := fmt.Sprintf("%s/api/v1/servers/%s/zones/%s",
-		w.BaseURL, srv, zoneCanonical(zone))
-	req, err := http.NewRequestWithContext(ctx, http.MethodPatch, url, bytes.NewReader(raw))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("X-API-Key", w.APIKey)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := w.HTTPClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("powerdns PATCH: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode/100 != 2 {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("powerdns PATCH HTTP %d: %s", resp.StatusCode, string(respBody))
-	}
-	return nil
-}
-
-// zoneCanonical ensures the zone name ends with a single trailing
-// dot (PowerDNS API convention).
-func zoneCanonical(zone string) string {
-	zone = strings.TrimRight(zone, ".")
-	return zone + "."
-}
+var NewPowerDNSWriter = orgnames.NewPowerDNSWriter // the client of the Sovereign's PowerDNS, or nil
 
 // DefaultOrganizationDNSProvisioner is the production
 // OrganizationDNSProvisioner. Wraps a PowerDNSWriter for free-subdomain
@@ -204,16 +129,9 @@ type Resolver interface {
 // consoleIPv4 == "" falls back to ingressIPv4 (single-gateway Sovereigns and
 // older callers keep their prior behaviour).
 func (p DefaultOrganizationDNSProvisioner) ProvisionFreeSubdomain(ctx context.Context, subdomain, parentZone, ingressIPv4, consoleIPv4 string) error {
-	// #4218: pool-domain console A-records (omani.*) live on the CENTRAL
-	// authoritative PowerDNS (pdns.openova.io), not the Sovereign-local
-	// one. Prefer PoolWriter when wired; fall back to the local Writer for
-	// the single-PowerDNS Sovereign where the pool IS the local zone.
-	writer := p.Writer
-	if p.PoolWriter != nil {
-		writer = p.PoolWriter
-	}
-	if writer == nil {
-		return errors.New("powerdns writer not wired (CATALYST_POWERDNS_API_URL / CATALYST_POWERDNS_API_KEY, or CATALYST_POOL_POWERDNS_API_URL / CATALYST_POOL_POWERDNS_API_KEY)")
+	writer, err := p.writer() // #4218: the CENTRAL server when wired; SOV-330: the Sovereign's own when local
+	if err != nil {
+		return err
 	}
 	if strings.TrimSpace(ingressIPv4) == "" {
 		return errors.New("otech ingress IPv4 unconfigured")
@@ -310,12 +228,9 @@ func resolveSovereignConsoleIPv4(ctx context.Context, sovereignFQDN string) stri
 // an absent rrset is a 2xx no-op), so it is safe on an Org that never
 // provisioned DNS.
 func (p DefaultOrganizationDNSProvisioner) DeprovisionFreeSubdomain(ctx context.Context, subdomain, parentZone string) error {
-	writer := p.Writer
-	if p.PoolWriter != nil {
-		writer = p.PoolWriter
-	}
-	if writer == nil {
-		return errors.New("powerdns writer not wired")
+	writer, err := p.writer()
+	if err != nil {
+		return err
 	}
 	if strings.TrimSpace(parentZone) == "" {
 		return errors.New("parent zone unconfigured")
@@ -393,4 +308,21 @@ func (NoopOrganizationDNSProvisioner) DeprovisionFreeSubdomain(_ context.Context
 // ValidateBYOCNAME is a no-op (returns nil — accepts any domain).
 func (NoopOrganizationDNSProvisioner) ValidateBYOCNAME(_ context.Context, _, _ string, _ ...string) error {
 	return nil
+}
+
+// writer is the PowerDNS an Organization's names are written into: the
+// Sovereign's own when its Organization names are local (orgnames.Local, the
+// one switch of SOV-330), else PoolWriter when wired, else Writer.
+func (p DefaultOrganizationDNSProvisioner) writer() (*PowerDNSWriter, error) {
+	if local, on, err := orgnames.Local(); on {
+		return local, err
+	}
+	writer := p.Writer
+	if p.PoolWriter != nil {
+		writer = p.PoolWriter
+	}
+	if writer == nil {
+		return nil, errors.New("powerdns writer not wired (CATALYST_POWERDNS_API_URL / CATALYST_POWERDNS_API_KEY, or CATALYST_POOL_POWERDNS_API_URL / CATALYST_POOL_POWERDNS_API_KEY)")
+	}
+	return writer, nil
 }

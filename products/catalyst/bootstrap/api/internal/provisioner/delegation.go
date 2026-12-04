@@ -222,6 +222,15 @@ func (d Delegator) Delegate(ctx context.Context, parentZone, zone string, server
 	if len(servers) == 0 {
 		return fmt.Errorf("the delegation of %s: no name server", zone)
 	}
+	return d.whenAnswering(ctx, zone, servers, func(emit func(string, string)) error {
+		return d.write(ctx, parentZone, zone, servers, emit)
+	})
+}
+
+// whenAnswering runs write once every server answers for zone over UDP and
+// TCP: a round that finds a server silent, or a write that fails, is reported
+// and repeated after Every; ctx ends the wait (also for the pool zones, SOV-330).
+func (d Delegator) whenAnswering(ctx context.Context, zone string, servers []NameServer, write func(emit func(string, string)) error) error {
 	probe, every, emit := d.Probe, d.Every, d.Emit
 	if probe == nil {
 		probe = ProbeNameServer
@@ -244,7 +253,7 @@ func (d Delegator) Delegate(ctx context.Context, parentZone, zone string, server
 		}
 		var err error
 		if len(waits) == 0 {
-			if err = d.write(ctx, parentZone, zone, servers, emit); err == nil {
+			if err = write(emit); err == nil {
 				return nil
 			}
 		}
@@ -535,6 +544,28 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 	}
 	key := canonicalZone(fqdn)
 	probe := DelegationProbe // read before the run, so a test that replaces it never races the run
+	startDelegationRun(key, func(ctx context.Context) {
+		d := Delegator{Zones: zones, Probe: probe, Emit: say}
+		parent, err := d.ParentZone(ctx, fqdn)
+		switch {
+		case err != nil:
+			say("error", "the delegation of "+fqdn+" is not written: "+err.Error())
+		case parent == "":
+			say("warn", "the parent's PowerDNS holds no zone that encloses "+fqdn+": nothing is written, its owner must delegate "+key+" to "+nameServerList(servers)+" (the NS set and the glue in the zone above it), or the Sovereign's install waits for that delegation and fails at its deadline")
+		default:
+			if err := d.Delegate(ctx, parent, fqdn, servers); err != nil {
+				say("error", err.Error())
+			} else if written != nil {
+				written(parent)
+			}
+		}
+	})
+}
+
+// startDelegationRun runs body in the background as the one run of key until
+// DelegationDeadline: a run of the same key ends first, StopDelegation(key)
+// ends this one.
+func startDelegationRun(key string, body func(ctx context.Context)) {
 	ctx, cancel := context.WithTimeout(context.Background(), DelegationDeadline)
 	run := &delegationRun{cancel: cancel, done: make(chan struct{})}
 	delegationRunsMu.Lock()
@@ -552,20 +583,7 @@ func StartDelegation(zones DelegationZones, decision ZoneDelegation, result *Res
 			cancel()
 			close(run.done)
 		}()
-		d := Delegator{Zones: zones, Probe: probe, Emit: say}
-		parent, err := d.ParentZone(ctx, fqdn)
-		switch {
-		case err != nil:
-			say("error", "the delegation of "+fqdn+" is not written: "+err.Error())
-		case parent == "":
-			say("warn", "the parent's PowerDNS holds no zone that encloses "+fqdn+": nothing is written, its owner must delegate "+key+" to "+nameServerList(servers)+" (the NS set and the glue in the zone above it), or the Sovereign's install waits for that delegation and fails at its deadline")
-		default:
-			if err := d.Delegate(ctx, parent, fqdn, servers); err != nil {
-				say("error", err.Error())
-			} else if written != nil {
-				written(parent)
-			}
-		}
+		body(ctx)
 	}()
 }
 

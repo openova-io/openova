@@ -1789,6 +1789,12 @@ spec:
       # per-Organization CNPG pair. Empty when the key is absent: the
       # cluster's default class applies then.
       defaultStorageClass: '${SOVEREIGN_CNPG_STORAGE_CLASS:-}'
+      # SOV-330: the parent's kept decision (ORG_DNS, ORG_POOL_DOMAINS), the issuer
+      # of the own zone, and the mode that alone renders the pool-domain manager's URL.
+      orgDNS: '${ORG_DNS:=central}'
+      wildcardCertIssuer: '${WILDCARD_CERT_ISSUER:=}'
+      sovereignMode: '${SOVEREIGN_MODE:=sovereign}'
+      orgPoolDomains: '${ORG_POOL_DOMAINS:=}'
       # G62 (Refs #2613, 2026-05-30): imageRegistry override seam.
       # Empty literal default at Phase 1 (pre-cutover) → chart's
       # `{{ if .Values.global.imageRegistry }}` falls back to

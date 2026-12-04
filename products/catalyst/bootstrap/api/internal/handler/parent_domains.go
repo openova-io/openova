@@ -89,6 +89,8 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -121,6 +123,9 @@ const (
 	FlipStatusReady      FlipStatus = "ready"
 )
 
+// FlipStatusNotDelegated (SOV-330): added where no registrar call is made, on a Sovereign that is not a parent.
+const FlipStatusNotDelegated FlipStatus = "not-delegated"
+
 // ParentDomain is the wire-shape entry the admin surface renders + that
 // AddParentDomain accepts (minus the credentials, which travel separately).
 //
@@ -140,6 +145,7 @@ type ParentDomain struct {
 	FlipMessage       string           `json:"flipMessage,omitempty"`
 	AddedAt           time.Time        `json:"addedAt"`
 	FlippedAt         *time.Time       `json:"flippedAt,omitempty"`
+	NameServers       []string         `json:"nameServers,omitempty"` // SOV-330: to set at the registrar when not delegated
 }
 
 // fromProvisioner converts a canonical provisioner.ParentDomain (the
@@ -527,7 +533,9 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if strings.TrimSpace(req.RegistrarToken) == "" {
+	// SOV-330: only a parent (it has the pool-domain manager) sets the name servers at the registrar; elsewhere the operator does.
+	parent := strings.TrimSpace(os.Getenv("POOL_DOMAIN_MANAGER_URL")) != ""
+	if parent && strings.TrimSpace(req.RegistrarToken) == "" {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
 			"error":  "missing-token",
 			"detail": "registrarToken is required",
@@ -578,9 +586,11 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 	// persistent record, only the non-secret RegistrarKind +
 	// RegistrarCredsRef fields do.
 	steps := []provisioner.ParentDomainStep{
-		&registrarFlipStep{h: h, registrarKind: req.RegistrarKind, registrarToken: req.RegistrarToken, ctx: r.Context()},
 		&powerdnsZoneStep{h: h, ctx: r.Context()},
 		&certManagerStep{h: h, ctx: r.Context()},
+	}
+	if parent {
+		steps = append([]provisioner.ParentDomainStep{&registrarFlipStep{h: h, registrarKind: req.RegistrarKind, registrarToken: req.RegistrarToken, ctx: r.Context()}}, steps...)
 	}
 
 	if err := provisioner.ProvisionParentDomain(r.Context(), pd, "", steps, nil); err != nil {
@@ -657,14 +667,12 @@ func (h *Handler) AddParentDomain(w http.ResponseWriter, r *http.Request) {
 		"field", ".data.PARENT_DOMAINS_LISTENERS_YAML",
 		"reason", "hcloud_server user_data is not ignored — tofu apply would recreate the server. Fresh provs already render the listener via the chart.",
 	)
-	writeJSON(w, http.StatusCreated, ParentDomain{
-		Name:          name,
-		Role:          ParentDomainRole(role),
-		RegistrarKind: strings.ToLower(req.RegistrarKind),
-		FlipStatus:    FlipStatusReady,
-		AddedAt:       now,
-		FlippedAt:     &flippedAt,
-	})
+	out := ParentDomain{Name: name, Role: ParentDomainRole(role), RegistrarKind: strings.ToLower(req.RegistrarKind), FlipStatus: FlipStatusReady, AddedAt: now, FlippedAt: &flippedAt}
+	if !parent { // SOV-330: no registrar call was made: the operator sets these name servers
+		out.FlipStatus, out.FlippedAt, out.NameServers = FlipStatusNotDelegated, nil, h.expectedNSFor(name)
+		out.FlipMessage = "not delegated: set the name servers of " + name + " at its registrar to " + strings.Join(out.NameServers, ", ")
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 // DeleteParentDomain handles DELETE /api/v1/sovereign/parent-domains/{name}.
@@ -980,38 +988,16 @@ func (h *Handler) GetPropagation(w http.ResponseWriter, r *http.Request) {
 
 // ── PDM proxy helpers (registrar NS-flip + zone create) ─────────────────
 
-// pdmFlipNS forwards the registrar credentials to PDM's /set-ns endpoint.
-// Same wire shape as registrar.go's SetNSRegistrar; we re-implement the
-// call here (rather than re-using SetNSRegistrar's HTTP handler) so the
-// AddParentDomain pipeline can examine the response and update the store
-// atomically. Token never enters a logged struct.
-//
-// Issue #879 (otech103, 2026-05-05) wired three previously-missing pieces
-// to make this work end-to-end on a Sovereign:
-//
-//   - Bug 2 — Basic auth: PDM is exposed via the public ingress
-//     `pool.openova.io` (clusters/contabo-mkt/apps/pool-domain-manager/
-//     ingress.yaml) which is gated by Traefik basicAuth. Calls without
-//     `Authorization: Basic …` get 401. Credentials are loaded from
-//     the Pod env (CATALYST_PDM_BASIC_AUTH_USER / _PASS, sourced from
-//     the `pdm-basicauth` Secret per api-deployment.yaml). When unset
-//     (Catalyst-Zero in-cluster path / older Sovereigns) we omit the
-//     header — the in-cluster Service URL is unauthenticated and PDM
-//     responds normally. Per Inviolable Principle #10 the credentials
-//     are only read at call time and never enter a logged struct.
-//
-//   - Bug 3 — `nameservers` field: PDM's SetNSRequest schema
-//     (core/pool-domain-manager/internal/handler/registrar.go:149)
-//     requires a non-empty `nameservers` array. Without it, PDM
-//     returns 422 `missing-nameservers`. We populate it from
-//     `expectedNSFor(domain)` which already computes
-//     `[ns1.<primary>, ns2.<primary>]` from the Sovereign's primary
-//     FQDN — same nameserver pair PDM's gTLD-side write needs to
-//     point the new domain at the Sovereign's PowerDNS.
+// pdmFlipNS sets the name servers of domain at its registrar through the
+// parent's client of the pool-domain manager (pdm.Client.SetNameServers, with
+// the basic auth of issue #879; a handler built without one uses one at
+// POOL_DOMAIN_MANAGER_URL), the client the pool delegation uses (SOV-330). The
+// token never enters a logged struct. The name servers are expectedNSFor, the
+// non-empty list the manager's SetNSRequest requires (#879).
 func (h *Handler) pdmFlipNS(ctx context.Context, registrarKind, domain, token string) error {
-	pdmBase := pdmBaseURL()
-	if pdmBase == "" {
-		return fmt.Errorf("pdm-unavailable")
+	setter, ok := h.pdm.(orgnames.NameServerSetter)
+	if !ok {
+		setter = pdm.New(pdmBaseURL())
 	}
 	// PDM's SetNSRequest schema requires `nameservers` (a non-empty array).
 	// Compute from the Sovereign's primary FQDN — same `[ns1.<primary>,
@@ -1050,41 +1036,10 @@ func (h *Handler) pdmFlipNS(ctx context.Context, registrarKind, domain, token st
 	//      adapter falls through and set_ns runs as-is. This preserves
 	//      backward compat with pre-#900 deployments while making the
 	//      glue path the default on Sovereigns.
-	glueIP := h.lookupSovereignLBIP()
-	payload := map[string]any{
-		"domain":      domain,
-		"token":       token,
-		"nameservers": nameservers,
-	}
-	if glueIP != "" {
-		payload["glueIP"] = glueIP
-	}
-	body, _ := json.Marshal(payload)
-	target := fmt.Sprintf("%s/api/v1/registrar/%s/set-ns",
-		strings.TrimRight(pdmBase, "/"),
-		strings.ToLower(registrarKind),
-	)
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	httpReq, err := http.NewRequestWithContext(reqCtx, http.MethodPost, target, strings.NewReader(string(body)))
-	if err != nil {
-		return fmt.Errorf("build-request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	// Basic auth for the public PDM ingress. Skipped when the Pod env
-	// is unset — covers the in-cluster-Service path on Catalyst-Zero
-	// and CI / local dev, where PDM is unauthenticated.
-	if user, pass := pdmBasicAuth(); user != "" {
-		httpReq.SetBasicAuth(user, pass)
-	}
-	resp, err := (&http.Client{Timeout: 30 * time.Second}).Do(httpReq)
-	if err != nil {
-		return fmt.Errorf("pdm-unreachable: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return fmt.Errorf("pdm-status-%d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+	if err := setter.SetNameServers(reqCtx, strings.ToLower(registrarKind), domain, token, nameservers, h.lookupSovereignLBIP()); err != nil {
+		return fmt.Errorf("pdm-set-ns: %w", err)
 	}
 	return nil
 }
