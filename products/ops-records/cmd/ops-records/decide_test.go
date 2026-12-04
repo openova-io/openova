@@ -94,37 +94,75 @@ func TestNextBatch(t *testing.T) {
 	}
 }
 
+// TestDeciderWaits drives the decider's rounds, store and clock from the test alone. A round
+// begins in tick and reads the store after it (next), so tick hands each round to the test and
+// holds it there: the test writes the round's pending signals only while the round is held, never
+// while a round reads the store. A round is handed over only after the one before it has ended,
+// so every round reads exactly the signals the test wrote for it, and the test reads each round's
+// wait before it wakes the next round.
 func TestDeciderWaits(t *testing.T) {
 	s := store.NewMemory()
 	now := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-	ticks := make(chan struct{}, 4)
+	rounds := make(chan chan struct{})
 	timers := make(chan time.Duration, 4)
 	d := &decider{store: s, batches: waits, woken: make(chan struct{}, 1), logf: t.Logf,
-		now:   func() time.Time { return now },
-		tick:  func(context.Context) error { ticks <- struct{}{}; return nil },
+		now: func() time.Time { return now },
+		tick: func(ctx context.Context) error {
+			release := make(chan struct{})
+			select {
+			case rounds <- release:
+			case <-ctx.Done():
+				return nil
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return nil
+		},
 		after: func(wait time.Duration) <-chan time.Time { timers <- wait; return nil }}
 	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
 	done := make(chan struct{})
 	go func() { d.run(ctx); close(done) }()
-	step := func(what string) {
+	// round takes the round that what began, makes change while that round is held before its
+	// read of the store, and lets it go on.
+	round := func(what string, change func()) {
 		t.Helper()
 		select {
-		case <-ticks:
+		case release := <-rounds:
+			change()
+			close(release)
 		case <-time.After(5 * time.Second):
 			t.Fatalf("no decision round after %s", what)
 		}
 	}
-	step("the start")
-	pending(t, s, now.Add(-20*time.Second)) // due in 40 seconds
+	timer := func(what string) time.Duration {
+		t.Helper()
+		select {
+		case wait := <-timers:
+			return wait
+		case <-time.After(5 * time.Second):
+			t.Fatalf("no wait after %s", what)
+			return 0
+		}
+	}
+	round("the start", func() {}) // no pending signal: the round waits for wake alone
 	d.wake()
-	step("wake")
-	if wait := <-timers; wait != 40*time.Second {
+	round("wake", func() {
+		if len(timers) != 0 {
+			t.Fatalf("the round without a pending signal waited %s, want the wait for wake alone", <-timers)
+		}
+		pending(t, s, now.Add(-20*time.Second)) // due in 40 seconds
+	})
+	if wait := timer("wake"); wait != 40*time.Second {
 		t.Fatalf("waited %s for a batch due in 40s", wait)
 	}
-	pending(t, s, now.Add(-10*time.Minute)) // due already: the round did not decide it
 	d.wake()
-	step("the second wake")
-	if wait := <-timers; wait != waits.UrgentBatch {
+	round("the second wake", func() {
+		pending(t, s, now.Add(-10*time.Minute)) // due already: the round did not decide it
+	})
+	if wait := timer("the second wake"); wait != waits.UrgentBatch {
 		t.Fatalf("waited %s for a batch the round left due, want the urgent wait", wait)
 	}
 	cancel()
