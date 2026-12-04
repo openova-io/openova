@@ -2,8 +2,9 @@
 # bp-chargeback — no secret material may ever be rendered (Inviolable #4,
 # spec §7.4 "no secret in logs or API responses" extended to the chart).
 #
-#   - the DSN placeholder carries an EMPTY DATABASE_URL — the password only
-#     ever exists inside the sync Job's process;
+#   - no Secret object renders at all, and DATABASE_URL is the Cluster's
+#     address with no credential: the engine logs in as users that OpenBao
+#     issues (SEC-300);
 #   - the master key has NO values seam for a literal (SEC-257): it is a
 #     mounted value of the secret store, seeded by NAME from the Secret the
 #     former key Job wrote; the chart renders no object that holds it;
@@ -34,8 +35,10 @@ out="$("$helm" template chargeback "$chart_dir" --namespace chargeback \
   --api-versions cilium.io/v2 --api-versions postgresql.cnpg.io/v1 \
   --set sovereignFqdn=hw305.omani.works --set smtp.existingSecret=chargeback-smtp 2>/dev/null)"
 
-# The placeholder must be exactly empty.
-grep -q 'DATABASE_URL: ""' <<<"$out" || fail "DSN placeholder is not the empty string"
+# SEC-300: no Secret object, and the database address carries no credential.
+grep -q -x 'kind: Secret' <<<"$out" && fail "a Secret object rendered: no Secret may hold a password the engine uses (SEC-300)"
+grep -q -x -F '              value: "postgres://chargeback-pg-rw.chargeback.svc.cluster.local:5432/chargeback?sslmode=require"' <<<"$out" \
+  || fail "DATABASE_URL is not the address of the Cluster chargeback-pg without a credential"
 # No populated-looking DSN or key anywhere in the render.
 grep -Eq 'postgres://[^"$]*:[^"$@]+@' <<<"$out" && fail "a DSN with an inline password rendered"
 grep -Eq 'APP_ENCRYPTION_KEY:\s*"?[A-Za-z0-9+/=]{16,}' <<<"$out" && fail "an APP_ENCRYPTION_KEY literal rendered"

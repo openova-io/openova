@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -22,6 +23,16 @@ const EncryptionKeyFile = "app-encryption-key"
 // Config is the fully resolved runtime configuration.
 type Config struct {
 	DatabaseURL string
+	// DatabaseOpenBaoRole is the database role of the OpenBao database engine
+	// the engine logs in as (DATABASE_OPENBAO_ROLE,
+	// <namespace>.<service account>.<database>.<mode>; SEC-300). With it set
+	// every connection is a user that OpenBao issues (internal/baocreds), and
+	// DatabaseURL names only the server and the database: one that carries a
+	// user or a password fails FromEnv, so no credential of the URL can stand
+	// in for OpenBao. Empty, DatabaseURL carries its own credentials: a run
+	// off a Sovereign (the image's smoke test, the end-to-end workflow, a
+	// workstation).
+	DatabaseOpenBaoRole string
 	// EncryptionKeyB64 is the master key (crypto.NewKeyring). It is the
 	// mounted file EncryptionKeyFile when that file exists, and only then
 	// APP_ENCRYPTION_KEY, for a local run where nothing is mounted. A file
@@ -218,6 +229,7 @@ type Config struct {
 func FromEnv() (Config, error) {
 	c := Config{
 		DatabaseURL:               get("DATABASE_URL", "postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable"),
+		DatabaseOpenBaoRole:       strings.TrimSpace(os.Getenv("DATABASE_OPENBAO_ROLE")),
 		OperatorEmails:            splitList(os.Getenv("OPERATOR_EMAILS")),
 		PublicURL:                 strings.TrimRight(get("PUBLIC_URL", "http://localhost:8080"), "/"),
 		ListenAddr:                get("LISTEN_ADDR", ":8080"),
@@ -271,6 +283,12 @@ func FromEnv() (Config, error) {
 		c.EncryptionKeyB64 = os.Getenv("APP_ENCRYPTION_KEY")
 	default:
 		return c, fmt.Errorf("the master key: %w", err)
+	}
+	if c.DatabaseOpenBaoRole != "" {
+		u, err := url.Parse(c.DatabaseURL)
+		if err != nil || u.User != nil || u.Query().Has("user") || u.Query().Has("password") || u.Query().Has("passfile") {
+			return c, errors.New("DATABASE_URL must name only the server and the database when DATABASE_OPENBAO_ROLE is set: the user comes from OpenBao")
+		}
 	}
 	if c.PlatformAPITokenFile != "" && strings.TrimSpace(os.Getenv("PLATFORM_API_BEARER_FILE")) == "" {
 		slog.Warn("PLATFORM_API_TOKEN_FILE is a deprecated alias read for one release only; set PLATFORM_API_BEARER_FILE to the same path")

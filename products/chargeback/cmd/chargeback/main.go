@@ -62,14 +62,12 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	dbCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	db, err := store.Open(dbCtx, cfg.DatabaseURL)
-	cancel()
+	db, closeDB, err := openDatabase(ctx, cfg)
 	if err != nil {
 		slog.Error("connect to PostgreSQL", "error", err)
 		os.Exit(1)
 	}
-	defer db.Close()
+	defer closeDB()
 	st := store.New(db)
 	migCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	err = st.Migrate(migCtx)

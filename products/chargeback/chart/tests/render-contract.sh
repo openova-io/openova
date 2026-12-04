@@ -8,7 +8,10 @@
 #      needed): 2 replicas, distroless non-root 65532, read-only rootfs, drop
 #      ALL, probes on the named `http` port, requests == limits, the
 #      policy.cilium.io/enforced pod label, every spec §6 env, the
-#      DATABASE_URL secretKeyRef, the DSN gate and no APP_ENCRYPTION_KEY.
+#      database of SEC-300 (DATABASE_URL the Cluster's address with no
+#      credential, DATABASE_OPENBAO_ROLE, OPENBAO_ADDR, the projected token
+#      of audience openbao, the wait-for-database gate) and no
+#      APP_ENCRYPTION_KEY.
 #   2. SOVEREIGN placement (sovereignFqdn set): HTTPRoute chargeback.<fqdn>
 #      on kube-system/cilium-gateway; PUBLIC_URL derived; ClusterIP only;
 #      NEVER an Ingress, NEVER a NodePort (§854).
@@ -17,9 +20,12 @@
 #   5. CNPs (cilium.io/v2 present): gateway `ingress` entity admit; egress
 #      world/cluster/host/remote-node on 443 + 8080 + 5432 AND the kube-dns
 #      53 UDP+TCP carve-out with the dns matchPattern (#4604 / #5617).
-#   6. CNPG (postgresql.cnpg.io/v1 present): a Cluster + the empty-DSN
-#      placeholder Secret + the post-install sync Job; without the CRD the
-#      Cluster is absent but the rest still renders (kind CI).
+#   6. CNPG (postgresql.cnpg.io/v1 present): a Cluster whose owner is
+#      declared login false and whose group role chargeback_rw is a member of
+#      the owner, and the binder of platform/secrets-lib with the one dynamic
+#      role chargeback.chargeback.chargeback.rw (SEC-300); no Secret object,
+#      no sync Job; without the CRD neither renders but the rest does (kind
+#      CI); cnpg.enabled=false is refused.
 #   7. The cutover global.imageRegistry pivot re-prefixes the image.
 #   9. The master key (SEC-257): a mounted value of the secret store (the
 #      birth Job's plan, the SecretProviderClass, the pod's volume, mount
@@ -79,16 +85,46 @@ has "$def" 'allowPrivilegeEscalation: false' "defaults: allowPrivilegeEscalation
 has "$def" 'drop: \["ALL"\]' "defaults: capabilities drop ALL missing"
 has "$def" 'path: /readyz' "defaults: readiness /readyz missing"
 has "$def" 'path: /healthz' "defaults: liveness /healthz missing"
+# SEC-300: the engine waits in process for its first database user for up to
+# credentialsWait before it listens; a startupProbe must hold the liveness
+# probe off for that wait plus the 20 s connect, 60 s migration and 2 min
+# offer seed that follow it (200 s), or the pod restarts instead of waiting.
+wait_go="$SCRIPT_DIR/../../cmd/chargeback/database.go"
+wait_min="$(sed -n 's/^const credentialsWait = \([0-9][0-9]*\) \* time\.Minute$/\1/p' "$wait_go" 2>/dev/null)"
+[ -n "$wait_min" ] || fail "could not read credentialsWait (N * time.Minute) from $wait_go"
+sp="$(sed -n '/^          startupProbe:$/,/^          [a-zA-Z]/p' <<<"$(deployment "$def")")"
+grep -q -x '              path: /healthz' <<<"$sp" || fail "defaults: no startupProbe on /healthz"
+sp_period="$(sed -n 's/^            periodSeconds: \([0-9][0-9]*\)$/\1/p' <<<"$sp")"
+sp_fail="$(sed -n 's/^            failureThreshold: \([0-9][0-9]*\)$/\1/p' <<<"$sp")"
+[ -n "$sp_period" ] && [ -n "$sp_fail" ] || fail "defaults: startupProbe lacks periodSeconds or failureThreshold"
+[ $((sp_period * sp_fail)) -ge $((wait_min * 60 + 200)) ] \
+  || fail "defaults: startupProbe allows $((sp_period * sp_fail)) s, less than credentialsWait ${wait_min} min + 200 s"
 has "$def" 'policy.cilium.io/enforced: "true"' "defaults: pod label policy.cilium.io/enforced missing"
 has "$def" 'automountServiceAccountToken: false' "defaults: SA token mounted — zero-RBAC contract broken"
 for env in LISTEN_ADDR DATABASE_URL OPERATOR_EMAILS PUBLIC_URL \
            HUAWEI_ENDPOINT_TEMPLATE HUAWEI_INSECURE_TLS COLLECT_INTERVAL CTS_POLL_INTERVAL PROFILE; do
   has "$def" "name: $env" "defaults: env $env not wired"
 done
-has "$def" 'key: DATABASE_URL' "defaults: DATABASE_URL is not a secretKeyRef"
 lacks "$def" 'name: APP_ENCRYPTION_KEY' "defaults: env APP_ENCRYPTION_KEY rendered — the master key is the mounted file (SEC-257)"
-has "$def" 'name: chargeback-db-dsn' "defaults: DSN placeholder Secret name not referenced"
-has "$def" 'name: wait-for-database-url' "defaults: DSN gate initContainer missing"
+# SEC-300: the database user comes from OpenBao. The values are exact: the
+# Cluster's address without a credential, the role the binder writes, this
+# region's OpenBao, and the projected token the engine logs in with.
+dep="$(deployment "$def")"
+env_of() { grep -A1 -x -- "            - name: $2" <<<"$1" | sed -n 2p; }
+[ "$(env_of "$dep" DATABASE_URL)" = '              value: "postgres://chargeback-pg-rw.chargeback.svc.cluster.local:5432/chargeback?sslmode=require"' ] \
+  || fail "defaults: DATABASE_URL is $(env_of "$dep" DATABASE_URL), not the Cluster's address without a credential"
+[ "$(env_of "$dep" DATABASE_OPENBAO_ROLE)" = '              value: "chargeback.chargeback.chargeback.rw"' ] \
+  || fail "defaults: DATABASE_OPENBAO_ROLE is $(env_of "$dep" DATABASE_OPENBAO_ROLE), not chargeback.chargeback.chargeback.rw"
+[ "$(env_of "$dep" OPENBAO_ADDR)" = '              value: "http://openbao.openbao.svc.cluster.local:8200"' ] \
+  || fail "defaults: OPENBAO_ADDR is $(env_of "$dep" OPENBAO_ADDR)"
+lacks "$dep" 'secretKeyRef' "defaults: the Deployment reads a Secret key — the database credential must not come from a Secret"
+tok="$(sed -n '/^        - name: openova-token$/,/expirationSeconds/p' <<<"$dep")"
+[ "$(grep -c -x -E '                  (path: token|audience: openbao|expirationSeconds: 3600)' <<<"$tok")" = 3 ] \
+  || fail "defaults: no projected token volume openova-token (path token, audience openbao, 3600 s)"
+grep -A1 -x -- '            - name: openova-token' <<<"$dep" | grep -q -x '              mountPath: /var/run/secrets/openova-token' \
+  || fail "defaults: the token is not mounted at /var/run/secrets/openova-token (baocreds.DefaultJWTFile)"
+has "$def" 'name: wait-for-database$' "defaults: wait-for-database initContainer missing"
+lacks "$def" 'wait-for-database-url' "defaults: the DSN gate of the deleted DSN Secret still renders"
 has "$def" 'value: "https://%s.%s.kom4dc.nationalcloud.om"' "defaults: HUAWEI_ENDPOINT_TEMPLATE default missing"
 has "$def" 'value: "sovereign"' "defaults: PROFILE default missing"
 # #7909 — a fresh Sovereign publishes the offer the engine ships: DEFAULT_OFFER
@@ -135,7 +171,8 @@ has "$org" 'cilium-gateway-console' "org: console gateway parentRef missing"
 # vacuous.
 lacks "$sov" 'name: PLATFORM_API_URL' "platformApi: PLATFORM_API_URL rendered with platformApi.url empty"
 lacks "$sov" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE rendered with platformApi.url empty"
-lacks "$(deployment "$sov")" 'serviceAccountToken:' "platformApi: projected token rendered with platformApi.url empty"
+# The one projected token left is the OpenBao token of SEC-300 (openova-token).
+[ "$(grep -c 'serviceAccountToken:' <<<"$(deployment "$sov")")" = 1 ] || fail "platformApi: a second projected token rendered with platformApi.url empty"
 lacks "$sov" 'name: platform-api-token' "platformApi: token volume rendered with platformApi.url empty"
 enf="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true \
   --set platformApi.url=http://catalyst-api.catalyst-system.svc.cluster.local:8080)"
@@ -144,12 +181,14 @@ has "$enf" 'value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"'
 has "$enf" 'name: PLATFORM_API_BEARER_FILE' "platformApi: PLATFORM_API_BEARER_FILE not wired"
 has "$enf" 'value: /var/run/secrets/platform-api/token' "platformApi: PLATFORM_API_BEARER_FILE does not point at the projected token"
 has "$enf" 'mountPath: /var/run/secrets/platform-api' "platformApi: token volume not mounted"
-has "$(deployment "$enf")" 'serviceAccountToken:' "platformApi: bearer is not a projected ServiceAccount token"
+# platform_token <render>: the volume platform-api-token, the Deployment's last.
+platform_token() { sed -n '/^        - name: platform-api-token$/,$p' <<<"$(deployment "$1")"; }
+has "$(platform_token "$enf")" 'serviceAccountToken:' "platformApi: bearer is not a projected ServiceAccount token"
 has "$enf" 'expirationSeconds: 3600' "platformApi: projected token is not rotated hourly"
-lacks "$(deployment "$enf")" 'audience:' "platformApi: an audience rendered with tokenAudience empty — the API reviews against the apiserver default"
+lacks "$(platform_token "$enf")" 'audience:' "platformApi: an audience rendered with tokenAudience empty — the API reviews against the apiserver default"
 lacks "$enf" 'name: PLATFORM_API_TOKEN$' "platformApi: a literal PLATFORM_API_TOKEN env rendered — the bearer is the projected file, never a literal"
 aud="$(render --set "sovereignFqdn=$FQDN" --set platformApi.url=http://x:8080 --set platformApi.tokenAudience=sovereign-admin-api)"
-has "$aud" 'audience: "sovereign-admin-api"' "platformApi: tokenAudience did not propagate to the projection"
+has "$(platform_token "$aud")" 'audience: "sovereign-admin-api"' "platformApi: tokenAudience did not propagate to the projection"
 # The billing callback secret is a Secret NAME (secretKeyRef), never a literal.
 lacks "$enf" 'BILLING_HOOK_CALLBACK_SECRET' "billingHook: BILLING_HOOK_CALLBACK_SECRET rendered with callbackSecret empty"
 cb="$(render --set "sovereignFqdn=$FQDN" --set adapter.enabled=true --set adapter.billingHook.callbackSecret=chargeback-billing-callback)"
@@ -187,35 +226,59 @@ has "$mail465" 'port: "465"' "CNP: smtp.port not honoured on the egress policy"
 nocnp="$("$helm" template chargeback "$chart_dir" --namespace chargeback --api-versions "postgresql.cnpg.io/v1" 2>/dev/null)"
 lacks "$nocnp" 'kind: CiliumNetworkPolicy' "CNP rendered WITHOUT the cilium.io/v2 CRD (kind CI would fail)"
 
-# ── 6. CNPG pattern A ─────────────────────────────────────────────────────
+# ── 6. CNPG and the database engine of OpenBao (SEC-300) ───────────────────
 has "$sov" 'kind: Cluster' "CNPG: Cluster missing with postgresql.cnpg.io/v1 present"
 has "$sov" 'name: chargeback-pg$' "CNPG: cluster name chargeback-pg missing"
 has "$sov" 'helm.sh/resource-policy: keep' "CNPG: resource-policy keep missing"
-has "$sov" 'DATABASE_URL: ""' "CNPG: empty DSN placeholder missing"
-has "$sov" 'name: chargeback-db-dsn-sync' "CNPG: db-dsn-sync Job missing"
-has "$sov" '"helm.sh/hook": "post-install,post-upgrade"' "CNPG: sync Job is not a post-install/post-upgrade hook"
-has "$sov" 'chargeback-pg-rw.chargeback.svc.cluster.local' "CNPG: DSN host not composed from the -rw Service"
+# The roles of the engine, exactly: the owner login false, chargeback_rw a
+# member of the owner (the migrations change the owner's tables), no
+# superuser login over the network.
+roles="$(sed -n '/^kind: Cluster$/,/^---/p' <<<"$sov" | sed -n '/^  managed:$/,/^  enableSuperuserAccess:/p')"
+want_roles='  managed:
+    roles:
+      - name: "chargeback"
+        ensure: present
+        login: false
+      - name: "chargeback_rw"
+        ensure: present
+        login: false
+        inRoles:
+          - "chargeback"
+  enableSuperuserAccess: false'
+[ "$roles" = "$want_roles" ] || fail "CNPG: the managed roles are not the owner login false and chargeback_rw in the owner, with enableSuperuserAccess false:
+$roles"
+# The binder of platform/secrets-lib: its one dynamic role, and its Job.
+grep -q -x -F '  chargeback.chargeback.chargeback.rw: "{\"database\":\"chargeback\",\"mode\":\"rw\",\"serviceAccount\":\"chargeback\",\"ttl\":\"1h\"}"' <<<"$sov" \
+  || fail "CNPG: ConfigMap chargeback-pg-openbao-db-roles does not hold the role chargeback.chargeback.chargeback.rw of the billing pod (rw, 1h)"
+[ "$(grep -c -x -E '  name: openbao-db-bind-[0-9a-f]{10}' <<<"$sov")" = 2 ] || fail "CNPG: the binder's Job and script ConfigMap openbao-db-bind-<hash> did not render"
+grep -q -x -F '  chargeback.chargeback.chargeback.rw: "{\"database\":\"chargeback\",\"mode\":\"rw\",\"serviceAccount\":\"chargeback\",\"ttl\":\"20m\"}"' <<<"$(render --set cnpg.userTtl=20m)" \
+  || fail "CNPG: cnpg.userTtl does not set the lease of the role"
+lacks "$sov" 'db-dsn' "CNPG: the DSN Secret or its sync Job still renders"
+lacks "$sov" '"helm.sh/hook"' "CNPG: a Helm hook renders — the DSN sync Job is gone"
 # the real call form is `(lookup "v1" "Secret" ...)` — comments naming the word are fine.
 grep -qE '\(\s*lookup\s+"' "$chart_dir"/templates/*.yaml "$chart_dir"/templates/_helpers.tpl && fail "a Helm lookup call is used — pattern A forbids it (#1834)"
 nocrd="$("$helm" template chargeback "$chart_dir" --namespace chargeback --api-versions "cilium.io/v2" 2>/dev/null)"
 lacks "$nocrd" 'kind: Cluster$' "CNPG Cluster rendered WITHOUT the CRD (cold install would fail)"
+lacks "$nocrd" 'openbao-db-bind' "the binder rendered WITHOUT the CNPG CRD"
 has "$nocrd" 'kind: Deployment' "without the CNPG CRD the Deployment must still render"
-has "$sov" 'app.kubernetes.io/managed-by: flux' "hook resources lack managed-by=flux (kyverno flux-managed would deny)"
+off_err="$("$helm" template chargeback "$chart_dir" --namespace chargeback --set cnpg.enabled=false 2>&1 >/dev/null)" && fail "cnpg.enabled=false rendered"
+grep -q -F 'cnpg.enabled=false is not supported: the engine logs in as users that OpenBao issues for its own CNPG Cluster (SEC-300)' <<<"$off_err" \
+  || fail "cnpg.enabled=false is not refused with its reason: $off_err"
 
 # ── 7. cutover image pivot ────────────────────────────────────────────────
 piv="$(render --set global.imageRegistry=registry.$FQDN)"
 has "$piv" "image: registry.$FQDN/openova-io/chargeback:${version}" "pivot: global.imageRegistry not honored for the app image"
-has "$piv" "registry.$FQDN/proxy-dockerhub/curlimages/curl" "pivot: global.imageRegistry not honored for the hook/gate image"
+has "$piv" "registry.$FQDN/proxy-ghcr/cloudnative-pg/postgresql:16.4" "pivot: global.imageRegistry not honored for the wait-for-database image"
 
 # ── #6819: the apiserver leg of the egress policy ────────────────────────────
-# The DSN-sync Job reads its source Secret and PATCHes the DSN Secret through
-# kubernetes.default.svc. The policy previously allowed host/remote-node on
-# :443 only; the Service port DNATs to the node's :6443 and Cilium enforces the
-# POST-DNAT port, so the packet was dropped, curl timed out (exit 28), `set -eu`
-# killed the container, and the app never left Init:0/1 on hw307 (2026-09-02).
+# The OpenOva adapter reads the cluster through kubernetes.default.svc. The
+# policy once allowed host/remote-node on :443 only; the Service port DNATs to
+# the node's :6443 and Cilium enforces the POST-DNAT port, so the packet was
+# dropped and the call timed out (measured on hw307 2026-09-02 with the
+# DSN-sync Job this chart had before SEC-300).
 api="$(render)"
 has "$api" 'kube-apiserver' \
-  "#6819: the egress policy does not name the kube-apiserver entity — the DSN sync's apiserver call is dropped and the app never leaves Init"
+  "#6819: the egress policy does not name the kube-apiserver entity — the adapter's apiserver calls are dropped"
 
 # The entity must be its OWN rule: toPorts applies to the whole rule, so folding
 # it into the workload block clamps it to 443/8080/5432 and reproduces the drop.
@@ -228,10 +291,20 @@ api_ports="$(sed -n '/- kube-apiserver/,/^    - /p' <<<"$api" | grep -oE 'port: 
 has "$api" 'port: "5432"' \
   "#6819 control: the workload egress rule (:5432 to the CNPG Cluster) vanished — the render is not the policy this test thinks it is"
 
-# The poll must report WHY it is waiting: a bare `code=$(curl …)` under set -eu
-# dies on a timeout before its own timeout branch can print anything.
-has "$api" 'code="curl-$?"' \
-  "#6819: the DSN-sync poll still lets a failed curl kill the container silently"
+# SEC-300: the engine reaches this region's OpenBao server pods on 8200, as
+# a rule of its own (toPorts clamps a whole rule), and nothing else on 8200.
+egress="$(sed -n '/^kind: CiliumNetworkPolicy$/,/^---/p' <<<"$api" | sed -n '/name: chargeback-egress$/,/^---/p')"
+bao_rule='    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: "openbao"
+            app.kubernetes.io/name: openbao
+            component: server
+      toPorts:
+        - ports:
+            - port: "8200"
+              protocol: TCP'
+[[ "$egress" == *"$bao_rule"* ]] && [ "$(grep -c -F 'port: "8200"' <<<"$egress")" = 1 ] \
+  || fail "SEC-300: the egress policy has no rule of its own to the OpenBao server pods on 8200 (the engine's login and db/creds/)"
 
 # ── 8. Sovereign compliance seams (bp-kyverno-policies, hw307 2026-09-11) ──
 # The shapes below are what the policies' own patterns accept

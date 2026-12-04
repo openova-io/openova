@@ -10,6 +10,6 @@ No HTTPRoute rendered: set sovereignFqdn or httpRoute.hostnames[0].
 Sign in with a PIN sent to an address in OPERATOR_EMAILS
 ({{ .Values.config.operatorEmails | default "<unset — no operator can sign in>" }}).
 
-Database: {{ if .Values.cnpg.enabled }}CNPG Cluster {{ include "chargeback.cnpgClusterName" . }} — DATABASE_URL is written into
-Secret {{ include "chargeback.dsnSecretName" . }} by the post-install db-dsn-sync Job.{{ else }}cnpg.enabled=false — provide Secret {{ include "chargeback.dsnSecretName" . }} with key DATABASE_URL.{{ end }}
+Database: CNPG Cluster {{ include "chargeback.cnpgClusterName" . }}. The engine logs in as users that OpenBao issues
+at db/creds/{{ include "chargeback.dbRole" . }} (lease {{ .Values.cnpg.userTtl | default "1h" }}), a role the binder Job openbao-db-bind-<hash> writes; no Secret holds its password.
 Encryption key: the mounted value {{ include "chargeback.appKeyPath" . }} of the secret store, born once by the birth Job (seeded from Secret {{ include "chargeback.fullname" . }}-app-key where it exists) and mounted as /var/run/secrets/openova/app-encryption-key.

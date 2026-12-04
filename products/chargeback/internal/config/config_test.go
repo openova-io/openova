@@ -168,3 +168,39 @@ func TestMasterKeyFileValuesMakeAKeyring(t *testing.T) {
 		t.Fatalf("a key file of 32 characters: error %v, want crypto.ErrKeyLength", err)
 	}
 }
+
+// SEC-300: with DATABASE_OPENBAO_ROLE set, the user comes from OpenBao only, so
+// a DATABASE_URL that carries a user or a password stops the start; without
+// it DATABASE_URL keeps its credentials (a run off a Sovereign).
+func TestDatabaseOpenBaoRoleRefusesCredentialsInTheURL(t *testing.T) {
+	const role = "chargeback.chargeback.chargeback.rw"
+	cases := []struct {
+		name, role, url, wantErr string
+	}{
+		{"the role and an address without credentials", role, "postgres://chargeback-pg-rw.chargeback.svc.cluster.local:5432/chargeback?sslmode=require", ""},
+		{"the role and the default URL, which carries chargeback:chargeback", role, "", "DATABASE_URL must name only the server and the database"},
+		{"the role and a user in the URL", role, "postgres://chargeback@pg:5432/chargeback", "DATABASE_URL must name only the server and the database"},
+		{"the role and a password parameter", role, "postgres://pg:5432/chargeback?password=x", "DATABASE_URL must name only the server and the database"},
+		{"the role and a user parameter", role, "postgres://pg:5432/chargeback?user=chargeback", "DATABASE_URL must name only the server and the database"},
+		{"no role and a URL with credentials", "", "postgres://chargeback:chargeback@pg:5432/chargeback", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("DATABASE_OPENBAO_ROLE", tc.role)
+			t.Setenv("DATABASE_URL", tc.url)
+			c, err := FromEnv()
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("FromEnv: %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.DatabaseOpenBaoRole != tc.role || (tc.url != "" && c.DatabaseURL != tc.url) {
+				t.Fatalf("role %q and URL %q, want %q and %q", c.DatabaseOpenBaoRole, c.DatabaseURL, tc.role, tc.url)
+			}
+		})
+	}
+}

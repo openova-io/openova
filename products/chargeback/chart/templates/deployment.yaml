@@ -5,17 +5,26 @@ UI at / and the JSON API at /api/v1, plus the in-process collectors. Every
 knob is a values→env passthrough of the binary's env contract (spec §6).
 
 Secrets reach the container ONLY as secretKeyRefs or mounted files:
-  - DATABASE_URL       ← the placeholder DSN Secret (templates/db-dsn-secret.yaml),
-                         populated by the post-install sync Job from CNPG's
-                         `<cluster>-app` password — never a Helm `lookup`.
+  - the database user  ← the database engine of OpenBao (SEC-300): the engine
+                         logs in with the projected token
+                         /var/run/secrets/openova-token/token (audience
+                         openbao, role workload) and reads its users at
+                         db/creds/<DATABASE_OPENBAO_ROLE>, which the chart's
+                         binder writes (templates/db-credentials.yaml).
+                         DATABASE_URL names only the server and the database;
+                         no Secret holds a password the engine uses. The
+                         engine's own CNPG Cluster is required (cnpg.enabled).
   - the master key     ← the file /var/run/secrets/openova/app-encryption-key,
                          a mounted value of the secret store (SEC-257,
                          templates/generated-secrets.yaml); no variable.
 The binary applies its migrations at startup (spec §1), so the
-wait-for-database-url initContainer holds the Pod until the DSN has been
-populated instead of letting it CrashLoop on an empty string.
+wait-for-database initContainer holds the Pod until the database accepts
+connections; the binary then waits for its first user (internal/baocreds,
+cmd/chargeback) while the binder Job writes the role.
 */ -}}
-{{- $dsnSecret := include "chargeback.dsnSecretName" . -}}
+{{- if not .Values.cnpg.enabled }}
+{{- fail "cnpg.enabled=false is not supported: the engine logs in as users that OpenBao issues for its own CNPG Cluster (SEC-300)" }}
+{{- end }}
 {{- $appKeyPath := include "chargeback.appKeyPath" . -}}
 apiVersion: apps/v1
 kind: Deployment
@@ -87,55 +96,15 @@ spec:
         fsGroup: 65532
         seccompProfile:
           type: RuntimeDefault
-      {{- if .Values.cnpg.enabled }}
       initContainers:
-        # Holds the Pod until the DSN sync Job has written DATABASE_URL into
-        # the placeholder Secret (a projected Secret volume updates in place;
-        # an env secretKeyRef is only resolved at container start, which is
-        # exactly why the main container's env is read AFTER this gate).
-        - name: wait-for-database-url
-          image: {{ include "chargeback.pivotImage" (dict "repo" .Values.cnpg.dsnGate.image "tag" "" "root" .) | quote }}
-          imagePullPolicy: IfNotPresent
-          command:
-            - /bin/sh
-            - -c
-            - |
-              set -eu
-              budget={{ .Values.cnpg.dsnGate.timeoutSeconds | int }}
-              i=0
-              while [ "$i" -lt "$budget" ]; do
-                if [ -s /dsn/DATABASE_URL ]; then
-                  echo "DATABASE_URL populated"; exit 0
-                fi
-                i=$((i+5)); sleep 5
-              done
-              echo "DATABASE_URL still empty after ${budget}s — is the db-dsn-sync Job healthy?" >&2
-              exit 1
-          securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          resources:
-            requests:
-              cpu: 10m
-              memory: 16Mi
-            limits:
-              cpu: 10m
-              memory: 16Mi
-          volumeMounts:
-            - name: dsn
-              mountPath: /dsn
-              readOnly: true
-        # Holds the Pod until the database ACCEPTS CONNECTIONS. A written DSN
-        # does not mean the CNPG primary serves yet: on a fresh install the
-        # binary started while <fullname>-pg-rw had no ready endpoint and
-        # exited on `connection refused` (hw307, 19 Nov 2026: 4 restarts in
-        # each Pod). pg_isready asks the server itself and sends no
-        # credentials; only host and port are read from the DSN and logged.
-        # `-U postgres` is load-bearing: the Pod's uid 65532 has no passwd
-        # entry in the CNPG image, and with no user name libpq gives up
-        # before connecting (pg_isready exit 3, "no attempt"). The name only
+        # Holds the Pod until the database ACCEPTS CONNECTIONS: on a fresh
+        # install the binary started while <fullname>-pg-rw had no ready
+        # endpoint and exited on `connection refused` (hw307, 19 Nov 2026: 4
+        # restarts in each Pod). pg_isready asks the server itself at the
+        # chart's own address of the Cluster's -rw Service and sends no
+        # credentials. `-U postgres` is load-bearing: the Pod's uid 65532 has
+        # no passwd entry in the CNPG image, and with no user name libpq gives
+        # up before connecting (pg_isready exit 3, "no attempt"). The name only
         # fills the startup packet; a refused login still counts as up.
         - name: wait-for-database
           image: {{ include "chargeback.pivotImage" (dict "repo" .Values.cnpg.cluster.imageName "tag" "" "root" .) | quote }}
@@ -146,10 +115,8 @@ spec:
             - |
               set -u
               budget={{ .Values.cnpg.databaseGate.timeoutSeconds | int }}
-              hostport=$(sed -E 's#^.*@([^/?@]+)([/?].*)?$#\1#' /dsn/DATABASE_URL)
-              host=${hostport%:*}
-              port=${hostport##*:}
-              [ "$port" != "$hostport" ] || port=5432
+              host={{ printf "%s-rw.%s.svc.cluster.local" (include "chargeback.cnpgClusterName" .) .Release.Namespace }}
+              port=5432
               start=$(date +%s)
               elapsed=0
               while [ "$elapsed" -lt "$budget" ]; do
@@ -174,11 +141,6 @@ spec:
             limits:
               cpu: 10m
               memory: 32Mi
-          volumeMounts:
-            - name: dsn
-              mountPath: /dsn
-              readOnly: true
-      {{- end }}
       containers:
         - name: chargeback
           image: {{ include "chargeback.image" . }}
@@ -195,11 +157,15 @@ spec:
           env:
             - name: LISTEN_ADDR
               value: {{ .Values.config.listenAddr | quote }}
+            # SEC-300: the server and the database, no credential; the user is
+            # read from OpenBao at db/creds/<DATABASE_OPENBAO_ROLE> with the
+            # token of volume openova-token (internal/baocreds).
             - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: {{ $dsnSecret }}
-                  key: DATABASE_URL
+              value: {{ include "chargeback.databaseURL" . | quote }}
+            - name: DATABASE_OPENBAO_ROLE
+              value: {{ include "chargeback.dbRole" . | quote }}
+            - name: OPENBAO_ADDR
+              value: {{ ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" | quote }}
             {{- with .Values.forwardAuth.header }}
             - name: TRUSTED_FORWARD_AUTH_HEADER
               value: {{ . | quote }}
@@ -330,6 +296,18 @@ spec:
                 name: {{ . }}
                 optional: true
           {{- end }}
+          # The engine listens only after its first database user, which it
+          # waits for in process for up to credentialsWait (15 min,
+          # cmd/chargeback/database.go) while the binder Job writes the role,
+          # then the 20 s connect, the 60 s migration and the 2 min offer seed.
+          # Until this probe passes the liveness probe does not run, so the
+          # pod waits instead of restarting: 120 x 10 s = 20 min.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+            failureThreshold: 120
           readinessProbe:
             httpGet:
               path: /readyz
@@ -350,6 +328,10 @@ spec:
             # The master key, read by the engine at start (SEC-246).
             - name: openova-secrets
               mountPath: /var/run/secrets/openova
+              readOnly: true
+            # The token of the database users (SEC-300, internal/baocreds).
+            - name: openova-token
+              mountPath: /var/run/secrets/openova-token
               readOnly: true
             {{- if .Values.platformApi.url }}
             - name: platform-api-token
@@ -377,11 +359,16 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: {{ include "chargeback.fullname" . }}
-        {{- if .Values.cnpg.enabled }}
-        - name: dsn
-          secret:
-            secretName: {{ $dsnSecret }}
-        {{- end }}
+        # SEC-300: the token the engine logs in to OpenBao with (role
+        # workload), for audience openbao only; the kubelet rotates it and
+        # the engine reads it again at every login.
+        - name: openova-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: openbao
+                  expirationSeconds: 3600
         {{- if .Values.einvoice.signingKey.existingSecret }}
         # The e-invoice signing key (DESIGN.md §17.4). Mounted read-only and
         # owner-readable only; read once at start-up, never logged, never

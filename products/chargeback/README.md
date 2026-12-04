@@ -539,7 +539,9 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `DATABASE_URL` | `postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable` | Postgres DSN |
+| `DATABASE_URL` | `postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable` | Postgres DSN; with `DATABASE_OPENBAO_ROLE` set it names only the server and the database, and one with a user or a password stops the start |
+| `DATABASE_OPENBAO_ROLE` | unset | the dynamic role of the OpenBao database engine, `<namespace>.<service account>.<database>.<mode>` (SEC-300): every connection logs in as a user OpenBao issues at `db/creds/<role>`, read with the projected token `/var/run/secrets/openova-token/token` (role `workload`, audience `openbao`) and replaced at half the shorter of its lease and that token; the chart sets it. Unset ⇒ `DATABASE_URL` carries its own credentials (a run off a Sovereign) |
+| `OPENBAO_ADDR` | unset | OpenBao's address, read when `DATABASE_OPENBAO_ROLE` is set; the chart sets `http://openbao.openbao.svc.cluster.local:8200` |
 | `APP_ENCRYPTION_KEY` | required | base64 of 32 random bytes; wraps every stored secret (`make key`). Read only when the file `/var/run/secrets/openova/app-encryption-key` does not exist; when it exists the key is the file, and an empty file stops the start (SEC-246) |
 | `OPERATOR_EMAILS` | empty | comma-separated operator sign-ins |
 | `PUBLIC_URL` | `http://localhost:8080` | used in invite links and to mark the cookie Secure |

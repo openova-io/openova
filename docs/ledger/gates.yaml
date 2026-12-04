@@ -2289,12 +2289,13 @@ checks:
 - id: SEC-G15
   title: A first-party service connects with a database user issued by OpenBao
   owner: SEC
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A first-party service connects with a database user issued by OpenBao.
+  implementation: tests/acceptance/sovereign/internal/suite/check_sec_service.go
   delivered_by: SEC-300
 - id: SEC-G16
   title: OpenBao serves only TLS inside the cluster
