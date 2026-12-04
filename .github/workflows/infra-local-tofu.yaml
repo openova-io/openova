@@ -18,6 +18,10 @@
 #     12a (bp-sovereign-tls-vars, a root in infra/providers/local/kit-roots.txt) never connects
 #     the two regions. The install itself is judged on main (conformance-local), so this check
 #     is what a pull request on these paths runs before its merge.
+#     Its case api_sources reads the real Containerfile of the API image
+#     (products/catalyst/bootstrap/api/Containerfile) against a fixed list of its COPY sources, so a
+#     change of that file runs here too: on 4 December 2026 one that added two COPY lines merged
+#     without this job and turned the install of main red at this self-test.
 # The generator's --check runs in check-generated-docs.yaml with every other generator.
 name: infra-local-tofu
 
@@ -32,6 +36,7 @@ on:
       - 'clusters/_template/root/**'
       - 'platform/sovereign-tls-vars/**'
       - 'scripts/local-pack.sh'
+      - 'products/catalyst/bootstrap/api/Containerfile'
       - '.github/workflows/infra-local-tofu.yaml'
   push:
     branches: [main]
@@ -44,6 +49,7 @@ on:
       - 'clusters/_template/root/**'
       - 'platform/sovereign-tls-vars/**'
       - 'scripts/local-pack.sh'
+      - 'products/catalyst/bootstrap/api/Containerfile'
       - '.github/workflows/infra-local-tofu.yaml'
   workflow_dispatch:
 

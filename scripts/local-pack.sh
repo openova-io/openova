@@ -2838,8 +2838,9 @@ SH
 
   # The catalyst-api image of a run. The real Containerfile names the paths it is built from.
   api_real() { [ "$(api_sources "$ROOT")" = "$(printf '%s\n' core/controllers core/services/shared infra/providers \
-      products/catalyst/bootstrap/api "$API_CONTAINERFILE" products/catalyst/bootstrap/api/go.mod products/catalyst/bootstrap/api/go.sum)" ]; }
-  expect 0 "api_sources, the real Containerfile: itself, core/controllers, core/services/shared, the API's folder (its go.mod and go.sum) and infra/providers" api_real
+      products/catalyst/bootstrap/api "$API_CONTAINERFILE" products/catalyst/bootstrap/api/go.mod products/catalyst/bootstrap/api/go.sum \
+      products/catalyst/bootstrap/api/opentofu/docker-credential-catalyst-ghcr products/catalyst/bootstrap/api/opentofu/tofurc)" ]; }
+  expect 0 "api_sources, the real Containerfile: itself, core/controllers, core/services/shared, the API's folder (its go.mod, its go.sum and the two files of its OpenTofu configuration) and infra/providers" api_real
   local at="$t/api" af="$t/api/$API_CONTAINERFILE" bad
   mkdir -p "${af%/*}"
   # af_case <line>...: the Containerfile of the throw-away tree $t/api holds these lines.
