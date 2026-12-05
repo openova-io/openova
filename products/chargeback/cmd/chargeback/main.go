@@ -196,21 +196,19 @@ func main() {
 	// PLATFORM_API_TOKEN_FILE — a TOKEN-named env with a literal value trips
 	// the Sovereign's Kyverno secret-not-in-env policy) to the projected
 	// ServiceAccount token; the client re-reads that file on every call.
-	var plat platform.Client = platform.Nop{}
-	if cfg.PlatformAPIURL != "" {
-		plat = platform.NewHTTP(cfg.PlatformAPIURL, cfg.PlatformAPIToken, cfg.PlatformAPITokenFile)
-		slog.Info("platform enforcement enabled", "url", cfg.PlatformAPIURL, "token_file", cfg.PlatformAPITokenFile, "token_literal", cfg.PlatformAPIToken != "")
-	} else {
-		slog.Info("platform enforcement off: PLATFORM_API_URL unset; suspensions are recorded here only")
-	}
+	// BSS-111 — ENFORCEMENT_TRANSPORT (default http) chooses the client: http
+	// records each decision with its id and sequence and sends both; events
+	// records it and its event in one transaction while the bus is on; none
+	// enforces nothing at the platform.
+	restCfg, restErr := rest.InClusterConfig()
+	adapterOn, why := openova.Decide(cfg.Profile, cfg.AdapterEnabled, restErr == nil)
+	plat := enforcement(cfg, adapterOn, st)
 	enforcer := &collections.Enforcer{Store: st, Platform: plat}
 	deps.Enforcer = enforcer
 	if cfg.CommercialImportSecret != "" {
 		deps.Importer = &commercial.Importer{Store: st, Secret: cfg.CommercialImportSecret, Enforcer: enforcer}
 		slog.Info("commercial import webhooks enabled")
 	}
-	restCfg, restErr := rest.InClusterConfig()
-	adapterOn, why := openova.Decide(cfg.Profile, cfg.AdapterEnabled, restErr == nil)
 	// BSS-106 — the offer is published while the bus is on: at start, after
 	// every write of the features or a price book (the API), and by a daily tick.
 	if p := startOffer(ctx, cfg, adapterOn, st); p != nil {
@@ -405,6 +403,19 @@ func housekeeping(ctx context.Context, st *store.Store, notificationRetention ti
 // busOn is the condition of the bus: the adapter on and NATS_URL set. Every
 // writer of the outbox runs only then.
 func busOn(cfg config.Config, adapterOn bool) bool { return adapterOn && cfg.NATSURL != "" }
+
+// enforcement is the client every suspension, resumption and overage stop
+// runs through (platform.Choose): ENFORCEMENT_TRANSPORT, the bus, and the
+// HTTP client of PLATFORM_API_URL, each decision recorded in decisions.
+func enforcement(cfg config.Config, adapterOn bool, decisions platform.DecisionStore) platform.Client {
+	var httpClient *platform.HTTP
+	if cfg.PlatformAPIURL != "" {
+		httpClient = platform.NewHTTP(cfg.PlatformAPIURL, cfg.PlatformAPIToken, cfg.PlatformAPITokenFile)
+	}
+	plat, why := platform.Choose(platform.Wiring{Transport: cfg.EnforcementTransport, BusOn: busOn(cfg, adapterOn), HTTP: httpClient, Decisions: decisions})
+	slog.Info(why, "transport", cfg.EnforcementTransport, "client", plat.Name(), "token_file", cfg.PlatformAPITokenFile, "token_literal", cfg.PlatformAPIToken != "")
+	return plat
+}
 
 // startOffer starts the publication of the offer (offerpub) when the bus is
 // on: once now and then every day at 00:05 UTC (runOffer). It returns the

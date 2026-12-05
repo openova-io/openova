@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Entitlement decision, version 1: the data of the CloudEvent",
+  "description": "A decision of the billing engine about an Organization: suspend it, resume it, stop its usage above its package until an instant, or resume that usage. The CloudEvents id and subject are the decisionId and the organization. A receiver applies a decision only when its sequence is above the sequence of the last decision the Organization carries, so a redelivered or an older decision changes nothing. The sequence rises with each decision about the same Organization; it may skip numbers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["decisionId", "sequence", "organization", "decision"],
+  "properties": {
+    "decisionId": {"type": "string", "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$", "description": "A ULID that names the decision; the same in every delivery of it."},
+    "sequence": {"type": "integer", "minimum": 1, "description": "Rises with each decision about the same Organization; never repeats for it."},
+    "organization": {"type": "string", "pattern": "^[a-z][a-z0-9-]{2,30}$", "description": "The slug of the Organization."},
+    "decision": {"enum": ["suspend", "resume", "overage-stop", "overage-resume"]},
+    "reason": {"type": "string", "maxLength": 512, "description": "Shown to the Organization's owners; absent when the decision gives none."},
+    "until": {"type": "string", "format": "date-time", "description": "When an overage stop lapses, in RFC 3339; present on overage-stop only."}
+  },
+  "if": {"properties": {"decision": {"const": "overage-stop"}}},
+  "then": {"required": ["until"]},
+  "else": {"not": {"required": ["until"]}}
+}

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 )
@@ -95,11 +96,17 @@ func EnqueueEvent(ctx context.Context, tx *sql.Tx, subject, ceSubject string, pa
 		return "", fmt.Errorf("%w: event payload is not a JSON object", ErrInvalid)
 	}
 	id := NewEventID()
-	if _, err := tx.ExecContext(ctx, `INSERT INTO event_outbox (id, subject, ce_subject, payload) VALUES ($1, $2, $3, $4)`,
-		id, subject, ceSubject, []byte(payload)); err != nil {
-		return "", mapErr(err)
+	if err := insertEvent(ctx, tx, id, subject, ceSubject, payload); err != nil {
+		return "", err
 	}
 	return id, nil
+}
+
+// insertEvent writes the row of event id inside tx.
+func insertEvent(ctx context.Context, tx *sql.Tx, id, subject, ceSubject string, payload json.RawMessage) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO event_outbox (id, subject, ce_subject, payload) VALUES ($1, $2, $3, $4)`,
+		id, subject, ceSubject, []byte(payload))
+	return mapErr(err)
 }
 
 // DueEvents returns at most limit events that are not yet published, in the
@@ -290,4 +297,216 @@ func (s *Store) BeginOffer(ctx context.Context) (tx *sql.Tx, version int64, hash
 func InsertOfferVersion(ctx context.Context, tx *sql.Tx, version int64, hash string, document json.RawMessage) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO offer_versions (version, content_hash, document) VALUES ($1, $2, $3)`, version, hash, []byte(document))
 	return mapErr(err)
+}
+
+// ENTITLEMENT DECISIONS. A decision of the engine about an Organization
+// (suspend, resume, overage-stop, overage-resume) is one row of
+// entitlement_decisions with an identifier, a ULID, and a sequence that rises
+// with each decision about the same Organization. The receiver applies a
+// decision only when its sequence is above the one the Organization carries,
+// so a redelivered or an older decision changes nothing there.
+//
+// RecordDecision writes the row, and with publish the event_outbox row of
+// subject catalyst.entitlement.decision.v1, in ONE transaction: never the one
+// without the other. The event's id is the decision's id, so the CloudEvents
+// id and the Nats-Msg-Id of every delivery of a decision are its identifier.
+const entitlementDecisionsMigrationSQL = `
+CREATE TABLE IF NOT EXISTS entitlement_decisions (
+	id TEXT PRIMARY KEY,
+	customer_id UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+	org_slug TEXT NOT NULL,
+	sequence BIGINT NOT NULL CHECK (sequence > 0),
+	decision TEXT NOT NULL CHECK (decision IN ('suspend','resume','overage-stop','overage-resume')),
+	reason TEXT NOT NULL DEFAULT '',
+	until TIMESTAMPTZ,
+	created_at TIMESTAMPTZ NOT NULL,
+	applied_at TIMESTAMPTZ,
+	UNIQUE (org_slug, sequence)
+);
+`
+
+// EntitlementDecisionSubject is the subject of contract C3 a published
+// decision is sent on; its payload is DecisionEvent, whose schema is
+// docs/contracts/C3-entitlement-decision-v1.schema.json.
+const EntitlementDecisionSubject = "catalyst.entitlement.decision.v1"
+
+// The four decisions, as the routes of the sovereign-admin API name them.
+const (
+	DecisionSuspend       = "suspend"
+	DecisionResume        = "resume"
+	DecisionOverageStop   = "overage-stop"
+	DecisionOverageResume = "overage-resume"
+)
+
+// maxDecisionReason bounds the reason a decision keeps and publishes, in
+// characters: the receiver keeps no more.
+const maxDecisionReason = 512
+
+// decisionLockKey is the first key of the transaction-level advisory lock of
+// RecordDecision; the second is the hash of the Organization slug. Decisions
+// about one Organization, also from the other replica, are numbered one
+// after the other.
+const decisionLockKey = 7111
+
+// orgSlugPattern is an Organization slug a decision may name: the pattern of
+// the payload's organization.
+var orgSlugPattern = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
+
+// Decision is one row of entitlement_decisions.
+type Decision struct {
+	ID         string     // ULID: the decisionId, and the id of its event
+	CustomerID string     // the customer of the Organization
+	OrgSlug    string     // the Organization
+	Sequence   int64      // above zero; rises with each decision about OrgSlug
+	Decision   string     // one of the Decision constants
+	Reason     string     // at most 512 characters
+	Until      *time.Time // when an overage stop lapses; overage-stop only
+	CreatedAt  time.Time  // the store's present when it was recorded
+	AppliedAt  *time.Time // when the Organization carried it; nil until then
+}
+
+// DecisionEvent is the data of the event catalyst.entitlement.decision.v1.
+type DecisionEvent struct {
+	DecisionID   string `json:"decisionId"`
+	Sequence     int64  `json:"sequence"`
+	Organization string `json:"organization"`
+	Decision     string `json:"decision"`
+	Reason       string `json:"reason,omitempty"`
+	Until        string `json:"until,omitempty"`
+}
+
+// RecordDecision records a decision about the Organization orgSlug and
+// returns its id and sequence. With publish it also writes the decision's
+// event into event_outbox, in the same transaction; without it no event is
+// written (the caller delivers the decision itself).
+//
+// The sequence is the larger of the Organization's last sequence plus one
+// and the store's present in Unix milliseconds, so it stays above a sequence
+// the sovereign-admin API numbered by its own clock. An advisory lock per
+// Organization, held to the commit, makes two replicas number one after the
+// other.
+//
+// A call that repeats the Organization's newest decision (the same decision
+// and until, recorded with the same publish) returns that decision and
+// writes nothing: a retry after a failed or timed-out delivery carries the
+// identifier and the sequence of the first attempt, so a receiver that got
+// the first applies it once. The reason of the repeat is not kept.
+//
+// Refused with ErrInvalid: an unknown decision, a slug that is no
+// Organization slug, overage-stop without until, until on another decision.
+// ErrNotFound: no customer bills the Organization.
+func (s *Store) RecordDecision(ctx context.Context, orgSlug, decision, reason string, until *time.Time, publish bool) (string, int64, error) {
+	slug := strings.ToLower(strings.TrimSpace(orgSlug))
+	switch {
+	case decision != DecisionSuspend && decision != DecisionResume && decision != DecisionOverageStop && decision != DecisionOverageResume:
+		return "", 0, fmt.Errorf("%w: decision %q is not suspend, resume, overage-stop or overage-resume", ErrInvalid, decision)
+	case !orgSlugPattern.MatchString(slug):
+		return "", 0, fmt.Errorf("%w: %q is not an Organization slug", ErrInvalid, orgSlug)
+	case decision == DecisionOverageStop && until == nil:
+		return "", 0, fmt.Errorf("%w: overage-stop needs until", ErrInvalid)
+	case decision != DecisionOverageStop && until != nil:
+		return "", 0, fmt.Errorf("%w: only overage-stop has until", ErrInvalid)
+	}
+	if until != nil {
+		// The event and the HTTP body carry until in whole seconds; the
+		// row keeps the same instant, so a retry compares equal.
+		u := until.UTC().Truncate(time.Second)
+		until = &u
+	}
+	if r := []rune(strings.TrimSpace(reason)); len(r) > maxDecisionReason {
+		reason = string(r[:maxDecisionReason])
+	} else {
+		reason = string(r)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", 0, mapErr(err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, hashtext($2))`, decisionLockKey, slug); err != nil {
+		return "", 0, mapErr(err)
+	}
+	var customerID string
+	err = tx.QueryRowContext(ctx, `SELECT id FROM customers
+		WHERE lower(btrim(COALESCE(NULLIF(btrim(org_slug), ''), slug))) = $1
+		ORDER BY (lower(btrim(org_slug)) = $1) IS TRUE DESC, created_at, id LIMIT 1`, slug).Scan(&customerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", 0, fmt.Errorf("%w: no customer bills the Organization %q", ErrNotFound, slug)
+	}
+	if err != nil {
+		return "", 0, mapErr(err)
+	}
+	var last Decision
+	var lastUntil sql.NullTime
+	var lastPublished bool
+	err = tx.QueryRowContext(ctx, `SELECT d.id, d.sequence, d.decision, d.until, EXISTS (SELECT 1 FROM event_outbox e WHERE e.id = d.id)
+		FROM entitlement_decisions d WHERE d.org_slug = $1 ORDER BY d.sequence DESC LIMIT 1`, slug).
+		Scan(&last.ID, &last.Sequence, &last.Decision, &lastUntil, &lastPublished)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", 0, mapErr(err)
+	}
+	if last.ID != "" && last.Decision == decision && sameInstant(timePtr(lastUntil), until) && lastPublished == publish {
+		return last.ID, last.Sequence, nil
+	}
+	now := s.now()
+	seq := max(last.Sequence+1, now.UnixMilli())
+	id, err := eventIDs.next(now)
+	if err != nil {
+		return "", 0, fmt.Errorf("store: no decision id: %w", err)
+	}
+	var untilArg any
+	if until != nil {
+		untilArg = until.UTC()
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO entitlement_decisions (id, customer_id, org_slug, sequence, decision, reason, until, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, id, customerID, slug, seq, decision, reason, untilArg, now.UTC()); err != nil {
+		return "", 0, mapErr(err)
+	}
+	if publish {
+		ev := DecisionEvent{DecisionID: id, Sequence: seq, Organization: slug, Decision: decision, Reason: reason}
+		if until != nil {
+			ev.Until = until.UTC().Format(time.RFC3339)
+		}
+		data, err := json.Marshal(ev)
+		if err != nil {
+			return "", 0, err
+		}
+		if err := insertEvent(ctx, tx, id, EntitlementDecisionSubject, slug, data); err != nil {
+			return "", 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", 0, mapErr(err)
+	}
+	return id, seq, nil
+}
+
+// sameInstant reports whether a and b are both nil or the same instant.
+func sameInstant(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return a.Equal(*b)
+}
+
+// DecisionsOf returns the decisions about the Organization orgSlug, oldest
+// first (by sequence, which is unique per Organization).
+func (s *Store) DecisionsOf(ctx context.Context, orgSlug string) ([]Decision, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, customer_id, org_slug, sequence, decision, reason, until, created_at, applied_at
+		FROM entitlement_decisions WHERE org_slug = $1 ORDER BY sequence`, strings.ToLower(strings.TrimSpace(orgSlug)))
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Decision
+	for rows.Next() {
+		var d Decision
+		var until, applied sql.NullTime
+		if err := rows.Scan(&d.ID, &d.CustomerID, &d.OrgSlug, &d.Sequence, &d.Decision, &d.Reason, &until, &d.CreatedAt, &applied); err != nil {
+			return nil, mapErr(err)
+		}
+		d.Until, d.AppliedAt, d.CreatedAt = timePtr(until), timePtr(applied), d.CreatedAt.UTC()
+		out = append(out, d)
+	}
+	return out, mapErr(rows.Err())
 }
