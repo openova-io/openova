@@ -28,10 +28,11 @@
 # no other method, so no provider comes from the public registry. The
 # ProviderConfig default carries the same entry.
 #
-# The cloud credential is not part of this object yet: no Workspace of it reads
-# one before the unit modules, and the store holds the value only from the
-# hand-over on. SEC-229 adds it as a credentials file (source Filesystem) when
-# it writes the value. The adoption Workspaces keep their cluster-scoped
+# The cloud credential is not part of this object, and no story adds it: a
+# credentials entry here is read for every Workspace of it, the state canary
+# included, so the canary would fail before the hand-over, and always on a
+# pack without one. The first unit module that calls the cloud brings its
+# own credential (CLD-174). The adoption Workspaces keep their cluster-scoped
 # ProviderConfig default (./provider-config-opentofu.yaml) until SOV-450
 # removes them.
 apiVersion: opentofu.m.upbound.io/v1beta1

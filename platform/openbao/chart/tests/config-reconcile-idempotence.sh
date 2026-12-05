@@ -12,7 +12,7 @@
 #   I2  tick 2 is idempotent: no auth or secrets mount is re-enabled, the
 #       stored state is byte-identical to tick 1, the login token is reused
 #       (one login);
-#   I3  a peer whose discovery URL does not answer: its 5 ops are skipped and
+#   I3  a peer whose discovery URL does not answer: its 6 ops are skipped and
 #       the tick reports pending; every other op is still applied;
 #   I4  login refused (role not bound yet) ⇒ zero writes, tick pending;
 #   I5  a failed POLICY write ends the tick before any role is written;
@@ -180,11 +180,11 @@ import json, sys
 s = json.load(open(sys.argv[1])); man = [l.split() for l in open(sys.argv[2]) if l.strip()]
 probed = {o[1] for o in man if len(o) == 3}
 plain = {o[1] for o in man if len(o) == 2 and o[0] == "write"}
-assert len(probed) == 5, probed
+assert len(probed) == 6, probed
 assert not probed & set(s["state"]) and not any(l[0] == "mount" for l in s["log"]), "a probed op ran while the peer was down"
 assert plain == set(s["state"]), sorted(plain - set(s["state"]))
 PYEOF
-  then pass "I3 unreachable peer: its 5 ops wait, every other op applied"; else bad "I3 unreachable peer handling"; fi
+  then pass "I3 unreachable peer: its 6 ops wait, every other op applied"; else bad "I3 unreachable peer handling"; fi
 fi
 
 # I4

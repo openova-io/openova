@@ -311,6 +311,30 @@ stateKey:
   # no role; the human group sovereign-admins carries the policy.
   backupIdentities: []
 
+# ─── The cloud values of the hand-over (SEC-229) ──────────────────────────
+# The reader paths <reader namespace>/<value name> below openova/apps/ that
+# the hand-over identity sovereign-ops (role sovereign-ops above) writes: its
+# policy gets create, update and read on openova/apps/<path>/* for each,
+# nothing on metadata, nothing wider. The reader reads its own prefix (role
+# eso-ns) in its own region's store. With peers (peerTrust), sovereign-ops
+# also mints identity token openbao-peer-sovereign-ops (15 minutes), which
+# role sovereign-ops of each peer's mount jwt-peer-<this region> accepts with
+# policy sovereign-ops-peer: the same blocks and nothing else (15m / 1h).
+# Each provider pack maps its hand-over inputs to these paths in
+# infra/providers/<pack>/workspaces/cloud-values.yaml, which the ownership
+# step of the hand-over reads (SOV-420); no path names a cloud.
+#   velero/velero-objectstorage-credentials, velero/s3-secret-key
+#       the object-storage key pair of the backup tool
+#   cluster-autoscaler/cloud-credential
+#       the cloud token of the cluster autoscaler
+# An empty list renders policy sovereign-ops as without it, and no peer
+# object; an entry that is not <namespace>/<name>, or one listed twice,
+# fails the render.
+handoverReaders:
+  - velero/velero-objectstorage-credentials
+  - velero/s3-secret-key
+  - cluster-autoscaler/cloud-credential
+
 # ─── Producer identities (SEC-192, ADR-0018 S20) ──────────────────────────
 # A party that puts a value into another namespace's path of mounted/ gets one
 # policy and one auth role, both named producer-<name>: create and update on
