@@ -7,7 +7,15 @@ name: release-train
 #   cut      the rules of a flight (the deployment to wipe, the maintenance window, at most one a week, stage_exit),
 #            the candidate rc/<id> (cut from the head of main, or the one given; verified) and the cloud-init size gate
 #            on it, whose worst-case surfaces and limits go into the summary. On a resume: the flight it continues.
-#   flight   before the wipe: the complete fire body and the nodes it requests, the certificate budget, the tools,
+#   stage    A RELEASE IS BUILT ONCE AND PROMOTED BY DIGEST. The release of the candidate, built once with its version
+#            (1.<yyyymmdd>.<hhmmss> of its cut) on channel stable, its charts and images verified with the release key,
+#            and its provider packs, kit and bill of materials pushed under the candidate's own tag <id> into the
+#            candidates repository, apart from the releases. A candidate staged before (a stage exit, a candidate given
+#            again, a resume, a re-run) is never built again. Its digests are outputs of the train.
+#   sign     one leg per staged artifact that does not verify with the release key yet, through the shared action.
+#   flight   before the wipe, first: the candidate's staged artifacts hold the recorded digests and verify with the
+#            release key (else no flight: a flight never tests a candidate that cannot be promoted). It still installs
+#            from the Git branch rc/<id>. Then the complete fire body and the nodes it requests, the certificate budget, the tools,
 #            the variables document of the standing deployment kept, one cloud listing with it (its shape and the
 #            headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate,
 #            the cloud-init log of the deployment stored sealed, or the mothership's answer that it holds none (debug
@@ -18,10 +26,11 @@ name: release-train
 #   ready    the deployment is ready (else its cloud-init log is stored sealed and the next step named), and the gate's
 #            region kubeconfigs (set by hand) name it.
 #   gate     foundation-gate.yaml in parent execution.   verdict: the verdict table of main.
-#   publish  (FND-144) the verdict passed for this candidate, its release built, its charts and images verified with the
-#            release key, the packs, the kit and the bill of materials published at the root origin and signed, and
-#            the channel moved last. Every refusal is tools/guards/cmd/release-publish, whose tests (also of this wiring)
-#            are a step of tree-guards; this job only calls it (docs/RUNBOOKS.md section 0.8, item 7).
+#   publish  (FND-144) the verdict passed for this candidate; it builds nothing: the recorded digests are copied from the
+#            candidates repository into the release repository at the root origin by digest with their signatures,
+#            verified there, given the version tag, and the channel moved last. Every refusal of stage, sign, the flight's
+#            check and publish is tools/guards/cmd/release-publish, whose tests (also of this wiring) are a step of
+#            tree-guards; these jobs only call it (docs/RUNBOOKS.md section 0.8, item 7).
 # The tools are this workflow's commit (the one cut self-tests); the product is the candidate rc/<id>, whose tree the
 # size gate, pre-flight check 7 (its images) and the nodes requested (its provider module) read.
 # The weekly run fires nothing: it fails when a flight is due (a first-boot file changed since the candidate of the
@@ -246,15 +255,168 @@ jobs:
           caps="$(tr ',' '\n' <<< "$TRAIN_CAPABILITIES" | grep -vx 'multi-region\|previous-wipe' | paste -sd, -)" || caps=""
           { echo "capabilities=$caps"; echo "fly=true"; } >> "$GITHUB_OUTPUT"
 
-  flight:
-    name: before the wipe every check, then wipe, sweep and fire
+  # Its own job, not steps of cut: a push needs packages: write, which cut (it holds the mothership key of the environment
+  # gate and runs on the schedule) does not get; and the signing action takes one artifact per call while the number of
+  # provider packs is the tree's, so the job sign is a matrix, as in release-key-resign.yaml.
+  stage:
+    name: build the candidate once and push it under its own tag to the candidates repository
     needs: cut
     if: github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    # The candidates repository is apart from the release repository openova-io/release that release.yaml names; the
+    # tag of a candidate is its <id> as it is (<yyyymmdd>T<hhmmss>Z-<7 hex>), never a version.
+    env:
+      CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+      COMMIT: ${{ needs.cut.outputs.commit }}
+      ORIGIN: ghcr.io
+      CANDIDATES: openova-io/release-candidates
+      CHANNEL: stable
+    outputs:
+      version: ${{ steps.record.outputs.version }}
+      bom: ${{ steps.record.outputs.bom }}
+      kit: ${{ steps.record.outputs.kit }}
+      staged: ${{ steps.record.outputs.staged }}
+      sign: ${{ steps.record.outputs.sign }}
+      unsigned: ${{ steps.record.outputs.unsigned }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+          curl -fsSL -o "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+          tar -xzf "$d/oras.tgz" -C "$d" oras
+          chmod +x "$d/cosign" "$d/oras"
+      - name: "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again"
+        id: before
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish staged -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" \
+            -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"
+      - name: Build the release of the candidate, once
+        if: steps.before.outputs.built == 'false'
+        env:
+          VERSION: ${{ steps.before.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          (cd core/cmd/sovereign-ops && go build -o "$RUNNER_TEMP/bin/sovereign-ops" .)
+          PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$COMMIT" \
+            --version "$VERSION" --channel "$CHANNEL" --out "$RUNNER_TEMP/release"
+      - name: Every chart and image of the release verifies with the release key
+        if: steps.before.outputs.built == 'false'
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"
+          go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/tools/cosign"
+      - name: Push the provider packs, the kit and last the bill of materials under the candidate's tag
+        if: steps.before.outputs.built == 'false'
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish stage -candidate "$CANDIDATE_ID" -release-dir "$RUNNER_TEMP/release" -origin "$ORIGIN" \
+            -candidates "$CANDIDATES" -oras "$RUNNER_TEMP/tools/oras"
+      - name: The digests of the candidate in the candidates repository, and what is not signed yet
+        id: record
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish record -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" > "$RUNNER_TEMP/record"
+          cat "$RUNNER_TEMP/record" >> "$GITHUB_OUTPUT"
+          { echo "### rc/$CANDIDATE_ID, built once, in the candidates repository"; echo '```'; sed -n 's/^staged=//p' "$RUNNER_TEMP/record" | tr ' ' '\n'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    name: sign ${{ matrix.ref }}@${{ matrix.digest }}
+    needs: stage
+    if: needs.stage.outputs.sign == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.stage.outputs.unsigned) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install oras v1.2.2 (checksum-verified)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+          tar -xzf "$d/oras.tgz" -C "$d" oras
+          chmod +x "$d/oras"
+      - name: Its one layer, checked against its digest, the source of the bill of materials the action attests
+        id: content
+        env:
+          REF: ${{ matrix.ref }}
+          DIGEST: ${{ matrix.digest }}
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish content -ref "$REF" -digest "$DIGEST" -dest "$RUNNER_TEMP/content" \
+            -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"
+      - name: Sign with the release key and attest
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ matrix.ref }}
+          digest: ${{ matrix.digest }}
+          sbom-source: ${{ steps.content.outputs.sbom-source }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+  flight:
+    name: before the wipe every check, then wipe, sweep and fire
+    needs: [cut, stage, sign]
+    # sign is skipped when every staged artifact verifies already.
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true' && needs.stage.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}
     runs-on: ubuntu-latest
     environment: gate
     timeout-minutes: 240
     permissions:
       contents: read
+      packages: read
     env:
       PREV_ID: ${{ needs.cut.outputs.wipe_id }}
       FQDN: ${{ needs.cut.outputs.wipe_fqdn }}
@@ -293,6 +455,33 @@ jobs:
           pip install --quiet pyyaml pyjwt cryptography
           sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
           sudo chmod +x /usr/local/bin/yq
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)
+        run: |
+          set -euo pipefail
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          curl -fsSL -o "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+          curl -fsSL -o "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+          tar -xzf "$d/oras.tgz" -C "$d" oras
+          chmod +x "$d/cosign" "$d/oras"
+      - name: "Before the wipe: the candidate's staged artifacts hold the recorded digests and verify with the release key (else no flight)"
+        env:
+          BOM: ${{ needs.stage.outputs.bom }}
+          KIT: ${{ needs.stage.outputs.kit }}
+          ORIGIN: ghcr.io
+          CANDIDATES: openova-io/release-candidates
+        run: |
+          set -euo pipefail
+          cd tools/guards
+          go run ./cmd/release-publish check -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" -bom "$BOM" -kit "$KIT" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" >> "$GITHUB_STEP_SUMMARY"
       - name: The mothership key and the parent kubeconfig (never echoed)
         env:
           K: ${{ secrets.CATALYST_MOTHERSHIP_KEY }}
@@ -530,20 +719,22 @@ jobs:
 
   publish:
     name: publish the release, the channel last
-    needs: [cut, verdict]
+    needs: [cut, stage, verdict]
     if: ${{ !cancelled() && needs.verdict.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
-      id-token: write
     # The root origin is the registry the provisioner writes into ORIGIN_REGISTRY_HOST of every Sovereign, the one check
-    # SOV-G00 reads; the channel is RELEASE_CHANNEL there.
+    # SOV-G00 reads; the channel is RELEASE_CHANNEL there. Nothing is built here: what the flight tested is what is
+    # published, the digests the job stage recorded, copied with their signatures.
     env:
       CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
-      COMMIT: ${{ needs.cut.outputs.commit }}
+      BOM: ${{ needs.stage.outputs.bom }}
+      KIT: ${{ needs.stage.outputs.kit }}
       ORIGIN: ghcr.io
+      CANDIDATES: openova-io/release-candidates
       CHANNEL: stable
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -556,7 +747,7 @@ jobs:
           python-version: '3.11'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
-          go-version-file: core/cmd/sovereign-ops/go.mod
+          go-version-file: tools/guards/go.mod
           cache: false
       - name: The verdict of the records on main passed for this candidate
         id: verdict
@@ -565,9 +756,6 @@ jobs:
           pip install --quiet pyyaml
           python3 scripts/acceptance-gate.py verdict --json > "$RUNNER_TEMP/verdict.json"
           (cd tools/guards && go run ./cmd/release-publish verdict -verdict "$RUNNER_TEMP/verdict.json" -candidate "$CANDIDATE_ID") >> "$GITHUB_OUTPUT"
-      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
-        with:
-          version: v3.18.4
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
@@ -584,47 +772,13 @@ jobs:
           echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
           tar -xzf "$d/oras.tgz" -C "$d" oras
           chmod +x "$d/cosign" "$d/oras"
-      - name: Build the release of the candidate
-        env:
-          VERSION: ${{ steps.verdict.outputs.version }}
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/bin"
-          (cd core/cmd/sovereign-ops && go build -o "$RUNNER_TEMP/bin/sovereign-ops" .)
-          PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$COMMIT" \
-            --version "$VERSION" --channel "$CHANNEL" --out "$RUNNER_TEMP/release"
-      - name: Every chart and image of the release verifies with the release key
+      - name: "Promote by digest: the packs, the kit and last the bill of materials, each with its signatures, verified, then its version tag"
         run: |
           set -euo pipefail
           cd tools/guards
-          go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"
-          go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \
-            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/tools/cosign"
-      - name: Publish the provider packs, the kit and the bill of materials at the root origin
-        id: publish
-        run: |
-          set -euo pipefail
-          cd tools/guards
-          go run ./cmd/release-publish push -release-dir "$RUNNER_TEMP/release" -origin "$ORIGIN" \
-            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign" >> "$GITHUB_OUTPUT"
-      - name: Sign the bill of materials with the release key and attest
-        if: steps.publish.outputs.sign == 'true'
-        uses: ./.github/actions/sign-and-attest
-        with:
-          ref: ${{ steps.publish.outputs.bom-ref }}
-          digest: ${{ steps.publish.outputs.bom }}
-          sbom-source: ${{ steps.publish.outputs.bom-sbom }}
-          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
-          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
-      - name: Sign the kit with the release key and attest
-        if: steps.publish.outputs.sign == 'true'
-        uses: ./.github/actions/sign-and-attest
-        with:
-          ref: ${{ steps.publish.outputs.kit-ref }}
-          digest: ${{ steps.publish.outputs.kit }}
-          sbom-source: ${{ steps.publish.outputs.kit-sbom }}
-          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
-          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+          go run ./cmd/release-publish promote -verdict "$RUNNER_TEMP/verdict.json" -candidate "$CANDIDATE_ID" -bom "$BOM" -kit "$KIT" \
+            -origin "$ORIGIN" -candidates "$CANDIDATES" -release-dir "$RUNNER_TEMP/release" \
+            -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign"
       - name: Move the channel last
         run: |
           set -euo pipefail

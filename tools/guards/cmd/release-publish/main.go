@@ -1,34 +1,83 @@
-// Command release-publish holds every rule of the job publish of .github/workflows/release-train.yaml
-// (FND-144): a candidate that passed the verdict is built into a release, the bill of materials,
-// the kit and the provider packs are published at the root origin and signed, and the channel
-// moves last, once. The workflow only calls it; wiring_test.go holds its calls by value. A refusal
-// exits 1; a usage error, or a file that cannot be read or written, exits 2.
+// Command release-publish holds every rule of the release of .github/workflows/release-train.yaml
+// (FND-144): A RELEASE IS BUILT ONCE AND PROMOTED BY DIGEST. Before its flight a candidate is built
+// once, signed, and staged under its own tag in a candidates repository apart from the releases;
+// the flight refuses, before its wipe, a candidate whose staged artifacts do not hold the recorded
+// digests or do not verify with the release key; after a passed verdict the job publish builds
+// nothing: it copies those digests with their signatures into the release repository, verifies
+// them there, sets the version tags, and moves the channel last. The workflow only calls it;
+// wiring_test.go holds its calls by value. A refusal exits 1; a usage error, or a file that cannot
+// be read or written, exits 2.
+//
+// The candidate <id> of rc/<id>, <yyyymmdd>T<hhmmss>Z-<7 hex>, is the tag of its staged artifacts
+// as it is (a valid OCI tag), and its release version is 1.<yyyymmdd>.<hhmmss> without leading
+// zeros. The candidates repository <C> (openova-io/release-candidates) holds the kit and the bill
+// of materials of the release root R, the folder of the kit's path (openova-io/release), at
+// <C>/catalyst-kit and <C>/catalyst-bom, and a provider pack under the parent of R at <C>/<its path
+// below that parent> (openova-io/provider-packs/huawei at <C>/provider-packs/huawei). A <C> that
+// is R, holds R or lies inside R, or that maps an artifact onto a path of the release, is refused:
+// a candidate is never pushed into the release repository and never gets a version tag before the
+// verdict.
 //
 // verdict -verdict <file> -candidate <id> reads the JSON of scripts/acceptance-gate.py verdict
 // --json and refuses unless every required check is green, every required check proven in the
 // cloud is green on a pair of records of this candidate (a green pair of an earlier candidate is
 // no verdict on this one), at least one is, and every reason is one of the two the verdict writes
 // for a green check (any other is not measured). It prints version=<V>, the release version of
-// the candidate: 1.<yyyymmdd>.<hhmmss> of the time of its cut, without leading zeros, so one
-// candidate is one version and a later cut a higher one.
+// the candidate: one candidate is one version and a later cut a higher one.
 //
-// push -release-dir <dir> -origin <host> -key <public key> [-oras] [-cosign] publishes at the
-// origin, each at <path>:<version>, the provider packs and the kit of the builder's OCI layout
-// <dir>/oci, and last the bill of materials: release.yaml as the one layer of an OCI layout it
-// writes into <dir>/bom, whose bytes are a function of release.yaml alone. A version tag that
-// holds the digest already is left as it is; one that holds another digest is refused (a
-// published version never changes), and so is a read that fails for another reason than "not
-// found" (not measured), a layout entry release.yaml does not list, and a push after which the
-// tag does not hold the digest. It prints the references, digests and bill-of-materials sources
-// of the two signing steps, and sign=false only when both already verify with the release key,
-// so a second run signs nothing.
+// staged -candidate <id> -origin <host> -candidates <C> [-oras] prints version=<V> and built=true
+// when <C>/catalyst-bom:<id> is at the origin (pushed last, so the candidate was staged whole: a
+// stage exit, a candidate given again, a resume, a re-run; it is never built a second time), else
+// built=false.
+//
+// stage -candidate <id> -release-dir <dir> -origin <host> -candidates <C> [-oras] pushes what the
+// release builder wrote into <dir> with the candidate's version: the provider packs and the kit of
+// its OCI layout <dir>/oci and last the bill of materials, release.yaml as the one layer of an OCI
+// layout it writes into <dir>/bom, whose bytes are a function of release.yaml alone, each at
+// <candidate path>:<id>. A tag that holds the digest already is left as it is; one that holds
+// another digest is refused (a candidate is built once: its tags never change), and so is a read
+// that fails for another reason than "not found" (not measured), a layout entry release.yaml does
+// not list, a release.yaml of another version, and a push after which the tag does not hold the
+// digest.
+//
+// record -candidate <id> -origin <host> -candidates <C> -key <public key> [-oras] [-cosign] reads
+// the staged candidate: its bill of materials at <C>/catalyst-bom:<id>, which must be the one this
+// command writes from its release.yaml, of the candidate's version, and the kit and every provider
+// pack at their tag <id>, each holding the digest that release.yaml lists. It prints version=,
+// bom=, kit=, staged= (each <reference>:<id>@<digest>), unsigned= (the matrix of the job sign:
+// each staged artifact that does not verify with the release key) and sign=false only when every
+// one verifies, so a re-run signs nothing.
+//
+// content -ref <reference> -digest <digest> -dest <dir> [-oras] fetches the manifest
+// <reference>@<digest>, refuses one that is not of that digest or has not one layer, writes its
+// layer into <dir>, refused when it is not of its digest, and prints sbom-source=file:<the layer>,
+// what the signing action attests.
+//
+// check -candidate <id> -origin <host> -candidates <C> -bom <digest> -kit <digest> -key <public key>
+// [-oras] [-cosign] is the flight's check before its wipe: the reading of record, and a refusal
+// when the bill of materials or the kit at the candidate's tag is not the recorded digest, or a
+// staged artifact does not verify with the release key. It prints the staged digests.
+//
+// promote -verdict <file> -candidate <id> -origin <host> -candidates <C> -bom <digest> -kit <digest>
+// -release-dir <dir> -key <public key> [-oras] [-cosign] builds nothing. It refuses what verdict
+// and check refuse, and, before its first write, a version tag <path>:<V> of any of them that holds
+// another digest (a published version never changes) or cannot be read. Then for each, the
+// provider packs, the kit and last the bill of materials: one whose version tag holds its digest
+// and verifies there is left as it is; else it copies <candidate path>@<digest> to <path> by digest
+// (oras cp, no tag) with its signature and, when there is one, its attestation: the tags
+// sha256-<hex>.sig and .att that cosign 2.4.1 writes in the repository of what it signs, which are
+// no OCI referrers, so oras cp -r would not carry them. It refuses unless the copy is at
+// <path>@<digest> and verifies there with the release key, and only then sets the version tag,
+// read back. It writes the bill of materials' release.yaml into <dir> for channel.
 //
 // channel -release-dir <dir> -origin <host> -channel <c> -key <public key> [-oras] [-cosign]
 // moves the tag <c> of catalyst-kit and, last, of catalyst-bom to the digests of this release,
 // and only when release.yaml names the channel <c>, the version tag of each holds the digest of
 // this release, both verify with the release key, and every artifact release.yaml lists is
 // present at the origin by digest (the copy is complete; each one missing is named). A channel
-// tag that holds the digest already is left as it is.
+// tag that holds the digest already is left as it is, so a run that stopped after the kit's tag
+// moved and before the bill of materials' did (a refusal that names both) is repaired by a run
+// again: it reads both back and moves only the one behind.
 package main
 
 import (
@@ -49,9 +98,11 @@ import (
 )
 
 const (
-	schemaVersion = "release.catalyst.openova.io/v1"
-	refAnnotation = "org.opencontainers.image.ref.name"
-	ociManifest   = "application/vnd.oci.image.manifest.v1+json"
+	schemaVersion   = "release.catalyst.openova.io/v1"
+	refAnnotation   = "org.opencontainers.image.ref.name"
+	titleAnnotation = "org.opencontainers.image.title"
+	ociManifest     = "application/vnd.oci.image.manifest.v1+json"
+	providerPack    = "provider-pack"
 	// localGreen and pairGreen are the reasons scripts/acceptance-gate.py verdict gives a green
 	// required check: run by the local conformance pack, or PASS on a pair of cloud records.
 	localGreen = "it does not run in the cloud; required, proven by the local conformance run"
@@ -61,6 +112,8 @@ var (
 	digestRe    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	candidateRe = regexp.MustCompile(`^([0-9]{8})T([0-9]{6})Z-[0-9a-f]{7}$`)
 	pairGreen   = regexp.MustCompile(`^PASS in [12] of 2 records of the pair, candidate (\S+)$`)
+	// repoRe is a repository path of the OCI distribution specification.
+	repoRe = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*$`)
 )
 
 // refusal is a finding of a subcommand (exit 1), not a usage error.
@@ -75,13 +128,20 @@ func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 const usage = "usage: release-publish verdict -verdict <file> -candidate <id> | " +
-	"push -release-dir <dir> -origin <host> -key <public key> [-oras <program>] [-cosign <program>] | " +
+	"staged -candidate <id> -origin <host> -candidates <path> [-oras <program>] | " +
+	"stage -candidate <id> -release-dir <dir> -origin <host> -candidates <path> [-oras <program>] | " +
+	"record -candidate <id> -origin <host> -candidates <path> -key <public key> [-oras <program>] [-cosign <program>] | " +
+	"content -ref <reference> -digest <digest> -dest <dir> [-oras <program>] | " +
+	"check -candidate <id> -origin <host> -candidates <path> -bom <digest> -kit <digest> -key <public key> [-oras <program>] [-cosign <program>] | " +
+	"promote -verdict <file> -candidate <id> -origin <host> -candidates <path> -bom <digest> -kit <digest> -release-dir <dir> -key <public key> [-oras <program>] [-cosign <program>] | " +
 	"channel -release-dir <dir> -origin <host> -channel <channel> -key <public key> [-oras <program>] [-cosign <program>]"
 
 func run(args []string, out, errw io.Writer) int {
 	err := errors.New(usage)
 	if len(args) > 0 {
-		if cmd := map[string]func([]string, io.Writer, io.Writer) error{"verdict": verdict, "push": push, "channel": channel}[args[0]]; cmd != nil {
+		cmds := map[string]func([]string, io.Writer, io.Writer) error{"verdict": verdict, "staged": staged, "stage": stage,
+			"record": record, "content": content, "check": check, "promote": promote, "channel": channel}
+		if cmd := cmds[args[0]]; cmd != nil {
 			err = cmd(args[1:], out, errw)
 		}
 	}
@@ -97,6 +157,19 @@ func run(args []string, out, errw io.Writer) int {
 	return 2
 }
 
+// versionOf is the release version of the candidate <id>.
+func versionOf(cand string) (string, error) {
+	m := candidateRe.FindStringSubmatch(cand)
+	if m == nil {
+		return "", refuse("the candidate %q is not <yyyymmdd>T<hhmmss>Z-<7 hex>", cand)
+	}
+	hms := strings.TrimLeft(m[2], "0")
+	if hms == "" {
+		hms = "0"
+	}
+	return "1." + m[1] + "." + hms, nil
+}
+
 func verdict(args []string, out, errw io.Writer) error {
 	fs := flag.NewFlagSet("verdict", flag.ContinueOnError)
 	fs.SetOutput(errw)
@@ -105,13 +178,23 @@ func verdict(args []string, out, errw io.Writer) error {
 	if err := fs.Parse(args); err != nil || *file == "" || *cand == "" || fs.NArg() != 0 {
 		return errors.New(usage)
 	}
-	m := candidateRe.FindStringSubmatch(*cand)
-	if m == nil {
-		return refuse("the candidate %q is not <yyyymmdd>T<hhmmss>Z-<7 hex>", *cand)
-	}
-	raw, err := os.ReadFile(*file) // #nosec G304 -- the verdict file the workflow names
+	version, err := passed(*file, *cand, errw)
 	if err != nil {
 		return err
+	}
+	_, err = fmt.Fprintf(out, "version=%s\n", version)
+	return err
+}
+
+// passed is the rule of verdict: the version of the candidate when its verdict passed.
+func passed(file, cand string, errw io.Writer) (string, error) {
+	version, err := versionOf(cand)
+	if err != nil {
+		return "", err
+	}
+	raw, err := os.ReadFile(file) // #nosec G304 -- the verdict file the workflow names
+	if err != nil {
+		return "", err
 	}
 	var v struct {
 		Checks []struct {
@@ -120,7 +203,7 @@ func verdict(args []string, out, errw io.Writer) error {
 		} `json:"checks"`
 	}
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return fmt.Errorf("%s: %w", *file, err)
+		return "", fmt.Errorf("%s: %w", file, err)
 	}
 	var not []string
 	required, proven := 0, 0
@@ -136,7 +219,7 @@ func verdict(args []string, out, errw io.Writer) error {
 		case c.Reason == localGreen:
 		case p == nil:
 			not = append(not, fmt.Sprintf("%s is green for a reason this command does not know, so it is not measured (%s)", c.ID, c.Reason))
-		case p[1] != *cand:
+		case p[1] != cand:
 			not = append(not, fmt.Sprintf("%s is green on a pair of candidate %s", c.ID, p[1]))
 		default:
 			proven++
@@ -144,17 +227,12 @@ func verdict(args []string, out, errw io.Writer) error {
 	}
 	switch {
 	case len(not) > 0:
-		return refuse("the verdict did not pass for candidate %s: %d of %d required checks: %s", *cand, len(not), required, strings.Join(not, "; "))
+		return "", refuse("the verdict did not pass for candidate %s: %d of %d required checks: %s", cand, len(not), required, strings.Join(not, "; "))
 	case proven == 0:
-		return refuse("no required check is proven in the cloud on candidate %s", *cand)
+		return "", refuse("no required check is proven in the cloud on candidate %s", cand)
 	}
-	hms := strings.TrimLeft(m[2], "0")
-	if hms == "" {
-		hms = "0"
-	}
-	say(errw, "release-publish: the verdict passed for candidate %s: %d required checks green, %d of them on a pair of its records\n", *cand, required, proven)
-	_, err = fmt.Fprintf(out, "version=1.%s.%s\n", m[1], hms)
-	return err
+	say(errw, "release-publish: the verdict passed for candidate %s: %d required checks green, %d of them on a pair of its records\n", cand, required, proven)
+	return version, nil
 }
 
 // release is the part of release.yaml (the JSON form the release builder writes) this command reads.
@@ -172,31 +250,37 @@ type release struct {
 
 // readRelease reads <dir>/release.yaml and returns it with its bytes and the path of catalyst-bom.
 func readRelease(dir string) (release, []byte, string, error) {
-	var r release
 	file := filepath.Join(dir, "release.yaml")
-	raw, err := os.ReadFile(file) // #nosec G304 -- the output folder of the release builder
+	raw, err := os.ReadFile(file) // #nosec G304 -- the output folder of the release builder, or of promote
 	if err != nil {
-		return r, nil, "", err
+		return release{}, nil, "", err
 	}
+	r, bomPath, err := parseRelease(raw, file)
+	return r, raw, bomPath, err
+}
+
+// parseRelease reads the bytes of a release.yaml that where names.
+func parseRelease(raw []byte, where string) (release, string, error) {
+	var r release
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return r, nil, "", fmt.Errorf("%s: %w", file, err)
+		return r, "", refuse("%s is not the JSON of a release.yaml: %v", where, err)
 	}
 	switch {
 	case r.SchemaVersion != schemaVersion:
-		return r, nil, "", refuse("%s: schemaVersion is %q, want %s", file, r.SchemaVersion, schemaVersion)
+		return r, "", refuse("%s: schemaVersion is %q, want %s", where, r.SchemaVersion, schemaVersion)
 	case r.Version == "" || strings.ContainsAny(r.Version, ":@/ "):
-		return r, nil, "", refuse("%s: the version %q cannot be a tag", file, r.Version)
+		return r, "", refuse("%s: the version %q cannot be a tag", where, r.Version)
 	case path.Base(r.Kit.Path) != "catalyst-kit" || !digestRe.MatchString(r.Kit.Digest):
-		return r, nil, "", refuse("%s: the kit is %s@%s, want <release path>/catalyst-kit and sha256: and 64 hex characters", file, r.Kit.Path, r.Kit.Digest)
+		return r, "", refuse("%s: the kit is %s@%s, want <release path>/catalyst-kit and sha256: and 64 hex characters", where, r.Kit.Path, r.Kit.Digest)
 	case len(r.Artifacts) == 0:
-		return r, nil, "", refuse("%s lists no artifact", file)
+		return r, "", refuse("%s lists no artifact", where)
 	}
 	for i, a := range r.Artifacts {
 		if a.Path == "" || !digestRe.MatchString(a.Digest) {
-			return r, nil, "", refuse("%s: artifacts[%d] is %s@%s, want a path and sha256: and 64 hex characters", file, i, a.Path, a.Digest)
+			return r, "", refuse("%s: artifacts[%d] is %s@%s, want a path and sha256: and 64 hex characters", where, i, a.Path, a.Digest)
 		}
 	}
-	return r, raw, path.Dir(r.Kit.Path) + "/catalyst-bom", nil
+	return r, path.Dir(r.Kit.Path) + "/catalyst-bom", nil
 }
 
 type descriptor struct {
@@ -224,7 +308,7 @@ func bomBlobs(rel []byte) [][]byte {
 	}{2, ociManifest, "application/vnd.unknown.artifact.v1",
 		descriptor{MediaType: "application/vnd.oci.empty.v1+json", Digest: digestOf(config), Size: len(config)},
 		[]descriptor{{MediaType: "application/vnd.oci.image.layer.v1.tar", Digest: digestOf(rel), Size: len(rel),
-			Annotations: map[string]string{"org.opencontainers.image.title": "release.yaml"}}}})
+			Annotations: map[string]string{titleAnnotation: "release.yaml"}}}})
 	return [][]byte{config, rel, m}
 }
 
@@ -250,6 +334,64 @@ func writeBom(dir string, rel []byte) (string, error) {
 		return "", err
 	}
 	return digestOf(m), os.WriteFile(filepath.Join(lay, "index.json"), append(idx, '\n'), 0o600)
+}
+
+// item is one artifact the train stages and promotes: its kind, its path in the release, its path
+// in the candidates repository and its digest.
+type item struct{ kind, path, cand, digest string }
+
+// plan is a release and the items of it the train moves: the provider packs in the order of
+// release.yaml, the kit, and last the bill of materials.
+type plan struct {
+	r     release
+	raw   []byte
+	items []item
+}
+
+func (p plan) bom() item { return p.items[len(p.items)-1] }
+func (p plan) kit() item { return p.items[len(p.items)-2] }
+
+// planOf places each item of r in the candidates repository cands, and refuses a cands that is
+// not apart from the release root.
+func planOf(r release, raw []byte, bomPath, cands string) (plan, error) {
+	root := path.Dir(r.Kit.Path)
+	parent := path.Dir(root)
+	switch {
+	case !repoRe.MatchString(cands):
+		return plan{}, refuse("the candidates repository %q is not a repository path", cands)
+	case cands == root || strings.HasPrefix(cands, root+"/") || strings.HasPrefix(root, cands+"/"):
+		return plan{}, refuse("the candidates repository %s is not apart from the release repository %s: a candidate is never pushed among the releases", cands, root)
+	}
+	candOf := func(p string) string {
+		switch {
+		case strings.HasPrefix(p, root+"/"):
+			return cands + "/" + strings.TrimPrefix(p, root+"/")
+		case parent != "." && strings.HasPrefix(p, parent+"/"):
+			return cands + "/" + strings.TrimPrefix(p, parent+"/")
+		}
+		return ""
+	}
+	var items []item
+	for _, a := range r.Artifacts {
+		if a.Kind == providerPack {
+			items = append(items, item{providerPack, a.Path, candOf(a.Path), a.Digest})
+		}
+	}
+	blobs := bomBlobs(raw)
+	items = append(items, item{"kit", r.Kit.Path, candOf(r.Kit.Path), r.Kit.Digest}, item{"bill of materials", bomPath, candOf(bomPath), digestOf(blobs[len(blobs)-1])})
+	inRelease := map[string]bool{}
+	for _, it := range items {
+		inRelease[it.path] = true
+	}
+	for _, it := range items {
+		switch {
+		case it.cand == "":
+			return plan{}, refuse("the %s %s is outside %s, so it has no place in the candidates repository %s", it.kind, it.path, parent, cands)
+		case inRelease[it.cand]:
+			return plan{}, refuse("the candidates repository %s places the %s %s at %s, a path of the release: a candidate is never pushed among the releases", cands, it.kind, it.path, it.cand)
+		}
+	}
+	return plan{r, raw, items}, nil
 }
 
 // registry runs oras and cosign against the origin.
@@ -288,6 +430,35 @@ func (g registry) write(args ...string) error {
 	return nil
 }
 
+// fetch runs a read of oras whose output is the content of ref@digest, and refuses content that
+// is not of that digest: what the command reads is checked, not trusted.
+func (g registry) fetch(ref, digest string, args ...string) ([]byte, error) {
+	var stdout, stderr bytes.Buffer
+	cmd := exec.Command(g.oras, append(args, g.origin+"/"+ref+"@"+digest)...) // #nosec G204 -- oras with a reference of release.yaml
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, refuse("oras %s %s/%s@%s failed: %v %s", strings.Join(args, " "), g.origin, ref, digest, err, strings.TrimSpace(stderr.String()))
+	}
+	if got := digestOf(stdout.Bytes()); got != digest {
+		return nil, refuse("oras %s %s/%s@%s gave content of %s", strings.Join(args, " "), g.origin, ref, digest, got)
+	}
+	return stdout.Bytes(), nil
+}
+
+// layer reads the manifest ref@digest and returns its one layer and the layer's bytes.
+func (g registry) layer(ref, digest string) (descriptor, []byte, error) {
+	raw, err := g.fetch(ref, digest, "manifest", "fetch")
+	if err != nil {
+		return descriptor{}, nil, err
+	}
+	var m struct{ Layers []descriptor }
+	if err := json.Unmarshal(raw, &m); err != nil || len(m.Layers) != 1 || !digestRe.MatchString(m.Layers[0].Digest) {
+		return descriptor{}, nil, refuse("%s/%s@%s is not a manifest with one layer (%v)", g.origin, ref, digest, err)
+	}
+	b, err := g.fetch(ref, m.Layers[0].Digest, "blob", "fetch", "--output", "-")
+	return m.Layers[0], b, err
+}
+
 // signed is true when cosign verifies ref with the release key.
 func (g registry) signed(ref string) bool {
 	cmd := exec.Command(g.cosign, "verify", "--key", g.key, "--insecure-ignore-tlog=true", g.origin+"/"+ref) // #nosec G204 -- cosign with a reference of release.yaml
@@ -295,9 +466,9 @@ func (g registry) signed(ref string) bool {
 	return cmd.Run() == nil
 }
 
-// publish puts the manifest digest of the layout lay at <path>:<version>, once.
-func (g registry) publish(lay, p, version, digest string) error {
-	ref := p + ":" + version
+// publish puts the manifest digest of the layout lay at <path>:<tag>, once.
+func (g registry) publish(lay, p, tag, digest string) error {
+	ref := p + ":" + tag
 	got, found, err := g.resolve(ref)
 	switch {
 	case err != nil:
@@ -306,7 +477,7 @@ func (g registry) publish(lay, p, version, digest string) error {
 		say(g.errw, "release-publish: %s/%s holds %s already\n", g.origin, ref, digest)
 		return nil
 	case found:
-		return refuse("%s/%s holds %s, not %s of this release: a published version never changes", g.origin, ref, got, digest)
+		return refuse("%s/%s holds %s, not %s: a candidate is built once and its tags never change", g.origin, ref, got, digest)
 	}
 	if err := g.write("cp", "--from-oci-layout", lay+"@"+digest, g.origin+"/"+ref); err != nil {
 		return err
@@ -314,32 +485,111 @@ func (g registry) publish(lay, p, version, digest string) error {
 	if got, _, err = g.resolve(ref); err != nil || got != digest {
 		return errors.Join(err, refuse("%s/%s holds %q after the push, not %s", g.origin, ref, got, digest))
 	}
-	say(g.errw, "release-publish: published %s/%s %s\n", g.origin, ref, digest)
+	say(g.errw, "release-publish: pushed %s/%s %s\n", g.origin, ref, digest)
 	return nil
 }
 
-func registryFlags(name string, errw io.Writer) (*flag.FlagSet, *string, *registry) {
-	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(errw)
-	g := &registry{errw: errw}
-	dir := fs.String("release-dir", "", "the output folder of the release builder")
-	fs.StringVar(&g.origin, "origin", "", "the root origin registry, a host")
-	fs.StringVar(&g.key, "key", "", "the public half of the release key, keys/release-cosign.pub")
-	fs.StringVar(&g.oras, "oras", "oras", "the oras program")
-	fs.StringVar(&g.cosign, "cosign", "cosign", "the cosign program")
-	return fs, dir, g
+// sigTags are the tags in which cosign 2.4.1 keeps the signature and the attestation of digest.
+func sigTags(digest string) (sig, att string) {
+	h := "sha256-" + strings.TrimPrefix(digest, "sha256:")
+	return h + ".sig", h + ".att"
 }
 
-func push(args []string, out, errw io.Writer) error {
-	fs, dir, g := registryFlags("push", errw)
-	if err := fs.Parse(args); err != nil || *dir == "" || g.origin == "" || g.key == "" || fs.NArg() != 0 {
-		return errors.New(usage)
+// opts are the flags of a subcommand; parse defines only those it names, and requires each.
+type opts struct {
+	g                                            registry
+	cand, cands, dir, verdict, bom, kit, ch, ref string
+	digest, dest                                 string
+}
+
+func parse(name string, args []string, errw io.Writer, need ...string) (*opts, error) {
+	o := &opts{g: registry{errw: errw}}
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(errw)
+	vals := map[string]*string{"candidate": &o.cand, "candidates": &o.cands, "release-dir": &o.dir, "verdict": &o.verdict,
+		"bom": &o.bom, "kit": &o.kit, "channel": &o.ch, "ref": &o.ref, "digest": &o.digest, "dest": &o.dest,
+		"origin": &o.g.origin, "key": &o.g.key}
+	for _, n := range need {
+		fs.StringVar(vals[n], n, "", n)
 	}
-	r, raw, bomPath, err := readRelease(*dir)
+	fs.StringVar(&o.g.oras, "oras", "oras", "the oras program")
+	fs.StringVar(&o.g.cosign, "cosign", "cosign", "the cosign program")
+	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
+		return nil, errors.New(usage)
+	}
+	for _, n := range need {
+		if *vals[n] == "" {
+			return nil, errors.New(usage)
+		}
+	}
+	return o, nil
+}
+
+func staged(args []string, out, errw io.Writer) error {
+	o, err := parse("staged", args, errw, "candidate", "origin", "candidates")
 	if err != nil {
 		return err
 	}
-	lay := filepath.Join(*dir, "oci")
+	version, err := versionOf(o.cand)
+	if err != nil {
+		return err
+	}
+	if !repoRe.MatchString(o.cands) {
+		return refuse("the candidates repository %q is not a repository path", o.cands)
+	}
+	_, found, err := o.g.resolve(o.cands + "/catalyst-bom:" + o.cand)
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "version=%s\nbuilt=%t\n", version, found)
+	return err
+}
+
+func stage(args []string, _, errw io.Writer) error {
+	o, err := parse("stage", args, errw, "candidate", "release-dir", "origin", "candidates")
+	if err != nil {
+		return err
+	}
+	version, err := versionOf(o.cand)
+	if err != nil {
+		return err
+	}
+	r, raw, bomPath, err := readRelease(o.dir)
+	if err != nil {
+		return err
+	}
+	if r.Version != version {
+		return refuse("release.yaml is version %s, not %s of the candidate %s: build it with --version %s", r.Version, version, o.cand, version)
+	}
+	p, err := planOf(r, raw, bomPath, o.cands)
+	if err != nil {
+		return err
+	}
+	lay := filepath.Join(o.dir, "oci")
+	if err := checkLayout(lay, r); err != nil {
+		return err
+	}
+	// The last check of the layout, before the first write: a candidate once pushed is never written again.
+	if _, err := kitContent(lay, r.Kit.Digest); err != nil {
+		return err
+	}
+	if _, err := writeBom(o.dir, raw); err != nil {
+		return err
+	}
+	for _, it := range p.items {
+		from := lay
+		if it == p.bom() {
+			from = filepath.Join(o.dir, "bom")
+		}
+		if err := o.g.publish(from, it.cand, o.cand, it.digest); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkLayout refuses a layout that does not hold exactly the kit and the provider packs of r.
+func checkLayout(lay string, r release) error {
 	idx, err := os.ReadFile(filepath.Join(lay, "index.json")) // #nosec G304 -- the builder's layout
 	if err != nil {
 		return err
@@ -350,12 +600,10 @@ func push(args []string, out, errw io.Writer) error {
 	}
 	packs := map[string]string{}
 	for _, a := range r.Artifacts {
-		if a.Kind == "provider-pack" {
+		if a.Kind == providerPack {
 			packs[a.Path] = a.Digest
 		}
 	}
-	type item struct{ path, digest string }
-	var items []item
 	seen := map[string]bool{}
 	for _, m := range index.Manifests {
 		p, tag, _ := strings.Cut(m.Annotations[refAnnotation], ":")
@@ -367,9 +615,6 @@ func push(args []string, out, errw io.Writer) error {
 			return refuse("%s/index.json holds %s:%s@%s, which release.yaml does not list as its kit or a provider pack of version %s", lay, p, tag, m.Digest, r.Version)
 		}
 		seen[p] = true
-		if p != r.Kit.Path {
-			items = append(items, item{p, m.Digest})
-		}
 	}
 	for p := range packs {
 		if !seen[p] {
@@ -379,33 +624,10 @@ func push(args []string, out, errw io.Writer) error {
 	if !seen[r.Kit.Path] {
 		return refuse("%s/index.json does not hold the kit %s", lay, r.Kit.Path)
 	}
-	// The last check of the layout, before the first write: a version once pushed is never written again.
-	kitSbom, err := kitContent(lay, r.Kit.Digest)
-	if err != nil {
-		return err
-	}
-	bom, err := writeBom(*dir, raw)
-	if err != nil {
-		return err
-	}
-	for _, it := range items {
-		if err := g.publish(lay, it.path, r.Version, it.digest); err != nil {
-			return err
-		}
-	}
-	if err := g.publish(lay, r.Kit.Path, r.Version, r.Kit.Digest); err != nil {
-		return err
-	}
-	if err := g.publish(filepath.Join(*dir, "bom"), bomPath, r.Version, bom); err != nil {
-		return err
-	}
-	sign := !g.signed(bomPath+"@"+bom) || !g.signed(r.Kit.Path+"@"+r.Kit.Digest)
-	_, err = fmt.Fprintf(out, "bom-ref=%s/%s\nbom=%s\nbom-sbom=file:%s\nkit-ref=%s/%s\nkit=%s\nkit-sbom=file:%s\nsign=%t\n",
-		g.origin, bomPath, bom, filepath.Join(*dir, "release.yaml"), g.origin, r.Kit.Path, r.Kit.Digest, kitSbom, sign)
-	return err
+	return nil
 }
 
-// kitContent is the path of the kit's one layer in the layout, the packed kit the attestation describes.
+// kitContent is the path of the kit's one layer in the layout, the packed kit.
 func kitContent(lay, digest string) (string, error) {
 	blob := func(d string) string { return filepath.Join(lay, "blobs", "sha256", strings.TrimPrefix(d, "sha256:")) }
 	raw, err := os.ReadFile(blob(digest)) // #nosec G304 -- a blob of the builder's layout
@@ -422,18 +644,251 @@ func kitContent(lay, digest string) (string, error) {
 	return blob(m.Layers[0].Digest), nil
 }
 
-func channel(args []string, out, errw io.Writer) error {
-	fs, dir, g := registryFlags("channel", errw)
-	ch := fs.String("channel", "", "the channel tag to move")
-	if err := fs.Parse(args); err != nil || *dir == "" || g.origin == "" || g.key == "" || *ch == "" || fs.NArg() != 0 {
-		return errors.New(usage)
+// readStaged reads the candidate cand from the candidates repository cands: its bill of
+// materials, the release.yaml in it, and the kit and every provider pack at the tag cand.
+func readStaged(g registry, cand, cands string) (plan, error) {
+	version, err := versionOf(cand)
+	if err != nil {
+		return plan{}, err
 	}
-	r, raw, bomPath, err := readRelease(*dir)
+	if !repoRe.MatchString(cands) {
+		return plan{}, refuse("the candidates repository %q is not a repository path", cands)
+	}
+	bomRef := cands + "/catalyst-bom"
+	bom, found, err := g.resolve(bomRef + ":" + cand)
+	switch {
+	case err != nil:
+		return plan{}, err
+	case !found:
+		return plan{}, refuse("the candidate %s is not staged: %s/%s:%s is not at the origin (its job stage did not end)", cand, g.origin, bomRef, cand)
+	}
+	_, raw, err := g.layer(bomRef, bom)
+	if err != nil {
+		return plan{}, err
+	}
+	r, bomPath, err := parseRelease(raw, g.origin+"/"+bomRef+"@"+bom)
+	if err != nil {
+		return plan{}, err
+	}
+	p, err := planOf(r, raw, bomPath, cands)
+	if err != nil {
+		return plan{}, err
+	}
+	switch {
+	case p.bom().digest != bom:
+		return plan{}, refuse("%s/%s:%s holds %s, which is not the bill of materials this command writes from its release.yaml (%s)", g.origin, bomRef, cand, bom, p.bom().digest)
+	case r.Version != version:
+		return plan{}, refuse("the release.yaml of %s/%s:%s is version %s, not %s of the candidate %s", g.origin, bomRef, cand, r.Version, version, cand)
+	}
+	for _, it := range p.items[:len(p.items)-1] {
+		got, found, err := g.resolve(it.cand + ":" + cand)
+		switch {
+		case err != nil:
+			return plan{}, err
+		case !found:
+			return plan{}, refuse("the %s %s/%s:%s that its bill of materials lists is not at the origin", it.kind, g.origin, it.cand, cand)
+		case got != it.digest:
+			return plan{}, refuse("%s/%s:%s holds %s, not %s that its bill of materials lists", g.origin, it.cand, cand, got, it.digest)
+		}
+	}
+	return p, nil
+}
+
+// unsigned are the items of p that do not verify with the release key in the candidates repository.
+func unsigned(g registry, p plan) []item {
+	var not []item
+	for _, it := range p.items {
+		if !g.signed(it.cand + "@" + it.digest) {
+			not = append(not, it)
+		}
+	}
+	return not
+}
+
+func record(args []string, out, errw io.Writer) error {
+	o, err := parse("record", args, errw, "candidate", "origin", "candidates", "key")
 	if err != nil {
 		return err
 	}
-	if r.Channel != *ch {
-		return refuse("release.yaml names the channel %q, not %q", r.Channel, *ch)
+	p, err := readStaged(o.g, o.cand, o.cands)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		Ref    string `json:"ref"`
+		Digest string `json:"digest"`
+	}
+	rows := []row{}
+	for _, it := range unsigned(o.g, p) {
+		rows = append(rows, row{o.g.origin + "/" + it.cand, it.digest})
+	}
+	matrix, _ := json.Marshal(map[string][]row{"include": rows}) // a map of string slices always marshals
+	var list []string
+	for _, it := range p.items {
+		list = append(list, o.g.origin+"/"+it.cand+":"+o.cand+"@"+it.digest)
+	}
+	_, err = fmt.Fprintf(out, "version=%s\nbom=%s\nkit=%s\nstaged=%s\nunsigned=%s\nsign=%t\n",
+		p.r.Version, p.bom().digest, p.kit().digest, strings.Join(list, " "), matrix, len(rows) > 0)
+	return err
+}
+
+func content(args []string, out, errw io.Writer) error {
+	o, err := parse("content", args, errw, "ref", "digest", "dest")
+	if err != nil {
+		return err
+	}
+	host, ref, ok := strings.Cut(o.ref, "/")
+	if !ok || !strings.ContainsAny(host, ".:") && host != "localhost" || !repoRe.MatchString(ref) || !digestRe.MatchString(o.digest) {
+		return refuse("%s@%s is not <host>/<repository>@sha256: and 64 hex characters", o.ref, o.digest)
+	}
+	o.g.origin = host
+	l, b, err := o.g.layer(ref, o.digest)
+	if err != nil {
+		return err
+	}
+	name := l.Annotations[titleAnnotation]
+	if name == "" || name != filepath.Base(name) || strings.HasPrefix(name, ".") {
+		name = strings.TrimPrefix(l.Digest, "sha256:")
+	}
+	if err := os.MkdirAll(o.dest, 0o750); err != nil {
+		return err
+	}
+	file := filepath.Join(o.dest, name)
+	if err := os.WriteFile(file, b, 0o600); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "sbom-source=file:%s\n", file)
+	return err
+}
+
+// recorded reads the staged candidate and refuses one whose bill of materials or kit is not the
+// recorded digest, or of which an artifact does not verify with the release key.
+func recorded(o *opts) (plan, error) {
+	if !digestRe.MatchString(o.bom) || !digestRe.MatchString(o.kit) {
+		return plan{}, refuse("the recorded digests %q and %q are not sha256: and 64 hex characters", o.bom, o.kit)
+	}
+	p, err := readStaged(o.g, o.cand, o.cands)
+	if err != nil {
+		return plan{}, err
+	}
+	var not []string
+	for _, c := range []struct {
+		it   item
+		want string
+	}{{p.bom(), o.bom}, {p.kit(), o.kit}} {
+		if c.it.digest != c.want {
+			not = append(not, fmt.Sprintf("the %s %s/%s:%s is %s, not %s that the job stage recorded", c.it.kind, o.g.origin, c.it.cand, o.cand, c.it.digest, c.want))
+		}
+	}
+	for _, it := range unsigned(o.g, p) {
+		not = append(not, fmt.Sprintf("the %s %s/%s@%s does not verify with the release key (no signature, or one by another key)", it.kind, o.g.origin, it.cand, it.digest))
+	}
+	if len(not) > 0 {
+		return plan{}, refuse("the candidate %s cannot be promoted: %s", o.cand, strings.Join(not, "; "))
+	}
+	return p, nil
+}
+
+func check(args []string, out, errw io.Writer) error {
+	o, err := parse("check", args, errw, "candidate", "origin", "candidates", "bom", "kit", "key")
+	if err != nil {
+		return err
+	}
+	p, err := recorded(o)
+	if err != nil {
+		return err
+	}
+	say(out, "### The candidate rc/%s as built once, before this flight: what publish promotes after a passed verdict\n\n", o.cand)
+	say(out, "| artifact | in the candidates repository | digest, verified with the release key |\n|---|---|---|\n")
+	for _, it := range p.items {
+		say(out, "| %s %s | %s/%s:%s | %s |\n", it.kind, it.path, o.g.origin, it.cand, o.cand, it.digest)
+	}
+	return nil
+}
+
+func promote(args []string, out, errw io.Writer) error {
+	o, err := parse("promote", args, errw, "verdict", "candidate", "origin", "candidates", "bom", "kit", "release-dir", "key")
+	if err != nil {
+		return err
+	}
+	version, err := passed(o.verdict, o.cand, errw)
+	if err != nil {
+		return err
+	}
+	p, err := recorded(o)
+	if err != nil {
+		return err
+	}
+	g := o.g
+	// Before the first write: no version tag of this release holds another digest.
+	held := map[string]bool{}
+	var not []string
+	for _, it := range p.items {
+		got, found, err := g.resolve(it.path + ":" + version)
+		switch {
+		case err != nil:
+			return err
+		case found && got != it.digest:
+			not = append(not, fmt.Sprintf("%s/%s:%s holds %s, not %s of the candidate %s", g.origin, it.path, version, got, it.digest, o.cand))
+		}
+		held[it.path] = found
+	}
+	if len(not) > 0 {
+		return refuse("nothing is promoted, because a published version never changes: %s", strings.Join(not, "; "))
+	}
+	for _, it := range p.items {
+		at := it.path + "@" + it.digest
+		if held[it.path] && g.signed(at) {
+			say(out, "%s/%s:%s holds %s already, verified with the release key\n", g.origin, it.path, version, it.digest)
+			continue
+		}
+		if !held[it.path] {
+			if err := g.write("cp", g.origin+"/"+it.cand+"@"+it.digest, g.origin+"/"+it.path); err != nil {
+				return err
+			}
+		}
+		sig, att := sigTags(it.digest)
+		if err := g.write("cp", g.origin+"/"+it.cand+":"+sig, g.origin+"/"+it.path+":"+sig); err != nil {
+			return err
+		}
+		if _, found, err := g.resolve(it.cand + ":" + att); err != nil {
+			return err
+		} else if found {
+			if err := g.write("cp", g.origin+"/"+it.cand+":"+att, g.origin+"/"+it.path+":"+att); err != nil {
+				return err
+			}
+		}
+		if _, found, err := g.resolve(at); err != nil || !found || !g.signed(at) {
+			return errors.Join(err, refuse("the %s %s/%s is not there after the copy, or does not verify there with the release key: its version tag %s is not set", it.kind, g.origin, at, version))
+		}
+		if !held[it.path] {
+			if err := g.write("tag", g.origin+"/"+at, version); err != nil {
+				return err
+			}
+			if got, _, err := g.resolve(it.path + ":" + version); err != nil || got != it.digest {
+				return errors.Join(err, refuse("%s/%s:%s holds %q after the tag, not %s", g.origin, it.path, version, got, it.digest))
+			}
+		}
+		say(out, "%s/%s:%s promoted from %s/%s:%s, %s, verified with the release key\n", g.origin, it.path, version, g.origin, it.cand, o.cand, it.digest)
+	}
+	if err := os.MkdirAll(o.dir, 0o750); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(o.dir, "release.yaml"), p.raw, 0o600)
+}
+
+func channel(args []string, out, errw io.Writer) error {
+	o, err := parse("channel", args, errw, "release-dir", "origin", "channel", "key")
+	if err != nil {
+		return err
+	}
+	g, ch := o.g, o.ch
+	r, raw, bomPath, err := readRelease(o.dir)
+	if err != nil {
+		return err
+	}
+	if r.Channel != ch {
+		return refuse("release.yaml names the channel %q, not %q", r.Channel, ch)
 	}
 	blobs := bomBlobs(raw)
 	moves := []struct{ path, digest string }{{r.Kit.Path, r.Kit.Digest}, {bomPath, digestOf(blobs[len(blobs)-1])}}
@@ -463,25 +918,38 @@ func channel(args []string, out, errw io.Writer) error {
 		}
 	}
 	if len(not) > 0 {
-		return refuse("the channel %s stays where it was, because %d of %d artifacts are at %s and: %s", *ch, len(r.Artifacts)-missing, len(r.Artifacts), g.origin, strings.Join(not, "; "))
+		return refuse("the channel %s stays where it was, because %d of %d artifacts are at %s and: %s", ch, len(r.Artifacts)-missing, len(r.Artifacts), g.origin, strings.Join(not, "; "))
 	}
-	for _, m := range moves {
-		ref := m.path + ":" + *ch
-		got, found, err := g.resolve(ref)
-		if err != nil {
-			return err
+	for i, m := range moves {
+		if err := g.move(out, m.path, m.digest, ch, r.Version); err != nil {
+			if i == 0 {
+				return err
+			}
+			// The kit's tag holds this release and the bill of materials' does not: say so, never silently.
+			return refuse("the channel %s is apart: %s/%s:%s holds %s of version %s and %s/%s:%s does not (%v); run the step again: it reads both tags back and moves only the one behind",
+				ch, g.origin, moves[0].path, ch, moves[0].digest, r.Version, g.origin, m.path, ch, err)
 		}
-		if found && got == m.digest {
-			say(out, "%s/%s holds %s (version %s) already\n", g.origin, ref, m.digest, r.Version)
-			continue
-		}
-		if err := g.write("tag", g.origin+"/"+m.path+"@"+m.digest, *ch); err != nil {
-			return err
-		}
-		if got, _, err = g.resolve(ref); err != nil || got != m.digest {
-			return errors.Join(err, refuse("%s/%s holds %q after the tag, not %s", g.origin, ref, got, m.digest))
-		}
-		say(out, "%s/%s moved to %s (version %s)\n", g.origin, ref, m.digest, r.Version)
 	}
+	return nil
+}
+
+// move sets the tag ch of p to digest unless it holds it, and reads it back.
+func (g registry) move(out io.Writer, p, digest, ch, version string) error {
+	ref := p + ":" + ch
+	got, found, err := g.resolve(ref)
+	if err != nil {
+		return err
+	}
+	if found && got == digest {
+		say(out, "%s/%s holds %s (version %s) already\n", g.origin, ref, digest, version)
+		return nil
+	}
+	if err := g.write("tag", g.origin+"/"+p+"@"+digest, ch); err != nil {
+		return err
+	}
+	if got, _, err = g.resolve(ref); err != nil || got != digest {
+		return errors.Join(err, refuse("%s/%s holds %q after the tag, not %s", g.origin, ref, got, digest))
+	}
+	say(out, "%s/%s moved to %s (version %s)\n", g.origin, ref, digest, version)
 	return nil
 }

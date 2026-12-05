@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -129,61 +130,159 @@ func same(t *testing.T, what string, got, want any) {
 const (
 	key64       = `-key "$GITHUB_WORKSPACE/keys/release-cosign.pub"`
 	tools       = `-oras "$RUNNER_TEMP/tools/oras" -cosign "$RUNNER_TEMP/tools/cosign"`
-	signIf      = "steps.publish.outputs.sign == 'true'"
 	releaseArgs = `-release-dir "$RUNNER_TEMP/release" -origin "$ORIGIN"`
+	candArgs    = `-candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES"`
+	checkout    = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+	setupGo     = "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff"
+	login       = "docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9"
+	notBuilt    = "steps.before.outputs.built == 'false'"
+	candidates  = "openova-io/release-candidates"
 )
 
-// publishJob is the job publish of release-train.yaml, by value: its place after verdict, its
-// if, its permissions, and every step with its call, its arguments and its if, in this order.
-var publishJob = yamlMap{
-	"name":            "publish the release, the channel last",
-	"needs":           []any{"cut", "verdict"},
-	"if":              "${{ !cancelled() && needs.verdict.result == 'success' }}",
+var (
+	loginStep = yamlMap{"uses": login, "with": yamlMap{"registry": "ghcr.io", "username": "${{ github.actor }}", "password": "${{ secrets.GITHUB_TOKEN }}"}}
+	orasRun   = "curl -fsSL -o \"$d/oras.tgz\" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz\n" +
+		"echo \"bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz\" | sha256sum -c -\n" +
+		"tar -xzf \"$d/oras.tgz\" -C \"$d\" oras\n"
+	toolsStep = yamlMap{"name": "Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)",
+		"run": "set -euo pipefail\nd=\"$RUNNER_TEMP/tools\"\nmkdir -p \"$d\"\n" +
+			"curl -fsSL -o \"$d/cosign\" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64\n" +
+			"echo \"8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign\" | sha256sum -c -\n" +
+			orasRun + "chmod +x \"$d/cosign\" \"$d/oras\"\n"}
+)
+
+// stageJob is the job stage of release-train.yaml, by value: after cut, before the flight, the one
+// job that builds; the build, its verification and the push run only when the candidate was not
+// staged before, and record always.
+var stageJob = yamlMap{
+	"name":            "build the candidate once and push it under its own tag to the candidates repository",
+	"needs":           "cut",
+	"if":              "github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true'",
 	"runs-on":         "ubuntu-latest",
 	"timeout-minutes": "180",
-	"permissions":     yamlMap{"contents": "read", "packages": "write", "id-token": "write"},
+	"permissions":     yamlMap{"contents": "read", "packages": "write"},
 	"env": yamlMap{"CANDIDATE_ID": "${{ needs.cut.outputs.candidate_id }}", "COMMIT": "${{ needs.cut.outputs.commit }}",
-		"ORIGIN": "ghcr.io", "CHANNEL": "stable"},
+		"ORIGIN": "ghcr.io", "CANDIDATES": candidates, "CHANNEL": "stable"},
+	"outputs": yamlMap{"version": "${{ steps.record.outputs.version }}", "bom": "${{ steps.record.outputs.bom }}", "kit": "${{ steps.record.outputs.kit }}",
+		"staged": "${{ steps.record.outputs.staged }}", "sign": "${{ steps.record.outputs.sign }}", "unsigned": "${{ steps.record.outputs.unsigned }}"},
 	"steps": []any{
-		yamlMap{"uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "with": yamlMap{"ref": "main", "fetch-depth": "0", "persist-credentials": "false"}},
-		yamlMap{"uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065", "with": yamlMap{"python-version": "3.11"}},
-		yamlMap{"uses": "actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff", "with": yamlMap{"go-version-file": "core/cmd/sovereign-ops/go.mod", "cache": "false"}},
-		yamlMap{"name": "The verdict of the records on main passed for this candidate", "id": "verdict",
-			"run": "set -euo pipefail\npip install --quiet pyyaml\npython3 scripts/acceptance-gate.py verdict --json > \"$RUNNER_TEMP/verdict.json\"\n" +
-				`(cd tools/guards && go run ./cmd/release-publish verdict -verdict "$RUNNER_TEMP/verdict.json" -candidate "$CANDIDATE_ID") >> "$GITHUB_OUTPUT"` + "\n"},
+		yamlMap{"uses": checkout, "with": yamlMap{"fetch-depth": "0", "persist-credentials": "false"}},
+		yamlMap{"uses": setupGo, "with": yamlMap{"go-version-file": "core/cmd/sovereign-ops/go.mod", "cache": "false"}},
 		yamlMap{"uses": "azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4", "with": yamlMap{"version": "v3.18.4"}},
-		yamlMap{"uses": "docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9", "with": yamlMap{"registry": "ghcr.io", "username": "${{ github.actor }}", "password": "${{ secrets.GITHUB_TOKEN }}"}},
-		yamlMap{"name": "Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)",
-			"run": "set -euo pipefail\nd=\"$RUNNER_TEMP/tools\"\nmkdir -p \"$d\"\n" +
-				"curl -fsSL -o \"$d/cosign\" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64\n" +
-				"echo \"8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign\" | sha256sum -c -\n" +
-				"curl -fsSL -o \"$d/oras.tgz\" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz\n" +
-				"echo \"bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz\" | sha256sum -c -\n" +
-				"tar -xzf \"$d/oras.tgz\" -C \"$d\" oras\nchmod +x \"$d/cosign\" \"$d/oras\"\n"},
-		yamlMap{"name": "Build the release of the candidate", "env": yamlMap{"VERSION": "${{ steps.verdict.outputs.version }}"},
+		loginStep,
+		toolsStep,
+		yamlMap{"name": "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again", "id": "before",
+			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish staged " + candArgs + " \\\n" +
+				`  -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"` + "\n"},
+		yamlMap{"name": "Build the release of the candidate, once", "if": notBuilt, "env": yamlMap{"VERSION": "${{ steps.before.outputs.version }}"},
 			"run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/bin\"\n(cd core/cmd/sovereign-ops && go build -o \"$RUNNER_TEMP/bin/sovereign-ops\" .)\n" +
 				`PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$COMMIT" \` + "\n" +
 				`  --version "$VERSION" --channel "$CHANNEL" --out "$RUNNER_TEMP/release"` + "\n"},
-		yamlMap{"name": "Every chart and image of the release verifies with the release key",
+		yamlMap{"name": "Every chart and image of the release verifies with the release key", "if": notBuilt,
 			"run": "set -euo pipefail\ncd tools/guards\n" +
 				`go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml" > "$RUNNER_TEMP/matrix.json"` + "\n" +
 				`go run ./cmd/release-key-resign verify -matrix "$RUNNER_TEMP/matrix.json" \` + "\n" +
 				`  ` + key64 + ` -cosign "$RUNNER_TEMP/tools/cosign"` + "\n"},
-		yamlMap{"name": "Publish the provider packs, the kit and the bill of materials at the root origin", "id": "publish",
-			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish push " + releaseArgs + " \\\n  " + key64 + " " + tools + ` >> "$GITHUB_OUTPUT"` + "\n"},
-		yamlMap{"name": "Sign the bill of materials with the release key and attest", "if": signIf, "uses": "./.github/actions/sign-and-attest",
-			"with": yamlMap{"ref": "${{ steps.publish.outputs.bom-ref }}", "digest": "${{ steps.publish.outputs.bom }}", "sbom-source": "${{ steps.publish.outputs.bom-sbom }}",
+		yamlMap{"name": "Push the provider packs, the kit and last the bill of materials under the candidate's tag", "if": notBuilt,
+			"run": "set -euo pipefail\ncd tools/guards\n" +
+				`go run ./cmd/release-publish stage -candidate "$CANDIDATE_ID" ` + releaseArgs + " \\\n" +
+				`  -candidates "$CANDIDATES" -oras "$RUNNER_TEMP/tools/oras"` + "\n"},
+		yamlMap{"name": "The digests of the candidate in the candidates repository, and what is not signed yet", "id": "record",
+			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish record " + candArgs + " \\\n  " + key64 + " " + tools + ` > "$RUNNER_TEMP/record"` + "\n" +
+				`cat "$RUNNER_TEMP/record" >> "$GITHUB_OUTPUT"` + "\n" +
+				`{ echo "### rc/$CANDIDATE_ID, built once, in the candidates repository"; echo '` + "```" + `'; sed -n 's/^staged=//p' "$RUNNER_TEMP/record" | tr ' ' '\n'; echo '` + "```" + `'; } >> "$GITHUB_STEP_SUMMARY"` + "\n"},
+	},
+}
+
+// signJob is the job sign, by value: one leg per row of record's unsigned, only when one is.
+var signJob = yamlMap{
+	"name":            "sign ${{ matrix.ref }}@${{ matrix.digest }}",
+	"needs":           "stage",
+	"if":              "needs.stage.outputs.sign == 'true'",
+	"runs-on":         "ubuntu-latest",
+	"timeout-minutes": "30",
+	"permissions":     yamlMap{"contents": "read", "packages": "write", "id-token": "write"},
+	"strategy":        yamlMap{"fail-fast": "false", "matrix": "${{ fromJSON(needs.stage.outputs.unsigned) }}"},
+	"steps": []any{
+		yamlMap{"uses": checkout, "with": yamlMap{"persist-credentials": "false"}},
+		yamlMap{"uses": setupGo, "with": yamlMap{"go-version-file": "tools/guards/go.mod", "cache": "false"}},
+		loginStep,
+		yamlMap{"name": "Install oras v1.2.2 (checksum-verified)", "run": "set -euo pipefail\nd=\"$RUNNER_TEMP/tools\"\nmkdir -p \"$d\"\n" + orasRun + "chmod +x \"$d/oras\"\n"},
+		yamlMap{"name": "Its one layer, checked against its digest, the source of the bill of materials the action attests", "id": "content",
+			"env": yamlMap{"REF": "${{ matrix.ref }}", "DIGEST": "${{ matrix.digest }}"},
+			"run": "set -euo pipefail\ncd tools/guards\n" + `go run ./cmd/release-publish content -ref "$REF" -digest "$DIGEST" -dest "$RUNNER_TEMP/content" \` + "\n" +
+				`  -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"` + "\n"},
+		yamlMap{"name": "Sign with the release key and attest", "uses": "./.github/actions/sign-and-attest",
+			"with": yamlMap{"ref": "${{ matrix.ref }}", "digest": "${{ matrix.digest }}", "sbom-source": "${{ steps.content.outputs.sbom-source }}",
 				"release-key": "${{ secrets.RELEASE_COSIGN_KEY }}", "release-key-password": "${{ secrets.RELEASE_COSIGN_PASSWORD }}"}},
-		yamlMap{"name": "Sign the kit with the release key and attest", "if": signIf, "uses": "./.github/actions/sign-and-attest",
-			"with": yamlMap{"ref": "${{ steps.publish.outputs.kit-ref }}", "digest": "${{ steps.publish.outputs.kit }}", "sbom-source": "${{ steps.publish.outputs.kit-sbom }}",
-				"release-key": "${{ secrets.RELEASE_COSIGN_KEY }}", "release-key-password": "${{ secrets.RELEASE_COSIGN_PASSWORD }}"}},
+	},
+}
+
+// flightCheck is the step of the flight, by value, that refuses before the wipe a candidate the
+// job publish could not promote.
+var flightCheck = yamlMap{"name": "Before the wipe: the candidate's staged artifacts hold the recorded digests and verify with the release key (else no flight)",
+	"env": yamlMap{"BOM": "${{ needs.stage.outputs.bom }}", "KIT": "${{ needs.stage.outputs.kit }}", "ORIGIN": "ghcr.io", "CANDIDATES": candidates},
+	"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish check " + candArgs + ` -bom "$BOM" -kit "$KIT" \` + "\n  " + key64 + " " + tools + ` >> "$GITHUB_STEP_SUMMARY"` + "\n"}
+
+// publishJob is the job publish of release-train.yaml, by value: its place after verdict, its
+// if, its permissions, and every step with its call, its arguments and its if, in this order.
+// It builds nothing: it promotes the digests the job stage recorded.
+var publishJob = yamlMap{
+	"name":            "publish the release, the channel last",
+	"needs":           []any{"cut", "stage", "verdict"},
+	"if":              "${{ !cancelled() && needs.verdict.result == 'success' }}",
+	"runs-on":         "ubuntu-latest",
+	"timeout-minutes": "60",
+	"permissions":     yamlMap{"contents": "read", "packages": "write"},
+	"env": yamlMap{"CANDIDATE_ID": "${{ needs.cut.outputs.candidate_id }}", "BOM": "${{ needs.stage.outputs.bom }}", "KIT": "${{ needs.stage.outputs.kit }}",
+		"ORIGIN": "ghcr.io", "CANDIDATES": candidates, "CHANNEL": "stable"},
+	"steps": []any{
+		yamlMap{"uses": checkout, "with": yamlMap{"ref": "main", "fetch-depth": "0", "persist-credentials": "false"}},
+		yamlMap{"uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065", "with": yamlMap{"python-version": "3.11"}},
+		yamlMap{"uses": setupGo, "with": yamlMap{"go-version-file": "tools/guards/go.mod", "cache": "false"}},
+		yamlMap{"name": "The verdict of the records on main passed for this candidate", "id": "verdict",
+			"run": "set -euo pipefail\npip install --quiet pyyaml\npython3 scripts/acceptance-gate.py verdict --json > \"$RUNNER_TEMP/verdict.json\"\n" +
+				`(cd tools/guards && go run ./cmd/release-publish verdict -verdict "$RUNNER_TEMP/verdict.json" -candidate "$CANDIDATE_ID") >> "$GITHUB_OUTPUT"` + "\n"},
+		loginStep,
+		toolsStep,
+		yamlMap{"name": "Promote by digest: the packs, the kit and last the bill of materials, each with its signatures, verified, then its version tag",
+			"run": "set -euo pipefail\ncd tools/guards\n" +
+				`go run ./cmd/release-publish promote -verdict "$RUNNER_TEMP/verdict.json" -candidate "$CANDIDATE_ID" -bom "$BOM" -kit "$KIT" \` + "\n" +
+				`  -origin "$ORIGIN" -candidates "$CANDIDATES" -release-dir "$RUNNER_TEMP/release" \` + "\n  " + key64 + " " + tools + "\n"},
 		yamlMap{"name": "Move the channel last",
 			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish channel " + releaseArgs + ` -channel "$CHANNEL" \` + "\n  " + key64 + " " + tools + "\n"},
 	},
 }
 
-// TestWorkflowWiring holds by value the job publish of release-train.yaml, its place as the last
-// job after verdict, the if of verdict it relies on, and the step of tree-guards that runs these tests.
+// byValue holds every field of job as want, and no other field.
+func byValue(t *testing.T, name string, job, want yamlMap) {
+	t.Helper()
+	for k := range want {
+		same(t, "the field "+k+" of the job "+name, job[k], want[k])
+	}
+	for k := range job {
+		if _, ok := want[k]; !ok {
+			t.Errorf("the job %s has the field %s, which this test does not hold", name, k)
+		}
+	}
+}
+
+// builds is true when a step builds a release or pushes one from a layout.
+func builds(step yamlMap) bool {
+	run, _ := step["run"].(string)
+	uses, _ := step["uses"].(string)
+	for _, w := range []string{"release-build", "release-tool", "go build", "sovereign-ops", "--from-oci-layout", "release-publish stage", "oras push"} {
+		if strings.Contains(run, w) {
+			return true
+		}
+	}
+	return strings.HasPrefix(uses, "azure/setup-helm@")
+}
+
+// TestWorkflowWiring holds by value the jobs stage, sign and publish of release-train.yaml, the
+// flight's check before its wipe and its needs, if and permissions, the order of the jobs, the
+// one step of the workflow that builds a release (in stage, before the flight), the if of verdict
+// that publish relies on, and the step of tree-guards that runs these tests.
 func TestWorkflowWiring(t *testing.T) {
 	var order []string
 	in := false
@@ -197,20 +296,60 @@ func TestWorkflowWiring(t *testing.T) {
 			order = append(order, strings.TrimSuffix(strings.TrimSpace(l), ":"))
 		}
 	}
-	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut flight ready gate verdict publish")
+	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign flight ready gate verdict publish")
 	wf := workflow(t, "release-train.yaml")
 	same(t, "the permissions of the workflow", wf["permissions"], yamlMap{"contents": "read"})
 	jobs := wf["jobs"].(yamlMap)
 	verdict := jobs["verdict"].(yamlMap)
 	same(t, "needs of verdict", verdict["needs"], []any{"cut", "gate"})
 	same(t, "if of verdict", verdict["if"], "${{ !cancelled() && needs.gate.result != 'skipped' }}")
-	publish := jobs["publish"].(yamlMap)
-	for k := range publishJob {
-		same(t, "the field "+k+" of the job publish", publish[k], publishJob[k])
+	for name, want := range map[string]yamlMap{"stage": stageJob, "sign": signJob, "publish": publishJob} {
+		job, _ := jobs[name].(yamlMap)
+		byValue(t, name, job, want)
 	}
-	for k := range publish {
-		if _, ok := publishJob[k]; !ok {
-			t.Errorf("the job publish has the field %s, which this test does not hold", k)
+
+	flight, _ := jobs["flight"].(yamlMap)
+	env, _ := flight["env"].(yamlMap)
+	same(t, "needs of flight", flight["needs"], []any{"cut", "stage", "sign"})
+	same(t, "if of flight", flight["if"], "${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true' && "+
+		"needs.stage.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}")
+	same(t, "the permissions of flight", flight["permissions"], yamlMap{"contents": "read", "packages": "read"})
+	same(t, "the branch the flight installs", env["GITOPS_BRANCH"], "rc/${{ needs.cut.outputs.candidate_id }}")
+	steps, _ := flight["steps"].([]any)
+	at := func(name string) int {
+		for i, s := range steps {
+			if s.(yamlMap)["name"] == name {
+				return i
+			}
+		}
+		t.Fatalf("the flight has no step %q", name)
+		return -1
+	}
+	check := at(flightCheck["name"].(string))
+	same(t, "the flight's check before its wipe", steps[check], flightCheck)
+	same(t, "the two steps before the flight's check", steps[check-2:check], []any{loginStep, toolsStep})
+	for _, later := range []string{"Before the wipe: store the flight (the fire body, the variables document sealed)", "Wipe the standing environment, inside the maintenance window"} {
+		if at(later) < check {
+			t.Errorf("the step %q runs before the flight's check", later)
+		}
+	}
+
+	// A release is built once: one step of the whole workflow builds, in stage, when the candidate was not staged before.
+	var building []string
+	for name, j := range jobs {
+		ss, _ := j.(yamlMap)["steps"].([]any) // the job gate calls a workflow and has none
+		for _, s := range ss {
+			if run, _ := s.(yamlMap)["run"].(string); strings.Contains(run, "release-build") {
+				building = append(building, name+": "+fmt.Sprint(s.(yamlMap)["name"]))
+			}
+		}
+	}
+	same(t, "the steps of release-train.yaml that build a release", building, []string{"stage: Build the release of the candidate, once"})
+	publish, _ := jobs["publish"].(yamlMap)
+	psteps, _ := publish["steps"].([]any)
+	for _, s := range psteps {
+		if builds(s.(yamlMap)) {
+			t.Errorf("the job publish builds: %v", s)
 		}
 	}
 
@@ -223,6 +362,6 @@ func TestWorkflowWiring(t *testing.T) {
 		}
 	}
 	same(t, "the step of tree-guards that runs these tests", tests, yamlMap{
-		"name": "release-publish | Tests of the job publish of release-train.yaml, which runs on no pull request: the verdict of the candidate, the publication at the root origin, the channel moved last and once, and its wiring (every rule can fail)",
+		"name": "release-publish | Tests of the release of release-train.yaml, which runs on no pull request: the candidate built once and staged apart, the check before the wipe, the verdict, the promotion by digest, the channel moved last and once, and their wiring (every rule can fail)",
 		"if":   "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}", "run": "cd tools/guards && go test -count=1 ./cmd/release-publish"})
 }
