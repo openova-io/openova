@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T02:00:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T02:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T02:11 | [#9731](https://github.com/openova-io/openova/pull/9731) | #9705 | fix(release): a promotion requires the attestation, and the  |
+| 2026-12-05T02:14 | [#9730](https://github.com/openova-io/openova/pull/9730) | #9715 | fix(network-policies): namespace model-serving runs under de |
 | 2026-12-05T01:02 | [#9728](https://github.com/openova-io/openova/pull/9728) | #7087 | docs(ledger): plan update |
 | 2026-12-05T01:18 | [#9727](https://github.com/openova-io/openova/pull/9727) | #9718 | feat(kit): a managed cluster installs the bootstrap kit from |
 | 2026-12-05T01:59 | [#9726](https://github.com/openova-io/openova/pull/9726) | #9721 | feat(providers): the adapter of the local pack, added by fil |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
 | 2026-12-04T20:04 | [#9691](https://github.com/openova-io/openova/pull/9691) | #9690 | feat(release): the release train publishes the release of a  |
 | 2026-12-04T18:44 | [#9688](https://github.com/openova-io/openova/pull/9688) | #7087 | docs(ledger): plan update |
-| 2026-12-04T17:26 | [#9687](https://github.com/openova-io/openova/pull/9687) | #7087 | docs(ledger): plan update |
-| 2026-12-04T17:18 | [#9686](https://github.com/openova-io/openova/pull/9686) | #7087 | docs(ledger): plan update |
 
 ---
 
