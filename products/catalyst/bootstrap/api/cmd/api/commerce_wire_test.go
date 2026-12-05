@@ -4,14 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -21,6 +27,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -215,10 +222,81 @@ func TestEnsureOfferRetrying(t *testing.T) {
 	}
 }
 
+// TestOfferAudit: a refused offer event is one commerce-offer-refused event on the audit bus; with no bus only the log records it.
+func TestOfferAudit(t *testing.T) {
+	bus := audit.NewBus(audit.BusConfig{})
+	offerAudit(bus)(context.Background(), "E1", "the offer has no package")
+	offerAudit(nil)(context.Background(), "E2", "no bus")
+	if ev := bus.List("", nil, 0); len(ev) != 1 || ev[0].AuditType != "commerce-offer-refused" || ev[0].Actor != "catalyst-api" || ev[0].Result != "error" || ev[0].Detail != "offer event E1: the offer has no package" {
+		t.Fatalf("the audit bus holds %+v; want one commerce-offer-refused event of E1", ev)
+	}
+}
+
 func TestStartCommerceNeedsTheGitConfiguration(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	env := map[string]string{"CATALYST_GITEA_URL": "http://gitea.invalid", "SOVEREIGN_FQDN": "t01.omani.works"}
-	if startCommerce(context.Background(), log, func(k string) string { return env[k] }) {
+	if startCommerce(context.Background(), log, func(k string) string { return env[k] }, nil) {
 		t.Fatal("started without CATALYST_OPENBAO_ADDR")
 	}
+}
+
+// TestBuildRouter_StartsTheOfferConsumer starts the API's composition (the
+// router registers the commerce routes, which start the commerce wiring) with
+// the bus of CATALYST_NATS_URL: the durable consumer catalyst-api-offer is
+// registered on CATALYST_ORG and takes a published offer, which it does not
+// acknowledge while Git cannot be reached.
+func TestBuildRouter_StartsTheOfferConsumer(t *testing.T) {
+	bin := filepath.Join(os.TempDir(), "offer-consumer-nats-server-2.10.16", "nats-server")
+	if _, err := os.Stat(bin); err != nil {
+		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
+		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go install nats-server: %v\n%s", err, out)
+		}
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, port := "nats://"+l.Addr().String(), fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	srv := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", port, "-sd", t.TempDir()}}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+	nc, err := nats.Connect(url, nats.RetryOnFailedConnect(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer nc.Close()
+	js, _ := jetstream.New(nc)
+	ctx := context.Background()
+	commerceTestUntil(t, "the stream is created", func() bool {
+		_, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: "CATALYST_ORG", Subjects: []string{"catalyst.>"}})
+		return err == nil
+	})
+	for k, v := range map[string]string{"CATALYST_NATS_URL": url, "CATALYST_GITEA_URL": "http://127.0.0.1:1", "CATALYST_OPENBAO_ADDR": "http://127.0.0.1:1", "SOVEREIGN_FQDN": "t01.omani.works", "CATALYST_SELF_DEPLOYMENT_ID": ""} {
+		t.Setenv(k, v)
+	}
+	buildRouter(goldenDeps())
+	commerceTestUntil(t, "the consumer "+intent.OfferDurable+" is registered", func() bool {
+		_, err := js.Consumer(ctx, "CATALYST_ORG", intent.OfferDurable)
+		return err == nil
+	})
+	doc, _ := commerceTestOffer(t, 1, "2.490")
+	var head struct {
+		Hash string `json:"content_hash"`
+	}
+	_ = json.Unmarshal(doc, &head)
+	data, _ := json.Marshal(map[string]any{"version": 1, "contentHash": head.Hash, "document": json.RawMessage(doc)})
+	ce, _ := json.Marshal(map[string]any{"specversion": "1.0", "id": "E1", "type": "io.openova." + intent.OfferSubject, "source": "chargeback/t01.omani.works",
+		"time": time.Now().UTC(), "datacontenttype": "application/json", "data": json.RawMessage(data)})
+	if _, err := js.Publish(ctx, intent.OfferSubject, ce); err != nil {
+		t.Fatal(err)
+	}
+	commerceTestUntil(t, "the consumer takes the event and does not acknowledge it", func() bool {
+		c, err := js.Consumer(ctx, "CATALYST_ORG", intent.OfferDurable)
+		return err == nil && c.CachedInfo().Delivered.Stream == 1 && c.CachedInfo().AckFloor.Stream == 0
+	})
 }

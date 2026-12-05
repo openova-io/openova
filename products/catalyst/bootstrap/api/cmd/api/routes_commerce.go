@@ -19,7 +19,7 @@ import (
 // registered (newDecisionRoutes): main() may not grow
 // (scripts/check-api-structure.py).
 func registerPublicCommerce(r chi.Router, d routeDeps) {
-	startCommerce(context.Background(), d.log, os.Getenv)
+	startCommerce(context.Background(), d.log, os.Getenv, d.h.AuditBus())
 	route := &commerce.OfferRoute{Source: newOfferSource(d.h, os.Getenv), Log: d.log}
 	r.Get("/api/v1/commerce/offer", route.ServeHTTP)
 }

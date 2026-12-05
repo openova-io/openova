@@ -36,3 +36,4 @@ subjects:
   - {subject: catalyst.access.grant_activated.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.access.grant_ended.v1, envelope: cloudevents, owner: ACC, producers: [access-controller], consumers: [], payload: core/controllers/access/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.security.runtime_detected.v1, envelope: foreign, owner: CMP, producers: [falcosidekick], consumers: [catalyst-api], payload: products/catalyst/bootstrap/api/internal/compliance/adapters/runtime_event.schema.json, delivery: at-most-once}
+  - {subject: catalyst.offer.published.v1, envelope: cloudevents, owner: BSS, producers: [chargeback], consumers: [catalyst-api], payload: products/chargeback/internal/offerpub/publish.go, delivery: at-least-once}

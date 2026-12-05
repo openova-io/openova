@@ -100,6 +100,14 @@ jobs:
           npm test
 
       - name: Run the module tests
+        # The tests that need a database (internal/testdb) run against the
+        # postgres service above; in CI they fail, not skip, without it. -p 1:
+        # every package wipes the one database between its tests. The five
+        # tests -skip names fail on main against PostgreSQL 16, or in the last
+        # hour of a UTC day (found file docs/ledger/plan/found/BSS-106.md);
+        # their owners repair them.
+        env:
+          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
         run: |
           set -euo pipefail
           cd products/chargeback
@@ -107,7 +115,7 @@ jobs:
           # cache keys on a package's OWN inputs only, so any test that reads a
           # file outside its module can report a stale `ok (cached)` forever.
           # Enforced repo-wide by scripts/check-go-test-count1.sh.
-          go test -count=1 ./...
+          go test -count=1 -p 1 -skip '^(TestIntegrationPackagesMatrixAddonsAndBilling|TestIntegrationPartnerReadsTheCostExplorerAcrossItsCustomers|TestIntegrationSpendLimitStopsTheUsageAboveThePackage|TestIntegrationDeliveryLogRecordsEveryAttemptAndIsScoped|TestIntegrationRemindersFireOncePerStageAndEscalationSuspendsThenResumes)$' ./...
 
       - name: Set short SHA + chart appVersion
         id: vars

@@ -577,6 +577,10 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// internal/bus publishes it. Appended at the very END: migrations are
 	// positional. Located by content as MigrationEventOutbox (events.go).
 	eventOutboxMigrationSQL,
+	// BSS-106 — the published offer: one row per version, written with the
+	// event of its publication. Appended at the very END: migrations are
+	// positional.
+	offerVersionsMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

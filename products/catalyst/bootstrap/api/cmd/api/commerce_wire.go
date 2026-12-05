@@ -16,8 +16,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	corelisters "k8s.io/client-go/listers/core/v1"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/commerce"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -37,10 +41,12 @@ const (
 // calls it once, when main() builds the router): in the background it calls
 // intent.EnsureOffer until the fleet repository holds an offer, with the
 // commit library of package intent (CATALYST_GITEA_URL, CATALYST_OPENBAO_ADDR
-// and SOVEREIGN_FQDN). Without that configuration it logs why, starts nothing
-// and returns false. It never delays the API. getenv reads the environment
-// (os.Getenv in production).
-func startCommerce(ctx context.Context, log *slog.Logger, getenv func(string) string) bool {
+// and SOVEREIGN_FQDN). With CATALYST_NATS_URL set it also starts the consumer
+// that commits every offer the billing engine publishes (runOfferConsumer),
+// whose refusals go to bus. Without the Git configuration it logs why, starts
+// nothing and returns false. It never delays the API. getenv reads the
+// environment (os.Getenv in production).
+func startCommerce(ctx context.Context, log *slog.Logger, getenv func(string) string, bus *audit.Bus) bool {
 	cfg, err := intentGitConfig(getenv)
 	var w *gitwrite.Client
 	if err == nil {
@@ -54,7 +60,61 @@ func startCommerce(ctx context.Context, log *slog.Logger, getenv func(string) st
 	go func() {
 		_ = ensureOfferRetrying(ctx, log, d, offerRetryFirst, offerRetryMax)
 	}()
+	if url := strings.TrimSpace(getenv("CATALYST_NATS_URL")); url != "" {
+		go runOfferConsumer(ctx, log, url, d, offerAudit(bus))
+	} else {
+		log.Warn("commerce: CATALYST_NATS_URL is empty; no offer the billing engine publishes is committed")
+	}
 	return true
+}
+
+// offerRedeliver is how long an offer event that is not committed waits
+// before the stream delivers it again.
+const offerRedeliver = 30 * time.Second
+
+// runOfferConsumer runs intent.ConsumeOffers on the bus at url until ctx
+// ends, and starts it again after a failure, with the waits of the adoption.
+func runOfferConsumer(ctx context.Context, log *slog.Logger, url string, d intent.Deps, refused intent.OfferRefused) {
+	nc, err := nats.Connect(url, nats.Name("catalyst-api-offer"), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
+	if err != nil {
+		log.Error("commerce: the offer consumer cannot connect to the bus", "err", err)
+		return
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		log.Error("commerce: the offer consumer has no JetStream", "err", err)
+		return
+	}
+	log.Info("commerce: the offer consumer started", "subject", intent.OfferSubject, "durable", intent.OfferDurable)
+	wait := offerRetryFirst
+	for {
+		err := intent.ConsumeOffers(ctx, js, d, log, refused, offerRedeliver)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Warn("commerce: the offer consumer stopped; it starts again", "wait", wait.String(), "err", err)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		if wait *= 2; wait > offerRetryMax {
+			wait = offerRetryMax
+		}
+	}
+}
+
+// offerAudit publishes the refusal of an offer event on the audit bus; with
+// no bus the consumer's log line is the only record.
+func offerAudit(bus *audit.Bus) intent.OfferRefused {
+	return func(ctx context.Context, id, reason string) {
+		if bus != nil {
+			bus.Publish(ctx, audit.Event{AuditType: "commerce-offer-refused", Actor: "catalyst-api", Result: "error", Detail: "offer event " + id + ": " + reason})
+		}
+	}
 }
 
 // ensureOfferRetrying calls intent.EnsureOffer until it returns nil, and

@@ -112,7 +112,10 @@ version: 0.1.79
 # 0.1.70 (BSS-090): the event outbox (event_outbox) and the relay that
 # publishes it on the bus with NATS_URL set and the adapter on
 # (internal/bus); the chart sets NATS_URL from nats.url.
-appVersion: 0.1.70
+# 0.1.71 (BSS-106): the engine publishes the offer of its plans book
+# (offer_versions, catalyst.offer.published.v1) through the outbox, at
+# start, after a write of the features or a price book, and daily at 00:05 UTC.
+appVersion: 0.1.71
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

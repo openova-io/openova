@@ -8,7 +8,9 @@ audit run is its proof (platform/network-policies/audit/README.md).
 In, on 4222 (nats-jetstream.nats-system.svc): the publishers and consumers of
 the bus, the callers the namespace's former entry of bp-plane-isolation
 admitted: the services of namespace org-services (core/services/*), the
-access controller of namespace guacamole (--nats-url), catalyst-api and the
+access controller of namespace guacamole (--nats-url), catalyst-api (among
+them the consumer of the published offer, nats.Connect at
+products/catalyst/bootstrap/api/cmd/api/commerce_wire.go:78) and the
 controllers of namespace catalyst-system, the metering of namespace newapi,
 the alert relay of namespace mimir, the meter of namespace model-gateway,
 the relay of the event outbox of the billing engine of namespace
