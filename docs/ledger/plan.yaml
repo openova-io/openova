@@ -9033,8 +9033,8 @@ packages:
   wave: W1b
   size: M
   lane: SUBSTRATE
-  depends_on: [CLD-104, CLD-121, CLD-144, CLD-161, CLD-166]
-  after: [CLD-075, FND-011, FND-014, FND-071, FND-182, CLD-023, CLD-088, CLD-092, CLD-105, CLD-106, CLD-108, CLD-111, CLD-112, CLD-114, CLD-115, CLD-116, CLD-124, CLD-133, CLD-167, CLD-171, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-202, CTL-203, CTL-210, CTL-320, CTL-620, CMP-032, CMP-075, CMP-101, AIP-120, AIP-201, INF-054, INF-060]
+  depends_on: [CLD-104, CLD-121, CLD-144, CLD-161]
+  after: [FND-011, FND-014, FND-071, FND-182, CLD-023, CLD-088, CLD-092, CLD-094, CLD-105, CLD-106, CLD-108, CLD-111, CLD-112, CLD-114, CLD-115, CLD-116, CLD-124, CLD-133, CLD-167, CLD-171, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-151, SOV-154, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, SVC-220, CTL-041, CTL-202, CTL-203, CTL-210, CTL-320, CTL-620, CMP-032, CMP-075, CMP-101, AIP-120, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/huawei/**
   - products/catalyst/bootstrap/api/internal/providers/huawei/**
@@ -9050,7 +9050,22 @@ packages:
   - products/catalyst/bootstrap/api/internal/handler/wipe*.go
   - products/catalyst/bootstrap/api/internal/providers/*.go
   - products/catalyst/bootstrap/api/cmd/api/main*.go
-  - docs/generated/providers.md
+  - clusters/_template/bootstrap-kit/55b-bp-huawei-evs-csi.yaml
+  - core/controllers/pkg/upstream/contract/c5-kit-keys.txt
+  - infra/providers/_contract/fixtures/*.tfvars.json
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main*.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments_huawei_dispatch_test.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments_invalid_field_test.go
+  - products/catalyst/bootstrap/api/internal/handler/janitor.go
+  - products/catalyst/bootstrap/api/internal/handler/janitor_reap_protection_test.go
+  - products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go
+  - products/catalyst/bootstrap/api/internal/handler/retry.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provider_wire_schema_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner_storage_class_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
+  - products/catalyst/bootstrap/api/internal/provisioner/tfvarsgolden/golden_test.go
+  - tests/fixtures/variables/today.env
+  - tests/fixtures/variables/valid.yaml
   resources: []
   flips: []
   implements: []
@@ -9060,7 +9075,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 66
+    lines: 3000
   repeatable: false
   ticket_rev: 0
   dropped: false
