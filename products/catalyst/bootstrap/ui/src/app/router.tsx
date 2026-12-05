@@ -1707,6 +1707,14 @@ const consolePostureRuntimeRoute = createRoute({
   path: '/posture/security/runtime',
   component: () => <PostureLayout tab="runtime" />,
 })
+// CMP-082 — Decisions (S10): what I asked for and what waits for my verdict,
+// pushed by the compliance stream; the waiver request is a dialog of the
+// workload view and of Readiness.
+const consolePostureDecisionsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/decisions',
+  component: () => <PostureLayout tab="decisions" />,
+})
 // CMP-150 — Clusters (S12): every region with its producers, the group
 // Platform conformance and the platform exemptions, pushed by the streams.
 const consolePostureClustersRoute = createRoute({
@@ -2397,6 +2405,7 @@ const routeTree = rootRoute.addChildren([
     consolePostureRoute,
     consolePostureReadinessRoute,
     consolePostureRuntimeRoute,
+    consolePostureDecisionsRoute,
     consolePostureClustersRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.

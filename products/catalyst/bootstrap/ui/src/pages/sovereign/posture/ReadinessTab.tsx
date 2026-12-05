@@ -7,11 +7,15 @@
  * selects its checks (axis=). Right, one row per check: pass rate, fail,
  * pass, n/a, waived, exempt, not measured, weight, mode and fix. A check
  * opens the drawer (open=<check>) with its failing subjects and what was
- * found on each; a subject opens it in the hub (wl=).
+ * found on each; a subject opens it in the hub (wl=), and offers "Request
+ * waiver" (CMP-082) unless a pending or active waiver holds it.
  */
+import { useState } from 'react'
 import { colsOf, toggleTile, type PostureState } from './state'
 import { errorSentence, useChecks, useFindings, usePosture, workloadId, type CheckRow, type Counts } from './api'
 import type { Hub } from './PostureLayout'
+import { policyFor, useWaiverModel } from './decisions'
+import { RequestWaiverDialog, WaiverAction, type WaiverTarget } from './RequestWaiverDialog'
 import { DataTable } from './kit/DataTable'
 import { Drawer } from './kit/Drawer'
 import { ScoreCell } from './kit/ScoreCell'
@@ -54,6 +58,8 @@ export function ReadinessTab({ hub }: { hub: Hub }) {
   const posture = usePosture(sov, scope, region)
   const checks = useChecks(sov, scope, region)
   const failing = useFindings(sov, scope, region, { check: s.open, result: 'fail' }, !!s.open)
+  const model = useWaiverModel(sov)
+  const [asking, setAsking] = useState<WaiverTarget | null>(null)
   if (posture.error) return <p data-testid="posture-error" className="text-sm text-[var(--color-text-dim)]">{errorSentence(posture.error)}</p>
   const p = posture.data
   const axes = (p?.axes ?? []).filter((a) => a.group === READINESS_GROUP)
@@ -109,11 +115,21 @@ export function ReadinessTab({ hub }: { hub: Hub }) {
           ) : (
             <ul className="space-y-2 text-xs">
               {failing.data.items.map((f) => (
-                <li key={workloadId(f.subject)} data-testid="posture-failing-subject">
-                  <button type="button" onClick={() => go({ wl: workloadId(f.subject), open: '' }, 'overview')} className="font-medium underline">
-                    {f.subject.kind} {f.subject.namespace}/{f.subject.name}
-                  </button>
-                  <span className="block text-[var(--color-text-dim)]">{f.message || 'no message'}</span>
+                <li key={workloadId(f.subject)}>
+                  <div data-testid="posture-failing-subject">
+                    <button type="button" onClick={() => go({ wl: workloadId(f.subject), open: '' }, 'overview')} className="font-medium underline">
+                      {f.subject.kind} {f.subject.namespace}/{f.subject.name}
+                    </button>
+                    <span className="block text-[var(--color-text-dim)]">{f.message || 'no message'}</span>
+                  </div>
+                  <div data-testid="posture-failing-waiver">
+                    <WaiverAction
+                      f={f}
+                      policy={policyFor(model)}
+                      onAsk={() => setAsking({ check: f.check, title: opened?.title ?? '', subject: f.subject, organization: f.organization })}
+                      onOpen={(name) => go({ view: '', tile: '', check: '', axis: '', sort: '', group: '', cols: '', open: name }, 'decisions')}
+                    />
+                  </div>
                 </li>
               ))}
               {failing.data.nextCursor ? (
@@ -125,6 +141,7 @@ export function ReadinessTab({ hub }: { hub: Hub }) {
           )}
         </Drawer>
       ) : null}
+      {asking ? <RequestWaiverDialog sov={sov} target={asking} onClose={() => setAsking(null)} /> : null}
     </div>
   )
 }
