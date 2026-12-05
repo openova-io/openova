@@ -146,8 +146,8 @@ func TestSecondaryKubeconfigPersist_IsAtomicForAConcurrentReader_6108(t *testing
 //
 // Temp+rename puts a SECOND file in the kubeconfigs directory for the duration
 // of the write. That directory is scanned BY NAME to decide which regions
-// exist: onDiskSecondaryKubeconfigKeys and orgConsoleTLSPoolRegions both derive
-// the region set from filenames. A temp file those scanners matched would
+// exist: onDiskSecondaryKubeconfigKeys derives the region
+// set from filenames. A temp file those scanners matched would
 // invent a region with no cluster behind it — trading a torn read for a phantom
 // region, which is the same class of defect pointed the other way, and which on
 // this Sovereign would put a nonexistent region into the console ELB pool's
@@ -182,9 +182,6 @@ func TestSecondaryKubeconfigPersist_LeavesNoPhantomRegionOnDisk_6108(t *testing.
 	if len(keys) != 1 || keys[0] != "me-east-215-b-1" {
 		t.Fatalf("#6108: the region scan sees %v, want exactly [me-east-215-b-1] — "+
 			"a temp file must never be counted as a region", keys)
-	}
-	if pool := orgConsoleTLSPoolRegions(depID); len(pool) != 1 {
-		t.Fatalf("#6108: the console ELB pool region set is %v, want exactly one region", pool)
 	}
 }
 

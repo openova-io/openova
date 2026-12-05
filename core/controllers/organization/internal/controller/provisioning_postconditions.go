@@ -75,6 +75,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
+	"github.com/openova-io/openova/core/controllers/pkg/orgdns"
 )
 
 // provisioningPostconditions is the outcome of one verification pass.
@@ -417,15 +418,19 @@ func (r *Reconciler) consoleOrgListenersReadback(ctx context.Context, c client.C
 // This is the SAME derivation reconcileTenantConsoleTLS + teardownTenantConsoleTLS
 // perform inline; centralising it here means the verifier can never probe for a
 // listener name different from the one the up-path writes.
+//
+// CTL-204: the parent and the label are those of the Organization's names
+// (orgdns.Parent, orgdns.Label, the rule of the DNS step), so an internal
+// Organization with no pool parent gets its certificate and listeners under the
+// Sovereign's domain, `*.<slug>.<sovereign-fqdn>`, as catalyst-api's five-minute
+// loop gave it until CTL-204 (#7067).
 func orgConsoleTLSNamesForOrg(org *orgapi.Organization) (orgConsoleTLSNames, bool) {
-	parentDomain := strings.TrimSpace(org.Spec.TenantPublic.ParentDomain)
-	if parentDomain == "" {
+	o := tenantDNSOrg(org)
+	parentDomain, _ := orgdns.Parent(o)
+	if strings.TrimSpace(parentDomain) == "" {
 		return orgConsoleTLSNames{}, false
 	}
-	subdomain := strings.TrimSpace(org.Spec.TenantPublic.Subdomain)
-	if subdomain == "" {
-		subdomain = strings.TrimSpace(org.Spec.Slug)
-	}
+	subdomain := orgdns.Label(o)
 	if subdomain == "" {
 		return orgConsoleTLSNames{}, false
 	}

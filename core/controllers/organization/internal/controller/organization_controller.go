@@ -600,7 +600,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if org.Spec.Slug != org.Name {
 		return r.fail(ctx, &org, "SlugMetadataMismatch",
 			fmt.Sprintf("spec.slug=%q != metadata.name=%q (CRs are immutable on slug after admission)",
-				org.Spec.Slug, org.Name), dnsNotReached(), identityNotReached())
+				org.Spec.Slug, org.Name), dnsNotReached(), identityNotReached(), tlsNotReached())
 	}
 
 	// Add the iac-bootstrap finalizer on first observation so a
@@ -670,10 +670,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the client of the Sovereign realm. Every status this pass writes carries
 	// its outcome, IdentityReady.
 	idCond, idDegraded := r.identityStep(ctx, &org)
+	// The TLS step (CTL-204) runs after the identity step: the one writer of the
+	// Organization's certificate, of the copies of its Secret and of its
+	// listeners, in every region. Every status this pass writes carries its
+	// outcome, TLSReady, read from the Certificate's own conditions.
+	tlsCond, tlsDegraded := r.tlsStep(ctx, &org)
 	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, dnsCond, idCond)
+		return r.fail(ctx, &org, reason, message, dnsCond, idCond, tlsCond)
 	}
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded
+	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -1077,6 +1082,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			perOrgRealmCondition(realmStatus),
 			dnsCond,
 			idCond,
+			tlsCond,
 		}, &org),
 		ObservedGeneration: org.Generation,
 	}
@@ -1100,7 +1106,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	//
 	// The requeue below is the safety net, ten minutes, for what no watch
 	// announces: a transient failure of the console-serving trio (#4999) or of
-	// the DNS and identity steps (CTL-202, CTL-203), a provisioning
+	// the DNS, identity and TLS steps (CTL-202, CTL-203, CTL-204), a provisioning
 	// postcondition that is missing or could not be verified (#5395), and the
 	// console Gateways of the other regions. It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
@@ -1176,26 +1182,22 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 		"slug", slug, "subject", natsbus.SubjectTenantDeleted)
 }
 
-// reconcileConsoleServing brings up the per-Org customer console EDGE — the
-// console Gateway per-Org TLS listener+cert and the console HTTPRoute (which
-// wires /auth/org-handover → catalyst-api and / → catalyst-ui) — for an Org that
-// has a public pool hostname (spec.tenantPublic.parentDomain). It is called
-// FIRST in Reconcile (issue #4999), right after the DNS step (dnsStep, CTL-202,
-// so the name resolves the moment the cert/route land) and the identity step
-// (identityStep, CTL-203, the console callback on the client), so the owner can
-// SIGN IN regardless of the app-provisioning steps' outcome. Both are
-// best-effort: a failure is logged and returned as degraded=true so the caller
-// requeues, but NEVER aborts the reconcile — the console edge must not gate on,
-// nor be gated by, the vCluster/app pipeline. Every step is a no-op when
-// parentDomain is empty (the Org has no public hostname yet → it is reached via
-// the Sovereign-wide `*.<sovFQDN>` tenant-wildcard route), so degraded stays
-// false.
+// reconcileConsoleServing brings up the last piece of the per-Org customer
+// console EDGE — the console HTTPRoute (which wires /auth/org-handover →
+// catalyst-api and / → catalyst-ui), in every region — for an Org that has a
+// public pool hostname (spec.tenantPublic.parentDomain). It is called FIRST in
+// Reconcile (issue #4999), right after the DNS step (dnsStep, CTL-202, so the
+// name resolves the moment the cert/route land), the identity step
+// (identityStep, CTL-203, the console callback on the client) and the TLS step
+// (tlsStep, CTL-204, the certificate and the listeners), so the owner can SIGN
+// IN regardless of the app-provisioning steps' outcome. It is best-effort: a
+// failure is logged and returned as degraded=true so the caller requeues, but
+// NEVER aborts the reconcile — the console edge must not gate on, nor be gated
+// by, the vCluster/app pipeline. It is a no-op when parentDomain is empty (the
+// Org has no public hostname yet → it is reached via the Sovereign-wide
+// `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
 func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
-	if _, err := r.reconcileTenantConsoleTLS(ctx, org); err != nil {
-		log.Error(err, "tenant console TLS reconcile (transient — requeue)")
-		degraded = true
-	}
 	if _, err := r.reconcileTenantRoute(ctx, org); err != nil {
 		log.Error(err, "tenant console HTTPRoute reconcile (transient — requeue)")
 		degraded = true
@@ -1331,7 +1333,8 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 
 // fail records a Failed condition + non-zero observedGeneration so the
 // operator console can surface the error, followed by the conditions of the
-// steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203).
+// steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203;
+// TLSReady, CTL-204).
 // Returns a controller-runtime requeue so transient failures (network blips)
 // self-heal.
 func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {

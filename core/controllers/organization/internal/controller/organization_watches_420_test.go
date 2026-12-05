@@ -219,13 +219,14 @@ func TestCTL420_SetupWithManager_WatchesEnqueueTheOrganization(t *testing.T) {
 	scheme := watchScheme(t)
 	rec := &recorder{seen: make(chan string, 64), started: make(chan struct{})}
 	// One fake informer per watched kind, made before the manager starts: the
-	// controller's three sources start at once, and the fake informer set
+	// controller's four sources start at once, and the fake informer set
 	// is not safe to fill from several goroutines.
 	hrInformer, gwInformer := &controllertest.FakeInformer{}, &controllertest.FakeInformer{}
 	informers := &informertest.FakeInformers{Scheme: scheme, InformersByGVK: map[schema.GroupVersionKind]toolscache.SharedIndexInformer{
 		orgapi.GroupVersion.WithKind("Organization"): &controllertest.FakeInformer{},
 		helmReleaseGVK: hrInformer,
 		gatewayGVK:     gwInformer,
+		certificateGVK: &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

@@ -51,7 +51,6 @@
       "products/catalyst/bootstrap/api/internal/handler/cutover_engine_lease.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/janitor.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/org_console_tls_reconcile.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/phase1_watch.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/pinstore.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/secondary_kubeconfig_secret_materializer.go": 1,

@@ -1105,17 +1105,14 @@ func (h *Handler) HandleReconcileOrganization(w http.ResponseWriter, r *http.Req
 		rec.State = deriveResumeState(rec)
 	}
 	final := h.runOrganizationPipeline(r.Context(), rec)
-	// #4732(1): the step-7 finalisation pair (Organization CR + console
-	// TLS trio) is best-effort and non-gating, so it can fail silently
-	// while the record still reaches done — and the pipeline never
-	// revisits a done record, leaving the Org permanently without a
-	// console front door (the nstar failure: no cert, no listener, no
-	// route → pool-wildcard cert + 404). Re-ensure both on EVERY
-	// operator-triggered reconcile; each is idempotent (AlreadyExists /
-	// SSA-merge = no-op), so a healthy Org is untouched.
+	// #4732(1): the step-7 finalisation (the Organization) is best-effort and
+	// non-gating, so it can fail silently while the record still reaches done
+	// — and the pipeline never revisits a done record. Re-ensure it on EVERY
+	// operator-triggered reconcile; it is idempotent, so a healthy Org is
+	// untouched. The console certificate, listeners and route are the
+	// organization-controller's TLS step (CTL-204), not the pipeline's.
 	if final.State == store.STSDone {
 		h.createOrgOrganizationCR(r.Context(), final)
-		h.provisionOrgConsoleTLS(r.Context(), final)
 	}
 	writeJSON(w, http.StatusOK, orgTenantRecordToResponse(final))
 }
@@ -1468,17 +1465,10 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		// re-run commits it.
 		h.createOrgOrganizationCR(ctx, rec)
 
-		// #4075 — make the Org's console host (console.<slug>.<parent>) serve
-		// TLS. A free-subdomain Org on a role=org-pool parent (omani.homes/
-		// rest/trade/works) needs three resources the substrate above never
-		// provisioned: a wildcard Certificate for *.<slug>.<parent>, a
-		// listener pair on cilium-gateway-console binding it, and the console
-		// HTTPRoute → catalyst-ui/catalyst-api. Best-effort + idempotent +
-		// non-gating (mirrors createOrgOrganizationCR): a transient apiserver
-		// failure logs loud but does NOT fail the provision (the substrate is
-		// valid), and a later reconcile / HandleReconcileOrganization pass
-		// re-applies the trio. BYO Orgs are skipped (own cert + CNAME).
-		h.provisionOrgConsoleTLS(ctx, rec)
+		// The Org's console host (console.<slug>.<parent>) is served with the
+		// certificate, listeners and route the organization-controller's TLS
+		// step writes for the Organization just committed (CTL-204): the
+		// pipeline writes none of them.
 
 		// #5501 — THE TERMINAL GATE. Everything above this line is a
 		// SUBMIT: an overlay committed to Git, DNS rrsets written, Keycloak

@@ -22,14 +22,11 @@
 //   - `…/applications/bp-alloy/placement` returned ONE region-A Primary under
 //     `derivedFromRuntime: true` while alloy ran 6 pods in A and 6 in B;
 //     `cilium` (14/14) returned `targets: []` under the same flag.
-//   - `orgConsoleTLSPoolRegions` excludes the primary by design, so that
-//     one-file dir yields a SHORT pool → empty `unreached` → `listener pair
-//     admitted in every region` over regions="host".
+//   - `onDiskSecondaryKubeconfigKeys` excludes the primary by design, so that
+//     one-file dir yields a SHORT region set.
 //
 // Every assertion below is written to be RED against the pre-#6015 code:
 //   - Coverage_*: pre-fix HandleApplicationPlacement hardcoded `true`.
-//   - ShortRegionPool_*: pre-fix a short pool produced no `unreached` entries,
-//     so the success line was emitted.
 //   - Delivery_*: pre-fix reforwardSecondaryKubeconfigsToChild had exactly one
 //     caller, gated behind mesh+cnpg convergence behind status=ready.
 //
@@ -43,16 +40,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/kubernetes"
-	k8sfake "k8s.io/client-go/kubernetes/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
@@ -276,119 +269,13 @@ func newSingleClusterPlacementHandler(t *testing.T, depID, regionA, regionB stri
 	return h
 }
 
-// ---------------------------------------------------------------------------
-// Guard B — an EMPTY region pool is a FAILURE, not a satisfied precondition.
-// ---------------------------------------------------------------------------
-
-// The #5246 `unreached` accounting can only report regions the POOL named, and
-// the pool is derived from the same on-disk `<depID>-<regionKey>.yaml` set the
-// targets are. When that set is SHORT the pool is short, `unreached` is empty,
-// and the emitter logs "listener pair admitted in every region" over a target
-// list that never contained the missing region — a guard whose scope is decided
-// by the step that lost the region cannot fail on this defect.
-//
-// 🛑 The gate must be `declared > written`, NOT `pool == 0`. Measured on hw293,
-// the Sovereign's kubeconfigs dir is NOT empty: it holds exactly one file,
-// `a0077ba47e3720e5.yaml` — the REGION-A config. The secondary is what is
-// missing. `seedELBPoolKubeconfigs` reproduces that faithfully (it always
-// writes `<depID>.yaml`), and `onDiskSecondaryKubeconfigKeys` excludes the
-// primary, so a NON-EMPTY directory still yields a pool that is short. A
-// presence check would read the file, find the directory populated, and pass
-// while the defect is live. The `pool spans 3, one delivered` case below pins
-// that the gate fires on a short-but-NON-EMPTY pool too.
-//
-// The DECLARED region count comes from CATALYST_CONFIGURED_REGIONS, written
-// into the `sovereign-fqdn` ConfigMap by the IaC at provision time. It does not
-// read the kubeconfig set or h.k8sCache, so it can contradict them — which is
-// the only reason the shortfall is detectable at all.
-//
-// Drives the REAL provisionOrgConsoleTLS. Each control changes exactly one
-// variable, so a missing success line in a negative case can only be caused by
-// the undelivered region.
-func TestProvisionOrgConsoleTLS_ShortRegionPoolIsNotReady_6015(t *testing.T) {
-	for _, tc := range []struct {
-		name             string
-		configuredRegion string
-		delivered        []string
-		wantSuccessLine  bool
-	}{
-		{
-			name:             "control: the chart declares ONE region, the host target covers it",
-			configuredRegion: "hw-me-east-215-a-rtz-prod",
-			wantSuccessLine:  true,
-		},
-		{
-			name:             "control: two declared, the secondary IS delivered — full coverage",
-			configuredRegion: "hw-me-east-215-a-rtz-prod,hw-me-east-215-b-rtz-prod",
-			delivered:        []string{"me-east-215-b-1"},
-			wantSuccessLine:  true,
-		},
-		{
-			name:             "hw293: two declared, dir holds ONLY the region-A primary, secondary never delivered",
-			configuredRegion: "hw-me-east-215-a-rtz-prod,hw-me-east-215-b-rtz-prod",
-			wantSuccessLine:  false,
-		},
-		{
-			name:             "short but NON-EMPTY pool: three declared, one secondary delivered",
-			configuredRegion: "hw-a-rtz-prod,hw-b-rtz-prod,hw-c-rtz-prod",
-			delivered:        []string{"me-east-215-b-1"},
-			wantSuccessLine:  false,
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("SOVEREIGN_FQDN", "hw293.omantel.biz")
-			t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "dep292")
-			t.Setenv("CATALYST_CONFIGURED_REGIONS", tc.configuredRegion)
-			// Always writes `dep292.yaml` (the region-A primary), plus any
-			// delivered secondaries — the real on-disk shape, never an empty dir.
-			seedELBPoolKubeconfigs(t, "dep292", tc.delivered...)
-
-			// Every region in the target list ADMITS the pair, so the #5511
-			// read-back is satisfied throughout and cannot be the reason a
-			// success line goes missing. The ONLY variable across the cases is
-			// how many regions the chart declares vs how many were delivered.
-			hostDyn := fakeDynForConsoleTLSWithApexPorts(t, 8443, 8080)
-			admitPerOrgListenersOnGet(hostDyn, "console-https-uatco", "console-http-uatco")
-			hostCore := k8sfake.NewSimpleClientset(issuedOrgWildcardSecret("org-wildcard-tls-uatco-omani-homes"))
-
-			stubs := map[string]struct {
-				dyn  dynamic.Interface
-				core kubernetes.Interface
-			}{}
-			for _, region := range tc.delivered {
-				regionDyn := fakeDynForConsoleTLSWithApexPorts(t, 8443, 8080)
-				admitPerOrgListenersOnGet(regionDyn, "console-https-uatco", "console-http-uatco")
-				stubs["dep292-"+region+".yaml"] = struct {
-					dyn  dynamic.Interface
-					core kubernetes.Interface
-				}{dyn: regionDyn, core: k8sfake.NewSimpleClientset()}
-			}
-			stubPoolRegionClients(t, stubs)
-
-			h, logs := newPoolRegionHandler(t, "dep292", hostDyn, hostCore)
-			h.provisionOrgConsoleTLS(context.Background(), uatcoRecord())
-
-			out := logs.String()
-			gotSuccess := strings.Contains(out, "listener pair admitted in every region")
-			if gotSuccess != tc.wantSuccessLine {
-				t.Fatalf("#6015: success line present = %t, want %t — a pool SHORTER than the declared region set is an "+
-					"undelivered kubeconfig, not a satisfied precondition (a `pool == 0` check would pass here: the "+
-					"kubeconfigs dir holds the region-A primary); logs:\n%s",
-					gotSuccess, tc.wantSuccessLine, out)
-			}
-			if !tc.wantSuccessLine && !strings.Contains(out, "DECLARES more regions") {
-				t.Fatalf("#6015: the shortfall is not named anywhere an operator can grep for it; logs:\n%s", out)
-			}
-		})
-	}
-}
-
 // THE TRAP, pinned explicitly: on hw293 the kubeconfigs DIRECTORY is populated
 // (one file, the region-A primary) while the region POOL is empty, because
 // onDiskSecondaryKubeconfigKeys excludes the primary by design. Any guard
 // phrased over the directory — "the dir is non-empty", "a kubeconfig exists" —
 // reads the region-A file and passes while region B has no credential at all.
-// This is why the gate above compares against the DECLARED region set.
+// A gate must compare against the DECLARED region set; the per-region writes of
+// the console (the organization-controller since CTL-204) do so.
 func TestOrgConsoleTLSPool_PopulatedDirCanStillYieldAnEmptyPool_6015(t *testing.T) {
 	depID := "a0077ba47e3720e5"
 	dir := t.TempDir()
@@ -401,17 +288,17 @@ func TestOrgConsoleTLSPool_PopulatedDirCanStillYieldAnEmptyPool_6015(t *testing.
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("test premise broken: want exactly 1 file on disk, got %d (err=%v)", len(entries), err)
 	}
-	if pool := orgConsoleTLSPoolRegions(depID); len(pool) != 0 {
+	if pool := onDiskSecondaryKubeconfigKeys(dir, depID); len(pool) != 0 {
 		t.Fatalf("pool must be EMPTY with no SECONDARY kubeconfig on disk (the primary is excluded by design), got %v", pool)
 	}
 
 	// After delivery the same enumeration must surface the region.
 	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-b-1.yaml"), "apiVersion: v1\nkind: Config\n")
-	pool := orgConsoleTLSPoolRegions(depID)
+	pool := onDiskSecondaryKubeconfigKeys(dir, depID)
 	if len(pool) != 1 {
 		t.Fatalf("pool must hold the delivered secondary region, got %v", pool)
 	}
-	if _, ok := pool["me-east-215-b-1"]; !ok {
+	if pool[0] != "me-east-215-b-1" {
 		t.Fatalf("pool key = %v, want me-east-215-b-1", pool)
 	}
 }

@@ -93,6 +93,14 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # CTL-204: the TLS step of the controller, the one writer of an
+  # Organization's console certificate, says TLSReady=False IssuerNotFound when
+  # the ClusterIssuer its Certificate names does not exist (tenant_tls.go). It
+  # reads that one object by name, through the uncached client: `get` only.
+  # tests/org-console-tls-rbac.sh fails without it.
+  - apiGroups: ["cert-manager.io"]
+    resources: ["clusterissuers"]
+    verbs: ["get"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

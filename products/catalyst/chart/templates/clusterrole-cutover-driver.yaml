@@ -708,50 +708,20 @@ rules:
     verbs: ["get", "list", "watch"]
 
   # ───────────────────────────────────────────────────────────────
-  # Issue #4921 — PER-ORG CONSOLE TLS TRIO + Organization CR mint.
-  # The STSTenantRegistered → STSDone finalisation
-  # (org_tenant_org_cr.go createOrgOrganizationCR + org_console_tls.go
-  # provisionOrgConsoleTLS) mutates four cluster resources via THIS SA
-  # (catalyst-api runs permanently as catalyst-api-cutover-driver —
-  # api-deployment.yaml), but the ClusterRole granted only get/list/watch
-  # on all four kinds. So on every free-subdomain Org create catalyst-api
-  # 403'd (caught live hw233, dep aef1a818):
+  # Issue #4921 — Organization CR mint. The STSTenantRegistered → STSDone
+  # finalisation (org_tenant_org_cr.go createOrgOrganizationCR) CREATEs the
+  # canonical cluster-scoped Organization CR (orgs.openova.io/v1, #3687) via
+  # THIS SA (catalyst-api runs permanently as catalyst-api-cutover-driver —
+  # api-deployment.yaml). Per feedback_rbac_create_no_resourcenames.md every
+  # `create` is in its own Rule WITHOUT resourceNames.
   #
-  #   1. ensureOrgConsoleListener SSA-applies the per-Org
-  #      `console-https-<slug>`/`console-http-<slug>` listener pair
-  #      (hostname `*.<slug>.<parent>`) onto cilium-gateway-console
-  #      (kube-system) → needs PATCH on gateways. WITHOUT it the per-Org
-  #      listener is never added, so every per-Org HTTPRoute
-  #      (console/mail/openclaw/keycloak.<slug>.<parent>) fails attachment
-  #      with `NoMatchingListenerHostname` and the front door returns 000.
-  #      THIS is the #4921 root cause. (The console Gateway is pre-created
-  #      by the sovereign-tls Kustomization at Phase-1, so PATCH — the SSA
-  #      merge verb — is sufficient; the path never CREATEs a Gateway.)
-  #   2. ensureOrgConsoleCertificate CREATEs the per-Org wildcard
-  #      Certificate `org-wildcard-tls-<slug>-<parent>` in kube-system →
-  #      needs CREATE on certificates.cert-manager.io.
-  #   3. ensureOrgConsoleHTTPRoute CREATEs the per-Org console HTTPRoute
-  #      `catalyst-ui-<slug>-<parent>` in catalyst-system → needs CREATE
-  #      on httproutes.
-  #   4. createOrgOrganizationCR CREATEs the canonical cluster-scoped
-  #      Organization CR (orgs.openova.io/v1, #3687) → needs CREATE on
-  #      organizations.
-  #
-  # get/list/watch on certificates / gateways+httproutes / organizations
-  # are already granted above (#3978, QA-loop iter-11, Organization page);
-  # RBAC rules merge additively so only the missing mutating verbs are
-  # added here. Per feedback_rbac_create_no_resourcenames.md every `create`
-  # is in its own Rule WITHOUT resourceNames (a POST has no name to match).
+  # CTL-204: the per-Org console certificate, listeners and route are written
+  # by the organization-controller's TLS step only. catalyst-api's writers
+  # (org_console_tls.go, its five-minute loop and its orphan reaper) are
+  # deleted, and with them the verbs they alone used: certificates create and
+  # delete, gateways patch and update, httproutes create and delete, namespaces
+  # delete. tests/org-console-tls-rbac.sh asserts this role holds none of them.
   # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["cert-manager.io"]
-    resources: ["certificates"]
-    verbs: ["create"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["gateways"]
-    verbs: ["patch"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["httproutes"]
-    verbs: ["create"]
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations"]
     verbs: ["create"]
@@ -814,58 +784,16 @@ rules:
     verbs: ["delete"]
 
   # ───────────────────────────────────────────────────────────────
-  # Issues #5364 / #5649 — ORG-CONSOLE ORPHAN REAP, the teardown mirror
-  # of the #5635 create-side reconcile. reapOrgConsoleTLSOrphans
-  # (org_console_tls_reap.go), run inside the reconcileOrgConsoleTLSOnce
-  # ticker pass, deletes — in EVERY region cluster — the per-Org console
-  # surface of an Organization whose CR no longer exists:
-  #   1. BOTH producers' console HTTPRoute name shapes
-  #      (catalyst-ui-<slug>-<parent-dashed> AND
-  #      catalyst-ui-console-<host-dashed>; teardownTenantRoute only ever
-  #      targeted the second, in one region) → DELETE on httproutes.
-  #   2. The per-Org console-https-<slug>/console-http-<slug> listener
-  #      pair on cilium-gateway-console → UPDATE on gateways. Update, not
-  #      just the patch granted above: the strip is the same
-  #      read-modify-write the org-controller's removeConsoleOrgListener
-  #      uses, because SSA (patch) cannot prune list entries owned by
-  #      ANOTHER field manager and the funnel-door listeners are owned by
-  #      the org-controller's Update manager.
-  #   3. The per-Org wildcard Certificate → DELETE on certificates.
-  #   4. The org-wildcard-tls-* TLS Secrets → DELETE on secrets.
-  #      cert-manager does NOT owner-ref the backing Secret without
-  #      --enable-certificate-owner-ref (the R17 region-a orphan), and the
-  #      #5511 mirror writes copies into secondaries that nothing else
-  #      deletes. In-code scope guard: kube-system only, name prefix
-  #      org-wildcard-tls-, type kubernetes.io/tls, org identity derived
-  #      from producer labels / cert-manager annotations only.
-  #   5. The orphaned org boundary Namespace — deleting it is what reaps
-  #      the host-deployed bp-keycloak + its PVCs + every tenant
-  #      HelmRelease inside it (#5364's original orphan) → DELETE on
-  #      namespaces. In-code scope guard: only namespaces carrying an org
-  #      identity label (openova.io/organization / catalyst.openova.io/org
-  #      / kustomize.toolkit.fluxcd.io/name=org-tenants), never a
-  #      protected/system namespace, never any namespace whose identity
-  #      matches a live Organization CR.
-  # The reaper aborts entirely when the Organization List fails, excludes
-  # the Sovereign's own console surface by FQDN, and only deletes objects
-  # it positively identified — see the safety model in
-  # org_console_tls_reap.go. get/list/watch on every resource here is
-  # already granted above.
+  # Secrets DELETE, cluster-wide. Granted by #5364/#5649 for the console
+  # orphan reaper, which CTL-204 deleted with the rest of catalyst-api's
+  # console writers (with the reaper went its verbs on gateways, httproutes,
+  # certificates and namespaces). It stays for one remaining writer:
+  # removeReleasePullSecret (internal/lifecycle/release_credential.go)
+  # deletes a delivery's pull Secret in the namespace of the release, which no
+  # name-scoped rule of this role covers.
   # ───────────────────────────────────────────────────────────────
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["gateways"]
-    verbs: ["update"]
-  - apiGroups: ["gateway.networking.k8s.io"]
-    resources: ["httproutes"]
-    verbs: ["delete"]
-  - apiGroups: ["cert-manager.io"]
-    resources: ["certificates"]
-    verbs: ["delete"]
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["delete"]
-  - apiGroups: [""]
-    resources: ["namespaces"]
     verbs: ["delete"]
 
   # ───────────────────────────────────────────────────────────────

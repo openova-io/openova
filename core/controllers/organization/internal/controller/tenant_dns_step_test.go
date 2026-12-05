@@ -214,6 +214,7 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 		orgapi.GroupVersion.WithKind("Organization"): orgInformer,
 		helmReleaseGVK: &controllertest.FakeInformer{},
 		gatewayGVK:     &controllertest.FakeInformer{},
+		certificateGVK: &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

@@ -87,6 +87,7 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -177,6 +178,22 @@ type consoleRegionResolution struct {
 	// exists and could not reach it". Only this one is a requeue-and-say-so
 	// (Unverifiable); the other is a region with no listener.
 	Undecidable []string
+}
+
+// unreachedErrors names every region a write could not be made to: a region
+// never written must never be silently absent from the outcome (#5246).
+func (res consoleRegionResolution) unreachedErrors() []string {
+	var errs []string
+	for _, u := range res.Unwired {
+		errs = append(errs, "unwired secondary region: "+u)
+	}
+	for _, u := range res.Unreachable {
+		errs = append(errs, "unreachable secondary region: "+u)
+	}
+	for _, u := range res.Undecidable {
+		errs = append(errs, "undecidable secondary-region count: "+u)
+	}
+	return errs
 }
 
 // regionClientCache memoizes the per-region clients between reconciles, keyed
@@ -520,16 +537,21 @@ func describeRegionKeys(regions []string) string {
 //
 // Returns (changed, err). "The host Secret is not issued yet" is an error, not
 // a silent skip: it is the state in which the peer region's listener is present
-// but ResolvedRefs=False, and the caller must keep requeueing until it clears.
+// but ResolvedRefs=False. It wraps errSecretNotIssued, so the TLS step tells it
+// from a failed write: while the Certificate is not Ready it waits, and the
+// Certificate watch brings the pass that copies the issued Secret (CTL-204).
 func (r *Reconciler) mirrorConsoleOrgCertSecret(ctx context.Context, dst client.Client, names orgConsoleTLSNames) (bool, error) {
 	ns := r.consoleTLSCertNamespace()
 
 	src := &corev1.Secret{}
 	if err := r.Get(ctx, client.ObjectKey{Namespace: ns, Name: names.CertName}, src); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, fmt.Errorf("host TLS Secret %s/%s: %w", ns, names.CertName, errSecretNotIssued)
+		}
 		return false, fmt.Errorf("read host TLS Secret %s/%s to mirror: %w", ns, names.CertName, err)
 	}
 	if len(src.Data["tls.crt"]) == 0 || len(src.Data["tls.key"]) == 0 {
-		return false, fmt.Errorf("host TLS Secret %s/%s carries no issued keypair yet", ns, names.CertName)
+		return false, fmt.Errorf("host TLS Secret %s/%s: %w", ns, names.CertName, errSecretNotIssued)
 	}
 
 	desired := &corev1.Secret{}
@@ -574,6 +596,10 @@ func (r *Reconciler) mirrorConsoleOrgCertSecret(ctx context.Context, dst client.
 	}
 	return true, nil
 }
+
+// errSecretNotIssued marks a host TLS Secret that is absent or carries no
+// issued keypair yet: there is nothing to copy.
+var errSecretNotIssued = errors.New("carries no issued keypair yet")
 
 // deleteMirroredConsoleOrgCertSecret removes a mirrored per-Org TLS Secret from
 // a secondary region. Absent-as-success, matching every other teardown helper.
