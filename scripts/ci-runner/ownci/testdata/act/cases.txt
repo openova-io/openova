@@ -9,3 +9,9 @@ shared-s1-round4 s1-shared.yaml 1
 shared-s2 s2-shared.yaml 0
 matrix-soft c7b-matrix-soft.yaml -
 matrix-annotation c7c-matrix-annotation.yaml -
+# Recorded on the runner's machines (not by record.sh), act's own lines with the raw output of the
+# steps left out (grep -v '"raw_output":true'), 4 December:
+#   cleanup-stop-detect  chart-tests-pr.yaml, pull request 9564 db64e41bb3, first try (ci-runner-2)
+#   collision-detect     the same workflow's run once more, same container names
+#   pass-detect          a later run of the same head on a calm machine
+#   cleanup-stop-gate    foundation-gate.yaml, pull request 9635 b854f01736, first try (ci-runner-3)

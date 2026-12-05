@@ -174,13 +174,25 @@ func runSupersede(args []string) error {
 	if len(short) > 12 {
 		short = short[:12]
 	}
+	var failed []string
 	for _, s := range all {
 		if s.State != "pending" {
 			continue
 		}
 		if err := p.post(s.Context, "error", "superseded by the new head "+short+": this run was cancelled", ""); err != nil {
 			fmt.Fprintln(os.Stderr, "ownci:", err)
+			failed = append(failed, s.Context)
 		}
 	}
-	return nil
+	return postFailures(failed)
+}
+
+// postFailures is nil when every post of a command succeeded, else an error that names the
+// contexts whose post failed: the command then exits 1 after it tried them all, so that its
+// caller does not go on as if they were on GitHub (the fourth review of pull request 9653, B1).
+func postFailures(contexts []string) error {
+	if len(contexts) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the statuses of %s could not be posted", strings.Join(contexts, ", "))
 }
