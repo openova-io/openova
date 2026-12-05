@@ -1,12 +1,20 @@
 // Command release-publish holds every rule of the release of .github/workflows/release-train.yaml
 // (FND-144): A RELEASE IS BUILT ONCE AND PROMOTED BY DIGEST. Before its flight a candidate is built
-// once, signed, and staged under its own tag in a candidates repository apart from the releases;
-// the flight refuses, before its wipe, a candidate whose staged artifacts do not hold the recorded
-// digests or do not verify with the release key; after a passed verdict the job publish builds
-// nothing: it copies those digests with their signatures into the release repository, verifies
-// them there, sets the version tags, and moves the channel last. The workflow only calls it;
-// wiring_test.go holds its calls by value. A refusal exits 1; a usage error, or a file that cannot
-// be read or written, exits 2.
+// once, signed, attested, and staged under its own tag in a candidates repository apart from the
+// releases; the flight refuses, before its wipe (on a resume, before its fire), a candidate whose
+// staged artifacts do not hold the recorded digests, do not verify with the release key or have no
+// attestation; after a passed verdict the job publish builds nothing: it copies those digests with
+// their signatures and attestations into the release repository, verifies them there, sets the
+// version tags, and moves the channel last. The workflow only calls it; wiring_test.go holds its
+// calls by value. A refusal exits 1; a usage error, or a file that cannot be read or written, exits 2.
+//
+// The job sign attests every staged artifact it signs: each provider pack, the kit and the bill of
+// materials. An attestation is the tag sha256-<hex>.att that cosign 2.4.1 writes beside what it
+// attests; .github/actions/sign-and-attest writes it keyless on GitHub's runners and with the
+// release key on the repository's own runner, so this command holds that the tag is there and,
+// after a copy, that the release holds the candidate's digest of it; it does not verify who
+// attested. A staged artifact without it is not ready at every step: record lists it, so a re-run
+// of the job sign attests it, and check and promote refuse it with a sentence that names it.
 //
 // The candidate <id> of rc/<id>, <yyyymmdd>T<hhmmss>Z-<7 hex>, is the tag of its staged artifacts
 // as it is (a valid OCI tag), and its release version is 1.<yyyymmdd>.<hhmmss> without leading
@@ -25,10 +33,13 @@
 // for a green check (any other is not measured). It prints version=<V>, the release version of
 // the candidate: one candidate is one version and a later cut a higher one.
 //
-// staged -candidate <id> -origin <host> -candidates <C> [-oras] prints version=<V> and built=true
-// when <C>/catalyst-bom:<id> is at the origin (pushed last, so the candidate was staged whole: a
-// stage exit, a candidate given again, a resume, a re-run; it is never built a second time), else
-// built=false.
+// staged -candidate <id> -origin <host> -candidates <C> -resume <true|false> [-oras] prints
+// version=<V> and built=true when <C>/catalyst-bom:<id> is at the origin (pushed last, so the
+// candidate was staged whole: a stage exit, a candidate given again, a resume, a re-run; it is
+// never built a second time), else built=false. A resume (-resume true: its flight wiped the
+// environment already) builds nothing: of a candidate that was never staged it prints nothing and
+// refuses, before anything is built, because no check passed on it before the wipe, so it cannot
+// be promoted, and a resume does not spend the build of the job stage (up to 180 minutes) on it.
 //
 // stage -candidate <id> -release-dir <dir> -origin <host> -candidates <C> [-oras] pushes what the
 // release builder wrote into <dir> with the candidate's version: the provider packs and the kit of
@@ -45,8 +56,10 @@
 // command writes from its release.yaml, of the candidate's version, and the kit and every provider
 // pack at their tag <id>, each holding the digest that release.yaml lists. It prints version=,
 // bom=, kit=, staged= (each <reference>:<id>@<digest>), unsigned= (the matrix of the job sign:
-// each staged artifact that does not verify with the release key) and sign=false only when every
-// one verifies, so a re-run signs nothing.
+// each staged artifact that is not ready, because it does not verify with the release key or has
+// no attestation), unattested= (each <reference>@<digest> without attestation) and sign=false
+// only when every one verifies and is attested, so a re-run signs nothing; it names on stderr each
+// one that is not ready and what it lacks.
 //
 // content -ref <reference> -digest <digest> -dest <dir> [-oras] fetches the manifest
 // <reference>@<digest>, refuses one that is not of that digest or has not one layer, writes its
@@ -54,21 +67,23 @@
 // what the signing action attests.
 //
 // check -candidate <id> -origin <host> -candidates <C> -bom <digest> -kit <digest> -key <public key>
-// [-oras] [-cosign] is the flight's check before its wipe: the reading of record, and a refusal
-// when the bill of materials or the kit at the candidate's tag is not the recorded digest, or a
-// staged artifact does not verify with the release key. It prints the staged digests.
+// [-oras] [-cosign] is the flight's check before its wipe (on a resume, before its fire): the
+// reading of record, and a refusal when the bill of materials or the kit at the candidate's tag is
+// not the recorded digest, or a staged artifact does not verify with the release key or has no
+// attestation. It prints the staged digests.
 //
 // promote -verdict <file> -candidate <id> -origin <host> -candidates <C> -bom <digest> -kit <digest>
 // -release-dir <dir> -key <public key> [-oras] [-cosign] builds nothing. It refuses what verdict
 // and check refuse, and, before its first write, a version tag <path>:<V> of any of them that holds
 // another digest (a published version never changes) or cannot be read. Then for each, the
-// provider packs, the kit and last the bill of materials: one whose version tag holds its digest
-// and verifies there is left as it is; else it copies <candidate path>@<digest> to <path> by digest
-// (oras cp, no tag) with its signature and, when there is one, its attestation: the tags
-// sha256-<hex>.sig and .att that cosign 2.4.1 writes in the repository of what it signs, which are
-// no OCI referrers, so oras cp -r would not carry them. It refuses unless the copy is at
-// <path>@<digest> and verifies there with the release key, and only then sets the version tag,
-// read back. It writes the bill of materials' release.yaml into <dir> for channel.
+// provider packs, the kit and last the bill of materials: one whose version tag holds its digest,
+// verifies there and holds the candidate's attestation is left as it is; else it copies
+// <candidate path>@<digest> to <path> by digest (oras cp, no tag) with its signature and its
+// attestation: the tags sha256-<hex>.sig and .att that cosign 2.4.1 writes in the repository of
+// what it signs, which are no OCI referrers, so oras cp -r would not carry them. It refuses unless
+// the copy is at <path>@<digest>, verifies there with the release key, and its tag .att there
+// holds the digest of the candidate's, and only then sets the version tag, read back. It writes
+// the bill of materials' release.yaml into <dir> for channel.
 //
 // channel -release-dir <dir> -origin <host> -channel <c> -key <public key> [-oras] [-cosign]
 // moves the tag <c> of catalyst-kit and, last, of catalyst-bom to the digests of this release,
@@ -128,7 +143,7 @@ func say(w io.Writer, format string, args ...any) { _, _ = fmt.Fprintf(w, format
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
 const usage = "usage: release-publish verdict -verdict <file> -candidate <id> | " +
-	"staged -candidate <id> -origin <host> -candidates <path> [-oras <program>] | " +
+	"staged -candidate <id> -origin <host> -candidates <path> -resume <true|false> [-oras <program>] | " +
 	"stage -candidate <id> -release-dir <dir> -origin <host> -candidates <path> [-oras <program>] | " +
 	"record -candidate <id> -origin <host> -candidates <path> -key <public key> [-oras <program>] [-cosign <program>] | " +
 	"content -ref <reference> -digest <digest> -dest <dir> [-oras <program>] | " +
@@ -499,7 +514,7 @@ func sigTags(digest string) (sig, att string) {
 type opts struct {
 	g                                            registry
 	cand, cands, dir, verdict, bom, kit, ch, ref string
-	digest, dest                                 string
+	digest, dest, resume                         string
 }
 
 func parse(name string, args []string, errw io.Writer, need ...string) (*opts, error) {
@@ -508,7 +523,7 @@ func parse(name string, args []string, errw io.Writer, need ...string) (*opts, e
 	fs.SetOutput(errw)
 	vals := map[string]*string{"candidate": &o.cand, "candidates": &o.cands, "release-dir": &o.dir, "verdict": &o.verdict,
 		"bom": &o.bom, "kit": &o.kit, "channel": &o.ch, "ref": &o.ref, "digest": &o.digest, "dest": &o.dest,
-		"origin": &o.g.origin, "key": &o.g.key}
+		"resume": &o.resume, "origin": &o.g.origin, "key": &o.g.key}
 	for _, n := range need {
 		fs.StringVar(vals[n], n, "", n)
 	}
@@ -526,9 +541,12 @@ func parse(name string, args []string, errw io.Writer, need ...string) (*opts, e
 }
 
 func staged(args []string, out, errw io.Writer) error {
-	o, err := parse("staged", args, errw, "candidate", "origin", "candidates")
+	o, err := parse("staged", args, errw, "candidate", "origin", "candidates", "resume")
 	if err != nil {
 		return err
+	}
+	if o.resume != "true" && o.resume != "false" {
+		return errors.New(usage)
 	}
 	version, err := versionOf(o.cand)
 	if err != nil {
@@ -537,9 +555,14 @@ func staged(args []string, out, errw io.Writer) error {
 	if !repoRe.MatchString(o.cands) {
 		return refuse("the candidates repository %q is not a repository path", o.cands)
 	}
-	_, found, err := o.g.resolve(o.cands + "/catalyst-bom:" + o.cand)
-	if err != nil {
+	bom := o.cands + "/catalyst-bom:" + o.cand
+	_, found, err := o.g.resolve(bom)
+	switch {
+	case err != nil:
 		return err
+	case !found && o.resume == "true":
+		return refuse("this resume builds nothing and fires nothing: the candidate %s was never staged (%s/%s is not at the origin), so no check passed on it before the wipe and it cannot be promoted; the environment its flight wiped stays wiped: install by hand with docs/RUNBOOKS.md section 0.7",
+			o.cand, o.g.origin, bom)
 	}
 	_, err = fmt.Fprintf(out, "version=%s\nbuilt=%t\n", version, found)
 	return err
@@ -694,15 +717,43 @@ func readStaged(g registry, cand, cands string) (plan, error) {
 	return p, nil
 }
 
-// unsigned are the items of p that do not verify with the release key in the candidates repository.
-func unsigned(g registry, p plan) []item {
-	var not []item
-	for _, it := range p.items {
-		if !g.signed(it.cand + "@" + it.digest) {
-			not = append(not, it)
-		}
+// readiness is what the candidates repository holds of one staged item: whether it verifies with
+// the release key, and the digest at its tag sha256-<hex>.att, "" when it has no attestation.
+type readiness struct {
+	it     item
+	signed bool
+	att    string
+}
+
+// ready is true when the item verifies with the release key and is attested.
+func (s readiness) ready() bool { return s.signed && s.att != "" }
+
+// lack names the item and what it lacks.
+func (s readiness) lack(origin string) string {
+	_, att := sigTags(s.it.digest)
+	what := fmt.Sprintf("the %s %s/%s@%s", s.it.kind, origin, s.it.cand, s.it.digest)
+	noSig, noAtt := " does not verify with the release key (no signature, or one by another key)", " no attestation (no tag "+att+" beside it)"
+	switch {
+	case !s.signed && s.att == "":
+		return what + noSig + " and has" + noAtt
+	case !s.signed:
+		return what + noSig
 	}
-	return not
+	return what + " verifies with the release key but has" + noAtt
+}
+
+// readinessOf reads each item of p in the candidates repository, in the order of p.
+func readinessOf(g registry, p plan) ([]readiness, error) {
+	var all []readiness
+	for _, it := range p.items {
+		_, att := sigTags(it.digest)
+		d, _, err := g.resolve(it.cand + ":" + att)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, readiness{it, g.signed(it.cand + "@" + it.digest), d})
+	}
+	return all, nil
 }
 
 func record(args []string, out, errw io.Writer) error {
@@ -714,21 +765,33 @@ func record(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
+	states, err := readinessOf(o.g, p)
+	if err != nil {
+		return err
+	}
 	type row struct {
 		Ref    string `json:"ref"`
 		Digest string `json:"digest"`
 	}
 	rows := []row{}
-	for _, it := range unsigned(o.g, p) {
-		rows = append(rows, row{o.g.origin + "/" + it.cand, it.digest})
+	var unattested []string
+	for _, s := range states {
+		if s.ready() {
+			continue
+		}
+		rows = append(rows, row{o.g.origin + "/" + s.it.cand, s.it.digest})
+		if s.att == "" {
+			unattested = append(unattested, o.g.origin+"/"+s.it.cand+"@"+s.it.digest)
+		}
+		say(errw, "release-publish: %s: a leg of the job sign signs and attests it\n", s.lack(o.g.origin))
 	}
 	matrix, _ := json.Marshal(map[string][]row{"include": rows}) // a map of string slices always marshals
 	var list []string
 	for _, it := range p.items {
 		list = append(list, o.g.origin+"/"+it.cand+":"+o.cand+"@"+it.digest)
 	}
-	_, err = fmt.Fprintf(out, "version=%s\nbom=%s\nkit=%s\nstaged=%s\nunsigned=%s\nsign=%t\n",
-		p.r.Version, p.bom().digest, p.kit().digest, strings.Join(list, " "), matrix, len(rows) > 0)
+	_, err = fmt.Fprintf(out, "version=%s\nbom=%s\nkit=%s\nstaged=%s\nunsigned=%s\nunattested=%s\nsign=%t\n",
+		p.r.Version, p.bom().digest, p.kit().digest, strings.Join(list, " "), matrix, strings.Join(unattested, " "), len(rows) > 0)
 	return err
 }
 
@@ -762,14 +825,19 @@ func content(args []string, out, errw io.Writer) error {
 }
 
 // recorded reads the staged candidate and refuses one whose bill of materials or kit is not the
-// recorded digest, or of which an artifact does not verify with the release key.
-func recorded(o *opts) (plan, error) {
+// recorded digest, or of which an artifact does not verify with the release key or has no
+// attestation. It returns what it read of each item, in the order of the plan.
+func recorded(o *opts) (plan, []readiness, error) {
 	if !digestRe.MatchString(o.bom) || !digestRe.MatchString(o.kit) {
-		return plan{}, refuse("the recorded digests %q and %q are not sha256: and 64 hex characters", o.bom, o.kit)
+		return plan{}, nil, refuse("the recorded digests %q and %q are not sha256: and 64 hex characters", o.bom, o.kit)
 	}
 	p, err := readStaged(o.g, o.cand, o.cands)
 	if err != nil {
-		return plan{}, err
+		return plan{}, nil, err
+	}
+	states, err := readinessOf(o.g, p)
+	if err != nil {
+		return plan{}, nil, err
 	}
 	var not []string
 	for _, c := range []struct {
@@ -780,13 +848,15 @@ func recorded(o *opts) (plan, error) {
 			not = append(not, fmt.Sprintf("the %s %s/%s:%s is %s, not %s that the job stage recorded", c.it.kind, o.g.origin, c.it.cand, o.cand, c.it.digest, c.want))
 		}
 	}
-	for _, it := range unsigned(o.g, p) {
-		not = append(not, fmt.Sprintf("the %s %s/%s@%s does not verify with the release key (no signature, or one by another key)", it.kind, o.g.origin, it.cand, it.digest))
+	for _, s := range states {
+		if !s.ready() {
+			not = append(not, s.lack(o.g.origin))
+		}
 	}
 	if len(not) > 0 {
-		return plan{}, refuse("the candidate %s cannot be promoted: %s", o.cand, strings.Join(not, "; "))
+		return plan{}, nil, refuse("the candidate %s cannot be promoted: %s", o.cand, strings.Join(not, "; "))
 	}
-	return p, nil
+	return p, states, nil
 }
 
 func check(args []string, out, errw io.Writer) error {
@@ -794,12 +864,12 @@ func check(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := recorded(o)
+	p, _, err := recorded(o)
 	if err != nil {
 		return err
 	}
 	say(out, "### The candidate rc/%s as built once, before this flight: what publish promotes after a passed verdict\n\n", o.cand)
-	say(out, "| artifact | in the candidates repository | digest, verified with the release key |\n|---|---|---|\n")
+	say(out, "| artifact | in the candidates repository | digest, verified with the release key and attested |\n|---|---|---|\n")
 	for _, it := range p.items {
 		say(out, "| %s %s | %s/%s:%s | %s |\n", it.kind, it.path, o.g.origin, it.cand, o.cand, it.digest)
 	}
@@ -815,7 +885,7 @@ func promote(args []string, out, errw io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := recorded(o)
+	p, states, err := recorded(o)
 	if err != nil {
 		return err
 	}
@@ -836,30 +906,37 @@ func promote(args []string, out, errw io.Writer) error {
 	if len(not) > 0 {
 		return refuse("nothing is promoted, because a published version never changes: %s", strings.Join(not, "; "))
 	}
-	for _, it := range p.items {
+	for i, it := range p.items {
 		at := it.path + "@" + it.digest
+		sig, att := sigTags(it.digest)
+		// recorded refused an item without attestation: want is the digest of the candidate's.
+		want := states[i].att
 		if held[it.path] && g.signed(at) {
-			say(out, "%s/%s:%s holds %s already, verified with the release key\n", g.origin, it.path, version, it.digest)
-			continue
+			got, _, err := g.resolve(it.path + ":" + att)
+			if err != nil {
+				return err
+			}
+			if got == want {
+				say(out, "%s/%s:%s holds %s already, verified with the release key, with its attestation\n", g.origin, it.path, version, it.digest)
+				continue
+			}
 		}
 		if !held[it.path] {
 			if err := g.write("cp", g.origin+"/"+it.cand+"@"+it.digest, g.origin+"/"+it.path); err != nil {
 				return err
 			}
 		}
-		sig, att := sigTags(it.digest)
-		if err := g.write("cp", g.origin+"/"+it.cand+":"+sig, g.origin+"/"+it.path+":"+sig); err != nil {
-			return err
-		}
-		if _, found, err := g.resolve(it.cand + ":" + att); err != nil {
-			return err
-		} else if found {
-			if err := g.write("cp", g.origin+"/"+it.cand+":"+att, g.origin+"/"+it.path+":"+att); err != nil {
+		for _, tag := range []string{sig, att} {
+			if err := g.write("cp", g.origin+"/"+it.cand+":"+tag, g.origin+"/"+it.path+":"+tag); err != nil {
 				return err
 			}
 		}
 		if _, found, err := g.resolve(at); err != nil || !found || !g.signed(at) {
 			return errors.Join(err, refuse("the %s %s/%s is not there after the copy, or does not verify there with the release key: its version tag %s is not set", it.kind, g.origin, at, version))
+		}
+		if got, _, err := g.resolve(it.path + ":" + att); err != nil || got != want {
+			return errors.Join(err, refuse("the attestation of the %s %s/%s is not there after the copy: %s/%s:%s holds %q, not %s of the candidates repository; its version tag %s is not set",
+				it.kind, g.origin, at, g.origin, it.path, att, got, want, version))
 		}
 		if !held[it.path] {
 			if err := g.write("tag", g.origin+"/"+at, version); err != nil {
@@ -869,7 +946,7 @@ func promote(args []string, out, errw io.Writer) error {
 				return errors.Join(err, refuse("%s/%s:%s holds %q after the tag, not %s", g.origin, it.path, version, got, it.digest))
 			}
 		}
-		say(out, "%s/%s:%s promoted from %s/%s:%s, %s, verified with the release key\n", g.origin, it.path, version, g.origin, it.cand, o.cand, it.digest)
+		say(out, "%s/%s:%s promoted from %s/%s:%s, %s, verified with the release key, with its attestation\n", g.origin, it.path, version, g.origin, it.cand, o.cand, it.digest)
 	}
 	if err := os.MkdirAll(o.dir, 0o750); err != nil {
 		return err
