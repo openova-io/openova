@@ -22,6 +22,9 @@
 #     (products/catalyst/bootstrap/api/Containerfile) against a fixed list of its COPY sources, so a
 #     change of that file runs here too: on 4 December 2026 one that added two COPY lines merged
 #     without this job and turned the install of main red at this self-test.
+#     SOV-510: the cases of the kit artifact read the files a kit build reads (the kit, the value
+#     sets, the Sovereign kind under products/catalyst/chart/crds), the hand-over kit, the release
+#     builder (built with Go here) and the chart folders of the real plans; each is a path above.
 # The generator's --check runs in check-generated-docs.yaml with every other generator.
 name: infra-local-tofu
 
@@ -38,6 +41,15 @@ on:
       - 'scripts/local-pack.sh'
       - 'products/catalyst/bootstrap/api/Containerfile'
       - '.github/workflows/infra-local-tofu.yaml'
+      - 'tests/hermetic/lib/kit-registry.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/pkg/release/**'
+      - 'tests/fixtures/variables/**'
+      - 'products/catalyst/chart/crds/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/topology-lib/chart/**'
+      - 'platform/postgres/chart/**'
   push:
     branches: [main]
     paths:
@@ -51,6 +63,15 @@ on:
       - 'scripts/local-pack.sh'
       - 'products/catalyst/bootstrap/api/Containerfile'
       - '.github/workflows/infra-local-tofu.yaml'
+      - 'tests/hermetic/lib/kit-registry.sh'
+      - 'tests/hermetic/handover/fixtures/kit/**'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/pkg/release/**'
+      - 'tests/fixtures/variables/**'
+      - 'products/catalyst/chart/crds/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/topology-lib/chart/**'
+      - 'platform/postgres/chart/**'
   workflow_dispatch:
 
 permissions:
@@ -119,6 +140,13 @@ jobs:
         uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
         with:
           version: v1.31.4
+
+      # SOV-510: the self-test builds sovereign-ops, the release builder of the kit artifact.
+      - name: Install Go (the release builder)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
 
       - name: Self-test of the pack script
         run: bash scripts/local-pack.sh --self-test

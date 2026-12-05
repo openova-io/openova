@@ -30,6 +30,11 @@ spec:
     kind: GitRepository
     name: sovereign-region
   postBuild:
+    # SOV-510: the version of the kit artifact (sovereign-release), optional.
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true
     substitute:
       SOVEREIGN_REGION_ID: ${SOVEREIGN_REGION_ID}
       SOVEREIGN_REGION_GIT_SECRET: ${SOVEREIGN_REGION_GIT_SECRET:=openova-org-tenants-git-auth}

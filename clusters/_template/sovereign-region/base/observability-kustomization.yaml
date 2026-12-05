@@ -34,5 +34,5 @@ spec:
   prune: true
   wait: false
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog

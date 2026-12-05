@@ -76,7 +76,7 @@ func inCluster() (*apiServer, error) {
 }
 
 // plurals maps the kinds seed-repo reads to their resource names.
-var plurals = map[string]string{"ConfigMap": "configmaps", "Kustomization": "kustomizations"}
+var plurals = map[string]string{"ConfigMap": "configmaps", "Kustomization": "kustomizations", "OCIRepository": "ocirepositories"}
 
 func (a *apiServer) Get(ctx context.Context, apiVersion, kind, namespace, name string) (map[string]interface{}, error) {
 	prefix := "/apis/"

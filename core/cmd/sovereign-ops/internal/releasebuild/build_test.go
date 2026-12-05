@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -240,11 +241,11 @@ func TestBuildListsEveryKitChart(t *testing.T) {
 		r.Kubernetes != (release.Kubernetes{Minimum: "v1.32.9", Maximum: "v1.32.99"}) || r.Kit != (release.Kit{Path: "openova-io/release/catalyst-kit", Digest: kitDigest}) {
 		t.Errorf("%d pins; header %+v", pins, r)
 	}
-	if !strings.Contains(kitFiles2, "bootstrap-kit/sovereign-release.yaml") || !strings.Contains(kitFiles2, "sovereign-object/job.yaml") || packFiles != "pack.yaml tofu-providers.txt" {
+	if !strings.Contains(" "+kitFiles2+" ", " clusters/_template/bootstrap-kit/sovereign-release.yaml ") || !strings.Contains(" "+kitFiles2, " clusters/_template/sovereign-object/job.yaml") || packFiles != "pack.yaml tofu-providers.txt" {
 		t.Errorf("the kit artifact holds %s; the provider pack %s", kitFiles2, packFiles)
 	}
-	cm := readFile(filepath.Join(out, "kit", "bootstrap-kit", "sovereign-release.yaml"))
-	k := readFile(filepath.Join(out, "kit", "bootstrap-kit", "kustomization.yaml"))
+	cm := readFile(filepath.Join(out, "kit", "clusters", "_template", "bootstrap-kit", "sovereign-release.yaml"))
+	k := readFile(filepath.Join(out, "kit", "clusters", "_template", "bootstrap-kit", "kustomization.yaml"))
 	if !strings.Contains(string(cm), "  RELEASE_RUNNING_VERSION: \"1.4.0\"\n  GITOPS_REVISION: \"v1.4.0\"\n") || !strings.Contains(string(cm), "commit "+sha) ||
 		!strings.Contains(string(k), "- 03-sovereign-object.yaml\n- sovereign-release.yaml\n") {
 		t.Errorf("sovereign-release.yaml:\n%s\nkustomization.yaml:\n%s", cm, k)
@@ -364,5 +365,117 @@ func TestUsageAndReleaseTool(t *testing.T) {
 		if out, err := cmd.Output(); err != nil || string(out) != "release-build|--commit|abc|--version|1.0.0|--out|a b|" {
 			t.Errorf("release-tool %s ran %q, %v", word, out, err)
 		}
+	}
+}
+
+// repoOf commits the folder dir as a new git repository and returns the commit.
+func repoOf(t *testing.T, dir string) string {
+	t.Helper()
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-q", "-m", "fixture"}, {"rev-parse", "HEAD"}} {
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...) // #nosec G204 -- git with the arguments of the test
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_DATE=2026-11-30T12:00:00Z", "GIT_COMMITTER_DATE=2026-11-30T12:00:00Z",
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.invalid", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.invalid")
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		if args[0] == "rev-parse" {
+			return strings.TrimSpace(string(out))
+		}
+	}
+	return ""
+}
+
+// SOV-510: --kit-only writes the kit artifact of the release and nothing else:
+// no release.yaml, no provider pack, and it asks no registry and renders no
+// chart. Its kit is the one artifact the full build of the commit writes.
+func TestKitOnlyBuildIsTheKitOfTheRelease(t *testing.T) {
+	repo, sha := fixtureRepo(t)
+	full := filepath.Join(t.TempDir(), "full")
+	if _, err := runBuild(t, repo, sha, full, testDeps(registry(), filepath.Join(fixture, "charts"))); err != nil {
+		t.Fatal(err)
+	}
+	fullKit, _ := artifact(t, full, "openova-io/release/catalyst-kit:1.4.0")
+	only := filepath.Join(t.TempDir(), "only")
+	none := deps{resolve: func(context.Context, ref) (string, error) {
+		t.Error("--kit-only asked a registry")
+		return "", errors.New("no")
+	},
+		fetch: func(context.Context, ref, string) (string, error) {
+			t.Error("--kit-only fetched a chart")
+			return "", errors.New("no")
+		},
+		render: func(context.Context, string, string, string, string) ([]byte, error) {
+			t.Error("--kit-only rendered")
+			return nil, errors.New("no")
+		}}
+	evidence, err := mainWith(context.Background(), []string{"--repo", repo, "--commit", sha, "--version", "1.4.0", "--out", only, "--kit-only"}, io.Discard, none)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kit, files := artifact(t, only, "openova-io/release/catalyst-kit:1.4.0")
+	var idx struct{ Manifests []descriptor }
+	_ = json.Unmarshal(readFile(filepath.Join(only, "oci", "index.json")), &idx)
+	if _, err := os.Stat(filepath.Join(only, "release.yaml")); !os.IsNotExist(err) || len(idx.Manifests) != 1 || kit != fullKit ||
+		!strings.Contains(" "+files+" ", " clusters/_template/bootstrap-kit/sovereign-release.yaml ") || evidence[3] != "written to "+only {
+		t.Errorf("--kit-only: release.yaml %v, %d manifests, kit %s (the full build's %s), files %s, evidence %q", err, len(idx.Manifests), kit, fullKit, files, evidence)
+	}
+}
+
+// SOV-510: the kit artifact holds every file outside the kit that a
+// kustomization.yaml of the kit names, at its path in the tree, so a Flux
+// Kustomization that applies that folder from the artifact finds it; an entry
+// that leaves the tree, a remote entry and an entry the commit does not hold
+// are refused, each named.
+func TestKitArtifactHoldsTheFilesTheKitNamesOutsideIt(t *testing.T) {
+	for _, tc := range []struct {
+		name, entry, refused string
+	}{
+		{"a file and a folder outside the kit", "", ""},
+		{"an entry that leaves the tree", "../../../../outside.yaml", "outside the tree"},
+		{"a remote entry", "https://example.invalid/x.yaml", "names the remote https://example.invalid/x.yaml"},
+		{"an entry the commit does not hold", "../../../products/x/gone.yaml", "the kit names"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "src")
+			if err := copyTree(fixture, dir, "charts"); err != nil {
+				t.Fatal(err)
+			}
+			write := func(p, body string) {
+				if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, p)), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, p), []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			entries := "  - ../../../products/x/crds/a.yaml\n  - ../../../products/x/dir\n  - b.yaml\n"
+			if tc.entry != "" {
+				entries += "  - " + tc.entry + "\n"
+			}
+			write("clusters/_template/extra/kustomization.yaml", "resources:\n"+entries)
+			write("clusters/_template/extra/b.yaml", "kind: B\n")
+			write("products/x/crds/a.yaml", "kind: A\n")
+			write("products/x/dir/c.yaml", "kind: C\n")
+			write("products/x/other.yaml", "kind: Other\n")
+			sha := repoOf(t, dir)
+			out := filepath.Join(t.TempDir(), "out")
+			_, err := mainWith(context.Background(), []string{"--repo", dir, "--commit", sha, "--version", "1.4.0", "--out", out, "--kit-only"}, io.Discard, deps{})
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("got %v, want a refusal that says %q", err, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, files := artifact(t, out, "openova-io/release/catalyst-kit:1.4.0")
+			f := " " + files + " "
+			if !strings.Contains(f, " products/x/crds/a.yaml ") || !strings.Contains(f, " products/x/dir/c.yaml ") || strings.Contains(f, "products/x/other.yaml") ||
+				!strings.Contains(f, " clusters/_template/extra/b.yaml ") {
+				t.Errorf("the kit artifact holds %s", files)
+			}
+		})
 	}
 }

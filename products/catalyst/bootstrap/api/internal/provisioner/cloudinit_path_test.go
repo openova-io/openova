@@ -11,8 +11,8 @@
 //	stat /tmp/kustomization-…/clusters/<fqdn>/bootstrap-kit:
 //	  no such file or directory
 //
-// Canonical fix: GitRepository selects `!/clusters/_template`,
-// Kustomization paths point at `clusters/_template/{bootstrap-kit,
+// Canonical fix: the catalogue holds `clusters/_template` (since SOV-510
+// the kit artifact, the OCIRepository catalog), Kustomization paths point at `clusters/_template/{bootstrap-kit,
 // infrastructure}`, and Flux's `postBuild.substitute.SOVEREIGN_FQDN`
 // interpolates the Sovereign's FQDN into the template manifests at
 // apply time.
@@ -130,16 +130,25 @@ func TestStageModule_StagesSharedSibling(t *testing.T) {
 	}
 }
 
-// TestCloudInit_GitRepositoryIgnoreSelectsTemplate proves the
-// GitRepository's `spec.ignore` selects the shared `clusters/_template`
-// tree, NOT a per-FQDN directory. Issue #218's failure mode was the
-// `!/clusters/${sovereign_fqdn}` selector which referenced a
-// directory that no provisioning step ever creates.
-func TestCloudInit_GitRepositoryIgnoreSelectsTemplate(t *testing.T) {
+// TestCloudInit_CatalogIsTheVerifiedKitArtifact proves the catalogue the
+// root Kustomization reads is the kit artifact (SOV-510): the OCIRepository
+// catalog, verified with cosign and the Secret release-signing-key, and no
+// Git source of the catalogue in the template or a root child; and that no
+// per-FQDN selector (issue #218's `!/clusters/${sovereign_fqdn}`, a
+// directory no provisioning step creates) comes back.
+func TestCloudInit_CatalogIsTheVerifiedKitArtifact(t *testing.T) {
 	tpl := readCloudInit(t)
 
-	if !strings.Contains(tpl, "!/clusters/_template") {
-		t.Errorf("GitRepository.spec.ignore must include `!/clusters/_template` to select the shared template tree")
+	for _, want := range []string{"kind: OCIRepository\n      metadata:\n        name: catalog\n", "verify:\n          provider: cosign\n          secretRef:\n            name: release-signing-key\n",
+		"sourceRef:\n          kind: OCIRepository\n          name: catalog\n", "create secret generic release-signing-key --from-literal=cosign.pub="} {
+		if !strings.Contains(tpl, want) {
+			t.Errorf("the template must hold %q: the catalogue is the verified kit artifact", want)
+		}
+	}
+	for _, gone := range []string{"kind: GitRepository\n      metadata:\n        name: openova", "kind: GitRepository\n    name: openova", "kind: GitRepository\n          name: openova"} {
+		if strings.Contains(tpl, gone) {
+			t.Errorf("the template or a root child still reads the Git source of the catalogue: %q", gone)
+		}
 	}
 	// The per-FQDN selector that issue #218 identified as the root
 	// cause must NOT reappear in operative YAML. A regression here
@@ -379,11 +388,12 @@ func TestProviderPack_PinnedByValue(t *testing.T) {
 			"path":          "${PROVIDER_OVERLAY_PATH:=./clusters/_template/providers/PROVIDER_OVERLAY_PATH-is-empty}",
 			"components":    []any{"./overlay-check"},
 			"prune":         true,
-			"sourceRef":     map[string]any{"kind": "GitRepository", "name": "openova"},
+			"sourceRef":     map[string]any{"kind": "OCIRepository", "name": "catalog"},
 			"dependsOn":     []any{map[string]any{"name": "bootstrap-secrets"}},
 			"wait":          false,
 			"postBuild": map[string]any{"substituteFrom": []any{
 				map[string]any{"kind": "ConfigMap", "name": "sovereign-variables"},
+				map[string]any{"kind": "ConfigMap", "name": "sovereign-release", "optional": true},
 			}},
 		},
 	}
