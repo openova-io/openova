@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +21,14 @@ const Subject = "catalyst.offer.published.v1"
 
 // IncompleteGauge is 1 while Complete refuses the plans book's document.
 const IncompleteGauge = "chargeback_offer_incomplete"
+
+// AddonSKUPattern is the pattern of a feature's addon_sku in the offer
+// contract (docs/contracts/commerce-offer.schema.json, the reAddonSKU of
+// offer.Parse in core/controllers/pkg/offer); TestAddonSKUPattern_IsTheContracts
+// reads it from the schema.
+const AddonSKUPattern = `^addon\.[a-z0-9][a-z0-9_.-]*$`
+
+var addonSKU = regexp.MustCompile(AddonSKUPattern)
 
 // Event is the data of Subject.
 type Event struct {
@@ -135,7 +144,9 @@ func (p *Publisher) document(ctx context.Context) (Document, string, error) {
 // order. (1) The document has a package. (2) Every package, in the order of
 // the document, has vcpu, memory_gb and disk_gb greater than zero (rule 7 of
 // the offer contract: the organization-controller renders them as quota).
-// (3) It names its seller.
+// (3) Every feature, in the order of the document, names no add-on or an
+// add-on sku the offer contract accepts (AddonSKUPattern: offer.Parse refuses
+// the whole document on any other). (4) It names its seller.
 func Complete(doc Document) string {
 	if len(doc.Packages) == 0 {
 		return "the offer has no package"
@@ -152,6 +163,11 @@ func Complete(doc Document) string {
 		}
 		if len(lacks) > 0 {
 			return fmt.Sprintf("package %s has no %s greater than zero", pk.SKU, strings.Join(lacks, ", "))
+		}
+	}
+	for _, f := range doc.Features {
+		if f.AddonSKU != "" && !addonSKU.MatchString(f.AddonSKU) {
+			return fmt.Sprintf("feature %s names the add-on sku %q, which the offer contract refuses: an add-on sku matches %s", f.Key, f.AddonSKU, AddonSKUPattern)
 		}
 	}
 	if doc.Seller == "" {

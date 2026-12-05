@@ -118,7 +118,10 @@ version: 0.1.80
 # 0.1.72: a statement lists two lines of one SKU on one Source earliest
 # period first, every read (no amount or total changes); a spend stop's
 # end and the delivery log's retention count from the engine's clock.
-appVersion: 0.1.72
+# 0.1.73: the published offer names no add-on for a quantity feature, and the
+# engine refuses to publish an add-on sku the offer contract refuses
+# (internal/offerpub). No chart template changed.
+appVersion: 0.1.73
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

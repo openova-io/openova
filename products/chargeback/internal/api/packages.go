@@ -34,7 +34,7 @@ import (
 //	  "features": [{"key": "backup", "name": "Backup", "group": "resilience", "kind": "boolean", "addon_sku": "addon.backup", "teaser": false,
 //	                "cells": {"plan.s": {"state": "optional", "addon_sku": "addon.backup", "price_month": "1.500", "included_from": "plan.xl"},
 //	                          "plan.xl": {"state": "included"}}},
-//	               {"key": "bandwidth", "group": "capacity", "kind": "quantity", "unit": "Mbps", "addon_sku": "eip.bandwidth_mbps",
+//	               {"key": "bandwidth", "group": "capacity", "kind": "quantity", "unit": "Mbps",
 //	                "cells": {"plan.s": {"state": "included", "quantity": 50, "overage": "hard_cap"}, …}},
 //	               {"key": "dr_topology", "group": "resilience", "kind": "level", "levels": ["single region", "active-passive"],
 //	                "cells": {"plan.s": {"state": "included", "level": 0, "included_from": "plan.xl"}, "plan.xl": {"state": "included", "level": 1}}},
@@ -50,7 +50,9 @@ import (
 // for a package P with a next package N, gap_month = N − P, the bundled
 // add-ons are the features optional (or a purchasable next level) on P and
 // included on N, and the rule holds when their add-on prices on P sum to at
-// least the gap. Writes are rating.manage.
+// least the gap. A quantity feature names no addon_sku: its SKU is the meter
+// of the units above what a package includes, priced in the package's grow
+// (the offer contract's addon_sku is an add-on). Writes are rating.manage.
 //
 // The builder and the publication of the document as the offer of the
 // Sovereign are package offerpub.

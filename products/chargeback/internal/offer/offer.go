@@ -7,6 +7,9 @@
 // price_items are the plans book's items of the same day. The store writes it
 // once (store.EnsureDefaultOffer), and the store's built-in plan prices are
 // read from it (store.PlanBookItems), so the engine has one plan price list.
+// A quantity feature's addon_sku here is the meter the store keeps for it
+// (eip.bandwidth_mbps, k8s.pvc_gb); the document the engine publishes today
+// names no add-on for a quantity feature (offerpub.Build).
 //
 // The package imports nothing of the engine: the store imports it.
 package offer
