@@ -7216,25 +7216,33 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-104, CLD-144, CLD-211, FND-031]
-  after: [CLD-089, SEC-218, SEC-221, SVC-040, CTL-801, CMP-075, CMP-079]
+  after: []
   touches:
-  - products/catalyst/bootstrap/api/internal/providers/local/**
-  - clusters/_template/providers/local/**
+  - docs/ledger/gates.yaml
   - products/catalyst/bootstrap/api/internal/providers/all/all.go
+  - products/catalyst/bootstrap/api/internal/providers/local/**
   resources: []
   flips: [CLD-G15]
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "test ! -e products/catalyst/bootstrap/api/internal/providers/local && echo absent"
+    expect: "absent"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/providers/local/ && n=\"$(NO_COLOR=1 go test -count=1 -v ./internal/providers/local/ | grep -c -E '^--- PASS: Test(Normalize|NormalizeRequiredCredential|TfVars|TfVarsAreInputsOfTheModule|TfVarsCarriesTheMarkedCredential|NamePrefixIsTheModulePrefix|DefaultRunnerSocketIsTheModuleDefault|RegisteredWithLivenessOnly|ServerStatus|ValidateCreds|ListServers|HasLiveInfrastructure|Wipe|WipeOrder|WipeRefusals|LeftoversSorted) ')\" && test \"$n\" = 16"
+  - id: A2
+    run: "set -o pipefail && python3 scripts/generators/provider-registry.py --check && test \"$(grep -c -x -E '[[:space:]]+_ \"github\\.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/local\"' products/catalyst/bootstrap/api/internal/providers/all/all.go)\" = 1 && python3 scripts/check-provider-leaks.py --check && cd products/catalyst/bootstrap/api && go build ./... && go vet ./internal/providers/... && go test -count=1 ./internal/providers/... > /dev/null"
+  - id: A3
+    run: "set -o pipefail && test \"$(awk '/^- id: CLD-G15$/{f=1;next} /^- id: /{f=0} f' docs/ledger/gates.yaml | grep -c -x -e '  state: required' -e '  implementation: scripts/check-provider-pack-additive.sh')\" = 2 && mb=\"$(git merge-base origin/main HEAD)\" && d=\"$(mktemp -d)\" && r=\"$PWD\" && trap 'git -C \"$r\" worktree remove --force \"$d/w\" > /dev/null 2>&1' EXIT && git worktree add -q --detach \"$d/w\" HEAD && cd \"$d/w\" && git rm -r -q --cached docs/ledger && git checkout \"$mb\" -- docs/ledger && git -c user.name=acceptance -c user.email=acceptance@example.invalid commit -q --allow-empty -m 'the work without the ledger records' && test -z \"$(git diff --name-only \"$mb\" HEAD -- docs/ledger)\" && bash scripts/check-provider-pack-additive.sh \"$mb\" HEAD"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Complete local pack added by files only. The profile has no mesh section and sets seal.kind static-node-file when the schema asks for it. The adapter implements IdentityManager when the interface exists.
+  delivers: 'The local provider pack has its adapter in products/catalyst/bootstrap/api/internal/providers/local, registered by the generated all.go: it fills and checks a request from the pack''s cloud profile, writes the module inputs runner_socket and storage_driver (the driver read from spec.storage.driver of the profile), lists, probes and wipes the machines, network and volumes of one deployment through the host''s container engine by the module''s name prefix, and implements LivenessProber and no other capability; the change adds files under the pack''s roots and regenerates only all.go, which scripts/check-provider-pack-additive.sh proves, and gate check CLD-G15 is required.'
 - id: CLD-089
   title: 'Local pack: the console in the kit core, its address and an owner session file for the suite'
   area: CLD
@@ -9026,7 +9034,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CLD-104, CLD-121, CLD-144, CLD-161, CLD-166]
-  after: [CLD-075, FND-011, FND-014, FND-071, FND-182, CLD-023, CLD-092, CLD-105, CLD-106, CLD-108, CLD-111, CLD-112, CLD-114, CLD-115, CLD-116, CLD-124, CLD-133, CLD-167, CLD-171, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-202, CTL-203, CTL-210, CTL-320, CTL-620, CMP-032, CMP-075, CMP-101, AIP-120, AIP-201, INF-054, INF-060]
+  after: [CLD-075, FND-011, FND-014, FND-071, FND-182, CLD-023, CLD-088, CLD-092, CLD-105, CLD-106, CLD-108, CLD-111, CLD-112, CLD-114, CLD-115, CLD-116, CLD-124, CLD-133, CLD-167, CLD-171, CLD-185, SOV-030, SOV-132, SOV-133, SOV-134, SOV-136, SOV-140, SOV-141, SOV-142, SOV-144, SOV-145, SOV-149, SOV-154, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-030, SEC-040, SEC-060, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, NET-020, NET-100, NET-110, NET-131, NET-132, NET-185, NET-210, NET-322, NET-323, NET-325, SVC-040, SVC-041, SVC-159, SVC-160, SVC-170, CTL-202, CTL-203, CTL-210, CTL-320, CTL-620, CMP-032, CMP-075, CMP-101, AIP-120, AIP-201, INF-054, INF-060]
   touches:
   - infra/providers/huawei/**
   - products/catalyst/bootstrap/api/internal/providers/huawei/**
@@ -23752,7 +23760,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [NET-322, NET-327]
-  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-144, CLD-161, CLD-168, CLD-172, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-210, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, BSS-071, BSS-101, BSS-102, BSS-106, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-170, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
+  after: [FND-014, FND-071, FND-077, FND-093, FND-094, FND-096, FND-098, FND-099, FND-171, FND-191, FND-192, FND-193, FND-203, CLD-021, CLD-022, CLD-023, CLD-086, CLD-088, CLD-090, CLD-092, CLD-094, CLD-101, CLD-102, CLD-103, CLD-104, CLD-105, CLD-106, CLD-108, CLD-109, CLD-111, CLD-112, CLD-113, CLD-114, CLD-115, CLD-116, CLD-121, CLD-123, CLD-124, CLD-131, CLD-132, CLD-134, CLD-142, CLD-144, CLD-161, CLD-168, CLD-172, SOV-030, SOV-035, SOV-131, SOV-135, SOV-136, SOV-137, SOV-141, SOV-154, SOV-175, SOV-180, SOV-181, SOV-242, SOV-310, SOV-322, SOV-323, SOV-330, SOV-338, SOV-341, SOV-343, SOV-521, SOV-522, SOV-523, SOV-721, SOV-723, SOV-760, SOV-761, SEC-103, SEC-104, SEC-105, SEC-150, SEC-154, SEC-211, SEC-242, NET-011, NET-032, NET-040, NET-071, NET-102, NET-125, NET-191, NET-195, NET-196, NET-212, NET-213, NET-221, NET-222, NET-224, NET-226, NET-227, SVC-030, SVC-040, SVC-041, SVC-060, SVC-150, SVC-159, SVC-160, SVC-162, SVC-164, SVC-166, SVC-170, SVC-180, SVC-185, SVC-200, SVC-220, SVC-230, SVC-260, SVC-261, SVC-270, SVC-275, SVC-280, SVC-360, CTL-030, CTL-032, CTL-035, CTL-038, CTL-039, CTL-040, CTL-045, CTL-126, CTL-130, CTL-160, CTL-162, CTL-174, CTL-180, CTL-182, CTL-190, CTL-202, CTL-203, CTL-210, CTL-223, CTL-224, CTL-230, CTL-231, CTL-232, CTL-233, CTL-240, CTL-242, CTL-250, CTL-260, CTL-320, CTL-340, CTL-345, CTL-346, CTL-347, CTL-348, CTL-350, CTL-355, CTL-360, CTL-370, CTL-372, CTL-374, CTL-376, CTL-620, CTL-700, CTL-801, CTL-815, CTL-816, CMP-016, CMP-020, CMP-023, CMP-024, CMP-030, CMP-032, CMP-042, CMP-045, CMP-052, CMP-061, CMP-062, CMP-071, CMP-075, CMP-081, CMP-083, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, BSS-071, BSS-101, BSS-102, BSS-106, BSS-141, AIP-040, AIP-041, AIP-070, AIP-115, AIP-116, AIP-120, AIP-141, AIP-153, AIP-154, AIP-156, AIP-157, AIP-160, AIP-227, AIP-270, INF-040, INF-054, INF-110, INF-112, INF-120, INF-130, INF-135, INF-140, INF-160, INF-170, INF-512, INF-513, ACC-050, ACC-101, ACC-109, PRD-201, PRD-304]
   touches:
   - products/catalyst/bootstrap/ui/src/pages/sovereign/
   - products/catalyst/bootstrap/api/
@@ -33498,9 +33506,9 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: 'Route R18 lists every region of the Sovereign with the answer of its findings, its four producers (the policy engine, the scanner, the runtime sensor and the backup tool) each with its version, its readiness, its last report and one of the answers reporting, stale, not reporting or not known with the reason, the intent-lock violations (not known: no count is published in the cluster), the results of the conformance suite as the group Platform conformance, never scored, and the exemptions of its model; routes R1 to R4 sum every region, each judged by its own model, or read the one region the filter names, name every region in view with its answer and never count a region whose findings are not delivered or not known, which a filter or route R5 answers with its reason; the compliance stream sends the frames of every region and a frame of kind producer when a producer turns stale; the console''s Clusters screen and the header of every posture screen read R18 by push; gate check CMP-G24 is built and required.'
+  delivers: 'Route R18 lists every region of the Sovereign with the answer of its findings, its four producers (the policy engine, the scanner, the runtime sensor and the backup tool) each with its version, its readiness, its last report and one of the answers reporting, stale, not reporting or not known with the reason, the intent-lock violations (not known: no count is published in the cluster), the results of the newest run of the conformance suite as the group Platform conformance, one per check, never scored, and the exemptions of its model; routes R1 to R4 sum every region over the union of their models, each region judged by its own model, a check or an axis that a region''s model does not hold saying for how many regions it speaks, or read the one region the filter names by its own model, name every region in view with its answer and never count a region whose findings are not delivered or not known, which a filter or route R5 answers with its reason; the compliance stream sends the frames of every region and a frame of kind producer when a producer turns stale; the console''s Clusters screen and the header of every posture screen read R18 by push; gate check CMP-G24 is built and required.'
 - id: CMP-152
   title: Break-glass uses on the Clusters view
   area: CMP
