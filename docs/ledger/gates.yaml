@@ -756,12 +756,13 @@ checks:
 - id: CLD-G15
   title: The additive check passes for the local pack's files
   owner: CLD
-  state: not-built
+  state: required
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: The additive check passes for the local pack's files
+  implementation: scripts/check-provider-pack-additive.sh
   delivered_by: CLD-088
 - id: CLD-G16
   title: The module gate passes on a new cloud
