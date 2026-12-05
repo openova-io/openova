@@ -121,7 +121,11 @@ version: 0.1.82
 # 0.1.73: the published offer names no add-on for a quantity feature, and the
 # engine refuses to publish an add-on sku the offer contract refuses
 # (internal/offerpub). No chart template changed.
-appVersion: 0.1.73
+# 0.1.74 (BSS-111): every entitlement decision is a row of
+# entitlement_decisions with an identifier and a sequence; the HTTP client
+# sends both; ENFORCEMENT_TRANSPORT (default http) can publish the decision
+# as catalyst.entitlement.decision.v1 instead. No chart template changed.
+appVersion: 0.1.74
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`
