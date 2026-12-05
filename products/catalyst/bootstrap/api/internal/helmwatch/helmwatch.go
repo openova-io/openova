@@ -118,7 +118,7 @@ const MinComponentCount = 1
 // DefaultMinBootstrapKitHRs — defensive floor on the count of bp-*
 // HelmReleases that must have appeared in the informer cache before
 // the terminate-on-all-done check fires. The load-bearing gate is
-// the informer's HasSynced signal (set after WaitForCacheSync
+// the handler registration's HasSynced signal (set after WaitForCacheSync
 // returns) — this count is a defence-in-depth guard against the
 // edge case where HasSynced returns true with a completely empty
 // cache (the bootstrap-kit Kustomization on the new cluster never
@@ -1137,7 +1137,11 @@ func (w *Watcher) Watch(ctx context.Context) (map[string]string, error) {
 			// in its overall percentage.
 		},
 	}
-	if _, err := informer.AddEventHandler(handler); err != nil {
+	// Keep the registration: its HasSynced, not the informer's, says
+	// that the handler has been called for every item of the first List
+	// (see the wait below).
+	registration, err := informer.AddEventHandler(handler)
+	if err != nil {
 		return nil, fmt.Errorf("helmwatch: register event handler: %w", err)
 	}
 
@@ -1164,7 +1168,15 @@ func (w *Watcher) Watch(ctx context.Context) (map[string]string, error) {
 	// resource type — we have one (HelmRelease) so it's a single
 	// goroutine that reads from the apiserver Watch endpoint.
 	factory.Start(watchCtx.Done())
-	if !cache.WaitForCacheSync(watchCtx.Done(), informer.HasSynced) {
+	// Wait on the REGISTRATION's HasSynced. The informer's HasSynced
+	// turns true once its store holds the first List; the handler is
+	// called later, on its own goroutine, so at that moment w.states and
+	// w.observed may hold only part of the kit, and the judgement below
+	// (every observed release terminal → Ready) would be made from a
+	// partial view. The registration's HasSynced is true only when the
+	// informer has synced AND the handler has returned for every item of
+	// the first List, so it already includes the informer's signal.
+	if !cache.WaitForCacheSync(watchCtx.Done(), registration.HasSynced) {
 		// Sync failed — usually because watchCtx already cancelled
 		// (timeout or caller). We still emit a final state event for
 		// every observed component so the SSE consumer can render the
@@ -2238,8 +2250,9 @@ func (w *Watcher) maybeEmitReadyTransition() {
 // allObservedTerminal returns true when ALL of the following hold:
 //
 //   - synced is true (the dynamic informer's initial List has
-//     completed — every HelmRelease that exists at watch-start time
-//     is now in the cache, AND
+//     completed AND the event handler has been called for each of its
+//     items — every HelmRelease that exists at watch-start time is now
+//     in w.states/w.observed, not only in the cache), AND
 //   - Watcher.firstSeenAt is non-zero (at least one bp-* HelmRelease
 //     has been observed in the informer cache), AND
 //   - len(observed) ≥ minBootstrapKitHRs (defensive floor — a sane

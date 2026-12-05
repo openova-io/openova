@@ -309,7 +309,7 @@ func TestTransition_DefaultFloorAllowsRealisticConvergence(t *testing.T) {
 	rec := &recorder{}
 	cfg := Config{
 		KubeconfigYAML: "fake",
-		WatchTimeout:   2 * time.Second,
+		WatchTimeout:   10 * time.Second,
 		DynamicFactory: fakeFactory(client),
 		Resync:         0,
 		// Production default is 1 — the chart has been updated to
@@ -328,8 +328,9 @@ func TestTransition_DefaultFloorAllowsRealisticConvergence(t *testing.T) {
 		t.Fatalf("Watch: %v", err)
 	}
 
-	if elapsed > 1*time.Second {
-		t.Errorf("watch took %v — expected <1s for synced + all-Ready close on a realistic %d-HR kit", elapsed, realisticKitSize)
+	// Half the WatchTimeout, not 1s: the watcher now waits for its handler, which on a starved runner took up to 2.3s for 37 releases.
+	if elapsed >= cfg.WatchTimeout/2 {
+		t.Errorf("watch took %v — expected < %v (WatchTimeout/2): on a realistic %d-HR kit it must close on the Ready judgement (synced + every release Ready), not on the WatchTimeout", elapsed, cfg.WatchTimeout/2, realisticKitSize)
 	}
 	if w.Outcome() != OutcomeReady {
 		t.Errorf("Outcome = %q, want %q", w.Outcome(), OutcomeReady)
@@ -340,6 +341,74 @@ func TestTransition_DefaultFloorAllowsRealisticConvergence(t *testing.T) {
 	terminal := readyTransitionEvents(rec.snapshot())
 	if got := len(terminal); got != 1 {
 		t.Errorf("expected 1 ready-transition event for the %d-HR convergence, got %d", realisticKitSize, got)
+	}
+}
+
+// TestTransition_JudgesOnlyAfterHandlerSawWholeFirstList proves the
+// watcher makes its first Ready judgement only after its event handler
+// has been called for EVERY item of the informer's first List, not
+// when the informer's store holds that List.
+//
+// The handler calls the Emit callback synchronously for each first
+// observation; in production that callback does real work (it records
+// the event on the deployment), so the handler runs behind the store.
+// Here the callback sleeps per component event, so the handler needs
+// ~37 × 10ms after the store has synced — several polls of
+// cache.WaitForCacheSync (100ms). Waiting on the informer's HasSynced
+// returned at the first such poll with only part of the kit observed,
+// every part Ready, and concluded OutcomeReady over that part (the
+// flake `ComponentStates length = 29, want 37` of
+// TestTransition_DefaultFloorAllowsRealisticConvergence on a loaded CI
+// runner). Waiting on the handler registration's HasSynced returns only
+// after the handler has seen all 37.
+func TestTransition_JudgesOnlyAfterHandlerSawWholeFirstList(t *testing.T) {
+	scheme := newFakeScheme()
+	const kitSize = 37
+	releases := make([]runtime.Object, 0, kitSize)
+	for i := 0; i < kitSize; i++ {
+		name := "bp-comp-" + string(rune('a'+(i/26))) + string(rune('a'+(i%26)))
+		releases = append(releases, makeReadyHRForTransition(name))
+	}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme,
+		map[schema.GroupVersionResource]string{HelmReleaseGVR: "HelmReleaseList"},
+		releases...,
+	)
+
+	rec := &recorder{}
+	slowEmit := func(ev provisioner.Event) {
+		if ev.Component != "" {
+			time.Sleep(10 * time.Millisecond)
+		}
+		rec.emit(ev)
+	}
+	cfg := Config{
+		KubeconfigYAML:     "fake",
+		WatchTimeout:       10 * time.Second,
+		DynamicFactory:     fakeFactory(client),
+		Resync:             0,
+		MinBootstrapKitHRs: 1,
+	}
+	w, err := NewWatcher(cfg, slowEmit)
+	if err != nil {
+		t.Fatalf("NewWatcher: %v", err)
+	}
+
+	final, err := w.Watch(context.Background())
+	if err != nil {
+		t.Fatalf("Watch: %v", err)
+	}
+	if got := len(final); got != kitSize {
+		t.Errorf("ComponentStates length = %d, want %d: the Ready judgement was made before the handler saw the whole first List", got, kitSize)
+	}
+	if w.Outcome() != OutcomeReady {
+		t.Errorf("Outcome = %q, want %q", w.Outcome(), OutcomeReady)
+	}
+	terminal := readyTransitionEvents(rec.snapshot())
+	if len(terminal) != 1 {
+		t.Fatalf("expected 1 ready-transition event, got %d", len(terminal))
+	}
+	if want := "All 37 blueprints reconciled."; !strings.Contains(terminal[0].Message, want) {
+		t.Errorf("ready-transition message = %q, want it to contain %q", terminal[0].Message, want)
 	}
 }
 
