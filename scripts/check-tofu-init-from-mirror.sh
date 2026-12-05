@@ -4,7 +4,9 @@
 #
 # The provider pod of provider-opentofu runs `tofu init` for each Workspace with the CLI
 # configuration crossplane-system/opentofu-cli-config. This script shows offline what that
-# configuration does. It cuts the inline module out of the CloudAdoption composition, builds
+# configuration does. It cuts the inline module out of the CloudAdoption composition (as the
+# chart renders it, with its required inputs cloudApi.domain and cloudApi.region given the
+# neutral values example-cloud.test and region-1), builds
 # a stub package of each version the ConfigMap opentofu-providers lists (the command
 # tools/guards/cmd/tofu-providers: stub, then pack), serves them as an OCI registry over TLS
 # on 127.0.0.1 (tofu-providers serve), points the configuration at it (the origin host
@@ -25,7 +27,7 @@
 # The lint refuses a configuration without an oci_mirror block, or with a direct,
 # network_mirror, filesystem_mirror or dev_overrides block.
 #
-# Tools: go (builds tools/guards/cmd/tofu-providers), yq, and a linux/amd64 host. OpenTofu
+# Tools: go (builds tools/guards/cmd/tofu-providers), helm, yq, and a linux/amd64 host. OpenTofu
 # is TOFU when it is set (1.10 or later: the first release that reads an OCI provider
 # mirror), else release 1.10.8, the one the image of provider-opentofu v1.1.11 installs,
 # fetched once with curl into TOFU_CACHE (default: the folder check-tofu-init-from-mirror
@@ -40,7 +42,8 @@ ME=check-tofu-init-from-mirror
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KIT_CONFIG=clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml
 LIST=clusters/_template/infrastructure/providers/base/opentofu-providers.yaml
-COMPOSITION=platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml
+CHART=platform/crossplane-claims/chart
+COMPOSITION=$CHART/templates/compositions/cloudadoption.yaml
 TOFU_RELEASE=1.10.8
 TOFU_SHA256=b330c2f41e416403817b34e611b8ea6622c77d918c2478de3aa060353288530e
 CLOSED=127.0.0.1:9
@@ -119,6 +122,7 @@ lint() {
 setup() {
   local line src ver dig ns ty zip n
   need go
+  need helm
   need yq
   tofu_bin
   mkdir -p "$WORK/home" "$WORK/zips"
@@ -138,13 +142,16 @@ setup() {
     "$BIN" pack -out "$WORK/layout/$ns/$ty" -version "$ver" "$zip" > /dev/null || die "pack $src $ver failed"
   done < "$WORK/list"
   [ "${#SOURCES[@]}" -gt 0 ] || die "$LIST lists no package"
-  n="$(grep -c -E '^ *module: [|]' "$ROOT/$COMPOSITION")" || true
+  bash "$ROOT/scripts/helm-dep.sh" build "$ROOT/$CHART" > /dev/null || die "cannot build the dependencies of $CHART"
+  helm template mirror-check "$ROOT/$CHART" --show-only "${COMPOSITION#"$CHART"/}" --set cloudApi.domain=example-cloud.test \
+    --set cloudApi.region=region-1 > "$WORK/composition.yaml" 2> /dev/null || die "cannot render $COMPOSITION"
+  n="$(grep -c -E '^ *module: [|]' "$WORK/composition.yaml")" || true
   [ "$n" = 1 ] || die "$COMPOSITION holds $n inline modules, not 1"
   mkdir -p "$WORK/module"
   awk '!f && /^ *module: [|]/ { k = match($0, /[^ ]/); f = 1; next }
        f { if ($0 ~ /[^ ]/) { i = match($0, /[^ ]/); if (i <= k) exit; if (m == 0 || i < m) m = i }
            l[++n] = $0 }
-       END { for (j = 1; j <= n; j++) print substr(l[j], m) }' "$ROOT/$COMPOSITION" > "$WORK/module/main.tf"
+       END { for (j = 1; j <= n; j++) print substr(l[j], m) }' "$WORK/composition.yaml" > "$WORK/module/main.tf"
   grep -q -E '^ *required_providers' "$WORK/module/main.tf" || die "the inline module of $COMPOSITION has no required_providers block"
 }
 
@@ -197,9 +204,11 @@ init() {
   dir="$(mktemp -d "$WORK/run.XXXX")"
   cp "$WORK/module/main.tf" "$dir/main.tf"
   INIT_DIR="$dir"
+  # TOFU_CLI_PATH is kept when set: the tofu that opentofu/setup-opentofu installs is a wrapper
+  # that runs $TOFU_CLI_PATH/tofu-bin, and without it the wrapper runs /tofu-bin and fails.
   env -i PATH="$PATH" HOME="$WORK/home" TF_CLI_CONFIG_FILE="$1" SSL_CERT_FILE="$CA" \
     HTTPS_PROXY="http://$CLOSED" HTTP_PROXY="http://$CLOSED" https_proxy="http://$CLOSED" http_proxy="http://$CLOSED" \
-    NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 \
+    NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 ${TOFU_CLI_PATH:+TOFU_CLI_PATH="$TOFU_CLI_PATH"} \
     "$TOFU_BIN" -chdir="$dir" init -input=false -no-color -backend=false > "$2" 2>&1
 }
 

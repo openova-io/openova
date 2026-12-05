@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # reclaim-obs-orphans.sh — version-aware reclaim of orphaned catalyst-hw* OBS
-# buckets on kom4dc (private HCS). Refs #5078.
+# buckets on a private HCS installation. Refs #5078.
 #
 # WHY: the wipe's tofu-destroy deliberately does NOT force_destroy the Velero
 # archive bucket (it holds the backup archive — see the design note at
 # infra/providers/hetzner/main.tf), so every wiped env leaves an orphan
-# bucket; kom4dc caps 100 buckets/project → fresh fires die at Phase-0 with
+# bucket; the cloud caps 100 buckets/project → fresh fires die at Phase-0 with
 # `Code=TooManyBuckets` (hw252, dep 281715eb, at 100/100 with 80 orphans).
 # `aws s3 rb --force` is NOT enough: it does not remove object VERSIONS +
 # DELETE-MARKERS (live finding on #5078: 11 of 80 orphans survived it). This
@@ -29,7 +29,9 @@
 #               one environment at a time (founder 2026-07-15, #5111) means
 #               the live env changes every cycle — a baked-in stem (the old
 #               hw240 hard-code) goes stale and protects a dead env's buckets.
-#   HW_TFVARS   tofu.auto.tfvars.json carrying Huawei AK/SK (+ region).
+#   HW_TFVARS   tofu.auto.tfvars.json carrying Huawei AK/SK and the cloud API:
+#               cloud_api_domain and regions[0].cloud_region, required, no default
+#               (scripts/cloud-api-inputs.sh).
 #
 # SCOPE GUARD: only buckets matching ^catalyst-hw are EVER candidates; every
 # other bucket (velero mothership archives, foreign buckets, …) is ignored
@@ -38,7 +40,7 @@
 # Auth: OBS is S3-plane — OBS SigV2 (`Authorization: OBS <ak>:<base64(
 # hmac-sha1(sk, StringToSign))>`), NOT the SDK-HMAC-SHA256 used by EVS/VPC/ECS.
 # Same idiom as prov-preflight.sh check 3e. Endpoint is private HCS
-# (obs.<region>.kom4dc.nationalcloud.om, private CA → TLS verify disabled) —
+# (obs.<cloud region>.<cloud API domain>, private CA → TLS verify disabled) —
 # reachable from the mothership, not from dev sandboxes.
 set -euo pipefail
 
@@ -63,8 +65,10 @@ if [ -z "${PROTECT:-}" ]; then
   exit 2
 fi
 PROTECT_UNION="${PROTECT}"
+. "$(dirname "$0")/cloud-api-inputs.sh"
+cloud_api_inputs "$HW_TFVARS" || { echo "${CLOUD_API_REFUSAL}; refusing to run" >&2; exit 2; }
 
-DRY_RUN="$DRY_RUN" PROTECT_UNION="$PROTECT_UNION" python3 - "$HW_TFVARS" <<'PY'
+DRY_RUN="$DRY_RUN" PROTECT_UNION="$PROTECT_UNION" python3 - "$HW_TFVARS" "obs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY'
 import sys, os, re, json, ssl, hmac, base64, hashlib, socket
 import urllib.request, urllib.error, urllib.parse
 import xml.etree.ElementTree as ET
@@ -73,10 +77,9 @@ from email.utils import formatdate
 t = json.load(open(sys.argv[1]))
 AK = t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak')
 SK = t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
-REGION = t.get('huawei_region') or 'me-east-215'
 if not AK or not SK:
     print("no Huawei AK/SK in tfvars — refusing to continue", file=sys.stderr); sys.exit(2)
-ENDPOINT = f"obs.{REGION}.kom4dc.nationalcloud.om"
+ENDPOINT = sys.argv[2]
 DRY = os.environ.get("DRY_RUN") == "1"
 PROT = [p for p in re.split(r'[,\s]+', os.environ.get("PROTECT_UNION", "")) if p]
 STUB = os.environ.get("OBS_STUB_DIR")  # test hook (#5078): canned XML dir, no network, deletes → deletes.log

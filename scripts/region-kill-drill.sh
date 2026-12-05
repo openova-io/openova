@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ─────────────────────────────────────────────────────────────────────────────
 # region-kill-drill.sh — canonical, reusable Region-Kill (G12 / DoD Pillar-3)
-# DR-failover drill for a live 2-region Huawei kom4dc Sovereign.
+# DR-failover drill for a live 2-region Huawei Sovereign.
 #
 # Mechanics proven on hw256 (2026-07-15) + hw261 (2026-07-16):
 #   batch HARD os-stop ALL region-a ECS via HCS ECS action API → region-a
@@ -16,7 +16,7 @@
 # 🛑 SAFETY (fail-closed, layered):
 #   * DRY-RUN by default. The destructive os-stop fires ONLY with --arm.
 #   * The kill set is RESTRICTED to ECS whose name contains the region-a token
-#     (default `-me-east-215-a-`). Servers without it are NEVER touched.
+#     REGION_A_TOKEN (required, no default). Servers without it are NEVER touched.
 #   * The bastion is hard-excluded by name-prefix `bastion`, by EIP
 #     212.72.24.20, AND by explicit id-prefix guard. NEVER stopped. (founder:
 #     bastion-openova is the ONE protected Huawei resource.)
@@ -31,29 +31,39 @@
 #
 # Env:
 #   KUBECONFIG   — the Sovereign kubeconfig (region-a control-plane).
-#   HW_TFVARS    — tfvars json with huawei_access_key/secret_key/project_id/region.
-#   REGION_A_TOKEN (default "-me-east-215-a-") — substring identifying region-a ECS.
+#   HW_TFVARS    — tfvars json with huawei_access_key/secret_key/project_id and the
+#                  cloud API: cloud_api_domain and regions[0].cloud_region, required,
+#                  no default (scripts/cloud-api-inputs.sh). The ECS API is called at
+#                  ecs.<cloud region>.<cloud API domain>.
+#   REGION_A_TOKEN (required, no default) — substring identifying region-a ECS:
+#                  -<Catalyst region code of region a>-, lowercase letters, digits
+#                  and hyphens, starting and ending with a hyphen.
 # ─────────────────────────────────────────────────────────────────────────────
 set -uo pipefail
 
 HW_TFVARS="${HW_TFVARS:-/tmp/preflight-tfvars.json}"
-REGION_A_TOKEN="${REGION_A_TOKEN:--me-east-215-a-}"
 BASTION_EIP="212.72.24.20"
 CMD="${1:-discover}"; ARM=""; [ "${2:-}" = "--arm" ] && ARM="1"
 K(){ timeout 25 kubectl --request-timeout=20s "$@"; }
 
 [ -f "$HW_TFVARS" ] || { echo "!! HW_TFVARS not found: $HW_TFVARS"; exit 2; }
+. "$(dirname "$0")/cloud-api-inputs.sh"
+cloud_api_inputs "$HW_TFVARS" || { echo "!! ${CLOUD_API_REFUSAL}"; exit 2; }
+case "${REGION_A_TOKEN:-}" in
+  "") echo "!! REGION_A_TOKEN is not set: the substring -<region code>- that names the servers of region a is required and has no default"; exit 2 ;;
+  *[!abcdefghijklmnopqrstuvwxyz0123456789-]* | [!-]* | *[!-] | - | *--*) echo "!! REGION_A_TOKEN '${REGION_A_TOKEN}' is not -<region code>- (lowercase letters, digits and hyphens between a leading and a trailing hyphen)"; exit 2 ;;
+esac
 
 # discover_region_a — print JSON array [{id,name,status}] of region-a ECS,
 # with the bastion + non-region-a servers filtered OUT. Fails closed.
 discover_region_a() {
-  python3 - "$HW_TFVARS" "$REGION_A_TOKEN" "$BASTION_EIP" <<'PY'
+  python3 - "$HW_TFVARS" "$REGION_A_TOKEN" "$BASTION_EIP" "ecs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY'
 import sys,json,hashlib,hmac,datetime,ssl,urllib.request
-tf=json.load(open(sys.argv[1])); tok=sys.argv[2]; beip=sys.argv[3]
+tf=json.load(open(sys.argv[1])); tok=sys.argv[2]; beip=sys.argv[3]; host=sys.argv[4]
 ak=tf.get("huawei_access_key") or tf.get("huawei_ak")
 sk=tf.get("huawei_secret_key") or tf.get("huawei_sk")
-proj=tf.get("huawei_project_id"); region=tf.get("huawei_region")
-host=f"ecs.{region}.kom4dc.nationalcloud.om"; uri=f"/v1/{proj}/cloudservers/detail"
+proj=tf.get("huawei_project_id")
+uri=f"/v1/{proj}/cloudservers/detail"
 now=datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
 sh="host;x-sdk-date"; ch=f"host:{host}\nx-sdk-date:{now}\n"
 cr=f"GET\n{uri}/\n\n{ch}\n{sh}\n"+hashlib.sha256(b'').hexdigest()
@@ -80,13 +90,13 @@ PY
 
 # ecs_action <json-action-body> — POST signed action to the ECS action API.
 ecs_action() {
-  python3 - "$HW_TFVARS" "$1" <<'PY'
+  python3 - "$HW_TFVARS" "$1" "ecs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY'
 import sys,json,hashlib,hmac,datetime,ssl,urllib.request
-tf=json.load(open(sys.argv[1])); body=sys.argv[2].encode()
+tf=json.load(open(sys.argv[1])); body=sys.argv[2].encode(); host=sys.argv[3]
 ak=tf.get("huawei_access_key") or tf.get("huawei_ak")
 sk=tf.get("huawei_secret_key") or tf.get("huawei_sk")
-proj=tf.get("huawei_project_id"); region=tf.get("huawei_region")
-host=f"ecs.{region}.kom4dc.nationalcloud.om"; uri=f"/v1/{proj}/cloudservers/action"
+proj=tf.get("huawei_project_id")
+uri=f"/v1/{proj}/cloudservers/action"
 now=datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
 sh="content-type;host;x-sdk-date"; ch=f"content-type:application/json\nhost:{host}\nx-sdk-date:{now}\n"
 cr=f"POST\n{uri}/\n\n{ch}\n{sh}\n"+hashlib.sha256(body).hexdigest()

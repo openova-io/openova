@@ -97,3 +97,13 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  # The cloud API of the installation for the adoption Composition: the
+  # Sovereign's variables CLOUD_API_DOMAIN and CLOUD_REGION, written by the
+  # cloud's substitutes from the installation document. No default: a
+  # Sovereign whose variables hold neither (a hetzner one, or a huawei one born
+  # before the substitutes carried them) renders a Composition that refuses
+  # the adoption of a huawei resource with a sentence that names them.
+  values:
+    cloudApi:
+      domain: "${CLOUD_API_DOMAIN}"
+      region: "${CLOUD_REGION}"
