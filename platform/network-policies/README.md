@@ -45,7 +45,8 @@ Kit slot 26 enforces `machine-ops` and ring 1, observability and scanners:
 `loki`, `mimir`, `tempo`, `opentelemetry`, `grafana`, `reloader`, `vpa`,
 `trivy-system`, `falco` and `sigstore-system`; and ring 2, platform services:
 `harbor`, `gitea`, `nats-system`, `valkey`, `seaweedfs`, `dragonfly`, `newapi`,
-`vllm`, `guacamole`, `chargeback`, `velero` and `powerdns-admin`. Their allow
+`vllm`, `guacamole`, `chargeback`, `velero`, `powerdns-admin` and
+`model-serving` (the servers of `bp-bge` and `bp-speech`). Their allow
 files are written from the charts and from the steps of the self-sovereign
 cutover (`platform/self-sovereign-cutover`), which re-point the registry, the
 Git source and the mirrors after the install: an allow file admits a

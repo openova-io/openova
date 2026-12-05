@@ -105,7 +105,8 @@ spec:
   # Ring 2, platform services (NET-163): harbor, gitea, nats-system, valkey,
   # seaweedfs, dragonfly, newapi, vllm, guacamole, chargeback, velero and
   # powerdns-admin; the eight of them that bp-plane-isolation held leave it in
-  # the same change.
+  # the same change. model-serving joins ring 2 (PRD-212): the servers of
+  # bp-bge and bp-speech, which only the meter of model-gateway calls.
   # registryHost is this region's registry, LOCAL_REGISTRY_HOST of contract C5,
   # with the default of the scanner of slot 30: the allow files of machine-ops
   # and trivy-system let their Jobs fetch the vulnerability database there.
@@ -164,6 +165,7 @@ spec:
       - chargeback
       - velero
       - powerdns-admin
+      - model-serving
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
     sovereignFQDN: ${SOVEREIGN_FQDN}
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"

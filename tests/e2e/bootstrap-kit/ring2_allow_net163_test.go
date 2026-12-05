@@ -1,8 +1,9 @@
 package bootstrapkit
 
 // NET-163: ring 2 of default deny, platform services. Kit slot 26
-// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the twelve
-// namespaces of the ring into enforcedNamespaces of bp-network-policies, and
+// (clusters/_template/bootstrap-kit/26-network-policies.yaml) puts the thirteen
+// namespaces of the ring (model-serving joined with PRD-212) into
+// enforcedNamespaces of bp-network-policies, and
 // each gets its rules from its allow file
 // (platform/network-policies/chart/templates/allow/<namespace>.yaml). Eight of
 // them (gitea, harbor, guacamole, newapi, nats-system, valkey, seaweedfs, vllm)
@@ -15,7 +16,7 @@ package bootstrapkit
 // the slot reads from the Secret object-storage, and holds:
 //
 //  1. the slot reads objectStorageEndpoint with an optional valuesFrom of the
-//     key s3-endpoint of that Secret, the twelve namespaces are enforced, each
+//     key s3-endpoint of that Secret, the thirteen namespaces are enforced, each
 //     with one allow object, and none of them is still a component of
 //     bp-plane-isolation;
 //  2. every edge of n163Edges is admitted on its port by the egress of its
@@ -33,8 +34,8 @@ package bootstrapkit
 //     (also one written without a scheme), a /32 of an IPv4 address, a /128 of
 //     an IPv6 address and nothing of a cluster-internal name;
 //  5. the dial table holds, for each namespace of the ring, a row that expects
-//     allow and a row that expects deny (vllm a deny row only: it renders no
-//     Service while it is off), and the named rows of the ring; each namespace
+//     allow and a row that expects deny (vllm and model-serving a deny row
+//     only: they render no Service while off), and the named rows of the ring; each namespace
 //     of rings 1 and 2 has a deny row that only its own allow object can drop
 //     (a dial of the namespace default to it, or a dial out of it to a
 //     destination that admits every source, n163OpenTargets), so the row
@@ -50,7 +51,13 @@ package bootstrapkit
 //     follower region, the download of skopeo that the prewarm makes, the
 //     pull-through upstreams, of which there must be one at least) are
 //     admitted on both sides under default deny, so a step that moves an
-//     endpoint fails here.
+//     endpoint fails here;
+//  7. read from the source, each task back end of the model gateway
+//     (platform/model-gateway/chart/values.yaml) names a Service of
+//     model-serving on a port the server of bp-bge or bp-speech listens on, and
+//     allow-model-serving admits exactly: the meter's pods, by their label, on
+//     the ports the gateway dials; the kubelet on the ports the servers listen
+//     on; its own namespace. It sends nothing else out (DNS is the baseline's).
 
 import (
 	"encoding/json"
@@ -66,7 +73,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var n163Ring2 = []string{"harbor", "gitea", "nats-system", "valkey", "seaweedfs", "dragonfly", "newapi", "vllm", "guacamole", "chargeback", "velero", "powerdns-admin"}
+var n163Ring2 = []string{"harbor", "gitea", "nats-system", "valkey", "seaweedfs", "dragonfly", "newapi", "vllm", "guacamole", "chargeback", "velero", "powerdns-admin", "model-serving"}
 
 // n163ObjectStore is the object storage endpoint the test gives in place of
 // the Secret object-storage.
@@ -702,7 +709,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		if !rows[ns]["deny"] {
 			t.Errorf("the dial table has no deny row for namespace %s of ring 2", ns)
 		}
-		if ns != "vllm" && !rows[ns]["allow"] {
+		if ns != "vllm" && ns != "model-serving" && !rows[ns]["allow"] {
 			t.Errorf("the dial table has no allow row for namespace %s of ring 2", ns)
 		}
 	}
@@ -767,6 +774,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		"registry-prewarm-to-gateway": "harbor kube-system/cilium-gateway-cilium-gateway:443 allow",
 		"flux-to-git":                 "flux-system gitea/gitea-http:3000 allow",
 		"vllm-to-api":                 "vllm default/kubernetes:443 deny",
+		"model-serving-to-api":        "model-serving default/kubernetes:443 deny",
 		"reloader-to-gateway":         "reloader kube-system/cilium-gateway-cilium-gateway:443 deny",
 	} {
 		if named[name] != want {
@@ -851,4 +859,71 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 	for _, ent := range []string{"entity:ingress", "entity:host", "entity:remote-node"} {
 		admits("registry-pivot, helmrepository-patches, catalyst-api-env-patch", ent, harborNS, harborPort)
 	}
+
+	// 7. model-serving from the source: the gateway's task back ends (dialed by
+	// the meter's proxy, core/services/model-meter/meter/meter.go) and the
+	// servers' listen ports decide what allow-model-serving admits, and nothing else.
+	t.Run("model-serving", func(t *testing.T) {
+		var gw struct {
+			Backends map[string]struct {
+				URL string `yaml:"url"`
+			} `yaml:"backends"`
+		}
+		if err := yaml.Unmarshal([]byte(n164Read(t, root, "platform", "model-gateway", "chart", "values.yaml")), &gw); err != nil {
+			t.Fatal(err)
+		}
+		listens, dialed := map[string]bool{}, map[string]bool{}
+		for _, chart := range []string{"bge", "speech"} {
+			var v struct {
+				Port int `yaml:"port"`
+			}
+			if err := yaml.Unmarshal([]byte(n164Read(t, root, "platform", chart, "chart", "values.yaml")), &v); err != nil || v.Port == 0 {
+				t.Fatalf("platform/%s/chart/values.yaml names no port (%v)", chart, err)
+			}
+			listens[strconv.Itoa(v.Port)] = true
+		}
+		for _, key := range []string{"embedding", "rerank", "transcription"} {
+			_, ns, port := n163Host(t, gw.Backends[key].URL)
+			if dialed[strconv.Itoa(port)] = true; ns != "model-serving" || !listens[strconv.Itoa(port)] {
+				t.Errorf("the gateway's back end %s is %s; want a Service of model-serving on a port bp-bge or bp-speech listens on", key, gw.Backends[key].URL)
+			}
+		}
+		ms := allow["model-serving"]
+		for port := range dialed {
+			p, _ := strconv.Atoi(port)
+			if !n163LabelAdmits(ms.Spec.Ingress, p, "model-gateway", map[string]string{"app.kubernetes.io/name": "model-meter"}) {
+				t.Errorf("the ingress of allow-model-serving does not admit the meter's pods (app.kubernetes.io/name model-meter) on %s", port)
+			}
+		}
+		for port := range listens {
+			p, _ := strconv.Atoi(port)
+			if !n162Admits(ms.Spec.Ingress, true, "entity:host", p, false, "") {
+				t.Errorf("the ingress of allow-model-serving does not admit the kubelet's probes (the entity host) on %s", port)
+			}
+		}
+		own := map[string]string{"ingress": "fromEndpoints", "egress": "toEndpoints"}
+		for _, dir := range []string{"ingress", "egress"} {
+			known := map[string]map[string]bool{`{"` + own[dir] + `":[{"matchLabels":{"io.kubernetes.pod.namespace":"model-serving"}}]}`: nil}
+			if dir == "ingress" {
+				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed
+				known[`{"fromEntities":["host"]}`] = listens
+			}
+			for _, r := range n163Rules(raw["model-serving"], dir) {
+				peers := map[string]any{}
+				for k, v := range r {
+					if k != "toPorts" {
+						peers[k] = v
+					}
+				}
+				pj, _ := json.Marshal(peers)
+				ports, ok := known[string(pj)]
+				for _, port := range n163Ports(r) {
+					ok = ok && ports[port]
+				}
+				if !ok {
+					t.Errorf("allow-model-serving holds the %s rule %s on %v: it admits the meter on the ports the gateway dials, the kubelet on the ports the servers listen on and its own namespace, nothing else", dir, pj, n163Ports(r))
+				}
+			}
+		}
+	})
 }
