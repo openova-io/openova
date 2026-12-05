@@ -28,6 +28,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natspub"
@@ -35,6 +36,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	// Side-effect import: registers every CloudProvider adapter
 	// (hetzner, huawei) against internal/providers/registry at
@@ -1114,7 +1116,15 @@ func publishHandoverPubkey(ctx context.Context, log *slog.Logger, pubJWK []byte)
 func configureProcess(log *slog.Logger) {
 	provisioner.RegisterFlags(flag.CommandLine)
 	flag.Parse()
+	wireInstallations()
 	disableWatchListClient(log)
+}
+
+// wireInstallations makes the engine read the installation documents of the
+// parent through the reader of the providers routes (CLD-162): by name for the
+// effective profile, as a list for a deployment whose record names none.
+func wireInstallations() {
+	provisioner.WireInstallations(providersapi.FromCluster(jobauth.InCluster))
 }
 
 // disableWatchListClient turns OFF the client-go WatchListClient feature gate

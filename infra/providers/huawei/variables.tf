@@ -55,16 +55,16 @@ variable "regions" {
     primary (runs Catalyst control plane + first CNPG cluster); indexes
     1..N = secondaries (carry vClusters + CNPG ReplicaCluster mirrors).
 
-    `code` is the operator-supplied fake-region tag (e.g. `me-east-215-a`,
-    `me-east-215-b`). HCS exposes one physical region (me-east-215) so
+    `code` is the operator-supplied fake-region tag (e.g. `region-a`,
+    `region-b`). HCS exposes one physical region so
     fake-regions are VPC-isolated overlays within the same physical
     region — the Sovereign multi-region DR contract is still satisfied
     because inter-region traffic flows over DMZ-WG on public EIPs.
 
     `cloud_region` is the cloud's own region identifier, the same in
     every entry: it is the region of the provider and of every service
-    endpoint. `availability_zone` is the region's zone; empty means the
-    value of var.huawei_az.
+    endpoint. `availability_zone` is the region's zone, the default zone of
+    the region in the installation document (CLD-162); it is required.
 
     `control_plane_size` defaults at the Go provisioner layer to
     `s7n.large.4` (2 vCPU / 8 GB) and `worker_size` to `m7n.xlarge.8`
@@ -93,6 +93,11 @@ variable "regions" {
   validation {
     condition     = length(distinct([for r in var.regions : r.cloud_region])) == 1
     error_message = "Every regions[].cloud_region must be the same: this cloud cannot span cloud regions."
+  }
+  # CLD-162: the zone comes from the installation document, never a default.
+  validation {
+    condition     = alltrue([for r in var.regions : trimspace(r.availability_zone) != ""])
+    error_message = "Every regions[].availability_zone must be set: the zone is the region's default zone in the installation document, and this module has no default of its own."
   }
 }
 
@@ -139,75 +144,102 @@ variable "huawei_project_id" {
   description = "Huawei project ID (region-scoped). Operator-supplied at wizard StepCredentials; NOT a module default."
 }
 
-variable "huawei_az" {
+# ── Installation values (CLD-162) ────────────────────────────────────────
+#
+# The values of one installation of this cloud come from its installation
+# document (the effective cloud profile), which catalyst-api writes into
+# tofu.auto.tfvars.json. None has a value of its own here: `default = null`
+# only marks an absent value, which the variable's validation refuses at plan
+# time with a sentence; it is never replaced by another default further down
+# (tests/installation.tftest.hcl holds the table).
+
+variable "cloud_api_domain" {
   type        = string
-  description = "Availability zone of a region whose regions[].availability_zone is empty. HCS region me-east-215 exposes only `me-east-215a` (single-AZ); fake-regions overlay via VPC isolation."
-  default     = "me-east-215a"
+  description = "The cloud's API domain (spec.api.domain of the installation document): every service endpoint is https://<service>.<cloud region>.<this domain>."
+  default     = null
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", var.cloud_api_domain))
+    error_message = "cloud_api_domain must be the cloud's API domain from the installation document (spec.api.domain), a DNS name such as cloud.example.test; it has no default."
+  }
 }
 
-variable "huawei_insecure" {
-  type        = bool
-  description = "When true, skip TLS verify against the HCS endpoint (the on-prem HCS CA is not in the standard trust store). Public Huawei Cloud sets this false."
-  default     = true
+variable "cloud_auth_url" {
+  type        = string
+  description = "The identity address (spec.api.authURL of the installation document). Empty: https://iam.<cloud region>.<cloud_api_domain>/v3."
+  default     = null
+  validation {
+    condition     = try(var.cloud_auth_url == "", false) || can(regex("^https://[^\\s/]+(/\\S*)?$", var.cloud_auth_url))
+    error_message = "cloud_auth_url must be empty (derived from cloud_api_domain) or an https:// address from the installation document (spec.api.authURL)."
+  }
+}
+
+variable "cloud_api_insecure_tls" {
+  type        = string
+  description = "\"true\": TLS is not verified against the cloud's endpoints (spec.api.insecureTLS of the installation document: an on-premises CA outside the standard trust store); \"false\": it is. A string, as the other switches of this module, so that the deployment's variables file passes it on as text."
+  default     = null
+  validation {
+    condition     = try(contains(["true", "false"], var.cloud_api_insecure_tls), false)
+    error_message = "cloud_api_insecure_tls must be the installation document's spec.api.insecureTLS, \"true\" or \"false\"; it has no default."
+  }
+}
+
+variable "cloud_installation" {
+  type        = string
+  description = "The name of the installation document (its metadata.name) the installation values come from; the substitute CLOUD_INSTALLATION of the new Sovereign."
+  default     = null
+  validation {
+    condition     = can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", var.cloud_installation))
+    error_message = "cloud_installation must be the metadata.name of the installation document; it has no default."
+  }
+}
+
+variable "registry_mirror_endpoint" {
+  type        = string
+  description = "The registry mirror of the installation (spec.registry.mirrorEndpoint of the installation document), the substitute HARBOR_PROXY_MIRROR_ENDPOINT. Empty: the installation has none."
+  default     = null
+  validation {
+    condition     = try(var.registry_mirror_endpoint == "", false) || can(regex("^https?://[^\\s/]+$", var.registry_mirror_endpoint))
+    error_message = "registry_mirror_endpoint must be empty or an http(s)://host[:port] address from the installation document (spec.registry.mirrorEndpoint)."
+  }
 }
 
 # ── Image + flavors (operator-confirmed live-API values) ─────────────────
 
 variable "image_id" {
   type        = string
-  description = <<-EOT
-    Huawei IMS image ID. Default is the operator-confirmed live
-    `Ubuntu 22.04 server 64bit (40 GB)` image at HCS me-east-215
-    (queried via IMS API 2026-05-22T20:08Z, gold imagetype). Public
-    Huawei Cloud or rotated HCS images override via wizard input.
-
-    catalyst-api writes the resolved value into tofu.auto.tfvars.json
-    at provision time so a stale baked-in default never blocks a fresh
-    image rotation. The default below is the live ID — NOT a placeholder.
-
-    Wave 5.5 (Refs #2140): the prior placeholder
-    `ec509d3b-0000-0000-0000-000000000000` triggered ECS create failure
-    `Ecs.0304 No image found with ID ec509d3b-0000-0000-0000-000000000000`
-    on deployment 0bbf240540c9351b. Real UUID baked here.
-  EOT
-  default     = "ec509d3b-e2c5-40b8-987b-ce9623d67a88"
+  description = "IMS image ID of every node (spec.compute.image of the installation document). Absent, empty or blank: refused (CLD-162)."
+  default     = null
+  validation {
+    condition     = try(trimspace(var.image_id) != "", false)
+    error_message = "image_id must be the image of the installation document (spec.compute.image); it has no default."
+  }
 }
 
 variable "default_control_plane_flavor" {
   type        = string
-  description = <<-EOT
-    Default ECS flavor for control-plane nodes when regions[].control_plane_size
-    is empty. `m7n.large.8` = 2 vCPU / 16 GB.
-
-    Wave 5.146 (hw30 RCA 2026-05-27): changed from `s7n.large.4` (2 vCPU / 8 GB).
-    HCS Kom4DC me-east-215a has `s7n.large.4` pool EXHAUSTED — direct API
-    CreateServer returns `Ecs.0219: No valid host was found`. Same test for
-    `m7n.large.8` returned SUCCESS reaching ACTIVE. m7n.large.8 is a drop-in
-    replacement with same vCPU and 2× RAM.
-
-    Old `Common.0021: CollectInfoTask-fail` errors were just the outer-job
-    wrapper around `Ecs.0219` (no-valid-host). The Wave 5.135-5.145 retry/
-    panic-guard chain (11 waves) was chasing a wrong "scheduler bad-cell
-    affinity" theory — the real bug was flavor-pool exhaustion the whole
-    time.
-
-    Future flavor changes: verify via direct HCS API POST + read sub_jobs[0]
-    .error_code for the actual capacity signal (NOT the Common.0021 wrapper).
-  EOT
-  default     = "m7n.large.8"
+  description = "ECS flavor of the control-plane nodes of a region whose regions[].control_plane_size is empty (spec.compute.defaults.controlPlaneFlavor of the installation document). Absent, empty or blank: refused (CLD-162)."
+  default     = null
+  validation {
+    condition     = try(trimspace(var.default_control_plane_flavor) != "", false)
+    error_message = "default_control_plane_flavor must be the installation document's spec.compute.defaults.controlPlaneFlavor; it has no default."
+  }
 }
 
 variable "default_worker_flavor" {
   type        = string
-  description = "Default ECS flavor for worker nodes when regions[].worker_size is empty. `m7n.xlarge.8` = 4 vCPU / 32 GB."
-  default     = "m7n.xlarge.8"
+  description = "ECS flavor of the worker nodes of a region whose regions[].worker_size is empty (spec.compute.defaults.workerFlavor of the installation document). Absent, empty or blank: refused (CLD-162)."
+  default     = null
+  validation {
+    condition     = try(trimspace(var.default_worker_flavor) != "", false)
+    error_message = "default_worker_flavor must be the installation document's spec.compute.defaults.workerFlavor; it has no default."
+  }
 }
 
 variable "huawei_control_plane_count" {
   type        = number
   description = <<-EOT
     Number of control-plane ECS instances per region. Wave 5.7 (Refs #2140)
-    default is 1, sized for the HCS me-east-215 publicIp quota (10) — the
+    default is 1, sized for an HCS publicIp quota of 10 — the
     earlier Hetzner-style fixed-3 design consumed 6 EIPs for a 2-region
     Tier-B Sovereign and left no headroom for mothership + a second
     Sovereign on the same tenancy (`eip:ListQuotas` confirmed
@@ -720,17 +752,16 @@ variable "provider_api_cidrs" {
     CIDR allow-list for the cutover step-08 deny-egress hold. The hold
     black-holes the mothership but must NOT deny the cloud the Sovereign
     runs ON: the EVS CSI driver dials the provider API to attach volumes
-    for any pod that (re)schedules during the hold. On kom4dc every
-    provider API endpoint (ecs/evs/obs/iam/vpc/elb
-    .me-east-215.kom4dc.nationalcloud.om) resolves into 212.72.2.0/24 —
-    the API /24 ONLY: it excludes the bastion (.24.x) and the
-    GitHub/mothership ranges, which stay denied. Threads through
-    cloudinit-control-plane.tftpl postBuild substitute
+    for any pod that (re)schedules during the hold. The ranges are those
+    of the installation (spec.network.apiCIDRs of the installation
+    document), which catalyst-api writes for every provider (CLD-162);
+    the default is that of module contract version 1, an empty list.
+    Threads through cloudinit-control-plane.tftpl postBuild substitute
     PROVIDER_API_CIDRS_YAML into the 06a bootstrap-kit slot
     (egressTest.allowProviderCIDRs).
   EOT
   type        = list(string)
-  default     = ["212.72.2.0/24"]
+  default     = []
   validation {
     condition     = alltrue([for c in var.provider_api_cidrs : can(cidrhost(c, 0))])
     error_message = "provider_api_cidrs entries must be valid CIDR blocks."

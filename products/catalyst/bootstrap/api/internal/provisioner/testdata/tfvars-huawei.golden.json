@@ -4,11 +4,17 @@
   ],
   "bcp_topology": "active-active",
   "catalyst_api_url": "https://console.parent.example.org/sovereign",
+  "cloud_api_domain": "golden-cloud.example.test",
+  "cloud_api_insecure_tls": "true",
+  "cloud_auth_url": "",
+  "cloud_installation": "golden-installation",
   "cluster_mesh_id": 9,
   "cluster_mesh_name": "hw-mesh",
   "console_isolation_enabled": "true",
   "control_plane_size": "m7n.large.8",
+  "default_control_plane_flavor": "m7n.xlarge.8",
   "default_storage_class": "golden-disks",
+  "default_worker_flavor": "m7n.xlarge.8",
   "deployment_id": "fedcba9876543210",
   "domain_mode": "pool",
   "dynadot_key": "test-dynadot-key",
@@ -25,6 +31,7 @@
   "huawei_project_id": "test-huawei-project",
   "huawei_region": "region-1",
   "huawei_secret_key": "test-huawei-secret-key",
+  "image_id": "00000000-0000-4000-8000-000000000002",
   "kubeconfig_bearer_token": "test-kubeconfig-bearer-token",
   "marketplace_enabled": "true",
   "object_storage_access_key": "test-object-storage-access-key",
@@ -56,6 +63,9 @@
   "pool_domain": "example.com",
   "powerdns_api_key": "test-powerdns-api-key",
   "provider": "huawei",
+  "provider_api_cidrs": [
+    "192.0.2.0/24"
+  ],
   "provisioner_cidrs": [
     "198.51.100.10/32"
   ],
@@ -66,7 +76,7 @@
   "region": "region-1-a",
   "regions": [
     {
-      "availability_zone": "",
+      "availability_zone": "region-1a",
       "cloud_region": "region-1",
       "code": "region-1-a",
       "control_plane_size": "m7n.large.8",
@@ -75,7 +85,7 @@
       "worker_size": "m7n.xlarge.8"
     },
     {
-      "availability_zone": "",
+      "availability_zone": "region-1a",
       "cloud_region": "region-1",
       "code": "region-1-b",
       "control_plane_size": "m7n.large.8",
@@ -84,6 +94,7 @@
       "worker_size": "m7n.xlarge.8"
     }
   ],
+  "registry_mirror_endpoint": "http://192.0.2.10:5000",
   "retry_attempt": 0,
   "sovereign_deployment_id": "fedcba9876543210",
   "sovereign_fqdn": "hw.example.com",

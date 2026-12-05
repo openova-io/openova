@@ -52,7 +52,12 @@ data:
   CILIUM_LB_IPAM_ENABLED: kit-value
   CILIUM_MTU: kit-value
   CILIUM_NATIVE_ROUTING_CIDR: kit-value
+  CLOUD_API_DOMAIN: kit-value
+  CLOUD_API_INSECURE_TLS: kit-value
+  CLOUD_AUTH_URL: kit-value
+  CLOUD_INSTALLATION: kit-value
   CLOUD_OBJECT_CHECKSUM_ALGORITHM: kit-value
+  CLOUD_REGION: kit-value
   CLOUD_STORAGE_DRIVER: kit-value
   CLUSTERMESH_APISERVER_DIAL_PORT: kit-value
   CLUSTER_MESH_ID: kit-value
@@ -64,8 +69,6 @@ data:
   HARBOR_PROXY_MIRROR_ENDPOINT: kit-value
   HCLOUD_HR_SUSPEND: kit-value
   HCLOUD_LB_LOCATION: kit-value
-  HUAWEI_AUTH_URL: kit-value
-  HUAWEI_CLOUD_DOMAIN: kit-value
   HUAWEI_HR_SUSPEND: kit-value
   HUAWEI_VPC_ROUTES_ENABLED: kit-value
   MARKETPLACE_ENABLED: kit-value

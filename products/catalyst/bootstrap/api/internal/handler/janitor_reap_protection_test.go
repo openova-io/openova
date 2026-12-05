@@ -155,8 +155,8 @@ func TestBuildActivePrefixes_MergesExplicitAllowlist(t *testing.T) {
 // TestSweepCredentials_OperatorFilesFallback — #4466 cred-source gap. After the last
 // wipe deletes its own tofu.auto.tfvars.json no record of the provider is
 // left; the sweep must still run under the operator's configuration (the
-// credential files, CLD-106). The region is not defaulted here: the
-// adapter defaults its own.
+// credential files, CLD-106). The region is no default of the handler nor
+// of the adapter: it is the one region of the installation (CLD-162).
 func TestSweepCredentials_OperatorFilesFallback(t *testing.T) {
 	operatorCredentialFiles(t, "huawei", map[string]string{"access_key": "ak-op", "secret_key": "sk-op", "project_id": "proj-op"})
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
@@ -169,8 +169,8 @@ func TestSweepCredentials_OperatorFilesFallback(t *testing.T) {
 	if c["access_key"] != "ak-op" || c["secret_key"] != "sk-op" || c["project_id"] != "proj-op" {
 		t.Fatalf("operator-file creds wrong: %v", c)
 	}
-	if c["region"] != "" {
-		t.Fatalf("the handler defaulted the region to %q; the adapter owns the default", c["region"])
+	if c["region"] != "me-east-215" {
+		t.Fatalf("region = %q; want the one region of the installation document", c["region"])
 	}
 }
 

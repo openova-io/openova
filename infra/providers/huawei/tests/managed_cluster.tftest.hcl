@@ -346,8 +346,8 @@ run "managed_cluster_two_pools" {
     error_message = "kube-proxy iptables, RBAC, and a destroy that removes what the service made"
   }
   assert {
-    condition     = huaweicloud_cce_cluster.managed[0].extend_params[0].cluster_az == "me-east-215a"
-    error_message = "the masters are in the zone of var.huawei_az when the field names none"
+    condition     = huaweicloud_cce_cluster.managed[0].extend_params[0].cluster_az == "cloud-region-1a"
+    error_message = "the masters are in the zone of the primary region when the field names none (CLD-162)"
   }
 
   # MC5: a region of its own; ranges free of every reference region.

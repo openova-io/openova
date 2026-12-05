@@ -8,6 +8,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
 // memberOp records a member create (POST) or delete for assertions.
@@ -130,7 +132,7 @@ func fakeHCSGatewayELB(t *testing.T, ops *[]memberOp, monitorPorts *[]int, lbPut
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	return func() {
 		endpointFor = orig
 		srv.Close()
@@ -155,7 +157,7 @@ func TestReconcileGatewayELBMembers_ConvergesSetAtHostPorts(t *testing.T) {
 	nodes := []string{"10.42.0.10", "10.42.0.11", "10.42.0.12"}
 	p := New()
 	changed, err := p.ReconcileGatewayELBMembers(context.Background(),
-		"ak", "sk", "proj", "me-east-215", "hw9.omani.works",
+		providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}, "hw9.omani.works",
 		nodes, nil, 443, 80, true, nil)
 	if err != nil {
 		t.Fatalf("ReconcileGatewayELBMembers: %v", err)
@@ -289,12 +291,12 @@ func TestReconcileGatewayELBMembers_CrossRegionMembers(t *testing.T) {
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	defer func() { endpointFor = orig }()
 
 	p := New()
 	changed, err := p.ReconcileGatewayELBMembers(context.Background(),
-		"ak", "sk", "proj", "me-east-215", "hw9.omani.works",
+		providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}, "hw9.omani.works",
 		[]string{"10.42.0.10"}, []string{"10.43.0.20", "10.43.0.21"}, 443, 80, true, nil)
 	if err != nil {
 		t.Fatalf("ReconcileGatewayELBMembers: %v", err)
@@ -384,13 +386,13 @@ func TestReconcileGatewayELBMembers_AddsOnlyWhenEnumerationIncomplete(t *testing
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	defer func() { endpointFor = orig }()
 
 	p := New()
 	// Only the primary region was enumerable — sweepStale=false, no peer IPs.
 	changed, err := p.ReconcileGatewayELBMembers(context.Background(),
-		"ak", "sk", "proj", "me-east-215", "hw9.omani.works",
+		providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}, "hw9.omani.works",
 		[]string{"10.42.0.10"}, nil, 443, 80, false, nil)
 	if err != nil {
 		t.Fatalf("ReconcileGatewayELBMembers: %v", err)
@@ -448,12 +450,12 @@ func TestReconcileGatewayELBMembers_Idempotent(t *testing.T) {
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	defer func() { endpointFor = orig }()
 
 	p := New()
 	changed, err := p.ReconcileGatewayELBMembers(context.Background(),
-		"ak", "sk", "proj", "me-east-215", "hw9.omani.works",
+		providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}, "hw9.omani.works",
 		[]string{"10.42.0.10"}, nil, 443, 80, true, nil)
 	if err != nil {
 		t.Fatalf("ReconcileGatewayELBMembers: %v", err)
@@ -478,12 +480,12 @@ func TestReconcileGatewayELBMembers_NoGatewayELB(t *testing.T) {
 	defer srv.Close()
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	defer func() { endpointFor = orig }()
 
 	p := New()
 	_, err := p.ReconcileGatewayELBMembers(context.Background(),
-		"ak", "sk", "proj", "me-east-215", "hw9.omani.works",
+		providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}, "hw9.omani.works",
 		[]string{"10.42.0.10"}, nil, 443, 80, true, nil)
 	if err == nil {
 		t.Fatalf("expected an error when no -elb-primary ELB exists, got nil")
@@ -499,7 +501,7 @@ func TestReconcileGatewayELBMembers_NoGatewayELB(t *testing.T) {
 func TestReconcileGatewayELBMembers_RefusesEmptyNodeSet(t *testing.T) {
 	p := New()
 	_, err := p.ReconcileGatewayELBMembers(context.Background(),
-		"ak", "sk", "proj", "me-east-215", "hw9.omani.works",
+		providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}, "hw9.omani.works",
 		nil, nil, 443, 80, true, nil)
 	if err == nil {
 		t.Fatalf("expected an error on an empty node set, got nil")

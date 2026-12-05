@@ -153,8 +153,8 @@ func bdServe(t *testing.T, cloud *bdCloud, bucket bool) *obsFakeS3 {
 	}
 	api, obs := httptest.NewTLSServer(cloud), httptest.NewTLSServer(s3.handler())
 	origAPI, origOBS, origPoll, origL, origN := endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait
-	endpointFor = func(string, string) string { return api.URL }
-	obsEndpointFor = func(string) string { return strings.TrimPrefix(obs.URL, "https://") }
+	endpointFor = func(string, string, string) string { return api.URL }
+	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(obs.URL, "https://") }
 	beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = time.Millisecond, 200*time.Millisecond, 200*time.Millisecond
 	t.Cleanup(func() {
 		endpointFor, obsEndpointFor, beforeDestroyPoll, beforeDestroyListenerWait, beforeDestroyNATRuleWait = origAPI, origOBS, origPoll, origL, origN
@@ -164,13 +164,13 @@ func bdServe(t *testing.T, cloud *bdCloud, bucket bool) *obsFakeS3 {
 	return s3
 }
 
-var bdCreds = providers.ProviderCreds{Raw: map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"}}
+var bdCreds = providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}
 
 func bdRun(t *testing.T, cloud *bdCloud, bucket bool) (*providers.WipeResult, *obsFakeS3) {
 	s3 := bdServe(t, cloud, bucket)
 	out := &providers.WipeResult{ProviderPurge: map[string][]string{}}
-	removeBeforeDestroy(context.Background(), beforeDestroyCloud{client: httpClientFor(bdCreds), hw: hwCreds{AccessKey: "ak", SecretKey: "sk", ProjectID: "proj"},
-		region: defaultRegion, sovereignFQDN: bdFQDN, deployment: bdDep, scope: bdScope(t), progress: func(string) {}}, out)
+	removeBeforeDestroy(context.Background(), beforeDestroyCloud{client: httpClientFor(testHW), hw: testHW,
+		region: testRegion, sovereignFQDN: bdFQDN, deployment: bdDep, scope: bdScope(t), progress: func(string) {}}, out)
 	return out, s3
 }
 

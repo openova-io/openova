@@ -43,6 +43,13 @@ type hwCreds struct {
 	AccessKey string
 	SecretKey string
 	ProjectID string // Region-scoped; threaded into X-Project-Id.
+
+	// The settings of the call (credsFromProviderCreds): the cloud region,
+	// the cloud's API domain and its TLS posture, from the installation
+	// document through the engine (CLD-162).
+	Region      string
+	Domain      string
+	InsecureTLS bool
 }
 
 // signRequest mutates `req` in place by injecting the X-Sdk-Date,

@@ -100,6 +100,9 @@ variables {
   ssh_public_key      = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTest test@bastion"
   parent_domains_yaml = ""
 
+  # CLD-162: the region of a run that names none (the installation table).
+  regions = [{ code = "region-a", cloud_region = "region-1", availability_zone = "region-1a", role = "primary", control_plane_size = "", worker_size = "", worker_count = 1 }]
+
   # CLD-090: contract version 1 gives these three no default; catalyst-api
   # always writes them. The values are the defaults the module had before.
   gitops_repo_url       = "https://github.com/openova-io/openova"
@@ -171,6 +174,7 @@ run "tier_b_two_regions_poc" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -179,6 +183,7 @@ run "tier_b_two_regions_poc" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -338,6 +343,7 @@ run "secondary_region_lb_weight_zero_refused" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -346,6 +352,7 @@ run "secondary_region_lb_weight_zero_refused" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -368,6 +375,7 @@ run "single_region" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -421,6 +429,7 @@ run "regions_json_populated_3110" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -429,6 +438,7 @@ run "regions_json_populated_3110" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -511,6 +521,7 @@ run "regions_json_single_region_3110" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -547,6 +558,7 @@ run "ha_three_cp_per_region" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -584,6 +596,7 @@ run "default_storage_class_evs_ssd_renders" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -620,6 +633,7 @@ run "default_storage_class_operator_override_renders_huawei" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -650,6 +664,7 @@ run "k3s_server_and_agent_tokens" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -693,6 +708,7 @@ run "pod_certificate_gates_absent_below_k3s_1_35" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -721,6 +737,7 @@ run "pod_certificate_gates_from_k3s_1_35" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -756,6 +773,7 @@ run "post_back_sends_parent_bootstrap_kubeconfig" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -764,6 +782,7 @@ run "post_back_sends_parent_bootstrap_kubeconfig" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -798,6 +817,7 @@ run "post_back_sends_handover_peer_kubeconfig" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -806,6 +826,7 @@ run "post_back_sends_handover_peer_kubeconfig" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -839,6 +860,7 @@ run "peer_ports_closed" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -847,6 +869,7 @@ run "peer_ports_closed" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -910,6 +933,7 @@ run "dns_port_53_open_to_every_source" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -918,6 +942,7 @@ run "dns_port_53_open_to_every_source" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -961,6 +986,7 @@ run "peer_ports_closed_single_region" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1007,11 +1033,11 @@ run "network_registry_one_region" {
   }
 
   variables {
-    huawei_az = "region-1a"
     regions = [
       {
         code               = "region-a"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1055,11 +1081,11 @@ run "network_registry_two_regions" {
   }
 
   variables {
-    huawei_az = "region-1a"
     regions = [
       {
         code               = "region-a"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1068,6 +1094,7 @@ run "network_registry_two_regions" {
       {
         code               = "region-b"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1113,11 +1140,11 @@ run "network_registry_three_regions" {
 
   variables {
     deployment_id = "0123456789ef59d0"
-    huawei_az     = "region-1a"
     regions = [
       {
         code               = "region-a"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1126,6 +1153,7 @@ run "network_registry_three_regions" {
       {
         code               = "region-b"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1134,6 +1162,7 @@ run "network_registry_three_regions" {
       {
         code               = "region-c"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1157,11 +1186,11 @@ run "network_registry_seven_regions_refused" {
   command = plan
 
   variables {
-    huawei_az = "region-1a"
     regions = [
       for c in ["a", "b", "c", "d", "e", "f", "g"] : {
         code               = "region-${c}"
         cloud_region       = "region-1"
+        availability_zone  = "region-1a"
         role               = c == "a" ? "primary" : "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1191,30 +1220,37 @@ run "worst_case_user_data_fits_the_api_limit" {
 
   # BEGIN worst-case variables, written by scripts/cloudinit-size-check.py --write-fixtures
   variables {
-    bcp_topology              = "active-hotstandby"
-    catalyst_api_url          = "https://console.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/sovereign"
-    console_isolation_enabled = "true"
-    default_storage_class     = "evs-ssd"
-    deployment_id             = "63ccf96f83c59e51"
-    enable_hot_standby        = "true"
-    enable_shared_pg          = "true"
-    ghcr_pull_token           = "ghcr_filler_JKoBErUo62nLAJK5Keh4Biwuz53hoMGaBPB6HXU3W5gocWjikuaW8mPH1UVL6h8hS4DEzcnPVUnhHo0cS"
-    gitops_repo_url           = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
-    handover_jwt_public_key   = "{\"alg\":\"RS256\",\"e\":\"AQAB\",\"kty\":\"RSA\",\"n\":\"jFfiWIe242hUG0FlefX2yClTWSyh-4cTacQBjPJuGLoXnxhR4t0_0WZeah0ImeJsw9HMrloVq7ooT76jrcXebjmIEScBf0v7CN4Kj4bkkNUJRpLMDY56nzOPqALld61c8K3IDDdoAUR4tNoYEABKlWT8XD3oQMINzGg-x7kUsudqkheDYqziWbwd9EsWw2evx8l900IvGvXCfDEOAPe-YQBM5ENUdbbJyqKVl9BrQFVBOPO5c7fAI4uCeVNVzvIrl4IQ7i50i1kA5DS5YvCFSaPlXHxwDrZsn9TLuChC90XeLo_jcyfr_08yxGV5nUMcim2uYB8wNRzSA-xUeCZG8x\",\"use\":\"sig\"}"
-    harbor_robot_token        = "KCVhNCbzrrWzD3iyA5c4cVWoqF25f5j6"
-    huawei_access_key         = "HWAKFILLER7ELYYULOHV"
-    huawei_project_id         = "f431d7d76e2616d0a27980d49a63fa4b"
-    huawei_secret_key         = "DF1FpgLSkvsSzqgHycPF6vzOazJrYxss2rEw2eeQ"
-    kubeconfig_bearer_token   = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
-    marketplace_enabled       = "true"
-    obs_bucket_name           = "catalyst-ae1r3b3eqk10j5wbg8ul-omani-works-63ccf96f"
-    org_email                 = "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
-    org_name                  = "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
-    parent_domains_yaml       = "[{name: \"ae1r3b3eqk10j5wbg8ul.omani.works\", role: \"primary\"}, {name: \"omani.homes\", role: \"org-pool\"}, {name: \"omani.rest\", role: \"org-pool\"}, {name: \"omani.trade\", role: \"org-pool\"}]"
-    pdm_basic_auth_pass       = "fOxOud9JoeoSGJjfNZbUSGrONfhEzatlUijrH0u89WedgLRW8pfiDsNrOUvDba2U"
-    pdm_basic_auth_user       = "ZMsusu7pFBC5ulGjXvckKA4VmcIdqn6A"
-    pdns_api_host             = "https://pdns.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
-    powerdns_api_key          = "qG5I3mpjZOOQFPsRBhyYUUFybJWNzvTY"
+    bcp_topology                 = "active-hotstandby"
+    catalyst_api_url             = "https://console.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/sovereign"
+    cloud_api_domain             = "rfufvl7utheoii7.uhawpvpyte7i6u2.t4xc68v63l4dipe.ufgoaagjlw90265"
+    cloud_api_insecure_tls       = "true"
+    cloud_auth_url               = ""
+    cloud_installation           = "m2tskwfdtt4iyf66yh87vsibxa94rwfpv2td8a7nbum86sbi5ulyd83c4wvtid6"
+    console_isolation_enabled    = "true"
+    default_control_plane_flavor = "m7n.2xlarge.8"
+    default_storage_class        = "evs-ssd"
+    default_worker_flavor        = "m7n.2xlarge.8"
+    deployment_id                = "63ccf96f83c59e51"
+    enable_hot_standby           = "true"
+    enable_shared_pg             = "true"
+    ghcr_pull_token              = "ghcr_filler_JKoBErUo62nLAJK5Keh4Biwuz53hoMGaBPB6HXU3W5gocWjikuaW8mPH1UVL6h8hS4DEzcnPVUnhHo0cS"
+    gitops_repo_url              = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack"
+    handover_jwt_public_key      = "{\"alg\":\"RS256\",\"e\":\"AQAB\",\"kty\":\"RSA\",\"n\":\"jFfiWIe242hUG0FlefX2yClTWSyh-4cTacQBjPJuGLoXnxhR4t0_0WZeah0ImeJsw9HMrloVq7ooT76jrcXebjmIEScBf0v7CN4Kj4bkkNUJRpLMDY56nzOPqALld61c8K3IDDdoAUR4tNoYEABKlWT8XD3oQMINzGg-x7kUsudqkheDYqziWbwd9EsWw2evx8l900IvGvXCfDEOAPe-YQBM5ENUdbbJyqKVl9BrQFVBOPO5c7fAI4uCeVNVzvIrl4IQ7i50i1kA5DS5YvCFSaPlXHxwDrZsn9TLuChC90XeLo_jcyfr_08yxGV5nUMcim2uYB8wNRzSA-xUeCZG8x\",\"use\":\"sig\"}"
+    harbor_robot_token           = "KCVhNCbzrrWzD3iyA5c4cVWoqF25f5j6"
+    huawei_access_key            = "HWAKFILLER7ELYYULOHV"
+    huawei_project_id            = "f431d7d76e2616d0a27980d49a63fa4b"
+    huawei_secret_key            = "DF1FpgLSkvsSzqgHycPF6vzOazJrYxss2rEw2eeQ"
+    image_id                     = "57a3bf208b2691aeb3346e389f77abe58aac"
+    kubeconfig_bearer_token      = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
+    marketplace_enabled          = "true"
+    obs_bucket_name              = "catalyst-ae1r3b3eqk10j5wbg8ul-omani-works-63ccf96f"
+    org_email                    = "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
+    org_name                     = "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
+    parent_domains_yaml          = "[{name: \"ae1r3b3eqk10j5wbg8ul.omani.works\", role: \"primary\"}, {name: \"omani.homes\", role: \"org-pool\"}, {name: \"omani.rest\", role: \"org-pool\"}, {name: \"omani.trade\", role: \"org-pool\"}]"
+    pdm_basic_auth_pass          = "fOxOud9JoeoSGJjfNZbUSGrONfhEzatlUijrH0u89WedgLRW8pfiDsNrOUvDba2U"
+    pdm_basic_auth_user          = "ZMsusu7pFBC5ulGjXvckKA4VmcIdqn6A"
+    pdns_api_host                = "https://pdns.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
+    powerdns_api_key             = "qG5I3mpjZOOQFPsRBhyYUUFybJWNzvTY"
     provider_api_cidrs = [
       "149.104.149.0/24",
       "141.131.193.0/24",
@@ -1224,6 +1260,7 @@ run "worst_case_user_data_fits_the_api_limit" {
     qa_fixtures_enabled = "true"
     regions = [
       {
+        "availability_zone"  = "lzssrwqja9msm"
         "cloud_region"       = "me-east-215"
         "code"               = "me-east-215-a"
         "control_plane_size" = "s7n.large.4"
@@ -1232,6 +1269,7 @@ run "worst_case_user_data_fits_the_api_limit" {
         "worker_size"        = "m7n.xlarge.8"
       },
       {
+        "availability_zone"  = "lzssrwqja9msm"
         "cloud_region"       = "me-east-215"
         "code"               = "me-east-215-b"
         "control_plane_size" = "s7n.large.4"
@@ -1240,9 +1278,10 @@ run "worst_case_user_data_fits_the_api_limit" {
         "worker_size"        = "m7n.xlarge.8"
       },
     ]
-    retry_attempt  = 9
-    sovereign_fqdn = "ae1r3b3eqk10j5wbg8ul.omani.works"
-    ssh_public_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
+    registry_mirror_endpoint = "http://100.121.171.197:5000"
+    retry_attempt            = 9
+    sovereign_fqdn           = "ae1r3b3eqk10j5wbg8ul.omani.works"
+    ssh_public_key           = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfxPSrXwdxgFhS9hMbVHdAee21BJZFReoM9QleQIH1OM sovereign-admin"
     variables = {
       "CLOUD_CREDENTIAL_MODE"              = "supplied"
       "CLOUD_CREDENTIAL_ROTATION_NONCE"    = ""
@@ -1358,6 +1397,7 @@ run "node_registry_file_follows_the_variables_document" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1411,6 +1451,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1500,6 +1541,7 @@ run "variables_handover_auto_reaches_cloud_init" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1523,6 +1565,7 @@ run "variables_refuses_a_document_without_the_contract_keys" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1546,6 +1589,7 @@ run "variables_kit_key_reaches_variables_env" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1582,6 +1626,7 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1615,6 +1660,7 @@ run "variables_refuses_a_value_with_a_control_character" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1640,6 +1686,7 @@ run "api_port_limited" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1648,6 +1695,7 @@ run "api_port_limited" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1699,6 +1747,7 @@ run "api_port_limited_single_region" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1727,6 +1776,7 @@ run "api_port_limited_duplicate_range_one_rule" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1751,6 +1801,7 @@ run "admin_cidrs_refuses_any_source" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1771,6 +1822,7 @@ run "provisioner_cidrs_refuses_a_range_with_host_bits" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1791,6 +1843,7 @@ run "provisioner_cidrs_refuses_ipv6_any_source" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1804,13 +1857,12 @@ run "provisioner_cidrs_refuses_ipv6_any_source" {
 
 # ── CLD-090: contract version 1. The cloud region and the zone come from
 # var.regions: cloud_region is the region of the provider, of the service
-# endpoints and of the bucket; availability_zone is the region's zone, and an
-# empty one falls back to var.huawei_az.
+# endpoints and of the bucket; availability_zone is the region's zone (CLD-162:
+# required, run zone_required).
 run "cloud_region_and_zone_come_from_regions" {
   command = plan
 
   variables {
-    huawei_az = "region-9a"
     regions = [
       {
         code               = "region-a"
@@ -1824,6 +1876,7 @@ run "cloud_region_and_zone_come_from_regions" {
       {
         code               = "region-b"
         cloud_region       = "region-9"
+        availability_zone  = "region-9a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1842,7 +1895,7 @@ run "cloud_region_and_zone_come_from_regions" {
   }
   assert {
     condition     = huaweicloud_vpc_subnet.region["region-a"].availability_zone == "region-9z" && huaweicloud_vpc_subnet.region["region-b"].availability_zone == "region-9a"
-    error_message = "CLD-090: a region's subnet must be in its availability_zone, or in var.huawei_az when that is empty."
+    error_message = "CLD-090: a region's subnet must be in its availability_zone."
   }
   assert {
     condition     = alltrue([for i in huaweicloud_compute_instance.control_plane : i.availability_zone == (strcontains(i.name, "-region-a-") ? "region-9z" : "region-9a")])
@@ -1872,6 +1925,7 @@ run "regions_refuses_two_cloud_regions" {
       {
         code               = "region-a"
         cloud_region       = "region-9"
+        availability_zone  = "region-9a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1880,6 +1934,7 @@ run "regions_refuses_two_cloud_regions" {
       {
         code               = "region-b"
         cloud_region       = "region-8"
+        availability_zone  = "region-8a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1901,6 +1956,7 @@ run "regions_refuses_a_first_region_that_is_not_primary" {
       {
         code               = "region-a"
         cloud_region       = "region-9"
+        availability_zone  = "region-9a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1920,6 +1976,7 @@ run "regions_refuses_a_repeated_code" {
       {
         code               = "region-a"
         cloud_region       = "region-9"
+        availability_zone  = "region-9a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1928,6 +1985,7 @@ run "regions_refuses_a_repeated_code" {
       {
         code               = "region-a"
         cloud_region       = "region-9"
+        availability_zone  = "region-9a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1951,6 +2009,7 @@ run "seal_hook_is_called_with_the_region_keys" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -1959,6 +2018,7 @@ run "seal_hook_is_called_with_the_region_keys" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2008,13 +2068,11 @@ run "seal_hook_is_called_with_the_region_keys" {
 # NET-210: output region_separation. Two regions of one cloud region in two
 # zones: every subnet and node is planned in its region's zone, both load
 # balancers stand in the primary region's zone, and the separation is zone.
-# huawei_az is a zone that no region names, so a resource that still reads
-# var.huawei_az fails the run.
+# No resource reads a zone of its own (CLD-162: the module has none).
 run "region_separation_two_zones" {
   command = plan
 
   variables {
-    huawei_az = "region-9z"
     regions = [
       {
         code               = "region-a"
@@ -2063,9 +2121,8 @@ run "region_separation_two_zones" {
   }
 }
 
-# NET-210: the default two-region request sets no zone. Every subnet, node and
-# load balancer stays in var.huawei_az, as before this package, and the
-# separation is none.
+# NET-210: a two-region request of one zone. Every subnet, node and load
+# balancer stays in that zone, and the separation is none.
 run "region_separation_default_none" {
   command = plan
 
@@ -2074,6 +2131,7 @@ run "region_separation_default_none" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2082,6 +2140,7 @@ run "region_separation_default_none" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2091,12 +2150,12 @@ run "region_separation_default_none" {
   }
 
   assert {
-    condition     = distinct(concat([for s in huaweicloud_vpc_subnet.region : s.availability_zone], [for i in huaweicloud_compute_instance.control_plane : i.availability_zone], [for i in huaweicloud_compute_instance.worker : i.availability_zone])) == tolist([var.huawei_az])
-    error_message = "NET-210: with no zone set, every subnet and node must be in var.huawei_az."
+    condition     = distinct(concat([for s in huaweicloud_vpc_subnet.region : s.availability_zone], [for i in huaweicloud_compute_instance.control_plane : i.availability_zone], [for i in huaweicloud_compute_instance.worker : i.availability_zone])) == tolist(["zone-a"])
+    error_message = "NET-210: with one zone, every subnet and node must be in it."
   }
   assert {
-    condition     = toset(huaweicloud_elb_loadbalancer.primary.availability_zone) == toset([var.huawei_az]) && toset(huaweicloud_elb_loadbalancer.console[0].availability_zone) == toset([var.huawei_az])
-    error_message = "NET-210: with no zone set, both load balancers must be in var.huawei_az."
+    condition     = toset(huaweicloud_elb_loadbalancer.primary.availability_zone) == toset(["zone-a"]) && toset(huaweicloud_elb_loadbalancer.console[0].availability_zone) == toset(["zone-a"])
+    error_message = "NET-210: with one zone, both load balancers must be in it."
   }
   assert {
     condition     = output.region_separation == "none" && jsondecode(output.network_registry).regionSeparation == "none"
@@ -2177,6 +2236,7 @@ run "follower_harbor_shares_the_primarys_registry_store" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2185,6 +2245,7 @@ run "follower_harbor_shares_the_primarys_registry_store" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2229,6 +2290,7 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2237,6 +2299,7 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2274,6 +2337,7 @@ run "mesh_layer_keys_net131" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2282,6 +2346,7 @@ run "mesh_layer_keys_net131" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2320,6 +2385,7 @@ run "mesh_layer_keys_absent_with_one_region_net131" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2347,6 +2413,7 @@ run "mesh_auth_mode_cluster_net132" {
       {
         code               = "me-east-215-a"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "primary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2355,6 +2422,7 @@ run "mesh_auth_mode_cluster_net132" {
       {
         code               = "me-east-215-b"
         cloud_region       = "me-east-215"
+        availability_zone  = "zone-a"
         role               = "secondary"
         control_plane_size = "s7n.large.4"
         worker_size        = "m7n.xlarge.8"
@@ -2370,4 +2438,246 @@ run "mesh_auth_mode_cluster_net132" {
     ])
     error_message = "NET-132: with two regions every control plane must set CILIUM_MESH_AUTH_MODE exactly once, to \"cluster\"."
   }
+}
+
+# CLD-162: the zone comes from the installation document; a region without one
+# is refused at plan time, never placed in a zone of the module's own.
+run "zone_required" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "region-a"
+        cloud_region       = "region-1"
+        availability_zone  = ""
+        role               = "primary"
+        control_plane_size = "s7n.large.4"
+        worker_size        = "m7n.xlarge.8"
+        worker_count       = 1
+      }
+    ]
+  }
+
+  expect_failures = [var.regions]
+}
+
+# ── CLD-162: the table of the installation values ─────────────────────────
+# Each value of one installation comes from the installation document through
+# catalyst-api (tests/contract.auto.tfvars.json holds a neutral one). The run
+# installation_values_used shows where each lands; every other run is one
+# cell: absent (null), empty or malformed, refused at plan time by the
+# variable's own validation, or used as the run asserts. No value is replaced
+# by a default of the module.
+run "installation_values_used" {
+  command = plan
+
+  variables {
+    regions = [
+      {
+        code               = "region-a"
+        cloud_region       = "region-1"
+        availability_zone  = "region-1a"
+        role               = "primary"
+        control_plane_size = ""
+        worker_size        = ""
+        worker_count       = 1
+      }
+    ]
+  }
+
+  assert {
+    condition     = output.obs_endpoint == "https://obs.region-1.example-cloud.test" && local.cloud_auth_url == "https://iam.region-1.example-cloud.test/v3"
+    error_message = "CLD-162: every endpoint is https://<service>.<cloud region>.<cloud_api_domain>, and an empty cloud_auth_url is the identity service of the cloud region."
+  }
+  assert {
+    condition     = alltrue([for k in ["CLOUD_API_DOMAIN: \"example-cloud.test\"", "CLOUD_AUTH_URL: \"https://iam.region-1.example-cloud.test/v3\"", "CLOUD_REGION: \"region-1\"", "CLOUD_API_INSECURE_TLS: \"true\"", "CLOUD_INSTALLATION: \"test-installation\"", "HARBOR_PROXY_MIRROR_ENDPOINT: \"http://192.0.2.10:5000\""] : strcontains(local.cp_flux_bootstrap_by_region["region-a"], k)])
+    error_message = "CLD-162: the substitutes carry the installation values."
+  }
+  assert {
+    condition     = !strcontains(local.cp_flux_bootstrap_by_region["region-a"], "HUAWEI_CLOUD_DOMAIN") && !strcontains(local.cp_flux_bootstrap_by_region["region-a"], "HUAWEI_AUTH_URL") && strcontains(local.cp_flux_bootstrap_by_region["region-a"], "CLOUD_STORAGE_DRIVER")
+    error_message = "CLD-162: the provider-named keys of the domain and the identity address are gone."
+  }
+  assert {
+    condition     = alltrue([for i in huaweicloud_compute_instance.control_plane : i.image_id == "00000000-0000-4000-8000-000000000001" && i.flavor_id == "m7n.xlarge.8" && i.availability_zone == "region-1a"]) && alltrue([for i in huaweicloud_compute_instance.worker : i.flavor_id == "m7n.2xlarge.8"])
+    error_message = "CLD-162: the image, the default flavors and the zone are the installation's."
+  }
+  assert {
+    condition     = length(var.provider_api_cidrs) == 0
+    error_message = "CLD-162: provider_api_cidrs absent is the contract's empty list (catalyst-api writes the installation's ranges)."
+  }
+}
+
+run "cloud_auth_url_given_is_used" {
+  command = plan
+  variables {
+    cloud_auth_url = "https://identity.example-cloud.test/v3"
+  }
+  assert {
+    condition     = local.cloud_auth_url == "https://identity.example-cloud.test/v3"
+    error_message = "CLD-162: a cloud_auth_url of the installation document is used as it is."
+  }
+}
+
+run "registry_mirror_endpoint_empty_is_none" {
+  command = plan
+  variables {
+    registry_mirror_endpoint = ""
+  }
+  assert {
+    condition     = alltrue([for c in values(local.cp_flux_bootstrap_by_region) : strcontains(c, "HARBOR_PROXY_MIRROR_ENDPOINT: \"\"")])
+    error_message = "CLD-162: an installation without a registry mirror gives an empty HARBOR_PROXY_MIRROR_ENDPOINT."
+  }
+}
+
+run "cloud_api_domain_absent_refused" {
+  command = plan
+  variables {
+    cloud_api_domain = null
+  }
+  expect_failures = [var.cloud_api_domain]
+}
+
+run "cloud_api_domain_empty_refused" {
+  command = plan
+  variables {
+    cloud_api_domain = ""
+  }
+  expect_failures = [var.cloud_api_domain]
+}
+
+run "cloud_api_domain_malformed_refused" {
+  command = plan
+  variables {
+    cloud_api_domain = "Not A Domain"
+  }
+  expect_failures = [var.cloud_api_domain]
+}
+
+run "cloud_auth_url_absent_refused" {
+  command = plan
+  variables {
+    cloud_auth_url = null
+  }
+  expect_failures = [var.cloud_auth_url]
+}
+
+run "cloud_auth_url_malformed_refused" {
+  command = plan
+  variables {
+    cloud_auth_url = "http://iam.example-cloud.test/v3"
+  }
+  expect_failures = [var.cloud_auth_url]
+}
+
+run "cloud_api_insecure_tls_absent_refused" {
+  command = plan
+  variables {
+    cloud_api_insecure_tls = null
+  }
+  expect_failures = [var.cloud_api_insecure_tls]
+}
+
+run "cloud_installation_absent_refused" {
+  command = plan
+  variables {
+    cloud_installation = null
+  }
+  expect_failures = [var.cloud_installation]
+}
+
+run "cloud_installation_empty_refused" {
+  command = plan
+  variables {
+    cloud_installation = ""
+  }
+  expect_failures = [var.cloud_installation]
+}
+
+run "cloud_installation_malformed_refused" {
+  command = plan
+  variables {
+    cloud_installation = "Not_A_Name"
+  }
+  expect_failures = [var.cloud_installation]
+}
+
+run "registry_mirror_endpoint_absent_refused" {
+  command = plan
+  variables {
+    registry_mirror_endpoint = null
+  }
+  expect_failures = [var.registry_mirror_endpoint]
+}
+
+run "registry_mirror_endpoint_malformed_refused" {
+  command = plan
+  variables {
+    registry_mirror_endpoint = "ftp://192.0.2.10"
+  }
+  expect_failures = [var.registry_mirror_endpoint]
+}
+
+run "image_id_absent_refused" {
+  command = plan
+  variables {
+    image_id = null
+  }
+  expect_failures = [var.image_id]
+}
+
+run "image_id_empty_refused" {
+  command = plan
+  variables {
+    image_id = " "
+  }
+  expect_failures = [var.image_id]
+}
+
+run "default_control_plane_flavor_absent_refused" {
+  command = plan
+  variables {
+    default_control_plane_flavor = null
+  }
+  expect_failures = [var.default_control_plane_flavor]
+}
+
+run "default_control_plane_flavor_empty_refused" {
+  command = plan
+  variables {
+    default_control_plane_flavor = ""
+  }
+  expect_failures = [var.default_control_plane_flavor]
+}
+
+run "default_worker_flavor_absent_refused" {
+  command = plan
+  variables {
+    default_worker_flavor = null
+  }
+  expect_failures = [var.default_worker_flavor]
+}
+
+run "default_worker_flavor_empty_refused" {
+  command = plan
+  variables {
+    default_worker_flavor = ""
+  }
+  expect_failures = [var.default_worker_flavor]
+}
+
+run "provider_api_cidrs_malformed_refused" {
+  command = plan
+  variables {
+    provider_api_cidrs = ["not-a-cidr"]
+  }
+  expect_failures = [var.provider_api_cidrs]
+}
+
+run "cloud_api_insecure_tls_malformed_refused" {
+  command = plan
+  variables {
+    cloud_api_insecure_tls = "yes"
+  }
+  expect_failures = [var.cloud_api_insecure_tls]
 }

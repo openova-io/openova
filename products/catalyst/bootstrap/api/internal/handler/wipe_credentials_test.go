@@ -124,13 +124,13 @@ func TestDeploymentCredentials_RecordFirst_NoFile(t *testing.T) {
 	if got := deploymentCredentials(huaweiAdapter(t), "huawei", nil, rec, work); got["access_key"] != "AK-REC" {
 		t.Fatalf("access_key = %q, want the record's", got["access_key"])
 	}
-	if got := workdirCredentials(huaweiAdapter(t), []string{"access_key"}, t.TempDir()); len(got) != 0 {
+	if got := provisioner.WorkdirCredentials(huaweiAdapter(t), []string{"access_key"}, t.TempDir()); len(got) != 0 {
 		t.Fatalf("a missing variables file yielded %v", got)
 	}
 	if err := os.WriteFile(filepath.Join(work, "tofu.auto.tfvars.json"), []byte(`{not json`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := workdirCredentials(huaweiAdapter(t), []string{"access_key"}, work); len(got) != 0 {
+	if got := provisioner.WorkdirCredentials(huaweiAdapter(t), []string{"access_key"}, work); len(got) != 0 {
 		t.Fatalf("an unreadable variables file yielded %v", got)
 	}
 }

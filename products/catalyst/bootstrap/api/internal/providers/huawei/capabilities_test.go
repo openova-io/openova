@@ -20,12 +20,12 @@ func stubCloud(t *testing.T, quota func(n int) (int, int, error), sweep func(reg
 	}
 	var calls []string
 	n := 0
-	vpcQuota = func(_ *Provider, _ context.Context, ak, sk, projectID, region string) (int, int, error) {
+	vpcQuota = func(_ *Provider, _ context.Context, hw hwCreds, region string) (int, int, error) {
 		n++
-		calls = append(calls, "quota "+ak+" "+sk+" "+projectID+" "+region)
+		calls = append(calls, "quota "+hw.AccessKey+" "+hw.SecretKey+" "+hw.ProjectID+" "+region+" "+hw.Domain)
 		return quota(n)
 	}
-	sweepVPCs = func(_ *Provider, _ context.Context, ak, sk, projectID, region string, protect map[string]struct{}, destructive bool, progress func(string)) (int, error) {
+	sweepVPCs = func(_ *Provider, _ context.Context, _ hwCreds, region string, protect map[string]struct{}, destructive bool, progress func(string)) (int, error) {
 		calls = append(calls, "sweep "+region)
 		progress("deleted catalyst-0000aaaa-vpc")
 		return sweep(region, protect, destructive)
@@ -35,7 +35,7 @@ func stubCloud(t *testing.T, quota func(n int) (int, int, error), sweep func(reg
 
 func preflightInput(creds map[string]string, regions int, progress func(string)) providers.PreflightInput {
 	in := providers.PreflightInput{
-		Spec:         providers.ProvisionSpec{DeploymentID: "aaaaaaaa11112222", Creds: providers.ProviderCreds{Raw: creds}},
+		Spec:         providers.ProvisionSpec{DeploymentID: "aaaaaaaa11112222", Creds: providers.ProviderCreds{Raw: callCreds(creds)}},
 		ProtectedIDs: map[string]struct{}{"aaaaaaaa": {}, "91dc0591": {}},
 		Progress:     progress,
 	}
@@ -84,7 +84,7 @@ func TestPreflight_ReclaimsWithTheProtectedIDsThenRefuses(t *testing.T) {
 	if !reflect.DeepEqual(gotProtect, in.ProtectedIDs) || !gotDestructive {
 		t.Errorf("reclaim got protect=%v destructive=%v; want the engine's ProtectedIDs and destructive", gotProtect, gotDestructive)
 	}
-	if want := []string{"quota AK SK P me-east-216", "sweep me-east-216", "quota AK SK P me-east-216"}; !reflect.DeepEqual(*calls, want) {
+	if want := []string{"quota AK SK P me-east-216 " + testDomain, "sweep me-east-216", "quota AK SK P me-east-216 " + testDomain}; !reflect.DeepEqual(*calls, want) {
 		t.Errorf("cloud calls = %q; want %q", *calls, want)
 	}
 	if want := []string{
@@ -98,8 +98,8 @@ func TestPreflight_ReclaimsWithTheProtectedIDsThenRefuses(t *testing.T) {
 	}
 }
 
-// A reclaim that freed room lets the prov proceed; the region falls back to
-// the adapter's default when the credentials name none.
+// A reclaim that freed room lets the prov proceed; the calls go to the region
+// and the cloud API domain of the call's settings (CLD-162).
 func TestPreflight_ProceedsWhenTheReclaimFreedRoom(t *testing.T) {
 	calls := stubCloud(t, func(n int) (int, int, error) {
 		if n == 1 {
@@ -110,8 +110,8 @@ func TestPreflight_ProceedsWhenTheReclaimFreedRoom(t *testing.T) {
 	if _, err := New().Preflight(context.Background(), preflightInput(map[string]string{"access_key": "AK", "secret_key": "SK", "project_id": "P"}, 2, nil)); err != nil {
 		t.Fatalf("Preflight = %v; want nil", err)
 	}
-	if got := (*calls)[0]; got != "quota AK SK P "+defaultRegion {
-		t.Errorf("first call = %q; want the default region %s", got, defaultRegion)
+	if got := (*calls)[0]; got != "quota AK SK P "+testRegion+" "+testDomain {
+		t.Errorf("first call = %q; want the region %s and the domain %s", got, testRegion, testDomain)
 	}
 }
 
@@ -127,7 +127,7 @@ func TestPreflight_ProceedsWithoutAReclaim(t *testing.T) {
 			return 0, nil
 		})
 		var msgs []string
-		if _, err := New().Preflight(context.Background(), preflightInput(map[string]string{"access_key": "AK"}, 2, func(m string) { msgs = append(msgs, m) })); err != nil {
+		if _, err := New().Preflight(context.Background(), preflightInput(map[string]string{"access_key": "AK", "secret_key": "SK", "project_id": "P"}, 2, func(m string) { msgs = append(msgs, m) })); err != nil {
 			t.Errorf("%s: Preflight = %v; want nil", name, err)
 		}
 		if len(*calls) != 1 || len(msgs) != 1 {

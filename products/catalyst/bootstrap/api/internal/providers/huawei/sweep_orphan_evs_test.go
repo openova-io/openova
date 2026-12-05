@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 )
 
 // neutralizeEVSThrottle zeroes the inter-delete spacing + backoff so the
@@ -55,7 +53,7 @@ func fakeHCSEVS(t *testing.T, listBody string, deleted *[]string) func() {
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	return func() {
 		endpointFor = orig
 		srv.Close()
@@ -79,7 +77,7 @@ func TestSweepOrphanEVS_LogOnlyReapsNothing(t *testing.T) {
 	defer restore()
 
 	p := New()
-	n, err := p.SweepOrphanEVS(context.Background(), "ak", "sk", "proj", "me-east-215",
+	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
 		map[string]struct{}{}, false /*destructive*/, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
@@ -102,7 +100,7 @@ func TestSweepOrphanEVS_DestructiveReapsOrphanOnly(t *testing.T) {
 	defer restore()
 
 	p := New()
-	n, err := p.SweepOrphanEVS(context.Background(), "ak", "sk", "proj", "me-east-215",
+	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
 		map[string]struct{}{}, true /*destructive*/, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
@@ -125,7 +123,7 @@ func TestSweepOrphanEVS_ActiveDepNeverReaped(t *testing.T) {
 	defer restore()
 
 	p := New()
-	n, err := p.SweepOrphanEVS(context.Background(), "ak", "sk", "proj", "me-east-215",
+	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
 		map[string]struct{}{"5b413990": {}}, true /*destructive*/, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanEVS: %v", err)
@@ -287,7 +285,7 @@ func fakeHCS429EVS(t *testing.T, fail429 int, attempts *int32) func() {
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	return func() {
 		endpointFor = orig
 		srv.Close()
@@ -325,7 +323,7 @@ func TestDeleteEVSVolume_429Backoff(t *testing.T) {
 			restore := fakeHCS429EVS(t, tc.fail429, &attempts)
 			defer restore()
 
-			client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": "me-east-215"}})
+			client := httpClientFor(testHW)
 			status, err := deleteEVSVolume(context.Background(), client,
 				hwCreds{AccessKey: "ak", SecretKey: "sk", ProjectID: "proj"}, "me-east-215", "proj", "vol-x")
 			if err != nil {
@@ -365,7 +363,7 @@ func TestSweepOrphanEVS_ThrottlesConsecutiveDeletes(t *testing.T) {
 
 	p := New()
 	start := time.Now()
-	n, err := p.SweepOrphanEVS(context.Background(), "ak", "sk", "proj", "me-east-215",
+	n, err := p.SweepOrphanEVS(context.Background(), testHW, "me-east-215",
 		map[string]struct{}{}, true /*destructive*/, nil)
 	elapsed := time.Since(start)
 	if err != nil {
@@ -399,7 +397,7 @@ func TestSweepOrphanEVS_ThrottleRespectsContext(t *testing.T) {
 	cancel() // already cancelled
 
 	p := New()
-	_, err := p.SweepOrphanEVS(ctx, "ak", "sk", "proj", "me-east-215",
+	_, err := p.SweepOrphanEVS(ctx, testHW, "me-east-215",
 		map[string]struct{}{}, true /*destructive*/, nil)
 	if err == nil {
 		t.Fatal("expected ctx.Err() from the throttle wait, got nil")

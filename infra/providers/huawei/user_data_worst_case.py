@@ -26,10 +26,7 @@ FQDN_LENGTH = 32
 
 def worst_case(c, limit):
     fqdn = c.fqdn(FQDN_LENGTH)
-    regions = [
-        {"code": "me-east-215-a", "cloud_region": "me-east-215", "role": "primary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": 50},
-        {"code": "me-east-215-b", "cloud_region": "me-east-215", "role": "secondary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": 50},
-    ]
+    regions = [{"code": "me-east-215-" + s, "cloud_region": "me-east-215", "availability_zone": c.label("zone-a", 13), "role": role, "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": 50} for s, role in (("a", "primary"), ("b", "secondary"))]
     variables = {
         "deployment_id": c.DEPLOYMENT_ID,
         "sovereign_fqdn": fqdn,
@@ -69,6 +66,9 @@ def worst_case(c, limit):
         "qa_fixtures_enabled": "true",
         "variables": c.variables_doc(fqdn, c.PARENT_FQDN, c.CATALYST_API_URL),
         "provider_api_cidrs": c.PROVIDER_API_CIDRS,
+        # CLD-162: the installation values; the API domain is four labels of 15 characters and the identity address is derived from it.
+        "cloud_api_domain": ".".join(c.label("api-domain-" + str(i), 15) for i in range(4)), "cloud_auth_url": "", "cloud_api_insecure_tls": "true", "cloud_installation": c.label("installation", 63),
+        "image_id": c.filler("image", 36, c.HEX), "default_control_plane_flavor": "m7n.2xlarge.8", "default_worker_flavor": "m7n.2xlarge.8", "registry_mirror_endpoint": "http://" + c.ipv4("mirror") + ":5000",
     }
     codes = [r["code"] for r in regions]
     res = {

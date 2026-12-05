@@ -51,7 +51,7 @@ locals {
     }
   }
 
-  managed_az = local.managed_on ? (var.managed_cluster.availability_zone != "" ? var.managed_cluster.availability_zone : var.huawei_az) : ""
+  managed_az = local.managed_on ? (var.managed_cluster.availability_zone != "" ? var.managed_cluster.availability_zone : local.region_az[var.regions[0].code]) : ""
 
   # The ranges of the managed cluster: three second octets of 10.x.0.0/16 that
   # no reference region uses. Used: every region's node-VPC octet, the octets
