@@ -234,6 +234,24 @@
   {"name": "default-to-cert-manager-webhook", "from": {"namespace": "default"}, "to": {"namespace": "cert-manager", "service": "cert-manager-webhook", "port": 443}, "expect": "deny"},
   {"name": "default-to-flux-receiver", "from": {"namespace": "default"}, "to": {"namespace": "flux-system", "service": "webhook-receiver", "port": 80}, "expect": "deny"},
   {"name": "openbao-to-gateway", "from": {"namespace": "openbao"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
-  {"name": "kube-system-to-gateway", "from": {"namespace": "kube-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"}
+  {"name": "kube-system-to-gateway", "from": {"namespace": "kube-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+# ACC-108: the fence of a session pod (label access.openova.io/session, which
+# only the access controller can set: the admission policy access-session-pods
+# of bp-guacamole refuses a dial Pod that carries it). Check NET-G06 leaves
+# these rows out; check ACC-G05 finds each by its name, target, port and
+# expectation and dials them from an ephemeral container of a live session
+# pod, in that pod's network. Allowed: the exec proxy, which guacd dials
+# (core/controllers/access/internal/kinds/pod.go line 57, the session's own
+# policy), and the controller's internal port, where the agent reports
+# (core/cmd/access-session-agent/internal/shipper/client.go line 79,
+# access-session-base). Denied, each a target that admits the session pod
+# itself, so only the session pod's own policies can drop the dial: the
+# controller's other port 8080 (allow-guacamole admits every pod of its
+# namespace), the API server (it admits every source) and OpenBao.
+  {"name": "session-to-exec-proxy", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "catalyst-system", "service": "k8s-ws-proxy", "port": 8443}, "expect": "allow"},
+  {"name": "session-to-access-controller-internal", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8081}, "expect": "allow"},
+  {"name": "session-to-access-controller", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "deny"},
+  {"name": "session-to-api", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"},
+  {"name": "session-to-openbao", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "deny"}
 
  ]}

@@ -1,0 +1,186 @@
+{{- /*
+The admission policy of the session pods (ADR-0033; ACC-108), failing closed.
+
+Only the access controller creates a pod that carries a session label
+(access.openova.io/session or access.openova.io/session-uid) or runs as the
+service account access-session, and every pod it creates has the fixed shape
+that core/controllers/access/internal/kinds/kinds.go (Pod) builds: the
+session label true and the session's UID; the account access-session with no
+token; no namespace shared with the node or between containers; exactly the
+containers guacd and agent, each with the image the chart names for it (the
+same helper and values as ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT of the
+controller, so global.imageRegistry moves both); every container without
+privilege escalation, with a read-only root file system and all capabilities
+dropped; the volumes rec and tmp (emptyDir), creds (the mount driver, the
+pod's own mount class, mounted by the agent alone) and config (a projection
+of its own annotations); no node name, node selector or affinity; no
+toleration but the two the API server adds to every pod.
+
+On every update path of a pod (the pod, its status, its ephemeral containers,
+its resize) a session label is never added, changed or removed, so a pod
+cannot leave or join the fence of templates/policy-session-base.yaml, and the
+containers and tolerations of a session pod keep what they had. An ephemeral
+container of a session pod mounts no volume, joins no container's processes,
+is not privileged and adds no capability: the gate check ACC-G05 dials from
+such a container, which shares the pod's network and nothing else, while a
+container with a mount, or one that joins the agent's processes (and so its
+mount namespace through /proc), could read the credential files.
+
+A pod of a workload (Deployment, ReplicaSet, StatefulSet, DaemonSet, Job) is
+created by that workload's controller account, never by the access
+controller: one with a session label or the account access-session is
+refused when its pod is created.
+
+No parameter object (paramKind): the images are literals of the render, so
+no object exists whose absence would block the creation of pods in the whole
+cluster. Rendered in every region with access.enabled and
+access.session.admissionPolicy, because the fence objects of the
+Organizations exempt the session label everywhere. Rollback: if pods are
+refused across the cluster, delete the binding access-session-pods first,
+then revert. core/cmd/cert-manager-dynadot-webhook/accesssessionpods
+evaluates this render with the API server's admission evaluator.
+*/ -}}
+{{- if and .Values.access.enabled .Values.access.session.admissionPolicy }}
+{{- $img := .Values.access.session.images }}
+{{- $guacd := "" }}
+{{- if $img.guacd.digest }}
+{{- $guacd = include "bp-guacamole.registryImage" (dict "repo" $img.guacd.repository "digest" $img.guacd.digest "what" "access.session.images.guacd.digest" "root" $) }}
+{{- end }}
+{{- $agent := "" }}
+{{- if $img.agent.digest }}
+{{- $agent = include "bp-guacamole.registryImage" (dict "repo" $img.agent.repository "digest" $img.agent.digest "what" "access.session.images.agent.digest" "root" $) }}
+{{- end }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: access-session-pods
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/status", "pods/ephemeralcontainers", "pods/resize"]
+  variables:
+    - name: byController
+      expression: "request.userInfo.username == 'system:serviceaccount:{{ .Release.Namespace }}:access-controller'"
+    - name: labelled
+      expression: >-
+        has(object.metadata.labels) && ('access.openova.io/session' in object.metadata.labels ||
+        'access.openova.io/session-uid' in object.metadata.labels)
+    - name: usesAccount
+      expression: "has(object.spec.serviceAccountName) && object.spec.serviceAccountName == 'access-session'"
+    - name: shape
+      expression: "request.operation == 'CREATE' && variables.byController"
+    - name: running
+      expression: >-
+        request.operation == 'UPDATE' && has(oldObject.metadata.labels) &&
+        ('access.openova.io/session' in oldObject.metadata.labels || 'access.openova.io/session-uid' in oldObject.metadata.labels)
+  validations:
+    - expression: "request.operation != 'CREATE' || !(variables.labelled || variables.usesAccount) || variables.byController"
+      message: "only the access controller creates a pod with a session label or the service account access-session"
+      reason: Forbidden
+    - expression: >-
+        request.operation != 'UPDATE' || ['access.openova.io/session', 'access.openova.io/session-uid'].all(k,
+        (has(object.metadata.labels) && k in object.metadata.labels) == (has(oldObject.metadata.labels) && k in oldObject.metadata.labels) &&
+        (!(has(object.metadata.labels) && k in object.metadata.labels) || object.metadata.labels[k] == oldObject.metadata.labels[k]))
+      message: "a session label is never added to, changed on or removed from an existing pod"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || (variables.labelled && 'access.openova.io/session' in object.metadata.labels &&
+        object.metadata.labels['access.openova.io/session'] == 'true' && 'access.openova.io/session-uid' in object.metadata.labels &&
+        object.metadata.labels['access.openova.io/session-uid'] != '')
+      message: "a pod of the access controller carries the session label true and its session's UID"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || (variables.usesAccount && has(object.spec.automountServiceAccountToken) &&
+        object.spec.automountServiceAccountToken == false)
+      message: "a session pod runs as the service account access-session and mounts no token"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || !((has(object.spec.hostNetwork) && object.spec.hostNetwork) || (has(object.spec.hostPID) && object.spec.hostPID) ||
+        (has(object.spec.hostIPC) && object.spec.hostIPC) || (has(object.spec.shareProcessNamespace) && object.spec.shareProcessNamespace))
+      message: "a session pod shares no namespace with its node or between its containers"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || (size(object.spec.containers) == 2 && object.spec.containers.exists(c, c.name == 'guacd') &&
+        object.spec.containers.exists(c, c.name == 'agent') && (!has(object.spec.initContainers) || size(object.spec.initContainers) == 0))
+      message: "a session pod has exactly the containers guacd and agent"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? '{{ $guacd }}' : '{{ $agent }}'))
+      message: "every container of a session pod runs the image the chart names for it"
+      reason: Forbidden
+    {{- /* The API refuses privileged: true beside allowPrivilegeEscalation: false, so this rule refuses a privileged container too. */}}
+    - expression: >-
+        !variables.shape || object.spec.containers.all(c, has(c.securityContext) &&
+        has(c.securityContext.allowPrivilegeEscalation) && c.securityContext.allowPrivilegeEscalation == false &&
+        has(c.securityContext.readOnlyRootFilesystem) && c.securityContext.readOnlyRootFilesystem == true)
+      message: "no container of a session pod is privileged, may gain privileges or writes its root file system"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || object.spec.containers.all(c, has(c.securityContext) && has(c.securityContext.capabilities) &&
+        has(c.securityContext.capabilities.drop) && 'ALL' in c.securityContext.capabilities.drop &&
+        (!has(c.securityContext.capabilities.add) || size(c.securityContext.capabilities.add) == 0))
+      message: "every container of a session pod drops all capabilities and adds none"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || !has(object.spec.volumes) || object.spec.volumes.all(v,
+        (v.name in ['rec', 'tmp'] && has(v.emptyDir)) ||
+        (v.name == 'creds' && has(v.csi) && v.csi.driver == 'secrets-store.csi.k8s.io' && has(v.csi.volumeAttributes) &&
+        'secretProviderClass' in v.csi.volumeAttributes && v.csi.volumeAttributes['secretProviderClass'] == object.metadata.name) ||
+        (v.name == 'config' && has(v.projected) && has(v.projected.sources) && v.projected.sources.all(s, has(s.downwardAPI))))
+      message: "a session pod has the volumes rec and tmp (emptyDir), creds (the mount driver and its own mount class) and config (its own annotations), and no other"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || object.spec.containers.all(c, c.name == 'agent' || !has(c.volumeMounts) ||
+        c.volumeMounts.all(m, m.name != 'creds'))
+      message: "only the agent mounts the credential volume creds"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || ((!has(object.spec.nodeName) || object.spec.nodeName == '') &&
+        (!has(object.spec.nodeSelector) || size(object.spec.nodeSelector) == 0) && !has(object.spec.affinity))
+      message: "a session pod names no node: no node name, node selector or affinity"
+      reason: Forbidden
+    - expression: >-
+        !variables.shape || !has(object.spec.tolerations) || object.spec.tolerations.all(t, has(t.key) &&
+        t.key in ['node.kubernetes.io/not-ready', 'node.kubernetes.io/unreachable'] && has(t.operator) && t.operator == 'Exists' &&
+        has(t.effect) && t.effect == 'NoExecute')
+      message: "a session pod tolerates only a not-ready or unreachable node, as the API server adds to every pod"
+      reason: Forbidden
+    - expression: >-
+        !variables.running || (object.spec.containers.all(c, oldObject.spec.containers.exists(o, o.name == c.name && o.image == c.image)) &&
+        (has(object.spec.tolerations) ? object.spec.tolerations : []) == (has(oldObject.spec.tolerations) ? oldObject.spec.tolerations : []))
+      message: "the containers and tolerations of a session pod do not change"
+      reason: Forbidden
+    {{- /* An ephemeral container can only mount a volume of the pod (volumeMounts); the pod has no block volume for volumeDevices. */}}
+    - expression: >-
+        !variables.labelled || !has(object.spec.ephemeralContainers) ||
+        object.spec.ephemeralContainers.all(e, !has(e.volumeMounts) || size(e.volumeMounts) == 0)
+      message: "an ephemeral container of a session pod mounts no volume"
+      reason: Forbidden
+    - expression: >-
+        !variables.labelled || !has(object.spec.ephemeralContainers) ||
+        object.spec.ephemeralContainers.all(e, !has(e.targetContainerName) || e.targetContainerName == '')
+      message: "an ephemeral container of a session pod joins no container's processes"
+      reason: Forbidden
+    - expression: >-
+        !variables.labelled || !has(object.spec.ephemeralContainers) || object.spec.ephemeralContainers.all(e,
+        !has(e.securityContext) || ((!has(e.securityContext.privileged) || e.securityContext.privileged == false) &&
+        (!has(e.securityContext.capabilities) || !has(e.securityContext.capabilities.add) || size(e.securityContext.capabilities.add) == 0)))
+      message: "an ephemeral container of a session pod is not privileged and adds no capability"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: access-session-pods
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+spec:
+  policyName: access-session-pods
+  validationActions: ["Deny"]
+{{- end }}

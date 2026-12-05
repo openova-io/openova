@@ -55,7 +55,12 @@ package bootstrapkit
 //  8. the dial table holds, for each namespace of the ring, a row that expects
 //     allow and a deny row that only its own allow object can drop, and the
 //     named rows of the ring; each allow row with an end in the ring is
-//     admitted by the allow objects of its ends.
+//     admitted by the allow objects of its ends. A session pod of the access
+//     plane (label access.openova.io/session), which no allow object selects,
+//     is judged in 2 and 8 by its fence (n164Fence): access-session-base of
+//     bp-guacamole with the values of slot 52 and the session's own policy,
+//     read from the access controller's code; a session pod that no object
+//     selects is denied.
 
 import (
 	"fmt"
@@ -68,6 +73,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -200,6 +206,9 @@ var n164Edges = []n164Edge{
 	{from: "org", to: "catalyst-system", port: 8080, peer: true},
 	{from: "catalyst-system", to: "catalyst-system", port: 8082, peer: true},
 	{from: "entity:host", to: "catalyst-system", port: 8081},
+	// A session pod of the access plane to the exec proxy's access leg (kind
+	// pod); its egress is judged by its fence: no allow object selects it.
+	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
 	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
 	{from: "catalyst-system", to: "nats-system", port: 4222},
 	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
@@ -265,8 +274,10 @@ var n164EgressOnly = []n164Edge{
 // reflect a Secret that no consumer reads; the operator's metrics port, which
 // nothing scrapes; the namespace catalyst, which dials nothing of
 // catalyst-system; the namespace default, on the main port of each namespace
-// of the ring; and the plain pods of catalyst, powerdns and org-services, to
-// the peers only some of their pods reach (the list pods).
+// of the ring; the plain pods of catalyst, powerdns and org-services, to
+// the peers only some of their pods reach (the list pods); the pods of
+// guacamole that are not session pods, to the exec proxy's access leg; and a
+// session pod, to the plain pods of catalyst-system on that port.
 var n164Unconfigured = []n164Edge{
 	{from: "org-services", to: "keycloak", port: 8080},
 	{from: "external-secrets-system", to: "keycloak", port: 8080},
@@ -286,6 +297,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "cnpg-system", to: "shared-data", port: 9187},
 	{from: "cnpg-system", to: "cnpg", port: 9187},
 	{from: "catalyst", to: "catalyst-system", port: 8080},
+	{from: "guacamole", to: "catalyst-system", port: 8443},
+	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system", port: 8443},
 	{from: "default", to: "keycloak", port: 8080},
 	{from: "default", to: "oidc-gate", port: 4180},
 	{from: "default", to: "cnpg", port: 5432},
@@ -321,9 +334,12 @@ var n164Unconfigured = []n164Edge{
 var n164DefaultDecided = map[string]bool{"powerdns": true, "org-services": true}
 
 // n164ServicePods are the labels of the pods behind a Service of the dial
-// table whose allow rules select by more than the namespace.
+// table whose allow rules, or the fence of a session pod, select by more than
+// the namespace.
 var n164ServicePods = map[string]string{
 	"catalyst-system/catalyst-api": "catalyst-system/app.kubernetes.io/name=catalyst-api",
+	"catalyst-system/k8s-ws-proxy": "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy",
+	"guacamole/access-controller":  "guacamole/app.kubernetes.io/name=access-controller",
 }
 
 // n164Sel is an endpoint selector of a rendered rule.
@@ -591,9 +607,30 @@ func n164PeerOK(r n164Rule, ingress bool, peer n164End, cluster string) bool {
 	return false
 }
 
+// n164Selects reports whether an allow object judges the pod with labels. A
+// pod that is not a session pod of the access plane: always, as before the
+// session pods (n164Admits then finds whether a spec selects it; a pod that
+// none selects is denied, as the namespace's default deny selects every pod).
+// A session pod: when the endpoint selector of one of its specs selects it.
+// No allow object selects one (the helper's term access.openova.io/session
+// DoesNotExist): its fence judges it (n164FenceAdmits).
+func n164Selects(p n164Policy, labels map[string]string) bool {
+	if _, session := labels["access.openova.io/session"]; !session {
+		return true
+	}
+	for _, s := range p.all() {
+		if n164Matches(s.EndpointSelector, labels) {
+			return true
+		}
+	}
+	return false
+}
+
 // n164Admits reports whether a policy admits, for the pod with labels
 // subject, the peer (in cluster) on port over proto, in the direction given:
-// any rule of a spec whose endpoint selector selects the pod.
+// any rule of a spec whose endpoint selector selects the pod. The empty rule
+// {} admits nothing: it only puts the pods under default deny
+// (access-session-base's ingress).
 func n164Admits(p n164Policy, subject map[string]string, ingress bool, peer n164End, cluster string, port int, proto string) bool {
 	for _, s := range p.all() {
 		if !n164Matches(s.EndpointSelector, subject) {
@@ -604,12 +641,164 @@ func n164Admits(p n164Policy, subject map[string]string, ingress bool, peer n164
 			rules = s.Ingress
 		}
 		for _, r := range rules {
+			if n164Empty(r) {
+				continue
+			}
 			if n164PortOK(r, port, proto) && n164PeerOK(r, ingress, peer, cluster) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+func n164Empty(r n164Rule) bool {
+	return len(r.FromEndpoints)+len(r.ToEndpoints)+len(r.FromEntities)+len(r.ToEntities)+len(r.FromCIDR)+len(r.ToCIDR)+
+		len(r.FromCIDRSet)+len(r.ToCIDRSet)+len(r.ToFQDNs)+len(r.ToPorts) == 0
+}
+
+// n164FenceAdmits reports whether the fence of a session pod admits the peer
+// for the pod with labels subject: the objects of the fence that select the
+// pod (n164Fence), which carries its session's UID besides. It never skips
+// the pod: when no object selects it, nothing admits it, and it is denied.
+func n164FenceAdmits(t *testing.T, root, helmBin string, subject map[string]string, ingress bool, peer n164End, cluster string, port int, proto string) bool {
+	t.Helper()
+	fence, uid := n164Fence(t, root, helmBin, subject[n164NSLabel])
+	pod := map[string]string{}
+	for k, v := range subject {
+		pod[k] = v
+	}
+	for k, v := range uid {
+		pod[k] = v
+	}
+	for _, p := range fence {
+		if n164Admits(p, pod, ingress, peer, cluster, port, proto) {
+			return true
+		}
+	}
+	return false
+}
+
+// n164Fence is the fence of a session pod of kind pod in namespace ns
+// (ADR-0033), the objects that select it where no allow object does: every
+// Cilium policy bp-guacamole renders with the values of slot 52
+// (access-session-base), and the session's own CiliumNetworkPolicy, which
+// the access controller creates for each session (n164SessionOwn). It also
+// returns the label of the session's UID that the controller gives the pod.
+func n164Fence(t *testing.T, root, helmBin, ns string) ([]n164Policy, map[string]string) {
+	t.Helper()
+	values := n164KitValues(t, root, "52-bp-guacamole.yaml")
+	n164SessionBase.once.Do(func() { n164SessionBase.docs, n164SessionBase.err = n164RenderGuacamole(root, helmBin, values) })
+	if n164SessionBase.err != nil {
+		t.Fatalf("bp-guacamole with the values of slot 52: %v", n164SessionBase.err)
+	}
+	own, uid := n164SessionOwn(t, root, ns)
+	return append(append([]n164Policy{}, n164SessionBase.docs...), own), uid
+}
+
+// n164SessionBase holds the Cilium policies of bp-guacamole, rendered once
+// for the tests of the package.
+var n164SessionBase struct {
+	once sync.Once
+	docs []n164Policy
+	err  error
+}
+
+// n164RenderGuacamole renders bp-guacamole (kit slot 52, namespace guacamole)
+// with values, its dependencies built in a copy of the chart, and returns its
+// Cilium policies; a namespaced one selects in its namespace only.
+func n164RenderGuacamole(root, helmBin string, values map[string]any) ([]n164Policy, error) {
+	dir, err := os.MkdirTemp("", "bp-guacamole-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	chart := filepath.Join(dir, "chart")
+	if out, err := exec.Command("cp", "-r", filepath.Join(root, "platform", "guacamole", "chart"), chart).CombinedOutput(); err != nil { //nolint:gosec // the chart of the repository into the test's folder
+		return nil, fmt.Errorf("copy the chart: %v %s", err, out)
+	}
+	for _, d := range []string{"charts", "tests"} {
+		if err := os.RemoveAll(filepath.Join(chart, d)); err != nil {
+			return nil, err
+		}
+	}
+	dep := exec.Command("bash", filepath.Join(root, "scripts", "helm-dep.sh"), "build", chart) //nolint:gosec // the repository's dependency script on the test's copy
+	dep.Env = append(os.Environ(), "HELM_BIN="+helmBin)
+	if out, err := dep.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("scripts/helm-dep.sh build: %v\n%s", err, out)
+	}
+	raw, err := yaml.Marshal(values)
+	if err != nil {
+		return nil, err
+	}
+	file := filepath.Join(dir, "slot-52.yaml")
+	if err := os.WriteFile(file, raw, 0o600); err != nil {
+		return nil, err
+	}
+	out, err := exec.Command(helmBin, "template", "guacamole", chart, "--namespace", "guacamole", "-f", file).CombinedOutput() //nolint:gosec // G204: the helm of the test, the chart of the tree
+	if err != nil {
+		return nil, fmt.Errorf("helm template: %v\n%s", err, out)
+	}
+	var docs []n164Policy
+	for _, doc := range strings.Split(string(out), "\n---") {
+		var p n164Policy
+		if yaml.Unmarshal([]byte(doc), &p) != nil || (p.Kind != "CiliumClusterwideNetworkPolicy" && p.Kind != "CiliumNetworkPolicy") {
+			continue
+		}
+		if p.Kind == "CiliumNetworkPolicy" {
+			if p.Spec != nil {
+				p.Spec.EndpointSelector.MatchLabels = n164With(p.Spec.EndpointSelector.MatchLabels, n164NSLabel, "guacamole")
+			}
+			for i := range p.Specs {
+				p.Specs[i].EndpointSelector.MatchLabels = n164With(p.Specs[i].EndpointSelector.MatchLabels, n164NSLabel, "guacamole")
+			}
+		}
+		docs = append(docs, p)
+	}
+	return docs, nil
+}
+
+func n164With(m map[string]string, k, v string) map[string]string {
+	out := map[string]string{k: v}
+	for key, val := range m {
+		out[key] = val
+	}
+	return out
+}
+
+// n164SessionOwn is the session's own CiliumNetworkPolicy for a session pod
+// of kind pod in namespace ns, as the access controller builds it, read from
+// its code: Policy and Rule in kinds.go (the controller's port 8081, the
+// selector by the session's UID), the egress of kind pod in pod.go (the exec
+// proxy), the proxy's port in cmd/main.go; and the label of the session's UID
+// that Pod in kinds.go gives the pod.
+func n164SessionOwn(t *testing.T, root, ns string) (n164Policy, map[string]string) {
+	t.Helper()
+	kinds := n164Read(t, root, "core", "controllers", "access", "internal", "kinds", "kinds.go")
+	pod := n164Read(t, root, "core", "controllers", "access", "internal", "kinds", "pod.go")
+	main := n164Read(t, root, "core", "controllers", "access", "cmd", "main.go")
+	labels := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?m)^\s*(Label\w+)\s*=\s*"([^"]+)"`).FindAllStringSubmatch(kinds, -1) {
+		labels[m[1]] = m[2]
+	}
+	sel := regexp.MustCompile(`"endpointSelector": map\[string\]any\{"matchLabels": map\[string\]string\{(Label\w+): string\(s\.UID\)\}\}`).FindStringSubmatch(kinds)
+	uid := regexp.MustCompile(`Labels:\s+map\[string\]string\{LabelSession: "true", (Label\w+): string\(s\.UID\)`).FindStringSubmatch(kinds)
+	base := regexp.MustCompile(`append\(\[\]EgressRule\{Rule\(env\.AccessNamespace, "([^"]+)", "([^"]+)", "([0-9]+)"\)\}, p\.Egress\.\.\.\)`).FindStringSubmatch(kinds)
+	kind := regexp.MustCompile(`Egress:\s+\[\]EgressRule\{Rule\("([^"]+)", "([^"]+)", "([^"]+)", strconv\.Itoa\(env\.ProxyPort\)\)\}`).FindStringSubmatch(pod)
+	port := regexp.MustCompile(`ProxyPort: ([0-9]+)`).FindStringSubmatch(main)
+	if sel == nil || uid == nil || base == nil || kind == nil || port == nil || labels[sel[1]] == "" || labels[uid[1]] == "" ||
+		!strings.Contains(kinds, `{"port": port, "protocol": "TCP"}`) || !strings.Contains(pod, "PodNamespace: env.AccessNamespace") {
+		t.Fatal("core/controllers/access no longer builds the session's own policy as this test reads it: Policy, Rule and Pod in kinds.go, the egress of kind pod in pod.go, ProxyPort in cmd/main.go")
+	}
+	text := fmt.Sprintf("kind: CiliumNetworkPolicy\nspec:\n  endpointSelector: {matchLabels: {%q: %q, %q: the-session}}\n  egress:\n"+
+		"    - toEndpoints: [{matchLabels: {%q: %q, %q: %q}}]\n      toPorts: [{ports: [{port: %q, protocol: TCP}]}]\n"+
+		"    - toEndpoints: [{matchLabels: {%q: %q, %q: %q}}]\n      toPorts: [{ports: [{port: %q, protocol: TCP}]}]\n",
+		n164NSLabel, ns, labels[sel[1]], n164NSLabel, ns, base[1], base[2], base[3], n164NSLabel, kind[1], kind[2], kind[3], port[1])
+	var p n164Policy
+	if err := yaml.Unmarshal([]byte(text), &p); err != nil {
+		t.Fatalf("the session's own policy does not read: %v\n%s", err, text)
+	}
+	return p, map[string]string{labels[uid[1]]: "the-session"}
 }
 
 func n164Proto(e n164Edge) string {
@@ -625,7 +814,14 @@ func n164Proto(e n164Edge) string {
 // FQDN.
 func n164SlotValues(t *testing.T, root string) map[string]any {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", "26-network-policies.yaml")) //nolint:gosec // G304: a file of this repository
+	return n164KitValues(t, root, "26-network-policies.yaml")
+}
+
+// n164KitValues returns the values of the HelmRelease of the kit slot file,
+// substituted as n164SlotValues says.
+func n164KitValues(t *testing.T, root, slot string) map[string]any {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(root, "clusters", "_template", "bootstrap-kit", slot)) //nolint:gosec // G304: a file of this repository
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -647,7 +843,7 @@ func n164SlotValues(t *testing.T, root string) map[string]any {
 			return hr.Spec.Values
 		}
 	}
-	t.Fatal("slot 26 holds no HelmRelease")
+	t.Fatalf("%s holds no HelmRelease", slot)
 	return nil
 }
 
@@ -945,7 +1141,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 
 	// side judges one side of an edge: the egress of its source pod or the
 	// ingress of its destination pod. It reports whether that side is under
-	// default deny, and whether its allow object admits the edge.
+	// default deny, and whether its allow object admits the edge; for a
+	// session pod, which no allow object selects, whether its fence does.
 	side := func(e n164Edge, ingress bool) (bool, bool) {
 		from, to := n164Parse(t, e.from), n164Parse(t, e.to)
 		self, other := from, to
@@ -959,6 +1156,9 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		cluster := "local"
 		if e.peer {
 			cluster = "peer"
+		}
+		if !n164Selects(p, self.podLabels("local")) {
+			return true, n164FenceAdmits(t, root, helmBin, self.podLabels("local"), ingress, other, cluster, e.port, n164Proto(e))
 		}
 		return true, n164Admits(p, self.podLabels("local"), ingress, other, cluster, e.port, n164Proto(e))
 	}
@@ -1122,6 +1322,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
 		{"platform/cilium/chart/templates/hubble-ui-oauth2-proxy-deployment.yaml", "        app.kubernetes.io/component: hubble-ui-oauth2-proxy", "the pods of the Hubble UI's sign-on proxy"},
 		{"products/catalyst/chart/templates/api-deployment.yaml", "        app.kubernetes.io/name: catalyst-api", "the pods of catalyst-api"},
+		{"platform/k8s-ws-proxy/chart/templates/_helpers.tpl", "app.kubernetes.io/instance: {{ .Release.Name }}", "the pods of the exec proxy"},
+		{"clusters/_template/bootstrap-kit/51-bp-k8s-ws-proxy.yaml", "  releaseName: k8s-ws-proxy", "the pods of the exec proxy (the release name)"},
 	} {
 		if !strings.Contains(n164Read(t, root, l.file), l.text) {
 			t.Errorf("%s no longer gives %s the label %q, by which an allow file of the ring selects them", l.file, l.what, strings.TrimSpace(l.text))
@@ -1130,19 +1332,28 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 
 	// 2. Each edge on both of its sides that are under default deny.
 	edges := append(append([]n164Edge{}, n164Edges...), dynamic...)
+	// whose names what judges an end (side): its allow object, or the fence
+	// of a session pod that the allow object does not select.
+	whose := func(end string) string {
+		p := n164Parse(t, end)
+		if a, ok := allow[p.ns]; ok && !n164Selects(a, p.podLabels("local")) {
+			return "the fence of the session pod of " + p.ns
+		}
+		return "allow-" + p.ns
+	}
 	judge := func(e n164Edge, egressOnly bool) {
 		t.Helper()
 		judged := 0
 		if under, ok := side(e, false); under {
 			judged++
 			if !ok {
-				t.Errorf("%s: the egress of allow-%s does not admit it for the pod (an edge between the regions needs the cluster key)", e, n164Parse(t, e.from).ns)
+				t.Errorf("%s: the egress of %s does not admit it for the pod (an edge between the regions needs the cluster key)", e, whose(e.from))
 			}
 		}
 		if under, ok := side(e, true); under && !egressOnly {
 			judged++
 			if !ok {
-				t.Errorf("%s: the ingress of allow-%s does not admit it for the pod (an edge between the regions needs the cluster key)", e, n164Parse(t, e.to).ns)
+				t.Errorf("%s: the ingress of %s does not admit it for the pod (an edge between the regions needs the cluster key)", e, whose(e.to))
 			}
 		}
 		if judged == 0 {
@@ -1431,11 +1642,19 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		if !ring3[d.From.Namespace] && !ring3[d.To.Namespace] {
 			continue
 		}
-		if p, ok := allow[from.ns]; ok && enforced[from.ns] && !n164Admits(p, from.podLabels("local"), false, to, "local", port, "TCP") {
-			t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s", d.Name, from.ns, e)
+		if p, ok := allow[from.ns]; ok && enforced[from.ns] {
+			if n164Selects(p, from.podLabels("local")) && !n164Admits(p, from.podLabels("local"), false, to, "local", port, "TCP") {
+				t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s", d.Name, from.ns, e)
+			} else if !n164Selects(p, from.podLabels("local")) && !n164FenceAdmits(t, root, helmBin, from.podLabels("local"), false, to, "local", port, "TCP") {
+				t.Errorf("the dial table row %s expects allow, and the fence of the session pod of %s does not admit %s", d.Name, from.ns, e)
+			}
 		}
-		if p, ok := allow[to.ns]; ok && enforced[to.ns] && to.pod() && !n164Admits(p, to.podLabels("local"), true, from, "local", port, "TCP") {
-			t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s", d.Name, to.ns, e)
+		if p, ok := allow[to.ns]; ok && enforced[to.ns] && to.pod() {
+			if n164Selects(p, to.podLabels("local")) && !n164Admits(p, to.podLabels("local"), true, from, "local", port, "TCP") {
+				t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s", d.Name, to.ns, e)
+			} else if !n164Selects(p, to.podLabels("local")) && !n164FenceAdmits(t, root, helmBin, to.podLabels("local"), true, from, "local", port, "TCP") {
+				t.Errorf("the dial table row %s expects allow, and the fence of the session pod of %s does not admit %s", d.Name, to.ns, e)
+			}
 		}
 	}
 	for _, ns := range n164Ring3 {

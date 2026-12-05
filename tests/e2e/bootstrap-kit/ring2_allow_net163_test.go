@@ -41,7 +41,10 @@ package bootstrapkit
 //     destination that admits every source, n163OpenTargets), so the row
 //     fails when that object is opened (deleting it does not: the namespace
 //     stays under baseline-default-deny, which drops the dial too); each
-//     allow row of the ring is admitted by the allow objects of its ends; a
+//     allow row of the ring is admitted by the allow objects of its ends;
+//     each row from a session pod of the access plane (label
+//     access.openova.io/session), which no allow object selects, is admitted
+//     by the pod's fence (n164Fence) exactly when it expects allow; a
 //     row from namespace chargeback to the bus is admitted by the labels of
 //     its dial Pod exactly when it expects allow;
 //  6. the endpoints that the steps of the self-sovereign cutover point pods at
@@ -241,6 +244,22 @@ func n163LabelAdmits(rules []n162Rule, port int, ns string, labels map[string]st
 		}
 	}
 	return false
+}
+
+// n163Policy is a rendered allow object as the judge of ring 3 reads it
+// (n164Policy): with the endpoint selector of each spec, which n162Policy
+// leaves out, and the rules without ports.
+func n163Policy(t *testing.T, obj map[string]any) n164Policy {
+	t.Helper()
+	var p n164Policy
+	b, err := yaml.Marshal(obj)
+	if err == nil {
+		err = yaml.Unmarshal(b, &p)
+	}
+	if err != nil {
+		t.Fatalf("the allow object %v does not read as a policy: %v", obj["metadata"], err)
+	}
+	return p
 }
 
 // n163ReleaseAssetHost is the host GitHub redirects a release download of
@@ -684,6 +703,13 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		t.Fatalf("the dial table is not JSON once its comment lines are left out: %v", err)
 	}
 	rows, named, canFail := map[string]map[string]bool{}, map[string]string{}, map[string]bool{}
+	// The allow object judges the source of a row (n164Selects) unless it is a
+	// session pod of the access plane, which no allow object selects: the
+	// fence of the session pod judges every such row below.
+	selects := func(ns string, labels map[string]string) bool {
+		obj, ok := raw[ns]
+		return ok && n164Selects(n163Policy(t, obj), n164End{ns: ns, labels: labels}.podLabels("local"))
+	}
 	for _, d := range table.Dials {
 		named[d.Name] = fmt.Sprintf("%s %s/%s:%d %s", d.From.Namespace, d.To.Namespace, d.To.Service, d.To.Port, d.Expect)
 		// A deny row that only one namespace's allow object can drop: a dial
@@ -692,7 +718,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		if d.Expect == "deny" && d.From.Namespace == "default" && enforced[d.To.Namespace] {
 			canFail[d.To.Namespace] = true
 		}
-		if peer, open := n163OpenTargets[d.To.Namespace+"/"+d.To.Service]; d.Expect == "deny" && enforced[d.From.Namespace] && open {
+		if peer, open := n163OpenTargets[d.To.Namespace+"/"+d.To.Service]; d.Expect == "deny" && enforced[d.From.Namespace] && open && selects(d.From.Namespace, d.From.Labels) {
 			canFail[d.From.Namespace] = true
 			if p, ok := allow[d.From.Namespace]; ok && n162Admits(p.Spec.Egress, false, peer, d.To.Port, false, "") {
 				t.Errorf("the dial table row %s expects deny, and the egress of allow-%s admits %s on %d", d.Name, d.From.Namespace, peer, d.To.Port)
@@ -731,11 +757,38 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		} else if p, ok := podPortOf[fmt.Sprintf("%s/%s/%d", d.To.Namespace, d.To.Service, d.To.Port)]; ok {
 			port = p
 		}
-		if p, ok := allow[d.From.Namespace]; ok && enforced[d.From.Namespace] && !n162Admits(p.Spec.Egress, false, to, port, false, "") {
+		if p, ok := allow[d.From.Namespace]; ok && enforced[d.From.Namespace] && selects(d.From.Namespace, d.From.Labels) && !n162Admits(p.Spec.Egress, false, to, port, false, "") {
 			t.Errorf("the dial table row %s expects allow, and the egress of allow-%s does not admit %s on %d", d.Name, d.From.Namespace, to, port)
 		}
-		if p, ok := allow[to]; ok && enforced[to] && !n162Admits(p.Spec.Ingress, true, d.From.Namespace, port, false, "") {
-			t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s on %d", d.Name, to, d.From.Namespace, port)
+		if p, ok := allow[to]; ok && enforced[to] {
+			admitted := n162Admits(p.Spec.Ingress, true, d.From.Namespace, port, false, "")
+			if d.From.Namespace == to {
+				// The helper's first rule admits the object's own namespace on
+				// every port; n162Admits reads only the rules with ports.
+				admitted = n164Admits(n163Policy(t, raw[to]), n164End{ns: to}.podLabels("local"), true, n164End{ns: d.From.Namespace, labels: d.From.Labels}, "local", port, "TCP")
+			}
+			if !admitted {
+				t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s on %d", d.Name, to, d.From.Namespace, port)
+			}
+		}
+	}
+	// A row from a session pod of an enforced namespace, whatever it expects
+	// and wherever it goes: the objects of the pod's fence that select it
+	// (n164FenceAdmits) admit the destination exactly when the row expects
+	// allow; a session pod that no object selects is denied, never skipped.
+	for _, d := range table.Dials {
+		if !enforced[d.From.Namespace] || selects(d.From.Namespace, d.From.Labels) {
+			continue
+		}
+		to := n164Parse(t, d.To.Namespace)
+		if peer, open := n163OpenTargets[d.To.Namespace+"/"+d.To.Service]; open {
+			to = n164Parse(t, peer)
+		} else if pod, ok := n164ServicePods[d.To.Namespace+"/"+d.To.Service]; ok {
+			to = n164Parse(t, pod)
+		}
+		from := n164End{ns: d.From.Namespace, labels: d.From.Labels}.podLabels("local")
+		if n164FenceAdmits(t, root, helmBin, from, false, to, "local", d.To.Port, "TCP") != (d.Expect == "allow") {
+			t.Errorf("the dial table row %s expects %s, and the fence of the session pod of %s says otherwise", d.Name, d.Expect, d.From.Namespace)
 		}
 	}
 	// A row from namespace chargeback to the bus is admitted by the ingress of
