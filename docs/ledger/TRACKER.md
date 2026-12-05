@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T21:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T21:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9370](https://github.com/openova-io/openova/issues/9370) | NET-227 Narrow the kinds | Other |
-| [#9372](https://github.com/openova-io/openova/issues/9372) | AIP-275 The meter refuses a stopped Organization | Other |
 | [#9374](https://github.com/openova-io/openova/issues/9374) | CTL-801 Git copy: each region's Git server has its own database, and the writer  | Other |
 | [#9375](https://github.com/openova-io/openova/issues/9375) | INF-410 OpenBao SSH role and sign policy for runners | Other |
 | [#9382](https://github.com/openova-io/openova/issues/9382) | CMP-111 Derived checks on events and deadlines; backup recency | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9755](https://github.com/openova-io/openova/issues/9755) | BSS-111 Decisions are recorded with an identifier and a sequence, and can be pub | Other |
 | [#9756](https://github.com/openova-io/openova/issues/9756) | CLD-143 One Velero chart | Other |
 | [#9757](https://github.com/openova-io/openova/issues/9757) | NET-165 Allow rules and enforcement, ring 4 (kernel) | Other |
+| [#9773](https://github.com/openova-io/openova/issues/9773) | BSS-150 Provider modules follow a setting | Other |
+| [#9774](https://github.com/openova-io/openova/issues/9774) | CLD-163 Installation literals leave shared charts and scripts | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T21:29 | [#9772](https://github.com/openova-io/openova/pull/9772) | #7087 | docs(ledger): plan update |
 | 2026-12-05T19:37 | [#9770](https://github.com/openova-io/openova/pull/9770) | #7087 | docs(ledger): plan update |
 | 2026-12-05T19:32 | [#9769](https://github.com/openova-io/openova/pull/9769) | #7087 | docs(ledger): plan update |
 | 2026-12-05T19:26 | [#9768](https://github.com/openova-io/openova/pull/9768) | #7087 | docs(ledger): plan update |
@@ -314,6 +315,7 @@ flowchart LR
 | 2026-12-05T15:20 | [#9766](https://github.com/openova-io/openova/pull/9766) | #7067 | refactor(controllers): the application-controller runs on co |
 | 2026-12-05T12:58 | [#9763](https://github.com/openova-io/openova/pull/9763) | #9755 | feat(chargeback): every entitlement decision is recorded wit |
 | 2026-12-05T12:25 | [#9762](https://github.com/openova-io/openova/pull/9762) | #7087 | docs(ledger): plan update |
+| 2026-12-05T21:18 | [#9761](https://github.com/openova-io/openova/pull/9761) | #9757 | feat(network-policies): the allow files of ring 4, the kerne |
 | 2026-12-05T12:04 | [#9760](https://github.com/openova-io/openova/pull/9760) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:55 | [#9759](https://github.com/openova-io/openova/pull/9759) | #7087 | docs(ledger): plan update |
 | 2026-12-05T18:24 | [#9758](https://github.com/openova-io/openova/pull/9758) | #9733 | fix(helm): a second build of a chart's dependencies in the s |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T02:11 | [#9731](https://github.com/openova-io/openova/pull/9731) | #9705 | fix(release): a promotion requires the attestation, and the  |
 | 2026-12-05T02:14 | [#9730](https://github.com/openova-io/openova/pull/9730) | #9715 | fix(network-policies): namespace model-serving runs under de |
 | 2026-12-05T01:02 | [#9728](https://github.com/openova-io/openova/pull/9728) | #7087 | docs(ledger): plan update |
-| 2026-12-05T01:18 | [#9727](https://github.com/openova-io/openova/pull/9727) | #9718 | feat(kit): a managed cluster installs the bootstrap kit from |
-| 2026-12-05T01:59 | [#9726](https://github.com/openova-io/openova/pull/9726) | #9721 | feat(providers): the adapter of the local pack, added by fil |
 
 ---
 
