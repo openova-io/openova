@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T02:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T02:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T02:41 | [#9736](https://github.com/openova-io/openova/pull/9736) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:22 | [#9734](https://github.com/openova-io/openova/pull/9734) | #7087 | docs(ledger): plan update |
+| 2026-12-05T02:33 | [#9732](https://github.com/openova-io/openova/pull/9732) | #4765 | fix(falco): runtime sensor 0.45.2 from the upstream chart 9. |
 | 2026-12-05T02:11 | [#9731](https://github.com/openova-io/openova/pull/9731) | #9705 | fix(release): a promotion requires the attestation, and the  |
 | 2026-12-05T02:14 | [#9730](https://github.com/openova-io/openova/pull/9730) | #9715 | fix(network-policies): namespace model-serving runs under de |
 | 2026-12-05T01:02 | [#9728](https://github.com/openova-io/openova/pull/9728) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:45 | [#9695](https://github.com/openova-io/openova/pull/9695) | #9693 | feat(openbao): the database engine across regions: one store |
 | 2026-12-04T19:55 | [#9694](https://github.com/openova-io/openova/pull/9694) | #7087 | docs(ledger): plan update |
-| 2026-12-04T19:17 | [#9692](https://github.com/openova-io/openova/pull/9692) | #7087 | docs(ledger): plan update |
-| 2026-12-04T20:04 | [#9691](https://github.com/openova-io/openova/pull/9691) | #9690 | feat(release): the release train publishes the release of a  |
 
 ---
 
