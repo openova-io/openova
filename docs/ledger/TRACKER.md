@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T19:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-05T19:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T19:26 | [#9768](https://github.com/openova-io/openova/pull/9768) | #7087 | docs(ledger): plan update |
+| 2026-12-05T19:17 | [#9767](https://github.com/openova-io/openova/pull/9767) | #7087 | docs(ledger): plan update |
 | 2026-12-05T15:20 | [#9766](https://github.com/openova-io/openova/pull/9766) | #7067 | refactor(controllers): the application-controller runs on co |
 | 2026-12-05T12:58 | [#9763](https://github.com/openova-io/openova/pull/9763) | #9755 | feat(chargeback): every entitlement decision is recorded wit |
 | 2026-12-05T12:25 | [#9762](https://github.com/openova-io/openova/pull/9762) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T00:42 | [#9725](https://github.com/openova-io/openova/pull/9725) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:41 | [#9724](https://github.com/openova-io/openova/pull/9724) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
-| 2026-12-05T00:15 | [#9720](https://github.com/openova-io/openova/pull/9720) | #7087 | docs(ledger): plan update |
-| 2026-12-05T00:33 | [#9719](https://github.com/openova-io/openova/pull/9719) | #9708 | fix(scripts): migrate a live Sovereign region to the overlay |
 
 ---
 
