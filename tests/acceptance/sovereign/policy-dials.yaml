@@ -202,6 +202,38 @@
   {"name": "cutover-to-gateway-http", "from": {"namespace": "catalyst"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 80}, "expect": "deny"},
   {"name": "catalyst-system-to-gateway-http", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 80}, "expect": "deny"},
   {"name": "default-to-org-gateway", "from": {"namespace": "default"}, "to": {"namespace": "org-services", "service": "gateway", "port": 8080}, "expect": "deny"},
-  {"name": "reflector-to-gateway", "from": {"namespace": "reflector"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"}
+  {"name": "reflector-to-gateway", "from": {"namespace": "reflector"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+# NET-165: ring 4, the kernel namespaces. ROWS OF A RING NOT YET ENFORCED, as
+# those of ring 3: kit slot 26 lists the namespaces only after the 24-hour
+# audit run (NET-166, kube-system last), and until then their deny rows
+# fail. Each allow row is a flow of the ring's allow files; each deny row is
+# one that only the namespace's own allow object decides: a dial from default
+# to a webhook or receiver port that no policy of its own chart selects
+# (cnpg-system, external-secrets-system, kyverno, cert-manager, flux-system),
+# or a dial out of a plain pod of it to the gateway's Service on 443, which
+# its allow file admits only to the pods that need the gateway (crossplane,
+# openbao) or not at all. The namespaces of the cloud's disk driver exist on
+# one cloud only and the table cannot name a cloud, so they have no row
+# (found file); the namespace cluster-autoscaler exists on every cloud (the
+# source part of kit slot 50). Through a Service the policy judges the pod's
+# port: cnpg-webhook-service 443 is 9443, external-secrets-webhook 443 is
+# 10250, kyverno-svc 443 is 9443, cert-manager-webhook 443 is 10250,
+# webhook-receiver 80 is 9292.
+  {"name": "cnpg-operator-to-api", "from": {"namespace": "cnpg-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "crossplane-to-secrets-store", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "eso-to-secrets-store", "from": {"namespace": "external-secrets-system"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "kyverno-to-api", "from": {"namespace": "kyverno"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "autoscaler-to-api", "from": {"namespace": "cluster-autoscaler"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "cert-manager-to-secrets-store", "from": {"namespace": "cert-manager"}, "to": {"namespace": "openbao", "service": "openbao", "port": 8200}, "expect": "allow"},
+  {"name": "kube-system-to-api", "from": {"namespace": "kube-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "default-to-cnpg-webhook", "from": {"namespace": "default"}, "to": {"namespace": "cnpg-system", "service": "cnpg-webhook-service", "port": 443}, "expect": "deny"},
+  {"name": "crossplane-to-gateway", "from": {"namespace": "crossplane-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "default-to-eso-webhook", "from": {"namespace": "default"}, "to": {"namespace": "external-secrets-system", "service": "external-secrets-webhook", "port": 443}, "expect": "deny"},
+  {"name": "default-to-kyverno-webhook", "from": {"namespace": "default"}, "to": {"namespace": "kyverno", "service": "kyverno-svc", "port": 443}, "expect": "deny"},
+  {"name": "autoscaler-to-gateway", "from": {"namespace": "cluster-autoscaler"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "default-to-cert-manager-webhook", "from": {"namespace": "default"}, "to": {"namespace": "cert-manager", "service": "cert-manager-webhook", "port": 443}, "expect": "deny"},
+  {"name": "default-to-flux-receiver", "from": {"namespace": "default"}, "to": {"namespace": "flux-system", "service": "webhook-receiver", "port": 80}, "expect": "deny"},
+  {"name": "openbao-to-gateway", "from": {"namespace": "openbao"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
+  {"name": "kube-system-to-gateway", "from": {"namespace": "kube-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"}
 
  ]}

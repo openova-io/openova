@@ -1,0 +1,24 @@
+{{- /*
+cluster-autoscaler: the node autoscaler of the cloud (kit slot 50, the
+release part its provider pack's overlay lists; the Namespace is in the
+source part of every cloud). Ring 4; written from the charts, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the kubelet probes 8085 (/health-check of the autoscaler's container).
+Out: the API server; the cloud's API on 443 by the ranges of
+providerAPICIDRs (it creates and deletes the servers of a node group); a
+cloud whose API has no fixed range is a row of audit/intended-denials.yaml.
+*/ -}}
+{{- define "allow.cluster-autoscaler.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8085", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- with .Values.providerAPICIDRs }}
+  - toCIDR: {{ toJson . }}
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

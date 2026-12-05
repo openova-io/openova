@@ -1,0 +1,62 @@
+{{- /*
+cloud-drivers: the allow objects of the namespaces of the cloud's own drivers
+(chart value cloudDrivers), the disk driver that a provider pack installs in
+a namespace of its own (kit slots 55a and 55b; ring 4, NET-165). The names
+of those namespaces belong to the provider pack, which a shared file may not
+name (scripts/check-provider-leaks.py), so they come in as a list and this
+one rule set serves every cloud: each entry is rendered as allow-<namespace>
+by network-policies.allowObject while its namespace is in enforcedNamespaces.
+Written from the charts, not yet from a measured flow report: the 24-hour
+audit run is its proof (platform/network-policies/audit/README.md).
+In: the kubelet probes the entry's kubeletPorts (the liveness and health
+ports of the controller and of a node plugin on the Pod network).
+Out: the API server (the controller's sidecars, the node registrar, the
+default-class and reclaim hooks); the cloud's API on 443 by the ranges of
+providerAPICIDRs (the controller attaches and detaches the disks; a cloud
+whose API has no fixed range is a row of audit/intended-denials.yaml);
+169.254.169.254 on 80 for the pods labelled
+network.openova.io/metadata-access (a node plugin on the Pod network that
+reads its server and zone there, the label of the chart's own values).
+A node plugin on the host network is selected by no pod policy: the entity
+host covers it.
+*/ -}}
+{{- define "allow.cloud-drivers.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{{- range $i, $p := .driver.kubeletPorts }}{{ if $i }}, {{ end }}{port: {{ toString $p | quote }}, protocol: TCP}{{- end }}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- with .root.Values.providerAPICIDRs }}
+  - toCIDR: {{ toJson . }}
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+pods:
+  - matchLabels: {network.openova.io/metadata-access: "true"}
+    egress:
+      - toCIDR: ["169.254.169.254/32"]
+        toPorts: [{ports: [{port: "80", protocol: TCP}]}]
+{{- end }}
+{{- $root := . }}
+{{- $drivers := .Values.cloudDrivers | default list }}
+{{- if not (kindIs "slice" $drivers) }}
+{{- fail "cloudDrivers must be a list of maps with the keys namespace and kubeletPorts" }}
+{{- end }}
+{{- $seen := dict }}
+{{- range $i, $d := $drivers }}
+{{- $at := printf "templates/allow/cloud-drivers.yaml: cloudDrivers entry %d" $i }}
+{{- if not (and (kindIs "map" $d) (kindIs "string" $d.namespace) (regexMatch "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $d.namespace))) }}
+{{- fail (printf "%s names no namespace" $at) }}
+{{- end }}
+{{- if hasKey $seen $d.namespace }}
+{{- fail (printf "%s names the namespace %s twice" $at $d.namespace) }}
+{{- end }}
+{{- $_ := set $seen $d.namespace true }}
+{{- if not (and (kindIs "slice" $d.kubeletPorts) $d.kubeletPorts) }}
+{{- fail (printf "%s names no kubeletPorts" $at) }}
+{{- end }}
+{{- if and $root.Values.enabled (has $d.namespace ($root.Values.enforcedNamespaces | default list)) }}
+---
+{{ include "network-policies.allowObject" (dict "ns" $d.namespace "where" $at "rules" (include "allow.cloud-drivers.rules" (dict "root" $root "driver" $d))) }}
+{{- end }}
+{{- end }}

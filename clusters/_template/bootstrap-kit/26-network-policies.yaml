@@ -131,14 +131,24 @@ spec:
   # reflector have their allow files in the chart, and are NOT in the list
   # below: NET-166 enforces them after the 24-hour audit run of
   # platform/network-policies/audit/README.md has compared its flow report
-  # with their rules. The two values below are read by those files only.
+  # with their rules. Ring 4, the kernel namespaces (NET-165): cnpg-system,
+  # crossplane-system, external-secrets-system, kyverno, cluster-autoscaler,
+  # the namespaces of the cloud's disk driver (chart value cloudDrivers, which
+  # the provider pack gives), cert-manager, openbao, flux-system and
+  # kube-system have their allow files too and are NOT in the list below
+  # either: NET-166 enforces them after the same audit run, kube-system last.
+  # The three values below are read by the allow files of rings 3 and 4 only.
   # providerAPICIDRs: the address ranges of the cloud's own API, the list slot
-  # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow file of
-  # catalyst-system lets the cloud clients of catalyst-api reach them on 443.
+  # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow files
+  # of catalyst-system, cluster-autoscaler, the disk driver and kube-system
+  # (the VPC route reconciler) let the cloud's clients reach them on 443.
   # parentDomains: the parent domains of the Sovereign (PARENT_DOMAINS_YAML,
   # the list slots 09, 11 and 12a read): the allow file of org-services lets
   # the provisioning service probe the console of an Organization, a name
   # under one of them, at the Sovereign's front door on 443.
+  # meshPeers: the peer regions of the ClusterMesh (CILIUM_MESH_PEERS_JSON,
+  # the list the mesh layer of clusters/_template/sovereign-tls reads): the
+  # allow file of kube-system lets the mesh API server dial their endpoints.
   values:
     enabled: true
     enforcedNamespaces:
@@ -172,6 +182,7 @@ spec:
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
     parentDomains: ${PARENT_DOMAINS_YAML:=[]}
+    meshPeers: ${CILIUM_MESH_PEERS_JSON:=[]}
   valuesFrom:
     - kind: Secret
       name: object-storage

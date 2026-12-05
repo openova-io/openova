@@ -1,0 +1,68 @@
+{{- /*
+crossplane-system: bp-crossplane (kit slot 04) and the packages of
+clusters/_template/infrastructure/providers/base (the provider
+provider-opentofu and the function function-patch-and-transform), which the
+Crossplane pod pulls itself; slot 14 adds compositions only. Ring 4; written
+from the charts, not yet from a measured flow report: the 24-hour audit run
+is its proof (platform/network-policies/audit/README.md).
+In, on 9443: the API server calls the webhooks of Crossplane and the
+conversion webhooks of the provider (crossplane 2.4.3 templates/
+deployment.yaml line 165); the kubelet probes Crossplane on 8081 (line 158)
+and the provider on 8080 (provider-opentofu.yaml line 244).
+Out: the API server (every pod; the provider's kubernetes state backend);
+OpenBao on 8200 (the key provider of TF_ENCRYPTION, provider-opentofu.yaml
+line 145); the region's object storage, the s3 state backend of the
+ClusterProviderConfig cloud (clusters/_template/infrastructure/base/
+provider-config-cloud.yaml line 56; no pod of the namespace must find it
+closed). The Crossplane pod (label app=crossplane) pulls the packages from
+xpkg.upbound.io (provider-opentofu.yaml line 73, function-patch-and-
+transform.yaml line 22) and, after step crossplane-provider-pivot of the
+cutover, from harbor.<sovereignFQDN>/proxy-xpkg through the gateway
+(11-crossplane-provider-pivot-job.yaml line 4). The provider pod (label
+pkg.crossplane.io/provider=provider-opentofu, which Crossplane gives the pods
+of a Provider and tests/acceptance/sovereign/internal/suite/
+check_state_canary.go line 52 selects them by) runs tofu init for every
+Workspace, which installs the OpenTofu providers (those of the CloudAdoption
+Workspaces, platform/crossplane-claims/chart/templates/compositions/
+cloudadoption.yaml line 182) from the OCI mirror ghcr.io/openova-io/
+tofu-providers (opentofu-cli-config.yaml line 31) and its blob host and,
+after the same step, from registry.<sovereignFQDN> through the gateway
+(11-crossplane-provider-pivot-job.yaml lines 4 to 6 and 510). The cloud's API,
+which those Workspaces read from the same pod, stays denied (a row of
+audit/intended-denials.yaml).
+*/ -}}
+{{- define "allow.crossplane-system.rules" }}
+ingress:
+  - fromEntities: [kube-apiserver, remote-node]
+    toPorts: [{ports: [{port: "9443", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
+pods:
+  - matchLabels: {app: crossplane}
+    egress:
+      - toFQDNs: [{matchName: "xpkg.upbound.io"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "harbor.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+  - matchLabels: {pkg.crossplane.io/provider: provider-opentofu}
+    egress:
+      - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "registry.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

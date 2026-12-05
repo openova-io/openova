@@ -24,7 +24,9 @@
 #       exactly the one written out below too: each entry is one rule of
 #       specs, for the pods of net-pods that are not session pods and carry
 #       the entry's labels. A file net-yml.yml that calls the helper stops
-#       the render.
+#       the render. The file cloud-drivers.yaml renders, for an entry
+#       net-drv of cloudDrivers, nothing while net-drv is not enforced and
+#       exactly the object allow-net-drv written out below while it is.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -36,13 +38,16 @@
 #       label, names the namespace, has a term whose operator is not In,
 #       holds no rule or a broken rule), and renders each rule of the list
 #       accepted.txt, an ordinary port, an ordinary port range and a pods
-#       entry admitting the world on 53 among them.
+#       entry admitting the world on 53 among them, and one admitting the
+#       cluster on 53 (the entity cluster in egress is refused).
 #   R6  An entry of enforcedNamespaces that is not a namespace name, a
 #       namespace named twice, or a value that is not a list (a string,
-#       false, 0, an empty string, a map) stops the render.
+#       false, 0, an empty string, a map) stops the render; so does a
+#       cloudDrivers that is not a list, an entry without a namespace name
+#       or kubeletPorts, a namespace named twice, or a port 0.
 #
 # The test then proves that it can fail: it changes a copy of the chart in
-# thirty-four ways, one or more per rule, and each copy must fail its rule.
+# thirty-eight ways, one or more per rule, and each copy must fail its rule.
 #
 # Usage: bash tests/render.sh [CHART_DIR]
 # Needs: bash, helm, and the usual text tools. No cluster.
@@ -236,6 +241,68 @@ specs:
             protocol: TCP
 EOF
 
+# The object of templates/allow/cloud-drivers.yaml for the driver namespace
+# net-drv (cloudDrivers, kubelet ports 9808 and 8080) with
+# providerAPICIDRs={192.0.2.0/24}.
+cat > "$TMP/expected-drv.yaml" <<'EOF'
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: allow-net-drv
+spec:
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: net-drv
+    matchExpressions:
+      - key: access.openova.io/session
+        operator: DoesNotExist
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: net-drv
+    - fromEntities:
+      - host
+      toPorts:
+      - ports:
+        - port: "9808"
+          protocol: TCP
+        - port: "8080"
+          protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: net-drv
+    - toEntities:
+      - kube-apiserver
+      toPorts:
+      - ports:
+        - port: "443"
+          protocol: TCP
+        - port: "6443"
+          protocol: TCP
+    - toCIDR:
+      - 192.0.2.0/24
+      toPorts:
+      - ports:
+        - port: "443"
+          protocol: TCP
+specs:
+  - endpointSelector:
+      matchLabels:
+        io.kubernetes.pod.namespace: net-drv
+        network.openova.io/metadata-access: "true"
+      matchExpressions:
+        - key: access.openova.io/session
+          operator: DoesNotExist
+    egress:
+      - toCIDR:
+        - 169.254.169.254/32
+        toPorts:
+        - ports:
+          - port: "80"
+            protocol: TCP
+EOF
+
 # The broken rules of R5: <name>|<what the helper must say>|<rules>. @P@ is
 # a valid port list, so that each case breaks one rule only.
 P='toPorts: [{ports: [{port: "443", protocol: TCP}]}]'
@@ -282,6 +349,7 @@ pod-no-rule|pods entry 0 holds no rule|pods: [{matchLabels: {app: dns}}]
 pod-world-egress|names the entity world;|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [world], @P@}]}]
 pod-all|names the entity all;|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [all], @P@}]}]
 pod-no-port|pods entry 0: egress rule 0 names no port|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [host]}]}]
+pod-cluster-egress|names the entity cluster;|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [cluster], @P@}]}]
 EOF
 # The rules of R5 that the helper must render: <name>|<rules>.
 sed "s/@P@/$P/g" > "$TMP/accepted.txt" <<'EOF'
@@ -295,6 +363,18 @@ by-org-tier|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.n
 port-range|egress: [{toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}], toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8080", endPort: 8090, protocol: TCP}, {port: "1", endPort: 1024, protocol: UDP}]}]}]
 pod-world|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
 pod-term|pods: [{matchExpressions: [{key: app, operator: In, values: [a, b]}], egress: [{toFQDNs: [{matchName: "git.upstream.example"}], @P@}]}]
+pod-cluster|pods: [{matchLabels: {k8s-app: kube-dns}, ingress: [{fromEntities: [cluster], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
+EOF
+
+# The values of cloudDrivers that must stop the render, with net-drv
+# enforced: <name>|<what the chart must say>|<JSON of cloudDrivers>.
+cat > "$TMP/bad-drivers.txt" <<'EOF'
+not-a-list|cloudDrivers must be a list|{"namespace": "net-drv"}
+no-namespace|cloudDrivers entry 0 names no namespace|[{"kubeletPorts": [9808]}]
+bad-namespace|cloudDrivers entry 0 names no namespace|[{"namespace": "Net_Drv", "kubeletPorts": [9808]}]
+no-ports|cloudDrivers entry 0 names no kubeletPorts|[{"namespace": "net-drv"}]
+twice|cloudDrivers entry 1 names the namespace net-drv twice|[{"namespace": "net-drv", "kubeletPorts": [9808]}, {"namespace": "net-drv", "kubeletPorts": [9808]}]
+port-0|cloudDrivers entry 0: ingress rule 0 names the port 0|[{"namespace": "net-drv", "kubeletPorts": [0]}]
 EOF
 
 # The values of R6 that must stop the render: <name>|<helm flag>|<value>.
@@ -394,6 +474,7 @@ check_chart() {
   for f in "$chart"/templates/allow/*.yaml; do
     [ -e "$f" ] || continue
     ns="$(basename "$f" .yaml)"
+    [ "$ns" = cloud-drivers ] && continue
     if ! render "$chart" "$w/other-$ns.yaml" --skip-tests --set 'enforcedNamespaces={net-other}'; then
       echo "R4: the render with enforcedNamespaces={net-other} failed: $(cat "$w/other-$ns.yaml.err")"
       return 1
@@ -411,6 +492,27 @@ check_chart() {
       bad=1
     fi
   done
+  # The cloud's drivers: cloud-drivers.yaml renders allow-<namespace> for an
+  # entry of cloudDrivers whose namespace is enforced, and nothing else.
+  local drv='[{"namespace": "net-drv", "kubeletPorts": [9808, 8080]}]'
+  if [ ! -e "$chart/templates/allow/cloud-drivers.yaml" ]; then
+    echo "R4: templates/allow/cloud-drivers.yaml, the allow objects of cloudDrivers, is missing"
+    bad=1
+  elif ! render "$chart" "$w/drv-other.yaml" --skip-tests --set 'enforcedNamespaces={net-other}' --set-json "cloudDrivers=$drv" \
+    || ! render "$chart" "$w/drv-own.yaml" --skip-tests --set 'enforcedNamespaces={net-drv}' --set 'providerAPICIDRs={192.0.2.0/24}' --set-json "cloudDrivers=$drv"; then
+    echo "R4: the render with an entry of cloudDrivers failed: $(tr '\n' ' ' < "$w/drv-own.yaml.err" | cut -c1-200)"
+    bad=1
+  else
+    if [ "$(names "$w/drv-other.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+      echo "R4: cloud-drivers.yaml renders for net-drv while net-drv is not enforced: $(names "$w/drv-other.yaml")"
+      bad=1
+    fi
+    object "$w/drv-own.yaml" allow-net-drv "$w/drv.yaml"
+    if [ "$(names "$w/drv-own.yaml")" != "allow-net-drv baseline-default-deny baseline-deny-metadata" ] || ! cmp -s "$w/drv.yaml" "$TMP/expected-drv.yaml"; then
+      echo "R4: the object allow-net-drv of cloud-drivers.yaml is not exactly the one written out in this test: $(names "$w/drv-own.yaml")"
+      bad=1
+    fi
+  fi
   rm -rf "$w/dummy"
   cp -R "$chart" "$w/dummy"
   mkdir -p "$w/dummy/templates/allow"
@@ -494,6 +596,15 @@ check_chart() {
       bad=1
     fi
   done < "$TMP/bad-values.txt"
+  while IFS='|' read -r name want json; do
+    if render "$chart" "$w/bad-drv-$name.yaml" --skip-tests --set 'enforcedNamespaces={net-drv}' --set-json "cloudDrivers=$json"; then
+      echo "R6: the cloudDrivers of the case $name render; they must stop the render"
+      bad=1
+    elif ! grep -q -F "$want" "$w/bad-drv-$name.yaml.err"; then
+      echo "R6: the cloudDrivers of the case $name stop the render without the message '$want': $(tr '\n' ' ' < "$w/bad-drv-$name.yaml.err" | cut -c1-200)"
+      bad=1
+    fi
+  done < "$TMP/bad-drivers.txt"
 
   return "$bad"
 }
@@ -514,7 +625,9 @@ mutant() {
   cp -R "$CHART_DIR" "$dir"
   # A mutant judges the helper on this test's own files (net-dummy, broken.txt, accepted.txt),
   # never on the rules of a real namespace, which a narrowed helper may refuse first.
+  # The rule set of the cloud's drivers stays: it renders only through values this test gives.
   rm -f "$dir"/templates/allow/[a-z0-9]*.yaml
+  cp "$CHART_DIR/templates/allow/cloud-drivers.yaml" "$dir/templates/allow/cloud-drivers.yaml"
   sed -i "$expr" "$dir/$file"
   if cmp -s "$dir/$file" "$CHART_DIR/$file"; then
     echo "FAIL: self-test $name: the change did not apply to $file; the test is out of date." >&2
@@ -569,10 +682,15 @@ mutant pod-world-all  R5 "$H" 's|{{- if and \$set\.pod (eq \$dir "ingress") -}}|
 mutant pod-unchecked  R5 "$H" 's|{{- \$sets = append \$sets (dict "at" \$pat "rules" \$entry "pod" true) -}}|{{- /* not checked */ -}}|'
 mutant pod-ns-ok      R5 "$H" 's|{{- if has \$key (list "io\.kubernetes\.pod\.namespace" "k8s:io\.kubernetes\.pod\.namespace") -}}|{{- if false -}}|'
 mutant pod-in-ok      R5 "$H" 's|{{- if not (and (eq \.operator "In") \.values) -}}|{{- if false -}}|'
+C=templates/allow/cloud-drivers.yaml
+mutant pod-cluster-no R5 "$H" 's|{{- \$ents = without \$ents "world" "cluster" -}}|{{- $ents = without $ents "world" -}}|'
+mutant drv-ungated    R4 "$C" 's|{{- if and \$root\.Values\.enabled (has \$d\.namespace (\$root\.Values\.enforcedNamespaces \| default list)) }}|{{- if true }}|'
+mutant drv-no-kubelet R4 "$C" 's|^  - fromEntities: \[host\]$|  - fromEntities: [ingress]|'
+mutant drv-twice-ok   R6 "$C" 's|{{- if hasKey \$seen \$d\.namespace }}|{{- if false }}|'
 
-if [ "$mutants" != "34" ]; then
-  echo "FAIL: self-test ran $mutants changed copies, expected 34." >&2
+if [ "$mutants" != "38" ]; then
+  echo "FAIL: self-test ran $mutants changed copies, expected 38." >&2
   exit 1
 fi
-echo "  PASS: self-test, 34 changed copies of the chart each fail their rule"
+echo "  PASS: self-test, 38 changed copies of the chart each fail their rule"
 echo "[render] all green."

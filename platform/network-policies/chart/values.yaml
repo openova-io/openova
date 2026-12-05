@@ -41,14 +41,21 @@ registryHost: ""
 # host and remote-node on 443. The allow file of catalyst names
 # console.<sovereignFQDN> on 443 for the front-door samples of the cutover's
 # egress-block-test step; those of catalyst-system and org-services name
-# mail.<sovereignFQDN>, the Sovereign's mail relay, on 587.
+# mail.<sovereignFQDN>, the Sovereign's mail relay, on 587. Of ring 4, the
+# allow file of openbao names auth.<sovereignFQDN> for the server's OIDC
+# discovery, of flux-system registry.<sovereignFQDN> for the source
+# controller and of crossplane-system harbor.<sovereignFQDN> for the package
+# pulls and registry.<sovereignFQDN> for the OpenTofu providers of the
+# provider pod after the cutover, each with the entities ingress, host and
+# remote-node on 443.
 # Empty (the default): no allow file names it.
 sovereignFQDN: ""
 
 # The endpoint of this region's object storage, a URL (the key s3-endpoint of
 # the Secret object-storage, the key slots 19 and 34 read; kit slot 26 reads
 # it with an optional valuesFrom). The allow files of harbor (the
-# registry's blobs) and velero (the backups) name its host, and the names
+# registry's blobs), velero (the backups), crossplane-system (the state
+# backend of the provider) and openbao (the snapshots) name its host, and the names
 # directly under it, on the URL's port (templates/allow/_helpers.tpl,
 # network-policies.urlEgress). Empty (the default): no allow file names it.
 objectStorageEndpoint: ""
@@ -70,7 +77,9 @@ dragonflyUpstreamRegistry: ""
 # The address ranges of the cloud's own API, a list of CIDRs (the cloud
 # profile's API ranges, kit key PROVIDER_API_CIDRS_YAML, the same list slot 06a
 # gives the deny-egress hold of the self-sovereign cutover). The allow file of
-# catalyst-system names them on 443 for the cloud clients of catalyst-api.
+# catalyst-system names them on 443 for the cloud clients of catalyst-api,
+# and those of cluster-autoscaler, of the cloud's disk driver (cloudDrivers)
+# and of kube-system (the VPC route reconciler) for those clients.
 # Each entry is a range of /8 or narrower (IPv6 /16), which the rule helper
 # enforces. Empty (the default): no rule.
 providerAPICIDRs: []
@@ -83,3 +92,31 @@ providerAPICIDRs: []
 # provisioning service probe it there on 443, by the names under each parent
 # domain. Empty (the default): no rule.
 parentDomains: []
+
+# The drivers of the cloud the Sovereign runs on that its provider pack
+# installs in a namespace of their own (the disk driver), a list of maps:
+#   namespace:    the namespace of the driver
+#   kubeletPorts: the ports the kubelet probes on the driver's pods
+# A namespace of this list that is in enforcedNamespaces gets its allow
+# object from templates/allow/cloud-drivers.yaml, one rule set for every
+# cloud: the API server, the cloud's API (providerAPICIDRs) and the instance
+# metadata for the pods labelled network.openova.io/metadata-access. The
+# names belong to the provider pack, so no file of this chart names them,
+# and no kit key carries them yet. Empty (the default): no object.
+cloudDrivers: []
+
+# The name servers of the network the nodes run in (the servers of the
+# node's /etc/resolv.conf, which CoreDNS forwards every name outside the
+# cluster to), a list of ranges of /8 or narrower (one server is
+# <address>/32). The allow file of kube-system names them for the CoreDNS
+# pods on 53 over UDP and TCP. No kit key carries them yet. Empty (the
+# default): no rule.
+upstreamResolvers: []
+
+# The peers of this region in the ClusterMesh, the list of kit key
+# CILIUM_MESH_PEERS_JSON (`[{name: <cluster>, port: <port>, ips: [<address>]}]`,
+# the list the mesh layer of clusters/_template/sovereign-tls reads). The
+# allow file of kube-system names each address on its port for the pods of
+# the mesh API server, whose kvstoremesh dials the peers. Empty (the
+# default, and one region): no rule.
+meshPeers: []
