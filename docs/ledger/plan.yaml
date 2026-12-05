@@ -43584,12 +43584,15 @@ packages:
   - platform/guacamole/chart/tests/render.sh
   - platform/guacamole/chart/tests/upgrade-cleanup-render.sh
   - platform/guacamole/chart/values.yaml
+  - platform/network-policies/chart/templates/allow/catalyst-system.yaml
   - scripts/network-guards-exceptions.tsv
   - tests/acceptance/sovereign/internal/suite/check_acc_g05.go
   - tests/acceptance/sovereign/internal/suite/check_acc_g05_test.go
   - tests/acceptance/sovereign/internal/suite/check_policy_dials.go
   - tests/acceptance/sovereign/internal/suite/check_policy_dials_test.go
   - tests/acceptance/sovereign/policy-dials.yaml
+  - tests/e2e/bootstrap-kit/ring2_allow_net163_test.go
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   resources: []
   flips: [ACC-G05]
   implements: []
@@ -43613,7 +43616,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: bp-guacamole renders, in every region with access enabled and turned on by slot 52, the admission policy access-session-pods (failing closed, no parameter object) by which only the access controller creates a pod with a session label or the account access-session, always of the fixed shape its code builds, no update adds, changes or removes a session label or changes a running session pod's images or tolerations, and an ephemeral container of a session pod mounts no volume, joins no process and gains no privilege, and the cluster-wide network policy access-session-base that lets session pods reach only DNS and the controller's internal port; gate check ACC-G05 asserts both on a Sovereign.
 - id: ACC-109
