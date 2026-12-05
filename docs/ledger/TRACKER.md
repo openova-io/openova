@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T10:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-05T10:30:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-05T09:37 | [#9746](https://github.com/openova-io/openova/pull/9746) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:20 | [#9745](https://github.com/openova-io/openova/pull/9745) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:10 | [#9743](https://github.com/openova-io/openova/pull/9743) | #7087 | docs(ledger): plan update |
+| 2026-12-05T10:18 | [#9741](https://github.com/openova-io/openova/pull/9741) | #9706 | fix(commerce): the billing engine's default offer keeps the  |
 | 2026-12-05T03:24 | [#9738](https://github.com/openova-io/openova/pull/9738) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:25 | [#9737](https://github.com/openova-io/openova/pull/9737) | #9706 | fix(chargeback): the five database tests that fail on main a |
 | 2026-12-05T02:41 | [#9736](https://github.com/openova-io/openova/pull/9736) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T01:27 | [#9706](https://github.com/openova-io/openova/pull/9706) | #9698 | feat(commerce): the billing engine publishes its offer throu |
 | 2026-12-05T00:04 | [#9705](https://github.com/openova-io/openova/pull/9705) | fix(release): the train builds a candidate once, before its  |  |
 | 2026-12-04T22:20 | [#9704](https://github.com/openova-io/openova/pull/9704) | #7087 | docs(ledger): plan update |
-| 2026-12-04T22:11 | [#9703](https://github.com/openova-io/openova/pull/9703) | #7087 | docs(ledger): plan update |
 
 ---
 
