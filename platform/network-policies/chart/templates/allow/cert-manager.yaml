@@ -1,0 +1,58 @@
+{{- /*
+cert-manager: bp-cert-manager (kit slot 02: the controller, the CA injector
+and the webhook of cert-manager v1.16.5), bp-cert-manager-issuers (slot
+02a: ClusterIssuers and the CRD gate Job) and
+bp-cert-manager-powerdns-webhook (slot 49: the DNS01 solver of PowerDNS, an
+aggregated API server). Ring 4; written from the charts, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+In: the API server calls the webhook on 10250 (--secure-port, templates/
+webhook-deployment.yaml of cert-manager v1.16.5) and the solver on 8443
+(webhook.securePort, values.yaml of bp-cert-manager-powerdns-webhook line
+70; templates/apiservice.yaml); the kubelet probes 9403 (deployment.yaml
+line 147), 6080 (webhook-deployment.yaml line 124) and the solver's 8443.
+Port 9402 (metrics) has no scraper and no rule.
+Out: the API server; OpenBao on 8200, the signer of the ClusterIssuers
+openbao-internal and sovereign-mesh-ca (clusterissuer-openbao-internal.yaml
+line 28 of bp-cert-manager-issuers). The controller (labels
+app.kubernetes.io/name=cert-manager, component controller) reaches the ACME
+servers, production (values.yaml line 46 of bp-cert-manager-issuers, slot 49
+line 184) and staging (values.yaml line 294 of the solver), and the two
+resolvers of its DNS01 self-check on 53 (--dns01-recursive-nameservers,
+values.yaml line 45 of bp-cert-manager); the solver (label
+app.kubernetes.io/name=bp-cert-manager-powerdns-webhook, the pod template of
+templates/deployment.yaml line 21 of bp-cert-manager-powerdns-webhook,
+_helpers.tpl line 30) reaches the mothership's PowerDNS API (PDNS_API_HOST,
+slot 49 line 162) and the PowerDNS API of namespace powerdns on 8081 (the
+webhook config host of the own-zone solvers, templates/clusterissuer.yaml
+line 223, ownZone.host of slot 49 line 171): the controller hands a DNS01
+challenge to the solver through the API server and the solver writes the
+record, so the controller, the CA injector and the webhook of cert-manager
+do not reach PowerDNS.
+*/ -}}
+{{- define "allow.cert-manager.rules" }}
+ingress:
+  - fromEntities: [kube-apiserver, remote-node]
+    toPorts: [{ports: [{port: "10250", protocol: TCP}, {port: "8443", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "9403", protocol: TCP}, {port: "6080", protocol: TCP}, {port: "8443", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+pods:
+  - matchLabels: {app.kubernetes.io/name: cert-manager, app.kubernetes.io/component: controller}
+    egress:
+      - toFQDNs: [{matchName: "acme-v02.api.letsencrypt.org"}, {matchName: "acme-staging-v02.api.letsencrypt.org"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toCIDR: ["1.1.1.1/32", "9.9.9.9/32"]
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: bp-cert-manager-powerdns-webhook}
+    egress:
+      - toFQDNs: [{matchName: "pdns.openova.io"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

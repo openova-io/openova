@@ -1,0 +1,60 @@
+{{- /*
+flux-system: bp-flux (kit slot 03, the controllers of flux2 2.18.4 and the
+chart's recovery CronJob) and the hook Jobs of the slots whose release lives
+here (15b storage-ready, 01a gateway-api). Ring 4; written from the charts,
+not yet from a measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md). The chart's own policies are
+off (bp-flux values.yaml line 125, policies.create false).
+In: Gitea of namespace gitea calls the webhook receiver on 9292 (the
+receiver of clusters/_template/sovereign-region/base/receiver.yaml,
+ALLOWED_HOST_LIST of platform/gitea/chart/values.yaml line 101 and
+core/controllers/organization/internal/hooks/hooks.go line 56); the kubelet
+probes 9440 and the source controller's 9090 (flux2 templates/
+source-controller.yaml lines 72 and 78). The controllers reach each other
+inside the namespace (artifacts on 9090, events on 9090).
+Out: the API server (every controller); Gitea of namespace gitea on 3000
+(the GitRepository of every Organization, GiteaInClusterURL of
+core/controllers/organization/internal/controller/organization_controller.go
+line 200, and the platform's own GitRepository after step
+flux-gitrepository-patch of the cutover,
+platform/self-sovereign-cutover/chart/templates/05-flux-gitrepository-patch-job.yaml
+line 28); the API server of each Organization's vCluster, pod port 8443
+(server https://vcluster.<slug>:443 of the kubeconfig the Kustomizations
+and HelmReleases apply through, core/controllers/organization/internal/
+gitops/manifests.go line 1045; the namespace baseline of the Organization
+admits flux-system, line 1556). The source controller (label
+app=source-controller) fetches the platform's GitRepository from github.com
+(CATALYST_GITOPS_REPO_URL, products/catalyst/bootstrap/api/internal/
+provisioner/provisioner.go line 3288), the OCI HelmRepositories of every
+kit slot from ghcr.io and its blob host (oci://ghcr.io/openova-io, for
+example slot 03 line 44), the vCluster charts from charts.loft.sh (slot 60
+line 116) and, after step helmrepository-patches of the cutover, the local
+registry registry.<sovereign FQDN> through the gateway (harborPublicURL,
+slot 06a line 1170).
+*/ -}}
+{{- define "allow.flux-system.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+    toPorts: [{ports: [{port: "9292", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "9440", protocol: TCP}, {port: "9090", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]
+    toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
+  - toEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+    toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+pods:
+  - matchLabels: {app: source-controller}
+    egress:
+      - toFQDNs: [{matchName: "github.com"}, {matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}, {matchName: "charts.loft.sh"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "registry.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

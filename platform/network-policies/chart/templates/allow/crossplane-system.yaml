@@ -1,0 +1,98 @@
+{{- /*
+crossplane-system: bp-crossplane (kit slot 04) and the packages of
+clusters/_template/infrastructure/providers/base (the provider
+provider-opentofu and the function function-patch-and-transform), which the
+Crossplane pod pulls itself; slot 14 adds compositions only. Ring 4; written
+from the charts, not yet from a measured flow report: the 24-hour audit run
+is its proof (platform/network-policies/audit/README.md).
+In, on 9443: the API server calls the webhooks of Crossplane and the
+conversion webhooks of the provider (crossplane 2.4.3 templates/
+deployment.yaml line 165); the kubelet probes Crossplane on 8081 (line 158)
+and the provider on 8080 (provider-opentofu.yaml line 244).
+Out: the API server (every pod; the provider's kubernetes state backend);
+OpenBao on 8200 (the key provider of TF_ENCRYPTION, provider-opentofu.yaml
+line 145); the region's object storage, the s3 state backend of the
+ClusterProviderConfig cloud (clusters/_template/infrastructure/base/
+provider-config-cloud.yaml line 56; no pod of the namespace must find it
+closed). The Crossplane pod (label app=crossplane) pulls the packages from
+xpkg.upbound.io (provider-opentofu.yaml line 73, function-patch-and-
+transform.yaml line 22) and, after step crossplane-provider-pivot of the
+cutover, from harbor.<sovereignFQDN>/proxy-xpkg through the gateway
+(11-crossplane-provider-pivot-job.yaml line 4).
+The provider pod (label pkg.crossplane.io/provider=provider-opentofu, which
+Crossplane gives the pods of a Provider and tests/acceptance/sovereign/
+internal/suite/check_state_canary.go line 52 selects them by) runs tofu init
+for every Workspace, which installs the OpenTofu providers only from the OCI
+mirror of the CLI configuration (clusters/_template/infrastructure/providers/
+base/opentofu-cli-config.yaml line 31, repository_template): ghcr.io, and the
+host ghcr.io serves every blob from, pkg-containers.githubusercontent.com
+(infra/providers/_shared/cloudinit-control-plane.tftpl line 81), by name as
+ring 3 names them (catalyst.yaml line 59). After the cutover, step
+crossplane-provider-pivot rewrites the mirror to the Sovereign's own registry
+(11-crossplane-provider-pivot-job.yaml lines 4 to 6 and 510): registry_host,
+the host of sovereign.harborPublicURL (line 162), registry.<sovereignFQDN>
+(kit slot 06a line 1170). The Harbor chart serves that name through the
+Gateway cilium-gateway of kube-system (platform/harbor/chart/templates/
+httproute.yaml lines 32 to 39, gateway.host of slot 19 line 427) to its
+Service harbor on 80 (httproute.yaml lines 132 to 134, backendService of
+slot 19 line 434), nginx on 8080 of namespace harbor, which allow-harbor
+admits from the gateway: so the provider pod reaches it by its DNS name and
+through the gateway, the entities ingress, host and remote-node on 443, as
+ring 3 writes it for the cutover's Jobs (catalyst.yaml lines 65 to 69).
+The Workspaces of the same pod that run the cloud's OpenTofu providers (the
+CloudAdoption Workspaces, platform/crossplane-claims/chart/templates/
+compositions/cloudadoption.yaml lines 81 to 121, whose data lookups read the
+cloud's API) reach the cloud's API by name: one rule on 443 for each entry
+of the chart value cloudApiNames, which the provider pack gives and no file
+of this chart names; never by range (only the clients model item 8 of
+NET-165 names reach the ranges). Empty, the default: no rule, and that read
+stays denied (a row of audit/intended-denials.yaml).
+*/ -}}
+{{- define "allow.crossplane-system.rules" }}
+ingress:
+  - fromEntities: [kube-apiserver, remote-node]
+    toPorts: [{ports: [{port: "9443", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8081", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
+pods:
+  - matchLabels: {app: crossplane}
+    egress:
+      - toFQDNs: [{matchName: "xpkg.upbound.io"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "harbor.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+  - matchLabels: {pkg.crossplane.io/provider: provider-opentofu}
+    egress:
+      - toFQDNs: [{matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "registry.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+      {{- range (.Values.cloudApiNames | default list) }}
+      - toFQDNs: [{ {{- ternary "matchPattern" "matchName" (hasPrefix "*" .) }}: {{ . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+{{- end }}
+{{- $names := .Values.cloudApiNames | default list }}
+{{- if not (kindIs "slice" $names) }}
+{{- fail "templates/allow/crossplane-system.yaml: cloudApiNames must be a list of DNS names of the cloud's API" }}
+{{- end }}
+{{- range $i, $n := $names }}
+{{- if not (and (kindIs "string" $n) (regexMatch "^([*][*]?[.])?[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?([.][a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)+$" $n)) }}
+{{- fail (printf "templates/allow/crossplane-system.yaml: cloudApiNames entry %d (%v) is not a DNS name of the cloud's API: a lower-case name that holds a dot, or one leading *. or **. before such a name" $i $n) }}
+{{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}
