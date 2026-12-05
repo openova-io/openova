@@ -58,7 +58,8 @@ OIDC="guacamole-oidc"
 DIGEST="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 # The objects of the access plane in a mesh secondary, and in addition in the region that runs the controller.
 STUB="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmissionPolicy /access-kinds-writers" \
-  "ValidatingAdmissionPolicyBinding /access-kinds-writers")"
+  "ValidatingAdmissionPolicyBinding /access-kinds-writers" "CiliumClusterwideNetworkPolicy /access-session-base" \
+  "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods")"
 ACCESS="$(printf '%s\n' "$STUB" "ClusterRole /bp-guacamole-access-controller" "ClusterRoleBinding /bp-guacamole-access-controller" \
   "Deployment guacamole/access-controller" "Role guacamole/access-controller-leader-election" \
   "RoleBinding guacamole/access-controller-leader-election" "ServiceAccount guacamole/access-controller")"

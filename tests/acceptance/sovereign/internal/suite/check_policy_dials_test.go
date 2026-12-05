@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -349,6 +350,43 @@ func TestPolicyDialsCheck_AllowRows(t *testing.T) {
 	if r := dialRun(t, f, root, "read the EndpointSlices of the Service shared-data/shared-pg-rw: forbidden"); len(r.run.Steps) != 10 {
 		t.Errorf("an EndpointSlice read that fails: want the row to fail and every step recorded, got %d steps", len(r.run.Steps))
 	}
+}
+
+// TestPolicyDialsCheck_LeavesSessionRows: a row that starts in a session pod
+// (ACC-108) gets no dial Pod and no step of NET-G06; the rows of the table
+// before it are dialed as before, and the repository's table has such rows.
+func TestPolicyDialsCheck_LeavesSessionRows(t *testing.T) {
+	root := storesTable(t)
+	data, err := os.ReadFile(filepath.Clean(filepath.Join(root, policyDialsTable)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := `  {"name": "session-to-api", "from": {"namespace": "guacamole", "labels": {"access.openova.io/session": "true"}}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "deny"}` + "\n]}\n"
+	hostFile(t, root, policyDialsTable, 0o600, []byte(strings.Replace(string(data), "\n]}\n", ",\n"+session, 1)))
+	f := &dialFake{t: t, answers: map[string]string{dialControlHost + ":53": "connected", "openbao.openbao.svc.cluster.local:8200": "timed-out",
+		"gitea-http.gitea.svc.cluster.local:3000": "timed-out", "shared-pg-rw.shared-data.svc.cluster.local:5432": "timed-out"}}
+	r := dialRun(t, f, root, "")
+	if len(r.run.Steps) != 10 || len(f.created) != 2 || strings.Contains(strings.Join(f.created, " "), "guacamole/") {
+		t.Errorf("want the three rows of default in each region and no Pod in guacamole, got %d steps and Pods %v", len(r.run.Steps), f.created)
+	}
+	for _, s := range r.run.Steps {
+		if s.Evidence["row"] == "session-to-api" {
+			t.Errorf("NET-G06 dialed the session row: %v", s.Evidence)
+		}
+	}
+	rows, err := ReadDialTable(mustRead(t, filepath.Join("..", "..", "policy-dials.yaml")))
+	if err != nil || !slices.ContainsFunc(rows, SessionRow) || SessionRow(rows[0]) {
+		t.Errorf("the repository's table must hold rows that start in a session pod, and its first row does not (%v)", err)
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 // TestDialer_OnePodPerSource: two rows of one source share a Pod, other

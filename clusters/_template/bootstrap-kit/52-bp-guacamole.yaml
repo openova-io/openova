@@ -247,6 +247,15 @@ spec:
         # Peer ClusterMesh cluster name(s) — the SAME source var bp-harbor (19),
         # bp-postgres (16a/16c/16d) and bp-cnpg-pair (16b) consume.
         peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
+      # ACC-108: the fence of the session pods, on in every region: the
+      # admission policy access-session-pods (only the access controller
+      # creates a session pod, of the fixed shape; no session label changes)
+      # and the network policy access-session-base. Rollback: false here
+      # removes them; when pods are refused across the cluster, delete the
+      # binding access-session-pods first.
+      session:
+        admissionPolicy: true
+        basePolicy: true
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for guacamole (the
     # canonical instance representation every console surface reads),

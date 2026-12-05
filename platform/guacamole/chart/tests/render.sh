@@ -21,7 +21,16 @@
 #   7. access.enabled=false renders only the Application;
 #   8. the top-level keys of values.yaml, and the access values of slot 52;
 #   9. crds/ holds exactly the definitions of AccessGrant, AccessSession and
-#      AccessTarget; the session's end reasons are the controller's (ACC-104).
+#      AccessTarget; the session's end reasons are the controller's (ACC-104);
+#  10. the fence of the session pods (ACC-108): slot 52 turns both objects on,
+#      and they render from its values in either region; each value off
+#      removes its object, and the chart's default is on; the admission
+#      policy fails closed, reads no parameter, matches every update path of
+#      a pod, names the controller, and holds the session images of the slot
+#      as literals, moved by global.imageRegistry; its binding denies; the
+#      network policy selects the session label and allows DNS and the
+#      controller's port 8081 alone. The evaluation of the policy is
+#      core/cmd/cert-manager-dynadot-webhook/accesssessionpods.
 # Usage: bash tests/render.sh. Needs helm and yq (CI: the versions of
 # .github/workflows/blueprint-release.yaml).
 
@@ -64,8 +73,9 @@ render() { # <out> [helm args...]
   helm template guacamole "$chart_dir" --namespace guacamole -f "$TMP/slot-values.yaml" "${APIS[@]}" \
     --set "access.controller.image.digest=$DIGEST" "$@" > "$out"
 }
-STUB="$(printf '%s\n' "Service guacamole/access-controller" "ValidatingAdmissionPolicy /access-kinds-writers" \
-  "ValidatingAdmissionPolicyBinding /access-kinds-writers")"
+STUB="$(printf '%s\n' "CiliumClusterwideNetworkPolicy /access-session-base" "Service guacamole/access-controller" \
+  "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
+  "ValidatingAdmissionPolicyBinding /access-kinds-writers" "ValidatingAdmissionPolicyBinding /access-session-pods")"
 # 1. No digest yet.
 render "$TMP/no-digest.yaml" --set access.controller.image.digest=
 same "the objects of slot 52 with no digest" "$(objects "$TMP/no-digest.yaml")" "$(printf '%s\n' "Application guacamole/guacamole" "$STUB" | LC_ALL=C sort)"
@@ -74,11 +84,12 @@ same "the objects of default values with no digest" "$(objects "$TMP/default.yam
 # 2. With a digest.
 render "$TMP/slot-render.yaml"
 same "the objects of the values of slot 52" "$(objects "$TMP/slot-render.yaml")" "$(printf '%s\n' \
-  "Application guacamole/guacamole" "ClusterRole /bp-guacamole-access-controller" \
+  "Application guacamole/guacamole" "CiliumClusterwideNetworkPolicy /access-session-base" "ClusterRole /bp-guacamole-access-controller" \
   "ClusterRoleBinding /bp-guacamole-access-controller" "Deployment guacamole/access-controller" \
   "Role guacamole/access-controller-leader-election" "RoleBinding guacamole/access-controller-leader-election" \
   "Service guacamole/access-controller" "ServiceAccount guacamole/access-controller" \
-  "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicyBinding /access-kinds-writers")"
+  "ValidatingAdmissionPolicy /access-kinds-writers" "ValidatingAdmissionPolicy /access-session-pods" \
+  "ValidatingAdmissionPolicyBinding /access-kinds-writers" "ValidatingAdmissionPolicyBinding /access-session-pods")"
 same "the HelmRelease the Application names" \
   "$(yq -N 'select(.kind == "Application") | .spec.helmRelease.namespace + "/" + .spec.helmRelease.name' "$TMP/slot-render.yaml")" \
   "flux-system/bp-guacamole"
@@ -166,14 +177,14 @@ same "the rules of the Role" "$(yq -N 'select(.kind == "Role") | .rules[] | (.ap
     "secrets-store.csi.x-k8s.io|secretproviderclasses|get,create,delete" "cilium.io|ciliumnetworkpolicies|get,create,delete")"
 
 # 6. The writer lock.
-yq 'select(.kind == "ValidatingAdmissionPolicy")' "$TMP/slot-render.yaml" > "$TMP/vap.yaml"
+yq 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-kinds-writers")' "$TMP/slot-render.yaml" > "$TMP/vap.yaml"
 same "the resources the lock matches" "$(yq -N -o=json -I=0 '.spec.matchConstraints.resourceRules' "$TMP/vap.yaml")" \
   '[{"apiGroups":["access.openova.io"],"apiVersions":["*"],"operations":["CREATE","UPDATE","DELETE"],"resources":["accesstargets","accessgrants","accesssessions"]}]'
 same "the writers the lock names" "$(yq -N '.spec.variables[] | select(.name == "isFlux" or .name == "isController") | .expression' "$TMP/vap.yaml")" \
   "$(printf '%s\n' "variables.user == 'system:serviceaccount:flux-system:kustomize-controller'" \
     "variables.user == 'system:serviceaccount:guacamole:access-controller'")"
 same "the failure policy of the lock" "$(yq '.spec.failurePolicy' "$TMP/vap.yaml")" "Fail"
-same "the binding of the lock" "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding") | .spec' "$TMP/slot-render.yaml")" \
+same "the binding of the lock" "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "access-kinds-writers") | .spec' "$TMP/slot-render.yaml")" \
   '{"policyName":"access-kinds-writers","validationActions":["Deny"]}'
 
 # 7. access.enabled=false.
@@ -189,7 +200,8 @@ same "the repositories of the session images in values.yaml" \
 yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-guacamole") | .spec.values' "$slot" > "$TMP/raw-values.yaml"
 same "the access values of slot 52" "$(yq -N -o=json -I=0 '.access' "$TMP/raw-values.yaml")" "$(printf '%s' \
   '{"sovereignFQDN":"${SOVEREIGN_FQDN}","regionID":"${SOVEREIGN_REGION_CANONICAL_LABEL:-}","crossRegion":' \
-  '{"enabled":"${SOVEREIGN_ENABLE_CNPG_PAIR:=false}","role":"${SOVEREIGN_REGION_ROLE:=primary}","peerClusters":"${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}"}}')"
+  '{"enabled":"${SOVEREIGN_ENABLE_CNPG_PAIR:=false}","role":"${SOVEREIGN_REGION_ROLE:=primary}","peerClusters":"${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}"},' \
+  '"session":{"admissionPolicy":true,"basePolicy":true}}')"
 same "the top-level keys of the values of slot 52" "$(yq -N 'keys | sort | join(",")' "$TMP/raw-values.yaml")" "access,bootstrapOwned,global"
 
 # 9. The definitions.
@@ -200,5 +212,57 @@ same "the session status the controller writes" "$(yq -N '.spec.versions[0].sche
   "phase,targetPod,podRef,podIP,credentialID,startedAt,endedAt,endReason,connections,conditions"
 same "the end reasons of the definition and of the controller" "$(yq -N '.spec.versions[0].schema.openAPIV3Schema.properties.status.properties.endReason.enum | join(",")' "$chart_dir/crds/accesssession.yaml")" \
   "$(grep -A2 '^var EndReasons' "$repo_root/core/controllers/access/api/v1alpha1/types.go" | grep -o '"[a-z-]*"' | tr -d '"' | paste -sd, -)"
+
+# 10. The fence of the session pods (ACC-108).
+FENCE="$(printf '%s\n' "CiliumClusterwideNetworkPolicy /access-session-base" "ValidatingAdmissionPolicy /access-session-pods" \
+  "ValidatingAdmissionPolicyBinding /access-session-pods")"
+# fence <render file>: the objects of the fence in it.
+fence() { objects "$1" | { grep -E ' /access-session-(base|pods)$' || true; }; }
+same "the fence values of slot 52" "$(yq -N -o=json -I=0 '.access.session' "$TMP/raw-values.yaml")" '{"admissionPolicy":true,"basePolicy":true}'
+same "the fence values of values.yaml" \
+  "$(yq -N -o=json -I=0 '.access.session | {"admissionPolicy": .admissionPolicy, "basePolicy": .basePolicy}' "$chart_dir/values.yaml")" \
+  '{"admissionPolicy":true,"basePolicy":true}'
+# The slot's own values turn the fence on: they win over a chart that has it off.
+printf '%s\n' "access:" "  session:" "    admissionPolicy: false" "    basePolicy: false" > "$TMP/chart-off.yaml"
+helm template guacamole "$chart_dir" --namespace guacamole -f "$TMP/chart-off.yaml" -f "$TMP/slot-values.yaml" "${APIS[@]}" > "$TMP/slot-over-off.yaml"
+same "the fence from the values of slot 52 over a chart that has it off" "$(fence "$TMP/slot-over-off.yaml")" "$FENCE"
+helm template guacamole "$chart_dir" --namespace guacamole -f "$TMP/chart-off.yaml" "${APIS[@]}" > "$TMP/chart-off-render.yaml"
+same "the fence of a chart that has it off, without the slot" "$(fence "$TMP/chart-off-render.yaml")" ""
+render "$TMP/no-admission.yaml" --set access.session.admissionPolicy=false
+same "the fence with admissionPolicy false" "$(fence "$TMP/no-admission.yaml")" "CiliumClusterwideNetworkPolicy /access-session-base"
+render "$TMP/no-base.yaml" --set access.session.basePolicy=false
+same "the fence with basePolicy false" "$(fence "$TMP/no-base.yaml")" \
+  "$(printf '%s\n' "ValidatingAdmissionPolicy /access-session-pods" "ValidatingAdmissionPolicyBinding /access-session-pods")"
+render "$TMP/fence-secondary.yaml" --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary
+same "the fence in a mesh secondary" "$(fence "$TMP/fence-secondary.yaml")" "$FENCE"
+# The admission policy: fails closed, no parameter, every update path of a pod, the controller by name.
+yq 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-session-pods")' "$TMP/slot-render.yaml" > "$TMP/pods-vap.yaml"
+same "the failure policy of the session-pod policy" "$(yq '.spec.failurePolicy' "$TMP/pods-vap.yaml")" "Fail"
+same "the parameter of the fence" "$(yq -N '.. | select(has("paramKind") or has("paramRef")) | path | join(".")' "$TMP/slot-render.yaml")" ""
+same "the requests the session-pod policy matches" "$(yq -N -o=json -I=0 '.spec.matchConstraints' "$TMP/pods-vap.yaml")" \
+  '{"resourceRules":[{"apiGroups":[""],"apiVersions":["v1"],"operations":["CREATE","UPDATE"],"resources":["pods","pods/status","pods/ephemeralcontainers","pods/resize"]}]}'
+same "the controller the session-pod policy names" "$(yq -N '.spec.variables[] | select(.name == "byController") | .expression' "$TMP/pods-vap.yaml")" \
+  "request.userInfo.username == 'system:serviceaccount:guacamole:access-controller'"
+same "the binding of the session-pod policy" \
+  "$(yq -N -o=json -I=0 'select(.kind == "ValidatingAdmissionPolicyBinding" and .metadata.name == "access-session-pods") | .spec' "$TMP/slot-render.yaml")" \
+  '{"policyName":"access-session-pods","validationActions":["Deny"]}'
+# The session images of the slot, literals of the expression, the ones the controller gets.
+images_rule() { yq -N 'select(.kind == "ValidatingAdmissionPolicy" and .metadata.name == "access-session-pods") | .spec.validations[] | select(.message == "every container of a session pod runs the image the chart names for it") | .expression' "$1"; }
+G="$(yq -N '.access.session.images.guacd.repository + "@" + .access.session.images.guacd.digest' "$chart_dir/values.yaml")"
+A="$(yq -N '.access.session.images.agent.repository + "@" + .access.session.images.agent.digest' "$chart_dir/values.yaml")"
+same "the images of the session-pod policy" "$(images_rule "$TMP/slot-render.yaml")" \
+  "!variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? '$G' : '$A'))"
+render "$TMP/fence-pivot.yaml" --set global.imageRegistry=registry.t1.omani.works
+same "the images of the session-pod policy with global.imageRegistry" "$(images_rule "$TMP/fence-pivot.yaml")" \
+  "!variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? 'registry.t1.omani.works/${G#ghcr.io/}' : 'registry.t1.omani.works/${A#ghcr.io/}'))"
+same "the controller's images with global.imageRegistry" "$(env_of "$TMP/fence-pivot.yaml")" \
+  "[{\"name\":\"ACCESS_IMAGE_GUACD\",\"value\":\"registry.t1.omani.works/${G#ghcr.io/}\"},{\"name\":\"ACCESS_IMAGE_AGENT\",\"value\":\"registry.t1.omani.works/${A#ghcr.io/}\"}]"
+# The network policy: the session label, no peer in, DNS and the controller's internal port out.
+same "the session network policy" "$(yq -N -o=json -I=0 'select(.kind == "CiliumClusterwideNetworkPolicy") | .spec' "$TMP/slot-render.yaml")" "$(printf '%s' \
+  '{"endpointSelector":{"matchLabels":{"access.openova.io/session":"true"}},"ingress":[{}],"egress":[' \
+  '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"kube-system","k8s-app":"kube-dns"}}],' \
+  '"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}],"rules":{"dns":[{"matchPattern":"*"}]}}]},' \
+  '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"guacamole","app.kubernetes.io/name":"access-controller"}}],' \
+  '"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]}]}')"
 
 echo "All render tests passed."

@@ -1,0 +1,63 @@
+{{- /*
+access-session-base (ADR-0033; ACC-108): the floor of the fence of every
+session pod, in every namespace. It selects the pods with the label
+access.openova.io/session=true, which only the access controller can set and
+nobody can change on a running pod (templates/admission-session-pods.yaml);
+the allow objects of bp-network-policies and the fence objects of the
+Organizations select no pod with that label. Two policies select a session
+pod: this one and the session's own, which the controller creates and reads
+back before it creates the pod (core/controllers/access/internal/kinds/
+kinds.go, Policy; internal/controller/session_controller.go lines 136 to 144),
+with the session's egress to the controller's port 8081 and what its kind
+reaches (kind pod: the exec proxy on 8443).
+
+Every rule is a flow that a line of every session pod's code dials:
+  ingress  the empty rule: no peer; nothing dials a session pod yet (the
+           broker's tunnel comes with ACC-107, with its rule);
+  egress   cluster DNS on 53 over UDP and TCP: the agent posts its reports to
+           the ingest by name (http://access-controller.<namespace>.svc.cluster.local:8081,
+           core/controllers/access/cmd/main.go line 164), and guacd connects
+           to its kind's host by name (kind pod: the exec proxy,
+           core/controllers/access/internal/kinds/pod.go line 57);
+  egress   the access controller's internal port 8081: the agent's ready and
+           closed reports (core/cmd/access-session-agent/internal/shipper/
+           client.go line 79).
+No namespace-wide rule, no entity and no port that no line dials. Rendered in
+every region with access.enabled and access.session.basePolicy.
+*/ -}}
+{{- if and .Values.access.enabled .Values.access.session.basePolicy }}
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: access-session-base
+  labels:
+    {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      access.openova.io/session: "true"
+  ingress:
+    - {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            app.kubernetes.io/name: access-controller
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+{{- end }}
