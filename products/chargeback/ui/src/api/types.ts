@@ -68,6 +68,30 @@ export interface Me {
   profile?: string | null
   /** The build serving this session — compared against the page's own (lib/build.ts). */
   version?: string | null
+  /**
+   * The provider modules that are on (BSS-150), in display order. Absent =
+   * the engine did not say: the console shows none of their pages and says so.
+   */
+  modules?: Module[]
+  /** The sentence every route of a module answers while it is off. */
+  module_refusals?: Partial<Record<Module, string>>
+  /** Set when the module setting is malformed or could not be read. */
+  modules_error?: string
+}
+
+/** A provider module of the engine (BSS-150). */
+export type Module = 'partners' | 'capacity' | 'contracts' | 'finance' | 'einvoice' | 'external-billing'
+
+/** One module as the settings screen shows it (GET /billing-settings). */
+export interface ModuleState {
+  module: Module
+  label: string
+  enabled: boolean
+  /** setting: the stored list decides; default: never written; refused: the setting is malformed or unreadable. */
+  source: 'setting' | 'default' | 'refused'
+  /** The line beside the switch, e.g. "on by default because …". */
+  reason: string
+  refusal?: string
 }
 
 /** A role binding row (GET /access/bindings). */
@@ -1420,6 +1444,10 @@ export interface BillingSettings {
   escalation_action?: 'notify' | 'suspend' | string
   /** DESIGN.md §11 — the designated public price book (null = nothing published). */
   public_price_book_id?: string | null
+  /** BSS-150 — the switched-on modules; null = never written (the computed default applies). */
+  modules?: Module[] | null
+  module_states?: ModuleState[]
+  modules_error?: string
   updated_at?: string
 }
 

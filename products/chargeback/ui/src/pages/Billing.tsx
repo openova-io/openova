@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 import { api } from '../api/client'
-import type { BillingSettings } from '../api/types'
+import type { BillingSettings, Module, ModuleState } from '../api/types'
 import { Field, Notice, PageHeader, Skeleton } from '../components/ui'
 import { parseReminderDays, reminderScheduleText } from '../lib/account'
 import { ESCALATION_ACTIONS, billingBody, billingFormFrom, validateBilling, type BillingForm } from '../lib/billing'
@@ -10,16 +10,21 @@ import { hasErrors, type Errors } from '../lib/forms'
 import { useAction } from '../lib/useAction'
 import { useQuery } from '../lib/useQuery'
 
+/** The provider modules the engine knows (store.Modules); a stored list naming another is malformed. */
+const KNOWN_MODULES: readonly string[] = ['partners', 'capacity', 'contracts', 'finance', 'einvoice', 'external-billing']
+
 /**
  * Billing settings (DESIGN.md §8 + §9): how invoices and credit notes are
  * numbered, the Sovereign's tax identity and default rate, and the
- * collections schedule. One PUT /billing-settings carries only what changed;
- * the discount combination rule keeps its own card on the Discounts page.
+ * collections schedule, and the six provider modules (BSS-150). One PUT
+ * /billing-settings carries only what changed; the discount combination rule
+ * keeps its own card on the Discounts page.
  */
 export function Billing() {
   const settings = useQuery<BillingSettings>('/billing-settings')
   const [edits, setEdits] = useState<Partial<BillingForm>>({})
   const [errors, setErrors] = useState<Errors<BillingForm>>({})
+  const [moduleEdits, setModuleEdits] = useState<Partial<Record<Module, boolean>>>({})
   const act = useAction()
 
   if (settings.error && !settings.data) {
@@ -34,7 +39,19 @@ export function Billing() {
   const saved = settings.data
   const form: BillingForm = { ...billingFormFrom(saved), ...edits }
   const set = <K extends keyof BillingForm>(k: K, v: BillingForm[K]) => setEdits((e) => ({ ...e, [k]: v }))
-  const body = billingBody(saved, form)
+  // The provider modules: the switches start from what the engine decides
+  // now (a stored list, or the computed default with its reason). A save
+  // sends the whole list once a switch moved, or while the stored list names
+  // a module the engine does not know, which that save repairs. A setting
+  // that could not be read also sets modules_error, with every switch off;
+  // that alone is no edit, and writing that list would switch every module off.
+  const states: ModuleState[] = saved.module_states ?? []
+  const switchedOn = (st: ModuleState) => moduleEdits[st.module] ?? st.enabled
+  const moved = (st: ModuleState) => switchedOn(st) !== st.enabled
+  const malformed = (saved.modules ?? []).some((m) => !KNOWN_MODULES.includes(m))
+  const modules = states.some(moved) || malformed ? states.filter(switchedOn).map((st) => st.module) : null
+  const fields = billingBody(saved, form)
+  const body = fields || modules ? { ...(fields ?? { discount_rule: saved.discount_rule }), ...(modules ? { modules } : {}) } : null
   const dirty = body !== null
   const days = parseReminderDays(form.reminder_days)
   const external = saved.commercial_provider === 'external'
@@ -52,6 +69,7 @@ export function Billing() {
     await act.run(`saved ${changed.map((k) => k.replace(/_/g, ' ')).join(', ')}`, () => api.put('/billing-settings', body), async () => {
       await settings.reload()
       setEdits({})
+      setModuleEdits({})
     })
   }
 
@@ -145,6 +163,23 @@ export function Billing() {
           </div>
         </div>
 
+        <div className="card">
+          <h2>Provider modules</h2>
+          <p className="muted small">
+            Functions a provider uses beside selling and metering. A module that is off is not in the menu, and every route of it answers that it is off. Rating, statements and customers are never a module.
+          </p>
+          {saved.modules_error ? <Notice kind="bad">{saved.modules_error}</Notice> : null}
+          {states.length === 0 ? <Notice kind="warn">The engine did not report its provider modules, so they cannot be switched here.</Notice> : null}
+          {states.map((st) => (
+            <label key={st.module} className="row">
+              <input type="checkbox" checked={switchedOn(st)} onChange={(e) => setModuleEdits((m) => ({ ...m, [st.module]: e.target.checked }))} aria-label={st.label} />
+              <span>
+                <strong>{st.label}</strong> <span className="muted small">{moved(st) ? (switchedOn(st) ? 'on once saved' : 'off once saved') : st.reason}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+
         <div className="row between">
           <span className="muted small">{dirty ? `${Object.keys(body).length - 1} field${Object.keys(body).length === 2 ? '' : 's'} changed` : 'No changes'}</span>
           <span className="btn-row">
@@ -152,6 +187,7 @@ export function Billing() {
               type="button"
               onClick={() => {
                 setEdits({})
+                setModuleEdits({})
                 setErrors({})
                 act.clear()
               }}

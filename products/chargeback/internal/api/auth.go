@@ -260,6 +260,13 @@ func (h *Handler) mePayload(r *http.Request, s store.Session) map[string]any {
 		"profile":     h.Config.Profile,
 		"version":     h.Version,
 	}
+	// The provider modules (BSS-150): the console builds its menu from the
+	// enabled list and shows a module's refusal on its pages while it is off.
+	mods := h.moduleView(r.Context())
+	out["modules"], out["module_refusals"] = mods.enabled(), mods.refusals()
+	if mods.Error != "" {
+		out["modules_error"] = mods.Error
+	}
 	if s.CustomerID != nil {
 		out["customer_id"] = *s.CustomerID
 		if c, err := h.Store.GetCustomer(r.Context(), store.CustomerScope(*s.CustomerID), *s.CustomerID); err == nil {

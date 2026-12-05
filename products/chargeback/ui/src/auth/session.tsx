@@ -6,6 +6,8 @@ import { noteServerBuild } from '../lib/build'
 interface SessionState {
   me: Me | null
   loading: boolean
+  /** Why GET /api/v1/me failed, when it failed with anything but 401 (BSS-150). */
+  error?: string | null
   refresh: () => Promise<Me | null>
   logout: () => Promise<void>
 }
@@ -13,6 +15,7 @@ interface SessionState {
 const Ctx = createContext<SessionState>({
   me: null,
   loading: true,
+  error: null,
   refresh: async () => null,
   logout: async () => {},
 })
@@ -20,19 +23,26 @@ const Ctx = createContext<SessionState>({
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<Me | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
-      const m = await api.get<Me>('/auth/me')
+      // GET /api/v1/me: the principal, its permissions and the provider
+      // modules that are on, which the menu is built from (BSS-150).
+      const m = await api.get<Me>('/me')
       // The session document has carried the server's version since it was
       // written; it is the same value the response header carries, and this
       // is the first call the console makes (lib/build.ts).
       noteServerBuild(m.version)
       setMe(m)
+      setError(null)
       return m
     } catch (e) {
-      // 401 = no session; anything else is still "signed out" for routing.
-      if (!(e instanceof ApiError) || e.status !== 401) console.warn('auth/me', e)
+      // 401 = no session. Anything else is a read that failed: the shell
+      // says so rather than build a menu from nothing (BSS-150).
+      const failed = !(e instanceof ApiError) || e.status !== 401
+      if (failed) console.warn('me', e)
+      setError(failed ? (e instanceof Error ? e.message : String(e)) : null)
       setMe(null)
       return null
     } finally {
@@ -52,7 +62,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void refresh()
   }, [refresh])
 
-  const value = useMemo(() => ({ me, loading, refresh, logout }), [me, loading, refresh, logout])
+  const value = useMemo(() => ({ me, loading, error, refresh, logout }), [me, loading, error, refresh, logout])
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>
 }
 

@@ -606,6 +606,11 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// when it is published. Appended at the very END: migrations are
 	// positional.
 	entitlementDecisionsMigrationSQL,
+	// BSS-150 — the provider modules: the stored list of the modules a
+	// sovereign-admin switched on, NULL until it is written. Appended at the
+	// very END: migrations are positional. Located by content as
+	// MigrationModules (modules.go).
+	modulesMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the
