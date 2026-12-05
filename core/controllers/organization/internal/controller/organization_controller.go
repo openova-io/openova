@@ -600,7 +600,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if org.Spec.Slug != org.Name {
 		return r.fail(ctx, &org, "SlugMetadataMismatch",
 			fmt.Sprintf("spec.slug=%q != metadata.name=%q (CRs are immutable on slug after admission)",
-				org.Spec.Slug, org.Name), dnsNotReached())
+				org.Spec.Slug, org.Name), dnsNotReached(), identityNotReached())
 	}
 
 	// Add the iac-bootstrap finalizer on first observation so a
@@ -665,10 +665,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// names. Every status this pass writes carries its outcome, DNSReady,
 	// also the status of a step below that fails.
 	dnsCond, dnsDegraded := r.dnsStep(ctx, &org)
+	// The identity step (CTL-203) runs after the DNS step that writes the
+	// console host: the one writer of the Organization's console callback on
+	// the client of the Sovereign realm. Every status this pass writes carries
+	// its outcome, IdentityReady.
+	idCond, idDegraded := r.identityStep(ctx, &org)
 	fail := func(reason, message string) (ctrl.Result, error) {
-		return r.fail(ctx, &org, reason, message, dnsCond)
+		return r.fail(ctx, &org, reason, message, dnsCond, idCond)
 	}
-	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded
+	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded
 
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
@@ -1071,6 +1076,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			iacBootstrapCondition(iacStatus),
 			perOrgRealmCondition(realmStatus),
 			dnsCond,
+			idCond,
 		}, &org),
 		ObservedGeneration: org.Generation,
 	}
@@ -1093,9 +1099,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// requeue: the Organization watch re-triggers on spec changes.
 	//
 	// The requeue below is the safety net, ten minutes, for what no watch
-	// announces: a transient failure of the console-serving trio (#4999), a
-	// provisioning postcondition that is missing or could not be verified
-	// (#5395), and the console Gateways of the other regions. It is still what
+	// announces: a transient failure of the console-serving trio (#4999) or of
+	// the DNS and identity steps (CTL-202, CTL-203), a provisioning
+	// postcondition that is missing or could not be verified (#5395), and the
+	// console Gateways of the other regions. It is still what
 	// makes the #5395 check self-healing rather than merely diagnostic: each
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
@@ -1174,13 +1181,15 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 // wires /auth/org-handover → catalyst-api and / → catalyst-ui) — for an Org that
 // has a public pool hostname (spec.tenantPublic.parentDomain). It is called
 // FIRST in Reconcile (issue #4999), right after the DNS step (dnsStep, CTL-202,
-// so the name resolves the moment the cert/route land), so the owner can SIGN
-// IN regardless of the app-provisioning steps' outcome. Both are best-effort: a
-// failure is logged and returned as degraded=true so the caller requeues, but
-// NEVER aborts the reconcile — the console edge must not gate on, nor be gated
-// by, the vCluster/app pipeline. Every step is a no-op when parentDomain is
-// empty (the Org has no public hostname yet → it is reached via the
-// Sovereign-wide `*.<sovFQDN>` tenant-wildcard route), so degraded stays false.
+// so the name resolves the moment the cert/route land) and the identity step
+// (identityStep, CTL-203, the console callback on the client), so the owner can
+// SIGN IN regardless of the app-provisioning steps' outcome. Both are
+// best-effort: a failure is logged and returned as degraded=true so the caller
+// requeues, but NEVER aborts the reconcile — the console edge must not gate on,
+// nor be gated by, the vCluster/app pipeline. Every step is a no-op when
+// parentDomain is empty (the Org has no public hostname yet → it is reached via
+// the Sovereign-wide `*.<sovFQDN>` tenant-wildcard route), so degraded stays
+// false.
 func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Organization) (degraded bool) {
 	log := r.Log.WithValues("organization", org.Name)
 	if _, err := r.reconcileTenantConsoleTLS(ctx, org); err != nil {
@@ -1191,46 +1200,7 @@ func (r *Reconciler) reconcileConsoleServing(ctx context.Context, org *orgapi.Or
 		log.Error(err, "tenant console HTTPRoute reconcile (transient — requeue)")
 		degraded = true
 	}
-	// #6509 — register the CONCRETE per-Org console callback
-	// `https://console.<slug>.<poolTLD>/*` on the sovereign realm's
-	// catalyst-ui client. Without this the per-Org console login 400s
-	// `invalid_redirect_uri` at Keycloak: the browser redirects with
-	// client_id=catalyst-ui and Keycloak validates redirect_uri against that
-	// client's redirectUris, but #6504's mid-host wildcard
-	// (`console.*.<pool>/*`) is INERT on Keycloak 26.3 (only a trailing `*`
-	// is honored). Best-effort + degraded-requeue, sibling of the DNS/TLS/route
-	// trio above: a Keycloak blip retries on the 30s cadence and must not block
-	// the Org's other outputs. No-op when the Org has no pool parentDomain.
-	if err := r.reconcileConsoleRedirectURI(ctx, org); err != nil {
-		log.Error(err, "per-Org console redirectUri registration (transient — requeue)")
-		degraded = true
-	}
 	return degraded
-}
-
-// reconcileConsoleRedirectURI registers the concrete per-Org console callback
-// on the sovereign realm's catalyst-ui client (#6509). No-op when the Org has
-// not engaged the tenant-networking up-path (no pool parentDomain) — such an
-// Org signs in on the Sovereign-admin host, already covered by the static
-// `https://console.<sovereignFQDN>/*` redirectUri. The console subdomain
-// defaults to spec.slug, matching reconcileTenantRoute's host derivation, so a
-// custom spec.tenantPublic.subdomain registers the host actually served.
-func (r *Reconciler) reconcileConsoleRedirectURI(ctx context.Context, org *orgapi.Organization) error {
-	if r.Keycloak == nil {
-		// No Keycloak wired (Catalyst-Zero / a unit test exercising only the
-		// console-serving trio) — nothing to register.
-		return nil
-	}
-	tp := org.Spec.TenantPublic
-	parentDomain := strings.TrimSpace(tp.ParentDomain)
-	if parentDomain == "" {
-		return nil
-	}
-	subdomain := strings.TrimSpace(tp.Subdomain)
-	if subdomain == "" {
-		subdomain = org.Spec.Slug
-	}
-	return r.Keycloak.RegisterOrgConsoleRedirectURI(ctx, subdomain, parentDomain)
 }
 
 // readyOrgMessage is the Organization's Ready=True condition message. It names
@@ -1361,8 +1331,9 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 
 // fail records a Failed condition + non-zero observedGeneration so the
 // operator console can surface the error, followed by the conditions of the
-// steps this pass already ran (DNSReady, CTL-202). Returns a controller-runtime
-// requeue so transient failures (network blips) self-heal.
+// steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203).
+// Returns a controller-runtime requeue so transient failures (network blips)
+// self-heal.
 func (r *Reconciler) fail(ctx context.Context, org *orgapi.Organization, reason, message string, ran ...orgapi.Condition) (ctrl.Result, error) {
 	r.Log.Error(errors.New(reason), message,
 		"organization", org.Name,

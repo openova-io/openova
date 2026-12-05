@@ -119,7 +119,6 @@
       "products/catalyst/bootstrap/api/internal/handler/organization_dns.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/organization_funnel_apps.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/organization_gitops.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/organization_keycloak.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/organization_provisioning.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/ownership.go": 1,
@@ -172,13 +171,13 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 90815
+      "products/catalyst/bootstrap/api/internal/handler": 90637
     },
     "handler_methods": {
       "products/catalyst/bootstrap/api/internal/handler": 600
     },
     "main_lines": {
-      "products/catalyst/bootstrap/api/cmd/api/main.go": 844
+      "products/catalyst/bootstrap/api/cmd/api/main.go": 840
     }
   },
   "schema": "openova.io/guard-baseline/v1"

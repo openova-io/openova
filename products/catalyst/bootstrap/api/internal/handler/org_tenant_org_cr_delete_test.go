@@ -78,7 +78,6 @@ func newOrgDeleteCascadeHarness(t *testing.T) (*Handler, *dynamicfake.FakeDynami
 		Store:            tenantStore,
 		GitOps:           &orderRecordingGitOps{mu: &mu, steps: &steps},
 		DNS:              &fakeDNS{},
-		KeycloakClients:  &fakeKCClients{},
 		Events:           &fakeTenantEmitter{},
 		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",

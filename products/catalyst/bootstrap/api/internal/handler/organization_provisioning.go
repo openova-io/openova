@@ -15,9 +15,12 @@
 //     validation (the customer's own DNS).
 //  5. cert-manager Certificate (per-host HTTP-01 for BYO; the
 //     wildcard `*.<otech-fqdn>` already covers free-subdomain).
-//  6. OIDC clients pre-created in the Organization vcluster Keycloak
-//     (WordPress, OpenClaw, Stalwart, unified-RBAC Organization-tier) with
-//     group templates `org-admin` + `org-user`.
+//  6. OIDC clients in the Organization's own Keycloak (WordPress, OpenClaw,
+//     Stalwart, unified-RBAC Organization-tier) with group templates
+//     `org-admin` + `org-user`, written by that Keycloak's realm import
+//     from the overlay of step 1; the pipeline checks none of them, and the
+//     organization-controller's identity step registers the console
+//     callback of the Organization (CTL-203, condition IdentityReady).
 //  7. A row in the host → tenant registry (consumed by the
 //     public `/api/v1/tenant/discover` endpoint per #802) so the
 //     SPA's first hit on `console.<org-host>` resolves to the new
@@ -104,14 +107,6 @@ type OrganizationDNSChecker interface {
 	ValidateBYOCNAME(ctx context.Context, byoDomain, legacyTarget string, acceptedTargets ...string) error
 }
 
-// OrganizationKeycloakClientProvisioner pre-creates OIDC clients +
-// group templates in the Organization vcluster Keycloak realm. Stubbed in
-// tests; the production wiring is the in-cluster admin API per
-// platform/keycloak chart values.
-type OrganizationKeycloakClientProvisioner interface {
-	ProvisionOrganizationClients(ctx context.Context, rec store.OrganizationProvisionRecord) error
-}
-
 // OrganizationEventEmitter publishes lifecycle events on the canonical
 // `org.tenant.events` topic (see core/services/shared/events/topics.go).
 type OrganizationEventEmitter interface {
@@ -149,7 +144,6 @@ type OrganizationDeps struct {
 	Store            *store.OrganizationProvisionStore
 	GitOps           OrganizationGitOpsWriter
 	DNS              OrganizationDNSChecker
-	KeycloakClients  OrganizationKeycloakClientProvisioner
 	Events           OrganizationEventEmitter
 	TenantRegistry   *store.TenantRegistry
 	OTECHFQDN        string
@@ -1414,13 +1408,11 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		rec = persist(rec)
 	}
 
-	// Step 5 — keycloak_clients_provisioned.
+	// Step 5 — keycloak_clients_provisioned. The pipeline checks no identity
+	// client: the organization-controller's identity step registers the
+	// Organization's console callback, with the condition IdentityReady
+	// (CTL-203). The state is kept so the pipeline's answers are unchanged.
 	if rec.State == store.STSCertsIssued {
-		if deps.KeycloakClients != nil {
-			if err := deps.KeycloakClients.ProvisionOrganizationClients(ctx, rec); err != nil {
-				return failTransient(rec, "keycloak_clients", err)
-			}
-		}
 		rec.State = store.STSKeycloakClientsProvisioned
 		rec.LastError = ""
 		rec.RetryCount = 0

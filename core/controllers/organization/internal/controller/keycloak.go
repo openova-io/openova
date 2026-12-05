@@ -172,6 +172,15 @@ func NewLiveKeycloak(addr, realm, saClientID, saClientSecret string) *LiveKeyclo
 // 409 race path.
 var errGroupAlreadyExists = errors.New("keycloak: group already exists")
 
+// errClientNotFound marks a client the realm does not hold (yet): the identity
+// step reports it as IdentityReady=False, reason ClientNotFound.
+var errClientNotFound = errors.New("the realm holds no such client")
+
+// tokenErrorCodes are the error codes a token endpoint answers with (RFC 6749
+// section 5.2): the one part of a refused token request an error repeats.
+var tokenErrorCodes = map[string]bool{"invalid_request": true, "invalid_client": true, "invalid_grant": true,
+	"unauthorized_client": true, "unsupported_grant_type": true, "invalid_scope": true}
+
 // kcGroup is the slice of GroupRepresentation fields we care about.
 type kcGroup struct {
 	ID         string              `json:"id,omitempty"`
@@ -205,7 +214,18 @@ func (k *LiveKeycloak) serviceAccountToken(ctx context.Context) (string, error) 
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("keycloak: SA token %d: %s", resp.StatusCode, body)
+		// The answer is not copied into the error: it may repeat the request,
+		// and with it the client secret, and the error reaches the log and the
+		// Organization's status (CTL-203). Only an error code of RFC 6749
+		// section 5.2 is named.
+		var refusal struct {
+			Code string `json:"error"`
+		}
+		_ = json.Unmarshal(body, &refusal)
+		if !tokenErrorCodes[refusal.Code] {
+			refusal.Code = "no error code of RFC 6749"
+		}
+		return "", fmt.Errorf("keycloak: SA token refused: HTTP %d, %s", resp.StatusCode, refusal.Code)
 	}
 	var t struct {
 		AccessToken string `json:"access_token"`
@@ -863,7 +883,7 @@ func (k *LiveKeycloak) RegisterOrgConsoleRedirectURI(ctx context.Context, slug, 
 		// The catalyst-ui client is authored by the realm import; if it is
 		// not present yet Keycloak is still importing. Surface as an error so
 		// the reconcile requeues and retries once the import lands.
-		return fmt.Errorf("keycloak.RegisterOrgConsoleRedirectURI: client %q not found in realm %q", catalystUIClientID, k.realm)
+		return fmt.Errorf("keycloak.RegisterOrgConsoleRedirectURI: client %q in realm %q: %w", catalystUIClientID, k.realm, errClientNotFound)
 	}
 
 	redirects, err := rawStringSlice(rep["redirectUris"])

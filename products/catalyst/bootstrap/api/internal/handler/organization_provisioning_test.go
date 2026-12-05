@@ -69,20 +69,6 @@ func (f *fakeDNS) ValidateBYOCNAME(_ context.Context, byo, legacy string, accept
 	return f.cnameErr
 }
 
-// fakeKCClients tracks calls.
-type fakeKCClients struct {
-	mu    sync.Mutex
-	calls []string
-	err   error
-}
-
-func (f *fakeKCClients) ProvisionOrganizationClients(_ context.Context, rec store.OrganizationProvisionRecord) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.calls = append(f.calls, rec.OrganizationID)
-	return f.err
-}
-
 // fakeTenantEmitter records events.
 type fakeTenantEmitter struct {
 	mu      sync.Mutex
@@ -110,7 +96,7 @@ func (f *fakeTenantEmitter) EmitOrganizationDeleted(_ context.Context, r store.O
 	return nil
 }
 
-func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeKCClients, *fakeTenantEmitter, *store.TenantRegistry) {
+func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *store.TenantRegistry) {
 	t.Helper()
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
@@ -123,7 +109,6 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 	}
 	gitops := &fakeGitOps{}
 	dns := &fakeDNS{}
-	kc := &fakeKCClients{}
 	emitter := &fakeTenantEmitter{}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	h.SetTenantRegistry(registry)
@@ -131,7 +116,6 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 		Store:            tenantStore,
 		GitOps:           gitops,
 		DNS:              dns,
-		KeycloakClients:  kc,
 		Events:           emitter,
 		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
@@ -139,11 +123,11 @@ func newTestHandlerWithOrganizationDeps(t *testing.T) (*Handler, *fakeGitOps, *f
 		MaxRetryCount:    5,
 	})
 	wireOrgFluxSim(t, h, nil)
-	return h, gitops, dns, kc, emitter, registry
+	return h, gitops, dns, emitter, registry
 }
 
 func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
-	h, gitops, dns, kc, emitter, registry := newTestHandlerWithOrganizationDeps(t)
+	h, gitops, dns, emitter, registry := newTestHandlerWithOrganizationDeps(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{
@@ -164,8 +148,9 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 	// #5501 — the happy path is that every ORCHESTRATOR-side side effect ran
-	// (asserted below: overlay committed, DNS written, Keycloak clients
-	// created, registry row present). It is NOT that the Organization is
+	// (asserted below: overlay committed, registry row present; the DNS
+	// records and the console callback are the organization-controller's,
+	// CTL-202 and CTL-203). It is NOT that the Organization is
 	// provisioned: the boundary is authored downstream by the org-controller
 	// and this handler has no in-cluster client here, so the substrate was
 	// never observed. Terminal success over an unobserved substrate is the
@@ -189,9 +174,6 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 	if len(dns.cnameCalls) != 0 {
 		t.Errorf("dns calls of a free subdomain: want none got %v", dns.cnameCalls)
 	}
-	if len(kc.calls) != 1 {
-		t.Errorf("kc calls: want 1 got %d", len(kc.calls))
-	}
 	if len(emitter.created) != 1 || len(emitter.changed) < 5 {
 		t.Errorf("events: created=%d changed=%d", len(emitter.created), len(emitter.changed))
 	}
@@ -214,7 +196,7 @@ func TestCreateOrganization_HappyPathFreeSubdomain(t *testing.T) {
 }
 
 func TestCreateOrganization_BYOValidationSuccess(t *testing.T) {
-	h, _, dns, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, _, dns, _, registry := newTestHandlerWithOrganizationDeps(t)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{
@@ -243,7 +225,7 @@ func TestCreateOrganization_BYOValidationSuccess(t *testing.T) {
 }
 
 func TestCreateOrganization_BYOValidationFailureMarksTerminal(t *testing.T) {
-	h, _, dns, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, _, dns, _, registry := newTestHandlerWithOrganizationDeps(t)
 	dns.cnameErr = errBYOCNAMEMismatch
 
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
@@ -274,7 +256,7 @@ func TestCreateOrganization_BYOValidationFailureMarksTerminal(t *testing.T) {
 }
 
 func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
-	h, gitops, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h, gitops, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 	// First call fails transiently; reconcile should retry and succeed.
 	gitops.failNext = true
 
@@ -330,7 +312,7 @@ func TestCreateOrganization_GitOpsTransientFailure_Retryable(t *testing.T) {
 }
 
 func TestCreateOrganization_ValidationErrors(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 	cases := []struct {
 		name string
 		body string
@@ -386,7 +368,7 @@ func TestCreateOrganization_OTECHFQDNUnconfiguredReturns503(t *testing.T) {
 }
 
 func TestListOrganizations(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+	h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
 	for _, sub := range []string{"acme", "globex"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 			bytes.NewReader([]byte(`{"subdomain":"`+sub+`","admin_email":"admin@`+sub+`.test"}`)))
@@ -406,7 +388,7 @@ func TestListOrganizations(t *testing.T) {
 }
 
 func TestDeleteOrganization_RemovesFromRegistry(t *testing.T) {
-	h, gitops, _, _, _, registry := newTestHandlerWithOrganizationDeps(t)
+	h, gitops, _, _, registry := newTestHandlerWithOrganizationDeps(t)
 
 	createReq := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
 		bytes.NewReader([]byte(`{"subdomain":"acme","admin_email":"a@b.test"}`)))
@@ -1457,41 +1439,6 @@ func TestStepsForState(t *testing.T) {
 	}
 }
 
-// Verify Keycloak client probe handles 404 + present clients correctly.
-func TestVerifyKeycloakClients_Present(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.URL.Path, "/admin/realms/org-acme/clients") {
-			http.Error(w, "wrong path", http.StatusNotFound)
-			return
-		}
-		_, _ = w.Write([]byte(`[{"clientId":"catalyst-ui"},{"clientId":"wordpress"},{"clientId":"openclaw"},{"clientId":"stalwart"}]`))
-	}))
-	defer srv.Close()
-	missing, err := verifyKeycloakClients(context.Background(), srv.Client(), srv.URL, "org-acme", "tok",
-		[]string{"catalyst-ui", "wordpress", "openclaw", "stalwart"})
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if len(missing) != 0 {
-		t.Errorf("missing: %v", missing)
-	}
-}
-
-func TestVerifyKeycloakClients_Missing(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`[{"clientId":"catalyst-ui"}]`))
-	}))
-	defer srv.Close()
-	missing, err := verifyKeycloakClients(context.Background(), srv.Client(), srv.URL, "org-acme", "tok",
-		[]string{"catalyst-ui", "wordpress"})
-	if err != nil {
-		t.Fatalf("err: %v", err)
-	}
-	if len(missing) != 1 || missing[0] != "wordpress" {
-		t.Errorf("missing: %v", missing)
-	}
-}
-
 // Verifies the BYO CNAME validator's success/failure shapes against a
 // stub Resolver.
 type stubResolver struct {
@@ -1554,7 +1501,7 @@ var _ = readAll
 // newTestHandlerWithMultiDomainPool spins up a Handler whose Organization
 // deps include a 2-entry org-pool (omani.works ready + omani.trade
 // ready) plus a primary OTECHFQDN — exercising the full #828 path.
-func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeKCClients, *fakeTenantEmitter, *store.TenantRegistry) {
+func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDomain) (*Handler, *fakeGitOps, *fakeDNS, *fakeTenantEmitter, *store.TenantRegistry) {
 	t.Helper()
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
@@ -1567,7 +1514,6 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 	}
 	gitops := &fakeGitOps{}
 	dns := &fakeDNS{}
-	kc := &fakeKCClients{}
 	emitter := &fakeTenantEmitter{}
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	h.SetTenantRegistry(registry)
@@ -1575,7 +1521,6 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 		Store:            tenantStore,
 		GitOps:           gitops,
 		DNS:              dns,
-		KeycloakClients:  kc,
 		Events:           emitter,
 		TenantRegistry:   registry,
 		OTECHFQDN:        "otech.example",
@@ -1584,7 +1529,7 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 		MaxRetryCount:    5,
 	})
 	wireOrgFluxSim(t, h, nil)
-	return h, gitops, dns, kc, emitter, registry
+	return h, gitops, dns, emitter, registry
 }
 
 // TestCreateOrganization_MultiDomain_OperatorPicksPool — the operator
@@ -1592,7 +1537,7 @@ func newTestHandlerWithMultiDomainPool(t *testing.T, pool []OrganizationParentDo
 // console.acme.omani.trade and the DNS provisioner writes under that
 // zone (NOT the primary OTECHFQDN).
 func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
-	h, _, _, _, _, registry := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, registry := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "otech.example", Role: "primary", NSFlipReady: true},
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: true},
@@ -1631,7 +1576,7 @@ func TestCreateOrganization_MultiDomain_OperatorPicksPool(t *testing.T) {
 // operator omits parent_domain on a multi-entry pool the orchestrator
 // picks the first NS-flip-ready org-pool entry.
 func TestCreateOrganization_MultiDomain_DefaultsToFirstReady(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "otech.example", Role: "primary", NSFlipReady: true},
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: true},
@@ -1660,7 +1605,7 @@ func TestCreateOrganization_MultiDomain_DefaultsToFirstReady(t *testing.T) {
 // TestCreateOrganization_MultiDomain_RejectsUnknownParent — picking a
 // parent that isn't in the org-pool list = 400.
 func TestCreateOrganization_MultiDomain_RejectsUnknownParent(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 	})
 
@@ -1686,7 +1631,7 @@ func TestCreateOrganization_MultiDomain_RejectsUnknownParent(t *testing.T) {
 // TestCreateOrganization_MultiDomain_RejectsNotReady — picking a parent
 // whose NS-flip is still pending returns 503 + Retry-After.
 func TestCreateOrganization_MultiDomain_RejectsNotReady(t *testing.T) {
-	h, _, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
+	h, _, _, _, _ := newTestHandlerWithMultiDomainPool(t, []OrganizationParentDomain{
 		{Name: "omani.works", Role: "org-pool", NSFlipReady: true},
 		{Name: "omani.trade", Role: "org-pool", NSFlipReady: false},
 	})
