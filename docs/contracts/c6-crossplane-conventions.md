@@ -118,9 +118,14 @@ exists.
 - Values from the composite resource go in `spec.forProvider.vars`.
 - Sovereign facts come from `spec.forProvider.varFiles` with source
   `ConfigMapKey`: ConfigMap `catalyst-infra/infrastructure-facts`, key
-  `facts.auto.tfvars.json`. It holds the JSON of the bootstrap output
-  `day2_facts` (CLD-173) plus `sovereign_fqdn`, `deployment_id` and
-  `name_prefix`.
+  `facts.auto.tfvars.json`. It holds the keys of the bootstrap output
+  `day2_facts`, `name_prefix` among them, plus `region_code` (the code of
+  the region whose cluster holds the ConfigMap), `sovereign_fqdn` and
+  `deployment_id` (CLD-173; the keys and their rules are section 2.2 of
+  `infra/providers/PROVIDER-INTERFACE.md`).
+- The join token of a node pool is not a fact: it is Secret
+  `catalyst-infra/k3s-join`, key `token`, which first boot writes in every
+  region from that region's agent token.
 - Until the base Workspace exists, that ConfigMap is applied by the same
   post-hand-over step that applies adoption claims today. After that the
   hand-over writes it.

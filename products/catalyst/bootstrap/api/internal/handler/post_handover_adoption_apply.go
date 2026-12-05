@@ -34,8 +34,8 @@
 // first goes Ready, so the apply retries until the CRD registers (bounded).
 // Re-running on an already-adopted Sovereign is a no-op server-side-apply
 // merge. Failures log + emit an SSE warn but never fail the handover.
-// From the same state it delivers the network registry to every region (SOV-175).
-// Runs in the background from runPhase1Watch's OutcomeReady block (phase1_watch.go).
+// From the same state it delivers the network registry (SOV-175) and the infrastructure
+// facts (CLD-173) to every region; it runs in the background from runPhase1Watch's OutcomeReady block.
 package handler
 
 import (
@@ -106,8 +106,8 @@ func (h *Handler) runPostHandoverAdoptionApply(dep *Deployment) {
 			"id", dep.ID, "path", statePath, "err", err)
 		return
 	}
-	// SOV-175: the network registry reaches every region (internal/lifecycle/network_registry.go).
 	h.log.Info("network-registry", "id", dep.ID, "regions", lifecycle.DeliverNetworkRegistry(context.Background(), stateRaw, dep.ID, h.k8sCache, lifecycle.ApplyConfigMap))
+	h.log.Info("infrastructure-facts", "id", dep.ID, "regions", lifecycle.DeliverInfrastructureFacts(context.Background(), stateRaw, dep.ID, h.k8sCache, lifecycle.ApplyInfrastructureFacts))
 
 	// 2. Regenerate the real-id CloudAdoption CRs (same pure generator the
 	//    provisioner already calls; re-running is deterministic).

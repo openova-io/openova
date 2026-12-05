@@ -1665,3 +1665,46 @@ run "follower_harbor_own_database_when_shared_pg_is_off" {
     error_message = "With enable_shared_pg false the follower's Harbor holds nothing step 03 copied, so the follower must still boot as a secondary region with the root providers/hetzner/root/secondary, which deletes infrastructure-providers."
   }
 }
+
+# CLD-173: output day2_facts. Every per-region fact is a JSON object whose keys
+# are exactly the region codes; each region has its own network and subnet and
+# its own control plane at 10.0.1.2 of it; the firewall, the SSH key, the image
+# of the bootstrap nodes and the prefix of resource names are one each.
+run "day2_facts_two_regions" {
+  command = plan
+
+  # The mocks give every network, subnet and firewall the id "1"; these
+  # overrides tell the three apart.
+  override_resource {
+    target = hcloud_network_subnet.region
+    values = {
+      id = "1-10.0.1.0/24"
+    }
+  }
+  override_resource {
+    target = hcloud_firewall.main
+    values = {
+      id = "7"
+    }
+  }
+
+  variables {
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsondecode(output.day2_facts.network_ids_json) == { "nbg1" = "1", "hel1" = "1" } && jsondecode(output.day2_facts.subnet_ids_json) == { "nbg1" = "1-10.0.1.0/24", "hel1" = "1-10.0.1.0/24" } && jsondecode(output.day2_facts.security_group_ids_json) == { "nbg1" = "7", "hel1" = "7" }
+    error_message = "CLD-173: the network, subnet and firewall facts must map each region code to that region's network, subnet and the firewall."
+  }
+  assert {
+    condition     = jsondecode(output.day2_facts.k3s_server_url) == { "nbg1" = "https://10.0.1.2:6443", "hel1" = "https://10.0.1.2:6443" }
+    error_message = "CLD-173: k3s_server_url must map each region code to the private address of its control plane, port 6443."
+  }
+  assert {
+    condition     = output.day2_facts.keypair_name == "catalyst-test-example-com" && output.day2_facts.image_ref == "ubuntu-24.04" && output.day2_facts.name_prefix == "catalyst-test-example-com"
+    error_message = "CLD-173: keypair_name, image_ref and name_prefix must be the SSH key, the image and the name prefix of the bootstrap nodes."
+  }
+}

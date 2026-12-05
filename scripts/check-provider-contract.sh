@@ -6,7 +6,7 @@
 #
 # The rules are Go tests of two packages below
 # products/catalyst/bootstrap/api/internal: cloudprofile (rules 1 to 4) and
-# providers/conformance (TestProviderPacks, rules 5 to 16). They read
+# providers/conformance (TestProviderPacks, rules 5 to 17). They read
 # infra/providers, or the directory in CLOUDPROFILE_PROVIDERS_DIR and
 # CONFORMANCE_PROVIDERS_DIR.
 #   1  Every infra/providers/<pack>/profile.yaml is valid against
@@ -45,6 +45,9 @@
 #      spec.storage.driver and spec.objectStorage.checksumAlgorithm; or the
 #      storage driver as the input storage_driver, declared with the default
 #      null, which its writer gives from the profile (scripts/local-pack.sh).
+#  17  The output day2_facts is one object of literal keys holding every key
+#      the post-hand-over step requires of it (lifecycle.InfrastructureFactKeys,
+#      CLD-173), and is not sensitive.
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
 # OpenTofu and runs in the workflows catalyst-build, infra-hetzner-tofu,
 # infra-huawei-tofu and infra-local-tofu.
@@ -62,7 +65,7 @@ run_check() {
   (cd "$API" && go test -count=1 "${PKGS[@]}")
 }
 
-# run_on <dir>: the file rules (1 to 16) against a copy of infra/providers.
+# run_on <dir>: the file rules (1 to 17) against a copy of infra/providers.
 run_on() {
   (cd "$API" && CLOUDPROFILE_PROVIDERS_DIR="$1" CONFORMANCE_PROVIDERS_DIR="$1" go test -count=1 -run '^(TestPackFiles|TestContractFile|TestProviderPacks)$' "${PKGS[@]}") >/dev/null 2>&1
 }
@@ -222,6 +225,14 @@ self_test() {
   copy
   sed -i 's/^variable "storage_driver" {$/variable "storage_driver_renamed" {/' "$tmp"/p/[!_]*/variables.tf
   expect fail "rule 16: a storage driver input the module does not declare fails"
+
+  copy
+  sed -i '/^    image_ref  *= /d' "$tmp/p/$first/outputs.tf"
+  expect fail "rule 17: a day2_facts without a key of the facts fails"
+
+  copy
+  sed -i 's/^output "day2_facts" {$/&\n  sensitive = true/' "$tmp/p/$first/outputs.tf"
+  expect fail "rule 17: a sensitive day2_facts fails"
 
   [ "$failed" = 0 ] || { echo "provider-contract self-test: FAILED"; return 1; }
   echo "provider-contract self-test: ok"
