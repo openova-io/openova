@@ -321,8 +321,8 @@ func TestObservabilityObjectivesApplied(t *testing.T) {
 		"  prune: true",
 		"  wait: false",
 		"  sourceRef:",
-		"    kind: GitRepository",
-		"    name: openova",
+		"    kind: OCIRepository",
+		"    name: catalog",
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("%s is\n%s\nwant\n%s", obsBaseApplier, strings.Join(got, "\n"), strings.Join(want, "\n"))

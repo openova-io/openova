@@ -222,12 +222,15 @@ run "hetzner_render_is_valid" {
     error_message = "SOV-140: the parent-bootstrap kubeconfig must be written before the post-back and deleted right after it."
   }
 
-  # SOV-133 — the template takes the variables document as its input
-  # `variables`; the kit key FIRE_CUTOVER_ON_HANDOVER takes the value of its
-  # key HANDOVER_AUTO ("false" in render.tf).
+  # SOV-510 — the catalogue is the kit artifact: the OCIRepository catalog
+  # at REGISTRY_SCHEME://REGISTRY_HOST/REGISTRY_PATH_RELEASE/catalyst-kit (render.tf
+  # sets no CATALOG_URL), verified with cosign and the Secret release-signing-key,
+  # at the tag of RELEASE_VERSION; empty in render.tf, so the tag no registry holds.
+  # No Git source and no kit key FIRE_CUTOVER_ON_HANDOVER (slots 06a and 13 read
+  # HANDOVER_AUTO); the root Kustomization reads the catalog.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\n      FIRE_CUTOVER_ON_HANDOVER: \"false\"\n")
-    error_message = "SOV-133: the kit key FIRE_CUTOVER_ON_HANDOVER must take the value of HANDOVER_AUTO of the template input variables."
+    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")
+    error_message = "SOV-510: the flux bootstrap must hold the OCIRepository catalog of the kit artifact, verified with cosign, at the tag of RELEASE_VERSION, read by the root Kustomization, and no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 
   # SOV-134 — the variables document (the template input `variables`)
@@ -246,8 +249,8 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
-    error_message = "SOV-134: ConfigMap sovereign-variables must be created from variables.env right before the one apply of flux-bootstrap.yaml, under the same exit 92."
+    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
+    error_message = "SOV-134, SOV-510: ConfigMap sovereign-variables, then the Secret release-signing-key from RELEASE_PUBLIC_KEY_B64 of variables.env, must be created right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
   # SOV-142 — node artifacts come from the origin registry. The packed
@@ -496,12 +499,15 @@ run "huawei_render_is_valid" {
     error_message = "SOV-140 (huawei branch): the parent-bootstrap kubeconfig must be written before the post-back and deleted right after it."
   }
 
-  # SOV-133 (huawei branch) — the template takes the variables document as its input
-  # `variables`; the kit key FIRE_CUTOVER_ON_HANDOVER takes the value of its
-  # key HANDOVER_AUTO ("false" in render.tf).
+  # SOV-510 — the catalogue is the kit artifact: the OCIRepository catalog
+  # at REGISTRY_SCHEME://REGISTRY_HOST/REGISTRY_PATH_RELEASE/catalyst-kit (render.tf
+  # sets no CATALOG_URL), verified with cosign and the Secret release-signing-key,
+  # at the tag of RELEASE_VERSION; empty in render.tf, so the tag no registry holds.
+  # No Git source and no kit key FIRE_CUTOVER_ON_HANDOVER (slots 06a and 13 read
+  # HANDOVER_AUTO); the root Kustomization reads the catalog.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\n      FIRE_CUTOVER_ON_HANDOVER: \"false\"\n")
-    error_message = "SOV-133 (huawei branch): the kit key FIRE_CUTOVER_ON_HANDOVER must take the value of HANDOVER_AUTO of the template input variables."
+    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")
+    error_message = "SOV-510 (huawei branch): the flux bootstrap must hold the OCIRepository catalog of the kit artifact, verified with cosign, at the tag of RELEASE_VERSION, read by the root Kustomization, and no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 
   # SOV-134 (huawei branch) — the variables document (the template input `variables`)
@@ -520,7 +526,7 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
     error_message = "SOV-134 (huawei branch): ConfigMap sovereign-variables must be created from variables.env right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 

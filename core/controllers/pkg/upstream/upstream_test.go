@@ -3,6 +3,8 @@ package upstream
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -456,6 +458,73 @@ func TestMaintenanceWindowKeys(t *testing.T) {
 	for k, w := range want {
 		if child[k] != w {
 			t.Errorf("Served: %s = %q, want the default %q", k, child[k], w)
+		}
+	}
+}
+
+// The release key's copy is the committed public half, and the key handed to
+// a child is its base64.
+func TestReleasePublicKeyIsTheCommittedKey(t *testing.T) {
+	committed, err := os.ReadFile(filepath.Clean("../../../../keys/release-cosign.pub"))
+	if err != nil {
+		t.Fatalf("read keys/release-cosign.pub: %v", err)
+	}
+	if !bytes.Equal(committed, releasePublicKey) {
+		t.Errorf("contract/release-cosign.pub differs from keys/release-cosign.pub; copy the committed key")
+	}
+	if got, err := base64.StdEncoding.DecodeString(ReleasePublicKeyB64()); err != nil || !bytes.Equal(got, committed) {
+		t.Errorf("ReleasePublicKeyB64 does not decode to the committed key (%v)", err)
+	}
+}
+
+// RELEASE_VERSION has two forms besides empty: the schema's pattern is their
+// alternation, each value is read as exactly one of them, and no string is of
+// both forms.
+func TestReleaseVersionForms(t *testing.T) {
+	var doc struct {
+		Properties map[string]struct {
+			Pattern string `json:"pattern"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(schemaJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if want := "^$|" + releaseForm + "|" + candidateForm; doc.Properties["RELEASE_VERSION"].Pattern != want {
+		t.Errorf("the schema's pattern of RELEASE_VERSION is %q, want %q", doc.Properties["RELEASE_VERSION"].Pattern, want)
+	}
+	for _, tc := range []struct {
+		v                  string
+		release, candidate bool
+	}{
+		{"2.2.0", true, false}, {"1.20261120.60000", true, false}, {"2.3.0-rc.1", true, false},
+		{"20261120T060000Z-4be7a11", false, true},
+		{"", false, false}, {"v2.2.0", false, false}, {"rc/20261120T060000Z-4be7a11", false, false},
+		{"20261120T060000Z-4BE7A11", false, false}, {"20261120T060000Z-4be7a1", false, false}, {"2.2", false, false},
+	} {
+		if IsReleaseVersion(tc.v) != tc.release || IsCandidateID(tc.v) != tc.candidate {
+			t.Errorf("%q: release %v candidate %v, want %v and %v", tc.v, IsReleaseVersion(tc.v), IsCandidateID(tc.v), tc.release, tc.candidate)
+		}
+		d := example()
+		d["RELEASE_VERSION"] = tc.v
+		if _, err := FromMap(d); (err == nil) != (tc.v == "" || tc.release || tc.candidate) {
+			t.Errorf("FromMap with RELEASE_VERSION %q: %v", tc.v, err)
+		}
+	}
+	// Every character a candidate id may hold, and none of them a dot, which a release version needs.
+	if strings.ContainsAny("0123456789TZ-abcdef", ".") || !strings.Contains(releaseForm, `\.`) {
+		t.Fatal("the argument that no string is of both forms no longer holds")
+	}
+	const alphabet = "0123456789.-TZabcdefA"
+	seed := uint32(7)
+	for i := 0; i < 200000; i++ {
+		n := 5 + int(seed%25)
+		b := make([]byte, n)
+		for j := range b {
+			seed = seed*1664525 + 1013904223
+			b[j] = alphabet[seed%21]
+		}
+		if s := string(b); IsReleaseVersion(s) && IsCandidateID(s) {
+			t.Fatalf("%q is of both forms", s)
 		}
 	}
 }

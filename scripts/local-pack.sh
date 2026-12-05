@@ -8,7 +8,7 @@
 #
 #   bash scripts/local-pack.sh image
 #   bash scripts/local-pack.sh charts [--changed <file>]
-#   bash scripts/local-pack.sh up --regions <1|2> --branch <name> --commit <sha> [--changed <file>] [--kit <folder>] [--variables <file>] [--mirror <file>] [--after-apply <command>]
+#   bash scripts/local-pack.sh up --regions <1|2> --branch <name> --commit <sha> [--changed <file>] [--kit <folder>] [--kit-key <file>] [--variables <file>] [--mirror <file>] [--after-apply <command>]
 #   bash scripts/local-pack.sh discovery
 #   bash scripts/local-pack.sh claim
 #   bash scripts/local-pack.sh collect
@@ -45,14 +45,17 @@
 #            console release names (images.catalystApi.tag), the one main published. When it is
 #            TREE, the console release CONSOLE_RELEASE is marked TREE too (api_chart): the image of
 #            a commit runs under the chart of that commit, which wires the environment it reads.
-# up         Writes the module inputs from the contract fixture of 1 or 2 regions (one
+# up         First checks that every tool it runs is on PATH (up_tools: docker, git, jq, yq,
+#            python3, curl, tofu, kubectl, go, oras, cosign; helm when a chart comes from the
+#            tree) and refuses, naming the missing one, before it starts anything.
+#            Writes the module inputs from the contract fixture of 1 or 2 regions (one
 #            control-plane machine per region; one worker machine in the primary region, none
 #            elsewhere) and the machine image of image above (built there when it is not yet
-#            on this host), runs tofu init and apply, then on each control-plane machine: pins
-#            the GitRepository flux-system/openova to <branch> at <commit> as soon as the
-#            template has applied its Flux objects, and puts the pull credential of GHCR_USER
-#            and GHCR_TOKEN into the Secret flux-system/ghcr-pull once Flux has rendered it
-#            (within PULL_SECRET_LIMIT seconds, see pin_flux); waits for the template's marker
+#            on this host), builds the kit artifact of <commit> (kit_build, below), runs tofu
+#            init and apply, connects the kit's registry to the pack's network (kit_attach),
+#            then on each control-plane machine puts the pull credential of GHCR_USER and
+#            GHCR_TOKEN into the Secret flux-system/ghcr-pull once Flux has rendered it (within
+#            PULL_SECRET_LIMIT seconds, see pull_secret); waits for the template's marker
 #            cloud-init-complete; waits until every HelmRelease of the kit core is Ready (CORE
 #            below in every region, and the console release CONSOLE_RELEASE in the primary
 #            region) and the Deployment catalyst-system/catalyst-api of the primary region is
@@ -92,16 +95,21 @@
 #            limit ends the wait, it first prints the state of every region: every HelmRelease
 #            and Flux Kustomization with its Ready status, reason and message, every pod
 #            that does not run with the reason, and the last log lines of such pods.
-#            The kit charts of the change: first, with the plan of charts for --changed <file>
-#            (without it, every chart is the published one), up writes LOCAL_PACK_DIR/kit-charts.txt
-#            and LOCAL_PACK_DIR/tree-charts.tsv (the TREE releases). For those, in each region and
-#            as soon as the template has applied the Kustomization sovereign-root, tree_redirect
-#            makes bootstrap-kit give each of them its chart from the GitRepository
-#            flux-system/openova, the commit under test, which source-controller packages from
-#            the folder; and the wait above also waits until tree_judge finds each of them
-#            installed from the tree (Ready where the region's core needs it; one installed
-#            before the change of source gets one forced upgrade). The verdict of each, per
-#            region, is appended to kit-charts.txt. A file named that does not exist stops up.
+#            The kit artifact (SOV-510): every machine installs the tree the way a Sovereign
+#            installs a release, from no Git source. kit_build builds the kit of <commit> with
+#            the release builder (sovereign-ops release-build --kit-only, the kit only), signs it
+#            by digest with a key pair made for the run (or up --kit-key) and pushes it to the
+#            registry of the run (tests/hermetic/lib/kit-registry.sh), which joins the pack's
+#            network at host KIT_HOST; the module inputs name it (CATALOG_URL, RELEASE_VERSION
+#            and the public key RELEASE_PUBLIC_KEY_B64), and the first boot verifies it before
+#            Flux applies anything. The kit charts of the change: first, with the plan of charts
+#            for --changed <file> (without it, every chart is the published one), up writes
+#            LOCAL_PACK_DIR/kit-charts.txt and LOCAL_PACK_DIR/tree-charts.tsv (the TREE releases).
+#            Those are packaged from <commit> into the registry of the run (tree_push), and the
+#            kit artifact gives each its chart from there (kit_source, tree_patch); the wait
+#            above also waits until chart_judge finds each of them installed from the tree
+#            (Ready where the region's core needs it). The verdict of each, per region, is
+#            appended to kit-charts.txt. A file named that does not exist stops up.
 #            The plan and the image are read from this tree, and the pack installs <commit>: when
 #            anything comes from the tree, up stops before the apply unless this tree is checked
 #            out at <commit> (tree_commit), and it stops when the image comes from the tree and
@@ -111,20 +119,20 @@
 #            API_REPO:tree-<the first 12 hex digits of the commit of the tree> and never pushed;
 #            once the boot template is complete it loads it into the containerd of k3s on every
 #            machine of the pack, each of which must hold it under one digest (api_load_pack); and
-#            tree_redirect gives the console release the value images.catalystApi.tag of that name.
+#            the kit artifact gives the console release the value images.catalystApi.tag of that name.
 #            After the console's API is available, up waits until every pod of the Deployment
 #            catalyst-system/catalyst-api of the primary region reports that digest as its
 #            imageID (api_judge); without TREE it waits until they run and names the image and
 #            imageID they run. A secondary region holds no catalyst-api (slot 13 suspends the
 #            console release there): that is said, not judged. Each line goes to the log and to
-#            LOCAL_PACK_DIR/api-image.txt.
+#            LOCAL_PACK_DIR/api-image.txt. Both overrides (charts and image of the tree) are
+#            written into the kit artifact before it is signed (kit_source).
 #            The inputs of a scenario (tests/hermetic/handover, SOV-210); without them up runs as
-#            above. --kit <folder>: a kit folder of the tree (with a kustomization.yaml) that
-#            bootstrap-kit applies instead of KIT_PATH; the chart plan reads it, and as soon as
-#            the template has applied sovereign-root, kit_redirect appends kit_patch to its
-#            spec.patches, after the module's own entry, so its path wins, and adds !/<folder>
-#            to spec.ignore of the GitRepository flux-system/openova (kit_ignore), so its
-#            artifact holds the folder. --variables <file>:
+#            above. --kit <folder>: a kit folder of the tree (with a kustomization.yaml whose
+#            resources lie in clusters/_template) whose resources the kit artifact's LOCAL_KIT
+#            lists instead of its own (kit_rebase); the chart plan reads it. --kit-key <file>:
+#            the cosign key that signs the kit artifact instead of a key of the run; its public
+#            half must be RELEASE_PUBLIC_KEY_B64 of the variables. --variables <file>:
 #            lines KEY=VALUE set into the module input variables (vars_override); a key the
 #            fixture's variables do not hold stops up. --mirror <file>: the body of
 #            registries.yaml instead of MIRROR and of LOCAL_PACK_REGISTRY_MIRROR (mirror_file).
@@ -177,14 +185,18 @@
 # front with its host port 53 (resolver_plan): every machine then resolves through them, not
 # through Docker's 127.0.0.11, whose port 53 the front takes.
 # LOCAL_PACK_DIR defaults to $RUNNER_TEMP/local-pack (CI) or /tmp/local-pack. Requires bash,
-# python3 with PyYAML, docker with BuildKit (buildx), timeout, tofu, kubectl, yq (v4), curl and go;
-# charts needs kubectl and yq; --self-test needs bash, timeout, python3, kubectl (its kustomize)
-# and yq. The machines expose no node port: the gateway binds host ports on the machine
+# python3 with PyYAML, docker with BuildKit (buildx), timeout, tofu, kubectl, yq (v4), curl, go,
+# git, jq, oras and cosign (the kit artifact), and helm when a chart of the tree is installed;
+# charts needs kubectl and yq; --self-test needs bash, timeout, python3, kubectl (its kustomize),
+# yq, jq, git and go. The machines expose no node port: the gateway binds host ports on the machine
 # addresses, and the console address is a port forward through the API server.
 # Exit codes: 0 pass; 1 fail; 2 wrong usage.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# SOV-510: build, sign, serve and verify the kit artifact (shared with the hand-over scenario).
+# shellcheck source=tests/hermetic/lib/kit-registry.sh
+. "$ROOT/tests/hermetic/lib/kit-registry.sh"
 MODULE="$ROOT/infra/providers/local"
 FIXTURES="$ROOT/infra/providers/_contract/fixtures"
 SUITE="$ROOT/tests/acceptance/sovereign"
@@ -204,6 +216,12 @@ CONSOLE_RELEASE="bp-catalyst-platform"
 # The kit of the pack (charts in the header) and the registry its own charts are published to.
 KIT_PATH="clusters/_template/providers/local/kit"
 PUBLISHED_URL="oci://ghcr.io/openova-io"
+# The pack's kit folder in the kit artifact (the folder the module names; up --kit lists another
+# folder's resources there), the host of the run's kit registry in the machine network, and the
+# folder of that registry that holds the packaged charts of the tree (kit_build).
+LOCAL_KIT="clusters/_template/providers/local/kit"
+KIT_HOST=250
+TREE_CHARTS="tree-charts"
 # The image of catalyst-api, the console's API (the Deployment catalyst-system/catalyst-api of the
 # console release): catalyst-build.yaml builds it with this Containerfile, the root of the tree as
 # its build context, and pushes it to API_REPO; the chart of the console release names its tag
@@ -994,58 +1012,54 @@ plan_report() {
       for (i = 1; i <= n; i++) print line[i] }'
 }
 
-# tree_patch: stdin has the lines of kit_plan; stdout the JSON patch of the Kustomization
-# flux-system/sovereign-root that appends one entry to its spec.patches, for the lines whose origin
-# is tree. The entry patches the Kustomization bootstrap-kit, which sovereign-root applies: its
-# spec.patches get one patch per release, so that the release takes its chart from the tree,
-#   spec.chart.spec: {chart: ./<folder>, version: '*', sourceRef: GitRepository flux-system/openova}
-# The GitRepository is the one pin_flux pins to the commit under test. Flux ignores the version
-# of a chart from a GitRepository, and '*' is what its API writes when none is named, so step
-# D0.12 of the run in self does not compare it with the deployed one. The reconcile strategy
-# stays ChartVersion: Revision would add +<commit> to the chart version, which a label value and
-# the version pattern of the Blueprint and Application kinds refuse. Exit 1 when no line is tree,
-# or a name or folder holds a character outside [a-z0-9./_-] (the flow mappings do not quote it).
+# tree_version <folder>: the version of the chart of that folder of the tree (its Chart.yaml).
+tree_version() { awk '/^version:/{print $2; exit}' "$ROOT/$1/Chart.yaml" | tr -d "\"'"; }
+
+# tree_repo <registry>: the HelmRepository flux-system/tree-charts of the charts of the tree that
+# the run packaged into <registry>/TREE_CHARTS (tree_push), read over plain HTTP.
+tree_repo() {
+  printf 'apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmRepository\nmetadata:\n  name: tree-charts\n  namespace: flux-system\nspec:\n  type: oci\n  interval: 1m\n  insecure: true\n  url: oci://%s/%s\n' "$1" "$TREE_CHARTS"
+}
+
+# tree_patch: stdin has the lines of kit_plan; stdout the entries of patches of the kit folder of
+# the run's kit artifact (kit_source), one per line whose origin is tree: the release takes the
+# chart of the tree, packaged by tree_push,
+#   spec.chart.spec: {chart: <chart>, version: <tree_version>, sourceRef: HelmRepository flux-system/tree-charts}
+# (SOV-510: the catalogue is the kit artifact; no Git source holds the tree any more). Exit 1 when
+# no line is tree, or a name, folder or version holds a character outside [a-z0-9./_-] (the flow
+# mappings do not quote it; a version may also hold A-Z and +).
 # tree_patch <tag> <namespace>: the same, and one more patch gives the console release
 # CONSOLE_RELEASE in <namespace> the value images.catalystApi.tag: <tag>, so that its Deployment
 # catalyst-api runs API_REPO:<tag>, the image of the tree that up loads into every machine. Exit 1
 # when the tag is not tree-<12 hex digits> (the only tag up makes; YAML reads it as a string) or
 # the namespace is not a name; with a tag, a plan with no line of the tree is not refused.
 tree_patch() {
-  local tag=${1:-} tns=${2:-} rel ns chart ver kind name url origin folder because v entries=""
+  local tag=${1:-} tns=${2:-} rel ns chart ver kind name url origin folder because v cv entries=""
   while IFS=$'\t' read -r rel ns chart ver kind name url origin folder because; do
     [ "$origin" = tree ] || continue
-    for v in "$rel" "$ns" "$folder"; do [[ "$v" =~ ^[a-z0-9][a-z0-9./_-]*$ ]] || return 1; done
-    entries+="${entries:+, }{patch: '{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: $rel, namespace: $ns}, spec: {chart: {spec: {chart: ./$folder, version: ''*'', sourceRef: {kind: GitRepository, name: openova, namespace: flux-system}}}}}'}"
+    for v in "$rel" "$ns" "$folder" "$chart"; do [[ "$v" =~ ^[a-z0-9][a-z0-9./_-]*$ ]] || return 1; done
+    cv=$(tree_version "$folder") && [[ "$cv" =~ ^[0-9A-Za-z][0-9A-Za-z.+_-]*$ ]] || return 1
+    entries+="  - patch: '{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: $rel, namespace: $ns}, spec: {chart: {spec: {chart: $chart, version: ''$cv'', sourceRef: {kind: HelmRepository, name: tree-charts, namespace: flux-system}}}}}'"$'\n'
   done
   if [ -n "$tag" ]; then
     [[ "$tag" =~ ^tree-[0-9a-f]{12}$ ]] && [[ "$tns" =~ ^[a-z0-9][a-z0-9-]*$ ]] || return 1
-    entries+="${entries:+, }{patch: '{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: $CONSOLE_RELEASE, namespace: $tns}, spec: {values: {images: {catalystApi: {tag: $tag}}}}}'}"
+    entries+="  - patch: '{apiVersion: helm.toolkit.fluxcd.io/v2, kind: HelmRelease, metadata: {name: $CONSOLE_RELEASE, namespace: $tns}, spec: {values: {images: {catalystApi: {tag: $tag}}}}}'"$'\n'
   fi
   [ -n "$entries" ] || return 1
-  printf '[{"op":"add","path":"/spec/patches/-","value":{"patch":"{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system}, spec: {patches: [%s]}}"}}]\n' "$entries"
+  printf '%s' "$entries"
 }
 
-# kit_patch <kit folder>: the JSON patch that appends one entry to spec.patches of the
-# Kustomization sovereign-root: its child bootstrap-kit applies that folder of the tree. Exit 1
-# when the folder is not a plain relative path of the tree.
-kit_patch() {
-  [[ "$1" =~ ^[a-z0-9][a-z0-9./_-]*$ ]] && [[ "$1" != *..* ]] || return 1
-  printf '[{"op":"add","path":"/spec/patches/-","value":{"patch":"{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system}, spec: {path: ./%s}}"}}]\n' "${1%/}"
-}
-
-# kit_ignore <spec.ignore of the GitRepository> <kit folder>: that value with one more line,
-# !/<kit folder>, so the artifact of the GitRepository flux-system/openova, which bootstrap-kit
-# reads, holds the kit folder. The template's GitRepository ignores every top folder but
-# clusters/_template, platform and products (infra/providers/_shared/cloudinit-control-plane.tftpl),
-# so without the line a kit outside them, as tests/hermetic/handover/fixtures/kit, is not in the
-# artifact and bootstrap-kit fails with "kustomization path not found". A value that holds the
-# line already is printed unchanged. Exit 1 when the folder is not a plain relative path of the
-# tree (kit_patch).
-kit_ignore() {
-  local cur=$1 line="!/${2%/}"
-  kit_patch "$2" > /dev/null || return 1
-  printf '%s\n' "$cur" | grep -q -x -F -- "$line" || cur="${cur:+$cur$'\n'}$line"
-  printf '%s\n' "$cur"
+# kit_rebase <kit folder of the tree>: the resources of the folder's kustomization.yaml as entries
+# of the pack's kit folder LOCAL_KIT, one per line (up --kit: the kit artifact holds
+# clusters/_template only, and its LOCAL_KIT is the folder the module names). Exit 1 when the
+# folder is not a plain relative path of the tree, or a resource lies outside clusters/_template.
+kit_rebase() {
+  local r p
+  [[ "$1" =~ ^[a-z0-9][a-z0-9./_-]*$ ]] && [[ "$1" != *..* ]] && [ -f "$ROOT/$1/kustomization.yaml" ] || return 1
+  while IFS= read -r r; do
+    p=$(realpath -m --relative-to="$ROOT" "$ROOT/$1/$r")
+    case "$p" in clusters/_template/*) realpath -m --relative-to="$ROOT/$LOCAL_KIT" "$ROOT/$p" ;; *) echo "kit_rebase: $r of $1 lies outside clusters/_template" >&2; return 1 ;; esac
+  done < <(yq '.resources[]' "$ROOT/$1/kustomization.yaml")
 }
 
 # vars_override <module inputs> <file>: sets each line KEY=VALUE of the file (the value is the
@@ -1094,57 +1108,24 @@ jfields() {
   yq -p json -o tsv "[[$expr] | join(\"|\")]" "$f"
 }
 
-# tree_judge <HelmRelease json> <HelmChart json> <chart> <folder> <commit> <required: yes|no>:
-# whether a release that the run installs from the tree did so. The HelmChart is the one
-# status.helmChart of the release names ({} when there is none). Prints one line; exit
-#   0  suspended (not judged); or installed from the tree; or, when not required, the release
-#      names the tree and was not installed yet, or its release of the tree is not Ready
-#   1  waiting: the release or its HelmChart does not name the tree yet, the HelmChart is not
-#      built from <folder> at <commit>, or (required) the release of the tree is not Ready
-#   3  stale: the newest release (history[0]) was deployed no later than the HelmChart's artifact
-#      of the tree was built (the same second counts as before), or is another chart or version,
-#      and helm-controller has handled the current generation and is not progressing: an install
-#      of the published chart before the change of source. A chart version that did not change
-#      gives helm-controller no reason to upgrade, so the caller forces the upgrade once.
-# Installed from the tree: the newest release is <chart> at the version of the HelmChart's
-# artifact, deployed after it was built, status deployed, and the release is Ready at its
-# current generation.
-tree_judge() {
-  local chart=$3 folder=$4 commit=$5 required=$6
-  local suspend gen ogen kind name path ready reason hname hver hstatus hdeployed
-  local ckind cname cpath csrc cver ctime cready deployed built
-  IFS='|' read -r suspend gen ogen kind name path ready reason hname hver hstatus hdeployed < <(jfields "$1" \
-    .spec.suspend .metadata.generation .status.observedGeneration .spec.chart.spec.sourceRef.kind \
-    .spec.chart.spec.sourceRef.name .spec.chart.spec.chart '([.status.conditions[] | select(.type == "Ready")][0].status)' \
-    '([.status.conditions[] | select(.type == "Ready")][0].reason)' .status.history[0].chartName \
-    .status.history[0].chartVersion .status.history[0].status .status.history[0].lastDeployed)
-  IFS='|' read -r ckind cname cpath csrc cver ctime cready < <(jfields "$2" .spec.sourceRef.kind .spec.sourceRef.name \
-    .spec.chart .status.observedSourceArtifactRevision .status.artifact.revision .status.artifact.lastUpdateTime \
-    '([.status.conditions[] | select(.type == "Ready")][0].status)')
+# chart_judge <HelmRelease json> <chart> <version> <required: yes|no>: whether a release that the
+# kit artifact of the run gives the chart of the tree (tree_patch) installed it. Prints one line;
+# exit 0 when it is suspended (not judged), installed (the newest release is <chart> <version>,
+# deployed, Ready at the current generation), or, when not required, named but not installed or
+# not Ready yet; else 1, waiting (a release that does not take its chart from tree-charts waits
+# too: the kit artifact gave it that source).
+chart_judge() {
+  local chart=$2 version=$3 required=$4 suspend gen ogen src ready reason hname hver hstatus
+  IFS='|' read -r suspend gen ogen src ready reason hname hver hstatus < <(jfields "$1" .spec.suspend .metadata.generation \
+    .status.observedGeneration .spec.chart.spec.sourceRef.name '([.status.conditions[] | select(.type == "Ready")][0].status)' \
+    '([.status.conditions[] | select(.type == "Ready")][0].reason)' .status.history[0].chartName .status.history[0].chartVersion .status.history[0].status)
   if [ "$suspend" = true ]; then echo "suspended, not judged"; return 0; fi
-  if [ "$kind/$name" != GitRepository/openova ] || [ "$path" != "./$folder" ]; then
-    echo "waiting: the HelmRelease takes its chart from ${kind:-?}/${name:-?} ${path:-?}, not ./$folder of the tree"; return 1
+  if [ "$src" != tree-charts ]; then echo "waiting: the HelmRelease takes its chart from ${src:-?}, not tree-charts"; return 1; fi
+  if [ "$hname" = "$chart" ] && [ "$hver" = "$version" ] && [ "$hstatus" = deployed ] && [ "$ready" = True ] && [ "$ogen" = "$gen" ]; then
+    echo "installed from the tree: $chart $version, Ready"; return 0
   fi
-  if [ "$ckind/$cname" != GitRepository/openova ] || [ "$cpath" != "./$folder" ] || [[ "$csrc" != *"@sha1:$commit" ]] \
-    || [ "$cready" != True ] || [ -z "$cver" ] || ! built=$(date -u -d "$ctime" +%s 2> /dev/null); then
-    echo "waiting: its HelmChart is not built from ./$folder at $commit (source ${ckind:-?}/${cname:-?} ${cpath:-?} at ${csrc:-?}, Ready=${cready:-?})"; return 1
-  fi
-  if [ -z "$hver" ]; then
-    if [ "$required" = yes ]; then echo "waiting: not installed yet (Ready=${ready:-?} ${reason:-})"; return 1; fi
-    echo "names the tree, not installed (Ready=${ready:-?} ${reason:-})"; return 0
-  fi
-  deployed=$(date -u -d "$hdeployed" +%s 2> /dev/null || echo 0)
-  if [ "$deployed" -le "$built" ] || [ "$hname" != "$chart" ] || [ "$hver" != "$cver" ]; then
-    if [ "$ogen" = "$gen" ] && [ -n "$ready" ] && [ "$ready" != Unknown ]; then
-      echo "stale: the newest release is $hname $hver deployed $hdeployed, not after the chart of the tree $cver was built ($ctime)"; return 3
-    fi
-    echo "waiting: the newest release is $hname $hver deployed $hdeployed, the chart of the tree $cver was built $ctime (Ready=${ready:-?} ${reason:-})"; return 1
-  fi
-  if [ "$hstatus" = deployed ] && [ "$ready" = True ] && [ "$ogen" = "$gen" ]; then
-    echo "installed from the tree: $hname $hver of ./$folder at $commit, deployed $hdeployed, Ready"; return 0
-  fi
-  if [ "$required" = yes ]; then echo "waiting: $hname $hver of the tree is $hstatus, Ready=${ready:-?} ${reason:-}"; return 1; fi
-  echo "installed from the tree: $hname $hver of ./$folder at $commit, $hstatus, Ready=${ready:-?} ${reason:-}"
+  if [ "$required" = yes ]; then echo "waiting: $chart $version of the tree is ${hstatus:-not installed}, Ready=${ready:-?} ${reason:-}"; return 1; fi
+  echo "named from the tree, not judged Ready: $chart $version is ${hstatus:-not installed}, Ready=${ready:-?} ${reason:-}"
 }
 
 # --- the catalyst-api image of a run (see charts and up in the header) ----------------------------
@@ -1252,7 +1233,7 @@ api_console() {
 }
 
 # tree_commit <commit>: exit 0 when the tree ROOT is checked out at <commit>, the commit the pack
-# installs (pin_flux); else 1, saying both. A chart plan and an image of the tree are read from
+# installs (kit_build); else 1, saying both. A chart plan and an image of the tree are read from
 # ROOT, so they must be that commit: on 2 December a pull request whose head predates CTL-801
 # installed its head while the image was built from the merge of it with main, which exits without
 # the credential that head's chart does not wire (pull request 9459).
@@ -1357,19 +1338,16 @@ tofu_run() {
   TF_DATA_DIR="$DIR/tofu-data" tofu -chdir="$MODULE" "$sub" -no-color "$@"
 }
 
-# pin_flux <region> <machine> <branch> <commit>: the commit and the pull credential. Returns 1
-# while the template has not applied the Flux objects yet. Then it pins the GitRepository, as
-# before, and waits for the Secret flux-system/ghcr-pull: first boot no longer writes it, the
-# Kustomization bootstrap-secrets renders it from the seed (SEC-154), once
+# pull_secret <region> <machine>: the pull credential. Returns 1 while the template has not
+# applied the Flux objects yet. Then it waits for the Secret flux-system/ghcr-pull: first boot
+# does not write it, the Kustomization bootstrap-secrets renders it from the seed (SEC-154), once
 # (kustomize.toolkit.fluxcd.io/ssa: IfNotPresent), so the credential patched here stays. A Secret
-# that is not there PULL_SECRET_LIMIT seconds after the Flux objects, or a patch that fails,
-# stops the run naming it; the log line is printed only after both patches succeeded.
-pin_flux() {
-  local code=$1 m=$2 branch=$3 commit=$4 auth cfg t
+# that is not there PULL_SECRET_LIMIT seconds after the Flux objects, or a patch that fails, stops
+# the run naming it; the log line is printed only after the patch succeeded. (Until SOV-510 this
+# was pin_flux, which also pinned the Git source of the catalogue to the commit under test.)
+pull_secret() {
+  local code=$1 m=$2 auth cfg t
   kin "$m" -n flux-system get kustomization bootstrap-kit > /dev/null 2>&1 || return 1
-  printf '{"spec":{"ref":{"branch":"%s","commit":"%s"}}}' "$branch" "$commit" \
-    | kin "$m" -n flux-system patch gitrepository openova --type merge --patch-file /dev/stdin > /dev/null \
-    || die "$code: the patch of the GitRepository flux-system/openova failed"
   t=$(date +%s)
   until kin "$m" -n flux-system get secret ghcr-pull > /dev/null 2>&1; do
     [ $(( $(date +%s) - t )) -lt "$PULL_SECRET_LIMIT" ] \
@@ -1381,89 +1359,146 @@ pin_flux() {
   printf '{"data":{".dockerconfigjson":"%s"}}' "$cfg" \
     | kin "$m" -n flux-system patch secret ghcr-pull --type merge --patch-file /dev/stdin > /dev/null \
     || die "$code: the patch of the Secret flux-system/ghcr-pull failed"
-  log "$code: pull credential set, GitRepository at $commit"
+  log "$code: pull credential set"
 }
 
-# tree_redirect <region> <machine>: makes the region install the kit charts of the tree (the
-# lines of LOCAL_PACK_DIR/tree-charts.tsv) from the GitRepository flux-system/openova. Returns 1
-# while the template has not applied the Kustomization sovereign-root yet. Then it appends the
-# entry of tree_patch to sovereign-root's spec.patches; nothing applies sovereign-root after first
-# boot, so the entry stays, and every apply of bootstrap-kit carries it. It runs as soon as
-# sovereign-root exists, before Flux has the source to build bootstrap-kit from, so a release is
-# normally created with the tree as its source; one that was created and installed before is
-# found by tree_judge and upgraded. A patch that fails stops the run naming sovereign-root.
-# When LOCAL_PACK_DIR/api-tag holds "<tag> <namespace>" (up: the catalyst-api image of the tree),
-# the same entry also gives the console release that image (tree_patch <tag> <namespace>).
-tree_redirect() {
-  local code=$1 m=$2 before=no tag="" tns="" what
-  kin "$m" -n flux-system get kustomization sovereign-root > /dev/null 2>&1 || return 1
-  if kin "$m" -n flux-system get kustomization bootstrap-kit > /dev/null 2>&1; then before=yes; fi
+# --- the kit artifact of a run (SOV-510, see up in the header) ---------------------------------
+
+# kit_source <commit> <dir> <kit folder or ''> <registry of the charts of the tree>: the source
+# of the run's kit artifact in <dir>: the files of <commit> the build reads (kr_source); with a kit
+# folder (up --kit) LOCAL_KIT lists that folder's resources instead of its own (kit_rebase); with
+# charts of the tree (LOCAL_PACK_DIR/tree-charts.tsv) LOCAL_KIT gains tree-charts.yaml (tree_repo)
+# and, with them or the catalyst-api image of the tree (LOCAL_PACK_DIR/api-tag), the entries of
+# tree_patch as its patches. LOCAL_KIT may hold no patches of its own. Exit 1 when a step fails.
+kit_source() {
+  local commit=$1 dir=$2 kit=$3 k="$2/$LOCAL_KIT/kustomization.yaml" res tag="" tns=""
+  kr_source "$ROOT" "$commit" "$dir" && [ -f "$k" ] || return 1
+  if [ -n "$kit" ]; then
+    res=$(kit_rebase "$kit") && R="$res" yq -i '.resources = (strenv(R) | split("\n"))' "$k" || return 1
+  fi
+  [ "$(yq '.patches // [] | length' "$k")" = 0 ] || { echo "kit_source: $LOCAL_KIT/kustomization.yaml has patches of its own" >&2; return 1; }
   if [ -s "$DIR/api-tag" ]; then read -r tag tns < "$DIR/api-tag"; fi
-  tree_patch ${tag:+"$tag" "$tns"} < "$DIR/tree-charts.tsv" \
-    | kin "$m" -n flux-system patch kustomization sovereign-root --type json --patch-file /dev/stdin > /dev/null \
-    || die "$code: the patch of the Kustomization flux-system/sovereign-root failed"
-  what="$(cut -f1 "$DIR/tree-charts.tsv" | tr '\n' ' ')from the tree"
-  [ -n "$tag" ] || { log "$code: bootstrap-kit takes $what (sovereign-root patched; bootstrap-kit existed before: $before)"; return 0; }
-  [ -s "$DIR/tree-charts.tsv" ] || what="no chart from the tree"
-  log "$code: bootstrap-kit takes $what, and $CONSOLE_RELEASE runs the catalyst-api image $API_REPO:$tag (sovereign-root patched; bootstrap-kit existed before: $before)"
+  if [ -s "$DIR/tree-charts.tsv" ]; then
+    tree_repo "$4" > "$dir/$LOCAL_KIT/tree-charts.yaml" && yq -i '.resources += ["tree-charts.yaml"]' "$k" || return 1
+  fi
+  if [ -s "$DIR/tree-charts.tsv" ] || [ -n "$tag" ]; then
+    { echo "patches:"; tree_patch ${tag:+"$tag" "$tns"} < "$DIR/tree-charts.tsv"; } >> "$k" || return 1
+  fi
 }
 
-# kit_redirect <region> <machine> <kit folder>: makes bootstrap-kit of the region apply that
-# folder (up --kit). Returns 1 while the template has not applied the Kustomization sovereign-root
-# and the GitRepository flux-system/openova yet. Then it sets spec.ignore of the GitRepository to
-# kit_ignore of its value, so the artifact holds the kit folder, and appends kit_patch to
-# sovereign-root's spec.patches, after the module's own entry that names KIT_PATH, so the later
-# path wins; nothing applies either after first boot (pin_flux patches spec.ref alone), so both
-# stay. A patch that fails stops the run naming the object.
-kit_redirect() {
-  local code=$1 m=$2 ign
-  kin "$m" -n flux-system get kustomization sovereign-root > /dev/null 2>&1 || return 1
-  ign=$(kin "$m" -n flux-system get gitrepository openova -o 'jsonpath={.spec.ignore}' 2> /dev/null) || return 1
-  ign=$(kit_ignore "$ign" "$3") || die "$code: the kit $3 is not a kit folder of the tree"
-  V="$ign" yq -n -o json -I 0 '.spec.ignore = strenv(V)' \
-    | kin "$m" -n flux-system patch gitrepository openova --type merge --patch-file /dev/stdin > /dev/null \
-    || die "$code: the patch of spec.ignore of the GitRepository flux-system/openova (the kit $3) failed"
-  kit_patch "$3" | kin "$m" -n flux-system patch kustomization sovereign-root --type json --patch-file /dev/stdin > /dev/null \
-    || die "$code: the patch of the Kustomization flux-system/sovereign-root (the kit $3) failed"
-  log "$code: bootstrap-kit applies the kit $3 (sovereign-root patched; the GitRepository flux-system/openova keeps !/$3)"
+# tree_push <commit> <registry>: packages the chart of every line of LOCAL_PACK_DIR/tree-charts.tsv
+# as it is at <commit> (its folder and the folders of its file:// dependencies, built with
+# scripts/helm-dep.sh build) and pushes it to <registry>/TREE_CHARTS over plain HTTP. Exit 1
+# naming the chart that did not get there; its log is LOCAL_PACK_DIR/tree-pkg/<release>.log.
+tree_push() {
+  local rel ns chart ver kind name url origin folder because src="$DIR/tree-src" tgz log
+  rm -rf "$src" "$DIR/tree-pkg" && mkdir -p "$src" "$DIR/tree-pkg" || return 1
+  while IFS=$'\t' read -r rel ns chart ver kind name url origin folder because; do
+    log="$DIR/tree-pkg/$rel.log"
+    # shellcheck disable=SC2046
+    git -C "$ROOT" archive --format=tar "$1" "$folder" $(chart_deps "$ROOT" "$folder") | tar -x -C "$src" \
+      && bash "$ROOT/scripts/helm-dep.sh" build "$src/$folder" > "$log" 2>&1 \
+      && tgz=$(helm package "$src/$folder" -d "$DIR/tree-pkg" 2>> "$log" | sed -n 's/^Successfully packaged chart and saved it to: //p') && [ -n "$tgz" ] \
+      && helm push "$tgz" "oci://$2/$TREE_CHARTS" --plain-http >> "$log" 2>&1 \
+      || { tail -n 20 "$log" >&2; echo "tree_push: the chart $chart of $folder was not packaged and pushed to $2/$TREE_CHARTS" >&2; return 1; }
+  done < "$DIR/tree-charts.tsv"
 }
 
-# tree_states <region> <machine> <releases required Ready> <commit>: judges each release of
-# LOCAL_PACK_DIR/tree-charts.tsv in the region with tree_judge (required: it is one of the named
+# kit_keys <folder> <key or ''>: the key pairs of this up, made fresh in <folder>, which it clears
+# first: cosign asks before it overwrites a key file, so a pair left by an earlier up in the same
+# LOCAL_PACK_DIR would stop the next one (kr_keys also gives cosign no standard input). It makes
+# the pair "run" when no key is given, and always the pair "other", whose public half the
+# signature must refuse; it prints the private key that signs. Exit 1 naming what failed; a key
+# given inside <folder> is refused (the clearing would remove it).
+kit_keys() {
+  local d=$1 key=$2
+  case "$(realpath -m -- "${key:-/}")/" in
+    "$(realpath -m -- "$d")"/*) echo "kit_keys: the key $key lies in $d, which every up clears: keep it elsewhere" >&2; return 1 ;;
+  esac
+  { rm -rf "$d" && mkdir -p "$d"; } || { echo "kit_keys: the folder $d could not be cleared" >&2; return 1; }
+  if [ -z "$key" ]; then
+    key="$d/run.key"
+    kr_keys "$d" run || { echo "kit_keys: the key pair of the run could not be made" >&2; return 1; }
+  fi
+  kr_keys "$d" other || { echo "kit_keys: a second key pair could not be made" >&2; return 1; }
+  echo "$key"
+}
+
+# kit_build <module inputs> <commit> <kit folder or ''> <key or ''>: the kit artifact of the run
+# (up). Its source is kit_source; it is built with the release builder, sovereign-ops
+# release-build --kit-only, built from this tree, at RELEASE_VERSION of the inputs, else
+# 0.0.0-pack.<12 hex of the commit>; it is pushed to the registry of the run, <pack_prefix>-kit
+# (kr_registry, on the default bridge until kit_attach); and it is signed by digest with up
+# --kit-key, whose public half must be RELEASE_PUBLIC_KEY_B64 of the inputs, else with a key pair
+# made for this run in LOCAL_PACK_DIR/kit-keys (kit_keys; never the release key). It must verify
+# with that key and be refused with another, as the machines judge it. The inputs then name it:
+# CATALOG_URL http://<host KIT_HOST of the machine network>:KR_PORT/<REGISTRY_PATH_RELEASE>/catalyst-kit,
+# RELEASE_VERSION and RELEASE_PUBLIC_KEY_B64. The tools it runs were checked when up started
+# (up_tools). A step that fails stops up naming it; the log names the seconds the whole took.
+kit_build() {
+  local vars=$1 commit=$2 kit=$3 key=$4 t0 ver rpath cidr host c reg sc built ref digest pub want src="$DIR/kit-src" out="$DIR/kit-out"
+  t0=$(date +%s)
+  ver=$(yq -p json '.variables.RELEASE_VERSION // ""' "$vars") && rpath=$(yq -p json '.variables.REGISTRY_PATH_RELEASE' "$vars") || die "kit: $vars cannot be read"
+  [ -n "$ver" ] || ver="0.0.0-pack.${commit:0:12}"
+  cidr=$(yq -p json '.machine_cidr // ""' "$vars")
+  [ -n "$cidr" ] || cidr=$(sed -n '/^variable "machine_cidr"/,/^}/s/.*default *= *"\(.*\)".*/\1/p' "$MODULE/variables.tf")
+  host=$(kr_host "$cidr" "$KIT_HOST") && [[ "$host" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || die "kit: no host $KIT_HOST in the machine network '$cidr'"
+  c="$(pack_prefix "$vars")-kit"
+  reg=$(kr_registry "$c" "$c") || die "kit: the registry $c did not start"
+  if [ -s "$DIR/tree-charts.tsv" ]; then
+    tree_push "$commit" "$reg" || die "kit: the charts of the tree did not reach $reg"
+  fi
+  rm -rf "$src" "$out"
+  kit_source "$commit" "$src" "$kit" "$host:$KR_PORT" || die "kit: the source of the kit artifact could not be made from $commit"
+  ( cd "$ROOT/core/cmd/sovereign-ops" && GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o "$DIR/bin/sovereign-ops" . ) > "$DIR/kit-ops-build.log" 2>&1 \
+    || { tail -n 20 "$DIR/kit-ops-build.log"; die "kit: sovereign-ops did not build"; }
+  sc=$(kr_commit "$src" "kit of $commit") && built=$(kr_build "$DIR/bin/sovereign-ops" "$src" "$sc" "$ver" "$out") || die "kit: release-build --kit-only failed (above)"
+  IFS=$'\t' read -r ref digest <<< "$built"
+  [ "$ref" = "$rpath/catalyst-kit:$ver" ] || die "kit: the build wrote $ref, not $rpath/catalyst-kit:$ver"
+  kr_push "$out" "$reg" "$ref" "$digest" || die "kit: $ref did not reach $reg at $digest"
+  key=$(kit_keys "$DIR/kit-keys" "$key") || die "kit: the key pairs of the run could not be made (above)"
+  COSIGN_PASSWORD="" cosign public-key --key "$key" > "$DIR/kit-keys/kit.pub" 2> /dev/null && pub=$(base64 -w0 < "$DIR/kit-keys/kit.pub") \
+    || die "kit: the public half of $key cannot be read"
+  want=$(yq -p json '.variables.RELEASE_PUBLIC_KEY_B64 // ""' "$vars")
+  if [ -n "$4" ] && [ "$(printf '%s' "$want" | base64 -d 2> /dev/null)" != "$(cat "$DIR/kit-keys/kit.pub")" ]; then
+    die "kit: the public half of --kit-key $4 is not RELEASE_PUBLIC_KEY_B64 of the variables: the machines would refuse the kit"
+  fi
+  kr_sign "$reg/${ref%:*}@$digest" "$key" && kr_verify "$reg/${ref%:*}@$digest" "$DIR/kit-keys/kit.pub" "$DIR/kit-keys/other.pub" \
+    || die "kit: ${ref%:*}@$digest was not signed, does not verify with the key of the run, or verifies with another key"
+  ( umask 077; U="http://$host:$KR_PORT/$rpath/catalyst-kit" V="$ver" P="$pub" \
+      yq -p json -o json '.variables.CATALOG_URL = strenv(U) | .variables.RELEASE_VERSION = strenv(V) | .variables.RELEASE_PUBLIC_KEY_B64 = strenv(P)' "$vars" > "$vars.next" ) \
+    && cat "$vars.next" > "$vars" && rm -f "$vars.next" || die "kit: the variables of $vars could not name the kit"
+  echo "$c $host" > "$DIR/kit-registry"
+  log "kit: $ref@$digest of $commit, signed with ${4:-a key of this run}, served by $c at http://$host:$KR_PORT once kit_attach ran; $(( $(date +%s) - t0 ))s"
+}
+
+# kit_attach <module inputs>: right after the apply, the registry of kit_build joins the pack's
+# network at its host KIT_HOST, the address CATALOG_URL names (once: a joined one is kept).
+kit_attach() {
+  local net c host
+  net=$(pack_prefix "$1") && read -r c host < "$DIR/kit-registry" || die "kit: the registry of the run is not known"
+  if ! docker inspect -f '{{json .NetworkSettings.Networks}}' "$c" | jq -e --arg n "$net" 'has($n)' > /dev/null; then
+    docker network connect --ip "$host" "$net" "$c" || die "kit: the registry $c could not join the network $net at $host"
+  fi
+  log "kit: $c serves the kit at http://$host:$KR_PORT on $net"
+}
+
+# tree_states <region> <machine> <releases required Ready>: judges each release of
+# LOCAL_PACK_DIR/tree-charts.tsv in the region with chart_judge (required: it is one of the named
 # releases), writes "<release>: <verdict>" per release to LOCAL_PACK_DIR/tree/<region>.txt and
-# prints the verdicts that are not done. A stale release gets one forced upgrade
-# (reconcile.fluxcd.io/requestedAt and forceAt, as flux reconcile --force sets them); a request
-# that fails stops the run. Exit 0 when every release is done.
-# The HelmChart is read as helmcharts.source.toolkit.fluxcd.io: on k3s the short name helmchart
-# is the kind HelmChart of helm.cattle.io (the Helm controller of k3s), which holds no HelmChart
-# of Flux. The error of a read that fails is kept beside it in <region>-<release>-helmchart.err.
+# prints the verdicts that are not done. Exit 0 when every release is done.
 tree_states() {
-  local code=$1 m=$2 required=" $3 " commit=$4 rel ns chart ver kind name url origin folder because
-  local hr hc ref req v st rc=0 tok
+  local code=$1 m=$2 required=" $3 " rel ns chart ver kind name url origin folder because hr req v st rc=0
   : > "$DIR/tree/$code.txt"
   while IFS=$'\t' read -r rel ns chart ver kind name url origin folder because; do
-    hr="$DIR/tree/$code-$rel-helmrelease.json" hc="$DIR/tree/$code-$rel-helmchart.json"
+    hr="$DIR/tree/$code-$rel-helmrelease.json"
     # kubectl reads no stdin here: docker exec -i would otherwise take the rest of the list.
     kin "$m" -n "$ns" get helmrelease "$rel" -o json < /dev/null > "$hr" 2> /dev/null || echo '{}' > "$hr"
-    ref=$(jfields "$hr" .status.helmChart)
-    echo '{}' > "$hc"
-    if [ -n "$ref" ]; then
-      kin "$m" -n "${ref%%/*}" get helmcharts.source.toolkit.fluxcd.io "${ref#*/}" -o json < /dev/null > "$hc" 2> "${hc%.json}.err" \
-        || echo '{}' > "$hc"
-    fi
     req=no
     case "$required" in *" $rel "*) req=yes ;; esac
     st=0
-    v=$(tree_judge "$hr" "$hc" "$chart" "$folder" "$commit" "$req") || st=$?
+    v=$(chart_judge "$hr" "$chart" "$(tree_version "$folder")" "$req") || st=$?
     echo "$rel: $v" >> "$DIR/tree/$code.txt"
-    if [ "$st" = 3 ] && [ ! -f "$DIR/tree/$code-$rel-forced" ]; then
-      tok="local-pack-$(date -u +%s)"
-      kin "$m" -n "$ns" annotate helmrelease "$rel" --overwrite "reconcile.fluxcd.io/requestedAt=$tok" \
-        "reconcile.fluxcd.io/forceAt=$tok" < /dev/null > /dev/null \
-        || die "$code: the forced upgrade of the HelmRelease $ns/$rel could not be requested"
-      echo "$tok" > "$DIR/tree/$code-$rel-forced"
-      log "$code: $rel: $v; forced upgrade $tok requested" >&2
-    fi
     if [ "$st" != 0 ]; then rc=1; echo "$rel: $v"; fi
   done < "$DIR/tree-charts.tsv"
   return "$rc"
@@ -1737,8 +1772,32 @@ cmd_image() {
   echo "$tag"
 }
 
+# up_tools: every tool up runs, checked before up starts anything, so that a host without one is
+# refused in up's first seconds with one sentence naming it, not minutes later in the middle (the
+# mesh test of SOV-510's pull request stopped at "kit: oras is not on PATH" after the plans and
+# the machine image). helm is checked once the chart plan names a chart of the tree (cmd_up).
+up_tools() {
+  local tool why
+  for tool in docker git jq yq python3 curl tofu kubectl go oras cosign; do
+    command -v "$tool" > /dev/null && continue
+    case "$tool" in
+      docker) why="it runs the machines and the registry of the kit" ;;
+      git) why="it reads the commit under test" ;;
+      jq | yq) why="it reads the inputs, the kit and the release builder's output" ;;
+      python3) why="it writes the module inputs" ;;
+      curl) why="it waits for the registry of the kit" ;;
+      tofu) why="it applies the module of the pack" ;;
+      kubectl) why="it checks that this host reaches the API server of each region" ;;
+      go) why="it builds the release builder and the session minter of $SUITE" ;;
+      oras) why="it pushes the kit artifact of the tree to the registry of the run" ;;
+      cosign) why="it makes the key pairs of the run and signs and verifies the kit artifact" ;;
+    esac
+    die "up: $tool is not on PATH: $why (install it as .github/workflows/conformance-local.yaml does)"
+  done
+}
+
 cmd_up() {
-  local regions="" branch="" commit="" changed="" changed_set=no kit="" varsfile="" mirror="" after=""
+  local regions="" branch="" commit="" changed="" changed_set=no kit="" kitkey="" varsfile="" mirror="" after=""
   while [ $# -gt 0 ]; do
     case "$1" in
       --regions) regions="${2:-}"; shift 2 ;;
@@ -1746,6 +1805,7 @@ cmd_up() {
       --commit) commit="${2:-}"; shift 2 ;;
       --changed) changed="${2:-}"; changed_set=yes; shift 2 ;;
       --kit) kit="${2:-}"; [ -n "$kit" ] || usage; shift 2 ;;
+      --kit-key) kitkey="${2:-}"; [ -n "$kitkey" ] || usage; shift 2 ;;
       --variables) varsfile="${2:-}"; [ -n "$varsfile" ] || usage; shift 2 ;;
       --mirror) mirror="${2:-}"; [ -n "$mirror" ] || usage; shift 2 ;;
       --after-apply) after="${2:-}"; [ -n "$after" ] || usage; shift 2 ;;
@@ -1754,8 +1814,12 @@ cmd_up() {
   done
   [ "$changed_set" = no ] || [ -n "$changed" ] || usage
   if [ -n "$kit" ]; then
-    if ! kit_patch "$kit" > /dev/null || [ ! -f "$ROOT/$kit/kustomization.yaml" ]; then die "--kit $kit is not a kit folder of the tree"; fi
-    KIT_PATH="${kit%/}"
+    kit="${kit%/}"
+    kit_rebase "$kit" > /dev/null || die "--kit $kit is not a kit folder of the tree whose resources lie in clusters/_template"
+    KIT_PATH=$kit
+  fi
+  if [ -n "$kitkey" ] && [ ! -s "$kitkey" ]; then
+    die "--kit-key $kitkey does not exist"
   fi
   [ -z "$varsfile" ] || [ -f "$varsfile" ] || die "--variables $varsfile does not exist"
   if [ -n "$mirror" ]; then
@@ -1771,7 +1835,7 @@ cmd_up() {
   if [ -z "${GHCR_USER:-}" ] || [ -z "${GHCR_TOKEN:-}" ]; then
     die "GHCR_USER and GHCR_TOKEN must be set: the kit pulls private charts and images from ghcr.io"
   fi
-  command -v go > /dev/null || die "go is not on PATH: up builds the session minter of $SUITE"
+  up_tools
   mkdir -p "$DIR/tree"
   # The catalyst-api image of this run: from the tree when the change touches a path it is built
   # from (charts above), otherwise the pinned one.
@@ -1786,6 +1850,9 @@ cmd_up() {
   plan=$(kit_plan "$ROOT" "$changed") || die "the kit chart plan could not be made"
   api_chart "$api" <<< "$plan" > "$DIR/kit-plan.tsv"
   awk -F'\t' '$8 == "tree"' "$DIR/kit-plan.tsv" > "$DIR/tree-charts.tsv"
+  if [ -s "$DIR/tree-charts.tsv" ] && ! command -v helm > /dev/null; then
+    die "up: helm is not on PATH: it packages the charts of the tree that this change touches into the registry of the run"
+  fi
   plan_report "$changed" < "$DIR/kit-plan.tsv" > "$DIR/kit-charts.txt"
   cat "$DIR/kit-charts.txt"
   # The machines' resolver (resolver_plan): for a kit with the DNS front and its host port, the
@@ -1798,7 +1865,7 @@ cmd_up() {
     die "the catalyst-api image comes from the tree and the console release $CONSOLE_RELEASE takes its chart from $console: the image of a commit runs only under the console chart of that commit"
   fi
   # What comes from the tree is read from ROOT and installed from the commit under test: one commit.
-  if [ "$api_origin" = tree ] || [ -s "$DIR/tree-charts.tsv" ]; then
+  if [ "$api_origin" = tree ] || [ -s "$DIR/tree-charts.tsv" ] || [ -n "$kit" ]; then
     tree_commit "$commit" || die "the tree is not the commit under test: check out $commit, the commit the pack installs, so that the charts and the catalyst-api image of the tree are that commit"
   fi
   api_report "$api" "$changed" > "$DIR/api-image.txt"
@@ -1837,6 +1904,7 @@ cmd_up() {
   else
     log "machines: the kit holds no DNS front with host port 53 ($FRONT_RELEASE): they keep Docker's resolver"
   fi
+  kit_build "$vars" "$commit" "$kit" "$kitkey"
   local codes
   mapfile -t codes < <(region_codes "$vars")
   pcode=$(primary_code "$vars")
@@ -1862,6 +1930,7 @@ cmd_up() {
     die "tofu apply failed"
   fi
   t0=$(date +%s)
+  kit_attach "$vars"
   if [ -n "$after" ]; then
     local net ms
     net=$(pack_prefix "$vars") || die "the network of the pack cannot be named"
@@ -1871,7 +1940,7 @@ cmd_up() {
     after_apply "$after" "$net" "${ms[@]}" || die "the command after the apply failed: $after"
   fi
 
-  declare -A pinned=() done_=() redirected=() kitted=()
+  declare -A pinned=() done_=()
   while :; do
     local all=yes
     for code in "${codes[@]}"; do
@@ -1880,14 +1949,8 @@ cmd_up() {
         docker exec "$m" sh -c 'ls /var/lib/catalyst/*-FAILED; tail -60 /var/log/cloud-init-output.log' || true
         die "$code: the boot template failed"
       fi
-      if [ -n "$kit" ] && [ -z "${kitted[$code]:-}" ]; then
-        if kit_redirect "$code" "$m" "$KIT_PATH"; then kitted[$code]=1; else all=no; fi
-      fi
-      if { [ -s "$DIR/tree-charts.tsv" ] || [ -s "$DIR/api-tag" ]; } && [ -z "${redirected[$code]:-}" ]; then
-        if tree_redirect "$code" "$m"; then redirected[$code]=1; else all=no; fi
-      fi
       if [ -z "${pinned[$code]:-}" ]; then
-        if pin_flux "$code" "$m" "$branch" "$commit"; then pinned[$code]=1; fi
+        if pull_secret "$code" "$m"; then pinned[$code]=1; fi
       fi
       if [ -z "${done_[$code]:-}" ] && docker exec "$m" test -f /var/lib/catalyst/cloud-init-complete 2> /dev/null; then
         done_[$code]=1
@@ -1925,7 +1988,7 @@ cmd_up() {
         fi
       fi
       # The kit charts of the tree: installed from it, Ready where the core needs them.
-      if [ -s "$DIR/tree-charts.tsv" ] && ! tree_states "$code" "$m" "$(core_for "$code" "$pcode")" "$commit" > "$DIR/tree/$code-waiting.txt"; then
+      if [ -s "$DIR/tree-charts.tsv" ] && ! tree_states "$code" "$m" "$(core_for "$code" "$pcode")" > "$DIR/tree/$code-waiting.txt"; then
         all=no
         if [ $(( $(date +%s) - last )) -ge 120 ]; then log "$code: kit charts of the tree: $(tr '\n' ';' < "$DIR/tree/$code-waiting.txt")"; fi
       fi
@@ -2199,6 +2262,8 @@ cmd_down() {
   forward_stop
   [ -f "$state" ] || { log "down: nothing was started"; return 0; }
   p=$(pack_prefix "$vars") || die "down: the module inputs $vars cannot be read"
+  # The kit's registry (kit_build) holds the pack's network and its volume the prefix: first.
+  if docker inspect "$p-kit" > /dev/null 2>&1; then docker rm -f "$p-kit" > /dev/null || die "down: the kit registry $p-kit is not removed"; fi
   tofu_run destroy -input=false -auto-approve -var-file="$vars" -state="$state" \
     -target=docker_container.control_plane -target=docker_container.worker > "$DIR/tofu-destroy-machines.log" 2>&1 \
     || { tail -40 "$DIR/tofu-destroy-machines.log"; die "tofu destroy of the machines failed"; }
@@ -2710,6 +2775,59 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   expect 2 "usage: a missing branch is refused" bash "${BASH_SOURCE[0]}" up --regions 2 --commit "$(printf 'a%.0s' $(seq 40))"
   expect 2 "usage: an unknown command is refused" bash "${BASH_SOURCE[0]}" console
   expect 1 "up: no pull credential is refused" env -u GHCR_TOKEN GHCR_USER=x LOCAL_PACK_DIR="$t/pack" bash "${BASH_SOURCE[0]}" up --regions 2 --branch b --commit "$(printf 'a%.0s' $(seq 40))"
+
+  # up_tools: a host without a tool up runs is refused in up's first seconds with one sentence
+  # naming it (SOV-510: the mesh test stopped at "kit: oras is not on PATH" only after its plans
+  # and its machine image). PATH holds stand-ins for every other tool (stand_tools <tool or ''>).
+  local tool up_list="docker git jq yq python3 curl tofu kubectl go oras cosign"
+  stand_tools() { local x; rm -rf "$t/tools" && mkdir -p "$t/tools"
+    for x in $up_list; do [ "$x" = "$1" ] || { printf '#!/bin/sh\nexit 0\n' > "$t/tools/$x" && chmod +x "$t/tools/$x"; }; done; }
+  # tools_refuse <tool>: up_tools exits 1 and prints one line, the sentence that names <tool>.
+  tools_refuse() { stand_tools "$1"; ( PATH="$t/tools" up_tools ) > "$t/tools.out" 2>&1 && return 1
+    [ "$(grep -c . "$t/tools.out")" = 1 ] \
+      && [[ "$(cat "$t/tools.out")" == "local-pack: up: $1 is not on PATH: it "*" (install it as .github/workflows/conformance-local.yaml does)" ]]; }
+  for tool in $up_list; do
+    expect 0 "up_tools: a host without $tool is refused with one sentence naming it" tools_refuse "$tool"
+  done
+  tools_pass() { stand_tools ""; ( PATH="$t/tools" up_tools ); }
+  expect 0 "up_tools: a host with every tool passes" tools_pass
+  # The whole up: refused before it makes anything (LOCAL_PACK_DIR stays absent), on a host
+  # without cosign, the pull credential set.
+  stand_tools cosign
+  ln -s "$(command -v dirname)" "$t/tools/dirname"
+  expect 1 "up: a host without cosign is refused before up makes anything" env PATH="$t/tools" GHCR_USER=x GHCR_TOKEN=y LOCAL_PACK_DIR="$t/pack-tools" \
+    "$BASH" "${BASH_SOURCE[0]}" up --regions 2 --branch b --commit "$(printf 'a%.0s' $(seq 40))"
+  cp "$t/out" "$t/up-tools.out"
+  expect 0 "up: ... in one line that names cosign, and LOCAL_PACK_DIR was not made" \
+    test "$(grep -c . "$t/up-tools.out"):$(grep -c -F 'local-pack: up: cosign is not on PATH: ' "$t/up-tools.out"):$([ -e "$t/pack-tools" ] && echo made || echo absent)" = "1:1:absent"
+
+  # kit_keys and kr_keys, against a stand-in cosign on PATH: generate-key-pair writes <prefix>.key
+  # and .pub, logs the file its standard input is and, as cosign does, asks (reads one line) when
+  # <prefix>.key is there already; with no answer it fails, with "y" it overwrites. kk runs each
+  # call with the answer "y" on its standard input, so only the /dev/null of kr_keys keeps it away.
+  mkdir -p "$t/kk/bin" "$t/kk/keys"
+  printf 'y\n' > "$t/kk/answer"
+  cat > "$t/kk/bin/cosign" << 'SH'
+#!/bin/sh
+[ "$1" = generate-key-pair ] && [ "$2" = --output-key-prefix ] || exit 9
+readlink /proc/self/fd/0 >> "$KK_LOG"
+if [ -e "$3.key" ]; then read -r answer || exit 3; [ "$answer" = y ] || exit 4; fi
+echo "new $3" > "$3.key"; echo "new $3" > "$3.pub"
+SH
+  chmod +x "$t/kk/bin/cosign"
+  kk() { PATH="$t/kk/bin:$PATH" KK_LOG="$t/kk/log" "$@" < "$t/kk/answer"; }
+  echo old > "$t/kk/keys/run.key"; echo old > "$t/kk/keys/other.key"; echo old > "$t/kk/keys/stale"
+  expect 0 "kit_keys: the folder an earlier up left is cleared and both pairs are made anew" kk kit_keys "$t/kk/keys" ""
+  expect 0 "kit_keys: ... it prints the key of the run, and nothing of the earlier up stays" \
+    test "$(cat "$t/out")|$(cat "$t/kk/keys/run.key")|$(cat "$t/kk/keys/other.key")|$(ls "$t/kk/keys" | tr '\n' ' ')" = "$t/kk/keys/run.key|new run|new other|other.key other.pub run.key run.pub "
+  expect 0 "kr_keys: cosign's standard input is /dev/null, so it can never wait for an answer" test "$(sort -u "$t/kk/log")" = /dev/null
+  kk_answered() { kk kr_keys "$t/kk/keys" run || return 1; }
+  expect 1 "kr_keys: a key file there already fails at once, even with an answer on its own standard input" kk_answered
+  expect 0 "kr_keys: ... and the key file is not overwritten" test "$(cat "$t/kk/keys/run.key")" = "new run"
+  expect 1 "kit_keys: a key given inside the folder it clears is refused" kk kit_keys "$t/kk/keys" "$t/kk/keys/run.key"
+  expect 0 "kit_keys: ... and the key stays" test "$(cat "$t/kk/keys/run.key")" = "new run"
+  expect 0 "kit_keys: a key given elsewhere: only the pair other is made, and that key is printed" kk kit_keys "$t/kk/keys" "$t/kk/given.key"
+  expect 0 "kit_keys: ... (the folder holds other.key and other.pub alone)" test "$(cat "$t/out")|$(ls "$t/kk/keys" | tr '\n' ' ')" = "$t/kk/given.key|other.key other.pub "
   expect 0 "down: nothing started is a pass" env LOCAL_PACK_DIR="$t/none" bash "${BASH_SOURCE[0]}" down
 
   # down, against a stand-in tofu and docker on PATH. The host is one file per kind under
@@ -2782,10 +2900,10 @@ SH
   write_env "$t/one/env" http://127.0.0.1:18080 0123456789abcdef "$t/one/session" region-a
   expect 1 "discovery: one region is a failure" env LOCAL_PACK_DIR="$t/one" bash "${BASH_SOURCE[0]}" discovery
 
-  # pin_flux, against a stand-in docker on PATH: the Flux objects are there; the Secret
+  # pull_secret, against a stand-in docker on PATH: the Flux objects are there; the Secret
   # flux-system/ghcr-pull is absent for the number of looks in $t/pin/host/absent, then there
   # (SEC-154: Flux renders it from the seed after first boot); a patch fails when
-  # $t/pin/host/fail-<kind> exists. The calls and pin_flux's log go to one journal, in order.
+  # $t/pin/host/fail-secret exists. The calls and pull_secret's log go to one journal, in order.
   mkdir -p "$t/pin/bin"
   cat > "$t/pin/bin/docker" << 'SH'
 #!/usr/bin/env bash
@@ -2797,28 +2915,25 @@ case "$*" in
     if [ "$n" -gt "$(cat "$h/absent")" ]; then echo "get secret ghcr-pull: there" >> "$h/journal"; exit 0; fi
     echo "get secret ghcr-pull: absent" >> "$h/journal"; exit 1 ;;
   *" patch secret ghcr-pull "*) echo "patch secret ghcr-pull $(cat)" >> "$h/journal"; [ ! -f "$h/fail-secret" ] ;;
-  *" patch gitrepository openova "*) echo "patch gitrepository openova $(cat)" >> "$h/journal"; [ ! -f "$h/fail-gitrepository" ] ;;
   *) exit 3 ;;
 esac
 SH
   chmod +x "$t/pin/bin/docker"
-  local pin_c=0123456789abcdef0123456789abcdef01234567
   pin_case() { rm -rf "$t/pin/host"; mkdir -p "$t/pin/host"; echo 0 > "$t/pin/host/gets"; : > "$t/pin/host/journal"
     echo "$1" > "$t/pin/host/absent"; shift; for f in "$@"; do : > "$t/pin/host/$f"; done; }
-  pin_run() { (PATH="$t/pin/bin:$PATH" GHCR_USER=u GHCR_TOKEN=p PULL_SECRET_LIMIT="${1:-600}" pin_flux region-a m1 wp/X "$pin_c") \
+  pin_run() { (PATH="$t/pin/bin:$PATH" GHCR_USER=u GHCR_TOKEN=p PULL_SECRET_LIMIT="${1:-600}" pull_secret region-a m1) \
       >> "$t/pin/host/journal" 2> "$t/pin/err"; }
   # pin_at <text>: the number of the last journal line that holds the text, 0 for none.
   pin_at() { grep -n -F -- "$1" "$t/pin/host/journal" | tail -n 1 | cut -d: -f1 | grep . || echo 0; }
-  # The Secret is absent twice: pin_flux waits, then patches it with the credential, after the
-  # GitRepository, and logs once, after both patches.
+  # The Secret is absent twice: pull_secret waits, then patches it with the credential, and logs
+  # once, after the patch; it patches no GitRepository (SOV-510).
   pin_late() { pin_case 2; pin_run || return 1
     local j="$t/pin/host/journal"
     [ "$(grep -c -x 'get secret ghcr-pull: absent' "$j")" = 2 ] && [ "$(grep -c -F 'patch secret ghcr-pull' "$j")" = 1 ] || return 1
-    grep -q -x -F "patch gitrepository openova {\"spec\":{\"ref\":{\"branch\":\"wp/X\",\"commit\":\"$pin_c\"}}}" "$j" || return 1
+    ! grep -q -i gitrepository "$j" || return 1
     [ "$(pin_at 'patch secret ghcr-pull')" -gt "$(pin_at 'get secret ghcr-pull: there')" ] || return 1
-    [ "$(grep -c -F 'pull credential set' "$j")" = 1 ] && grep -q -F "region-a: pull credential set, GitRepository at $pin_c" "$j" || return 1
-    [ "$(pin_at 'pull credential set')" -gt "$(pin_at 'patch secret ghcr-pull')" ] \
-      && [ "$(pin_at 'pull credential set')" -gt "$(pin_at 'patch gitrepository openova')" ] || return 1
+    [ "$(grep -c -F 'pull credential set' "$j")" = 1 ] && grep -q -F "region-a: pull credential set" "$j" || return 1
+    [ "$(pin_at 'pull credential set')" -gt "$(pin_at 'patch secret ghcr-pull')" ] || return 1
     [ "$(sed -n 's/^patch secret ghcr-pull {"data":{".dockerconfigjson":"\([A-Za-z0-9+\/=]*\)"}}$/\1/p' "$j" | base64 -d)" \
       = '{"auths":{"ghcr.io":{"username":"u","password":"p","auth":"dTpw"}}}' ]; }
   # The Secret never appears: within PULL_SECRET_LIMIT the run stops naming the region and the
@@ -2826,16 +2941,13 @@ SH
   pin_never() { pin_case 1000000; ! pin_run 2 || return 1
     grep -q -F 'region-a: the Secret flux-system/ghcr-pull does not exist 2s after' "$t/pin/err" \
       && ! grep -q -e 'patch secret' -e 'pull credential set' "$t/pin/host/journal"; }
-  # Either patch fails: the run stops naming the object and logs no "pull credential set".
+  # The patch fails: the run stops naming the Secret and logs no "pull credential set".
   pin_failed() { pin_case 0 fail-secret; ! pin_run || return 1
     grep -q -F 'region-a: the patch of the Secret flux-system/ghcr-pull failed' "$t/pin/err" \
-      && ! grep -q 'pull credential set' "$t/pin/host/journal" || return 1
-    pin_case 0 fail-gitrepository; ! pin_run || return 1
-    grep -q -F 'region-a: the patch of the GitRepository flux-system/openova failed' "$t/pin/err" \
-      && ! grep -q -e 'patch secret' -e 'pull credential set' "$t/pin/host/journal"; }
-  expect 0 "pin_flux: the pull Secret appears late and is patched" pin_late
-  expect 0 "pin_flux: the pull Secret never appears and the failure names flux-system/ghcr-pull" pin_never
-  expect 0 "pin_flux: a failed patch fails and prints no pull credential set" pin_failed
+      && ! grep -q 'pull credential set' "$t/pin/host/journal"; }
+  expect 0 "pull_secret: the pull Secret appears late and is patched" pin_late
+  expect 0 "pull_secret: the pull Secret never appears and the failure names flux-system/ghcr-pull" pin_never
+  expect 0 "pull_secret: a failed patch fails and prints no pull credential set" pin_failed
 
   # The kit charts of a run, on a throw-away tree: rel-a and rel-c are published charts of
   # folders of the tree; rel-b's chart depends on the library lib, which depends on lib2;
@@ -2913,133 +3025,76 @@ SH
   real_lib() { kit_plan "$ROOT" "$t/toplib" > "$t/real-plan-lib" || return 1
     [ "$(awk -F'\t' '$8 == "tree" {print $1 "|" $9}' "$t/real-plan-lib" | tr '\n' ' ')" = "bp-postgres-shared|platform/postgres/chart bp-postgres-shared-c|platform/postgres/chart " ]; }
   expect 0 "kit_plan, the real kit: a change of the library topology-lib takes both releases of bp-postgres from the tree" real_lib
-  # The patch, the way Flux applies it: sovereign-root's new entry patches the Kustomization
-  # bootstrap-kit of the root folder; bootstrap-kit's patches then patch the kit. Both renders are
-  # kubectl kustomize, the kustomize of kustomize-controller.
-  mkdir -p "$t/root" "$t/kitp"
-  real_chain() {
-    tree_patch < "$t/real-plan" > "$t/patch.json" || return 1
-    [ "$(yq -p json -o tsv '[[length, .[0].op, .[0].path] | join("|")]' "$t/patch.json")" = "1|add|/spec/patches/-" ] || return 1
-    R=$(realpath --relative-to="$t/root" "$ROOT/clusters/_template/root/base-primary") M=$(yq -p json -o tsv '[.[0].value.patch]' "$t/patch.json") \
-      yq -n '.apiVersion = "kustomize.config.k8s.io/v1beta1" | .kind = "Kustomization" | .resources = [strenv(R)] | .patches = [{"patch": strenv(M)}]' > "$t/root/kustomization.yaml"
-    kubectl kustomize --load-restrictor LoadRestrictionsNone "$t/root" > "$t/root.out" || return 1
-    kubectl kustomize --load-restrictor LoadRestrictionsNone "$ROOT/clusters/_template/root/base-primary" > "$t/root-plain.out" || return 1
-    local sel='select(.kind == "Kustomization" and .metadata.name == "bootstrap-kit")'
-    # ysel <expression> <file>: yq of every document, without the empty line of each document
-    # the selection leaves out.
-    ysel() { yq -N "$1" "$2" | sed '/^$/d'; }
-    # bootstrap-kit gains its patches and keeps everything else.
-    [ "$(ysel "$sel | del(.spec.patches)" "$t/root.out")" = "$(ysel "$sel" "$t/root-plain.out")" ] || return 1
-    [ "$(ysel "$sel | .spec.patches | length" "$t/root.out")" = 1 ] || return 1
-    R=$(realpath --relative-to="$t/kitp" "$ROOT/$KIT_PATH") yq -n '.apiVersion = "kustomize.config.k8s.io/v1beta1" | .kind = "Kustomization" | .resources = [strenv(R)]' > "$t/kitp/kustomization.yaml"
-    { echo "patches:"; ysel "$sel | .spec.patches" "$t/root.out"; } >> "$t/kitp/kustomization.yaml"
-    kit_releases "$t/kitp" > "$t/kitp.rel" && kit_releases "$ROOT/$KIT_PATH" > "$t/kit.rel" || return 1
-    # bp-kyverno-policies takes its chart from the tree; every other release is as before.
-    [ "$(grep "^bp-kyverno-policies$tab" "$t/kitp.rel")" = "bp-kyverno-policies${tab}flux-system${tab}./platform/kyverno-policies/chart${tab}*${tab}GitRepository${tab}openova${tab}-" ] \
-      && [ "$(grep -v "^bp-kyverno-policies$tab" "$t/kitp.rel")" = "$(grep -v "^bp-kyverno-policies$tab" "$t/kit.rel")" ] \
-      && [ "$(grep -c . "$t/kit.rel")" = "$(grep -c . "$t/kitp.rel")" ]; }
-  expect 0 "tree_patch, rendered as Flux applies it: bootstrap-kit gives bp-kyverno-policies its chart from the tree of the commit, every other release keeps its own" real_chain
+  # The kit of a run as its artifact holds it (SOV-510): kit_source of the commit of this tree with
+  # the plan of CMP-065 and the catalyst-api image of the tree, rendered by kubectl kustomize, the
+  # kustomize of kustomize-controller. bp-kyverno-policies takes the chart of the tree from
+  # tree-charts at the version of its Chart.yaml, the console release the image's tag, and every
+  # other release of the pack's kit keeps its own. With --kit the scenario's kit takes the place of
+  # the pack's, unpatched. Then the release builder makes the kit artifact of that source.
+  local ks="$t/ks" head
+  head=$(git -C "$ROOT" rev-parse HEAD)
+  real_kit() { rm -rf "$ks" && mkdir -p "$ks/dir/tree"
+    awk -F'\t' '$8 == "tree"' "$t/real-plan" > "$ks/dir/tree-charts.tsv"; echo "tree-0123456789ab flux-system" > "$ks/dir/api-tag"
+    DIR="$ks/dir" kit_source "$head" "$ks/src" "" 10.0.0.250:5000 || return 1
+    kit_releases "$ks/src/$LOCAL_KIT" > "$ks/kit.rel" && kit_releases "$ROOT/$LOCAL_KIT" > "$ks/plain.rel" || return 1
+    [ "$(grep "^bp-kyverno-policies$tab" "$ks/kit.rel")" = "bp-kyverno-policies${tab}flux-system${tab}bp-kyverno-policies${tab}$(tree_version platform/kyverno-policies/chart)${tab}HelmRepository${tab}tree-charts${tab}oci://10.0.0.250:5000/$TREE_CHARTS" ] \
+      && [ "$(grep -v "^bp-kyverno-policies$tab" "$ks/kit.rel")" = "$(grep -v "^bp-kyverno-policies$tab" "$ks/plain.rel")" ] || return 1
+    kubectl kustomize --load-restrictor LoadRestrictionsNone "$ks/src/$LOCAL_KIT" > "$ks/kit.out" || return 1
+    [ "$(yq -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-catalyst-platform") | .spec.values.images.catalystApi.tag' "$ks/kit.out" | sed '/^$/d')" = tree-0123456789ab ]; }
+  expect 0 "kit_source, rendered as Flux applies it: the chart of the tree comes from tree-charts, the console release runs the image of the tree, every other release keeps its own" real_kit
+  ho_kit() { rm -rf "$ks" && mkdir -p "$ks/dir/tree"
+    DIR="$ks/dir" kit_source "$head" "$ks/src" tests/hermetic/handover/fixtures/kit x:5000 || return 1
+    [ "$(kit_releases "$ks/src/$LOCAL_KIT")" = "$(kit_releases "$ROOT/tests/hermetic/handover/fixtures/kit")" ] && ! grep -q '^patches:' "$ks/src/$LOCAL_KIT/kustomization.yaml"; }
+  expect 0 "kit_source with --kit: the pack's kit folder in the artifact holds the releases of the scenario's kit, unpatched" ho_kit
+  # The release builder of the tree, as up builds it (the self-test also runs under the Go of
+  # tools/guards, where setup-go sets GOTOOLCHAIN=local: auto builds with the Go its go.mod names).
+  ( cd "$ROOT/core/cmd/sovereign-ops" && GOTOOLCHAIN=auto CGO_ENABLED=0 go build -o "$t/sovereign-ops" . ) > "$t/ops-build.log" 2>&1 || cat "$t/ops-build.log"
+  kit_artifact() { local sc built ref digest layer
+    sc=$(kr_commit "$ks/src" "kit") && built=$(kr_build "$t/sovereign-ops" "$ks/src" "$sc" 0.0.0-pack.0123456789ab "$ks/out") || return 1
+    IFS=$'\t' read -r ref digest <<< "$built"
+    layer=$(jq -r '.layers[0].digest' "$ks/out/oci/blobs/sha256/${digest#sha256:}") || return 1
+    tar -tzf "$ks/out/oci/blobs/sha256/${layer#sha256:}" > "$ks/files" || return 1
+    [ "$ref" = openova-io/release/catalyst-kit:0.0.0-pack.0123456789ab ] && grep -q -x -F "$LOCAL_KIT/kustomization.yaml" "$ks/files"; }
+  expect 0 "kr_build: that source is a kit artifact of the release builder that holds the pack's kit folder at its path in the tree" kit_artifact
 
-  # tree_judge on a HelmRelease and its HelmChart. The artifact of the tree was built at
-  # 03:10:00 from ./platform/x/chart at the commit c.
-  local c=0123456789abcdef0123456789abcdef01234567 tj="$t/tj"
-  mkdir -p "$tj"
-  # tj_hc <commit> <source kind>: the HelmChart.
-  tj_hc() { printf '{"spec":{"sourceRef":{"kind":"%s","name":"openova"},"chart":"./platform/x/chart"},"status":{"observedSourceArtifactRevision":"wp/X@sha1:%s","artifact":{"revision":"1.0.72","lastUpdateTime":"2026-11-27T03:10:00Z"},"conditions":[{"type":"Ready","status":"True"}]}}\n' "$2" "$1" > "$tj/hc.json"; }
-  # tj_hr <source kind> <generation> <observed> <Ready> <history snapshot JSON or ""> [suspend]
-  tj_hr() { printf '{"metadata":{"name":"bp-x","generation":%s},"spec":{"suspend":%s,"chart":{"spec":{"chart":"%s","sourceRef":{"kind":"%s","name":"%s"}}}},"status":{"observedGeneration":%s,"helmChart":"flux-system/flux-system-bp-x","conditions":[{"type":"Released","status":"True"},{"type":"Ready","status":"%s","reason":"R"}],"history":[%s]}}\n' \
-      "$2" "${6:-false}" "$([ "$1" = GitRepository ] && echo ./platform/x/chart || echo bp-x)" "$1" "$([ "$1" = GitRepository ] && echo openova || echo bp-x)" "$3" "$4" "$5" > "$tj/hr.json"; }
-  snap() { printf '{"chartName":"%s","chartVersion":"%s","status":"%s","lastDeployed":"%s"}' "$@"; }
-  local fresh stale_at same_at
-  fresh=$(snap bp-x 1.0.72 deployed 2026-11-27T03:10:07Z) stale_at=$(snap bp-x 1.0.72 deployed 2026-11-27T03:09:00Z) same_at=$(snap bp-x 1.0.72 deployed 2026-11-27T03:10:00Z)
-  tj() { tree_judge "$tj/hr.json" "$tj/hc.json" bp-x platform/x/chart "$c" "$1"; }
-  # tj_case <exit code> <start of the line> <required>: tree_judge exits so and prints that.
-  tj_case() { local out st=0; out=$(tj "$3") || st=$?; [ "$st" = "$1" ] && [ "${out#"$2"}" != "$out" ]; }
-  tj_hc "$c" GitRepository
-  tj_hr GitRepository 2 2 True "$fresh"
-  expect 0 "tree_judge: the newest release is the chart of the tree, deployed after its artifact, Ready: installed" tj_case 0 "installed from the tree: bp-x 1.0.72 of ./platform/x/chart at $c" yes
-  tj_hr HelmRepository 2 2 True "$fresh"
-  expect 0 "tree_judge: a release that still names its HelmRepository waits" tj_case 1 "waiting: the HelmRelease takes its chart from HelmRepository/bp-x" no
-  tj_hr GitRepository 2 2 True "$fresh"
-  tj_hc fedcba9876543210fedcba9876543210fedcba98 GitRepository
-  expect 0 "tree_judge: a HelmChart built from another commit waits" tj_case 1 "waiting: its HelmChart is not built" yes
-  echo '{}' > "$tj/hc.json"
-  expect 0 "tree_judge: no HelmChart waits" tj_case 1 "waiting: its HelmChart is not built" no
-  tj_hc "$c" GitRepository
-  tj_hr GitRepository 2 2 True "$stale_at"
-  expect 0 "tree_judge: a release deployed before the artifact of the tree, handled and Ready: stale" tj_case 3 "stale:" no
-  tj_hr GitRepository 2 2 True "$same_at"
-  expect 0 "tree_judge: a release deployed in the same second as the artifact counts as before it: stale" tj_case 3 "stale:" yes
-  tj_hr GitRepository 2 2 True "$(snap bp-x 1.0.71 deployed 2026-11-27T03:12:00Z)"
-  expect 0 "tree_judge: a newest release of another version than the artifact of the tree: stale" tj_case 3 "stale:" yes
-  tj_hr GitRepository 2 1 True "$stale_at"
-  expect 0 "tree_judge: a release deployed before the artifact whose new generation is not handled yet waits" tj_case 1 "waiting: the newest release" yes
-  tj_hr GitRepository 2 2 Unknown "$stale_at"
-  expect 0 "tree_judge: a release deployed before the artifact that is progressing waits" tj_case 1 "waiting: the newest release" yes
-  tj_hr GitRepository 2 2 False ""
-  expect 0 "tree_judge: not installed, required, waits" tj_case 1 "waiting: not installed yet" yes
-  expect 0 "tree_judge: not installed, not required, is done and says so" tj_case 0 "names the tree, not installed" no
-  tj_hr GitRepository 2 2 False "$(snap bp-x 1.0.72 failed 2026-11-27T03:10:30Z)"
-  expect 0 "tree_judge: a failed release of the tree, required, waits" tj_case 1 "waiting: bp-x 1.0.72 of the tree is failed" yes
-  expect 0 "tree_judge: a failed release of the tree, not required, is done and says so" tj_case 0 "installed from the tree: bp-x 1.0.72 of ./platform/x/chart at $c, failed, Ready=False" no
-  tj_hr GitRepository 3 2 True "$fresh"
-  expect 0 "tree_judge: Ready at an older generation, required, waits" tj_case 1 "waiting: bp-x 1.0.72 of the tree is deployed" yes
-  tj_hr HelmRepository 2 2 True "$stale_at" true
-  expect 0 "tree_judge: a suspended release is not judged" tj_case 0 "suspended, not judged" yes
+  # chart_judge on a HelmRelease of a chart of the tree (tree_patch gives it the source tree-charts).
+  local c=0123456789abcdef0123456789abcdef01234567 cj="$t/cj"
+  mkdir -p "$cj"
+  # cj_hr <source> <generation> <observed> <Ready> <chart version or ""> <status> [suspend]: the HelmRelease.
+  cj_hr() { printf '{"metadata":{"generation":%s},"spec":{"suspend":%s,"chart":{"spec":{"sourceRef":{"name":"%s"}}}},"status":{"observedGeneration":%s,"conditions":[{"type":"Ready","status":"%s","reason":"r"}],"history":[%s]}}\n' \
+      "$2" "${7:-false}" "$1" "$3" "$4" "$([ -n "$5" ] && printf '{"chartName":"bp-x","chartVersion":"%s","status":"%s"}' "$5" "$6")" > "$cj/hr.json"; }
+  # cj_case <exit code> <start of the line> <required>: chart_judge exits so and prints that.
+  cj_case() { local out st=0; out=$(chart_judge "$cj/hr.json" bp-x 1.0.72 "$3") || st=$?; [ "$st" = "$1" ] && [ "${out#"$2"}" != "$out" ]; }
+  cj_hr tree-charts 2 2 True 1.0.72 deployed
+  expect 0 "chart_judge: the newest release is the chart of the tree, deployed, Ready at its generation: installed" cj_case 0 "installed from the tree: bp-x 1.0.72, Ready" yes
+  cj_hr bp-x 2 2 True 1.0.72 deployed
+  expect 0 "chart_judge: a release that takes its chart from another source waits" cj_case 1 "waiting: the HelmRelease takes its chart from bp-x" no
+  cj_hr tree-charts 2 2 True 1.0.71 deployed
+  expect 0 "chart_judge: a release of another version, required, waits" cj_case 1 "waiting: bp-x 1.0.72 of the tree is deployed" yes
+  cj_hr tree-charts 3 2 True 1.0.72 deployed
+  expect 0 "chart_judge: Ready at an older generation, required, waits" cj_case 1 "waiting: bp-x 1.0.72 of the tree is deployed" yes
+  cj_hr tree-charts 2 2 False 1.0.72 failed
+  expect 0 "chart_judge: a failed release, not required, is done and says so" cj_case 0 "named from the tree, not judged Ready: bp-x 1.0.72 is failed" no
+  cj_hr tree-charts 2 2 False "" ""
+  expect 0 "chart_judge: not installed, required, waits" cj_case 1 "waiting: bp-x 1.0.72 of the tree is not installed" yes
+  cj_hr bp-x 2 2 False "" "" true
+  expect 0 "chart_judge: a suspended release is not judged" cj_case 0 "suspended, not judged" yes
 
-  # tree_states and tree_redirect against a stand-in docker: the HelmRelease and HelmChart of
-  # bp-x come from $t/ts/host; every annotate and patch goes to the journal with its body. As on
-  # k3s, the short name helmchart is the kind of helm.cattle.io, which does not hold the HelmChart.
-  mkdir -p "$t/ts/bin" "$t/ts/host" "$t/ts/dir/tree"
-  cat > "$t/ts/bin/docker" << 'SH'
-#!/usr/bin/env bash
-h="$(dirname "$0")/../host"
-case "$*" in
-  *" get helmrelease bp-x -o json") cat "$h/hr.json" ;;
-  *" get helmcharts.source.toolkit.fluxcd.io flux-system-bp-x -o json") [ -f "$h/hc.json" ] && cat "$h/hc.json" \
-    || { echo 'Error from server (NotFound): helmcharts.source.toolkit.fluxcd.io "flux-system-bp-x" not found' >&2; exit 1; } ;;
-  *" get helmchart flux-system-bp-x -o json") echo 'Error from server (NotFound): helmcharts.helm.cattle.io "flux-system-bp-x" not found' >&2; exit 1 ;;
-  *" annotate helmrelease bp-x --overwrite "*) shift 13; echo "annotate $*" >> "$h/journal" ;;
-  *" get kustomization sovereign-root") [ -f "$h/root" ] ;;
-  *" get kustomization bootstrap-kit") [ -f "$h/kit" ] ;;
-  *" get gitrepository openova -o jsonpath={.spec.ignore}") cat "$h/ignore" ;;
-  *" patch gitrepository openova --type merge --patch-file /dev/stdin") echo "source $(cat)" >> "$h/journal"; [ ! -f "$h/fail-source" ] ;;
-  *" patch kustomization sovereign-root --type json --patch-file /dev/stdin") echo "patch $(cat)" >> "$h/journal"; [ ! -f "$h/fail-patch" ] ;;
-  *) exit 3 ;;
-esac
-SH
+  # tree_states against a stand-in docker that answers the HelmRelease of bp-x from $t/ts/host;
+  # the version judged is the one of the chart's folder in ROOT.
+  mkdir -p "$t/ts/bin" "$t/ts/host" "$t/ts/dir/tree" "$t/ts/root/platform/x/chart"
+  # shellcheck disable=SC2016
+  printf '#!/usr/bin/env bash\ncase "$*" in\n  *" get helmrelease bp-x -o json") cat "$(dirname "$0")/../host/hr.json" ;;\n  *) exit 3 ;;\nesac\n' > "$t/ts/bin/docker"
   chmod +x "$t/ts/bin/docker"
-  printf 'bp-x\tflux-system\tbp-x\t1.0.72\tHelmRepository\tbp-x\toci://ghcr.io/openova-io\ttree\tplatform/x/chart\tplatform/x/chart/values.yaml\n' > "$t/ts/dir/tree-charts.tsv"
-  cp "$tj/hc.json" "$t/ts/host/hc.json"
-  ts_run() { (PATH="$t/ts/bin:$PATH" DIR="$t/ts/dir" tree_states region-a m1 "bp-x" "$c") > "$t/ts/out" 2> "$t/ts/err"; }
-  ts_stale() { : > "$t/ts/host/journal"; rm -f "$t/ts/dir/tree/"*; tj_hr GitRepository 2 2 True "$stale_at"; cp "$tj/hr.json" "$t/ts/host/hr.json"
-    ! ts_run || return 1
-    grep -q '^bp-x: stale:' "$t/ts/out" && grep -q '^bp-x: stale:' "$t/ts/dir/tree/region-a.txt" || return 1
-    ! ts_run || return 1
-    [ "$(grep -c '^annotate ' "$t/ts/host/journal")" = 1 ] \
-      && grep -q -x 'annotate reconcile.fluxcd.io/requestedAt=\(local-pack-[0-9]*\) reconcile.fluxcd.io/forceAt=\1' "$t/ts/host/journal"; }
-  ts_done() { : > "$t/ts/host/journal"; rm -f "$t/ts/dir/tree/"*; tj_hr GitRepository 2 2 True "$fresh"; cp "$tj/hr.json" "$t/ts/host/hr.json"
-    ts_run && [ ! -s "$t/ts/out" ] && [ ! -s "$t/ts/host/journal" ] && grep -q '^bp-x: installed from the tree: bp-x 1.0.72' "$t/ts/dir/tree/region-a.txt" \
-      && cmp -s "$t/ts/host/hc.json" "$t/ts/dir/tree/region-a-bp-x-helmchart.json"; }
-  ts_unread() { local st=0; : > "$t/ts/host/journal"; rm -f "$t/ts/dir/tree/"*; tj_hr GitRepository 2 2 True "$fresh"; cp "$tj/hr.json" "$t/ts/host/hr.json"
-    mv "$t/ts/host/hc.json" "$t/ts/host/hc.json.aside"; ts_run || st=$?; mv "$t/ts/host/hc.json.aside" "$t/ts/host/hc.json"; [ "$st" = 1 ] \
-      && grep -q '^bp-x: waiting: its HelmChart is not built' "$t/ts/out" && [ "$(cat "$t/ts/dir/tree/region-a-bp-x-helmchart.json")" = '{}' ] \
-      && [ "$(cat "$t/ts/dir/tree/region-a-bp-x-helmchart.err")" = 'Error from server (NotFound): helmcharts.source.toolkit.fluxcd.io "flux-system-bp-x" not found' ]; }
-  ts_absent() { : > "$t/ts/host/journal"; rm -f "$t/ts/dir/tree/"* "$t/ts/host/hr.json"
-    ! ts_run && grep -q '^bp-x: waiting: the HelmRelease takes its chart from ?/?' "$t/ts/out"; }
-  expect 0 "tree_states: a stale release gets exactly one forced upgrade (requestedAt and forceAt one token) and is not done" ts_stale
-  expect 0 "tree_states: a release installed from the tree is done and is not touched; its HelmChart is read by the full name of the Flux kind (on k3s helmchart is helm.cattle.io's)" ts_done
-  expect 0 "tree_states: a HelmChart that cannot be read waits, and its error is kept beside it" ts_unread
-  expect 0 "tree_states: a release that cannot be read waits" ts_absent
-  rr_run() { (PATH="$t/ts/bin:$PATH" DIR="$t/ts/dir" tree_redirect region-a m1) > "$t/ts/out" 2> "$t/ts/err"; }
-  rr_cases() { : > "$t/ts/host/journal"; rm -f "$t/ts/host/root" "$t/ts/host/kit" "$t/ts/host/fail-patch"
-    ! rr_run && [ ! -s "$t/ts/host/journal" ] || return 1
-    : > "$t/ts/host/root"
-    rr_run && [ "$(cat "$t/ts/host/journal")" = "patch $(tree_patch < "$t/ts/dir/tree-charts.tsv")" ] \
-      && grep -q 'region-a: bootstrap-kit takes bp-x from the tree (sovereign-root patched; bootstrap-kit existed before: no)' "$t/ts/out" || return 1
-    : > "$t/ts/host/fail-patch"
-    ! rr_run && grep -q -F 'region-a: the patch of the Kustomization flux-system/sovereign-root failed' "$t/ts/err"; }
-  expect 0 "tree_redirect: waits for sovereign-root, then appends the entry of tree_patch to it; a failed patch stops the run" rr_cases
+  printf 'bp-x\tflux-system\tbp-x\t1.0.0\tHelmRepository\tbp-x\toci://ghcr.io/openova-io\ttree\tplatform/x/chart\tplatform/x/chart/values.yaml\n' > "$t/ts/dir/tree-charts.tsv"
+  printf 'apiVersion: v2\nname: bp-x\nversion: "1.0.72"\n' > "$t/ts/root/platform/x/chart/Chart.yaml"
+  ts_run() { (PATH="$t/ts/bin:$PATH" DIR="$t/ts/dir" ROOT="$t/ts/root" tree_states region-a m1 "bp-x") > "$t/ts/out"; }
+  ts_cases() { cj_hr tree-charts 2 2 True 1.0.72 deployed; cp "$cj/hr.json" "$t/ts/host/hr.json"
+    ts_run && [ ! -s "$t/ts/out" ] && grep -q -x 'bp-x: installed from the tree: bp-x 1.0.72, Ready' "$t/ts/dir/tree/region-a.txt" || return 1
+    cj_hr tree-charts 2 2 False 1.0.72 failed; cp "$cj/hr.json" "$t/ts/host/hr.json"
+    ! ts_run && grep -q '^bp-x: waiting: bp-x 1.0.72 of the tree is failed' "$t/ts/out" || return 1
+    rm "$t/ts/host/hr.json"; ! ts_run && grep -q '^bp-x: waiting: the HelmRelease takes its chart from ?' "$t/ts/out"; }
+  expect 0 "tree_states: an installed release of the tree is done, a failed required one waits, one that cannot be read waits" ts_cases
 
   # The catalyst-api image of a run. The real Containerfile names the paths it is built from.
   api_real() { [ "$(api_sources "$ROOT")" = "$(printf '%s\n' core/controllers core/services/shared infra/providers \
@@ -3109,7 +3164,10 @@ SH
   expect 0 "api_console: the console chart of the tree passes; a published or a missing one is refused and named" ac_console
   # up below runs at a commit that is not the tree's, against a stand-in docker, sudo and tofu on
   # PATH that fail and note the call, and within a timeout: a guard that regressed stops at the
-  # build of the machine image, never at a real build, modprobe or apply.
+  # build of the machine image, never at a real build, modprobe or apply. The tools up checks that
+  # no step before those guards runs (helm, oras, cosign) are such stand-ins too, so that up passes
+  # its check of them on a host without them (the self-test job of infra-local-tofu.yaml installs
+  # no helm, oras or cosign).
   mkdir -p "$t/tc/bin"
   cat > "$t/tc/bin/docker" << 'SH'
 #!/usr/bin/env bash
@@ -3117,8 +3175,7 @@ echo "$(basename "$0") $*" >> "$(dirname "$0")/../calls"
 exit 1
 SH
   chmod +x "$t/tc/bin/docker"
-  cp "$t/tc/bin/docker" "$t/tc/bin/sudo"
-  cp "$t/tc/bin/docker" "$t/tc/bin/tofu"
+  for tool in sudo tofu helm oras cosign; do cp "$t/tc/bin/docker" "$t/tc/bin/$tool"; done
   # tc_run <name> <file of changed paths>: exit 0 when up failed before it wrote the image plan and
   # called no stand-in; its output is in $t/tc-<name>.out, its folder $t/pack-<name>.
   tc_run() { rm -f "$t/tc/calls"
@@ -3145,43 +3202,19 @@ SH
       && [ ! -e "$t/tc/calls" ] && [ ! -e "$t/pack-cs/api-image.txt" ]; }
   expect 0 "up: the image of the tree beside a published console chart stops up before any build, naming both" tc_console
 
-  # tree_patch with the tag of the image of the tree, rendered as Flux applies it (real_chain).
+  # tree_patch with the tag of the image of the tree (kit_source renders it: real_kit above).
   local atag=tree-0123456789ab
   tp_none() { tree_patch "$@" < /dev/null; }
   expect 1 "tree_patch: a tag up does not make is refused" tp_none tree-0123456789AB flux-system
   expect 1 "tree_patch: a namespace that is not a name is refused" tp_none "$atag" 'flux system'
-  # tp_alone: with no chart from the tree, the one entry patches bootstrap-kit with one patch, the
-  # HelmRelease of the console release in flux-system with the tag and nothing else.
-  tp_alone() { tree_patch "$atag" flux-system < "$t/kt-plan-none" > "$t/apatch1.json" || return 1
-    [ "$(yq -p json -o tsv '[length]' "$t/apatch1.json")" = 1 ] || return 1
-    yq -p json -o tsv '[.[0].value.patch]' "$t/apatch1.json" > "$t/apatch1.yaml"
-    [ "$(yq -o tsv '[[.kind, .metadata.name, .metadata.namespace, (.spec.patches | length)] | join("|")]' "$t/apatch1.yaml")" = "Kustomization|bootstrap-kit|flux-system|1" ] || return 1
-    yq '.spec.patches[0].patch' "$t/apatch1.yaml" > "$t/apatch1-hr.yaml"
+  # tp_alone: with no chart from the tree, the one entry patches the HelmRelease of the console
+  # release in flux-system with the tag and nothing else.
+  tp_alone() { tree_patch "$atag" flux-system < "$t/kt-plan-none" > "$t/apatch1.txt" || return 1
+    [ "$(grep -c '^  - patch: ' "$t/apatch1.txt")" = 1 ] || return 1
+    { echo "patches:"; cat "$t/apatch1.txt"; } | yq '.patches[0].patch' > "$t/apatch1-hr.yaml"
     [ "$(yq -o tsv '[[.kind, .metadata.name, .metadata.namespace, .spec.values.images.catalystApi.tag, (.spec | keys | join(",")), (.spec.values | keys | join(","))] | join("|")]' "$t/apatch1-hr.yaml")" \
       = "HelmRelease|bp-catalyst-platform|flux-system|$atag|values|images" ]; }
   expect 0 "tree_patch: a tag alone, with no chart from the tree, is one patch: the console release's images.catalystApi.tag" tp_alone
-  # ajson <selection> <file>: the selected objects of a render as JSON, keys sorted.
-  ajson() { yq -N -o json -I0 "$1 | sort_keys(..)" "$2"; }
-  api_chain() {
-    tree_patch "$atag" flux-system < "$t/real-plan" > "$t/apatch.json" || return 1
-    R=$(realpath --relative-to="$t/root" "$ROOT/clusters/_template/root/base-primary") M=$(yq -p json -o tsv '[.[0].value.patch]' "$t/apatch.json") \
-      yq -n '.apiVersion = "kustomize.config.k8s.io/v1beta1" | .kind = "Kustomization" | .resources = [strenv(R)] | .patches = [{"patch": strenv(M)}]' > "$t/root/kustomization.yaml"
-    kubectl kustomize --load-restrictor LoadRestrictionsNone "$t/root" > "$t/aroot.out" || return 1
-    R=$(realpath --relative-to="$t/kitp" "$ROOT/$KIT_PATH") yq -n '.apiVersion = "kustomize.config.k8s.io/v1beta1" | .kind = "Kustomization" | .resources = [strenv(R)]' > "$t/kitp/kustomization.yaml"
-    { echo "patches:"; yq -N 'select(.kind == "Kustomization" and .metadata.name == "bootstrap-kit") | .spec.patches' "$t/aroot.out" | sed '/^$/d'; } >> "$t/kitp/kustomization.yaml"
-    kubectl kustomize --load-restrictor LoadRestrictionsNone "$t/kitp" > "$t/akit.out" || return 1
-    kubectl kustomize --load-restrictor LoadRestrictionsNone "$ROOT/$KIT_PATH" > "$t/kit-plain.out" || return 1
-    local con='select(.kind == "HelmRelease" and .metadata.name == "bp-catalyst-platform")'
-    local rest='select((.kind == "HelmRelease" and (.metadata.name == "bp-catalyst-platform" or .metadata.name == "bp-kyverno-policies")) | not)'
-    # The console release gains the tag and keeps every other value; bp-kyverno-policies takes its
-    # chart from the tree as before; every other object of the kit is as it was.
-    [ "$(yq -N "$con | .spec.values.images.catalystApi.tag" "$t/akit.out" | sed '/^$/d')" = "$atag" ] \
-      && [ "$(yq -N "$con | .spec.values.images.catalystApi.tag" "$t/kit-plain.out" | sed '/^$/d')" = null ] \
-      && [ "$(ajson "$con | del(.spec.values.images)" "$t/akit.out" | sed '/^$/d')" = "$(ajson "$con" "$t/kit-plain.out" | sed '/^$/d')" ] \
-      && [ "$(yq -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-kyverno-policies") | .spec.chart.spec.chart' "$t/akit.out" | sed '/^$/d')" = ./platform/kyverno-policies/chart ] \
-      && [ "$(ajson "$rest" "$t/akit.out" | sed '/^$/d')" = "$(ajson "$rest" "$t/kit-plain.out" | sed '/^$/d')" ] \
-      && [ "$(grep -c '^kind: ' "$t/akit.out")" = "$(grep -c '^kind: ' "$t/kit-plain.out")" ]; }
-  expect 0 "tree_patch with a tag, rendered as Flux applies it: the console release gets images.catalystApi.tag and keeps every other value; the chart of the tree and every other object are as before" api_chain
 
   expect 0 "machines: per region its control-plane machine, then its workers" test "$(machines "$t/v2.json" | tr '\n' ' ')" \
     = "catalyst-sov-example-test-01234567-region-a-cp1 catalyst-sov-example-test-01234567-region-a-w1 catalyst-sov-example-test-01234567-region-b-cp1 "
@@ -3371,51 +3404,18 @@ SH
     && cmp -s "$t/as/host/dep.json" "$t/as/dir/api/region-b-api-deployment.json"; }
   expect 0 "api_states: a Deployment that runs the image of the tree passes, its verdict and the objects it was read from kept" as_runs
 
-  # tree_redirect with the tag of the image of the tree (the stand-in of tree_states above).
-  rr_api() { : > "$t/ts/host/journal"; : > "$t/ts/host/root"; rm -f "$t/ts/host/kit" "$t/ts/host/fail-patch"
-    echo "$atag flux-system" > "$t/ts/dir/api-tag"
-    rr_run && [ "$(cat "$t/ts/host/journal")" = "patch $(tree_patch "$atag" flux-system < "$t/ts/dir/tree-charts.tsv")" ] \
-      && grep -q -F "region-a: bootstrap-kit takes bp-x from the tree, and bp-catalyst-platform runs the catalyst-api image $API_REPO:$atag (sovereign-root patched" "$t/ts/out" || return 1
-    local st=0
-    : > "$t/ts/host/journal"; mv "$t/ts/dir/tree-charts.tsv" "$t/ts/dir/tree-charts.aside"; : > "$t/ts/dir/tree-charts.tsv"
-    if ! rr_run || [ "$(cat "$t/ts/host/journal")" != "patch $(tree_patch "$atag" flux-system < /dev/null)" ] \
-      || ! grep -q -F "region-a: bootstrap-kit takes no chart from the tree, and bp-catalyst-platform runs the catalyst-api image $API_REPO:$atag" "$t/ts/out"; then
-      st=1
-    fi
-    mv "$t/ts/dir/tree-charts.aside" "$t/ts/dir/tree-charts.tsv"; rm -f "$t/ts/dir/api-tag"
-    return "$st"; }
-  expect 0 "tree_redirect: with the tag of the image of the tree the entry also gives the console release that image, with or without a chart of the tree" rr_api
-
-  # The inputs of a scenario (up --kit, --variables, --mirror).
-  kp_path() { kit_patch "$1" | yq -p json '.[0].value.patch' | yq '[.kind, .metadata.name, .spec.path] | join("|")'; }
-  expect 0 "kit_patch: the entry gives bootstrap-kit the path of the kit folder" \
-    test "$(kp_path tests/hermetic/handover/fixtures/kit/)" = "Kustomization|bootstrap-kit|./tests/hermetic/handover/fixtures/kit"
-  expect 0 "kit_patch: it appends to spec.patches of sovereign-root" test "$(kit_patch a/b | yq -p json '.[0].op + " " + .[0].path')" = "add /spec/patches/-"
-  expect 1 "kit_patch: a path that leaves the tree is refused" kit_patch ../outside
-  expect 1 "kit_patch: an absolute path is refused" kit_patch /tmp/kit
-  expect 1 "kit_patch: a path with a character the flow mapping does not quote is refused" kit_patch "a b"
-  # The template's spec.ignore of the GitRepository flux-system/openova, and that value with the kit.
-  local ign_t ign_k
-  ign_t=$(printf '/*\n!/clusters/_template\n!/platform\n!/products')
-  ign_k=$(printf '%s\n!/tests/hermetic/handover/fixtures/kit' "$ign_t")
-  expect 0 "kit_ignore: the template's value keeps its lines and gains !/<kit folder>" \
-    test "$(kit_ignore "$ign_t" tests/hermetic/handover/fixtures/kit/)" = "$ign_k"
-  expect 0 "kit_ignore: a value that holds the line already is unchanged" \
-    test "$(kit_ignore "$ign_k" tests/hermetic/handover/fixtures/kit)" = "$ign_k"
-  expect 1 "kit_ignore: a path that leaves the tree is refused" kit_ignore "$ign_t" ../outside
-  kr_run() { (PATH="$t/ts/bin:$PATH" kit_redirect region-a m1 tests/hermetic/handover/fixtures/kit) > "$t/ts/out" 2> "$t/ts/err"; }
-  kr_cases() { : > "$t/ts/host/journal"; rm -f "$t/ts/host/root" "$t/ts/host/ignore" "$t/ts/host/fail-patch" "$t/ts/host/fail-source"
-    ! kr_run && [ ! -s "$t/ts/host/journal" ] || return 1
-    : > "$t/ts/host/root"
-    ! kr_run && [ ! -s "$t/ts/host/journal" ] || return 1
-    printf '%s\n' "$ign_t" > "$t/ts/host/ignore"
-    kr_run && [ "$(grep -c . "$t/ts/host/journal")" = 2 ] \
-      && [ "$(head -n 1 "$t/ts/host/journal" | cut -c8- | yq -p json '.spec.ignore')" = "$ign_k" ] \
-      && [ "$(tail -n 1 "$t/ts/host/journal")" = "patch $(kit_patch tests/hermetic/handover/fixtures/kit)" ] || return 1
-    : > "$t/ts/host/fail-source"; : > "$t/ts/host/journal"
-    ! kr_run && grep -q -F 'region-a: the patch of spec.ignore of the GitRepository flux-system/openova' "$t/ts/err" \
-      && [ "$(grep -c '^patch ' "$t/ts/host/journal")" = 0 ]; }
-  expect 0 "kit_redirect: waits for sovereign-root and the GitRepository, sets spec.ignore to kit_ignore of its value, then appends kit_patch; a failed patch of the GitRepository stops the run" kr_cases
+  # The inputs of a scenario (up --kit, --kit-key, --variables, --mirror).
+  kb_case() { local r; r=$(kit_rebase tests/hermetic/handover/fixtures/kit) || return 1
+    [ "$(head -n 1 <<< "$r")" = ../../../bootstrap-kit/01-cilium.yaml ] && [ "$(tail -n 1 <<< "$r")" = policy-values.yaml ] \
+      && [ "$(grep -c . <<< "$r")" = "$(yq '.resources | length' "$ROOT/tests/hermetic/handover/fixtures/kit/kustomization.yaml")" ]; }
+  expect 0 "kit_rebase: the scenario's kit folder lists its resources as entries of the pack's kit folder" kb_case
+  expect 1 "kit_rebase: a path that leaves the tree is refused" kit_rebase ../outside
+  expect 1 "kit_rebase: a folder without a kustomization.yaml is refused" kit_rebase docs
+  mkdir -p "$t/kr/k"
+  printf 'resources:\n  - ../platform/x.yaml\n' > "$t/kr/k/kustomization.yaml"
+  kb_out() { ROOT="$t/kr" kit_rebase k > /dev/null; }
+  expect 1 "kit_rebase: a resource outside clusters/_template is refused" kb_out
+  expect 0 "kr_host: the host of the kit's registry in the module's default machine network" test "$(kr_host 172.30.0.0/16 "$KIT_HOST")" = 172.30.0.250
   write_tfvars "$FIXTURES/two-region.tfvars.json" "$t/vo.json" 0123456789abcdef wp/X
   printf '# a comment\n\nREGISTRY_HOST=registry.parent.test\nORIGIN_PARENT_API_URL=https://console.parent.test/a=b\n' > "$t/vo.env"
   expect 0 "vars_override: the lines of the file are set" vars_override "$t/vo.json" "$t/vo.env"

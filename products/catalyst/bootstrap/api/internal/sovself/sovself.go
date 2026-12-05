@@ -92,7 +92,7 @@ var contractDefaults = map[string]string{
 }
 
 // releaseVersion is the contract C5 pattern of RELEASE_VERSION.
-var releaseVersion = regexp.MustCompile(`^$|^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+var releaseVersion = regexp.MustCompile(`^$|^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$|^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$`)
 
 // contractAllows tells whether the contract allows value for key.
 var contractAllows = map[string]func(string) bool{

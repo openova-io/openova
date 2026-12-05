@@ -18,6 +18,13 @@
 // Kustomization carries an inline postBuild.substitute map or a key of the
 // ConfigMap names a secret value: no value reaches Git except through the
 // ConfigMap, and no secret at all.
+//
+// SOV-510: with them it commits the catalogue source as the first boot created
+// it, the OCIRepository flux-system/catalog (source-catalog.yaml), which reads
+// the kit artifact and verifies it with the Secret flux-system/release-signing-key.
+// That Secret is not committed: the commit library refuses every Secret object
+// (contract C4), and the one the first boot created stays. A region whose first
+// boot predates the kit artifact has no catalog and commits none.
 package seedrepo
 
 import (
@@ -125,6 +132,15 @@ func Seed(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwrite.
 	cm["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})["kustomize.toolkit.fluxcd.io/substitute"] = "disabled"
 	if err := add("sovereign-variables.yaml", cm); err != nil {
 		return nil, err
+	}
+	cat, err := c.Get(ctx, "source.toolkit.fluxcd.io/v1", "OCIRepository", "flux-system", "catalog")
+	if err != nil {
+		return nil, fmt.Errorf("read OCIRepository flux-system/catalog: %w", err)
+	}
+	if cat != nil {
+		if err := add("source-catalog.yaml", clean(cat, changeID)); err != nil {
+			return nil, err
+		}
 	}
 	for _, name := range RootKustomizations {
 		obj, err := c.Get(ctx, "kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", name)

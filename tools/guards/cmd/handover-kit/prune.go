@@ -14,12 +14,11 @@ package main
 //   - a kustomization (kustomize.config.k8s.io, or a file named kustomization.yaml): each entry of
 //     resources, components and bases, and the path of each entry of patches, from the file's
 //     folder (a remote entry names no file of the tree); an inline patch is read as below;
-//   - a Flux Kustomization: spec.path, from the root of this repository, when its source is the
-//     GitRepository openova (in an inline patch, a Kustomization without a source is the one it
+//   - a Flux Kustomization: spec.path, from the root of the kit artifact (which holds the kit at
+//     its path in this repository), when its source is the OCIRepository catalog (in an inline patch, a Kustomization without a source is the one it
 //     patches, a Kustomization of the kit); and each inline patch of spec.patches;
-//   - a HelmRelease: the chart folder of spec.chart.spec.chart when its source is the
-//     GitRepository openova. A HelmRepository, an OCIRepository, another GitRepository or a
-//     spec.chartRef holds the chart elsewhere; spec.valuesFrom names a ConfigMap or a Secret, an
+//   - a HelmRelease: no file of the tree. A HelmRepository, an OCIRepository, a GitRepository or
+//     a spec.chartRef holds the chart elsewhere (the catalogue is the kit artifact, SOV-510); spec.valuesFrom names a ConfigMap or a Secret, an
 //     object of the cluster, not a file (the file that defines that object is applied through
 //     one of the references above, which the rule follows).
 //
@@ -49,9 +48,9 @@ import (
 // template is the kit of the tree, every file of which release-build reads.
 const template = "clusters/_template"
 
-// ownSource is the GitRepository through which every Flux object of the kit names this
-// repository.
-const ownSource = "openova"
+// ownKind and ownSource are the source through which every Flux Kustomization of the kit
+// names a folder of this repository: the OCIRepository catalog, the kit artifact (SOV-510).
+const ownKind, ownSource = "OCIRepository", "catalog"
 
 // quietKeys are the keys of a kustomization that name no file.
 var quietKeys = map[string]bool{"apiVersion": true, "kind": true, "metadata": true, "namespace": true,
@@ -172,7 +171,7 @@ func (r *refs) document(file string, d map[string]interface{}, patch bool) {
 		_, hasPath := spec["path"]
 		switch {
 		case patch && !hasPath:
-		case (sk == "GitRepository" && sn == ownSource) || (patch && sk == ""):
+		case (sk == ownKind && sn == ownSource) || (patch && sk == ""):
 			r.name(fromRoot(str(spec["path"])), what)
 		default:
 			r.unknown = append(r.unknown, fmt.Sprintf("%s takes spec.path %q from the %s %s, a source the prune does not read", what, str(spec["path"]), sk, sn))
@@ -188,8 +187,6 @@ func (r *refs) document(file string, d map[string]interface{}, patch bool) {
 		src := obj(chart["sourceRef"])
 		switch sk := str(src["kind"]); {
 		case sk == "HelmRepository" || sk == "OCIRepository":
-		case sk == "GitRepository" && str(src["name"]) == ownSource:
-			r.name(fromRoot(str(chart["chart"])), what)
 		case sk == "GitRepository":
 		case sk == "" && (str(obj(spec["chartRef"])["kind"]) == "OCIRepository" || str(obj(spec["chartRef"])["kind"]) == "HelmChart"):
 		case sk == "" && patch && spec["chartRef"] == nil:

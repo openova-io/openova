@@ -46,9 +46,11 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -80,6 +82,34 @@ var schemaJSON []byte
 
 //go:embed contract/c5-kit-keys.txt
 var kitKeysText string
+
+//go:embed contract/release-cosign.pub
+var releasePublicKey []byte
+
+// ReleasePublicKeyB64 is the base64 of the committed public half of the
+// release key, keys/release-cosign.pub, of which contract/release-cosign.pub
+// is a byte-for-byte copy. A parent that runs no release of its own hands it
+// to every child as RELEASE_PUBLIC_KEY_B64: the key the first boot verifies
+// the kit artifact with.
+func ReleasePublicKeyB64() string { return base64.StdEncoding.EncodeToString(releasePublicKey) }
+
+// The two forms of RELEASE_VERSION besides the empty value. A release version
+// names a release of REGISTRY_PATH_RELEASE; a candidate id names a candidate
+// of the release train, <yyyymmdd>T<hhmmss>Z-<7 hex>, staged in the candidates
+// repository. The schema's pattern of RELEASE_VERSION is ^$|releaseForm|candidateForm.
+// No value is of both forms: a release version holds a dot, a candidate id none.
+const (
+	releaseForm   = `^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`
+	candidateForm = `^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$`
+)
+
+var releaseFormRe, candidateFormRe = regexp.MustCompile(releaseForm), regexp.MustCompile(candidateForm)
+
+// IsReleaseVersion reports whether v is of the form of a release version.
+func IsReleaseVersion(v string) bool { return releaseFormRe.MatchString(v) }
+
+// IsCandidateID reports whether v is of the form of a candidate id of the release train.
+func IsCandidateID(v string) bool { return candidateFormRe.MatchString(v) }
 
 // Variables is the contract part of the variables document, one field per key of contract C5.
 type Variables struct {

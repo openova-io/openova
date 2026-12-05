@@ -45,8 +45,8 @@ spec:
   path: ./clusters/_template/sovereign-tls
   prune: true
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog
   wait: false
   postBuild:
     substituteFrom:
@@ -55,6 +55,11 @@ spec:
         optional: false
       - kind: ConfigMap
         name: sovereign-variables
+      # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
+      # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true
       # POWERDNS_API_KEY (#3888 / Refs #3847) — the central pdns.openova.io
       # DNS-01 API key, base64-encoded so it threads into the cert-manager/
       # powerdns-api-credentials Secret's `data.api-key` cluster-side

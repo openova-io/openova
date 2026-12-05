@@ -430,7 +430,7 @@ CILIUMVALUES
       EOT
     )}
 
-  # ── Flux bootstrap: GitRepository + one root Kustomization ────────────
+  # ── Flux bootstrap: the OCIRepository catalog + one root Kustomization ──
   # From here Flux owns the cluster. The postBuild.substitute map threads
   # every Sovereign-shape value into clusters/_template/bootstrap-kit/*.
   # The substitutes that differ per cloud (HCLOUD_HR_SUSPEND vs
@@ -459,64 +459,40 @@ CILIUMVALUES
     permissions: '0600'
     encoding: gz+b64
     content: ${base64gzip(format("%s\n", chomp(replace(replace(<<FLUXBOOTSTRAP
+      # SOV-510: the catalogue is the kit artifact of the release that the
+      # parent resolved at create time (RELEASE_VERSION of the variables
+      # document): an OCI artifact signed with the release key, which Flux
+      # verifies before it hands anything to a Kustomization. There is no
+      # Git source of the catalogue and no fall-back to one. The repository
+      # is the kit key CATALOG_URL when the document holds it (the parent
+      # sets it for a candidate of the release train; the local pack sets
+      # it to the registry of its run), else REGISTRY_SCHEME://REGISTRY_HOST/
+      # REGISTRY_PATH_RELEASE/catalyst-kit. The runcmd that applies this file
+      # first creates the Secret release-signing-key from
+      # RELEASE_PUBLIC_KEY_B64 of variables.env: an empty or wrong key, an
+      # unsigned artifact or an absent tag leaves catalog not Ready with
+      # the reason in its status, and nothing is applied. An empty
+      # RELEASE_VERSION is the tag RELEASE_VERSION-is-empty, which no
+      # registry holds: an install never follows a channel.
       apiVersion: source.toolkit.fluxcd.io/v1
-      kind: GitRepository
+      kind: OCIRepository
       metadata:
-        name: openova
+        name: catalog
         namespace: flux-system
       spec:
-        interval: 1m
-        # CLONE BUDGET (issue #6336) — this is source-controller's whole-reconcile
-        # deadline, NOT the kustomize-controller revision-lock knob issue #492
-        # governs. Never "harmonise" it down to 5m by analogy: a GitRepository
-        # holds no revision lock, so a longer deadline costs nothing on the happy
-        # path, while a short one produces ZERO HelmReleases forever.
-        #
-        # Measured on hw297 region-b, 2026-08-14: with the field ABSENT the CRD
-        # default of 60s applies (source-controller v1.4.1 CRD:
-        # `spec.timeout` default "60s"), and every reconcile died at
-        #   `failed to checkout and determine revision: unable to clone
-        #    'https://github.com/openova-io/openova': context deadline exceeded`
-        # -> bootstrap-kit / bootstrap-kit-crs / sovereign-tls all stuck on
-        # `Source artifact not found` -> `kubectl get helmrelease -A` empty ->
-        # the Phase-1 watch reported 0 HelmReleases and the prov froze.
-        # Patching ONLY this field to 10m on the live cluster produced
-        # `13:41:33Z building artifact` -> `13:52:24Z ready=True
-        # rev=main@sha1:e050028da1634e` — 651s (10m51s) for one clone.
-        #
-        # WHY THE CLONE IS THAT EXPENSIVE, and why `ignore:` below does not help:
-        # source-controller v1.4.1 ALREADY shallow-clones unconditionally
-        # (internal/controller/gitrepository_controller.go: `cloneOpts :=
-        # repository.CloneConfig{... ShallowClone: true}`) and the v1 CRD exposes
-        # NO depth / shallow / sparse-checkout knob to tune — so the history is
-        # already excluded and cannot be excluded any further from here. What
-        # crosses the wire is the depth-1 tree at HEAD: 449 MB, of which
-        # docs/ is 373 MB (docs/sessions alone 338 MB). `ignore:` is an
-        # ARTIFACT-BUILD filter applied AFTER checkout, so it never shrinks the
-        # transfer. 449 MB / 651 s => ~0.69 MB/s effective on that link.
-        #
-        # 20m = 1.84x the measured 651s. Floor: it must clear a real observed
-        # clone with room for the tree to grow (docs/sessions grows every walk)
-        # or the link to halve. Ceiling: it must stay well inside the 60m
-        # DefaultWatchTimeout of the Phase-1 HelmRelease watch so a genuinely
-        # unreachable origin still fails visibly INSIDE the watch window rather
-        # than in one endless attempt. A retry cannot rescue a slow clone (each
-        # attempt re-clones from scratch at the same speed), so single-attempt
-        # headroom is what matters; retry count is not.
-        #
-        # This moves the cliff, it does not remove it: at a fixed timeout, repo
-        # growth eventually crosses any value. The durable removal is to stop
-        # carrying hundreds of MB of walk evidence in the reconciled tree.
-        # Guarded by scripts/check-gitrepository-clone-timeout.sh.
-        timeout: 20m
-        url: ${gitops_repo_url}
+        interval: 10m
+%{ for u in [coalesce(lookup(variables, "CATALOG_URL", ""), "${variables["REGISTRY_SCHEME"]}://${variables["REGISTRY_HOST"]}/${variables["REGISTRY_PATH_RELEASE"]}/catalyst-kit")] ~}
+        url: oci://${trimprefix(trimprefix(u, "https://"), "http://")}
+%{ if startswith(u, "http://") ~}
+        insecure: true
+%{ endif ~}
+%{ endfor ~}
         ref:
-          branch: ${gitops_branch}
-        ignore: |
-          /*
-          !/clusters/_template
-          !/platform
-          !/products
+          tag: "${variables["RELEASE_VERSION"] != "" ? variables["RELEASE_VERSION"] : "RELEASE_VERSION-is-empty"}"
+        verify:
+          provider: cosign
+          secretRef:
+            name: release-signing-key
       ---
       # SOV-154: the one root Kustomization. Its children (bootstrap-secrets,
       # bootstrap-kit, sovereign-tls, bootstrap-kit-crs, sovereign-region-bootstrap,
@@ -535,8 +511,8 @@ CILIUMVALUES
         path: %{ if render_region_kustomization }./clusters/_template/root/%{ if replica_region_canonical_label == "" }base%{ else }%{ if region_canonical_label == primary_region_canonical_label }multi-region%{ else }multi-region-follower%{ endif }%{ endif }-%{ else }${provider_overlay_path}/root/%{ endif }${sovereign_region_role}
         prune: true
         sourceRef:
-          kind: GitRepository
-          name: openova
+          kind: OCIRepository
+          name: catalog
         postBuild:
           substituteFrom:
             - kind: ConfigMap
@@ -544,7 +520,7 @@ CILIUMVALUES
       ---
       # SOV-130: ConfigMap sovereign-variables holds every value that the
       # root Kustomization and its children substitute (postBuild.substituteFrom).
-      # Flux reads it only after the GitRepository above has an artifact, so it
+      # Flux reads it only after the OCIRepository catalog above has a verified artifact, so it
       # exists by then although bootstrap-kit is applied a moment earlier.
       # The one secret value, POWERDNS_API_KEY, is not here: it is the Secret
       # flux-system/sovereign-tls-secrets, which the Kustomization
@@ -626,17 +602,10 @@ CILIUMVALUES
             SOVEREIGN_REGION_KEY: ${sovereign_region_key}
             MARKETPLACE_ENABLED: "${marketplace_enabled}"
             QA_FIXTURES_ENABLED: "${qa_fixtures_enabled}"
-            # FIRE_CUTOVER_ON_HANDOVER (North Star — decouple cutover auto-fire
-            # from qaTestEnabled) — bootstrap-kit slot-13 reads this into
-            # catalystApi.fireCutoverOnHandover, which the chart ORs with
-            # qaFixtures.enabled (#4648) to set CATALYST_FIRE_CUTOVER_ON_HANDOVER
-            # on the child catalyst-api. INDEPENDENT of QA_FIXTURES_ENABLED so a
-            # PROD-cert Sovereign (qa_fixtures_enabled=false) can ALSO auto-fire
-            # the cutover on handover and reach cutoverComplete with ZERO manual
-            # steps. SOV-133: the value is HANDOVER_AUTO of the template input
-            # `variables`, the variables document of contract C5
-            # (docs/contracts/c5-upstream-variables.schema.json).
-            FIRE_CUTOVER_ON_HANDOVER: "${variables["HANDOVER_AUTO"]}"
+            # SOV-510: the kit key FIRE_CUTOVER_ON_HANDOVER is no longer
+            # written: kit slots 06a and 13 read HANDOVER_AUTO, a contract key
+            # of the variables document above, and fall back to it only where a
+            # document predates HANDOVER_AUTO.
             PARENT_DOMAINS_YAML: '${parent_domains_yaml}'
             # PARENT_DOMAINS_FILTER (#3376) — the external-dns domainFilters
             # list (bootstrap-kit slot 12, clusters/_template/bootstrap-kit/
@@ -1432,12 +1401,15 @@ runcmd:
   # keys into it; a failure of either is the same exit 92.
   # SEC-040: after a successful apply flux-bootstrap.yaml is shredded; a
   # failed apply exits 92 before that line.
+  # SOV-510: then the Secret release-signing-key, the key the OCIRepository
+  # catalog verifies the kit artifact with: RELEASE_PUBLIC_KEY_B64 of
+  # variables.env, decoded. The key travels once, in that file.
   - |
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 %{ if crossplane_provider_yaml != "" ~}
     kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml || true
 %{ endif ~}
-    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables.env && kubectl apply -f /var/lib/catalyst/flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
+    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)" && kubectl apply -f /var/lib/catalyst/flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
     shred -u /var/lib/catalyst/flux-bootstrap.yaml
 %{ if crossplane_provider_yaml != "" ~}
     nohup bash -c "deadline=\$((SECONDS+1800)); while [ \$SECONDS -lt \$deadline ]; do kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml >/dev/null 2>&1 && break; sleep 30; done" >/dev/null 2>&1 &
