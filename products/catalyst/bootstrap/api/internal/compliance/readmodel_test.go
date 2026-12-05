@@ -151,7 +151,7 @@ func TestOneJudgeTheWorstFindingWins(t *testing.T) {
 
 func TestAForeignSourceIsDroppedAndCounted(t *testing.T) {
 	web := key("Deployment", "web")
-	by := map[string][]Finding{"conf": {finding(web, "tls", Source("catalyst-conformance"), Fail)}}
+	by := map[string][]Finding{"conf": {finding(web, "tls", Source("other-producer"), Fail)}}
 	rm := rig(t, by)
 	current, _ := rm.Apply(report("conf", k8scache.EventAdded))
 	if len(current) != 0 || rm.Dropped("c") != 1 {
@@ -418,5 +418,31 @@ func TestApplyRoutesTheModelKindAndWarnsOnce(t *testing.T) {
 	}
 	if v, _ := rm.Subject(web); value(v.Posture.Overall) != 100 {
 		t.Fatalf("the valid model still scores: %+v", v.Posture)
+	}
+}
+
+// TestConformanceResultsAreNeitherScoredNorDropped — a result of the
+// conformance suite makes no subject and no finding and is not counted as
+// dropped (CMP-150); each change of the object's conformance results, its
+// removal included, returns the object as a subject of kind Conformance, so
+// the change frame names the Sovereign; an object that never had any does not.
+func TestConformanceResultsAreNeitherScoredNorDropped(t *testing.T) {
+	web := key("Deployment", "web")
+	conf := Subject{Key: SubjectKey{Cluster: "c", Kind: ConformanceKind, Name: "conf"}}
+	by := map[string][]Finding{"conf": {finding(SubjectKey{Cluster: "c", Kind: ConformanceKind, Name: "FND-G01"}, "FND-G01", SourceConformance, Fail), finding(web, "tls", SourceKyverno, Fail)}}
+	rm := rig(t, by)
+	current, _ := rm.Apply(report("conf", k8scache.EventAdded))
+	if len(current) != 2 || current[0] != conf || current[1].Key != web || rm.Dropped("c") != 0 {
+		t.Fatalf("added: current %+v dropped %d; want the object of kind Conformance and web, none dropped", current, rm.Dropped("c"))
+	}
+	if subjects := rm.Current("c"); len(subjects) != 1 || subjects[0].Key != web {
+		t.Fatalf("a conformance result made a subject: %+v", subjects)
+	}
+	by["conf"] = by["conf"][1:]
+	if current, _ := rm.Apply(report("conf", k8scache.EventModified)); len(current) != 2 || current[0] != conf {
+		t.Fatalf("its results removed: current %+v, want the object of kind Conformance first", current)
+	}
+	if current, _ := rm.Apply(report("conf", k8scache.EventModified)); len(current) != 1 || current[0].Key != web {
+		t.Fatalf("no conformance result before or now: current %+v, want web only", current)
 	}
 }

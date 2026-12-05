@@ -1,6 +1,10 @@
 package compliance
 
-import "math"
+import (
+	"math"
+	"sort"
+	"strings"
+)
 
 // The score rules. Every number is read from the model.
 //
@@ -192,22 +196,56 @@ type Measure func(measure string, subjects []Subject) (*int, string)
 // ScopePostureMeasured is ScopePosture with the values of the axes of type
 // measure taken from measure; nil measures nothing.
 func ScopePostureMeasured(m *Model, scope, id, cluster string, subjects []Subject, fs []Finding, covers Covers, measure Measure) Posture {
-	p := Posture{Scope: scope, ID: id, Cluster: cluster, ModelVersion: m.Version}
-	idx := indexFindings(fs)
-	results := make([][]Result, len(subjects))
-	for si, s := range subjects {
-		var c Counts
-		results[si], c = subjectResults(m, s, idx, covers)
-		p.Counts.plus(c)
+	return ScopePostureOver(m, scope, id, cluster, []ScorePart{{Model: m, Subjects: subjects, Findings: fs, Covers: covers}}, measure)
+}
+
+// ScorePart is the subjects of one region with their findings, judged by
+// the model and the waivers of that region (CMP-150).
+type ScorePart struct {
+	Model    *Model
+	Subjects []Subject
+	Findings []Finding
+	Covers   Covers
+}
+
+// ScopePostureOver applies rules 1 to 5 to the subjects of several regions,
+// each judged by its own model, over the union of their axes and groups (m's,
+// then those only a part's model names); m gives the levels. An axis of type
+// checks counts, over every part whose model holds it, the checks that model
+// puts on it, so its num, den, subjects and not measured are the sums of
+// those parts'; its gap is the check of the largest lost weight over all
+// parts, the first in m's order on a tie. A measure axis is measured over the
+// subjects of every part whose model holds it. A part whose model does not
+// hold an axis adds nothing to it. ModelVersion joins the versions of the
+// models, sorted, when they differ.
+func ScopePostureOver(m *Model, scope, id, cluster string, parts []ScorePart, measure Measure) Posture {
+	p := Posture{Scope: scope, ID: id, Cluster: cluster, ModelVersion: versionsOf(m, parts)}
+	results := make([][][]Result, len(parts))
+	var subjects []Subject
+	for pi, part := range parts {
+		idx := indexFindings(part.Findings)
+		results[pi] = make([][]Result, len(part.Subjects))
+		for si, s := range part.Subjects {
+			var c Counts
+			results[pi][si], c = subjectResults(part.Model, s, idx, part.Covers)
+			p.Counts.plus(c)
+		}
+		subjects = append(subjects, part.Subjects...)
 	}
 
 	groupValues := map[string][]int{}
-	for _, ax := range m.Axes {
+	for _, ax := range union(m.Axes, parts, func(m *Model) []Axis { return m.Axes }, func(a Axis) string { return a.ID }) {
 		av := AxisValue{ID: ax.ID}
 		if ax.Type != AxisTypeChecks {
 			av.Reason = ax.NAText
+			var held []Subject // of the parts whose model holds the axis: another's figure is not known (speaksFor)
+			for _, part := range parts {
+				if holdsAxis(part.Model, ax.ID) {
+					held = append(held, part.Subjects...)
+				}
+			}
 			if measure != nil {
-				if v, reason := measure(ax.Measure, subjects); v != nil {
+				if v, reason := measure(ax.Measure, held); v != nil {
 					av.Value, av.Level, av.Reason = v, m.level(*v), ""
 					groupValues[ax.Group] = append(groupValues[ax.Group], *v)
 				} else if reason != "" {
@@ -217,31 +255,49 @@ func ScopePostureMeasured(m *Model, scope, id, cluster string, subjects []Subjec
 			p.Axes = append(p.Axes, av)
 			continue
 		}
-		lost := make([]int, len(m.Checks))
-		for si := range subjects {
-			num, den := 0, 0
-			for ci := range m.Checks {
-				chk := &m.Checks[ci]
-				if chk.Axis != ax.ID {
-					continue
-				}
-				r := results[si][ci]
-				weighted(r, chk.Weight, &num, &den)
-				if r == Fail || r == Warn {
-					lost[ci] += chk.Weight
-				}
-			}
-			av.Num += num
-			av.Den += den
-			if den > 0 {
-				av.Subjects++
-			} else {
-				av.NotMeasured++
+		lost := map[string]int{}
+		var order []string // the checks of the axis: m's in its order, then those only another part's model names
+		note := func(c *Check) {
+			if _, seen := lost[c.ID]; !seen {
+				lost[c.ID] = 0
+				order = append(order, c.ID)
 			}
 		}
 		for ci := range m.Checks {
-			if lost[ci] > av.GapLost {
-				av.Gap, av.GapLost = m.Checks[ci].ID, lost[ci]
+			if m.Checks[ci].Axis == ax.ID {
+				note(&m.Checks[ci])
+			}
+		}
+		for pi, part := range parts {
+			if !holdsAxis(part.Model, ax.ID) {
+				continue // its figure is not known (speaksFor), never not measured
+			}
+			for si := range part.Subjects {
+				num, den := 0, 0
+				for ci := range part.Model.Checks {
+					chk := &part.Model.Checks[ci]
+					if chk.Axis != ax.ID {
+						continue
+					}
+					note(chk)
+					r := results[pi][si][ci]
+					weighted(r, chk.Weight, &num, &den)
+					if r == Fail || r == Warn {
+						lost[chk.ID] += chk.Weight
+					}
+				}
+				av.Num += num
+				av.Den += den
+				if den > 0 {
+					av.Subjects++
+				} else {
+					av.NotMeasured++
+				}
+			}
+		}
+		for _, c := range order {
+			if lost[c] > av.GapLost {
+				av.Gap, av.GapLost = c, lost[c]
 			}
 		}
 		if av.Den == 0 {
@@ -256,7 +312,7 @@ func ScopePostureMeasured(m *Model, scope, id, cluster string, subjects []Subjec
 	}
 
 	sum, weights := 0.0, 0
-	for _, g := range m.Groups {
+	for _, g := range union(m.Groups, parts, func(m *Model) []Group { return m.Groups }, func(g Group) string { return g.ID }) {
 		vals := groupValues[g.ID]
 		if len(vals) == 0 {
 			p.Partial = true
@@ -273,13 +329,47 @@ func ScopePostureMeasured(m *Model, scope, id, cluster string, subjects []Subjec
 		return p
 	}
 	overall := int(math.Round(sum / float64(weights)))
-	if scope == ScopeWorkload && len(subjects) == 1 && mandatoryCapApplies(m, subjects[0], results[0]) {
-		if overall > m.MandatoryCap.Value {
-			overall = m.MandatoryCap.Value
+	if scope == ScopeWorkload && len(subjects) == 1 {
+		for pi, part := range parts {
+			if len(part.Subjects) == 1 && mandatoryCapApplies(part.Model, part.Subjects[0], results[pi][0]) {
+				overall = min(overall, part.Model.MandatoryCap.Value)
+				p.Capped = true
+			}
 		}
-		p.Capped = true
 	}
 	p.Overall = &overall
 	p.Level = m.level(overall)
 	return p
+}
+
+// union is first, then each item of a part's model (of) whose id it lacks.
+func union[T any](first []T, parts []ScorePart, of func(*Model) []T, id func(T) string) []T {
+	out, seen := append([]T{}, first...), map[string]bool{}
+	for _, x := range first {
+		seen[id(x)] = true
+	}
+	for _, part := range parts {
+		for _, x := range of(part.Model) {
+			if !seen[id(x)] {
+				seen[id(x)] = true
+				out = append(out, x)
+			}
+		}
+	}
+	return out
+}
+
+// versionsOf is the ModelVersion of a posture: the versions of m and of the
+// parts' models, each once, sorted and joined by ",".
+func versionsOf(m *Model, parts []ScorePart) string {
+	seen := map[string]bool{m.Version: true}
+	out := []string{m.Version}
+	for _, part := range parts {
+		if v := part.Model.Version; !seen[v] {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	sort.Strings(out)
+	return strings.Join(out, ",")
 }

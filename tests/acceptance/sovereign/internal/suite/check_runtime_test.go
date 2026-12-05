@@ -57,9 +57,14 @@ func (a *runtimeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body any
 	switch route {
 	case "posture":
-		id := strings.Split(r.URL.Path, "/")[4] // /api/v1/sovereigns/<id>/compliance/posture
-		if id == "dep" {
+		id := r.URL.Query().Get("region") // /api/v1/sovereigns/dep/compliance/posture?region=<cluster>
+		switch {
+		case id == "" && strings.Split(r.URL.Path, "/")[4] == "dep":
 			body = map[string]any{"cluster": "c1", "axes": []any{}}
+		case id == "": // the Sovereign through the id of any region sums every region (CMP-150): the detections of c1 count
+			body = map[string]any{"cluster": "c1", "axes": []any{map[string]any{"id": "runtime", "value": 100, "reason": ""}}}
+		}
+		if body != nil {
 			break
 		}
 		v, ok := a.axis[id]
@@ -100,7 +105,7 @@ func TestRuntimeCheck(t *testing.T) {
 		"stray event key": `event 0 of row 0 has the keys [cmdline evtType fdName procName time]`,
 		"multi":           "",
 		"multi numbered":  "the posture of c2 gives the axis runtime the number 100",
-		"multi refused":   "GET /api/v1/sovereigns/c2/compliance/posture: HTTP 404",
+		"multi refused":   "GET /api/v1/sovereigns/dep/compliance/posture?region=c2: HTTP 404",
 		"multi naText":    `the posture of c2 gives the axis runtime no number with the reason "The runtime sensor has not reported."`,
 		"not known":       "the findings are known: false the cluster cache has not synced",
 		"unattributed":    "a change frame of kind runtime arrived: true; R13 lists the finding: false",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,7 +39,21 @@ type Target struct {
 	Modes     func() map[string]string // the mode, enforce or audit, of each policy object of the cluster's engine, by name
 	Snapshot  func() any               // the data of the snapshot frame a new stream starts with; nil sends none
 	Heartbeat time.Duration            // the interval of the stream's ping comment
-	Clusters  func() []string          // every cluster the API holds (route R13 lists the others as not delivered); nil: the request's cluster only
+	Clusters  func() []string          // every cluster of the request's Sovereign the API holds: its regions (routes R1 to R4, R18 and the stream read them; R13 lists the others as not delivered); nil: the request's cluster only
+}
+
+// regions returns the regions of the request: its cluster first, then every
+// other cluster of Clusters, in their order (CMP-150).
+func (t Target) regions() []string {
+	out := []string{t.Cluster}
+	if t.Clusters != nil {
+		for _, c := range t.Clusters() {
+			if c != t.Cluster {
+				out = append(out, c)
+			}
+		}
+	}
+	return out
 }
 
 // Deps is what the posture routes read. Target is called on every request,
@@ -48,8 +63,8 @@ type Deps struct {
 	Target func(r *http.Request) (Target, bool)
 }
 
-// Register registers the read routes R1 to R5, R12 to R15 and the stream R19
-// under BaseSovereign. None of them writes.
+// Register registers the read routes R1 to R5, R12 to R15, R18 and the stream
+// R19 under BaseSovereign. None of them writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
 	r.Get(BaseSovereign+"/checks", d.checks)
@@ -61,6 +76,7 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/resilience", d.resilience)
 	r.Get(BaseSovereign+"/frameworks", d.frameworks)
 	r.Get(BaseSovereign+"/frameworks/{fid}", d.framework)
+	r.Get(BaseSovereign+"/clusters", d.clusters)
 	r.Get(BaseSovereign+"/stream", d.stream)
 }
 
@@ -99,6 +115,7 @@ func (d Deps) target(w http.ResponseWriter, r *http.Request) (Target, bool) {
 // query is the common query of the read routes.
 type query struct {
 	scope, id string
+	region    string // "" for every region of the request
 	limit     int
 	cursor    string
 }
@@ -111,10 +128,10 @@ func (e badParameter) Error() string { return e.parameter + ": " + e.detail }
 var scopes = map[string]bool{ScopeSovereign: true, ScopeOrganization: true, ScopeEnvironment: true, ScopeApplication: true, ScopeNamespace: true, ScopeWorkload: true}
 
 // parseQuery reads scope, scopeId, region, limit and cursor. region may only
-// name the cluster the route reads.
-func parseQuery(r *http.Request, cluster string) (query, error) {
+// name one of the regions the route reads.
+func parseQuery(r *http.Request, regions []string) (query, error) {
 	v := r.URL.Query()
-	q := query{scope: v.Get("scope"), id: v.Get("scopeId"), limit: defaultLimit, cursor: v.Get("cursor")}
+	q := query{scope: v.Get("scope"), id: v.Get("scopeId"), region: v.Get("region"), limit: defaultLimit, cursor: v.Get("cursor")}
 	if q.scope == "" {
 		q.scope = ScopeSovereign
 	}
@@ -130,8 +147,11 @@ func parseQuery(r *http.Request, cluster string) (query, error) {
 	case parts[q.scope] > 0 && len(strings.Split(q.id, "/")) != parts[q.scope]:
 		return q, badParameter{"scopeId", "the scope " + q.scope + " takes " + strconv.Itoa(parts[q.scope]) + " parts joined by /"}
 	}
-	if region := v.Get("region"); region != "" && region != cluster {
-		return q, badParameter{"region", "this route reads the cluster " + cluster + " only"}
+	if q.region != "" && !slices.Contains(regions, q.region) {
+		if len(regions) == 1 {
+			return q, badParameter{"region", "this route reads the cluster " + regions[0] + " only"}
+		}
+		return q, badParameter{"region", "one of the regions " + strings.Join(regions, ", ")}
 	}
 	if s := v.Get("limit"); s != "" {
 		n, err := strconv.Atoi(s)
@@ -146,9 +166,12 @@ func parseQuery(r *http.Request, cluster string) (query, error) {
 // answer writes the error of a read: 400, 404 or 503.
 func answer(w http.ResponseWriter, err error) {
 	var bad badParameter
+	var left regionError
 	switch {
 	case errors.As(err, &bad):
 		fail(w, http.StatusBadRequest, "invalid-parameter", bad.parameter, bad.detail)
+	case errors.As(err, &left):
+		fail(w, http.StatusServiceUnavailable, "region-"+left.State, "region", "Region "+left.Cluster+": "+left.Reason)
 	case errors.Is(err, errModelNotLoaded):
 		fail(w, http.StatusServiceUnavailable, "model-not-loaded", "", ReasonModelNotLoaded)
 	case errors.Is(err, errScopeNotFound):
@@ -164,7 +187,7 @@ func (d Deps) read(w http.ResponseWriter, r *http.Request) (Target, query, scope
 	if !ok {
 		return t, query{}, scoped{}, false
 	}
-	q, err := parseQuery(r, t.Cluster)
+	q, err := parseQuery(r, []string{t.Cluster})
 	var sc scoped
 	if err == nil {
 		sc, err = t.Model.scope(t.Cluster, q.scope, q.id)
@@ -203,24 +226,41 @@ func page(keys []string, tag, cursor string, limit int) (from, to int, next stri
 
 // R1 GET /posture
 func (d Deps) posture(w http.ResponseWriter, r *http.Request) {
-	_, q, sc, ok := d.read(w, r)
+	_, q, iv, ok := d.readRegions(w, r)
 	if ok {
-		writeJSON(w, http.StatusOK, sc.postureRow(q.scope, q.id))
+		writeJSON(w, http.StatusOK, iv.postureRow(q.scope, q.id))
 	}
 }
 
-// axisOf reads ?axis=, which must name an axis of the model.
-func (sc scoped) axisOf(r *http.Request) (string, error) {
+// readRegions parses the common query and returns the scope over the
+// regions in view: every region of the request, or the one ?region= names
+// (routes R1 to R4, CMP-150).
+func (d Deps) readRegions(w http.ResponseWriter, r *http.Request) (Target, query, inView, bool) {
+	t, ok := d.target(w, r)
+	if !ok {
+		return t, query{}, inView{}, false
+	}
+	regions := t.regions()
+	q, err := parseQuery(r, regions)
+	var iv inView
+	if err == nil {
+		iv, err = t.Model.inView(regions, q.region, q.scope, q.id)
+	}
+	if err != nil {
+		answer(w, err)
+		return t, q, iv, false
+	}
+	return t, q, iv, true
+}
+
+// axisParam reads ?axis=, which must name an axis of a model in the figures
+// (inView.holds): their union, or the filtered region's model.
+func axisParam(iv inView, r *http.Request) (string, error) {
 	axis := r.URL.Query().Get("axis")
-	if axis == "" {
-		return "", nil
+	if axis == "" || iv.holds(holdsAxis, axis) {
+		return axis, nil
 	}
-	for _, a := range sc.model.Axes {
-		if a.ID == axis {
-			return axis, nil
-		}
-	}
-	return "", badParameter{"axis", "no axis of the model has the id " + axis}
+	return "", badParameter{"axis", "no axis of the model of a region in view has the id " + axis}
 }
 
 // resultOf reads ?result=, which must be one of the seven results.
@@ -234,11 +274,11 @@ func resultOf(r *http.Request) (Result, error) {
 
 // R2 GET /checks?axis=
 func (d Deps) checks(w http.ResponseWriter, r *http.Request) {
-	t, _, sc, ok := d.read(w, r)
+	t, _, iv, ok := d.readRegions(w, r)
 	if !ok {
 		return
 	}
-	axis, err := sc.axisOf(r)
+	axis, err := axisParam(iv, r)
 	if err != nil {
 		answer(w, err)
 		return
@@ -247,50 +287,41 @@ func (d Deps) checks(w http.ResponseWriter, r *http.Request) {
 	if t.Modes != nil {
 		modes = t.Modes()
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": sc.checkRows(axis, modes)})
+	writeJSON(w, http.StatusOK, map[string]any{"items": iv.checkRows(axis, modes, t.Cluster), "regions": iv.regions})
 }
 
 // R3 GET /findings?check=&result=&axis=
 func (d Deps) findings(w http.ResponseWriter, r *http.Request) {
-	_, q, sc, ok := d.read(w, r)
+	_, q, iv, ok := d.readRegions(w, r)
 	if !ok {
 		return
 	}
-	axis, err := sc.axisOf(r)
+	axis, err := axisParam(iv, r)
 	var res Result
 	if err == nil {
 		res, err = resultOf(r)
 	}
 	check := r.URL.Query().Get("check")
-	if err == nil && check != "" && !sc.hasCheck(check) {
-		err = badParameter{"check", "no check of the model has the id " + check}
+	if err == nil && check != "" && !iv.holds(holdsCheck, check) {
+		err = badParameter{"check", "no check of the model of a region in view has the id " + check}
 	}
 	if err != nil {
 		answer(w, err)
 		return
 	}
-	rows, keys := sc.findingRows(check, axis, res)
+	rows, keys := iv.findingRows(check, axis, res)
 	from, to, next, err := page(keys, tagFindings, q.cursor, q.limit)
 	if err != nil {
 		answer(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next})
-}
-
-func (sc scoped) hasCheck(id string) bool {
-	for _, c := range sc.model.Checks {
-		if c.ID == id {
-			return true
-		}
-	}
-	return false
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next, "regions": iv.regions})
 }
 
 // R4 GET /subjects?sort=<column>|-<column>&result=: a column of
 // subjectSorts, ascending, or descending with "-" before it.
 func (d Deps) subjects(w http.ResponseWriter, r *http.Request) {
-	_, q, sc, ok := d.read(w, r)
+	_, q, iv, ok := d.readRegions(w, r)
 	if !ok {
 		return
 	}
@@ -306,18 +337,19 @@ func (d Deps) subjects(w http.ResponseWriter, r *http.Request) {
 		answer(w, err)
 		return
 	}
-	rows, keys := sc.subjectRows(sortBy, res)
+	rows, keys := iv.subjectRows(sortBy, res)
 	from, to, next, err := page(keys, tagSubjects+"-"+sortBy, q.cursor, q.limit)
 	if err != nil {
 		answer(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next})
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows[from:to], "nextCursor": next, "regions": iv.regions})
 }
 
 // R5 GET /subjects/{cluster}/{namespace}/{kind}/{name}; the namespace of a
 // cluster-scoped subject is ClusterScoped. decisions are those whose target
-// holds the subject, as rows of route R8 (CMP-081).
+// holds the subject, as rows of route R8 (CMP-081). The cluster is a region
+// of the request; one whose findings are not delivered answers its reason.
 func (d Deps) subject(w http.ResponseWriter, r *http.Request) {
 	t, ok := d.target(w, r)
 	if !ok {
@@ -331,8 +363,12 @@ func (d Deps) subject(w http.ResponseWriter, r *http.Request) {
 	var findings []findingRow
 	var decided []any
 	err := errScopeNotFound
-	if cluster == t.Cluster {
-		row, findings, decided, err = t.Model.subjectDetail(cluster, ns, chi.URLParam(r, "kind"), chi.URLParam(r, "name"))
+	if slices.Contains(t.regions(), cluster) {
+		if a := t.Model.Region(cluster); a.State != RegionDelivered {
+			err = regionErr(a)
+		} else {
+			row, findings, decided, err = t.Model.subjectDetail(cluster, ns, chi.URLParam(r, "kind"), chi.URLParam(r, "name"))
+		}
 	}
 	if err != nil {
 		answer(w, err)
@@ -797,7 +833,7 @@ func (d Deps) runtime(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	q, err := parseQuery(r, t.Cluster)
+	q, err := parseQuery(r, []string{t.Cluster})
 	state := r.URL.Query().Get("state")
 	if err == nil && state != "" && state != RuntimeOpen && state != RuntimeExpected {
 		err = badParameter{"state", "one of open, expected"}

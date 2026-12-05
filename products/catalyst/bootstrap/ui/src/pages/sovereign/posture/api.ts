@@ -7,14 +7,20 @@
  *   R1 /posture   R2 /checks   R3 /findings   R4 /subjects   R5 /subjects/{cluster}/{namespace}/{kind}/{name}
  *   and, for the tiles of the Overview: /vulnerabilities (summary), /resilience (summary),
  *   /decisions and /runtime (route R13, the runtime view of CMP-101; a Sovereign whose API
- *   does not serve it answers 404, and the tile reads "n/a" with that answer).
+ *   does not serve it answers 404, and the tile reads "n/a" with that answer);
+ *   R18 /clusters, the regions and their producers (CMP-150), for the Clusters tab and the header.
+ *
+ * Routes R1 to R4 sum every region of the Sovereign, or read the one region=
+ * names; each answer lists the regions in view with the answer of their
+ * findings, and a region named by the filter whose findings are not
+ * delivered answers 503 with its reason (CMP-150).
  *
  * The posture of a scope (R1) reads the Sovereign scope of the stream: its
  * comparison values change with any subject of the Sovereign.
  */
 import { API_BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
-import { useLiveQuery, type ComplianceScopeRef } from '@/lib/useLiveQuery'
+import { UNCHANGED, useLiveQuery, type ComplianceScopeRef, type K8sStreamEvent } from '@/lib/useLiveQuery'
 
 export type Result = 'pass' | 'fail' | 'warn' | 'na' | 'waived' | 'exempt' | 'not-measured'
 export const RESULTS: readonly Result[] = ['pass', 'fail', 'warn', 'na', 'waived', 'exempt', 'not-measured']
@@ -40,6 +46,7 @@ export interface AxisRow {
   gap: string
   gapLost: number
   reason: string
+  speaksFor?: SpeaksFor | null
 }
 
 export interface PostureRow {
@@ -56,6 +63,8 @@ export interface PostureRow {
   comparison: Record<string, number | null>
   subjects: number
   subjectsFailing: number
+  /** The regions in view with the answer of their findings (CMP-150); absent from an API before it. */
+  regions?: RegionAnswer[]
 }
 
 export interface CheckRow {
@@ -67,10 +76,20 @@ export interface CheckRow {
   weight: number
   mandatory: boolean
   mode: string | null
+  /** Why mode is null when it is not known: only the request cluster's engine is read, so a row of another region has none (CMP-150). */
+  modeReason?: string
   ownerSide: string
   remediation: string
   counts: Counts
   passRate: number | null
+  speaksFor?: SpeaksFor | null
+}
+
+/** Set on a check or an axis that a region's model does not hold (CMP-150): the figure sums `regions` of `of`; each of `notHeld` is not known, with the reason. */
+export interface SpeaksFor {
+  regions: number
+  of: number
+  notHeld: RegionAnswer[]
 }
 
 export interface SubjectRef {
@@ -136,10 +155,12 @@ export interface SubjectDetail {
 export class PostureError extends Error {
   readonly status: number
   readonly code: string
+  readonly detail: string
   constructor(status: number, code: string, detail: string) {
     super(`HTTP ${status}${code ? ` ${code}` : ''}${detail ? `: ${detail}` : ''}`)
     this.status = status
     this.code = code
+    this.detail = detail
   }
 }
 
@@ -150,6 +171,8 @@ export class ListLimit extends Error {}
 export function errorSentence(e: unknown): string {
   if (e instanceof ListLimit) return e.message
   if (e instanceof PostureError && e.code === 'scope-not-found') return 'No subject of the compliance model belongs to this scope.'
+  // A region the filter names whose findings are not delivered or not known (CMP-150): its reason, never an empty view.
+  if (e instanceof PostureError && (e.code === 'region-not-delivered' || e.code === 'region-not-known')) return `${e.detail}.`
   // A 404 with no error body: no route of that path (a view whose package has not delivered it).
   if (e instanceof PostureError && e.status === 404 && !e.code) return 'The API of this Sovereign does not serve this view.'
   return `The route answered ${e instanceof Error ? e.message : String(e)}.`
@@ -320,4 +343,80 @@ export interface RuntimeAnswer {
 /** R13: the runtime findings of the scope, open and expected (the runtime view, CMP-101). */
 export function useRuntimeView(sov: string, scope: Scope, region: string) {
   return useRoute(sov, ['runtime-view', region], scope, () => getJSON<RuntimeAnswer>(url(sov, '/runtime', scope ?? SOVEREIGN, region)), scope)
+}
+
+/** The answer of the findings of a region: delivered, or left out of the figures with the reason (CMP-150). */
+export interface RegionAnswer {
+  cluster: string
+  state: 'delivered' | 'not-delivered' | 'not-known'
+  reason: string
+}
+
+/** The answer of a producer: reporting; stale (ready and silent for 24 hours); not reporting or not known, with the reason. */
+export type ProducerState = 'reporting' | 'stale' | 'not-reporting' | 'not-known'
+
+/** One producer of a region on route R18. */
+export interface ProducerRow {
+  producer: 'engine' | 'scanner' | 'sensor' | 'backup'
+  state: ProducerState
+  /** null: the workload is not read or not installed. */
+  ready: boolean | null
+  version: string
+  /** null: never reported, or not known. */
+  lastReport: string | null
+  reason: string
+}
+
+/** One result of the conformance report of the suite: its own group, never scored. */
+export interface ConformanceResult {
+  check: string
+  result: Result
+  severity: string
+  message: string
+  report: string
+  /** The time of the result, else of its report's creation; null when neither is known. */
+  observedAt: string | null
+}
+
+/** One region of route R18: the answer of its findings, its producers, the lock violations, the group Platform conformance and the exemptions of its model. */
+export interface ClusterRow extends RegionAnswer {
+  producers: ProducerRow[]
+  /** null: not known, with lockReason. */
+  lockViolations: number | null
+  lockReason: string
+  conformance: { group: string; state: ProducerState; reason: string; counts: Counts | null; results: ConformanceResult[] | null }
+  /** null unless the region is delivered. */
+  exemptions: Array<{ namespace: string; checks: string[]; reason: string; owner: string }> | null
+}
+
+/** The workloads of the producers on the state stream, by their label app.kubernetes.io/name. */
+const PRODUCER_LABELS: ReadonlySet<string> = new Set(['kyverno-admission-controller', 'trivy-operator', 'falco', 'velero'])
+
+/** The kinds of the state stream route R18 reads: the producers' workloads and the runs of the backup tool. */
+export const PRODUCER_KINDS = ['deployment', 'daemonset', 'velerobackup'] as const
+
+/** An event of the state stream concerns route R18 when it is a run of the backup tool or of a producer's workload; any other leaves it alone. */
+export function producerEvent(_: ClusterRow[] | undefined, ev: K8sStreamEvent): typeof UNCHANGED | undefined {
+  if (ev.kind === 'velerobackup') return undefined
+  const labels = (ev.object?.metadata as { labels?: Record<string, string> } | undefined)?.labels
+  return PRODUCER_LABELS.has(labels?.['app.kubernetes.io/name'] ?? '') ? undefined : UNCHANGED
+}
+
+/**
+ * Route R18: every region of the Sovereign. Pushed by the compliance stream
+ * (the change frames of every region, and a frame of kind producer at the
+ * instant a producer turns stale) and by the state stream of the producers'
+ * workloads; it polls only while a stream is down.
+ */
+export function useClusters(sov: string) {
+  return useLiveQuery<ClusterRow[]>({
+    queryKey: ['posture', sov, 'clusters'],
+    queryFn: async () => (await getJSON<{ items: ClusterRow[] }>(`${base(sov)}/clusters`)).items,
+    sovereignId: sov,
+    compliance: true,
+    kinds: PRODUCER_KINDS,
+    reduce: producerEvent,
+    enabled: !!sov,
+    retry: false,
+  })
 }
