@@ -204,3 +204,39 @@ func TestDatabaseOpenBaoRoleRefusesCredentialsInTheURL(t *testing.T) {
 		})
 	}
 }
+
+// ENFORCEMENT_TRANSPORT is http when unset (today's behaviour), takes http,
+// events and none in any case, and refuses any other value at start.
+func TestEnforcementTransportDefaultsToHTTPAndRefusesOtherValues(t *testing.T) {
+	cases := []struct {
+		env, want string
+		refused   bool
+	}{
+		{"", "http", false},
+		{"   ", "http", false},
+		{"http", "http", false},
+		{"events", "events", false},
+		{" Events ", "events", false},
+		{"none", "none", false},
+		{"nats", "", true},
+		{"http,events", "", true},
+	}
+	for _, tc := range cases {
+		t.Run("["+tc.env+"]", func(t *testing.T) {
+			t.Setenv("ENFORCEMENT_TRANSPORT", tc.env)
+			c, err := FromEnv()
+			if tc.refused {
+				if err == nil || !strings.Contains(err.Error(), "ENFORCEMENT_TRANSPORT must be http, events or none") {
+					t.Fatalf("FromEnv() = %v; want the refusal of ENFORCEMENT_TRANSPORT", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.EnforcementTransport != tc.want {
+				t.Fatalf("EnforcementTransport = %q, want %q", c.EnforcementTransport, tc.want)
+			}
+		})
+	}
+}

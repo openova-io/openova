@@ -235,6 +235,15 @@ type Config struct {
 	NATSURL       string
 	NATSCredsFile string
 	EventSource   string
+
+	// EnforcementTransport is ENFORCEMENT_TRANSPORT, how a decision to
+	// suspend or resume an Organization, or to stop or resume its overage,
+	// reaches the platform (internal/platform, Choose): http (the default)
+	// calls the sovereign-admin API as before, now with the decision's id
+	// and sequence; events records the decision and publishes it on the bus
+	// (only while the bus is on); none does neither. Any other value is
+	// refused at start.
+	EnforcementTransport string
 }
 
 // FromEnv builds the configuration; it fails only on values that would make
@@ -290,6 +299,7 @@ func FromEnv() (Config, error) {
 		NATSURL:                       strings.TrimSpace(os.Getenv("NATS_URL")),
 		NATSCredsFile:                 strings.TrimSpace(os.Getenv("NATS_CREDS_FILE")),
 		EventSource:                   get("EVENT_SOURCE", "chargeback"),
+		EnforcementTransport:          strings.ToLower(get("ENFORCEMENT_TRANSPORT", "http")),
 	}
 	key, err := secretfile.Read(EncryptionKeyFile)
 	switch {
@@ -308,6 +318,11 @@ func FromEnv() (Config, error) {
 	}
 	if c.PlatformAPITokenFile != "" && strings.TrimSpace(os.Getenv("PLATFORM_API_BEARER_FILE")) == "" {
 		slog.Warn("PLATFORM_API_TOKEN_FILE is a deprecated alias read for one release only; set PLATFORM_API_BEARER_FILE to the same path")
+	}
+	switch c.EnforcementTransport {
+	case "http", "events", "none":
+	default:
+		return c, fmt.Errorf("ENFORCEMENT_TRANSPORT must be http, events or none, got %q", c.EnforcementTransport)
 	}
 	if c.Profile != "sovereign" && c.Profile != "operator-central" {
 		return c, fmt.Errorf("PROFILE must be sovereign or operator-central, got %q", c.Profile)

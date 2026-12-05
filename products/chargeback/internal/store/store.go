@@ -601,6 +601,11 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// event of its publication. Appended at the very END: migrations are
 	// positional.
 	offerVersionsMigrationSQL,
+	// BSS-111 — the entitlement decisions: one row per decision about an
+	// Organization, with its identifier and sequence, written with its event
+	// when it is published. Appended at the very END: migrations are
+	// positional.
+	entitlementDecisionsMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the

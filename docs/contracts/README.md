@@ -9,7 +9,7 @@ and one for each contract an area publishes beside them (no number).
 |---|---|---|---|
 | C1 | Blueprint schema | SVC (service model) | not published yet |
 | C2 | Cloud profile | CLD (cloud abstraction) | `infra/providers/_contract/cloudprofile.schema.json` and `infra/providers/_contract/pack.schema.json` |
-| C3 | Event subjects | CTL (control plane) | `docs/contracts/C3-event-subjects.yaml` and `docs/contracts/C3-alert-changed-v1.schema.json` |
+| C3 | Event subjects | CTL (control plane) | `docs/contracts/C3-event-subjects.yaml`, `docs/contracts/C3-alert-changed-v1.schema.json` and `docs/contracts/C3-entitlement-decision-v1.schema.json` |
 | C4 | Git layout and commit library | CTL (control plane) | `docs/contracts/C4-git-layout-and-commit-library.md` |
 | C5 | Upstream variables | SOV (Sovereign lifecycle) | `docs/contracts/c5-upstream-variables.schema.json` and `docs/contracts/c5-kit-keys.txt` |
 | C6 | Crossplane 2 conventions | CLD (cloud abstraction) | `docs/contracts/c6-crossplane-conventions.md` |

@@ -19,8 +19,10 @@
 // read once at start-up would begin failing an hour later.
 //
 // It is deliberately a seam: a Fake for tests, a Nop that only logs when no
-// platform URL is configured, and an HTTP client for the real thing. Every
-// call is audited by the caller, whatever the outcome.
+// platform URL is configured, an HTTP client for the real thing, and Events
+// (events.go), which records the decision and its event for the bus instead
+// of calling; ENFORCEMENT_TRANSPORT chooses (Choose). Every call is audited
+// by the caller, whatever the outcome.
 package platform
 
 import (
@@ -80,6 +82,12 @@ type HTTP struct {
 	// Token is the literal bearer used when TokenFile is empty.
 	Token  string
 	Client *http.Client
+	// Decisions, when set, records each decision before it is sent
+	// (RecordDecision with publish false: no event), and the body carries
+	// its decisionId and sequence, which the internal routes order by. A
+	// retry repeats the recorded decision, so it carries the same pair.
+	// Nil sends the body without them.
+	Decisions DecisionStore
 }
 
 // NewHTTP returns a client for the sovereign-admin API. tokenFile wins over
@@ -122,17 +130,24 @@ func (h *HTTP) bearer() (string, error) {
 func (h *HTTP) Name() string { return h.BaseURL }
 
 func (h *HTTP) SuspendOrganization(ctx context.Context, slug, reason string) error {
-	return h.post(ctx, slug, "suspend", map[string]string{"reason": reason})
+	return h.post(ctx, slug, actionSuspend, reason, nil, map[string]any{"reason": reason})
 }
 
 func (h *HTTP) ResumeOrganization(ctx context.Context, slug string) error {
-	return h.post(ctx, slug, "resume", map[string]string{})
+	return h.post(ctx, slug, actionResume, "", nil, map[string]any{})
 }
 
-func (h *HTTP) post(ctx context.Context, slug, action string, body any) error {
+func (h *HTTP) post(ctx context.Context, slug, action, reason string, until *time.Time, body map[string]any) error {
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
 		return errors.New("platform enforcement: the customer has no Organization slug")
+	}
+	if h.Decisions != nil {
+		id, seq, err := h.Decisions.RecordDecision(ctx, slug, action, reason, until, false)
+		if err != nil {
+			return fmt.Errorf("platform %s %s: record the decision: %w", action, slug, err)
+		}
+		body["decisionId"], body["sequence"] = id, seq
 	}
 	raw, err := json.Marshal(body)
 	if err != nil {
@@ -230,11 +245,11 @@ func (Nop) ResumeOverage(_ context.Context, slug string) error {
 }
 
 func (h *HTTP) StopOverage(ctx context.Context, slug string, until time.Time, reason string) error {
-	return h.post(ctx, slug, "overage-stop", map[string]string{"until": until.UTC().Format(time.RFC3339), "reason": reason})
+	return h.post(ctx, slug, actionOverageStop, reason, &until, map[string]any{"until": until.UTC().Format(time.RFC3339), "reason": reason})
 }
 
 func (h *HTTP) ResumeOverage(ctx context.Context, slug string) error {
-	return h.post(ctx, slug, "overage-resume", map[string]string{})
+	return h.post(ctx, slug, actionOverageResume, "", nil, map[string]any{})
 }
 
 func (f *Fake) StopOverage(_ context.Context, slug string, until time.Time, reason string) error {
