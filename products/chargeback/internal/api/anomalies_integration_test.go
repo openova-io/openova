@@ -48,6 +48,10 @@ func newAPIAt(t *testing.T, st *store.Store, now time.Time) (http.Handler, *recM
 		Metrics:  metrics.New(),
 		Now:      func() time.Time { return now },
 		Version:  "test",
+		// Every provider module is on (BSS-150): the tests over this harness
+		// exercise capacity and partners, which an empty database of kind
+		// sovereign has off by default.
+		Modules: allModulesOn,
 	})
 	return h, mail
 }

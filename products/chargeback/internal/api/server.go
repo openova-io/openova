@@ -127,6 +127,10 @@ type Deps struct {
 	// features or a price book (offerpub, BSS-106); nil = the bus is off and
 	// nothing is published.
 	Offer OfferPublisher
+
+	// Modules reads the provider-module setting (BSS-150, modules.go); nil
+	// reads it from Store. Without either, every module is refused.
+	Modules ModuleSource
 }
 
 // OfferPublisher is offerpub.Publisher as the handler uses it.
@@ -158,6 +162,12 @@ const (
 
 // New builds the full http.Handler.
 func New(d Deps) http.Handler {
+	hd, _ := build(d)
+	return hd
+}
+
+// build is New with the table of the routes it registered.
+func build(d Deps) (http.Handler, *routeTable) {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
@@ -235,7 +245,7 @@ func New(d Deps) http.Handler {
 		d.Importer.Enforcer = d.Enforcer
 	}
 	h := &Handler{Deps: d, limiter: newIPLimiter(d.Config.PublicCalculatorRatePerMinute, d.Now), assetLimiter: newIPLimiter(assetRatePerMinute(d.Config.PublicCalculatorRatePerMinute), d.Now)}
-	mux := http.NewServeMux()
+	mux := &routeTable{ServeMux: http.NewServeMux()}
 
 	// The public calculator (DESIGN.md §11): unauthenticated, rate-limited,
 	// CORS for the configured origins, no cookie, no principal. The session
@@ -654,7 +664,9 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { writeErr(w, http.StatusNotFound, "not found") })
 	mux.Handle("/", h.uiHandler())
 
-	return h.chain(mux)
+	// The provider modules (modules.go) guard their route groups between the
+	// session and every route.
+	return h.chain(h.moduleGuard(mux)), mux
 }
 
 // chain applies recovery, request logging, security headers and session

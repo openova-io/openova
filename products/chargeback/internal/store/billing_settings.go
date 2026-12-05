@@ -99,6 +99,11 @@ type BillingSettings struct {
 	EscalationDays   int    `json:"escalation_days"`
 	EscalationAction string `json:"escalation_action"`
 
+	// Modules is the list of provider modules a sovereign-admin switched on
+	// (BSS-150, modules.go). nil (JSON null) = never written: the engine
+	// computes the default; an empty list = every module switched off.
+	Modules []string `json:"modules"`
+
 	UpdatedAt time.Time `json:"updated_at"`
 }
 
@@ -186,6 +191,7 @@ func (b *BillingSettings) Normalize() {
 	if b.EscalationAction == "" {
 		b.EscalationAction = EscalationNotify
 	}
+	b.Modules = normalizeModules(b.Modules)
 }
 
 // normalizeDays sorts and de-duplicates a list of day offsets.
@@ -240,6 +246,11 @@ func (b BillingSettings) Validate() error {
 	if b.TaxCountry != "" && (len(b.TaxCountry) != 2 || !lettersOnly(b.TaxCountry)) {
 		return fmt.Errorf("%w: tax_country must be a two-letter ISO 3166-1 alpha-2 code, or empty", ErrInvalid)
 	}
+	for _, m := range b.Modules {
+		if !ValidModule(m) {
+			return fmt.Errorf("%w: modules may name only %s, not %q", ErrInvalid, strings.Join(Modules, ", "), m)
+		}
+	}
 	return nil
 }
 
@@ -251,7 +262,7 @@ func (s *Store) GetBillingSettings(ctx context.Context) (BillingSettings, error)
 }
 
 const billingSettingsQuery = `SELECT discount_rule, invoice_prefix, commercial_provider, external_ingest, tax_rate::text, tax_registration_number, legal_name, address, credit_note_prefix,
-	reminder_days, escalation_days, escalation_action, tax_country, updated_at FROM billing_settings WHERE id = 1`
+	reminder_days, escalation_days, escalation_action, tax_country, modules, updated_at FROM billing_settings WHERE id = 1`
 
 // billingSettingsTx reads the settings inside a transaction — the issuing
 // path needs the invoice prefix in the same transaction that takes the
@@ -265,7 +276,7 @@ func billingSettingsFrom(_ context.Context, row interface{ Scan(...any) error })
 	var rate string
 	var days []int64
 	err := row.Scan(&b.DiscountRule, &b.InvoicePrefix, &b.CommercialProvider, &b.ExternalIngest, &rate, &b.TaxRegistrationNumber, &b.LegalName, &b.Address, &b.CreditNotePrefix,
-		pq.Array(&days), &b.EscalationDays, &b.EscalationAction, &b.TaxCountry, &b.UpdatedAt)
+		pq.Array(&days), &b.EscalationDays, &b.EscalationAction, &b.TaxCountry, pq.Array(&b.Modules), &b.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DefaultBillingSettings(), nil
 	}
@@ -293,16 +304,16 @@ func (s *Store) UpdateBillingSettings(ctx context.Context, in BillingSettings) (
 		days = append(days, int64(d))
 	}
 	args := []any{in.DiscountRule, in.InvoicePrefix, in.CommercialProvider, in.ExternalIngest, string(in.TaxRate), in.TaxRegistrationNumber, in.LegalName, in.Address, in.CreditNotePrefix,
-		pq.Array(days), in.EscalationDays, in.EscalationAction, in.TaxCountry}
+		pq.Array(days), in.EscalationDays, in.EscalationAction, in.TaxCountry, pq.Array(in.Modules)}
 	res, err := s.db.ExecContext(ctx, `UPDATE billing_settings SET discount_rule = $1, invoice_prefix = $2, commercial_provider = $3, external_ingest = $4, tax_rate = $5::numeric,
-		tax_registration_number = $6, legal_name = $7, address = $8, credit_note_prefix = $9, reminder_days = $10, escalation_days = $11, escalation_action = $12, tax_country = $13, updated_at = now() WHERE id = 1`, args...)
+		tax_registration_number = $6, legal_name = $7, address = $8, credit_note_prefix = $9, reminder_days = $10, escalation_days = $11, escalation_action = $12, tax_country = $13, modules = $14, updated_at = now() WHERE id = 1`, args...)
 	if err != nil {
 		return BillingSettings{}, mapErr(err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		// The migration seeds the row; a missing one is a wiped table.
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO billing_settings (id, discount_rule, invoice_prefix, commercial_provider, external_ingest, tax_rate, tax_registration_number, legal_name, address, credit_note_prefix, reminder_days, escalation_days, escalation_action, tax_country)
-			VALUES (1, $1, $2, $3, $4, $5::numeric, $6, $7, $8, $9, $10, $11, $12, $13)`, args...); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO billing_settings (id, discount_rule, invoice_prefix, commercial_provider, external_ingest, tax_rate, tax_registration_number, legal_name, address, credit_note_prefix, reminder_days, escalation_days, escalation_action, tax_country, modules)
+			VALUES (1, $1, $2, $3, $4, $5::numeric, $6, $7, $8, $9, $10, $11, $12, $13, $14)`, args...); err != nil {
 			return BillingSettings{}, mapErr(err)
 		}
 	}

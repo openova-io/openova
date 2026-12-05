@@ -40,6 +40,9 @@ func setupFinanceAPI(t *testing.T) financeEnv {
 		Store: st, Keys: keys, Mail: &recMail{},
 		Config:  config.Config{PublicURL: "https://billing.t99.omani.works", Profile: "sovereign", OperatorEmails: []string{opEmail}},
 		Metrics: metrics.New(), Version: "test",
+		// Every provider module is on (BSS-150): finance and the commercial
+		// outbox are off by default on an empty database of kind sovereign.
+		Modules: allModulesOn,
 	})
 	billed := store.Commercial{Charging: store.ChargingBilled, PaymentModel: store.PaymentModelPostpaid, PaymentMethod: store.PaymentMethodTransfer}
 	c, err := st.CreateCustomer(context.Background(), store.CustomerInput{

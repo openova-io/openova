@@ -565,12 +565,13 @@ checks:
 - id: BSS-G10
   title: Provider modules follow the setting
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Provider modules follow the setting
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_modules.go
   delivered_by: BSS-150
 - id: BSS-G11
   title: Bill file import
