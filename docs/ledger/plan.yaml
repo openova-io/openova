@@ -9125,6 +9125,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
   - products/catalyst/bootstrap/api/internal/provisioner/tfvarsgolden/golden_test.go
   - scripts/cloudinit-size-check.sh
+  - scripts/lint-cloudinit.sh
   - tests/fixtures/variables/today.env
   - tests/fixtures/variables/valid.yaml
   resources: []
@@ -9152,7 +9153,7 @@ packages:
     files: 66
     lines: 3000
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Huawei module takes every value of one installation (the cloud API domain, the identity address, the TLS posture, the name of the installation document, the image, the default flavors, the registry mirror, the API address ranges and each region's zone) as inputs with no default, the adapter writes them from the effective cloud profile and refuses a profile that lacks one, every own cloud call of the adapter (check of credentials, pre-flight, wipe, list of servers, liveness, the sweeps, the gateway members) takes the cloud's address and TLS posture from settings the engine resolves from the installation the request or the deployment names and is refused before any request without them, and first boot carries the values under neutral CLOUD_* substitutes that the storage driver reads with no default.
 - id: CLD-163
