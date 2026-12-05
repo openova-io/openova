@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T03:30:10Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-05T03:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -324,6 +324,7 @@ flowchart LR
 | 2026-12-04T23:53 | [#9716](https://github.com/openova-io/openova/pull/9716) | #7087 | docs(ledger): plan update |
 | 2026-12-04T23:28 | [#9714](https://github.com/openova-io/openova/pull/9714) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:02 | [#9713](https://github.com/openova-io/openova/pull/9713) | #9697 | refactor(identity): the console callback of an Organization  |
+| 2026-12-05T03:39 | [#9712](https://github.com/openova-io/openova/pull/9712) | #9710 | feat(compliance): regions and producers, the region filter o |
 | 2026-12-05T00:05 | [#9711](https://github.com/openova-io/openova/pull/9711) | fix(local-pack): the self-test knows the two OpenTofu files  |  |
 | 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T22:02 | [#9700](https://github.com/openova-io/openova/pull/9700) | #9689 | feat(crossplane): the ClusterProviderConfig cloud and the pr |
 | 2026-12-04T21:29 | [#9699](https://github.com/openova-io/openova/pull/9699) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
-| 2026-12-04T21:45 | [#9695](https://github.com/openova-io/openova/pull/9695) | #9693 | feat(openbao): the database engine across regions: one store |
 
 ---
 
