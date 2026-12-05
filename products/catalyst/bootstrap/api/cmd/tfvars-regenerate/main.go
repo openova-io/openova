@@ -39,6 +39,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -50,6 +51,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 
@@ -83,6 +86,9 @@ type kept struct {
 }
 
 func main() {
+	// CLD-162: the installation documents of the parent, read as the engine
+	// reads them (cmd/api): the command runs where the engine runs.
+	provisioner.WireInstallations(providersapi.FromCluster(jobauth.InCluster))
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -141,6 +147,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 func rebuild(rec store.Record, k kept, file map[string]any) (provisioner.Request, error) {
 	req := fromRecord(rec)
 	fill(&req, k)
+	if strings.TrimSpace(req.Installation) == "" {
+		// CLD-162: a record from before the installation values became inputs
+		// of the module names none: the one the server's configuration names,
+		// else the single document of the pack on the parent.
+		name, _, err := provisioner.DeploymentInstallation(context.Background(), provisioner.ResolveProvider(&req), "")
+		if err != nil {
+			return req, fmt.Errorf("the installation of the record: %v", err)
+		}
+		req.Installation = name
+	}
 	if err := credentials(&req, file); err != nil {
 		return req, fmt.Errorf("find the keys of the credentials: %v", err)
 	}

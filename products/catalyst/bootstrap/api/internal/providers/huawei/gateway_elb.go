@@ -102,8 +102,8 @@ const (
 // converged) and an error only on a hard API failure. Per-member failures are
 // logged via progress and do NOT abort the whole reconcile (best-effort, like
 // the day-2 post-handover hooks).
-func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, ak, sk, projectID, region, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
-	return p.reconcileELBMembers(ctx, ak, sk, projectID, region, sovereignFQDN,
+func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
+	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
 		gatewayELBNameSuffix, gatewayPoolHTTPSSuffix, gatewayPoolHTTPSuffix,
 		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, false /*softSkipMissing*/, progress)
 }
@@ -119,8 +119,8 @@ func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, ak, sk, proje
 // ELB kept its tofu-seeded boot member set forever → after an autoscaler node
 // roll the console front door lost its live backends → Console 000. Companion
 // to ReconcileGatewayELBMembers.
-func (p *Provider) ReconcileConsoleELBMembers(ctx context.Context, ak, sk, projectID, region, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
-	return p.reconcileELBMembers(ctx, ak, sk, projectID, region, sovereignFQDN,
+func (p *Provider) ReconcileConsoleELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
+	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
 		consoleELBNameSuffix, consolePoolHTTPSSuffix, consolePoolHTTPSuffix,
 		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, true /*softSkipMissing*/, progress)
 }
@@ -134,10 +134,15 @@ type elbMember struct {
 	SubnetID     string `json:"subnet_cidr_id"`
 }
 
-func (p *Provider) reconcileELBMembers(ctx context.Context, ak, sk, projectID, region, sovereignFQDN, elbSuffix, poolHTTPSSuffix, poolHTTPSuffix string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale, softSkipMissing bool, progress func(msg string)) (int, error) {
+func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN, elbSuffix, poolHTTPSSuffix, poolHTTPSuffix string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale, softSkipMissing bool, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
+	hw, err := credsFromProviderCreds(creds)
+	if err != nil {
+		return 0, fmt.Errorf("gateway-elb: %w", err)
+	}
+	region, projectID := hw.Region, hw.ProjectID
 	if httpsPort <= 0 && httpPort <= 0 {
 		return 0, fmt.Errorf("gateway-elb: no valid gateway host port supplied (https=%d http=%d)", httpsPort, httpPort)
 	}
@@ -161,9 +166,8 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, ak, sk, projectID, r
 	if len(desiredIPs) == 0 {
 		return 0, fmt.Errorf("gateway-elb: no node IPs supplied — refusing to empty the pools")
 	}
-	hw := hwCreds{AccessKey: ak, SecretKey: sk, ProjectID: projectID}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": region}})
-	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", region), projectID)
+	client := httpClientFor(hw)
+	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", region, hw.Domain), projectID)
 
 	// 1. Find the gateway ELB (by the -elb-primary name suffix).
 	elbs, err := listELBsByName(ctx, client, hw, region, sovereignNamePrefix(sovereignFQDN))

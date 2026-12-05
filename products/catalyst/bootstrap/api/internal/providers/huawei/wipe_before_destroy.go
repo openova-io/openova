@@ -106,7 +106,7 @@ func joinFailed(removed, failed []string) ([]string, error) {
 // the purge's emptyAndRemoveOBSBucket, then reads it back as gone.
 func removeBucketBeforeDestroy(ctx context.Context, c beforeDestroyCloud) ([]string, error) {
 	bucket := BucketNameForSovereign(c.sovereignFQDN, c.deployment)
-	mc, err := minio.New(obsEndpointFor(c.region), &minio.Options{Secure: true, Region: c.region, Transport: c.client.Transport,
+	mc, err := minio.New(obsEndpointFor(c.region, c.hw.Domain), &minio.Options{Secure: true, Region: c.region, Transport: c.client.Transport,
 		Creds: credentials.NewStaticV4(c.hw.AccessKey, c.hw.SecretKey, "")})
 	if err != nil {
 		return nil, fmt.Errorf("object storage client: %w", err)
@@ -148,7 +148,7 @@ func removeListenersBeforeDestroy(ctx context.Context, c beforeDestroyCloud) ([]
 	if err != nil {
 		return nil, fmt.Errorf("list load balancers: %w", err)
 	}
-	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", c.region), c.hw.ProjectID)
+	base := fmt.Sprintf("%s/v3/%s/elb", endpointFor("elb", c.region, c.hw.Domain), c.hw.ProjectID)
 	var removed, failed []string
 	for _, lb := range lbs {
 		var got struct {
@@ -253,7 +253,7 @@ func listGatewayRules(c beforeDestroyCloud, base, gatewayID string) ([]string, e
 // needs (cascadeDeleteNAT) and lists again, until the gateway lists none or
 // the wait ends. A rule counts as removed once a later read omits it.
 func removeGatewayRules(ctx context.Context, c beforeDestroyCloud, n hwNAT) ([]string, error) {
-	base := fmt.Sprintf("%s/v2/%s", endpointFor("nat", c.region), c.hw.ProjectID)
+	base := fmt.Sprintf("%s/v2/%s", endpointFor("nat", c.region, c.hw.Domain), c.hw.ProjectID)
 	deadline := time.Now().Add(beforeDestroyNATRuleWait)
 	seen, gone := map[string]bool{}, map[string]bool{}
 	var order, removed []string

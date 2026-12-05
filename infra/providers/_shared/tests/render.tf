@@ -210,6 +210,14 @@ locals {
       node_external_ip_value = "203.0.113.10"
       clustermesh_proxy_port = 12379
       pdns_api_host          = "powerdns.example.test"
+      # CLD-162 — the installation values of the huawei pack (the hetzner
+      # template reads none of them): neutral values.
+      cloud_api_domain         = "example-cloud.test"
+      cloud_auth_url           = "https://iam.region-1.example-cloud.test/v3"
+      cloud_region             = "region-1"
+      cloud_api_insecure_tls   = "true"
+      cloud_installation       = "test-installation"
+      registry_mirror_endpoint = "http://192.0.2.10:5000"
     })
     # NET-131 — one region: no mesh peers, so the render sets no mesh key.
     mesh_peers_json = ""

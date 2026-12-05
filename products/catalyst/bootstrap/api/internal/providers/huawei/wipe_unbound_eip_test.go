@@ -43,7 +43,7 @@ func fakeHCSPublicIPs(t *testing.T, publicipsBody string) func() {
 	}))
 	host := strings.TrimPrefix(srv.URL, "https://")
 	orig := endpointFor
-	endpointFor = func(service, region string) string { return "https://" + host }
+	endpointFor = func(service, region, _ string) string { return "https://" + host }
 	return func() {
 		endpointFor = orig
 		srv.Close()
@@ -80,7 +80,7 @@ func TestVerifyZeroOrphans_CountsOnlyTheDeploymentsAddresses(t *testing.T) {
 	defer restore()
 
 	hw := hwCreds{AccessKey: "ak", SecretKey: "sk", ProjectID: "proj"}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": "me-east-215"}})
+	client := httpClientFor(testHW)
 	out := &providers.WipeResult{}
 
 	verifyZeroOrphans(context.Background(), client, hw, "me-east-215", t99Scope(t), func(string) {}, out)
@@ -102,7 +102,7 @@ func TestVerifyZeroOrphans_CleanProjectPasses(t *testing.T) {
 	defer restore()
 
 	hw := hwCreds{AccessKey: "ak", SecretKey: "sk", ProjectID: "proj"}
-	client := httpClientFor(providers.ProviderCreds{Raw: map[string]string{"region": "me-east-215"}})
+	client := httpClientFor(testHW)
 	out := &providers.WipeResult{}
 
 	verifyZeroOrphans(context.Background(), client, hw, "me-east-215", t99Scope(t), func(string) {}, out)

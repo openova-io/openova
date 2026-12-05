@@ -2,15 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // Validate reads the cloud profile of a request's provider; the tests read
@@ -71,6 +71,7 @@ func request(provider string) provisioner.Request {
 	switch provider {
 	case "huawei":
 		r.Credentials = map[string]string{"access_key": "test-huawei-access-key", "secret_key": "test-huawei-secret-key", "project_id": "test-huawei-project", "region": "region-1"}
+		r.Installation = "test-installation" // CLD-162: installation_test.go
 		r.ObjectStorageRegion = "region-1"
 		r.StorageClass = "csi-disk-ssd"
 		r.Regions = []provisioner.RegionSpec{
@@ -384,5 +385,70 @@ func TestRoundTrip_RecordWithoutCredentialsMap(t *testing.T) {
 				t.Errorf("the file written again differs from the kept file; reported: %q", stdout.String())
 			}
 		})
+	}
+}
+
+// testInstallationDoc is the one installation document of the parent of the
+// tests of this command (CLD-162): neutral names and addresses. It names two regions, so
+// that the region of a request comes from its credentials.
+const testInstallationDoc = `apiVersion: catalyst.openova.io/v1alpha1
+kind: CloudProfile
+metadata:
+  name: test-installation
+spec:
+  extends: huawei
+  lifecycle: proven
+  api: {domain: example-cloud.test, authURL: "", insecureTLS: true}
+  regions:
+    - {code: region-1, label: Region 1, location: Test, zones: [region-1a], defaultZone: region-1a}
+    - {code: region-2, label: Region 2, location: Test, zones: [region-2a], defaultZone: region-2a}
+  compute:
+    image: 00000000-0000-4000-8000-000000000001
+    flavors:
+      - {name: m7n.large.8, vcpu: 2, memoryGiB: 16, roles: [control-plane, worker]}
+      - {name: m7n.xlarge.8, vcpu: 4, memoryGiB: 32, roles: [control-plane, worker]}
+      - {name: m7n.2xlarge.8, vcpu: 8, memoryGiB: 64, roles: [control-plane, worker]}
+    defaults: {controlPlaneFlavor: m7n.xlarge.8, workerFlavor: m7n.2xlarge.8}
+  network:
+    apiCIDRs: ["192.0.2.0/24"]
+`
+
+// init wires the reader of installation documents as main does, over
+// testInstallationDoc alone.
+func init() {
+	provisioner.ListInstallations = func(context.Context) ([][]byte, error) { return [][]byte{[]byte(testInstallationDoc)}, nil }
+	provisioner.ReadInstallation = provisioner.InstallationByName(provisioner.ListInstallations)
+}
+
+// A record from before the installation values became inputs names no
+// installation: the command takes the single document of the pack on the
+// parent and writes the same file the engine wrote with it; with no document
+// it refuses with the count.
+func TestARecordWithoutAnInstallation(t *testing.T) {
+	pinEnv(t)
+	recordPath, work := deployment(t, request("huawei"))
+	var rec store.Record
+	if err := json.Unmarshal(readFile(t, recordPath), &rec); err != nil {
+		t.Fatal(err)
+	}
+	rec.Request.Installation = ""
+	raw, _ := json.Marshal(rec)
+	if err := os.WriteFile(recordPath, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := readFile(t, filepath.Join(work, tfvarsName))
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 0 || stdout.Len() != 0 {
+		t.Fatalf("exit code %d, stdout %q, stderr %s; want 0 and no change", code, stdout.String(), stderr.String())
+	}
+	if got := readFile(t, filepath.Join(work, tfvarsName)); !bytes.Equal(got, want) {
+		t.Errorf("the file changed:\n%s\nwant\n%s", got, want)
+	}
+	old := provisioner.ListInstallations
+	t.Cleanup(func() { provisioner.ListInstallations = old })
+	provisioner.ListInstallations = func(context.Context) ([][]byte, error) { return nil, nil }
+	stderr.Reset()
+	if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 3 || !bytes.Contains(stderr.Bytes(), []byte("0 installation documents")) {
+		t.Errorf("with no document: exit code %d, stderr %s; want 3 and the count", code, stderr.String())
 	}
 }

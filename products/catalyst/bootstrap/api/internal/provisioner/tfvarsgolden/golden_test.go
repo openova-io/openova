@@ -2,6 +2,7 @@ package tfvarsgolden
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -21,6 +22,8 @@ import (
 // The cloud profiles of the repository.
 func init() {
 	provisioner.ProvidersDir = filepath.Join("..", "..", "..", "..", "..", "..", "..", "infra", "providers")
+	// CLD-162: the one installation document of the parent of these tests.
+	provisioner.WireInstallations(func(context.Context) ([][]byte, error) { return [][]byte{[]byte(goldenInstallation)}, nil })
 }
 
 var updateGolden = flag.Bool("update", false, "rewrite the golden files of TestTfvarsGolden from the code as it stands")
@@ -168,12 +171,36 @@ func goldenRequestHetzner() provisioner.Request {
 	return r
 }
 
+// goldenInstallation is the installation document of the Huawei request:
+// neutral names and addresses (RFC 2606, RFC 5737).
+const goldenInstallation = `apiVersion: catalyst.openova.io/v1alpha1
+kind: CloudProfile
+metadata:
+  name: golden-installation
+spec:
+  extends: huawei
+  lifecycle: proven
+  api: {domain: golden-cloud.example.test, authURL: "", insecureTLS: true}
+  regions:
+    - {code: region-1, label: Region 1, location: Test, zones: [region-1a], defaultZone: region-1a}
+  compute:
+    image: 00000000-0000-4000-8000-000000000002
+    flavors:
+      - {name: m7n.large.8, vcpu: 2, memoryGiB: 16, roles: [control-plane, worker]}
+      - {name: m7n.xlarge.8, vcpu: 4, memoryGiB: 32, roles: [control-plane, worker]}
+    defaults: {controlPlaneFlavor: m7n.xlarge.8, workerFlavor: m7n.xlarge.8}
+  network:
+    apiCIDRs: ["192.0.2.0/24"]
+  registry:
+    mirrorEndpoint: "http://192.0.2.10:5000"
+`
+
 // goldenRequestHuawei is the fixed Huawei request. The singular region and
 // size fields carry Regions[0], as Validate leaves them.
 func goldenRequestHuawei() provisioner.Request {
 	on := true
 	r := goldenRequest("hw", "fedcba9876543210")
-	r.Provider = "huawei"
+	r.Provider, r.Installation = "huawei", "golden-installation"
 	r.Credentials = map[string]string{"access_key": "test-huawei-access-key", "secret_key": "test-huawei-secret-key", "project_id": "test-huawei-project", "region": "region-1"}
 	r.Region, r.ControlPlaneSize, r.WorkerSize, r.WorkerCount = "region-1-a", "m7n.large.8", "m7n.xlarge.8", 4
 	r.StorageClass, r.BcpTopology, r.ObjectStorageRegion = "golden-disks", "active-active", "region-1"
@@ -193,8 +220,8 @@ func goldenRequestHuawei() provisioner.Request {
 // are the request's (CLD-090, CLD-104).
 func TestWriteTfvars_Regions_Huawei(t *testing.T) {
 	for _, tc := range []struct{ name, region, want string }{
-		{"the request names the cloud region", "eu-test-9", "eu-test-9"},
-		{"the request names none", "", "me-east-215"},
+		{"the request names the cloud region", "region-1", "region-1"},
+		{"the request names none: the installation's one region", "", "region-1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := goldenRequestHuawei()
@@ -222,8 +249,8 @@ func TestWriteTfvars_Regions_Huawei(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := []map[string]any{
-				{"code": "zone-tag-a", "cloud_region": tc.want, "availability_zone": "", "role": "primary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": float64(3)},
-				{"code": "zone-tag-b", "cloud_region": tc.want, "availability_zone": "", "role": "secondary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": float64(3)},
+				{"code": "zone-tag-a", "cloud_region": tc.want, "availability_zone": "region-1a", "role": "primary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": float64(3)},
+				{"code": "zone-tag-b", "cloud_region": tc.want, "availability_zone": "region-1a", "role": "secondary", "control_plane_size": "s7n.large.4", "worker_size": "m7n.xlarge.8", "worker_count": float64(3)},
 			}
 			if !reflect.DeepEqual(vars.Regions, want) || vars.HuaweiRegion != tc.want {
 				t.Fatalf("regions = %v, huawei_region %q\nwant      %v, %q", vars.Regions, vars.HuaweiRegion, want, tc.want)
