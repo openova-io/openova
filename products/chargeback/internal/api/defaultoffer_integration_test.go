@@ -16,9 +16,10 @@ import (
 // public packages document answers 404; after the engine's start-up step it
 // answers 200 with EXACTLY the offer the engine ships (default-offer.json's
 // document: every package, price, cell, hint, step-up rule, grow block and
-// icon), apart from the date the book was last changed. So the storefront of
-// a fresh Sovereign shows the offer published on 20 October 2026, and a file
-// that the engine would publish differently fails here.
+// icon), apart from the date the book was last changed and the meter of a
+// quantity feature, which the store keeps and the document does not name. So
+// the storefront of a fresh Sovereign shows the offer published on 20 October
+// 2026, and a file that the engine would publish differently fails here.
 func TestIntegrationDefaultOfferIsThePublishedDocument(t *testing.T) {
 	h, st, _, _, _ := setupAPI(t)
 	anon := anonClient(t, h)
@@ -56,6 +57,21 @@ func TestIntegrationDefaultOfferIsThePublishedDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := publishedIcons(t, file.Document).(map[string]any)
+	// The file's addon_sku of a quantity feature is the meter its included
+	// quantity is an allowance on: the store keeps it, and the rating bills
+	// the units above the allowance at it. The document names no add-on for
+	// a quantity feature (offerpub.Build; the offer contract's addon_sku is an
+	// add-on), and the price of such a unit is in each package's grow.
+	for _, f := range want["features"].([]any) {
+		if m := f.(map[string]any); m["kind"] == store.FeatureKindQuantity {
+			delete(m, "addon_sku")
+		}
+	}
+	for key, meter := range map[string]string{"bandwidth": store.SKUBandwidth, "disk": store.SKUPVC} {
+		if f, err := st.GetFeature(context.Background(), key); err != nil || f.AddonSKU != meter {
+			t.Fatalf("the stored feature %s: SKU %q (%v), want its meter %s", key, f.AddonSKU, err, meter)
+		}
+	}
 
 	if !reflect.DeepEqual(got, want) {
 		g, _ := json.MarshalIndent(got, "", "  ")

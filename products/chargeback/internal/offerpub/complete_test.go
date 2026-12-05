@@ -1,6 +1,8 @@
 package offerpub
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -65,6 +67,76 @@ func TestComplete_EveryCombination(t *testing.T) {
 	}
 	if cells != 110 || published != 2 {
 		t.Fatalf("%d cells, %d published; want 110 and 2", cells, published)
+	}
+}
+
+// TestComplete_AddonSKU: a document whose feature names an add-on sku that the
+// offer contract refuses is not published, and the sentence names the feature
+// and the sku; no add-on, or one the contract accepts, publishes. The rule
+// comes after the packages and before the seller.
+func TestComplete_AddonSKU(t *testing.T) {
+	one := func(s string) *store.Decimal { d := store.Decimal(s); return &d }
+	pk := []packageDoc{{SKU: "plan.s", Shape: packageShape{VCPU: one("1"), MemoryGB: one("2"), DiskGB: one("25")}}}
+	refused := func(key, sku string) string {
+		return "feature " + key + " names the add-on sku \"" + sku + "\", which the offer contract refuses: an add-on sku matches ^addon\\.[a-z0-9][a-z0-9_.-]*$"
+	}
+	for _, tc := range []struct{ sku, want string }{
+		{"", ""},
+		{"addon.backup", ""},
+		{"addon.dr-active-passive", ""},
+		{"addon.backup_daily", ""},
+		{"eip.bandwidth_mbps", refused("extra", "eip.bandwidth_mbps")},
+		{"k8s.pvc_gb", refused("extra", "k8s.pvc_gb")},
+		{"backup", refused("extra", "backup")},
+		{"addon.", refused("extra", "addon.")},
+		{"addon.Backup", refused("extra", "addon.Backup")},
+		{"addon.-x", refused("extra", "addon.-x")},
+	} {
+		doc := Document{Seller: "t01.omani.works", Packages: pk, Features: []packageFeature{
+			{Key: "backup", Kind: store.FeatureKindBoolean, AddonSKU: "addon.backup"},
+			{Key: "extra", Kind: store.FeatureKindBoolean, AddonSKU: tc.sku},
+		}}
+		if got := Complete(doc); got != tc.want {
+			t.Errorf("addon_sku %q: Complete = %q, want %q", tc.sku, got, tc.want)
+		}
+	}
+	// The order: an incomplete package is named first, the seller last.
+	bad := Document{Packages: []packageDoc{{SKU: "plan.s"}}, Features: []packageFeature{{Key: "disk", AddonSKU: "k8s.pvc_gb"}}}
+	if got := Complete(bad); got != "package plan.s has no vcpu, memory_gb, disk_gb greater than zero" {
+		t.Errorf("an incomplete package and a refused add-on: Complete = %q", got)
+	}
+	bad.Packages = pk
+	if got := Complete(bad); got != refused("disk", "k8s.pvc_gb") {
+		t.Errorf("a refused add-on and no seller: Complete = %q", got)
+	}
+}
+
+// TestAddonSKUPattern_IsTheContracts: the engine refuses exactly what the
+// contract refuses: its pattern is the schema's pattern of a feature's
+// addon_sku, read from docs/contracts/commerce-offer.schema.json.
+func TestAddonSKUPattern_IsTheContracts(t *testing.T) {
+	var schema struct {
+		Properties struct {
+			Features struct {
+				Items struct {
+					Properties struct {
+						AddonSKU struct {
+							Pattern string `json:"pattern"`
+						} `json:"addon_sku"`
+					} `json:"properties"`
+				} `json:"items"`
+			} `json:"features"`
+		} `json:"properties"`
+	}
+	b, err := os.ReadFile(contractSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &schema); err != nil {
+		t.Fatal(err)
+	}
+	if got := schema.Properties.Features.Items.Properties.AddonSKU.Pattern; got != AddonSKUPattern {
+		t.Fatalf("the contract's pattern of a feature's addon_sku is %q, the engine's %q", got, AddonSKUPattern)
 	}
 }
 
