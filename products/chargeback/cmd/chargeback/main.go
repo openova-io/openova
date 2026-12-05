@@ -31,6 +31,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/notify"
 	"github.com/openova-io/openova/products/chargeback/internal/offer"
+	"github.com/openova-io/openova/products/chargeback/internal/offerpub"
 	"github.com/openova-io/openova/products/chargeback/internal/platform"
 	"github.com/openova-io/openova/products/chargeback/internal/report"
 	"github.com/openova-io/openova/products/chargeback/internal/rollup"
@@ -208,6 +209,13 @@ func main() {
 		deps.Importer = &commercial.Importer{Store: st, Secret: cfg.CommercialImportSecret, Enforcer: enforcer}
 		slog.Info("commercial import webhooks enabled")
 	}
+	restCfg, restErr := rest.InClusterConfig()
+	adapterOn, why := openova.Decide(cfg.Profile, cfg.AdapterEnabled, restErr == nil)
+	// BSS-106 — the offer is published while the bus is on: at start, after
+	// every write of the features or a price book (the API), and by a daily tick.
+	if p := startOffer(ctx, cfg, adapterOn, st); p != nil {
+		deps.Offer = p
+	}
 	handler := api.New(deps)
 
 	if cfg.CollectorEnabled {
@@ -278,10 +286,8 @@ func main() {
 	// OpenOva adapter (ADR-0014 D2 case 1): Organization → Customer sync +
 	// the platform collector, in this same binary. On by default only for
 	// the sovereign profile with in-cluster access; ADAPTER_ENABLED
-	// overrides (openova.Decide). The operator-central profile and every
+	// overrides (openova.Decide, above). The operator-central profile and every
 	// off-cluster run keep the standalone engine untouched (D5 invariant).
-	restCfg, restErr := rest.InClusterConfig()
-	adapterOn, why := openova.Decide(cfg.Profile, cfg.AdapterEnabled, restErr == nil)
 	if adapterOn {
 		dyn, derr := dynamic.NewForConfig(restCfg)
 		clientset, cerr := kubernetes.NewForConfig(restCfg)
@@ -334,7 +340,7 @@ func main() {
 // connection, no goroutine. The function it returns stops the relay and
 // closes the connection.
 func startBus(ctx context.Context, cfg config.Config, adapterOn bool, out bus.Outbox) func() {
-	if !adapterOn || cfg.NATSURL == "" {
+	if !busOn(cfg, adapterOn) {
 		slog.Info("bus off: the adapter is off or NATS_URL is empty", "adapter", adapterOn, "nats_url_set", cfg.NATSURL != "")
 		return func() {}
 	}
@@ -394,4 +400,52 @@ func housekeeping(ctx context.Context, st *store.Store, notificationRetention ti
 			}
 		}
 	}
+}
+
+// busOn is the condition of the bus: the adapter on and NATS_URL set. Every
+// writer of the outbox runs only then.
+func busOn(cfg config.Config, adapterOn bool) bool { return adapterOn && cfg.NATSURL != "" }
+
+// startOffer starts the publication of the offer (offerpub) when the bus is
+// on: once now and then every day at 00:05 UTC (runOffer). It returns the
+// publisher the API calls after a write, or nil when the bus is off.
+func startOffer(ctx context.Context, cfg config.Config, adapterOn bool, st *store.Store) api.OfferPublisher {
+	if !busOn(cfg, adapterOn) {
+		return nil
+	}
+	p := &offerpub.Publisher{Store: st, Seller: offerpub.SellerOf(cfg.EventSource)}
+	go runOffer(ctx, p, time.Now)
+	slog.Info("offer publication started", "seller", p.Seller)
+	return p
+}
+
+// runOffer publishes the offer now and then at every nextOfferTick until ctx
+// ends. The tick is a safety net: it publishes a price whose effective date
+// has come and a write whose publication failed.
+func runOffer(ctx context.Context, p api.OfferPublisher, now func() time.Time) {
+	for {
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Second) // as a write's (api.publishOffer)
+		_, err := p.PublishIfChanged(pctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("offer: publication failed; the next write or tick publishes it", "error", err)
+		}
+		t := time.NewTimer(nextOfferTick(now()).Sub(now()))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// nextOfferTick is the first 00:05 UTC after t.
+func nextOfferTick(t time.Time) time.Time {
+	t = t.UTC()
+	next := time.Date(t.Year(), t.Month(), t.Day(), 0, 5, 0, 0, time.UTC)
+	if !next.After(t) {
+		next = next.AddDate(0, 0, 1)
+	}
+	return next
 }

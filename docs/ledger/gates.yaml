@@ -523,12 +523,13 @@ checks:
 - id: BSS-G06
   title: Offer publication reaches Git
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Offer publication reaches Git
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_offer_publication.go
   delivered_by: BSS-106
 - id: BSS-G07
   title: Usage to paid statement

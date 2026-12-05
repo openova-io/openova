@@ -247,3 +247,47 @@ func (u *ulidSource) next(t time.Time) (string, error) {
 	}
 	return string(out[:]), nil
 }
+
+// THE PUBLISHED OFFER. offer_versions holds every offer the engine published
+// (internal/offerpub): one row per version, 1, 2, 3 ..., never reused, written
+// in the same transaction as the event_outbox row of its event
+// catalyst.offer.published.v1. committed_at is set when the committed offer
+// reaches the cluster (BSS-107).
+const offerVersionsMigrationSQL = `
+CREATE TABLE IF NOT EXISTS offer_versions (
+	version BIGINT PRIMARY KEY,
+	content_hash TEXT NOT NULL,
+	document JSONB NOT NULL,
+	created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+	committed_at TIMESTAMPTZ
+);
+`
+
+// offerLockKey is the transaction-level advisory lock of BeginOffer.
+const offerLockKey = 7106
+
+// BeginOffer opens the transaction of one publication of the offer and
+// returns the newest row of offer_versions (0 and "" when there is none). The
+// transaction holds an advisory lock that every other BeginOffer waits for,
+// also in the other replica, so a publisher reads the state after the one
+// before it committed. The caller commits or rolls back.
+func (s *Store) BeginOffer(ctx context.Context) (tx *sql.Tx, version int64, hash string, err error) {
+	if tx, err = s.db.BeginTx(ctx, nil); err != nil {
+		return nil, 0, "", mapErr(err)
+	}
+	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, offerLockKey); err == nil {
+		err = tx.QueryRowContext(ctx, `SELECT version, content_hash FROM offer_versions ORDER BY version DESC LIMIT 1`).Scan(&version, &hash)
+	}
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		_ = tx.Rollback()
+		return nil, 0, "", mapErr(err)
+	}
+	return tx, version, hash, nil
+}
+
+// InsertOfferVersion writes one published version inside tx, the transaction
+// of BeginOffer.
+func InsertOfferVersion(ctx context.Context, tx *sql.Tx, version int64, hash string, document json.RawMessage) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO offer_versions (version, content_hash, document) VALUES ($1, $2, $3)`, version, hash, []byte(document))
+	return mapErr(err)
+}

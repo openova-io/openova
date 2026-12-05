@@ -34,6 +34,14 @@ func TestIntegrationDefaultOfferIsThePublishedDocument(t *testing.T) {
 		t.Fatalf("the document carries no prices_as_of: %v", got["prices_as_of"])
 	}
 	delete(got, "prices_as_of")
+	// The fields of the offer contract that offerpub adds (BSS-106).
+	hash, _ := got["content_hash"].(string)
+	if got["schema"] != "openova.io/commerce-offer/v1" || len(hash) != len("sha256:")+64 || !strings.HasPrefix(hash, "sha256:") || got["seller"] != "" || got["currency_decimals"] != json.Number("3") {
+		t.Fatalf("the contract fields: schema %v, content_hash %v, seller %v, currency_decimals %v", got["schema"], got["content_hash"], got["seller"], got["currency_decimals"])
+	}
+	for _, k := range []string{"schema", "content_hash", "seller", "currency_decimals"} {
+		delete(got, k)
+	}
 
 	raw, err := offer.Files.ReadFile("default-offer.json")
 	if err != nil {

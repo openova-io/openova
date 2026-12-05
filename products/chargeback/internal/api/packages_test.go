@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/chargeback/internal/offerpub"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
 
@@ -67,7 +68,7 @@ func TestPackagesDocumentShape(t *testing.T) {
 		"plan.xl": {PlanSKU: "plan.xl"},
 	}
 	// Features in matrix order; `orphan` has no cell in this book and is left out.
-	doc, err := packagesDocument(book, []store.Feature{ssl, bw, gitea, backup, seo, vuln, dr, orphan}, cells, settings, map[string]string{"resilience": groupIcon})
+	doc, err := offerpub.Build(book, []store.Feature{ssl, bw, gitea, backup, seo, vuln, dr, orphan}, cells, settings, map[string]string{"resilience": groupIcon})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestIncludesKey(t *testing.T) {
 		{"mail", "accounts/month", "mail_accounts_month"},
 		{"x", "", "x"},
 	} {
-		if got := includesKey(store.Feature{Key: tc.key, Unit: tc.unit}); got != tc.want {
+		if got := offerpub.IncludesKey(store.Feature{Key: tc.key, Unit: tc.unit}); got != tc.want {
 			t.Fatalf("includesKey(%s, %s) = %s, want %s", tc.key, tc.unit, got, tc.want)
 		}
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/openova-io/openova/products/chargeback/internal/mail"
 	"github.com/openova-io/openova/products/chargeback/internal/metrics"
 	"github.com/openova-io/openova/products/chargeback/internal/notify"
+	"github.com/openova-io/openova/products/chargeback/internal/offerpub"
 	"github.com/openova-io/openova/products/chargeback/internal/settle"
 	"github.com/openova-io/openova/products/chargeback/internal/store"
 )
@@ -121,6 +122,16 @@ type Deps struct {
 	Enforcer    *collections.Enforcer
 	Wallet      *collections.Wallet
 	Collections *collections.Evaluator
+
+	// Offer publishes the offer of the plans book after a write of the
+	// features or a price book (offerpub, BSS-106); nil = the bus is off and
+	// nothing is published.
+	Offer OfferPublisher
+}
+
+// OfferPublisher is offerpub.Publisher as the handler uses it.
+type OfferPublisher interface {
+	PublishIfChanged(ctx context.Context) (offerpub.Result, error)
 }
 
 // Handler serves the API.
@@ -675,11 +686,34 @@ func (h *Handler) chain(next http.Handler) http.Handler {
 		}
 		sw := &statusWriter{ResponseWriter: w, status: 200}
 		next.ServeHTTP(sw, r)
+		if h.Offer != nil && changesOffer(r.Method, r.URL.Path, sw.status) {
+			h.publishOffer(r.Context())
+		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			h.Metrics.Inc("chargeback_http_requests_total", "API requests by method and status", map[string]string{"method": r.Method, "status": http.StatusText(sw.status)}, 1)
 			slog.Info("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "ms", time.Since(start).Milliseconds())
 		}
 	})
+}
+
+// changesOffer reports whether a request may have changed the offer: a write
+// (not GET or HEAD) answered with a 2xx status on the routes of the features,
+// the feature groups (their icons are in the document) or the price books.
+func changesOffer(method, path string, status int) bool {
+	return method != http.MethodGet && method != http.MethodHead && status >= 200 && status < 300 &&
+		(strings.HasPrefix(path, "/api/v1/features") || strings.HasPrefix(path, "/api/v1/feature-groups/") || strings.HasPrefix(path, "/api/v1/pricebooks"))
+}
+
+// publishOffer runs Offer.PublishIfChanged before the chain returns: the short
+// answer of a write, which the server buffers, reaches the caller after the
+// version is stored. A failure is logged: the next write and the daily tick of
+// cmd/chargeback publish what this one did not.
+func (h *Handler) publishOffer(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if _, err := h.Offer.PublishIfChanged(ctx); err != nil {
+		slog.Warn("offer: publication after a write failed; the next write or the daily tick publishes it", "error", err)
+	}
 }
 
 type statusWriter struct {

@@ -1,7 +1,9 @@
 // Package testdb opens the integration-test database named by
 // CHARGEBACK_TEST_DATABASE_URL, migrates it and wipes every table between
 // tests. Tests that call Open are skipped when the variable is unset, so the
-// default `go test ./...` never needs a database.
+// default `go test ./...` never needs a database; in CI (the variable CI set,
+// as every runner of the workflows sets it) they fail instead, so a job that
+// does not pass the address can never report the database tests as run.
 package testdb
 
 import (
@@ -17,11 +19,12 @@ import (
 // EnvVar names the connection string variable.
 const EnvVar = "CHARGEBACK_TEST_DATABASE_URL"
 
-// Open returns a migrated, empty store or skips the test.
+// Open returns a migrated, empty store or skips the test (fails it in CI).
 func Open(t *testing.T) *store.Store {
 	t.Helper()
 	dsn := os.Getenv(EnvVar)
 	if dsn == "" {
+		Require(t)
 		t.Skipf("%s not set; skipping integration test", EnvVar)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -61,9 +64,9 @@ func Open(t *testing.T) *store.Store {
 // cascade from customers leaves exactly those rows behind. Named here, or
 // one test's failed delivery would be read as another test's.
 //
-// event_outbox (store/events.go) references nothing: named here, or one
+// event_outbox and offer_versions (store/events.go) reference nothing: named here, or one
 // test's waiting events would be published by another test's relay.
-const wipeSQL = `TRUNCATE TABLE event_outbox, default_offer,source_addons, package_entitlements, features, feature_group_settings, icons, audit_log, notification_deliveries, notification_preferences, sessions, pins, invites, rated_lines, cost_usage_daily, cost_rollup_state, invoice_allocations, account_entries, credit_notes, credit_note_sequences, payment_intents, collection_reminders, customer_suspensions, payments, commercial_outbox, statements, invoice_sequences, usage_records, resource_inventory, spend_stops, cost_sources, credentials, role_bindings, group_role_mappings, cost_centre_resources, cost_centre_rules, cost_centres, discounts, budgets, budget_alerts, saved_views, report_deliveries, report_schedules, currency_rates, customers, price_items, price_books, capacity_pool_history, capacity_resource_classes, capacity_placements, capacity_pool_resources, capacity_pools, capacity_resource_kinds, capacity_zones, capacity_regions, estimates, contract_items, contracts, partner_retail_rules, partners, partner_tiers, einvoice_documents, tax_rules, tax_categories, finance_journal_lines, finance_periods, finance_reconciliation_lines, finance_reconciliations, account_mappings RESTART IDENTITY CASCADE;
+const wipeSQL = `TRUNCATE TABLE event_outbox, offer_versions, default_offer,source_addons, package_entitlements, features, feature_group_settings, icons, audit_log, notification_deliveries, notification_preferences, sessions, pins, invites, rated_lines, cost_usage_daily, cost_rollup_state, invoice_allocations, account_entries, credit_notes, credit_note_sequences, payment_intents, collection_reminders, customer_suspensions, payments, commercial_outbox, statements, invoice_sequences, usage_records, resource_inventory, spend_stops, cost_sources, credentials, role_bindings, group_role_mappings, cost_centre_resources, cost_centre_rules, cost_centres, discounts, budgets, budget_alerts, saved_views, report_deliveries, report_schedules, currency_rates, customers, price_items, price_books, capacity_pool_history, capacity_resource_classes, capacity_placements, capacity_pool_resources, capacity_pools, capacity_resource_kinds, capacity_zones, capacity_regions, estimates, contract_items, contracts, partner_retail_rules, partners, partner_tiers, einvoice_documents, tax_rules, tax_categories, finance_journal_lines, finance_periods, finance_reconciliation_lines, finance_reconciliations, account_mappings RESTART IDENTITY CASCADE;
 DELETE FROM sku_shapes;
 INSERT INTO allocation_settings (id, weights, overhead_policy, pool, manual_amount, currency, sovereign_customer_id)
 VALUES (1, '{"vcpu":1,"mem_gib":1,"pvc_gb":1}'::jsonb, 'separate', 'sovereign-cost', 0, 'OMR', NULL)
@@ -94,5 +97,14 @@ func wipe(t *testing.T, db *sql.DB) {
 	// chart of accounts a fresh Sovereign has.
 	if _, err := db.ExecContext(ctx, store.AccountMappingSeedSQL()); err != nil {
 		t.Fatalf("reseed account mappings: %v", err)
+	}
+}
+
+// Require fails the test when CI is set and EnvVar is not: a database test
+// that a CI job skips proves nothing.
+func Require(t testing.TB) {
+	t.Helper()
+	if os.Getenv(EnvVar) == "" && os.Getenv("CI") != "" {
+		t.Fatalf("%s is not set, and CI is: the job must give the tests its database", EnvVar)
 	}
 }
