@@ -22002,7 +22002,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Eleven allow files of ring 4, each rule naming the line that dials it, judged by a render of the chart with the ring enforced and by dial rows; the ring is not yet in the kit's enforced list, which NET-166 does after the audit run, kube-system last.
 - id: NET-166
