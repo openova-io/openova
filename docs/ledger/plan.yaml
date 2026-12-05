@@ -13716,6 +13716,7 @@ packages:
   - .github/workflows/infra-local-tofu.yaml
   - .github/workflows/release-train.yaml
   - .github/workflows/test-bootstrap-kit.yaml
+  - .github/workflows/test-mesh-hermetic.yaml
   - clusters/_template/bootstrap-kit/12b-sovereign-object.yaml
   - clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml
   - clusters/_template/root/base-primary/bootstrap-kit-crs.yaml
@@ -13767,6 +13768,7 @@ packages:
   - scripts/local-pack.sh
   - scripts/tests/test-kit-flux-substitution.py
   - scripts/tests/test-sovereign-object-kit.py
+  - scripts/update-cloudinit-golden.sh
   - tests/acceptance/sovereign/internal/suite/check_born_local.go
   - tests/acceptance/sovereign/internal/suite/check_born_local_test.go
   - tests/acceptance/sovereign/internal/suite/check_observability_objectives_test.go
@@ -13801,7 +13803,7 @@ packages:
     files: 66
     lines: 3200
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: First boot reads the catalogue from the OCIRepository catalog, the kit artifact of the release the parent resolved at create time (request field releaseVersion, a release version or a candidate id of the train), verified with cosign and the release key before Flux applies anything, with no Git clone and no fall-back to one; the local pack and the hand-over scenario install the kit artifact of the tree the same way, signed with a key of the run; every root Kustomization also substitutes from the optional ConfigMap sovereign-release.
 - id: SOV-520
