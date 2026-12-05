@@ -15,6 +15,7 @@
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/pkg/gitea/followers.go", "reason": "safety net, ten minutes: the follower reconcile of the Git copy (decision record 0027 R2, CTL-801); no event announces that a follower region is reachable again"},
     {"count": 1, "metric": "requeue", "owner": "CTL", "path": "core/controllers/environment/internal/controller/environment_controller.go", "reason": "safety net, ten minutes"},
     {"count": 2, "metric": "requeue", "owner": "CTL", "path": "core/controllers/organization/internal/controller/organization_controller.go", "reason": "safety net, ten minutes; clock event"},
+    {"count": 1, "metric": "requeue", "owner": "CTL", "path": "core/controllers/application/internal/controller/reconcile_serial.go", "reason": "an Application that is not settled is read again after 30 s, only while it waits on what no object announces: a peer region's readiness and the functional Serving probe (both read over HTTP), a backing object, a Gitea organization still to be created"},
     {"count": 1, "metric": "requeue", "owner": "ACC", "path": "core/controllers/access/internal/controller/grant_controller.go", "reason": "clock event: the next edge of a grant's window, which no object announces"},
     {"count": 1, "metric": "requeue", "owner": "ACC", "path": "core/controllers/access/internal/controller/session_controller.go", "reason": "clock event: a session's notAfter, the end of its 20-second close wait and the end of its object's lifetime, which no object announces"},
     {"count": 1, "metric": "shell_loop", "owner": "CTL", "path": "platform/cnpg-pair/chart/templates/dr-promoter.yaml", "reason": "legacy region-loss promoter and failback loop; package CTL-810 deletes this template"},
@@ -40,7 +41,6 @@
       "products/catalyst/bootstrap/api/internal/provisioner/provisioner.go": 1
     },
     "go_ticker": {
-      "core/controllers/application/internal/controller/application_controller.go": 1,
       "core/pool-domain-manager/internal/allocator/allocator.go": 1,
       "core/services/billing/handlers/settlement_launch_reconciler.go": 1,
       "core/services/model-meter/meter/publisher.go": 1,

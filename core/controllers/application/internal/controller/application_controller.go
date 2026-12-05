@@ -59,8 +59,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
-	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/util/retry"
 
@@ -337,10 +335,6 @@ type Config struct {
 	// supply one.
 	CatalogSourceRef string
 
-	// RequeueAfter is how long to wait before re-running the
-	// reconcile when nothing else triggered it. Defaults to 5 minutes.
-	RequeueAfter time.Duration
-
 	// SovereignBcpTopology — the Sovereign-wide BCP topology this
 	// catalyst-platform was provisioned under (G93.1, Refs #2666). One
 	// of "single-region", "active-hotstandby", or "active-active".
@@ -389,16 +383,6 @@ type Config struct {
 	// Empty means anonymous clone (acceptable for in-cluster Gitea where
 	// the network boundary is the K8s service cordon). Defaults to "".
 	FluxGiteaSecretRef string
-
-	// HelmReleaseObservationInterval is how often the periodic re-list
-	// fires to pick up downstream HelmRelease readiness flips. Defaults
-	// to 30s — short enough that the matrix-asserted 3-minute ceiling
-	// for `qa-wp` to reach `phase=Ready` (TC-066) is comfortably met
-	// even with a single observation miss. qa-loop iter-11 Fix #45
-	// Cluster-B: without this re-list, Application.status.phase was
-	// stuck at `Provisioning` indefinitely because the K8s Watch on
-	// Application CRs doesn't fire when a SIBLING HR's status changes.
-	HelmReleaseObservationInterval time.Duration
 
 	// Regions is the Sovereign's region registry (ADR-0015 D3) — the
 	// `sovereign-fqdn` ConfigMap `regionsJson` list (SOVEREIGN_REGIONS_JSON),
@@ -537,9 +521,6 @@ func (c Config) Defaults() Config {
 	if out.CatalogSourceRef == "" {
 		out.CatalogSourceRef = "openova-catalog"
 	}
-	if out.RequeueAfter == 0 {
-		out.RequeueAfter = 5 * time.Minute
-	}
 	if out.HostFluxNamespace == "" {
 		out.HostFluxNamespace = "flux-system"
 	}
@@ -549,9 +530,6 @@ func (c Config) Defaults() Config {
 	if out.HostFluxIntervalSeconds <= 0 {
 		out.HostFluxIntervalSeconds = 60
 	}
-	if out.HelmReleaseObservationInterval <= 0 {
-		out.HelmReleaseObservationInterval = 30 * time.Second
-	}
 	if out.TenantRepoName == "" {
 		out.TenantRepoName = "catalyst-tenant"
 	}
@@ -560,10 +538,6 @@ func (c Config) Defaults() Config {
 
 // Reconciler holds runtime state for the controller.
 type Reconciler struct {
-	// keyLocks serialises reconciles of one Application across the watch
-	// loop and the periodic relist (see reconcileLatest).
-	keyLocks keyedLocks
-
 	// Dynamic is the K8s dynamic client. Pass either an in-cluster
 	// client or a fake.NewSimpleDynamicClient for tests.
 	Dynamic dynamic.Interface
@@ -609,108 +583,6 @@ func New(dyn dynamic.Interface, gitea Gitea, errs GiteaErrorClassifier, cfg Conf
 		GiteaErrors: errs,
 		Cfg:         cfg.Defaults(),
 		Log:         log,
-	}
-}
-
-// Run starts the watch loop. Blocks until ctx is cancelled.
-//
-// Watches Application CRs across all namespaces (the CRD is namespace-
-// scoped per products/catalyst/chart/crds/application.yaml).
-//
-// In addition to the Watch on Application CRs, a periodic re-list ticker
-// fires every `Cfg.HelmReleaseObservationInterval` (default 30s) so the
-// reconciler picks up downstream HelmRelease readiness flips. Without
-// this re-list, Application.status.phase would never transition off
-// `Provisioning` because nothing on the API server triggers a fresh
-// reconcile of the Application when its sibling HelmRelease's
-// status.conditions[Ready] flips True. qa-loop iter-11 Fix #45 Cluster-B.
-func (r *Reconciler) Run(ctx context.Context) error {
-	if r.Dynamic == nil {
-		return errors.New("controller: Dynamic client is required")
-	}
-	if err := r.initialList(ctx); err != nil {
-		return fmt.Errorf("initial list: %w", err)
-	}
-	// Periodic re-list ticker — observes HR status changes that don't
-	// trigger an Application Watch event.
-	go r.runPeriodicRelist(ctx)
-	return wait.PollUntilContextCancel(ctx, time.Second, true, func(ctx context.Context) (bool, error) {
-		if err := r.watchOnce(ctx); err != nil {
-			r.Log.Warn("application-controller: watch error; will retry", "err", err)
-		}
-		return false, nil
-	})
-}
-
-// runPeriodicRelist re-runs initialList every HelmReleaseObservationInterval
-// so that downstream HelmRelease.status.conditions[Ready] flips reach the
-// Application.status.phase. Watching the HR directly would also work but
-// is more complex (one watcher per app namespace, dynamic add/remove on
-// Application create/delete). The cheap re-list is correct + resilient
-// to API server restarts.
-//
-// qa-loop iter-11 Fix #45 Cluster-B.
-func (r *Reconciler) runPeriodicRelist(ctx context.Context) {
-	interval := r.Cfg.HelmReleaseObservationInterval
-	if interval <= 0 {
-		interval = 30 * time.Second
-	}
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			if err := r.initialList(ctx); err != nil {
-				r.Log.Warn("application-controller: periodic re-list error",
-					"err", err)
-			}
-		}
-	}
-}
-
-func (r *Reconciler) initialList(ctx context.Context) error {
-	list, err := r.Dynamic.Resource(ApplicationGVR).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return err
-	}
-	for i := range list.Items {
-		if err := r.reconcileLatest(ctx, &list.Items[i]); err != nil {
-			r.Log.Error("initial reconcile failed", "name", list.Items[i].GetName(), "err", err)
-		}
-	}
-	return nil
-}
-
-func (r *Reconciler) watchOnce(ctx context.Context) error {
-	w, err := r.Dynamic.Resource(ApplicationGVR).Namespace("").Watch(ctx, metav1.ListOptions{
-		AllowWatchBookmarks: true,
-		TimeoutSeconds:      ptrInt64(int64(r.Cfg.RequeueAfter.Seconds())),
-	})
-	if err != nil {
-		return err
-	}
-	defer w.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case event, ok := <-w.ResultChan():
-			if !ok {
-				return errors.New("watch channel closed")
-			}
-			if event.Type == watch.Error || event.Type == watch.Bookmark {
-				continue
-			}
-			obj, ok := event.Object.(*unstructured.Unstructured)
-			if !ok {
-				continue
-			}
-			if err := r.reconcileLatest(ctx, obj); err != nil {
-				r.Log.Error("reconcile failed", "name", obj.GetName(), "namespace", obj.GetNamespace(), "err", err)
-			}
-		}
 	}
 }
 
@@ -1376,7 +1248,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	//     its file, a region outside it has any earlier file removed, in one
 	//     commit that is byte-equal idempotent — so a placement change moves an
 	//     Application between regions by Git alone, and each region's Flux
-	//     prunes what left it.
+	//     prunes what left it. Every HelmRelease names its Application in
+	//     two labels: the controller's HelmRelease watch maps a change of
+	//     the release to exactly this Application by them.
+	regionfile.SetApplicationOwner(deliveries, app.GetName(), app.GetNamespace())
 	files, ferr := topo.RegionFiles(deliveries)
 	if ferr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
@@ -2520,9 +2395,9 @@ type statusUpdate struct {
 func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstructured, su statusUpdate) error {
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// #4853 — the periodic re-list goroutine (runPeriodicRelist → initialList)
-	// and the watch goroutine (watchOnce) both call Reconcile → updateStatus on
-	// the SAME Application concurrently. A bare Get-then-UpdateStatus races on
+	// #4853 — the former periodic re-list and the watch loop both called
+	// Reconcile → updateStatus on the SAME Application concurrently; any
+	// other writer of the object still can. A bare Get-then-UpdateStatus races on
 	// resourceVersion in the window between the read and the write: whichever
 	// writes second gets a 409 Conflict ("the object has been modified; please
 	// apply your latest changes to the latest version") and the reconcile logs
@@ -2638,6 +2513,12 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 		}
 		currentStatus["conditions"] = preserveConditionTransitions(prior, conditions)
 
+		// A pass that changes nothing but the time of the pass writes
+		// nothing: the write would wake the watches for no answer, and a
+		// second pass over an unchanged object makes no write at all.
+		if statusUnchangedButTime(latest.Object["status"], currentStatus) {
+			return nil
+		}
 		latest.Object["status"] = currentStatus
 
 		if _, err := r.Dynamic.Resource(ApplicationGVR).Namespace(latest.GetNamespace()).
@@ -2658,6 +2539,35 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 		return fmt.Errorf("update status: %w", err)
 	}
 	return nil
+}
+
+// statusUnchangedButTime reports whether the status a pass computed (next)
+// equals the stored one (prior) in everything but status.lastReconciledAt. The
+// two are compared as JSON, so a value read back from the API equals the one a
+// pass computes. A stored status without lastReconciledAt is never unchanged
+// when the pass sets it.
+func statusUnchangedButTime(prior interface{}, next map[string]interface{}) bool {
+	p, ok := prior.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	if _, had := p["lastReconciledAt"]; !had {
+		if _, set := next["lastReconciledAt"]; set {
+			return false
+		}
+	}
+	strip := func(m map[string]interface{}) ([]byte, error) {
+		c := make(map[string]interface{}, len(m))
+		for k, v := range m {
+			if k != "lastReconciledAt" {
+				c[k] = v
+			}
+		}
+		return json.Marshal(c)
+	}
+	a, errA := strip(p)
+	b, errB := strip(next)
+	return errA == nil && errB == nil && string(a) == string(b)
 }
 
 // isBootstrapOwned reports whether the Application is a bootstrap-owned
@@ -3713,8 +3623,6 @@ func ifEmpty(s, def string) string {
 // types.NamespacedName wrapper used in tests (kept here for
 // availability without an extra import in test files).
 var _ = types.NamespacedName{}
-
-func ptrInt64(v int64) *int64 { return &v }
 
 // resolveAppEndpoints resolves the Blueprint's public endpoints for app with
 // core/controllers/pkg/endpoints — the SAME resolver catalyst-api reports

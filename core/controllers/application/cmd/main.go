@@ -44,7 +44,6 @@
 //	                       RetriesExceeded and the release never self-heals.
 //	CATALOG_SOURCE_REF     Flux source ref name when Blueprint omits one
 //	                       (default: openova-catalog)
-//	REQUEUE_AFTER_SECONDS  background re-queue interval (default: 300)
 //	METRICS_ADDR           default :8080
 //	HEALTH_ADDR            default :8081
 //	LEADER_ELECT           true|false (default true)
@@ -57,18 +56,19 @@ import (
 	"context"
 	"errors"
 	"flag"
-	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"syscall"
-	"time"
 
+	"github.com/go-logr/logr"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/core/controllers/application/internal/controller"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
@@ -87,16 +87,12 @@ func main() {
 	flag.StringVar(&probeAddr, "health-probe-bind-address", env("HEALTH_ADDR", ":8081"), "Address the probe endpoint binds to.")
 	// Chart contract: products/catalyst/chart/templates/controllers/application-controller-deployment.yaml
 	// passes --leader-elect={{ .Values.controllers.application.leaderElection.enabled }}
-	// (and the sibling controllers do the same). Define the flag so the
-	// binary doesn't crash on parse. The application controller uses a
-	// custom unstructured.Watch loop rather than controller-runtime's
-	// Manager (see runProbes comment below for the rationale), so
-	// leader-election is currently a no-op — a single replica is
-	// authoritative. The chart defaults replicas: 1; if/when HA is
-	// introduced for this controller, wire enableLeaderElection +
-	// leaderElectNS into a Lease-based election here.
-	flag.BoolVar(&enableLeaderElection, "leader-elect", envBool("LEADER_ELECT", true), "Enable leader election (currently no-op; single-replica only).")
-	flag.StringVar(&leaderElectNS, "leader-elect-namespace", env("LEADER_ELECT_NS", podNamespace()), "Namespace for the leader-election Lease (currently no-op).")
+	// and LEADER_ELECT_NS (the Pod's namespace). With leader election on,
+	// any number of replicas run and exactly one — the holder of the Lease
+	// controller.LeaseName in that namespace — reconciles; the chart's Role
+	// grants get, create and update on leases there.
+	flag.BoolVar(&enableLeaderElection, "leader-elect", envBool("LEADER_ELECT", true), "Enable leader election: one replica, the holder of the Lease, reconciles.")
+	flag.StringVar(&leaderElectNS, "leader-elect-namespace", env("LEADER_ELECT_NS", podNamespace()), "Namespace of the leader-election Lease.")
 	flag.Parse()
 
 	level := parseLogLevel(env("LOG_LEVEL", "info"))
@@ -115,10 +111,9 @@ func main() {
 		"metrics-bind-address", metricsAddr,
 		"health-probe-bind-address", probeAddr)
 
-	if enableLeaderElection {
-		logger.Info("leader-elect requested but unimplemented for application-controller; running as single replica",
-			"leaderElectNS", leaderElectNS)
-	}
+	// The library's own logs (leader election, "Reconciler error", a
+	// recovered panic with its stack) go to the same JSON log.
+	ctrl.SetLogger(logr.FromSlogHandler(logger.Handler()))
 
 	cfg := loadConfigFromEnv()
 	logger.Info("starting application-controller",
@@ -157,24 +152,51 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	// Lightweight HTTP server for /healthz, /readyz, /metrics. The
-	// controller-runtime Manager would give us this for free, but slice
-	// C3 (blueprint-controller) adopted the "watch loop directly"
-	// pattern for the same reason — unstructured.Watch has no
-	// dependency on a scheme.AddToScheme call, which simplifies
-	// per-Sovereign deployment of a new CRD version.
-	go runProbes(ctx, metricsAddr, probeAddr, logger)
+	// The manager serves /healthz, /readyz and /metrics, elects the one
+	// writer and runs the work queue (controller.Runner, reconcile_serial.go).
+	mgr, err := ctrl.NewManager(restCfg, managerOptions(metricsAddr, probeAddr, enableLeaderElection, leaderElectNS))
+	if err != nil {
+		logger.Error("manager", "err", err)
+		os.Exit(1)
+	}
+	if err := (&controller.Runner{R: r}).SetupWithManager(mgr); err != nil {
+		logger.Error("controller setup", "err", err)
+		os.Exit(1)
+	}
+	if err := mgr.AddHealthzCheck("ping", healthz.Ping); err != nil {
+		logger.Error("health check", "err", err)
+		os.Exit(1)
+	}
+	if err := mgr.AddReadyzCheck("informers", controller.ReadyCheck(mgr.Elected(), mgr.GetCache().WaitForCacheSync)); err != nil {
+		logger.Error("readiness check", "err", err)
+		os.Exit(1)
+	}
 
 	// #3969 — the placement ValidatingWebhook. Disabled unless
 	// PLACEMENT_WEBHOOK_ADDR is set, so this is byte-additive for existing
 	// deployments. When enabled it rejects an invalid desired-state placement
 	// (multi-primary on a primary+standby Blueprint, etc.) synchronously at
-	// admission rather than silently at reconcile.
+	// admission rather than silently at reconcile. Every replica serves it.
 	maybeRunPlacementWebhook(ctx, dyn, logger)
 
-	if err := r.Run(ctx); err != nil && ctx.Err() == nil {
+	if err := mgr.Start(ctx); err != nil {
 		logger.Error("controller exited", "err", err)
 		os.Exit(1)
+	}
+}
+
+// managerOptions is the manager of the application-controller: the Lease
+// controller.LeaseName in leaderElectNS when leader election is on (released
+// when the process stops, so a rolling update hands over at once), the
+// library's default resync period, and the two listen addresses.
+func managerOptions(metricsAddr, probeAddr string, leaderElect bool, leaderElectNS string) ctrl.Options {
+	return ctrl.Options{
+		Metrics:                       metricsserver.Options{BindAddress: metricsAddr},
+		HealthProbeBindAddress:        probeAddr,
+		LeaderElection:                leaderElect,
+		LeaderElectionID:              controller.LeaseName,
+		LeaderElectionNamespace:       leaderElectNS,
+		LeaderElectionReleaseOnCancel: true,
 	}
 }
 
@@ -193,7 +215,6 @@ func loadConfigFromEnv() controller.Config {
 		HelmReleaseInstallRetries: envInt("HELMRELEASE_INSTALL_RETRIES", 3),
 		HelmReleaseUpgradeRetries: envInt("HELMRELEASE_UPGRADE_RETRIES", 3),
 		CatalogSourceRef:          env("CATALOG_SOURCE_REF", "openova-catalog"),
-		RequeueAfter:              time.Duration(envInt("REQUEUE_AFTER_SECONDS", 300)) * time.Second,
 		// qa-loop iter-8 Fix #42 bug 3: host-side Flux bootstrap so the
 		// per-Application manifests we commit to Gitea actually get
 		// pulled by Flux on the host cluster. Without these the
@@ -248,43 +269,6 @@ type giteaClassifier struct{}
 
 func (giteaClassifier) IsNotFound(err error) bool    { return gitea.IsNotFound(err) }
 func (giteaClassifier) IsOrgNotFound(err error) bool { return errors.Is(err, gitea.ErrOrgNotFound) }
-
-// runProbes runs a tiny http.Server with /healthz, /readyz, and a
-// stub /metrics endpoint. Per Inviolable Principle #4 the addresses
-// are configurable.
-func runProbes(ctx context.Context, metricsAddr, probeAddr string, logger *slog.Logger) {
-	probeMux := http.NewServeMux()
-	probeMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	})
-	probeMux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok"))
-	})
-	metricsMux := http.NewServeMux()
-	metricsMux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
-		// Stub metrics endpoint — the slice ships health endpoints
-		// for k8s probes; full Prometheus instrumentation lands in a
-		// follow-up slice (slice OBS-1 per the EPIC-0 docs).
-		_, _ = fmt.Fprintf(w, "# application-controller stub\n")
-	})
-	probeSrv := &http.Server{Addr: probeAddr, Handler: probeMux, ReadHeaderTimeout: 5 * time.Second}
-	metricsSrv := &http.Server{Addr: metricsAddr, Handler: metricsMux, ReadHeaderTimeout: 5 * time.Second}
-	go func() {
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = probeSrv.Shutdown(shutdownCtx)
-		_ = metricsSrv.Shutdown(shutdownCtx)
-	}()
-	go func() {
-		if err := probeSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Warn("probe server", "err", err)
-		}
-	}()
-	if err := metricsSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		logger.Warn("metrics server", "err", err)
-	}
-}
 
 func buildRestConfig() (*rest.Config, error) {
 	if cfg, err := rest.InClusterConfig(); err == nil {

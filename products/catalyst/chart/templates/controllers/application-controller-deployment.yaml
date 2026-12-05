@@ -123,8 +123,6 @@ spec:
               value: {{ .Values.controllers.application.helmReleaseInstallRetries | default 3 | quote }}
             - name: HELMRELEASE_UPGRADE_RETRIES
               value: {{ .Values.controllers.application.helmReleaseUpgradeRetries | default 3 | quote }}
-            - name: REQUEUE_AFTER_SECONDS
-              value: {{ .Values.controllers.application.requeueAfterSeconds | default 300 | quote }}
             # qa-loop iter-8 Fix #42 bug 3 — host-side Flux bootstrap.
             # Without these env vars the per-Application manifests sit
             # in Gitea forever and no Pod is ever scheduled. Default

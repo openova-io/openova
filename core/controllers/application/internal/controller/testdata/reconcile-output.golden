@@ -1,0 +1,635 @@
+== single-region
+-- pass 1: err=<nil>
+k8s patch applications acme site {"spec":{"placement":{"mode":"singleton"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"site","namespace":"acme","uid":"uid-site"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.2.3"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]}}
+k8s delete continuums acme dr-site
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"site","namespace":"acme","uid":"uid-site"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.2.3"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/site committed into 1 region(s); waiting for the downstream HelmRelease(s) to report Ready","reason":"Progressing","status":"Unknown","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wordpress","version":"1.2.3"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Provisioning","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":3,"role":"primary"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/site (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/site.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: site
+    |     catalyst.openova.io/app: site
+    |     catalyst.openova.io/app-uid: uid-site
+    |     catalyst.openova.io/application: site
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-site
+    |     catalyst.openova.io/blueprint: bp-wordpress
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: site
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-wordpress
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.2.3
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: site
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     adminUser:
+    |       displayName: acme
+    |     openova:
+    |       application:
+    |         name: site
+    |         namespace: acme
+    |       topology:
+    |         mode: singleton
+    |         peers: []
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+    |     replicas: 3
+  file delete regions/hetzner-nbg-rtz-prod/apps/site.yaml ifMatch=""
+-- pass 2: err=<nil>
+k8s delete continuums acme dr-site
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"site","namespace":"acme","uid":"uid-site"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.2.3"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/site installed across 1 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wordpress","version":"1.2.3"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"","placementRecon":"Reconciled","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":3,"replicas":3,"role":"primary"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
+== active-active
+-- pass 1: err=<nil>
+k8s patch applications acme api {"spec":{"placement":{"mode":"active-active"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"api","namespace":"acme","uid":"uid-api"},"spec":{"blueprintRef":{"name":"bp-api","version":"2.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":2},"placement":{"mode":"active-active"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]}}
+k8s delete continuums acme dr-api
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"api","namespace":"acme","uid":"uid-api"},"spec":{"blueprintRef":{"name":"bp-api","version":"2.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":2},"placement":{"mode":"active-active"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/api committed into 2 region(s); waiting for the downstream HelmRelease(s) to report Ready","reason":"Progressing","status":"Unknown","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-api","version":"2.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Provisioning","placement":{"mode":"active-active","primaryRegion":"","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":2,"role":"active"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":2,"role":"active"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":false,"region":"hetzner-nbg-rtz-prod","role":"Primary"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/api (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/api.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: api
+    |     catalyst.openova.io/app: api
+    |     catalyst.openova.io/app-uid: uid-api
+    |     catalyst.openova.io/application: api
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-api
+    |     catalyst.openova.io/blueprint: bp-api
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: active
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: api
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-api
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 2.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: api
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     openova:
+    |       application:
+    |         name: api
+    |         namespace: acme
+    |       topology:
+    |         mode: active-active
+    |         peers:
+    |         - hetzner-nbg-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+    |     replicas: 2
+  file upsert regions/hetzner-nbg-rtz-prod/apps/api.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: api
+    |     catalyst.openova.io/app: api
+    |     catalyst.openova.io/app-uid: uid-api
+    |     catalyst.openova.io/application: api
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-api
+    |     catalyst.openova.io/blueprint: bp-api
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: active
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |   name: api
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-api
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 2.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: api
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     openova:
+    |       application:
+    |         name: api
+    |         namespace: acme
+    |       topology:
+    |         mode: active-active
+    |         peers:
+    |         - hetzner-fsn-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-nbg-rtz-prod
+    |     replicas: 2
+-- pass 2: err=<nil>
+k8s delete continuums acme dr-api
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"api","namespace":"acme","uid":"uid-api"},"spec":{"blueprintRef":{"name":"bp-api","version":"2.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":2},"placement":{"mode":"active-active"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/api installed across 2 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-api","version":"2.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready","placement":{"mode":"active-active","primaryRegion":"","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"","placementRecon":"Reconciled","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":2,"replicas":2,"role":"active"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":2,"replicas":2,"role":"active"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":true,"region":"hetzner-nbg-rtz-prod","role":"Primary"}]}}
+== active-hotstandby
+-- pass 1: err=<nil>
+k8s patch applications acme db {"spec":{"placement":{"mode":"active-hot-standby"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"db","namespace":"acme","uid":"uid-db"},"spec":{"blueprintRef":{"name":"bp-pg","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]}}
+k8s delete continuums acme dr-db
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"db","namespace":"acme","uid":"uid-db"},"spec":{"blueprintRef":{"name":"bp-pg","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/db committed into 2 region(s); waiting for the downstream HelmRelease(s) to report Ready","reason":"Progressing","status":"Unknown","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-pg","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Provisioning","placement":{"mode":"active-hot-standby","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":3,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":false,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/db (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/db.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: db
+    |     catalyst.openova.io/app: db
+    |     catalyst.openova.io/app-uid: uid-db
+    |     catalyst.openova.io/application: db
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-db
+    |     catalyst.openova.io/blueprint: bp-pg
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: db
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-pg
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: db
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     openova:
+    |       application:
+    |         name: db
+    |         namespace: acme
+    |       topology:
+    |         mode: active-hot-standby
+    |         peers:
+    |         - hetzner-nbg-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+    |     replicas: 3
+  file upsert regions/hetzner-nbg-rtz-prod/apps/db.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: db
+    |     catalyst.openova.io/app: db
+    |     catalyst.openova.io/app-uid: uid-db
+    |     catalyst.openova.io/application: db
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-db
+    |     catalyst.openova.io/blueprint: bp-pg
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: standby
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |   name: db
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-pg
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: db
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     _openova_standby: true
+    |     openova:
+    |       application:
+    |         name: db
+    |         namespace: acme
+    |       topology:
+    |         mode: active-hot-standby
+    |         peers:
+    |         - hetzner-fsn-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-nbg-rtz-prod
+    |     replicas: 0
+-- pass 2: err=<nil>
+k8s delete continuums acme dr-db
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"db","namespace":"acme","uid":"uid-db"},"spec":{"blueprintRef":{"name":"bp-pg","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":3},"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/db installed across 2 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-pg","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready","placement":{"mode":"active-hot-standby","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"","placementRecon":"Reconciled","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":3,"replicas":3,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":true,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
+== active-passive
+-- pass 1: err=<nil>
+k8s patch applications acme cache {"spec":{"placement":{"mode":"active-passive"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"cache","namespace":"acme","uid":"uid-cache"},"spec":{"blueprintRef":{"name":"bp-cache","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"active-passive"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]}}
+k8s delete continuums acme dr-cache
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"cache","namespace":"acme","uid":"uid-cache"},"spec":{"blueprintRef":{"name":"bp-cache","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"active-passive"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/cache committed into 2 region(s); waiting for the downstream HelmRelease(s) to report Ready","reason":"Progressing","status":"Unknown","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-cache","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Provisioning","placement":{"mode":"active-passive","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-nbg-rtz-prod is not observable from the application-controller in region hetzner-fsn-rtz-prod","reason":"ServingNotObservable","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":false,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/cache (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/cache.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: cache
+    |     catalyst.openova.io/app: cache
+    |     catalyst.openova.io/app-uid: uid-cache
+    |     catalyst.openova.io/application: cache
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-cache
+    |     catalyst.openova.io/blueprint: bp-cache
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: cache
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-cache
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: cache
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     openova:
+    |       application:
+    |         name: cache
+    |         namespace: acme
+    |       topology:
+    |         mode: active-passive
+    |         peers:
+    |         - hetzner-nbg-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+    |     replicas: 1
+  file upsert regions/hetzner-nbg-rtz-prod/apps/cache.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: cache
+    |     catalyst.openova.io/app: cache
+    |     catalyst.openova.io/app-uid: uid-cache
+    |     catalyst.openova.io/application: cache
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-cache
+    |     catalyst.openova.io/blueprint: bp-cache
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: standby
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |   name: cache
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-cache
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: cache
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     _openova_standby: true
+    |     openova:
+    |       application:
+    |         name: cache
+    |         namespace: acme
+    |       topology:
+    |         mode: active-passive
+    |         peers:
+    |         - hetzner-fsn-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-nbg-rtz-prod
+    |     replicas: 0
+== topology-fan-out
+-- pass 1: err=<nil>
+k8s patch applications acme obs {"spec":{"placement":{"mode":"active-hot-standby"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"obs","namespace":"acme","uid":"uid-obs"},"spec":{"blueprintRef":{"name":"bp-grafana","version":"1.0.6"},"environmentRef":"acme-prod","parameters":null,"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]}}
+k8s delete continuums acme dr-obs
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"obs","namespace":"acme","uid":"uid-obs"},"spec":{"blueprintRef":{"name":"bp-grafana","version":"1.0.6"},"environmentRef":"acme-prod","parameters":null,"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/obs committed into 2 region(s); waiting for the downstream HelmRelease(s) to report Ready","reason":"Progressing","status":"Unknown","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:topology-fixture","name":"bp-grafana","version":"1.0.6"},"lastReconciledAt":"<time>","observedGeneration":1,"perCluster":[{"cluster":"mgmt-A","hr":"obs-mgmt-a","namespace":"acme","region":"hetzner-fsn-rtz-prod","role":"active","status":"Provisioning"},{"cluster":"mgmt-B","hr":"obs-mgmt-b","namespace":"acme","region":"hetzner-nbg-rtz-prod","role":"passive","status":"Provisioning"}],"phase":"Provisioning","placement":{"mode":"active-hot-standby","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"peer region answers","reason":"Serving","status":"True","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":false,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/obs (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/obs.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     catalyst.openova.io/app: obs
+    |     catalyst.openova.io/app-uid: uid-obs
+    |     catalyst.openova.io/cluster: mgmt-A
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |     catalyst.openova.io/role: active
+    |     catalyst.openova.io/topology: active-hot-standby
+    |   name: obs-mgmt-a
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-grafana
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.6
+    |   install:
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     openova:
+    |       application:
+    |         name: obs
+    |         namespace: acme
+    |       topology:
+    |         mode: active-hot-standby
+    |         peers:
+    |         - hetzner-nbg-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+  file upsert regions/hetzner-nbg-rtz-prod/apps/obs.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     catalyst.openova.io/app: obs
+    |     catalyst.openova.io/app-uid: uid-obs
+    |     catalyst.openova.io/cluster: mgmt-B
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/region: hetzner-nbg-rtz-prod
+    |     catalyst.openova.io/role: passive
+    |     catalyst.openova.io/topology: active-hot-standby
+    |   name: obs-mgmt-b
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-grafana
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.6
+    |   install:
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   test:
+    |     enable: true
+    |     ignoreFailures: true
+    |   timeout: 900s
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     _openova_standby: true
+    |     openova:
+    |       application:
+    |         name: obs
+    |         namespace: acme
+    |       topology:
+    |         mode: active-hot-standby
+    |         peers:
+    |         - hetzner-fsn-rtz-prod
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-nbg-rtz-prod
+-- pass 2: err=<nil>
+k8s delete continuums acme dr-obs
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"obs","namespace":"acme","uid":"uid-obs"},"spec":{"blueprintRef":{"name":"bp-grafana","version":"1.0.6"},"environmentRef":"acme-prod","parameters":null,"placement":{"mode":"active-hot-standby"},"regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/obs installed across 2 region(s); Ready=True from downstream HelmRelease(s)","reason":"Reconciled","status":"True","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:topology-fixture","name":"bp-grafana","version":"1.0.6"},"lastReconciledAt":"<time>","observedGeneration":1,"perCluster":[{"cluster":"mgmt-A","hr":"obs-mgmt-a","namespace":"acme","region":"hetzner-fsn-rtz-prod","role":"active","status":"Ready"},{"cluster":"mgmt-B","hr":"obs-mgmt-b","namespace":"acme","region":"hetzner-nbg-rtz-prod","role":"passive","status":"Provisioning"}],"phase":"Ready","placement":{"mode":"active-hot-standby","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod","hetzner-nbg-rtz-prod"],"source":"host-default","standbyRegions":["hetzner-nbg-rtz-prod"],"vcluster":"host"},"placementReason":"hetzner-nbg-rtz-prod Standby·Hot is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":1,"replicas":1,"role":"primary"},{"conditions":[{"lastTransitionTime":"<time>","message":"peer region answers","reason":"Serving","status":"True","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-nbg-rtz-prod","ready":0,"replicas":0,"role":"standby"}],"targets":[{"ready":true,"region":"hetzner-fsn-rtz-prod","role":"Primary"},{"ready":false,"region":"hetzner-nbg-rtz-prod","role":"Standby","standbyType":"Hot"}]}}
+== bootstrap-owned
+-- pass 1: err=<nil>
+k8s patch applications catalyst shared-pg {"spec":{"placement":{"mode":"singleton"}}}
+k8s update applications/status catalyst {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"generation":1,"labels":{"apps.openova.io/bootstrap-owned":"true","catalyst.openova.io/organization":"platform"},"name":"shared-pg","namespace":"catalyst"},"spec":{"blueprintRef":{"name":"bp-postgres","version":"0.1.6"},"bootstrap":true,"helmRelease":{"name":"bp-postgres-shared","namespace":"flux-system"},"parameters":{"databases":[{"consumer":{"blueprint":"bp-gitea","mode":"shared"},"name":"gitea","owner":"gitea","reflect":{"namespaces":["gitea"],"secretName":"gitea-database-secret"}}]},"placement":{"mode":"singleton"},"releaseName":"shared-pg","targetNamespace":"catalyst"},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"adopted bootstrap install flux-system/bp-postgres-shared: Helm install succeeded","reason":"BootstrapAdopted","status":"True","type":"Ready"}],"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Ready"}}
+== being-deleted
+-- pass 1: err=<nil>
+k8s patch applications acme blog {"spec":{"placement":{"mode":"singleton"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"blog","namespace":"acme","uid":"uid-blog"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]}}
+k8s delete continuums acme dr-blog
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"blog","namespace":"acme","uid":"uid-blog"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Application acme/blog committed into 1 region(s); waiting for the downstream HelmRelease(s) to report Ready","reason":"Progressing","status":"Unknown","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wp","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Provisioning","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/blog (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/blog.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: blog
+    |     catalyst.openova.io/app: blog
+    |     catalyst.openova.io/app-uid: uid-blog
+    |     catalyst.openova.io/application: blog
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-blog
+    |     catalyst.openova.io/blueprint: bp-wp
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: blog
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-wp
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.0.0
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: blog
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     openova:
+    |       application:
+    |         name: blog
+    |         namespace: acme
+    |       topology:
+    |         mode: singleton
+    |         peers: []
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+    |     replicas: 1
+  file delete regions/hetzner-nbg-rtz-prod/apps/blog.yaml ifMatch=""
+-- pass 2: err=<nil>
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"deletionTimestamp":"<time>","finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"blog","namespace":"acme","uid":"uid-blog"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"removing manifests from Gitea; waiting for Flux to drain","reason":"AwaitingFluxDrain","status":"False","type":"Ready"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wp","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Uninstalling","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
+k8s delete continuums acme dr-blog
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"deletionTimestamp":"<time>","finalizers":[],"generation":1,"name":"blog","namespace":"acme","uid":"uid-blog"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"},{"lastTransitionTime":"<time>","message":"removing manifests from Gitea; waiting for Flux to drain","reason":"AwaitingFluxDrain","status":"False","type":"Ready"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wp","version":"1.0.0"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Uninstalling","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is reconciling","placementRecon":"Reconciling","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"}],"targets":[{"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: remove acme/blog from every region
+  file delete regions/hetzner-fsn-rtz-prod/apps/blog.yaml ifMatch=""
+  file delete regions/hetzner-nbg-rtz-prod/apps/blog.yaml ifMatch=""
+== helmrelease-failing
+-- pass 1: err=<nil>
+k8s patch applications acme shop {"spec":{"placement":{"mode":"singleton"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"shop","namespace":"acme","uid":"uid-shop"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.2.3"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]}}
+k8s delete continuums acme dr-shop
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"shop","namespace":"acme","uid":"uid-shop"},"spec":{"blueprintRef":{"name":"bp-wordpress","version":"1.2.3"},"environmentRef":"acme-prod","parameters":{"replicas":1},"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"region hetzner-fsn-rtz-prod HelmRelease Ready=False: InstallFailed — chart pull failed: 401 Unauthorized","reason":"DownstreamHelmReleaseFailed","status":"False","type":"Ready"},{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"giteaRepo":"https://gitea.test.openova.io/acme/catalyst-tenant","installedBlueprint":{"digest":"sha256:abcdef0123456789","name":"bp-wordpress","version":"1.2.3"},"lastReconciledAt":"<time>","observedGeneration":1,"phase":"Degraded","placement":{"mode":"singleton","primaryRegion":"hetzner-fsn-rtz-prod","regions":["hetzner-fsn-rtz-prod"],"source":"host-default","standbyRegions":[],"vcluster":"host"},"placementReason":"hetzner-fsn-rtz-prod Primary is degraded","placementRecon":"Degraded","primaryRegion":"hetzner-fsn-rtz-prod","regions":[{"conditions":[{"lastTransitionTime":"<time>","message":"no functional probe declared: the app installed no HTTPRoute and no database that requires synchronous replication","reason":"NoFunctionalProbeDeclared","status":"Unknown","type":"Serving"}],"lastTransitionTime":"<time>","name":"hetzner-fsn-rtz-prod","ready":0,"replicas":1,"role":"primary"}],"targets":[{"degraded":true,"ready":false,"region":"hetzner-fsn-rtz-prod","role":"Primary"}]}}
+git commit acme/catalyst-tenant@main scope={org-rendered catalyst-shared [regions/ vcluster/ continuum/]} via=controller author={ } trailers=map[] mode="": application-controller: placement of acme/shop (gen 1)
+  file upsert regions/hetzner-fsn-rtz-prod/apps/shop.yaml ifMatch=""
+    | apiVersion: helm.toolkit.fluxcd.io/v2
+    | kind: HelmRelease
+    | metadata:
+    |   labels:
+    |     app.kubernetes.io/managed-by: application-controller
+    |     app.kubernetes.io/name: shop
+    |     catalyst.openova.io/app: shop
+    |     catalyst.openova.io/app-uid: uid-shop
+    |     catalyst.openova.io/application: shop
+    |     catalyst.openova.io/application-generation: "1"
+    |     catalyst.openova.io/application-uid: uid-shop
+    |     catalyst.openova.io/blueprint: bp-wordpress
+    |     catalyst.openova.io/env-type: prod
+    |     catalyst.openova.io/organization: acme
+    |     catalyst.openova.io/placement-role: primary
+    |     catalyst.openova.io/region: hetzner-fsn-rtz-prod
+    |   name: shop
+    |   namespace: acme
+    | spec:
+    |   chart:
+    |     spec:
+    |       chart: bp-wordpress
+    |       interval: 600s
+    |       sourceRef:
+    |         kind: HelmRepository
+    |         name: openova-catalog
+    |         namespace: flux-system
+    |       version: 1.2.3
+    |   install:
+    |     createNamespace: true
+    |     remediation:
+    |       retries: 3
+    |   interval: 600s
+    |   releaseName: shop
+    |   targetNamespace: acme
+    |   upgrade:
+    |     remediation:
+    |       retries: 3
+    |   values:
+    |     adminUser:
+    |       displayName: acme
+    |     openova:
+    |       application:
+    |         name: shop
+    |         namespace: acme
+    |       topology:
+    |         mode: singleton
+    |         peers: []
+    |         primary: hetzner-fsn-rtz-prod
+    |         self: hetzner-fsn-rtz-prod
+    |     replicas: 1
+  file delete regions/hetzner-nbg-rtz-prod/apps/shop.yaml ifMatch=""
+== environment-missing
+-- pass 1: err=<nil>
+k8s patch applications acme wiki {"spec":{"placement":{"mode":"singleton"}}}
+k8s update applications acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"wiki","namespace":"acme","uid":"uid-wiki"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-dev","parameters":null,"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]}}
+k8s update applications/status acme {"apiVersion":"apps.openova.io/v1","kind":"Application","metadata":{"finalizers":["application.apps.openova.io/finalizer"],"generation":1,"name":"wiki","namespace":"acme","uid":"uid-wiki"},"spec":{"blueprintRef":{"name":"bp-wp","version":"1.0.0"},"environmentRef":"acme-dev","parameters":null,"placement":{"mode":"singleton"},"regions":["hetzner-fsn-rtz-prod"]},"status":{"conditions":[{"lastTransitionTime":"<time>","message":"Environment \"acme-dev\" not found","reason":"EnvironmentMissing","status":"False","type":"Ready"}],"observedGeneration":1,"phase":"Pending"}}
