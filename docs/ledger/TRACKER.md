@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T01:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-05T02:00:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-05T01:02 | [#9728](https://github.com/openova-io/openova/pull/9728) | #7087 | docs(ledger): plan update |
 | 2026-12-05T01:18 | [#9727](https://github.com/openova-io/openova/pull/9727) | #9718 | feat(kit): a managed cluster installs the bootstrap kit from |
+| 2026-12-05T01:59 | [#9726](https://github.com/openova-io/openova/pull/9726) | #9721 | feat(providers): the adapter of the local pack, added by fil |
 | 2026-12-05T00:42 | [#9725](https://github.com/openova-io/openova/pull/9725) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:41 | [#9724](https://github.com/openova-io/openova/pull/9724) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T18:44 | [#9688](https://github.com/openova-io/openova/pull/9688) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:26 | [#9687](https://github.com/openova-io/openova/pull/9687) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:18 | [#9686](https://github.com/openova-io/openova/pull/9686) | #7087 | docs(ledger): plan update |
-| 2026-12-04T17:10 | [#9685](https://github.com/openova-io/openova/pull/9685) | #7087 | docs(ledger): plan update |
 
 ---
 
