@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T12:00:03Z` |
+| Last refreshed | `2026-12-05T12:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T12:04 | [#9760](https://github.com/openova-io/openova/pull/9760) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:55 | [#9759](https://github.com/openova-io/openova/pull/9759) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:12 | [#9751](https://github.com/openova-io/openova/pull/9751) | #9747 | feat(console): the Decisions screen of the posture hub and t |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T00:02 | [#9713](https://github.com/openova-io/openova/pull/9713) | #9697 | refactor(identity): the console callback of an Organization  |
 | 2026-12-05T03:39 | [#9712](https://github.com/openova-io/openova/pull/9712) | #9710 | feat(compliance): regions and producers, the region filter o |
 | 2026-12-05T00:05 | [#9711](https://github.com/openova-io/openova/pull/9711) | fix(local-pack): the self-test knows the two OpenTofu files  |  |
-| 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 
 ---
 
