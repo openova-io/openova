@@ -47,7 +47,9 @@ It stops the render when the rules break the rule template (_README.tpl):
     account may set it);
   - an entity other than ingress, kube-apiserver, host and remote-node, but
     world in the ingress of a pods entry (the internet as the caller of a
-    public listener, such as the name servers on port 53);
+    public listener, such as the name servers on port 53) and cluster there
+    (every pod and node of the cluster as the caller of the cluster
+    resolver on port 53);
   - a range wider than /8 (IPv4) or /16 (IPv6);
   - a DNS name with a wildcard other than one leading "*." or "**." before a
     name that holds a dot.
@@ -59,8 +61,21 @@ It stops the render when the rules break the rule template (_README.tpl):
 {{- fail (printf "templates/allow/%s: an allow file is named <namespace>.yaml, with a namespace name" $file) -}}
 {{- end -}}
 {{- if and .Values.enabled (has $ns (.Values.enforcedNamespaces | default list)) -}}
-{{- $where := printf "templates/allow/%s.yaml" $ns -}}
-{{- $rules := include (printf "allow.%s.rules" $ns) . | fromYaml -}}
+{{- include "network-policies.allowObject" (dict "ns" $ns "where" (printf "templates/allow/%s.yaml" $ns) "rules" (include (printf "allow.%s.rules" $ns) .)) -}}
+{{- end -}}
+{{- end -}}
+{{/*
+network-policies.allowObject: the object allow-<ns> of the rules, a YAML
+text, checked as network-policies.allow describes; called with the dict ns,
+where (the place a refusal names) and rules. network-policies.allow calls it
+for the file's own namespace, templates/allow/cloud-drivers.yaml for each
+entry of cloudDrivers; it renders whatever it is given, so the caller
+decides that the namespace is enforced.
+*/}}
+{{- define "network-policies.allowObject" -}}
+{{- $ns := .ns -}}
+{{- $where := .where -}}
+{{- $rules := .rules | fromYaml -}}
 {{- if hasKey $rules "Error" -}}
 {{- fail (printf "%s: the rules are not YAML: %s" $where (get $rules "Error")) -}}
 {{- end -}}
@@ -161,11 +176,11 @@ It stops the render when the rules break the rule template (_README.tpl):
 {{- end -}}
 {{- $ents := concat ($rule.fromEntities | default list) ($rule.toEntities | default list) -}}
 {{- if and $set.pod (eq $dir "ingress") -}}
-{{- $ents = without $ents "world" -}}
+{{- $ents = without $ents "world" "cluster" -}}
 {{- end -}}
 {{- range $ents -}}
 {{- if not (has . (list "ingress" "kube-apiserver" "host" "remote-node")) -}}
-{{- fail (printf "%s names the entity %s; the entities of an allow rule are ingress, kube-apiserver, host and remote-node, and world in the ingress of a pods entry" $at .) -}}
+{{- fail (printf "%s names the entity %s; the entities of an allow rule are ingress, kube-apiserver, host and remote-node, and world and cluster in the ingress of a pods entry" $at .) -}}
 {{- end -}}
 {{- end -}}
 {{- $cidrs := concat ($rule.fromCIDR | default list) ($rule.toCIDR | default list) -}}
@@ -245,7 +260,6 @@ specs:
     {{- end }}
 {{- end }}
 {{- end }}
-{{- end -}}
 {{- end -}}
 {{/*
 network-policies.urlEgress: one egress rule of an allow file to the host of a

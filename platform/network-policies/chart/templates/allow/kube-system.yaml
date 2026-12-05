@@ -1,0 +1,103 @@
+{{- /*
+kube-system: the add-ons of k3s v1.34.13+k3s1 that the server flags leave on
+(infra/providers/_shared/cloudinit-control-plane.tftpl line 1114 disables
+traefik, servicelb and local-storage, not CoreDNS or metrics-server),
+bp-cilium (kit slot 01: Hubble relay and UI, the UI's sign-on proxy, the
+mesh API server, the gateway watchdog, the route reconciler of the
+cloud's VPC), bp-kured (slot 04b) and bp-secrets-store-csi (slot 15b).
+Ring 4, the last to be enforced; written from the charts, not yet from a
+measured flow report: the 24-hour audit run is its proof
+(platform/network-policies/audit/README.md).
+On the host network, so selected by no pod policy and covered by the
+entities host and remote-node instead: the Cilium agent, cilium-envoy and
+cilium-operator (cilium 1.19.3 templates/cilium-agent/daemonset.yaml line
+836, cilium-envoy/daemonset.yaml line 220, cilium-operator/deployment.yaml
+line 280), the mesh proxy (templates/clustermesh-proxy-daemonset.yaml line
+81) and the cloud controller of a provider pack that has one.
+In: every pod and node asks CoreDNS (label k8s-app=kube-dns) on 53 over UDP
+and TCP (the cluster DNS of every pod; the DNS rule of
+baseline-default-deny), the only rule of the chart that names the entity
+cluster; the API server calls metrics-server on 10250 (the APIService
+v1beta1.metrics.k8s.io of k3s); the gateway serves the Hubble UI's sign-on
+proxy on 4180 (templates/hubble-ui-oauth2-proxy-deployment.yaml line 80,
+hubble-ui-httproute.yaml line 97); the Cilium agents of the nodes reach the
+mesh API server on 2379 through the mesh proxy (clustermesh-proxy-daemonset
+.yaml); the kubelet probes CoreDNS on 8080 and 8181 (k3s manifests/
+coredns.yaml lines 165 and 175), Hubble relay on 4222, Hubble UI on 8081,
+the mesh API server on 9880 and 9881 and the CSI driver on 9808. The
+metrics ports (9153, 8080 of kured, 8095, 9962 to 9964) have no scraper and
+no rule.
+Out: the API server, from every pod; CoreDNS forwards every other name to
+the network's name servers (coredns.yaml line 77, forward . /etc/resolv.conf;
+the node's resolv.conf, cloudinit-control-plane.tftpl line 888), chart
+value upstreamResolvers; metrics-server reads the kubelets on 10250
+(--kubelet-use-node-status-port); Hubble relay reads the agents' Hubble
+servers on 4244 (the peer service of cilium templates/hubble-relay/
+configmap.yaml line 24); the sign-on proxy reads Keycloak's token and key
+endpoints on 8080, of either region (line 96 to 101); the kvstoremesh of the
+mesh API server dials each peer region's mesh endpoint
+(clusters/_template/sovereign-tls/cilium-mesh-values.yaml line 57), chart
+value meshPeers; the VPC route reconciler calls the cloud's VPC API
+(templates/vpc-podcidr-route-reconciler.yaml line 159) on the ranges of
+providerAPICIDRs.
+*/ -}}
+{{- define "allow.kube-system.rules" }}
+ingress:
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8181", protocol: TCP}, {port: "4222", protocol: TCP}, {port: "8081", protocol: TCP}, {port: "9880", protocol: TCP}, {port: "9881", protocol: TCP}, {port: "9808", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {k8s-app: kube-dns}
+    ingress:
+      - fromEntities: [cluster]
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+    {{- with .Values.upstreamResolvers }}
+    egress:
+      - toCIDR:
+          {{- range . }}
+          - {{ toString . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+    {{- end }}
+  - matchLabels: {k8s-app: metrics-server}
+    ingress:
+      - fromEntities: [kube-apiserver, remote-node, host]
+        toPorts: [{ports: [{port: "10250", protocol: TCP}]}]
+    egress:
+      - toEntities: [host, remote-node]
+        toPorts: [{ports: [{port: "10250", protocol: TCP}]}]
+  - matchLabels: {k8s-app: hubble-relay}
+    egress:
+      - toEntities: [host, remote-node]
+        toPorts: [{ports: [{port: "4244", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/component: hubble-ui-oauth2-proxy}
+    ingress:
+      - fromEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "4180", protocol: TCP}]}]
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: keycloak}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {k8s-app: clustermesh-apiserver}
+    ingress:
+      - fromEntities: [host, remote-node]
+        toPorts: [{ports: [{port: "2379", protocol: TCP}]}]
+    {{- with .Values.meshPeers }}
+    egress:
+      {{- range . }}
+      - toCIDR:
+          {{- range .ips }}
+          - {{ ternary (printf "%s/128" .) (printf "%s/32" .) (contains ":" (toString .)) | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: {{ toString .port | quote }}, protocol: TCP}]}]
+      {{- end }}
+    {{- end }}
+{{- with .Values.providerAPICIDRs }}
+  - matchLabels: {app.kubernetes.io/component: vpc-podcidr-route-reconciler}
+    egress:
+      - toCIDR: {{ toJson . }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}

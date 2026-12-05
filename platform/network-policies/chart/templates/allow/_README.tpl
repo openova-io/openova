@@ -5,7 +5,10 @@ A namespace under default deny (chart value enforcedNamespaces, object
 baseline-default-deny) receives only what its allow object lets in, and sends
 only DNS to the cluster resolver and what its allow object lets out. The
 allow object of namespace <namespace> is written in this folder, in the file
-<namespace>.yaml, and in no other place.
+<namespace>.yaml, and in no other place; the one exception is the namespaces
+of the cloud's own disk driver, which a provider pack names (chart value
+cloudDrivers): cloud-drivers.yaml renders theirs from one rule set, so that
+no shared file names a cloud.
 
 THE RULE TEMPLATE. A whole file, for a namespace named gitea (the ports and
 peers are an illustration of the form, not the rules of that namespace):
@@ -39,7 +42,7 @@ The rules of an allow file:
      by their namespace label openova.io/tier (the key
      io.cilium.k8s.namespace.labels.openova.io/tier, operator In); one of the
      entities ingress, kube-apiserver, host and remote-node (and, in the
-     ingress of a pods entry, world: rule 6); a range; or, for
+     ingress of a pods entry, world and cluster: rule 6); a range; or, for
      egress, a DNS name. A peer that may run in the other region also names
      the key io.cilium.k8s.policy.cluster with Exists, without which Cilium
      matches only the local cluster. A chart value that names a service
@@ -76,8 +79,10 @@ The rules of an allow file:
      hand-over proof's test Job of namespace catalyst must find the
      mothership closed while other Jobs of the namespace fetch from it). The
      ingress of a pods entry may name the entity world, the internet as the
-     caller of a public listener (the name servers on port 53); no other
-     rule names it.
+     caller of a public listener (the name servers on port 53), and the
+     entity cluster, every pod and node of the cluster as the caller of the
+     cluster resolver (CoreDNS of kube-system on port 53); no other rule
+     names them.
 
 THE STANDING RULE. A change that adds a kit namespace, or that adds a flow to
 a namespace in enforcedNamespaces (a step of the cutover that moves one
