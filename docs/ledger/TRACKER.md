@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T09:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T09:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9350](https://github.com/openova-io/openova/issues/9350) | AIP-171 The signer key set resolves inside Organization virtual clusters | Other |
 | [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
 | [#9355](https://github.com/openova-io/openova/issues/9355) | ACC-105 OpenBao roles for the access plane | Other |
 | [#9360](https://github.com/openova-io/openova/issues/9360) | FND-193 Remove the chart bp-syft-grype, its slot and its pins | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9739](https://github.com/openova-io/openova/issues/9739) | CTL-410 Application controller on controller-runtime | Other |
 | [#9740](https://github.com/openova-io/openova/issues/9740) | SOV-510 The catalogue is the verified kit artifact | Other |
 | [#9744](https://github.com/openova-io/openova/issues/9744) | ACC-108 Admission and the session fence | Other |
+| [#9747](https://github.com/openova-io/openova/issues/9747) | CMP-082 Decisions screen and the request dialogs | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T09:37 | [#9746](https://github.com/openova-io/openova/pull/9746) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:20 | [#9745](https://github.com/openova-io/openova/pull/9745) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:10 | [#9743](https://github.com/openova-io/openova/pull/9743) | #7087 | docs(ledger): plan update |
 | 2026-12-05T03:24 | [#9738](https://github.com/openova-io/openova/pull/9738) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T22:20 | [#9704](https://github.com/openova-io/openova/pull/9704) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:11 | [#9703](https://github.com/openova-io/openova/pull/9703) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:07 | [#9702](https://github.com/openova-io/openova/pull/9702) | #7087 | docs(ledger): plan update |
-| 2026-12-04T21:48 | [#9701](https://github.com/openova-io/openova/pull/9701) | #7087 | docs(ledger): plan update |
 
 ---
 
