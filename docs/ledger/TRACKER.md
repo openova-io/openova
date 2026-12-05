@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T11:00:05Z` |
+| Last refreshed | `2026-12-05T11:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T11:12 | [#9751](https://github.com/openova-io/openova/pull/9751) | #9747 | feat(console): the Decisions screen of the posture hub and t |
 | 2026-12-05T10:51 | [#9750](https://github.com/openova-io/openova/pull/9750) | #9749 | refactor(tls): the console certificate of an Organization is |
 | 2026-12-05T10:10 | [#9748](https://github.com/openova-io/openova/pull/9748) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:37 | [#9746](https://github.com/openova-io/openova/pull/9746) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
 | 2026-12-05T01:27 | [#9706](https://github.com/openova-io/openova/pull/9706) | #9698 | feat(commerce): the billing engine publishes its offer throu |
-| 2026-12-05T00:04 | [#9705](https://github.com/openova-io/openova/pull/9705) | fix(release): the train builds a candidate once, before its  |  |
 
 ---
 
