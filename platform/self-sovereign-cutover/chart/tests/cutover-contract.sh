@@ -1187,26 +1187,18 @@ echo "[cutover-contract] Case 29: plane-isolation carve-out opens catalyst -> {g
 # pre-#4325 carve-out only opened `catalyst -> mgmt`; mgmt no longer exists, so
 # that policy went INERT and the cutover wedges at step-01/02/03/09 reaching
 # gitea-http.gitea.svc / harbor-core.harbor.svc. The default render MUST emit one
-# additive allow-ingress NetworkPolicy per plane ns the cutover Jobs dial.
+# allow-ingress policy per plane ns the cutover Jobs dial.
 for plane_ns in gitea harbor openbao; do
   if ! grep -q "name: bp-self-sovereign-cutover-allow-cutover-to-${plane_ns}$" "$TMP/render.yaml"; then
-    echo "FAIL: default render is missing the plane-isolation carve-out NetworkPolicy for the '${plane_ns}' host namespace — the cutover Jobs in 'catalyst' cannot reach it post-de-vcluster (#4325)" >&2
+    echo "FAIL: default render is missing the plane-isolation carve-out policy for the '${plane_ns}' host namespace — the cutover Jobs in 'catalyst' cannot reach it post-de-vcluster (#4325)" >&2
     exit 1
   fi
   # …and the policy MUST land IN the plane namespace (not catalyst).
   if ! grep -A1 "name: bp-self-sovereign-cutover-allow-cutover-to-${plane_ns}$" "$TMP/render.yaml" | grep_q "namespace: \"${plane_ns}\""; then
-    echo "FAIL: the '${plane_ns}' carve-out NetworkPolicy is not emitted into the '${plane_ns}' namespace (#4325)" >&2
+    echo "FAIL: the '${plane_ns}' carve-out policy is not emitted into the '${plane_ns}' namespace (#4325)" >&2
     exit 1
   fi
 done
-# The carve-out MUST allow ingress FROM the cutover Job namespace (the chart
-# release namespace — `catalyst` via slot-06a `targetNamespace: catalyst`). The
-# release namespace at smoke-render is `default`, so assert the namespaceSelector
-# matches kubernetes.io/metadata.name of the release namespace.
-if ! grep -A30 "name: bp-self-sovereign-cutover-allow-cutover-to-gitea$" "$TMP/render.yaml" | grep_q "kubernetes.io/metadata.name:"; then
-  echo "FAIL: the gitea carve-out NetworkPolicy does not allow ingress from the cutover release namespace via a kubernetes.io/metadata.name namespaceSelector (#4325)" >&2
-  exit 1
-fi
 # The default render MUST NOT emit a dead `catalyst -> mgmt` policy (mgmtNamespace
 # defaults empty post-de-vcluster). A legacy overlay that sets mgmtNamespace=mgmt
 # still gets it (backward compat), proven separately below.
@@ -1220,7 +1212,39 @@ if ! grep -q "name: bp-self-sovereign-cutover-allow-cutover-to-mgmt$" "$TMP/rend
   echo "FAIL: legacy mgmtNamespace=mgmt overlay no longer opens the 'catalyst -> mgmt' path — backward compat broken (#3821)" >&2
   exit 1
 fi
-echo "  PASS (carve-out opens catalyst -> {gitea,harbor,openbao} host namespaces by default; legacy mgmtNamespace=mgmt still works; no dead mgmt policy by default)"
+# The carve-out ONLY ADDS. A policy that selects a pod for ingress isolates it:
+# as a Kubernetes NetworkPolicy (podSelector {}, policyType Ingress) admitting
+# only the release namespace, it dropped every other ingress to the plane's pods
+# wherever no other chart's rules were installed (the hermetic hand-over run:
+# harbor-core could not reach its own Redis and restarted 15 times). Each
+# carve-out is a CiliumNetworkPolicy that puts no pod under default deny
+# (enableDefaultDeny false both ways), selects every pod of its namespace and
+# admits every pod of the release namespace (`catalyst`, slot 06a's
+# targetNamespace) and nothing else: no port, no egress rule, no other peer.
+helm template smoke-c29 . --namespace catalyst --show-only templates/00-mgmt-isolation-carveout.yaml > "$TMP/render-c29.yaml"
+helm template smoke-c29 . --namespace catalyst --show-only templates/00-mgmt-isolation-carveout.yaml --set 'mgmtIsolationCarveOut.targetNamespaces=null' --set 'mgmtIsolationCarveOut.mgmtNamespace=mgmt' > "$TMP/render-c29-legacy.yaml"
+c29_spec='{"endpointSelector":{},"enableDefaultDeny":{"ingress":false,"egress":false},"ingress":[{"fromEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"catalyst"}}]}]}'
+for c29_case in render-c29.yaml:gitea render-c29.yaml:harbor render-c29.yaml:openbao render-c29-legacy.yaml:mgmt; do
+  c29_file="${c29_case%%:*}"
+  c29_ns="${c29_case##*:}"
+  c29_got="$(yq ea --output-format json --indent 0 "[select(.metadata.name == \"bp-self-sovereign-cutover-allow-cutover-to-${c29_ns}\")] | [length, .[0].apiVersion, .[0].kind, .[0].metadata.namespace, .[0].spec]" "$TMP/${c29_file}")"
+  c29_want="[1,\"cilium.io/v2\",\"CiliumNetworkPolicy\",\"${c29_ns}\",${c29_spec}]"
+  if [ "${c29_got}" != "${c29_want}" ]; then
+    echo "FAIL: the '${c29_ns}' carve-out is not the one CiliumNetworkPolicy that only adds (all pods of '${c29_ns}', from namespace catalyst, enableDefaultDeny false both ways, nothing else)" >&2
+    echo "  want: ${c29_want}" >&2
+    echo "  got:  ${c29_got}" >&2
+    exit 1
+  fi
+done
+# No Kubernetes NetworkPolicy is left in the chart: it would isolate what it selects.
+for c29_file in render.yaml render-legacy.yaml; do
+  c29_np="$(yq ea '[select(.apiVersion == "networking.k8s.io/v1" and .kind == "NetworkPolicy")] | length' "$TMP/${c29_file}")"
+  if [ "${c29_np}" != 0 ]; then
+    echo "FAIL: ${c29_file} holds ${c29_np} Kubernetes NetworkPolicy object(s); each isolates the pods it selects for ingress" >&2
+    exit 1
+  fi
+done
+echo "  PASS (carve-out opens catalyst -> {gitea,harbor,openbao} host namespaces by default; legacy mgmtNamespace=mgmt still works; no dead mgmt policy by default; each carve-out only adds: CiliumNetworkPolicy, enableDefaultDeny false, same pods and peer; no Kubernetes NetworkPolicy left)"
 
 echo "[cutover-contract] Case 30: Step-03 harbor-prewarm skopeo copies do NOT public-CA-verify the IN-CLUSTER Harbor DESTINATION (#4529, Refs #3379)"
 # keystone prov 25aadcfc: step-03 skopeo-copied openova-io images to the in-

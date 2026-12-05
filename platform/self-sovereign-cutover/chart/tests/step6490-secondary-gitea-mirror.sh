@@ -475,6 +475,23 @@ if [ -n "${BASE_TREE}" ]; then
         mv "${TMP}/${t}.nosg" "${TMP}/${t}.yaml"
       done
     fi
+    # And one more: the plane-isolation carve-out only adds (a CiliumNetworkPolicy with
+    # enableDefaultDeny false instead of a Kubernetes NetworkPolicy that isolated the pods it
+    # selected), in EVERY topology; not the follower gitea leg. While origin/main lacks the
+    # line "  enableDefaultDeny:", the carve-out documents, each with the separator before
+    # it, are left out of BOTH trees (Helm sorts a NetworkPolicy near the top of the render
+    # and a CiliumNetworkPolicy, a kind it does not know, to its end); Case 29 of
+    # tests/cutover-contract.sh asserts the change. The axis switches itself off once
+    # origin/main holds it.
+    if ! grep -qx '  enableDefaultDeny:' "${TMP}/main.yaml"; then
+      for t in main off; do
+        awk '/^---$/ {s = 1; next}
+          /^# Source: / {d = ($0 ~ /\/templates\/00-mgmt-isolation-carveout\.yaml$/)}
+          d != 1 {if (s) print "---"; print}
+          {s = 0}' "${TMP}/${t}.yaml" >"${TMP}/${t}.nocv"
+        mv "${TMP}/${t}.nocv" "${TMP}/${t}.yaml"
+      done
+    fi
     norm "${TMP}/main.yaml" >"${TMP}/main.norm"
     norm "${TMP}/off.yaml"  >"${TMP}/off.norm"
     if diff -q "${TMP}/main.norm" "${TMP}/off.norm" >/dev/null; then

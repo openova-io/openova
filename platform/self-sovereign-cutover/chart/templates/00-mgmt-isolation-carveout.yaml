@@ -10,42 +10,42 @@ platform-plane apps gitea / harbor / openbao directly:
   - step 09 (gitea-token-mint)           -> gitea-http.gitea.svc
 
 History — two topologies this carve-out must serve:
+  (A) PRE-#4325 (#3642/#3821): gitea/harbor/openbao ran INSIDE the mgmt
+      vCluster, surfaced in the host namespace `mgmt` behind bp-mgmt-vcluster's
+      default-deny `-isolation` policy, whose allow-list admitted
+      `catalyst-system` but NOT `catalyst` → cutover Jobs timed out at step
+      01/02/03/09.
+  (B) POST-#4325 (current default): the planes are HOST namespaces, each under
+      a per-component default deny of bp-plane-isolation (slot 26b) whose
+      allow-lists admit `catalyst-system`, `flux-system`, `cnpg-system`,
+      `external-secrets-system` but NOT `catalyst`; a `catalyst -> mgmt`
+      policy is INERT (mgmt is gone) → the SAME wedge, another owner.
 
-  (A) PRE-#4325 (mgmt-vCluster era, #3642/#3821): gitea/harbor/openbao ran
-      INSIDE the mgmt vCluster, surfaced to the host as ExternalName/headless
-      Services in the `mgmt` host namespace behind bp-mgmt-vcluster's
-      default-deny `-isolation` NetworkPolicy. That policy's allow-list
-      (`mgmtVcluster.networkPolicy.allowedIngressNamespaces`) included
-      `catalyst-system` but NOT `catalyst` → cutover Jobs in `catalyst` timed
-      out → wedge at step 01/02/03/09.
+THE FIX (chart-only): ONE allow-ingress policy PER target plane namespace,
+opening `<release-namespace> -> <plane>` ingress WITHOUT editing the plane's own
+policies (owned separately): the rules of every policy that selects an
+endpoint are unioned.
 
-  (B) POST-#4325 (de-vcluster, current default): the platform planes are
-      first-class HOST namespaces (gitea / harbor / openbao), each carrying a
-      per-component default-deny CiliumNetworkPolicy from bp-plane-isolation
-      (slot 26b). Those per-component allow-lists admit `catalyst-system`,
-      `flux-system`, `cnpg-system`, `external-secrets-system` — but NOT
-      `catalyst`. The dead `mgmt` namespace from era (A) no longer exists, so a
-      single `catalyst -> mgmt` policy is now INERT (it selects pods in an
-      absent / empty namespace) AND the cutover Jobs in `catalyst` are silently
-      blocked from gitea/harbor/openbao → the SAME step-01/02/03/09 wedge as (A),
-      now caused by bp-plane-isolation instead of bp-mgmt-vcluster.
+IT ONLY ADDS; IT NEVER ISOLATES. A policy that selects a pod for ingress also
+puts it under ingress default deny. The carve-out was a Kubernetes
+NetworkPolicy (podSelector {}, policyType Ingress), which always does that:
+where nothing else isolated the plane (a kit without slots 26 and 26b, as the
+local pack's and the hand-over scenario's; a Sovereign while this release is
+applied and bp-network-policies is not) it alone dropped every ingress but
+`catalyst` (harbor-core could not reach its own Redis, `dial tcp ...:6379: i/o
+timeout`, 15 restarts, while bp-harbor read Ready). It is a CiliumNetworkPolicy
+with enableDefaultDeny false both ways (Cilium 1.16 and later; slot 01 pins
+1.19.3), which never puts a pod under default deny: where another policy
+isolates the plane, `catalyst` is admitted as before; where none does, nothing
+changes. Same pods (every pod of the plane namespace), same peer (every pod of
+the release namespace: io.kubernetes.pod.namespace is the namespace name, as
+kubernetes.io/metadata.name is; a selector naming it is not narrowed to the
+policy's namespace), no port, no egress rule.
 
-THE FIX (chart-only): emit ONE additive allow-ingress NetworkPolicy PER target
-plane namespace the cutover Jobs dial, opening `<release-namespace> -> <plane>`
-ingress. NetworkPolicies are ADDITIVE under Cilium (every NetworkPolicy +
-CiliumNetworkPolicy selecting an endpoint is unioned), so this opens the path
-WITHOUT editing bp-plane-isolation / bp-mgmt-vcluster (owned separately). The
-cutover Job traffic is a real Pod with a real namespace label, so a vanilla k8s
-NetworkPolicy namespaceSelector matches it (no reserved-identity CNP needed —
-that is only required on the gateway/envoy datapath of #3817/#2940, not for
-pod-to-pod inside the cluster).
-
-`targetNamespaces` defaults to the de-vcluster host plane namespaces
-(gitea/harbor/openbao). A pre-#4325 Sovereign overrides it to `[mgmt]` (the
-single ExternalName mirror namespace). The legacy `mgmtNamespace` value is kept
-for backward compatibility: when set, it is folded into the target set so an
-operator overlay that only flips `mgmtNamespace` still works. A namespace that
-does not exist makes its NetworkPolicy a benign no-op (it selects nothing).
+`targetNamespaces` defaults to gitea/harbor/openbao. A pre-#4325 Sovereign
+overrides it to `[mgmt]`, or sets the legacy `mgmtNamespace`, which is folded
+into the set so a #3821 overlay still works. A namespace that does not exist
+makes its policy a benign no-op (it selects nothing).
 
 No cutover-step labels here (app.kubernetes.io/component / cutover-order /
 cutover-mode) so catalyst-api's step discovery + the contract test's
@@ -62,8 +62,8 @@ network primitives ahead of the step ConfigMaps.
 {{- end }}
 {{- range $ns := $targets }}
 ---
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
 metadata:
   name: {{ include "bp-self-sovereign-cutover.name" $ }}-allow-cutover-to-{{ $ns }}
   namespace: {{ $ns | quote }}
@@ -71,24 +71,24 @@ metadata:
     {{- include "bp-self-sovereign-cutover.labels" $ | nindent 4 }}
 spec:
   {{- /*
-   podSelector {} = all pods in the plane namespace (the same scope the
-   plane's own default-deny policy selects). This policy ONLY adds an
-   ingress allow; it declares no Egress policyType, so it never constrains
-   plane egress.
+   endpointSelector {} = all pods in the plane namespace (the same scope the
+   plane's own default-deny policy selects).
   */}}
-  podSelector: {}
-  policyTypes:
-    - Ingress
+  endpointSelector: {}
+  {{- /*
+   The allow rule only: this policy puts neither direction of the selected
+   pods under default deny, and it has no egress rule.
+  */}}
+  enableDefaultDeny:
+    ingress: false
+    egress: false
   ingress:
     {{- /*
-     Allow ingress from the cutover Job namespace (this chart's release
-     namespace — the `catalyst` ns where catalyst-api stamps the step
-     Jobs). Matches the kubernetes.io/metadata.name label the control
-     plane auto-stamps on every namespace (since K8s 1.21).
+     From the cutover Job namespace (this chart's release namespace — the
+     `catalyst` ns where catalyst-api stamps the step Jobs).
     */}}
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ $.Release.Namespace | quote }}
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: {{ $.Release.Namespace | quote }}
 {{- end }}
 {{- end }}
