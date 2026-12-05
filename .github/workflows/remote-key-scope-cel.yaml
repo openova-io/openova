@@ -20,6 +20,11 @@
 # clusters/_template/infrastructure/base with the same rule and reads the
 # kit, the base Workspaces of the packs and the secret-object register, so
 # a change to any of them runs this workflow too.
+#
+# The job session-pods (ACC-108) evaluates the admission policy
+# access-session-pods of bp-guacamole (platform/guacamole/chart) in the same
+# way, from core/cmd/cert-manager-dynadot-webhook/accesssessionpods: its table
+# of requests on pods, and a mutant per rule.
 name: remote-key-scope-cel
 
 on:
@@ -27,6 +32,8 @@ on:
     paths:
       - 'platform/external-secrets-stores/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
+      - 'platform/guacamole/chart/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
       - 'core/cmd/cert-manager-dynadot-webhook/go.sum'
       - 'clusters/_template/**'
@@ -58,3 +65,23 @@ jobs:
       - name: Render the chart and evaluate the rule
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./remotekeyscope/
+
+  session-pods:
+    name: session-pod rule on the admission CEL evaluator
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/cert-manager-dynadot-webhook/go.mod
+          cache-dependency-path: core/cmd/cert-manager-dynadot-webhook/go.sum
+
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+        with:
+          version: v3.18.4
+
+      - name: Render bp-guacamole and evaluate the session-pod rule
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./accesssessionpods/

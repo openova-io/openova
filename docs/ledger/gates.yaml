@@ -50,12 +50,13 @@ checks:
 - id: ACC-G05
   title: Session fence and admission
   owner: ACC
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Session fence and admission
+  implementation: tests/acceptance/sovereign/internal/suite/check_acc_g05.go
   delivered_by: ACC-108
 - id: ACC-G06
   title: Recording stored, sealed, immutable
