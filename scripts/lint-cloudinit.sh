@@ -205,6 +205,10 @@ fixture_substitutes() {
   # CLD-132: the shared template reads none of these three; only the
   # substitutes file of a pack does.
   printf '      node_external_ip_value = "203.0.113.10"\n      clustermesh_proxy_port = 12379\n      pdns_api_host          = "pdns.openova.io"\n'
+  # CLD-162: the installation values of the huawei pack (the hetzner file
+  # reads none of them), with the neutral values of the shared render test.
+  printf '      cloud_api_domain         = "example-cloud.test"\n      cloud_auth_url           = "https://iam.region-1.example-cloud.test/v3"\n      cloud_region             = "region-1"\n'
+  printf '      cloud_api_insecure_tls   = "true"\n      cloud_installation       = "test-installation"\n      registry_mirror_endpoint = "http://192.0.2.10:5000"\n'
   printf '    })\n'
   # CLD-132: the overlay folder of the pack, named like the substitutes file.
   printf '    provider_overlay_path = "./clusters/_template/providers/%s"\n' "${FUNCNAME[1]#fixture_}"

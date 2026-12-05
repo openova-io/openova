@@ -56,6 +56,8 @@ func huaweiValidBase() Request {
 	}
 	r.Region = "me-east-215"
 	r.ControlPlaneSize = "s7n.large.4"
+	// CLD-162: a Huawei request names its installation (cloudcall_test.go).
+	r.Installation = testInstallation
 	return r
 }
 

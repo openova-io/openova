@@ -58,6 +58,7 @@ func TestCreateDeployment_Huawei_DispatchesToHuaweiAdapter(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"provider":      "huawei",
+		"installation":  "test-installation",
 		"sovereignFQDN": "hcs.example.om",
 		// BYO domain mode — Huawei deployments today provision against
 		// operator-owned domains; pool-mode is the Hetzner-managed
@@ -159,6 +160,7 @@ func TestCreateDeployment_Huawei_EnforcesResourceFloor(t *testing.T) {
 	// for BOTH roles. The handler must floor them up.
 	body, _ := json.Marshal(map[string]any{
 		"provider":               "huawei",
+		"installation":           "test-installation",
 		"sovereignFQDN":          "hcs.example.om",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "hcs",
@@ -223,6 +225,7 @@ func TestCreateDeployment_Huawei_MissingAccessKey_Rejected(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]any{
 		"provider":               "huawei",
+		"installation":           "test-installation",
 		"sovereignFQDN":          "hcs.example.om",
 		"sovereignDomainMode":    "byo",
 		"sovereignSubdomain":     "hcs",

@@ -292,7 +292,11 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	if gerr != nil {
 		cp = nil // runWipePurge reports the missing adapter
 	}
-	creds := deploymentCredentials(cp, providerName, body.Credentials, dep.Request, filepath.Join(h.tofuWorkDir(), id))
+	creds, cerr := deploymentCallCredentials(cp, providerName, body.Credentials, dep.Request, filepath.Join(h.tofuWorkDir(), id))
+	if cerr != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": cerr.Field, "message": cerr.Message})
+		return
+	}
 	if fe := missingCredential(providerName, dep.Request.Installation, creds); fe != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "credentials." + fe.Field, "message": fe.Message + ": not in the body, the record, its variables file or the operator's configuration"})
 		return
@@ -1070,13 +1074,14 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 //  2. the record, dep.Request.Credential: everything until a Pod roll, then
 //     only the keys the profile marks not secret;
 //  3. the variables file the adapter wrote into workdir (#5135,
-//     workdirCredentials);
+//     provisioner.WorkdirCredentials);
 //  4. the operator's configuration (#5193): the files cloud-credential.<provider>.<key>
 //     of --cloud-credentials-dir (CLD-106); one that cannot be read fills nothing.
 //
 // The keys are those of the cloud profile, the server-only keys, and every
-// key of the body or the record. No value is defaulted: the adapter
-// defaults its own region. cp nil (no adapter) skips the variables file.
+// key of the body or the record. No value is defaulted: the settings of the
+// cloud calls, and the region when none is found, are stamped from the
+// installation (deploymentCallCredentials). cp nil (no adapter) skips the variables file.
 func deploymentCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) map[string]string {
 	creds := credentialsOf(body).Raw
 	keys := map[string]bool{}
@@ -1106,7 +1111,7 @@ func deploymentCredentials(cp providers.CloudProvider, name string, body map[str
 	}
 	fill(depReq.Credential)
 	if cp != nil && workdir != "" {
-		file := workdirCredentials(cp, sorted, workdir)
+		file := provisioner.WorkdirCredentials(cp, sorted, workdir)
 		fill(func(k string) string { return file[k] })
 	}
 	operator, _ := provisioner.OperatorCredentials(name)
@@ -1114,39 +1119,16 @@ func deploymentCredentials(cp providers.CloudProvider, name string, body map[str
 	return creds
 }
 
-// workdirCredentials returns the credentials that the adapter of cp wrote
-// into the variables file tofu.auto.tfvars.json of workdir. The adapter's
-// TfVars, run on credentials whose every key holds a marker, names the
-// variable that carries each key; a key no variable carries, or a file that
-// is missing or unreadable, yields nothing.
-func workdirCredentials(cp providers.CloudProvider, keys []string, workdir string) map[string]string {
-	data, err := os.ReadFile(filepath.Join(workdir, "tofu.auto.tfvars.json")) //nolint:gosec // the deployment's own workdir under the tofu root, as before
-	if err != nil {
-		return nil
+// deploymentCallCredentials is deploymentCredentials stamped with the settings
+// of the cloud calls of the deployment's installation, or the error that says
+// why it has none (provisioner.StampRecordCloudCall, CLD-162); a body that
+// names a setting is refused and nothing is resolved.
+func deploymentCallCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) (map[string]string, *providers.FieldError) {
+	if fe := provisioner.RefuseCloudCallKeys(body); fe != nil {
+		return nil, fe
 	}
-	var file map[string]any
-	if json.Unmarshal(data, &file) != nil {
-		return nil
-	}
-	const marker = "\x00credential:"
-	marked := make(map[string]string, len(keys))
-	for _, k := range keys {
-		marked[k] = marker + k
-	}
-	vars, err := cp.TfVars(providers.ProvisionSpec{Creds: providers.ProviderCreds{Raw: marked}}, nil)
-	if err != nil {
-		return nil
-	}
-	out := map[string]string{}
-	for v, val := range vars {
-		s, _ := val.(string)
-		if k, ok := strings.CutPrefix(s, marker); ok {
-			if fv, _ := file[v].(string); strings.TrimSpace(fv) != "" {
-				out[k] = strings.TrimSpace(fv)
-			}
-		}
-	}
-	return out
+	creds := deploymentCredentials(cp, name, body, depReq, workdir)
+	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
 }
 
 // missingCredential returns the first credential field that the cloud

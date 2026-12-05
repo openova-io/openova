@@ -21,7 +21,7 @@
     {"name": "k3s_version", "type": "string", "required": false, "sensitive": false, "default": null},
     {"name": "default_storage_class", "type": "string", "required": true, "sensitive": false, "default": null},
     {"name": "variables", "type": "map(string)", "required": true, "sensitive": false, "default": null},
-    {"name": "provider_api_cidrs", "type": "list(string)", "required": false, "sensitive": false, "default": null},
+    {"name": "provider_api_cidrs", "type": "list(string)", "required": false, "sensitive": false, "default": []},
     {"name": "ssh_allowed_cidrs", "type": "list(string)", "required": false, "sensitive": false, "default": []},
     {"name": "bcp_topology", "type": "string", "required": false, "sensitive": false, "default": "single-region"},
     {"name": "cluster_mesh_name", "type": "string", "required": false, "sensitive": false, "default": ""},
