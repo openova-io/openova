@@ -86,8 +86,9 @@ spec:
 # adoption Workspaces get their cloud auth from the Composition's
 # spec.forProvider.env (HW_* and HCLOUD_TOKEN from flux-system/cloud-credentials,
 # platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml).
-# The credential of the namespaced Workspaces joins the ClusterProviderConfig
-# cloud as a mounted file in SEC-229.
+# No cloud credential joins the ClusterProviderConfig cloud: a credentials
+# entry there is read for every Workspace of it, the state canary included;
+# the first unit module that calls the cloud brings its own (CLD-174).
 #
 # CLD-171: the state protection of contract C6. TF_ENCRYPTION is set here once,
 # so no Workspace can opt out: every state and plan the pod writes is encrypted

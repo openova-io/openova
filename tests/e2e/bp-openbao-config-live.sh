@@ -57,6 +57,8 @@
 #       at openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1, and is
 #       refused a neighbouring name of catalyst-infra, its listing, the
 #       inputs' metadata delete and the same name in another namespace;
+#       (SEC-229) writes velero/velero-objectstorage-credentials/e1 of
+#       handoverReaders and is refused velero/other/e1;
 #       reads the hand-over archive and
 #       cannot rewrite it; is refused every other catalyst/ value, the
 #       mothership cloud path, sso/, the metadata listing, the inputs'
@@ -533,6 +535,12 @@ for p in other/e1 sovereign-base-secret-inputs-x/e1; do "${CURL[@]}" "${RT[@]}" 
   && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$BAO_ADDR/v1/secret/data/openova/apps/catalyst/sovereign-base-secret-inputs/e1")" = 403 ] \
   && pass "L10 sovereign-ops is refused a neighbouring name of catalyst-infra (other, sovereign-base-secret-inputs-x), the listing, the inputs' metadata delete and the same name in another namespace" \
   || fail "L10 sovereign-ops reached beyond the hand-over inputs of catalyst-infra"
+# SEC-229: a reader path of handoverReaders, and no other name of its namespace.
+VE="$BAO_ADDR/v1/secret/data/openova/apps/velero"
+[ "$(code "${O[@]}" -X POST -d '{"data":{"password":"one"}}' "$VE/velero-objectstorage-credentials/e1")" = 200 ] \
+  && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$VE/other/e1")" = 403 ] \
+  && pass "L10 sovereign-ops writes the reader path velero/velero-objectstorage-credentials/e1 of handoverReaders and is refused velero/other/e1" \
+  || fail "L10 sovereign-ops could not write velero/velero-objectstorage-credentials/e1, or wrote velero/other/e1"
 for p in catalyst/tofu-phase0-archive catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
 has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR")" = 403 ] \
   && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
