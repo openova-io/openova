@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T11:30:04Z` |
+| Last refreshed | `2026-12-05T11:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,9 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9355](https://github.com/openova-io/openova/issues/9355) | ACC-105 OpenBao roles for the access plane | Other |
-| [#9360](https://github.com/openova-io/openova/issues/9360) | FND-193 Remove the chart bp-syft-grype, its slot and its pins | Other |
-| [#9368](https://github.com/openova-io/openova/issues/9368) | CMP-088 Scanner to the current line | Other |
 | [#9370](https://github.com/openova-io/openova/issues/9370) | NET-227 Narrow the kinds | Other |
 | [#9372](https://github.com/openova-io/openova/issues/9372) | AIP-275 The meter refuses a stopped Organization | Other |
 | [#9374](https://github.com/openova-io/openova/issues/9374) | CTL-801 Git copy: each region's Git server has its own database, and the writer  | Other |
@@ -300,6 +297,9 @@ flowchart LR
 | [#9744](https://github.com/openova-io/openova/issues/9744) | ACC-108 Admission and the session fence | Other |
 | [#9747](https://github.com/openova-io/openova/issues/9747) | CMP-082 Decisions screen and the request dialogs | Other |
 | [#9749](https://github.com/openova-io/openova/issues/9749) | CTL-204 Console certificate as a step of the organization-controller | Other |
+| [#9755](https://github.com/openova-io/openova/issues/9755) | BSS-111 Decisions are recorded with an identifier and a sequence, and can be pub | Other |
+| [#9756](https://github.com/openova-io/openova/issues/9756) | CLD-143 One Velero chart | Other |
+| [#9757](https://github.com/openova-io/openova/issues/9757) | NET-165 Allow rules and enforcement, ring 4 (kernel) | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:12 | [#9751](https://github.com/openova-io/openova/pull/9751) | #9747 | feat(console): the Decisions screen of the posture hub and t |
 | 2026-12-05T10:51 | [#9750](https://github.com/openova-io/openova/pull/9750) | #9749 | refactor(tls): the console certificate of an Organization is |
 | 2026-12-05T10:10 | [#9748](https://github.com/openova-io/openova/pull/9748) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T00:05 | [#9711](https://github.com/openova-io/openova/pull/9711) | fix(local-pack): the self-test knows the two OpenTofu files  |  |
 | 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
-| 2026-12-05T01:27 | [#9706](https://github.com/openova-io/openova/pull/9706) | #9698 | feat(commerce): the billing engine publishes its offer throu |
 
 ---
 
