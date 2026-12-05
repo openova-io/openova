@@ -8739,6 +8739,7 @@ packages:
   - clusters/_template/providers/huawei/kit-profiles/cce-standard-vpc/kustomization.yaml
   - infra/providers/huawei/pack.yaml
   - platform/self-sovereign-cutover/chart/values.yaml
+  - platform/self-sovereign-cutover/chart/tests/step6490-secondary-gitea-mirror.sh
   - scripts/expected-bootstrap-deps.yaml
   - scripts/secret-guard-baselines/check-no-plain-secret-manifests.txt
   - scripts/upstream-literals-baseline.txt
