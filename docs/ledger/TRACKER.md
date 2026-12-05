@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T18:15:05Z` |
+| Last refreshed | `2026-12-05T18:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-05T12:25 | [#9762](https://github.com/openova-io/openova/pull/9762) | #7087 | docs(ledger): plan update |
 | 2026-12-05T12:04 | [#9760](https://github.com/openova-io/openova/pull/9760) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:55 | [#9759](https://github.com/openova-io/openova/pull/9759) | #7087 | docs(ledger): plan update |
+| 2026-12-05T18:24 | [#9758](https://github.com/openova-io/openova/pull/9758) | #9733 | fix(helm): a second build of a chart's dependencies in the s |
 | 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:12 | [#9751](https://github.com/openova-io/openova/pull/9751) | #9747 | feat(console): the Decisions screen of the posture hub and t |
 | 2026-12-05T10:51 | [#9750](https://github.com/openova-io/openova/pull/9750) | #9749 | refactor(tls): the console certificate of an Organization is |
@@ -324,6 +325,7 @@ flowchart LR
 | 2026-12-05T09:25 | [#9737](https://github.com/openova-io/openova/pull/9737) | #9706 | fix(chargeback): the five database tests that fail on main a |
 | 2026-12-05T02:41 | [#9736](https://github.com/openova-io/openova/pull/9736) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:22 | [#9734](https://github.com/openova-io/openova/pull/9734) | #7087 | docs(ledger): plan update |
+| 2026-12-05T18:29 | [#9733](https://github.com/openova-io/openova/pull/9733) | #9729 | fix(openbao): the hand-over identity may write the cloud val |
 | 2026-12-05T02:33 | [#9732](https://github.com/openova-io/openova/pull/9732) | #4765 | fix(falco): runtime sensor 0.45.2 from the upstream chart 9. |
 | 2026-12-05T02:11 | [#9731](https://github.com/openova-io/openova/pull/9731) | #9705 | fix(release): a promotion requires the attestation, and the  |
 | 2026-12-05T02:14 | [#9730](https://github.com/openova-io/openova/pull/9730) | #9715 | fix(network-policies): namespace model-serving runs under de |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:15 | [#9720](https://github.com/openova-io/openova/pull/9720) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:33 | [#9719](https://github.com/openova-io/openova/pull/9719) | #9708 | fix(scripts): migrate a live Sovereign region to the overlay |
-| 2026-12-04T23:53 | [#9716](https://github.com/openova-io/openova/pull/9716) | #7087 | docs(ledger): plan update |
-| 2026-12-04T23:28 | [#9714](https://github.com/openova-io/openova/pull/9714) | #7087 | docs(ledger): plan update |
 
 ---
 
