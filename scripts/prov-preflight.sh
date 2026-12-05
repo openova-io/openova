@@ -10,9 +10,13 @@
 # Requires: COOK (catalyst_session cookie) OR BEARER (owner RS256 JWT) for the
 # deployments check, + HW_TFVARS (path to tofu.auto.tfvars.json with Huawei
 # AK/SK and harbor_robot_token — check 7 walks every Phase-1 image through the
-# mothership proxy with it, #6778).
+# mothership proxy with it, #6778). Check 3 calls the cloud at
+# <service>.<regions[0].cloud_region>.<cloud_api_domain> of that document
+# (scripts/cloud-api-inputs.sh): a document without both is refused, before the
+# wipe too, and there is no default.
 # PREFLIGHT_BEFORE_WIPE=1 runs only the checks that need no wiped state, before the wipe of the env a flight
-# replaces (scripts/sovereign-lifecycle.sh preflight): checks 2 and 3 are skipped; the fire runs every check.
+# replaces (scripts/sovereign-lifecycle.sh preflight): checks 2 and 3 are skipped (check 3 still refuses a HW_TFVARS
+# without the cloud API domain and region); the fire runs every check.
 # PREFLIGHT_PRODUCT_ROOT (default: this tree) is the tree of the product a fire installs; check 7 builds its image
 # list from it (--root of scripts/check-mothership-proxy-image-path.sh), so a flight walks the candidate's images.
 #
@@ -29,6 +33,7 @@ QATEST="${3:-false}"; FIRECUT="${4:-true}"
 CONSOLE="https://console.openova.io/sovereign/api/v1"
 BASTION_EIP="212.72.24.20"
 fail=0; pass(){ echo "  ✅ $1"; }; bad(){ echo "  ❌ $1"; fail=1; }
+. "$(dirname "$0")/cloud-api-inputs.sh"
 
 echo "═══ PROV PRE-FLIGHT for ${FQDN} ═══"
 
@@ -65,14 +70,18 @@ dfires=$(printf '%s' "$dlist" | python3 "$(dirname "$0")/preflight-domain-fires.
 #    ELB (their binding is to the ELB, status=ELB) — a port_id-only heuristic
 #    flags a healthy prov's front-door EIPs as orphans and invites deleting the
 #    live gateway (near-miss on hw250, 2026-07-13). Only status=DOWN counts.
-if [ "${PREFLIGHT_BEFORE_WIPE:-0}" = 1 ]; then echo "  ⏭ 3. skipped before the wipe: the cloud's headroom and foreign nodes need the wiped state; the fire's pre-flight measures them"
+#    The cloud API domain and region of HW_TFVARS are read first, in both modes:
+#    a flight refuses a document without them before it wipes anything.
+if [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ] && ! cloud_api_inputs "$HW_TFVARS"; then
+  bad "3. ${CLOUD_API_REFUSAL}: the cloud's headroom and the foreign-Sovereign ground truth cannot be measured"
+elif [ "${PREFLIGHT_BEFORE_WIPE:-0}" = 1 ]; then echo "  ⏭ 3. skipped before the wipe: the cloud's headroom and foreign nodes need the wiped state; the fire's pre-flight measures them"
 elif [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ]; then
-  orph=$(python3 - "$HW_TFVARS" "$BASTION_EIP" <<'PY' 2>/dev/null
+  orph=$(python3 - "$HW_TFVARS" "$BASTION_EIP" "vpc.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
 import sys,json,hashlib,hmac,datetime,urllib.request,ssl
-t=json.load(open(sys.argv[1])); bastion=sys.argv[2]
+t=json.load(open(sys.argv[1])); bastion=sys.argv[2]; host=sys.argv[3]
 ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
-proj=t.get('huawei_project_id') or t.get('project_id'); region=t.get('huawei_region') or 'me-east-215'
-host=f"vpc.{region}.kom4dc.nationalcloud.om"; uri=f"/v1/{proj}/publicips"
+proj=t.get('huawei_project_id') or t.get('project_id')
+uri=f"/v1/{proj}/publicips"
 now=datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ'); ch=f"host:{host}\nx-sdk-date:{now}\n"; sh="host;x-sdk-date"
 cr=f"GET\n{uri}/\n\n{ch}\n{sh}\n"+hashlib.sha256(b'').hexdigest(); sts=f"SDK-HMAC-SHA256\n{now}\n"+hashlib.sha256(cr.encode()).hexdigest()
 sig=hmac.new(sk.encode(),sts.encode(),hashlib.sha256).hexdigest()
@@ -81,7 +90,7 @@ req=urllib.request.Request(f"https://{host}{uri}",headers={"X-Sdk-Date":now,"Aut
 eips=json.load(urllib.request.urlopen(req,timeout=20,context=ctx)).get("publicips",[])
 orphaned=len([e for e in eips if e.get("public_ip_address")!=bastion and not e.get("port_id") and e.get("status")=="DOWN"])
 # 3f (#5126): ANY non-bastion EIP still allocated in the project means the
-# prior env's EIPs have NOT fully released to the shared kom4dc pool. Firing
+# prior env's EIPs have NOT fully released to the cloud's shared pool. Firing
 # now risks VPC.0532 'EIP pool sold out' on tofu apply (hw257 Phase-0 death,
 # 2026-07-15): check 3's orphan-only count passed clean while hw256's
 # releasing EIPs starved the pool. Emit both counts so the caller sees the
@@ -96,7 +105,7 @@ PY
 
   # 3g (#5126, ONE LEVEL DEEPER — hw267 death 2026-07-17): check-3f measures our
   #     PROJECT's EIP COUNT (nonbastion=0 right after a wipe), but a released EIP
-  #     does NOT instantly RETURN to the allocatable kom4dc REGIONAL pool. hw266
+  #     does NOT instantly RETURN to the allocatable REGIONAL pool. hw266
   #     wiped 14:14Z, fire 14:17Z (3-min gap) → 3f green, yet tofu-apply died
   #     `VPC.0532 EIP pool sold out` allocating cp/elb EIPs. Same bug-class as the
   #     hw257 death that ADDED 3f, one layer down: project-count clean while the
@@ -126,7 +135,7 @@ else:
 ')
   read -r mins_since wipe_at <<<"${cdiag:-999 none}"
   if [ "${mins_since:-999}" -lt "$cool" ] 2>/dev/null; then
-    bad "3g. last wiped/failed env finished ${mins_since}min ago (${wipe_at}) < ${cool}min cooldown — released EIPs may not have RETURNED to the kom4dc regional pool; firing risks VPC.0532 (hw267 died this way 2026-07-17). Wait ~$((cool - mins_since))min more, then re-run."
+    bad "3g. last wiped/failed env finished ${mins_since}min ago (${wipe_at}) < ${cool}min cooldown — released EIPs may not have RETURNED to the cloud's regional pool; firing risks VPC.0532 (hw267 died this way 2026-07-17). Wait ~$((cool - mins_since))min more, then re-run."
   else
     pass "3g. wipe→fire EIP-pool cooldown OK (last wiped/failed ${mins_since}min ago >= ${cool}min — regional pool replenished)"
   fi
@@ -139,13 +148,13 @@ else:
   #     Huawei ECS in the target project and FAIL if ANY node's name prefix is NOT this
   #     FQDN and NOT bastion-*. A foreign live Sovereign in the project = DO NOT FIRE.
   stem=$(printf '%s' "$FQDN" | tr '.' '-')
-  foreign=$(python3 - "$HW_TFVARS" "$stem" "${PREFLIGHT_PROTECTED:-}" <<'PY' 2>/dev/null
+  foreign=$(python3 - "$HW_TFVARS" "$stem" "${PREFLIGHT_PROTECTED:-}" "ecs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
 import sys,json,hashlib,hmac,datetime,urllib.request,ssl
-t=json.load(open(sys.argv[1])); stem=sys.argv[2]
+t=json.load(open(sys.argv[1])); stem=sys.argv[2]; host=sys.argv[4]
 prot=[p.strip() for p in sys.argv[3].split(",") if p.strip()]
 ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
-proj=t.get('huawei_project_id') or t.get('project_id'); region=t.get('huawei_region') or 'me-east-215'
-host=f"ecs.{region}.kom4dc.nationalcloud.om"; uri=f"/v1/{proj}/cloudservers/detail"
+proj=t.get('huawei_project_id') or t.get('project_id')
+uri=f"/v1/{proj}/cloudservers/detail"
 now=datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ'); ch=f"host:{host}\nx-sdk-date:{now}\n"; sh="host;x-sdk-date"
 cr=f"GET\n{uri}/\n\n{ch}\n{sh}\n"+hashlib.sha256(b'').hexdigest(); sts=f"SDK-HMAC-SHA256\n{now}\n"+hashlib.sha256(cr.encode()).hexdigest()
 sig=hmac.new(sk.encode(),sts.encode(),hashlib.sha256).hexdigest()
@@ -162,14 +171,14 @@ PY
   else bad "3b. FOREIGN live ECS in target project (a live Sovereign shares it — firing WILL risk #4614 VPC-reclaim): $(printf '%s' "$foreign" | tr '\n' ' ' | cut -c1-160)"; fi
 
   # 3c. VPC headroom (the ACTUAL #4614 reclaim trigger): a 2-region prov
-  #     consumes 2 VPCs; kom4dc quota is 5. Require >=2 free so tofu-init
+  #     consumes 2 VPCs; the cloud's quota is 5. Require >=2 free so tofu-init
   #     never quota-reclaims a live VPC. Override quota via PREFLIGHT_VPC_QUOTA.
-  vused=$(python3 - "$HW_TFVARS" <<'PY' 2>/dev/null
+  vused=$(python3 - "$HW_TFVARS" "vpc.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
 import sys,json,hashlib,hmac,datetime,urllib.request,ssl
-t=json.load(open(sys.argv[1]))
+t=json.load(open(sys.argv[1])); host=sys.argv[2]
 ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
-proj=t.get('huawei_project_id') or t.get('project_id'); region=t.get('huawei_region') or 'me-east-215'
-host=f"vpc.{region}.kom4dc.nationalcloud.om"; uri=f"/v1/{proj}/vpcs"
+proj=t.get('huawei_project_id') or t.get('project_id')
+uri=f"/v1/{proj}/vpcs"
 now=datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%SZ'); ch=f"host:{host}\nx-sdk-date:{now}\n"; sh="host;x-sdk-date"
 cr=f"GET\n{uri}/\n\n{ch}\n{sh}\n"+hashlib.sha256(b'').hexdigest(); sts=f"SDK-HMAC-SHA256\n{now}\n"+hashlib.sha256(cr.encode()).hexdigest()
 sig=hmac.new(sk.encode(),sts.encode(),hashlib.sha256).hexdigest()
@@ -182,19 +191,18 @@ PY
   if [ -n "${vused:-}" ] && [ "$vused" -le $((vq-2)) ] 2>/dev/null; then pass "3c. VPC headroom: ${vused}/${vq} used (>=2 free for a 2-region fire)"
   else bad "3c. VPC headroom insufficient: used=${vused:-unknown}/${vq} — need >=2 free (wipe stale envs + wait ~15min release lag; NEVER reclaim live VPCs)"; fi
 
-  # 3d. EVS volume headroom (#5028 fire-side gate): kom4dc caps 400 EVS volumes
+  # 3d. EVS volume headroom (#5028 fire-side gate): the cloud caps 400 EVS volumes
   #     project-wide; a fresh 2-region prov dynamically provisions ~70-100 CSI
   #     pvc-* volumes on top of its IaC disks. hw244 wedged mid-convergence at
   #     332/400 (HTTP 413 VolumeLimitExceeded, keycloak CrashLoop, 8 PVCs
   #     Pending). Wipe-side legs landed (#4678 drain, #5029 backstop); this is
   #     the refuse-to-fire half: require PREFLIGHT_EVS_HEADROOM (default 120)
   #     free of PREFLIGHT_EVS_QUOTA (default 400).
-  eused=$(python3 - "$HW_TFVARS" <<'PY' 2>/dev/null
+  eused=$(python3 - "$HW_TFVARS" "evs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
 import sys,json,hashlib,hmac,datetime,urllib.request,ssl
-t=json.load(open(sys.argv[1]))
+t=json.load(open(sys.argv[1])); host=sys.argv[2]
 ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
-proj=t.get('huawei_project_id') or t.get('project_id'); region=t.get('huawei_region') or 'me-east-215'
-host=f"evs.{region}.kom4dc.nationalcloud.om"
+proj=t.get('huawei_project_id') or t.get('project_id')
 total=0; marker=""
 for _ in range(10):
     uri=f"/v2/{proj}/cloudvolumes"; q=f"?limit=500{('&marker='+marker) if marker else ''}"
@@ -216,7 +224,7 @@ PY
   if [ -n "${eused:-}" ] && [ "$eused" -le $((eq-eh)) ] 2>/dev/null; then pass "3d. EVS headroom: ${eused}/${eq} volumes used (>=${eh} free for the fresh prov's CSI volumes)"
   else bad "3d. EVS headroom insufficient: used=${eused:-unknown}/${eq}, need >=${eh} free — wipe stale envs (drain #4678 + backstop #5029 reclaim their volumes) BEFORE firing (#5028 hw244 413-wedge)"; fi
 
-  # 3e. OBS bucket-quota headroom (#5078 fire-side gate): kom4dc caps 100 OBS
+  # 3e. OBS bucket-quota headroom (#5078 fire-side gate): the cloud caps 100 OBS
   #     buckets project-wide; every fire creates 1 (the Velero archive bucket)
   #     and tofu-destroy deliberately leaves it (no force_destroy — it holds
   #     the backup archive) → every wiped env orphans a bucket until the
@@ -227,21 +235,20 @@ PY
   #     EVS/VPC/ECS checks use — it takes S3-style OBS SigV2 auth
   #     (`Authorization: OBS <ak>:<base64(hmac-sha1(sk, StringToSign))>`;
   #     idiom shared with scripts/reclaim-obs-orphans.sh). The endpoint
-  #     (obs.<region>.kom4dc.nationalcloud.om, private CA) is private HCS —
+  #     (obs.<region>.<cloud API domain>, private CA) is private HCS —
   #     resolvable from the mothership, NOT from dev sandboxes — so
   #     unreachability only WARNS (⚠ SKIPPED): the gate fails solely on a
   #     positive over-quota observation or an authenticated error reply.
-  oused=$(python3 - "$HW_TFVARS" <<'PY' 2>/dev/null
+  oused=$(python3 - "$HW_TFVARS" "obs.${CLOUD_REGION}.${CLOUD_API_DOMAIN}" <<'PY' 2>/dev/null
 import sys,json,os,base64,hmac,hashlib,ssl,socket,urllib.request,urllib.error
 from email.utils import formatdate
 t=json.load(open(sys.argv[1]))
 ak=t.get('huawei_access_key') or t.get('access_key') or t.get('huawei_ak'); sk=t.get('huawei_secret_key') or t.get('secret_key') or t.get('huawei_sk')
-region=t.get('huawei_region') or 'me-east-215'
+host=sys.argv[2]
 stub=os.environ.get("OBS_STUB_FILE")  # test hook (#5078): canned ListAllMyBuckets XML, no network
 if stub:
     body=open(stub,'rb').read()
 else:
-    host=f"obs.{region}.kom4dc.nationalcloud.om"
     date=formatdate(usegmt=True)
     sts=f"GET\n\n\n{date}\n/"
     sig=base64.b64encode(hmac.new(sk.encode(),sts.encode(),hashlib.sha1).digest()).decode()

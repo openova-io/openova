@@ -15,6 +15,16 @@
 # HCS custom per-service endpoints + insecure TLS that the native
 # provider-huaweicloud cannot be trusted to handle (ADR-0011 §Decision).
 #
+# The installation's cloud API is an input, never a literal of this file:
+# each endpoint is <service>.<region>.<domain>, with the domain the value
+# cloudApi.domain and the region of a claim that names none the value
+# cloudApi.region (slot 14 gives both from the Sovereign's variables
+# CLOUD_API_DOMAIN and CLOUD_REGION). Neither has a default. A value that is
+# not a DNS name refuses the render with a sentence that names it. A value
+# that is absent or empty renders a module whose `cloud` variable refuses
+# the adoption of a huawei resource with a sentence that names it; a
+# hetzner adoption reads neither value.
+#
 # OBSERVE→MANAGE: spec.parameters.manage=false (default) keeps
 # managementPolicies:[Observe]. Flipping it to true promotes the
 # Workspace to [Observe,Create,Update,Delete] (full-manage) — a
@@ -54,6 +64,21 @@ spec:
         resources:
 {{- include "bp-crossplane-claims.cloudadoption-resources" . | replace "\n" "\n      " }}
 {{- define "bp-crossplane-claims.cloudadoption-resources" }}
+{{- $api := .Values.cloudApi | default dict }}
+{{- if not (kindIs "map" $api) }}
+{{- fail (printf "cloudApi must be a map with the keys domain and region, the cloud API of the installation; it is %q" (toString $api)) }}
+{{- end }}
+{{- $domain := toString ($api.domain | default "") }}
+{{- $region := toString ($api.region | default "") }}
+{{- if and $domain (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+$" $domain)) }}
+{{- fail (printf "cloudApi.domain %q (the Sovereign's variable CLOUD_API_DOMAIN) is not a domain name: two or more labels of lowercase letters, digits and inner hyphens, joined by dots" $domain) }}
+{{- end }}
+{{- if and $region (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$" $region)) }}
+{{- fail (printf "cloudApi.region %q (the Sovereign's variable CLOUD_REGION) is not a cloud region name: lowercase letters, digits and inner hyphens" $region) }}
+{{- end }}
+{{- $missing := list }}
+{{- if not $domain }}{{ $missing = append $missing "cloudApi.domain (the Sovereign's variable CLOUD_API_DOMAIN, the API domain of the installation)" }}{{ end }}
+{{- if not $region }}{{ $missing = append $missing "cloudApi.region (the Sovereign's variable CLOUD_REGION, the cloud region of the installation)" }}{{ end }}
     - name: adoption-workspace
       base:
         apiVersion: opentofu.upbound.io/v1beta1
@@ -150,12 +175,22 @@ spec:
               # with more than one argument ("Invalid single-argument block
               # definition"). The var blocks that carry BOTH `type` and
               # `default` must be multi-line. Single-arg blocks stay inline.
+              {{- if $missing }}
+              variable "cloud" {
+                type = string
+                validation {
+                  condition     = var.cloud != "huawei"
+                  error_message = "The adoption of a huawei resource is refused: the chart bp-crossplane-claims was given no {{ join " and no " $missing }}. There is no default."
+                }
+              }
+              {{- else }}
               variable "cloud"         { type = string }
+              {{- end }}
               variable "resource_kind" { type = string }
               variable "resource_id"   { type = string }
               variable "huawei_region" {
                 type    = string
-                default = "me-east-215"
+                default = "{{ $region }}"
               }
               variable "huawei_access_key" {
                 type    = string
@@ -195,8 +230,9 @@ spec:
               # literal region string, so we coalesce it locally.
               # #5270: the endpoint HOSTS use local.hw_api_region — the REAL
               # HCS region — never local.hw_region (the claim's region, which
-              # on a kom4dc 2-VPC mimic is the pseudo-region me-east-215-a /
-              # -b with NO API DNS; see the locals block). `region` keeps the
+              # on an installation that mimics two regions with two networks
+              # is the pseudo-region <region>-a / -b with NO API DNS; see the
+              # locals block). `region` keeps the
               # claim's value: the endpoints map covers every service this
               # module dials, so no host is ever derived from `region`.
               provider "huaweicloud" {
@@ -206,10 +242,10 @@ spec:
                 project_id = var.huawei_project_id != "" ? var.huawei_project_id : null
                 insecure   = tobool(var.huawei_insecure)
                 endpoints = {
-                  iam = "https://iam.${local.hw_api_region}.kom4dc.nationalcloud.om"
-                  ecs = "https://ecs.${local.hw_api_region}.kom4dc.nationalcloud.om"
-                  vpc = "https://vpc.${local.hw_api_region}.kom4dc.nationalcloud.om"
-                  elb = "https://elb.${local.hw_api_region}.kom4dc.nationalcloud.om"
+                  iam = "https://iam.${local.hw_api_region}.{{ $domain }}"
+                  ecs = "https://ecs.${local.hw_api_region}.{{ $domain }}"
+                  vpc = "https://vpc.${local.hw_api_region}.{{ $domain }}"
+                  elb = "https://elb.${local.hw_api_region}.{{ $domain }}"
                 }
               }
 
@@ -252,23 +288,24 @@ spec:
               locals {
                 # The HCS per-service endpoints need the literal region
                 # string; var.huawei_region is patched from the claim's
-                # spec.parameters.region (or its me-east-215 default). The
+                # spec.parameters.region (or its default, the chart's cloud
+                # region). The
                 # HW_REGION_NAME env covers the provider's own region arg
                 # for the var-empty path, but endpoints are string-built so
                 # they always use this local.
-                hw_region = var.huawei_region != "" ? var.huawei_region : "me-east-215"
-                # #5270: kom4dc single-region 2-VPC mimic — the claim carries
-                # the PSEUDO-region (me-east-215-a / -b), correct for
+                hw_region = var.huawei_region != "" ? var.huawei_region : "{{ $region }}"
+                # #5270: on a single-region installation that mimics two
+                # regions with two networks, the claim carries the
+                # PSEUDO-region (<region>-a / -b), correct for
                 # placement/labels/region-affinity, but HCS publishes API DNS
-                # ONLY for the real region: ecs.me-east-215.kom4dc.
-                # nationalcloud.om resolves (212.72.2.97) while the -a/-b
-                # hosts are NXDOMAIN (live-proven hw278: 16/24 adoptions
-                # never Observed, UAT rows 206/207/239). Map mimic -> real
-                # for the ENDPOINT host only: strip a trailing -a/-b when it
-                # follows a digit-ending base (the mimic shape
+                # ONLY for the real region: ecs.<region>.<domain> resolves
+                # while the -a/-b hosts are NXDOMAIN (live-proven hw278:
+                # 16/24 adoptions never Observed, UAT rows 206/207/239). Map
+                # mimic -> real for the ENDPOINT host only: strip a trailing
+                # -a/-b when it follows a digit-ending base (the mimic shape
                 # "<real-region>-a|b"). Every real HCS/Huawei region id ends
-                # in a digit (me-east-215, ae-ad-1), so a real region never
-                # matches and passes through unchanged.
+                # in a digit, so a real region never matches and passes
+                # through unchanged.
                 hw_api_region = try(regex("^(.+\\d)-[ab]$", local.hw_region)[0], local.hw_region)
                 observed_id = coalesce(
                   try(data.huaweicloud_elb_loadbalancers.hw[0].loadbalancers[0].id, ""),

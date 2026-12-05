@@ -90,7 +90,9 @@ spec:
                     region:
                       type: string
                       description: |
-                        Cloud region/location code. Huawei: me-east-215.
+                        Cloud region/location code. Huawei: the cloud region
+                        of the installation; empty: the chart value
+                        cloudApi.region.
                         Hetzner: fsn1/nbg1/hel1/ash/hil.
                     sovereignFQDN:
                       type: string

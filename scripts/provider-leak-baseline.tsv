@@ -34,7 +34,7 @@ platform/cnpg-pair/chart/templates/continuum.yaml	1
 platform/cnpg-pair/chart/templates/failover-readiness.yaml	1
 platform/cnpg-pair/chart/templates/primary-cluster.yaml	1
 platform/cnpg/chart/templates/webhook-cert-bootstrap.yaml	1
-platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml	54
+platform/crossplane-claims/chart/templates/compositions/cloudadoption.yaml	53
 platform/crossplane-claims/chart/templates/xrds/cloudadoption.yaml	10
 platform/crossplane/blueprint.yaml	1
 platform/dragonfly/chart/Chart.yaml	1
@@ -267,9 +267,9 @@ scripts/expected-bootstrap-deps.yaml	5
 scripts/hw01-recover-secondary-kubeconfig.sh	1
 scripts/lint-cloudinit.sh	32
 scripts/operator-recover-sovereign.sh	20
-scripts/prov-preflight.sh	29
-scripts/reclaim-obs-orphans.sh	18
-scripts/region-kill-drill.sh	11
+scripts/prov-preflight.sh	24
+scripts/reclaim-obs-orphans.sh	16
+scripts/region-kill-drill.sh	10
 scripts/sovereign-lifecycle.sh	1
 scripts/sovereign-wipe-preflight.sh	6
 scripts/uat-3375-topology-probe.mjs	3

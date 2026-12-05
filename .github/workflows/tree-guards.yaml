@@ -402,6 +402,9 @@ jobs:
       - name: 'prov-preflight | Item 4b judges the parent against the ref the fire installs (stand-in kubectl and git)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/tests/test-prov-preflight-ref.sh
+      - name: 'cloud-api-inputs | The scripts that call the cloud take its API domain and region from the variables document, with no default (stand-in python3)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: sh scripts/tests/test-cloud-api-inputs.sh
       - name: 'crossplane-runtime-probes | Self-test of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: python3 scripts/check-crossplane-runtime-probes.py --self-test
