@@ -1,0 +1,18 @@
+# The cloud values of this pack that a reader of the Sovereign reads from the
+# secrets store after the hand-over (SEC-229). Its one reader is the ownership
+# step of the hand-over (story SOV-420): it takes each `input` (a variable of
+# this pack's bootstrap module, ../variables.tf, marked sensitive, and so a
+# key of the hand-over's secret inputs) and writes its value, as the hand-over
+# identity sovereign-ops, at openova/apps/<reader>/e1 of the store of every
+# region, for each reader path of `readers`. A reader path is
+# <reader namespace>/<value name>; each is one of handoverReaders of bp-openbao
+# (platform/openbao/chart/values.yaml), the only paths sovereign-ops may
+# write there. The object storage of this cloud signs with the account's
+# access key pair (../main.tf), so the backup tool's pair is that pair. The
+# key names of this cloud live here and nowhere in a shared file.
+# platform/openbao/chart/tests/config-desired-render.sh checks the map.
+values:
+  - input: huawei_access_key
+    readers: [velero/velero-objectstorage-credentials]
+  - input: huawei_secret_key
+    readers: [velero/s3-secret-key]

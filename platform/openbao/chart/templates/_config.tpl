@@ -401,7 +401,9 @@ of sso-configure, which maps to policy sovereign-admin. SEC-197: the hand-over
 inputs that External Secrets reads into Secret
 catalyst-infra/sovereign-base-secret-inputs, below that one name of the
 namespace's apps prefix and no other
-(clusters/_template/infrastructure/base/sovereign-base-secret-inputs.yaml). */ -}}
+(clusters/_template/infrastructure/base/sovereign-base-secret-inputs.yaml).
+SEC-229: each reader path of handoverReaders, and with peers the identity
+token openbao-peer-sovereign-ops, which the peers accept for the same paths. */ -}}
 {{- define "openbao.policy.sovereign-ops" -}}
 path "{{ .kv }}/data/catalyst/tofu/*" {
   capabilities = ["create", "update", "read"]
@@ -412,6 +414,12 @@ path "{{ .kv }}/data/catalyst/cloud/*" {
 path "{{ .kv }}/data/{{ .apps }}/catalyst-infra/sovereign-base-secret-inputs/*" {
   capabilities = ["create", "update", "read"]
 }
+{{ include "openbao.policy.handover-readers" . -}}
+{{- if and .peers .handoverReaders -}}
+path "identity/oidc/token/openbao-peer-sovereign-ops" {
+  capabilities = ["read"]
+}
+{{ end -}}
 path "{{ .kv }}/data/catalyst/tofu-phase0-archive" {
   capabilities = ["read"]
 }
@@ -419,6 +427,24 @@ path "{{ .kv }}/metadata/catalyst/tofu-phase0-archive" {
   capabilities = ["read", "delete"]
 }
 {{ end -}}
+
+{{- /* SEC-229 — the hand-over's cloud values: create, update and read at each
+reader path <reader namespace>/<value name> of handoverReaders, below the apps
+prefix (the form of SEC-197), nothing on metadata. The reader reads its own
+prefix (eso-ns). */ -}}
+{{- define "openbao.policy.handover-readers" -}}
+{{- range .handoverReaders -}}
+path "{{ $.kv }}/data/{{ $.apps }}/{{ . }}/*" {
+  capabilities = ["create", "update", "read"]
+}
+{{ end -}}
+{{- end -}}
+
+{{- /* SEC-229 — what sovereign-ops of a PEER region may do here: the same
+blocks, nothing else. */ -}}
+{{- define "openbao.policy.sovereign-ops-peer" -}}
+{{ include "openbao.policy.handover-readers" . }}
+{{- end -}}
 
 {{- /* The human administrators (groups sovereign-admins and sovereign-ops,
 templates/sso-configure-deployment.yaml): read-mostly, no value of any
@@ -661,6 +687,19 @@ secrets-birth-peer-<ns>. A reader path has one writer. */ -}}
 {{- end -}}
 {{- $_ := set $readerOf $bn (sortAlpha $rl) -}}
 {{- end -}}
+{{- /* SEC-229: handoverReaders, the reader paths <reader namespace>/<value
+name> the hand-over identity sovereign-ops writes below the apps prefix: one
+block each in policy sovereign-ops and, with peers, in sovereign-ops-peer. */ -}}
+{{- $hr := list -}}
+{{- $hrIn := .Values.handoverReaders | default list -}}
+{{- if not (kindIs "slice" $hrIn) }}{{ fail "handoverReaders must be a list of <reader namespace>/<value name>" }}{{ end -}}
+{{- range $hrIn -}}
+{{- $rp := toString . -}}
+{{- if not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?/[a-z0-9-]+$" $rp) }}{{ fail (printf "handoverReaders: %q is not <reader namespace>/<value name>" $rp) }}{{ end -}}
+{{- if has $rp $hr }}{{ fail (printf "handoverReaders: %q is listed twice: a reader path has one block" $rp) }}{{ end -}}
+{{- $hr = append $hr $rp -}}
+{{- end -}}
+{{- $_ := set $ctx "handoverReaders" $hr -}}
 {{- $ns := .Release.Namespace -}}
 {{- /* SEC-192: the producer identities of the value `producers`, each pattern
 in the path grammar that values.yaml states; anything else fails the render. */ -}}
@@ -811,6 +850,9 @@ glob like the birth role's; the policy names the namespace, never the account. *
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-peer-%s" .) "payload" (dict "policy" (include "openbao.policy.secrets-birth-peer" (dict "birthNs" . "kv" $kv "apps" $apps "readers" (index $readerOf . | default list))))) -}}
 {{- end -}}
+{{- if $hr -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "sys/policies/acl/sovereign-ops-peer" "payload" (dict "policy" (include "openbao.policy.sovereign-ops-peer" $ctx))) -}}
+{{- end -}}
 {{- end -}}
 {{- range $rn := keys $readerOf | sortAlpha -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "sys/policies/acl/secrets-birth-readers-%s" $rn) "payload" (dict "policy" (include "openbao.policy.secrets-birth-readers" (dict "readers" (index $readerOf $rn) "kv" $kv "apps" $apps)))) -}}
@@ -888,6 +930,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- $clients := list $aud -}}
 {{- range $birthNs }}{{ $clients = append $clients (printf "openbao-peer-birth-%s" .) }}{{ end -}}
 {{- $clients = append $clients "openbao-peer-org-birth" -}}
+{{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (printf "http://%s:8200" (index $pt.hosts $self)))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
@@ -901,6 +944,11 @@ names the caller's own namespace (the identity template, unquoted: OpenBao
 quotes a string it puts into a JSON template) and this region. Only policy
 org-birth reads it. */ -}}
 {{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-org-birth" "payload" (dict "key" $aud "client_id" "openbao-peer-org-birth" "ttl" "15m" "template" (printf "{\"openova_namespace\":%s,\"openova_region\":%s}" $idNs (toJson $self)))) -}}
+{{- /* SEC-229: the identity role of sovereign-ops; the token names this region,
+and only policy sovereign-ops reads it. */ -}}
+{{- if $hr -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/role/openbao-peer-sovereign-ops" "payload" (dict "key" $aud "client_id" "openbao-peer-sovereign-ops" "ttl" "15m" "template" (dict "openova_region" $self | toJson))) -}}
+{{- end -}}
 {{- range $pt.peers -}}
 {{- $issuer := printf "http://%s:8200/v1/identity/oidc" (index $pt.hosts .) -}}
 {{- $probe := printf "%s/.well-known/openid-configuration" $issuer -}}
@@ -916,6 +964,10 @@ policy's paths are templated. */ -}}
 {{- $peer := . -}}
 {{- range $birthNs -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/secrets-birth-%s" $m .) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list (printf "openbao-peer-birth-%s" .)) "user_claim" "sub" "bound_claims" (dict "openova_region" $peer "openova_namespace" .) "token_policies" (list (printf "secrets-birth-peer-%s" .)) "token_ttl" "15m" "token_max_ttl" "1h")) -}}
+{{- end -}}
+{{- /* SEC-229: sovereign-ops of that peer region writes the hand-over's cloud values here. */ -}}
+{{- if $hr -}}
+{{- $ops = append $ops (dict "kind" "write" "path" (printf "auth/%s/role/sovereign-ops" $m) "probe" $probe "payload" (dict "role_type" "jwt" "bound_audiences" (list "openbao-peer-sovereign-ops") "user_claim" "sub" "bound_claims" (dict "openova_region" $peer) "token_policies" (list "sovereign-ops-peer") "token_ttl" "15m" "token_max_ttl" "1h")) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
