@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T01:15:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-05T01:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-05T01:02 | [#9728](https://github.com/openova-io/openova/pull/9728) | #7087 | docs(ledger): plan update |
+| 2026-12-05T01:18 | [#9727](https://github.com/openova-io/openova/pull/9727) | #9718 | feat(kit): a managed cluster installs the bootstrap kit from |
 | 2026-12-05T00:42 | [#9725](https://github.com/openova-io/openova/pull/9725) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:41 | [#9724](https://github.com/openova-io/openova/pull/9724) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
@@ -319,6 +320,7 @@ flowchart LR
 | 2026-12-05T00:05 | [#9711](https://github.com/openova-io/openova/pull/9711) | fix(local-pack): the self-test knows the two OpenTofu files  |  |
 | 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
+| 2026-12-05T01:27 | [#9706](https://github.com/openova-io/openova/pull/9706) | #9698 | feat(commerce): the billing engine publishes its offer throu |
 | 2026-12-05T00:04 | [#9705](https://github.com/openova-io/openova/pull/9705) | fix(release): the train builds a candidate once, before its  |  |
 | 2026-12-04T22:20 | [#9704](https://github.com/openova-io/openova/pull/9704) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:11 | [#9703](https://github.com/openova-io/openova/pull/9703) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T17:26 | [#9687](https://github.com/openova-io/openova/pull/9687) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:18 | [#9686](https://github.com/openova-io/openova/pull/9686) | #7087 | docs(ledger): plan update |
 | 2026-12-04T17:10 | [#9685](https://github.com/openova-io/openova/pull/9685) | #7087 | docs(ledger): plan update |
-| 2026-12-04T18:48 | [#9684](https://github.com/openova-io/openova/pull/9684) | #9669 | feat(chargeback): the billing engine writes its events to an |
-| 2026-12-04T16:33 | [#9683](https://github.com/openova-io/openova/pull/9683) | #7087 | docs(ledger): plan update |
 
 ---
 
