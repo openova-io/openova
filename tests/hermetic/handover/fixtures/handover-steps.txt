@@ -1,0 +1,9 @@
+# The steps of the hand-over flip, in their order (SOV-212). make handover prints each step that
+# the chain of the pack does not have yet as absent; the status answer of the console is the list
+# of the steps that run (one line per step name).
+harbor-prewarm
+ownership-pivot
+upstream-flip
+registry-pivot
+parent-release
+egress-block-test
