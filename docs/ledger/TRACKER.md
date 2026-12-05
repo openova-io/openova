@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T01:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T01:15:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9334](https://github.com/openova-io/openova/issues/9334) | FND-204 Alerts leave the cluster as events on the bus | Other |
 | [#9340](https://github.com/openova-io/openova/issues/9340) | SEC-244 Roll-out: products/agenity | Other |
 | [#9344](https://github.com/openova-io/openova/issues/9344) | SOV-310 DNS zones delegated to the Sovereign: its own zone, the webhook on its o | Other |
 | [#9346](https://github.com/openova-io/openova/issues/9346) | CTL-130 Receiver and system webhook | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9718](https://github.com/openova-io/openova/issues/9718) | NET-327 Bootstrap kit profile for a managed cluster | Other |
 | [#9721](https://github.com/openova-io/openova/issues/9721) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 | [#9723](https://github.com/openova-io/openova/issues/9723) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
+| [#9729](https://github.com/openova-io/openova/issues/9729) | SEC-229 The hand-over identity may write the cloud values into each reader's pre | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T01:02 | [#9728](https://github.com/openova-io/openova/pull/9728) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:42 | [#9725](https://github.com/openova-io/openova/pull/9725) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:41 | [#9724](https://github.com/openova-io/openova/pull/9724) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T17:10 | [#9685](https://github.com/openova-io/openova/pull/9685) | #7087 | docs(ledger): plan update |
 | 2026-12-04T18:48 | [#9684](https://github.com/openova-io/openova/pull/9684) | #9669 | feat(chargeback): the billing engine writes its events to an |
 | 2026-12-04T16:33 | [#9683](https://github.com/openova-io/openova/pull/9683) | #7087 | docs(ledger): plan update |
-| 2026-12-04T16:20 | [#9682](https://github.com/openova-io/openova/pull/9682) | #7087 | docs(ledger): plan update |
 
 ---
 
