@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T09:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T09:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9347](https://github.com/openova-io/openova/issues/9347) | SEC-223 Roll-out: platform/oidc-gate | Other |
 | [#9350](https://github.com/openova-io/openova/issues/9350) | AIP-171 The signer key set resolves inside Organization virtual clusters | Other |
 | [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
 | [#9355](https://github.com/openova-io/openova/issues/9355) | ACC-105 OpenBao roles for the access plane | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9735](https://github.com/openova-io/openova/issues/9735) | CLD-162 The Huawei module and adapter take installation values as inputs | Other |
 | [#9739](https://github.com/openova-io/openova/issues/9739) | CTL-410 Application controller on controller-runtime | Other |
 | [#9740](https://github.com/openova-io/openova/issues/9740) | SOV-510 The catalogue is the verified kit artifact | Other |
+| [#9744](https://github.com/openova-io/openova/issues/9744) | ACC-108 Admission and the session fence | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T09:10 | [#9743](https://github.com/openova-io/openova/pull/9743) | #7087 | docs(ledger): plan update |
 | 2026-12-05T03:24 | [#9738](https://github.com/openova-io/openova/pull/9738) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:41 | [#9736](https://github.com/openova-io/openova/pull/9736) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:22 | [#9734](https://github.com/openova-io/openova/pull/9734) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T21:48 | [#9701](https://github.com/openova-io/openova/pull/9701) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:02 | [#9700](https://github.com/openova-io/openova/pull/9700) | #9689 | feat(crossplane): the ClusterProviderConfig cloud and the pr |
 | 2026-12-04T21:29 | [#9699](https://github.com/openova-io/openova/pull/9699) | #7087 | docs(ledger): plan update |
-| 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
 
 ---
 
