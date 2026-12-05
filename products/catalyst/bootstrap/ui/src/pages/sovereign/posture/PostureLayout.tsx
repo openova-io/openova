@@ -1,8 +1,8 @@
 /**
  * PostureLayout — the posture hub of the sovereign-admin console (CMP-052),
  * routes /posture (Overview), /posture/readiness (Readiness),
- * /posture/security/runtime (Security › Runtime, CMP-101) and /posture/clusters
- * (Clusters, CMP-150).
+ * /posture/security/runtime (Security › Runtime, CMP-101), /posture/decisions
+ * (Decisions, CMP-082) and /posture/clusters (Clusters, CMP-150).
  *
  * The grammar every screen shares: a header with the question the screen
  * answers and its oldest input; one filter bar; one tab bar; then the
@@ -21,6 +21,7 @@ import { chooseScope, patch, readState, scopeOf, writeState, type PostureState, 
 import { OverviewTab } from './OverviewTab'
 import { ReadinessTab } from './ReadinessTab'
 import { ClustersTab, PRODUCER_TITLES } from './ClustersTab'
+import { DecisionsTab } from './DecisionsTab'
 import { RuntimeView } from './security/RuntimeView'
 import { WorkloadPanel } from './WorkloadPanel'
 
@@ -38,17 +39,25 @@ const QUESTIONS = {
   overview: 'How ready and how secure is this scope, and where is the biggest gap?',
   readiness: 'Which control fails most, and where?',
   runtime: 'What happened inside containers?',
+  decisions: 'What have I asked for, and what waits for me?',
   clusters: 'Is every region equipped and reporting?',
   workload: 'Why does this workload score what it scores?',
 }
 
 /** The path of each tab. */
-const PATHS: Record<PostureTab, string> = { overview: '/posture', readiness: '/posture/readiness', runtime: '/posture/security/runtime', clusters: '/posture/clusters' }
+const PATHS: Record<PostureTab, string> = {
+  overview: '/posture',
+  readiness: '/posture/readiness',
+  runtime: '/posture/security/runtime',
+  decisions: '/posture/decisions',
+  clusters: '/posture/clusters',
+}
 
 const TABS: Array<[PostureTab, string]> = [
   ['overview', 'Overview'],
   ['readiness', 'Readiness'],
   ['runtime', 'Security › Runtime'],
+  ['decisions', 'Decisions'],
   ['clusters', 'Clusters'],
 ]
 
@@ -100,7 +109,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }

@@ -132,12 +132,31 @@ export interface SubjectRow {
   runtimeReason?: string
 }
 
+/** A person as the session names them. */
+export interface Person {
+  email: string
+  name: string
+}
+
+/** One row of route R8 (CMP-081): a decision, its state at the time of the read, derived by the model of the region it was read from (cluster). */
 export interface DecisionRow {
   name: string
   decision: string
   state: string
   organization: string
+  /** What the decision waives: a check, in a namespace ('' with no Organization: every namespace), of one workload when kind and name are set. */
+  target: { check: string; namespace: string; kind?: string; name?: string }
+  reason: { code: string; text: string }
+  requestedBy: Person
+  requestedAt: string
   expiresAt: string | null
+  approvals: Array<{ by: Person; at: string; verdict: string; note?: string }>
+  revoked: { by: Person; at: string; note?: string } | null
+  subjectsCovered: number
+  /** The change identifier of the latest commit that changed the decision. */
+  changeId: string
+  /** The region R8 read the decision and its state from: the first in name order that holds it. */
+  cluster: string
 }
 
 export interface Page<T> {
@@ -178,16 +197,17 @@ export function errorSentence(e: unknown): string {
   return `The route answered ${e instanceof Error ? e.message : String(e)}.`
 }
 
-async function getJSON<T>(url: string): Promise<T> {
+export async function getJSON<T>(url: string): Promise<T> {
   const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
   if (!res.ok) {
-    const body = (await res.json().catch(() => null)) as { error?: string; detail?: string } | null
-    throw new PostureError(res.status, body?.error ?? '', body?.detail ?? '')
+    // The decision routes (R8 to R11) write their text as message, the others as detail.
+    const body = (await res.json().catch(() => null)) as { error?: string; detail?: string; message?: string } | null
+    throw new PostureError(res.status, body?.error ?? '', body?.detail ?? body?.message ?? '')
   }
   return (await res.json()) as T
 }
 
-const base = (sov: string) => `${API_BASE}/v1/sovereigns/${encodeURIComponent(sov)}/compliance`
+export const base = (sov: string) => `${API_BASE}/v1/sovereigns/${encodeURIComponent(sov)}/compliance`
 
 function url(sov: string, path: string, scope: ComplianceScopeRef, region: string, extra: Record<string, string | number> = {}): string {
   const p = new URLSearchParams()
@@ -297,7 +317,7 @@ export function useResilienceSummary(sov: string, scope: Scope, region: string) 
   return useRoute(sov, ['resilience', region], scope, async () => (await getJSON<{ summary: Summary }>(url(sov, '/resilience', scope ?? SOVEREIGN, region, { view: 'schedules' }))).summary, scope)
 }
 
-/** The decisions of the Sovereign. */
+/** The decisions of the Sovereign (route R8, every decision once). */
 export function useDecisions(sov: string) {
   return useRoute(sov, ['decisions'], SOVEREIGN, async () => (await getJSON<{ items: DecisionRow[] }>(`${base(sov)}/decisions`)).items, true)
 }

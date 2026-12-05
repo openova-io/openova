@@ -6,15 +6,23 @@
  * check of the model (route R5), joined with the check's weight, mandatory
  * flag, mode and source (route R2 on the workload's scope). A row opens the
  * drawer (open=<check>) with what was found, the evidence object and the fix.
+ *
+ * A failing row offers "Request waiver" (CMP-082), unless a pending or active
+ * waiver holds it, which the row names (read from the workload's own region
+ * by R5) and opens in Decisions, or the compliance model makes the check not
+ * waivable.
  */
+import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { colsOf } from './state'
 import { errorSentence, useChecks, useSubject, type CheckRow, type FindingRow } from './api'
 import type { Hub } from './PostureLayout'
+import { policyFor, useWaiverModel, waiverText, type PolicyAnswer } from './decisions'
 import { DataTable } from './kit/DataTable'
 import { Drawer } from './kit/Drawer'
 import { Tile, Tiles } from './kit/Tile'
 import type { Column } from './kit/table'
+import { RequestWaiverDialog, WaiverAction, type WaiverTarget } from './RequestWaiverDialog'
 
 const owner = (side: string) => (side === 'sovereign' ? 'sovereign-admin' : 'Organization')
 
@@ -22,6 +30,8 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
   const { sov, state: s, scope, region, go } = hub
   const detail = useSubject(sov, s.wl)
   const checks = useChecks(sov, scope, region)
+  const model = useWaiverModel(sov)
+  const [asking, setAsking] = useState<WaiverTarget | null>(null)
   const byId = new Map((checks.data ?? []).map((c) => [c.id, c]))
   const d = detail.data
   if (detail.error) return <p data-testid="posture-workload-error" className="text-sm text-[var(--color-text-dim)]">{errorSentence(detail.error)}</p>
@@ -30,6 +40,11 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
   const rows = d.findings.filter((f) => (!s.result || f.result === s.result) && (!s.owner || f.ownerSide === s.owner))
   const opened = d.findings.find((f) => f.check === s.open)
   const sub = d.subject
+  const waiver: WaiverCell = {
+    policy: policyFor(model),
+    onAsk: (f) => setAsking({ check: f.check, title: byId.get(f.check)?.title ?? '', subject: sub.subject, organization: sub.organization }),
+    onOpen: (name) => go({ view: '', tile: '', check: '', sort: '', group: '', cols: '', open: name }, 'decisions'),
+  }
   return (
     <div data-testid="posture-workload" data-wl={s.wl}>
       <p className="mb-2 text-sm text-[var(--color-text)]">
@@ -44,7 +59,7 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
       <DataTable
         testId="posture-checks-of-workload"
         rows={rows}
-        columns={checkColumns(byId)}
+        columns={checkColumns(byId, waiver)}
         rowKey={(f) => f.check}
         sort={s.sort}
         group={s.group}
@@ -59,11 +74,19 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
           <FindingDetail f={opened} />
         </Drawer>
       ) : null}
+      {asking ? <RequestWaiverDialog sov={sov} target={asking} onClose={() => setAsking(null)} /> : null}
     </div>
   )
 }
 
-function checkColumns(byId: Map<string, CheckRow>): Column<FindingRow>[] {
+/** The waiver cell of the rows: the model that judges a request, the dialog a failing row opens, the decision a held row opens. */
+interface WaiverCell {
+  policy: PolicyAnswer | undefined
+  onAsk: (f: FindingRow) => void
+  onOpen: (name: string) => void
+}
+
+function checkColumns(byId: Map<string, CheckRow>, w: WaiverCell): Column<FindingRow>[] {
   return [
     { id: 'check', label: 'Check', value: (f) => byId.get(f.check)?.title || f.check },
     { id: 'result', label: 'Result', value: (f) => f.result },
@@ -74,6 +97,7 @@ function checkColumns(byId: Map<string, CheckRow>): Column<FindingRow>[] {
     { id: 'mode', label: 'Mode', value: (f) => byId.get(f.check)?.mode ?? null },
     { id: 'source', label: 'Source', value: (f) => byId.get(f.check)?.source ?? null },
     { id: 'owner', label: 'Who fixes', value: (f) => owner(f.ownerSide) },
+    { id: 'waiver', label: 'Waiver', value: (f) => waiverText(f, w.policy), render: (f) => <WaiverAction f={f} policy={w.policy} onAsk={() => w.onAsk(f)} onOpen={w.onOpen} /> },
   ]
 }
 
