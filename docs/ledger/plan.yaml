@@ -13636,14 +13636,57 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [CTL-620, FND-144, SOV-170, SOV-225, SOV-142, SOV-151]
-  after: [SOV-154, FND-182, FND-205, FND-209, CLD-023, CLD-090, CLD-103, CLD-104, CLD-105, CLD-106, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, CLD-144, CLD-171, SOV-132, SOV-135, SOV-136, SOV-144, SOV-149, SOV-175, SOV-310, SOV-323, SOV-330, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-164, NET-020, NET-110, NET-131, NET-132, NET-185, NET-212, SVC-040, CTL-120, CTL-130, CTL-132, CTL-801, AIP-201, INF-054, INF-060]
+  after: [SOV-154, FND-020, FND-045, FND-130, FND-132, FND-133, FND-134, FND-155, FND-182, FND-205, FND-209, CLD-023, CLD-030, CLD-089, CLD-090, CLD-091, CLD-093, CLD-103, CLD-104, CLD-105, CLD-106, CLD-113, CLD-115, CLD-124, CLD-131, CLD-132, CLD-133, CLD-144, CLD-171, SOV-020, SOV-132, SOV-135, SOV-136, SOV-144, SOV-149, SOV-171, SOV-175, SOV-210, SOV-212, SOV-310, SOV-323, SOV-330, SOV-335, SOV-338, SOV-342, SOV-721, SOV-723, SOV-761, SEC-040, SEC-060, SEC-150, SEC-152, SEC-153, SEC-154, SEC-164, SEC-181, SEC-218, NET-012, NET-020, NET-100, NET-110, NET-131, NET-132, NET-153, NET-185, NET-210, NET-212, NET-323, NET-325, NET-327, SVC-040, SVC-130, SVC-138, SVC-161, SVC-220, CTL-120, CTL-130, CTL-132, CTL-202, CTL-203, CTL-210, CTL-320, CTL-801, CMP-075, CMP-079, CMP-101, AIP-120, AIP-201, INF-054, INF-060]
   touches:
-  - infra/providers/_shared/cloudinit-control-plane.tftpl
-  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
-  - products/catalyst/bootstrap/api/internal/handler/deployments.go
   - clusters/_template/sovereign-region/**
   - core/cmd/sovereign-ops
+  - .github/workflows/conformance-local.yaml
+  - .github/workflows/infra-local-tofu.yaml
+  - .github/workflows/release-train.yaml
+  - .github/workflows/test-bootstrap-kit.yaml
+  - clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml
+  - clusters/_template/bootstrap-kit/12b-sovereign-object.yaml
+  - clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml
+  - clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml
+  - clusters/_template/root/base-primary/bootstrap-kit-crs.yaml
+  - clusters/_template/root/base-primary/bootstrap-kit.yaml
+  - clusters/_template/root/base-primary/bootstrap-secrets.yaml
+  - clusters/_template/root/base-primary/bootstrap-seed.yaml
+  - clusters/_template/root/base-primary/infrastructure-providers.yaml
+  - clusters/_template/root/base-primary/provider-pack.yaml
+  - clusters/_template/root/base-primary/sovereign-region-bootstrap.yaml
+  - clusters/_template/root/base-primary/sovereign-tls.yaml
+  - core/controllers/pkg/upstream/contract/c5-kit-keys.txt
+  - core/controllers/pkg/upstream/contract/release-cosign.pub
+  - core/controllers/pkg/upstream/upstream.go
+  - core/controllers/pkg/upstream/upstream_test.go
   - docs/contracts/c5-kit-keys.txt
+  - infra/providers/_shared/cloudinit-control-plane.tftpl
+  - infra/providers/_shared/tests/cloudinit_render.tftest.hcl
+  - infra/providers/hetzner/main.tf
+  - infra/providers/hetzner/tests/multi_region.tftest.hcl
+  - infra/providers/huawei/main.tf
+  - infra/providers/huawei/tests/multi_region.tftest.hcl
+  - infra/providers/huawei/variables.tf
+  - products/catalyst/bootstrap/api/cmd/api/main.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/provisioner/cloudinit_path_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/kustomization_timeout_test.go
+  - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+  - products/catalyst/bootstrap/api/internal/provisioner/release_version.go
+  - products/catalyst/bootstrap/api/internal/provisioner/release_version_test.go
+  - scripts/check-gitrepository-clone-timeout.sh
+  - scripts/local-pack.sh
+  - scripts/tests/test-kit-flux-substitution.py
+  - scripts/tests/test-sovereign-object-kit.py
+  - tests/acceptance/sovereign/internal/suite/check_born_local.go
+  - tests/acceptance/sovereign/internal/suite/check_born_local_test.go
+  - tests/fixtures/variables/today.env
+  - tests/fixtures/variables/valid.yaml
+  - tests/hermetic/handover/handover.sh
+  - tests/hermetic/lib/kit-registry.sh
+  - tools/guards/cmd/handover-kit/prune.go
+  - tools/guards/cmd/handover-kit/prune_test.go
   resources: []
   flips: []
   implements: []
