@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T15:15:02Z` |
+| Last refreshed | `2026-12-05T15:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T15:20 | [#9766](https://github.com/openova-io/openova/pull/9766) | #7067 | refactor(controllers): the application-controller runs on co |
 | 2026-12-05T12:58 | [#9763](https://github.com/openova-io/openova/pull/9763) | #9755 | feat(chargeback): every entitlement decision is recorded wit |
 | 2026-12-05T12:25 | [#9762](https://github.com/openova-io/openova/pull/9762) | #7087 | docs(ledger): plan update |
 | 2026-12-05T12:04 | [#9760](https://github.com/openova-io/openova/pull/9760) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T00:33 | [#9719](https://github.com/openova-io/openova/pull/9719) | #9708 | fix(scripts): migrate a live Sovereign region to the overlay |
 | 2026-12-04T23:53 | [#9716](https://github.com/openova-io/openova/pull/9716) | #7087 | docs(ledger): plan update |
 | 2026-12-04T23:28 | [#9714](https://github.com/openova-io/openova/pull/9714) | #7087 | docs(ledger): plan update |
-| 2026-12-05T00:02 | [#9713](https://github.com/openova-io/openova/pull/9713) | #9697 | refactor(identity): the console callback of an Organization  |
 
 ---
 
