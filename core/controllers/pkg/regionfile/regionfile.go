@@ -124,6 +124,47 @@ const (
 	TopologyValuesKey   = "values.yaml"
 )
 
+// The two labels that name, on every HelmRelease of a region file, the
+// Application the file belongs to. The application-controller watches
+// HelmReleases and maps a change to exactly that Application by these two
+// labels: the release name alone does not say it (a fan-out release is
+// `<app>-<cluster>` and is written in another namespace than the Application).
+const (
+	ApplicationLabel          = "apps.openova.io/application"
+	ApplicationNamespaceLabel = "apps.openova.io/application-namespace"
+)
+
+// SetApplicationOwner stamps the two owner labels on every HelmRelease of
+// objs and returns how many it stamped; other objects are left alone.
+func SetApplicationOwner(objs []*unstructured.Unstructured, name, namespace string) int {
+	n := 0
+	for _, o := range objs {
+		if !isHelmRelease(o) {
+			continue
+		}
+		labels := o.GetLabels()
+		if labels == nil {
+			labels = map[string]string{}
+		}
+		labels[ApplicationLabel] = name
+		labels[ApplicationNamespaceLabel] = namespace
+		o.SetLabels(labels)
+		n++
+	}
+	return n
+}
+
+// ApplicationOwner reads the owner labels of a HelmRelease: the namespace and
+// name of its Application, ok=false when either label is missing or empty.
+func ApplicationOwner(o *unstructured.Unstructured) (namespace, name string, ok bool) {
+	labels := o.GetLabels()
+	name, namespace = labels[ApplicationLabel], labels[ApplicationNamespaceLabel]
+	if name == "" || namespace == "" {
+		return "", "", false
+	}
+	return namespace, name, true
+}
+
 // TopologyValuesConfigMapName is the carrier name for a slot HelmRelease —
 // the name its `valuesFrom` references.
 func TopologyValuesConfigMapName(helmRelease string) string {

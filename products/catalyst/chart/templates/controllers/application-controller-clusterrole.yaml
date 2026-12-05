@@ -44,9 +44,9 @@ rules:
   - apiGroups: ["catalyst.openova.io"]
     resources: ["blueprints"]
     verbs: ["get", "list", "watch"]
-  - apiGroups: ["coordination.k8s.io"]
-    resources: ["leases"]
-    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # Leases: no cluster-wide grant. The one Lease of the leader election is
+  # granted in the controller's own namespace only
+  # (application-controller-leader-election-role.yaml).
   - apiGroups: [""]
     resources: ["events"]
     verbs: ["create", "patch"]

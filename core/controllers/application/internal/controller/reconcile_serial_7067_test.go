@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 // TestReconcileLatest_StaleSnapshotAfterDelete_7067 — a relist snapshot taken
@@ -46,8 +48,8 @@ func TestReconcileLatest_StaleSnapshotAfterDelete_7067(t *testing.T) {
 		t.Fatalf("delete left %d region file(s)", n)
 	}
 
-	// The stale snapshot reaches the reconciler after the delete.
-	if err := r.reconcileLatest(context.Background(), stale); err != nil {
+	// The stale snapshot's key reaches the run loop after the delete.
+	if _, err := (&Runner{R: r}).Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(stale)}); err != nil {
 		t.Fatalf("reconcileLatest: %v", err)
 	}
 	if n := regionFilesFor(fg, "acme", "obs"); n != 0 {

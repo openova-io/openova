@@ -1,0 +1,41 @@
+{{- /*
+Role + RoleBinding for the application-controller's leader election.
+
+The replicas elect one writer with the coordination.k8s.io Lease
+`application-controller.apps.openova.io` in the namespace the controller runs
+in (LEADER_ELECT_NS, the Pod's own namespace = this release's namespace).
+controller-runtime's lease lock gets, creates and updates that one Lease and
+nothing else, so these three verbs, in this namespace only, are the whole
+grant. tests/application-controller-leader-election-rbac.sh fails without
+any of them: a missing verb passes every unit test and fails only on a
+cluster, where no replica ever becomes the writer.
+*/ -}}
+{{- if .Values.controllers.application.enabled }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "controllers.fullname" "application" }}-leader-election
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "controllers.labels" (dict "name" "application" "root" .) | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "controllers.fullname" "application" }}-leader-election
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "controllers.fullname" "application" }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
