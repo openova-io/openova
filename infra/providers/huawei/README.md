@@ -26,24 +26,29 @@ Per-CP EIP is non-negotiable per DOD A2 — inter-region traffic flows
 EXCLUSIVELY over Cilium WireGuard on public EIPs (DMZ-WG), never over
 HCS-internal network peering.
 
-## Endpoints (HCS on-prem)
+## Installation values (CLD-162)
 
-The cloud region is `regions[].cloud_region`, the same in every entry
-(catalyst-api writes `me-east-215` when the request names none). Per-service
-endpoints derive deterministically as
-`https://<service>.me-east-215.kom4dc.nationalcloud.om` and are pinned
-via `endpoints {}` in `versions.tf`. The on-prem HCS CA is NOT in the
-standard trust store; the module defaults `huawei_insecure = true` for
-on-prem. Public Huawei Cloud sets it `false` via wizard override.
+The module names no installation. The values of one installation come from
+its installation document (kept outside this repository; the effective cloud
+profile of the pack and the document), which catalyst-api writes into
+`tofu.auto.tfvars.json`; none has a default here, and an absent one is refused
+at plan time (`tests/multi_region.tftest.hcl`, runs `*_refused`).
 
-## Image + flavors (live-API-confirmed, 2026-05-23)
+| Variable | Field of the installation document |
+|---|---|
+| `cloud_api_domain` | `spec.api.domain`: every endpoint is `https://<service>.<cloud region>.<domain>` (`versions.tf`) |
+| `cloud_auth_url` | `spec.api.authURL`; empty: `https://iam.<cloud region>.<domain>/v3` |
+| `cloud_api_insecure_tls` | `spec.api.insecureTLS` |
+| `cloud_installation` | `metadata.name` |
+| `regions[].cloud_region`, `regions[].availability_zone` | `spec.regions[].code` and its `defaultZone` |
+| `image_id` | `spec.compute.image` |
+| `default_control_plane_flavor`, `default_worker_flavor` | `spec.compute.defaults` |
+| `provider_api_cidrs` | `spec.network.apiCIDRs` |
+| `registry_mirror_endpoint` | `spec.registry.mirrorEndpoint` |
 
-- Image ID — Ubuntu 22.04 server 64-bit (40 GB): `ec509d3b-...`
-  (default `var.image_id`; catalyst-api writes the resolved value into
-  `tofu.auto.tfvars.json` at provision time so a stale baked-in default
-  never blocks a fresh image rotation).
-- CP flavor — `s7n.large.4` (2 vCPU / 8 GB).
-- Worker flavor — `m7n.xlarge.8` (4 vCPU / 32 GB).
+The substitutes `CLOUD_API_DOMAIN`, `CLOUD_AUTH_URL`, `CLOUD_REGION`,
+`CLOUD_API_INSECURE_TLS`, `CLOUD_INSTALLATION` and
+`HARBOR_PROXY_MIRROR_ENDPOINT` carry them to the kit.
 
 ## Credentials
 
@@ -58,12 +63,12 @@ NOTHING is hardcoded into module defaults.
 | `huawei_access_key` | wizard | IAM AK |
 | `huawei_secret_key` | wizard | IAM SK |
 | `huawei_project_id` | wizard | region-scoped project ID |
-| `regions[].cloud_region` | wizard (catalyst-api default `me-east-215`) | HCS region code |
+| `regions[].cloud_region` | the installation document | HCS region code |
 
 ## Object storage
 
 Reuses `hashicorp/aws` against the HCS OBS S3-protocol endpoint
-(`https://obs.<region>.kom4dc.nationalcloud.om`). Same provider
+(`https://obs.<region>.<cloud_api_domain>`). Same provider
 pattern the Hetzner module uses against Hetzner Object Storage — keeps
 bucket purge code uniform across providers.
 

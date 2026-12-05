@@ -60,15 +60,14 @@ func (p *Provider) Preflight(ctx context.Context, in providers.PreflightInput) (
 // again. The check is best-effort: a quota-API failure lets the prov proceed,
 // and `tofu apply` decides. vpcPreflightRefuses holds the verdict.
 func (p *Provider) checkVPCQuota(ctx context.Context, in providers.PreflightInput, progress func(string)) error {
-	creds := in.Spec.Creds
-	ak, sk, projectID := creds.Get("access_key"), creds.Get("secret_key"), creds.Get("project_id")
-	region := strings.TrimSpace(creds.Get("region"))
-	if region == "" {
-		region = defaultRegion
+	hw, err := credsFromProviderCreds(in.Spec.Creds)
+	if err != nil {
+		return err
 	}
+	region := hw.Region
 	needed := len(in.Spec.Regions)
 	var first, after quotaReading
-	first.used, first.limit, first.err = vpcQuota(p, ctx, ak, sk, projectID, region)
+	first.used, first.limit, first.err = vpcQuota(p, ctx, hw, region)
 	if !first.known() {
 		progress(fmt.Sprintf("HCS VPC quota check skipped (transient API error): %v", first.err))
 		return nil
@@ -77,7 +76,7 @@ func (p *Provider) checkVPCQuota(ctx context.Context, in providers.PreflightInpu
 	reclaimAttempted := !first.fits(needed)
 	if reclaimAttempted {
 		progress(fmt.Sprintf("HCS VPC quota over budget (%d/%d, need %d) — reclaiming orphaned catalyst VPCs before failing", first.used, first.limit, needed))
-		reclaimed, err := sweepVPCs(p, ctx, ak, sk, projectID, region, in.ProtectedIDs, true, func(msg string) { progress("vpc-reclaim: " + msg) })
+		reclaimed, err := sweepVPCs(p, ctx, hw, region, in.ProtectedIDs, true, func(msg string) { progress("vpc-reclaim: " + msg) })
 		if err != nil {
 			progress(fmt.Sprintf("HCS orphan-VPC reclaim error (continuing to re-check quota): %v", err))
 		} else {
@@ -85,7 +84,7 @@ func (p *Provider) checkVPCQuota(ctx context.Context, in providers.PreflightInpu
 		}
 		// #6225: a failed re-read lets the prov proceed, as a failed first
 		// read does; the project is not known to be insufficient.
-		after.used, after.limit, after.err = vpcQuota(p, ctx, ak, sk, projectID, region)
+		after.used, after.limit, after.err = vpcQuota(p, ctx, hw, region)
 		if after.known() {
 			progress(fmt.Sprintf("HCS VPC quota after reclaim: used %d / %d, requesting %d", after.used, after.limit, needed))
 		} else {

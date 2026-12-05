@@ -114,12 +114,10 @@ func (h *Handler) runPostHandoverGatewayELB(dep *Deployment) {
 		return
 	}
 
-	region := strings.TrimSpace(dep.Request.Credential("region"))
-	if region == "" && len(dep.Request.Regions) > 0 {
-		region = strings.TrimSpace(dep.Request.Regions[0].CloudRegion)
-	}
-	if region == "" {
-		region = "me-east-215"
+	creds, fe := provisioner.RecordCloudCall(context.Background(), "huawei", dep.Request, "access_key", "secret_key", "project_id", "region")
+	if fe != nil {
+		h.log.Warn("gateway-elb: the deployment's installation cannot be resolved; skipping ELB reconcile", "id", dep.ID, "err", fe.Error())
+		return
 	}
 	fqdn := strings.TrimSpace(dep.Request.SovereignFQDN)
 
@@ -143,9 +141,8 @@ func (h *Handler) runPostHandoverGatewayELB(dep *Deployment) {
 				h.log.Warn("gateway-elb: secondary region enumeration incomplete — reconciling adds-only (no stale-member sweep)", "id", dep.ID)
 			}
 			changed, rerr := hp.ReconcileGatewayELBMembers(
-				context.Background(),
-				dep.Request.Credential("access_key"), dep.Request.Credential("secret_key"), dep.Request.Credential("project_id"),
-				region, fqdn, nodeIPs, peerIPs, gatewayHostPortHTTPS, gatewayHostPortHTTP, sweepStale,
+				context.Background(), providers.ProviderCreds{Raw: creds},
+				fqdn, nodeIPs, peerIPs, gatewayHostPortHTTPS, gatewayHostPortHTTP, sweepStale,
 				func(msg string) { h.log.Info("gateway-elb: " + msg) },
 			)
 			if rerr != nil {
@@ -177,9 +174,8 @@ func (h *Handler) runPostHandoverGatewayELB(dep *Deployment) {
 			// (#5244). Its failure must NOT mask the primary success above, so
 			// it is logged, not returned.
 			if cChanged, cErr := hp.ReconcileConsoleELBMembers(
-				context.Background(),
-				dep.Request.Credential("access_key"), dep.Request.Credential("secret_key"), dep.Request.Credential("project_id"),
-				region, fqdn, nodeIPs, peerIPs, consoleHostPortHTTPS, consoleHostPortHTTP, sweepStale,
+				context.Background(), providers.ProviderCreds{Raw: creds},
+				fqdn, nodeIPs, peerIPs, consoleHostPortHTTPS, consoleHostPortHTTP, sweepStale,
 				func(msg string) { h.log.Info("console-elb: " + msg) },
 			); cErr != nil {
 				h.log.Warn("console-elb: member reconcile failed (non-fatal; primary front door is up)", "id", dep.ID, "err", cErr)

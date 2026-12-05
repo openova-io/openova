@@ -124,6 +124,7 @@ func wizardHuaweiBody(cp, worker string) []byte {
 	}
 	body, _ := json.Marshal(map[string]any{
 		"orgName":                "Example HCS Customer",
+		"installation":           "test-installation",
 		"orgEmail":               "ops@example.om",
 		"sovereignFQDN":          "hcs.example.om",
 		"sovereignDomainMode":    "byo",

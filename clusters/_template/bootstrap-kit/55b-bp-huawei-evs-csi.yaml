@@ -203,11 +203,14 @@ spec:
     # on HCS. Exposed as a substitute so a future public-Huawei-Cloud Sovereign
     # (which publishes Keystone) can set it false without a chart change.
     idc: ${HUAWEI_EVS_IDC:=true}
-    # HCS API domain + IAM endpoint — substituted from the Huawei cloud-init
-    # (HUAWEI_CLOUD_DOMAIN / HUAWEI_AUTH_URL) so the driver derives every EVS
-    # service endpoint as https://<svc>.<region>.<cloud>/.
-    cloud: ${HUAWEI_CLOUD_DOMAIN:=kom4dc.nationalcloud.om}
-    authUrl: ${HUAWEI_AUTH_URL:=https://iam.me-east-215.kom4dc.nationalcloud.om/v3}
+    # The cloud's API domain + IAM endpoint — the installation document's,
+    # substituted from the cloud-init (CLOUD_API_DOMAIN / CLOUD_AUTH_URL,
+    # CLD-162) with no default value, so the driver derives every EVS service
+    # endpoint as https://<svc>.<region>.<cloud>/. A Sovereign whose first boot
+    # came before CLD-162 holds the same two values under their former keys,
+    # read here only when the new key is absent.
+    cloud: ${CLOUD_API_DOMAIN:=${HUAWEI_CLOUD_DOMAIN}}
+    authUrl: ${CLOUD_AUTH_URL:=${HUAWEI_AUTH_URL}}
     clusterName: ${SOVEREIGN_FQDN_SLUG:=catalyst}
     # #4030: the VolumeSnapshotClass kind needs the snapshot.storage.k8s.io CRDs,
     # which the bootstrap-kit installs nowhere — rendering it fails `helm install`

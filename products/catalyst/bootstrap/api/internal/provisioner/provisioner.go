@@ -1237,6 +1237,11 @@ func (r *Request) normalize() error {
 	if err != nil {
 		return err
 	}
+	// CLD-162: the cloud's API domain comes from the installation the request
+	// names; a pack that needs one and gets none is refused on "installation".
+	if _, err := CloudCall(profile); err != nil {
+		return err
+	}
 	syncLegacyCredentials(r)
 	spec := r.providerSpec()
 	if err := adapter.Normalize(&spec, profile); err != nil {
@@ -1322,9 +1327,11 @@ func (r *Request) legacyCredentialFields() []struct {
 }
 
 // ServerOnlyCredentialKeys are the credential keys of the operator's own cloud
-// account (Provisioner.OperatorCredentials): only the server's configuration
-// sets them, never a request body.
-var ServerOnlyCredentialKeys = []string{"access_key", "secret_key", "project_id", "region"}
+// account (Provisioner.OperatorCredentials) and of its installation
+// (InstallationSetting): only the server's configuration sets them; and the
+// settings of a cloud call (CloudCallKeys), which only the effective profile
+// sets (cloudcall.go). A request body never sets one.
+var ServerOnlyCredentialKeys = []string{"access_key", "secret_key", "project_id", "region", InstallationSetting, CloudAPIDomainKey, CloudAPIInsecureTLSKey}
 
 // RefuseServerOnlyCredentials returns a *providers.FieldError on
 // "credentials.<key>" when the credentials map of r names a server-only key
@@ -2153,7 +2160,8 @@ func RegisterFlags(set *flag.FlagSet) {
 // directory ("..data", skipped with every name without that prefix). A value
 // is trimmed, a blank one sets nothing, and a dir that does not exist holds
 // none. A file with the prefix but not of that form, or unreadable, is an
-// error that names it; the other files are still read.
+// error that names it; so is a file of a key of CloudCallKeys, which only the
+// installation document sets (it is not read). The other files are still read.
 func ReadOperatorCredentials(dir string) (map[string]map[string]string, error) {
 	out := map[string]map[string]string{}
 	entries, err := os.ReadDir(dir)
@@ -2171,6 +2179,10 @@ func ReadOperatorCredentials(dir string) (map[string]map[string]string, error) {
 		name := credentialFile.FindStringSubmatch(e.Name())
 		if name == nil {
 			errs = append(errs, fmt.Errorf("operator credentials: file %s is not named cloud-credential.<provider>.<key>", e.Name()))
+			continue
+		}
+		if slices.Contains(CloudCallKeys, name[2]) {
+			errs = append(errs, fmt.Errorf("operator credentials: file %s is refused: %s is set from the installation document, never from a file", e.Name(), name[2]))
 			continue
 		}
 		data, err := os.ReadFile(filepath.Join(dir, e.Name())) //nolint:gosec // a file of the operator's own credential directory
@@ -2665,6 +2677,12 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		// longer accepts them.
 		if err := addCloudRegionIfMissing(tfvarsPath, req); err != nil {
 			return fmt.Errorf("add cloud_region to tfvars: %w", err)
+		}
+		// CLD-162: a kept file written before the installation values became
+		// inputs lacks them; they are regenerated from the record and the
+		// effective profile before any tofu command, never defaulted.
+		if err := RegenerateInstallationVariables(tfvarsPath, req); err != nil {
+			return fmt.Errorf("add installation values to tfvars: %w", err)
 		}
 	} else if err := writeTfvars(deployDir, req); err != nil {
 		return fmt.Errorf("write tfvars: %w", err)
@@ -3390,6 +3408,14 @@ func writeTfvars(deployDir string, req Request) error {
 	// known names; an empty string is impossible here.
 	vars["provider"] = req.Provider
 
+	// CLD-162: the cloud API address ranges the deny-egress hold of the cutover
+	// allows: spec.network.apiCIDRs of the effective profile. A profile that
+	// names none leaves the variable to its default in module contract 1, the
+	// empty list every module declares.
+	if cidrs := profile.Spec.Network.APICIDRs; len(cidrs) > 0 {
+		vars["provider_api_cidrs"] = append([]string{}, cidrs...)
+	}
+
 	// Wave 5.139 — initial value for the retry-loop salt; the catalyst-
 	// api Provision retry loop (provisioner.go:1220) bumps this between
 	// attempts via bumpRetryAttempt(). Tofu uses it as one input to the
@@ -3659,6 +3685,12 @@ func capabilitySpec(req Request) providers.ProvisionSpec {
 		if v == RedactedMarker {
 			delete(spec.Creds.Raw, k)
 		}
+	}
+	// CLD-162: the settings of the adapter's cloud calls, from the effective
+	// profile of the request's installation. A profile that cannot give them
+	// stamps nothing, and the adapter refuses the call.
+	if profile, err := EffectiveProfile(req.Provider, req.Installation); err == nil {
+		_ = StampCloudCall(spec.Creds.Raw, profile)
 	}
 	return spec
 }

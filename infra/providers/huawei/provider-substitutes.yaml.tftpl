@@ -13,16 +13,17 @@
 # PDNS-host overrides also flow here.
 HCLOUD_HR_SUSPEND: "true"
 HUAWEI_HR_SUSPEND: "false"
-# #3971 follow-up — bp-huawei-evs-csi (slot 55b of the overlay
-# clusters/_template/providers/huawei, always on there) installs the
-# open-source huaweicloud-csi-driver EVS plugin + the evs-ssd default
-# StorageClass so Huawei PVCs land on durable EVS block volumes (not
-# the FORBIDDEN local-path). The driver derives every EVS service
-# endpoint as https://<svc>.<region>.<cloud>/; pass the HCS cloud
-# domain + the regional IAM auth-url so it never falls back to the
-# public *.myhuaweicloud.com endpoints (unreachable from kom4dc).
-HUAWEI_CLOUD_DOMAIN: "kom4dc.nationalcloud.om"
-HUAWEI_AUTH_URL: "https://iam.${region}.kom4dc.nationalcloud.om/v3"
+# CLD-162 — the installation values of the installation document, as
+# neutral keys: the API domain, the identity address, the cloud region, the
+# TLS posture and the installation's name. bp-huawei-evs-csi (slot 55b)
+# derives every EVS endpoint as https://<svc>.<region>.<cloud>/ from
+# CLOUD_API_DOMAIN and CLOUD_AUTH_URL, so it never falls back to the
+# public *.myhuaweicloud.com endpoints.
+CLOUD_API_DOMAIN: "${cloud_api_domain}"
+CLOUD_AUTH_URL: "${cloud_auth_url}"
+CLOUD_REGION: "${cloud_region}"
+CLOUD_API_INSECURE_TLS: "${cloud_api_insecure_tls}"
+CLOUD_INSTALLATION: "${cloud_installation}"
 # CLD-144: the neutral keys of the pack profile (profile.yaml
 # spec.storage.driver and spec.objectStorage.checksumAlgorithm), written
 # as literals because the provisioner stages only the module's *.tf and
@@ -101,7 +102,7 @@ CONSOLE_GATEWAY_HTTPS_PORT: "8443"
 CONSOLE_GATEWAY_HTTP_PORT: "8080"
 SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
 SOVEREIGN_GATEWAY_HTTP_PORT: "80"
-HARBOR_PROXY_MIRROR_ENDPOINT: "http://212.72.24.20:5000"
+HARBOR_PROXY_MIRROR_ENDPOINT: "${registry_mirror_endpoint}"
 PDNS_API_HOST: "${pdns_api_host}"
 # #4656/#4854 — per-node pod-CIDR VPC route reconciler (bp-cilium
 # CronJob). The #4807 whole-/16 peering routes only carry pod

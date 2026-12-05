@@ -61,7 +61,7 @@ output "kubeconfig_path" {
 
 output "obs_endpoint" {
   description = "S3-protocol OBS endpoint URL the Sovereign's Harbor + Velero point at."
-  value       = "https://obs.${local.cloud_region}.kom4dc.nationalcloud.om"
+  value       = "https://obs.${local.cloud_region}.${var.cloud_api_domain}"
 }
 
 output "obs_region" {

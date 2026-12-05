@@ -573,7 +573,10 @@ func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deploym
 // the failed dep's workdir still exists precisely BECAUSE gateFailedReap
 // preserved it), then the operator's configuration (#5193).
 func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName string, dep *Deployment, tofuWorkDir string) map[string]string {
-	creds := deploymentCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
+	creds, fe := deploymentCallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
+	if fe != nil {
+		h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", fe.Error())
+	}
 	return creds
 }
 
@@ -756,7 +759,11 @@ func (h *Handler) sweepCredentials(cp providers.CloudProvider, name, tofuWorkDir
 			return creds, true
 		}
 	}
-	creds := deploymentCredentials(cp, name, nil, provisioner.Request{}, "")
+	creds, fe := deploymentCallCredentials(cp, name, nil, provisioner.Request{}, "")
+	if fe != nil {
+		h.log.Warn("[JANITOR] the orphan sweep of the operator's account gets no installation", "provider", name, "err", fe.Error())
+		return nil, false
+	}
 	return creds, missingCredential(name, "", creds) == nil
 }
 

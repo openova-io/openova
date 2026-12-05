@@ -11,7 +11,9 @@
 // ends the call with an error and no report.
 // Credentials: huawei_access_key, huawei_secret_key, huawei_project_id and
 // huawei_region (the variables document), or access_key, secret_key,
-// project_id and region. The region defaults to defaultRegion.
+// project_id and region; and the settings the engine stamps from the
+// installation document (provisioner.CloudCallKeys). A missing region or
+// setting is refused before any request (callSettings).
 
 package huawei
 
@@ -28,14 +30,15 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 var _ providers.LeftoverLister = (*Provider)(nil)
 
 // obsEndpointFor is the object-storage host of a region. A package variable
 // only so tests can point it at a test server.
-var obsEndpointFor = func(region string) string {
-	return fmt.Sprintf("obs.%s.kom4dc.nationalcloud.om", region)
+var obsEndpointFor = func(region, domain string) string {
+	return fmt.Sprintf("obs.%s.%s", region, domain)
 }
 
 // leftoverListing is one listing call: the report kind, the service, the
@@ -109,7 +112,7 @@ func listItems(client *http.Client, hw hwCreds, url, key string) ([]map[string]a
 
 // listBuckets lists every bucket of the account as items with a name.
 func listBuckets(ctx context.Context, transport http.RoundTripper, hw hwCreds, region string) ([]map[string]any, error) {
-	client, err := minio.New(obsEndpointFor(region), &minio.Options{Secure: true, Region: region, Transport: transport,
+	client, err := minio.New(obsEndpointFor(region, hw.Domain), &minio.Options{Secure: true, Region: region, Transport: transport,
 		Creds: credentials.NewStaticV4(hw.AccessKey, hw.SecretKey, "")})
 	if err != nil {
 		return nil, err
@@ -137,10 +140,11 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 	if hw.AccessKey == "" || hw.SecretKey == "" || hw.ProjectID == "" {
 		return nil, errors.New("huawei leftovers: the access key, the secret key and the project id are required")
 	}
-	region := first("huawei_region", "region")
-	if region == "" {
-		region = defaultRegion
+	hw.Region, hw.Domain = first("huawei_region", "region"), first(provisioner.CloudAPIDomainKey)
+	if err := callSettings(&hw, first(provisioner.CloudAPIInsecureTLSKey)); err != nil {
+		return nil, fmt.Errorf("huawei leftovers: %w", err)
 	}
+	region := hw.Region
 	fqdn, dep := strings.TrimSpace(spec.SovereignFQDN), strings.TrimSpace(spec.DeploymentID)
 	if fqdn == "" || len(dep) < 8 {
 		return nil, errors.New("huawei leftovers: the Sovereign FQDN and a deployment id of at least 8 characters are required")
@@ -158,9 +162,9 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 		sort.Strings(labels)
 		report.Kinds = append(report.Kinds, providers.LeftoverKind{Kind: l.kind, Used: len(items), Leftovers: labels})
 	}
-	client := httpClientFor(spec.Creds)
+	client := httpClientFor(hw)
 	for _, l := range leftoverListings {
-		items, err := listItems(client, hw, endpointFor(l.service, region)+strings.ReplaceAll(l.path, "{p}", hw.ProjectID), l.key)
+		items, err := listItems(client, hw, endpointFor(l.service, region, hw.Domain)+strings.ReplaceAll(l.path, "{p}", hw.ProjectID), l.key)
 		if err != nil {
 			return nil, fmt.Errorf("huawei leftovers: list %s: %w", l.kind, err)
 		}

@@ -240,8 +240,8 @@ func owServe(t *testing.T, cloud *owCloud) {
 	s3 := &obsFakeS3{bucket: owPA, exists: true}
 	api, obs := httptest.NewTLSServer(cloud), httptest.NewTLSServer(s3.handler())
 	origAPI, origOBS := endpointFor, obsEndpointFor
-	endpointFor = func(string, string) string { return api.URL }
-	obsEndpointFor = func(string) string { return strings.TrimPrefix(obs.URL, "https://") }
+	endpointFor = func(string, string, string) string { return api.URL }
+	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(obs.URL, "https://") }
 	t.Setenv(eipBlocklistFileEnv, filepath.Join(t.TempDir(), "nat-eip-state.json"))
 	t.Cleanup(func() {
 		endpointFor, obsEndpointFor = origAPI, origOBS
@@ -279,7 +279,7 @@ func TestWipe_TouchesOnlyItsOwnDeployment(t *testing.T) {
 	t.Cleanup(func() { tofuDestroy = orig })
 
 	out, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: owA, SovereignFQDN: owFQDN,
-		Creds: providers.ProviderCreds{Raw: map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"}}}, nil)
+		Creds: providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}}, nil)
 	if err != nil {
 		t.Fatalf("Wipe: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestWipe_RefusesWithoutTheDeploymentsIdentity(t *testing.T) {
 	}
 	t.Cleanup(func() { tofuDestroy = orig })
 	_, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: "", SovereignFQDN: owFQDN,
-		Creds: providers.ProviderCreds{Raw: map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"}}}, nil)
+		Creds: providers.ProviderCreds{Raw: callCreds(map[string]string{"access_key": "ak", "secret_key": "sk", "project_id": "proj"})}}, nil)
 	if err == nil {
 		t.Fatal("Wipe with no deployment id: want a refusal")
 	}
@@ -331,7 +331,7 @@ func TestSweepOrphanVPCs_AfterARestartDeletesNothingForeign(t *testing.T) {
 	}
 	cloud := &owCloud{t: t, res: res, may: "D"}
 	owServe(t, cloud)
-	n, err := New().SweepOrphanVPCs(context.Background(), "ak", "sk", "proj", defaultRegion, map[string]struct{}{}, true, nil)
+	n, err := New().SweepOrphanVPCs(context.Background(), testHW, testRegion, map[string]struct{}{}, true, nil)
 	if err != nil {
 		t.Fatalf("SweepOrphanVPCs: %v", err)
 	}

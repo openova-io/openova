@@ -51,15 +51,13 @@ terraform {
 
 # ── Huawei Cloud Stack provider ───────────────────────────────────────────
 #
-# The on-premises HCS deployment exposes per-service endpoints under
-# `https://<service>.me-east-215.kom4dc.nationalcloud.om` (region:
-# me-east-215, AZ: me-east-215a — single-AZ region with VPC isolation
-# used as the fake-region pattern). Credentials are operator-supplied
-# IAM AK/SK + project_id, NEVER baked into the module's defaults.
+# Every service endpoint is `https://<service>.<cloud region>.<cloud_api_domain>`,
+# the cloud region of var.regions and the API domain of the installation
+# document (CLD-162); the module names no installation. Credentials are
+# operator-supplied IAM AK/SK + project_id, NEVER baked into the module.
 #
-# `insecure = true` reflects that the on-prem HCS CA isn't in the
-# standard trust store. For public Huawei Cloud the same module flips
-# to `insecure = false` via a variable override.
+# `insecure` is the installation document's spec.api.insecureTLS (an
+# on-premises CA outside the standard trust store).
 provider "huaweicloud" {
   region     = local.cloud_region
   access_key = var.huawei_access_key
@@ -67,14 +65,14 @@ provider "huaweicloud" {
   project_id = var.huawei_project_id
 
   endpoints = {
-    iam = "https://iam.${local.cloud_region}.kom4dc.nationalcloud.om"
-    ecs = "https://ecs.${local.cloud_region}.kom4dc.nationalcloud.om"
-    vpc = "https://vpc.${local.cloud_region}.kom4dc.nationalcloud.om"
-    evs = "https://evs.${local.cloud_region}.kom4dc.nationalcloud.om"
-    ims = "https://ims.${local.cloud_region}.kom4dc.nationalcloud.om"
-    obs = "https://obs.${local.cloud_region}.kom4dc.nationalcloud.om"
-    elb = "https://elb.${local.cloud_region}.kom4dc.nationalcloud.om"
-    tms = "https://tms.${local.cloud_region}.kom4dc.nationalcloud.om"
+    iam = "https://iam.${local.cloud_region}.${var.cloud_api_domain}"
+    ecs = "https://ecs.${local.cloud_region}.${var.cloud_api_domain}"
+    vpc = "https://vpc.${local.cloud_region}.${var.cloud_api_domain}"
+    evs = "https://evs.${local.cloud_region}.${var.cloud_api_domain}"
+    ims = "https://ims.${local.cloud_region}.${var.cloud_api_domain}"
+    obs = "https://obs.${local.cloud_region}.${var.cloud_api_domain}"
+    elb = "https://elb.${local.cloud_region}.${var.cloud_api_domain}"
+    tms = "https://tms.${local.cloud_region}.${var.cloud_api_domain}"
 
     # KMS / KPS (Key Pair Service) — needed for huaweicloud_kps_keypair
     # which registers the operator-supplied SSH key for ECS attachment.
@@ -83,14 +81,14 @@ provider "huaweicloud" {
     # on-prem HCS deployment can't reach. Caught live on 8f711cae
     # 2026-05-22T19:52Z: `dial tcp: lookup kms.me-east-215.
     # myhuaweicloud.com: no such host`.
-    kms = "https://kms.${local.cloud_region}.kom4dc.nationalcloud.om"
+    kms = "https://kms.${local.cloud_region}.${var.cloud_api_domain}"
     # NAT Gateway (Wave 5.21, Refs #2140) — workers need internet egress
     # for apt-install + k3s installer. SNAT rule + EIP gives transparent
     # egress without per-worker EIP.
-    nat = "https://nat.${local.cloud_region}.kom4dc.nationalcloud.om"
+    nat = "https://nat.${local.cloud_region}.${var.cloud_api_domain}"
   }
 
-  insecure = var.huawei_insecure
+  insecure = var.cloud_api_insecure_tls == "true"
 }
 
 # Huawei OBS — S3-protocol layer (same `hashicorp/aws` client pattern
@@ -109,6 +107,6 @@ provider "aws" {
   s3_use_path_style           = true
 
   endpoints {
-    s3 = "https://obs.${local.cloud_region}.kom4dc.nationalcloud.om"
+    s3 = "https://obs.${local.cloud_region}.${var.cloud_api_domain}"
   }
 }

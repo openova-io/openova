@@ -17,7 +17,10 @@ const lp = "catalyst-t1-omani-works-0123abcd" // the name prefix of leftoverSpec
 var leftoverSpec = providers.LeftoverSpec{
 	DeploymentID: "0123abcd99", SovereignFQDN: "t1.omani.works",
 	Creds: providers.ProviderCreds{Raw: map[string]string{
-		"huawei_access_key": "ak", "huawei_secret_key": "sk", "huawei_project_id": "proj"}},
+		"huawei_access_key": "ak", "huawei_secret_key": "sk", "huawei_project_id": "proj",
+		// CLD-162: the variables document of a deployment holds the region and
+		// the settings the engine wrote from the installation document.
+		"huawei_region": testRegion, "cloud_api_domain": testDomain, "cloud_api_insecure_tls": "true"}},
 }
 
 // cleanAnswers: only the bastion and another deployment (prefix ...-0123abce).
@@ -65,8 +68,8 @@ func fakeCloud(t *testing.T, answers map[string]string) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	origAPI, origOBS := endpointFor, obsEndpointFor
-	endpointFor = func(string, string) string { return srv.URL }
-	obsEndpointFor = func(string) string { return strings.TrimPrefix(srv.URL, "https://") }
+	endpointFor = func(string, string, string) string { return srv.URL }
+	obsEndpointFor = func(string, string) string { return strings.TrimPrefix(srv.URL, "https://") }
 	t.Cleanup(func() { endpointFor, obsEndpointFor = origAPI, origOBS; srv.Close() })
 }
 

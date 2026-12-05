@@ -30,7 +30,8 @@ type validateResponse struct {
 
 // ValidateCredentials handles POST /api/v1/credentials/validate. The body is
 // {"provider","installation","credentials":{<key>:<value>}}; the map is the
-// only field that carries a credential (CLD-124). Each value is checked
+// only field that carries a credential (CLD-124), and never a setting of the
+// cloud call, which the named installation gives (CLD-162). Each value is checked
 // against the credential fields of the effective cloud profile, and so is
 // every required field; then the adapter's ValidateCreds calls the cloud. Answers: 400 with the field, 404 for an unknown provider,
 // 200 with valid false for rejected credentials, 503 when the cloud cannot be
@@ -62,6 +63,10 @@ func (h *Handler) ValidateCredentials(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	creds := credentialsOf(req.Credentials)
+	if fe := provisioner.RequestCloudCall(req.Credentials, creds.Raw, profile); fe != nil {
+		writeJSON(w, http.StatusBadRequest, validateResponse{Field: fe.Field, Message: fe.Message})
+		return
+	}
 	if err := providers.CheckCredentialValues(creds, profile, true); err != nil {
 		var fe *providers.FieldError
 		if errors.As(err, &fe) {

@@ -39,11 +39,15 @@ locals {
   # the variable huawei_region.
   cloud_region = var.regions[0].cloud_region
 
-  # CLD-090 — the availability zone per region code: the region's
-  # availability_zone, or var.huawei_az when that is empty.
+  # CLD-090, CLD-162 — the availability zone per region code: the region's
+  # availability_zone, which var.regions requires (the installation's zone).
   region_az = {
-    for r in var.regions : r.code => (r.availability_zone != "" ? r.availability_zone : var.huawei_az)
+    for r in var.regions : r.code => r.availability_zone
   }
+
+  # CLD-162 — the identity address: the installation document's, else the
+  # identity service of the cloud region under the cloud's API domain.
+  cloud_auth_url = var.cloud_auth_url != "" ? var.cloud_auth_url : "https://iam.${local.cloud_region}.${var.cloud_api_domain}/v3"
 
   # Per-region VPC CIDR — second octet derived from deployment_id hash
   # so re-provisions of the same FQDN (or sibling Sovereigns sharing a
@@ -1277,7 +1281,7 @@ locals {
       ghcr_pull_auth_b64 = local.ghcr_pull_auth_b64
       # Object storage — Huawei OBS via S3-compatible endpoint. Shared template
       # uses the vendor-agnostic object_storage_* contract.
-      object_storage_endpoint    = "https://obs.${local.cloud_region}.kom4dc.nationalcloud.om"
+      object_storage_endpoint    = "https://obs.${local.cloud_region}.${var.cloud_api_domain}"
       object_storage_region      = local.cloud_region
       object_storage_bucket_name = var.obs_bucket_name
       object_storage_access_key  = var.huawei_access_key
@@ -1341,6 +1345,13 @@ locals {
         node_external_ip_value = huaweicloud_vpc_eip.cp[r.code].publicip.0.ip_address
         clustermesh_proxy_port = var.clustermesh_proxy_port
         pdns_api_host          = var.pdns_api_host
+        # CLD-162 — the installation values, as neutral substitutes.
+        cloud_api_domain         = var.cloud_api_domain
+        cloud_auth_url           = local.cloud_auth_url
+        cloud_region             = local.cloud_region
+        cloud_api_insecure_tls   = var.cloud_api_insecure_tls
+        cloud_installation       = var.cloud_installation
+        registry_mirror_endpoint = var.registry_mirror_endpoint
       })
       # NET-131 — this region's mesh peers for the mesh layer, from the
       # network registry; "" with one region (no mesh key is set).
@@ -2067,7 +2078,7 @@ resource "huaweicloud_elb_monitor" "console_http" {
 # network_registry is its JSON form; scripts/check-network-registry.py
 # checks it. Every value comes from a local or a resource of this module:
 #   - cloudRegion and az: the region's cloud_region and its zone
-#     (local.region_az: its availability_zone, or var.huawei_az);
+#     (local.region_az: its availability_zone);
 #   - nodeCIDR: the region's node subnet (region_subnet_cidr);
 #   - meshEndpoint: present only with more than one region; the region's
 #     control-plane EIP and the mesh dial port;

@@ -137,6 +137,16 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 // only this step." Idempotency means failed-on-apply with a transient
 // error (e.g. Hetzner rate-limit) becomes a successful apply on retry.
 func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase string) {
+	// CLD-162: the tofu commands of the retry use the installation the record
+	// stores; a record from before stores none, and the one resolved is stored.
+	installation, err := provisioner.RecordInstallation(context.Background(), provisioner.ResolveProvider(&dep.Request), dep.Request.Installation)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": "installation", "message": err.Error()})
+		return
+	}
+	dep.mu.Lock()
+	dep.Request.Installation = installation
+	dep.mu.Unlock()
 	// Re-open the events channel + done signal — the originals were closed
 	// when runProvisioning returned. The wizard's SSE client reconnects
 	// to /logs which reads from this fresh channel and replays the buffer
