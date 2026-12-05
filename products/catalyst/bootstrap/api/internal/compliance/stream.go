@@ -31,6 +31,7 @@ const (
 	KindPolicy   = "policy"
 	KindRuntime  = "runtime"
 	KindModel    = "model"
+	KindProducer = "producer" // a producer of a region turned stale with no new event (CMP-150)
 )
 
 // The event names of the frames the stream writes itself.
@@ -61,8 +62,8 @@ func (f Frame) write(w io.Writer) error {
 }
 
 type subscriber struct {
-	cluster string // "" = every cluster
-	ch      chan Frame
+	clusters map[string]bool // the clusters whose frames it receives; nil: every cluster
+	ch       chan Frame
 }
 
 type pendingChange struct {
@@ -76,13 +77,20 @@ type pendingChange struct {
 type Stream struct {
 	buffer int
 	window time.Duration
-	after  func(time.Duration, func()) // time.AfterFunc; a test fires it by hand
+	after  func(time.Duration, func()) func() bool // time.AfterFunc and its Stop; a test fires it by hand
 
 	mu      sync.Mutex
 	seq     uint64
 	nextID  int64
 	subs    map[int64]*subscriber
 	pending map[string]*pendingChange // the changes of each cluster gathered in its open window
+	wakes   map[string]wake           // the instant Wake set for each cluster, and its one timer
+}
+
+// wake is the instant Wake set for a cluster and the Stop of its timer.
+type wake struct {
+	at   time.Time
+	stop func() bool
 }
 
 // NewStream returns a stream whose subscribers each buffer up to buffer
@@ -91,21 +99,33 @@ func NewStream(buffer int) *Stream {
 	return &Stream{
 		buffer:  max(buffer, 1),
 		window:  ChangeWindow,
-		after:   func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+		after:   func(d time.Duration, f func()) func() bool { return time.AfterFunc(d, f).Stop },
 		subs:    map[int64]*subscriber{},
 		pending: map[string]*pendingChange{},
+		wakes:   map[string]wake{},
 	}
 }
 
-// Subscribe returns the frames of the cluster ("" = every cluster) and the
-// function that ends the subscription. The channel is never closed: a send
-// that races the end would panic.
-func (s *Stream) Subscribe(cluster string) (<-chan Frame, func()) {
+// Subscribe returns the frames of the clusters (none, or "", for every
+// cluster) and the function that ends the subscription. The channel is never
+// closed: a send that races the end would panic.
+func (s *Stream) Subscribe(clusters ...string) (<-chan Frame, func()) {
 	ch := make(chan Frame, s.buffer)
+	var only map[string]bool
+	for _, c := range clusters {
+		if c == "" {
+			only = nil
+			break
+		}
+		if only == nil {
+			only = map[string]bool{}
+		}
+		only[c] = true
+	}
 	s.mu.Lock()
 	s.nextID++
 	id := s.nextID
-	s.subs[id] = &subscriber{cluster: cluster, ch: ch}
+	s.subs[id] = &subscriber{clusters: only, ch: ch}
 	s.mu.Unlock()
 	return ch, func() {
 		s.mu.Lock()
@@ -146,7 +166,7 @@ func (s *Stream) Publish(cluster, event, scope string, v any) error {
 // and gets one resync frame with a sequence number of its own.
 func (s *Stream) send(cluster string, f Frame) {
 	for _, sub := range s.subs {
-		if sub.cluster != "" && sub.cluster != cluster {
+		if sub.clusters != nil && !sub.clusters[cluster] {
 			continue
 		}
 		select {
@@ -187,6 +207,39 @@ func (s *Stream) Changed(cluster, kind string, scopes []ScopeRef) {
 	}
 }
 
+// Wake notes a change of kind producer in the cluster, naming the Sovereign,
+// at the instant at (now is the time of the call): route R18 sets when a
+// producer turns stale (CMP-150). The instant set last stands (a zero one
+// drops it), so a frame is sent only when a producer's state changes; the
+// timer of an instant moved or dropped is stopped, so a cluster has one.
+func (s *Stream) Wake(cluster string, at, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, set := s.wakes[cluster]
+	if set && w.at.Equal(at) {
+		return
+	}
+	if set {
+		w.stop()
+		delete(s.wakes, cluster)
+	}
+	if at.IsZero() {
+		return
+	}
+	stop := s.after(at.Sub(now), func() {
+		s.mu.Lock()
+		due := s.wakes[cluster].at.Equal(at) // a Stop may come after the timer fired
+		if due {
+			delete(s.wakes, cluster)
+		}
+		s.mu.Unlock()
+		if due {
+			s.Changed(cluster, KindProducer, []ScopeRef{{Scope: ScopeSovereign}})
+		}
+	})
+	s.wakes[cluster] = wake{at: at, stop: stop}
+}
+
 // scopeOrder orders the scopes of a change frame from the narrowest to the widest.
 var scopeOrder = map[string]int{ScopeWorkload: 0, ScopeNamespace: 1, ScopeApplication: 2, ScopeEnvironment: 3, ScopeOrganization: 4, ScopeSovereign: 5}
 
@@ -225,7 +278,8 @@ func (s *Stream) flush(cluster string) {
 	s.send(cluster, Frame{Seq: s.seq, Event: EventChange, Data: data})
 }
 
-// stream is route R19: text/event-stream of the request's cluster. It starts
+// stream is route R19: text/event-stream of the regions of the request (CMP-150:
+// the posture routes sum them). It starts
 // with a comment line and the snapshot frame, then writes every frame of the
 // cluster and a ping comment every heartbeat. ?scope= keeps, of the frames
 // that carry a scope (the score frames), those of that scope.
@@ -245,7 +299,7 @@ func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
 
-	ch, unsub := t.Stream.Subscribe(t.Cluster)
+	ch, unsub := t.Stream.Subscribe(t.regions()...)
 	defer unsub()
 	if _, err := fmt.Fprintf(w, ": connected cluster=%s\n\n", t.Cluster); err != nil {
 		return

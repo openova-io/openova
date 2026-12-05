@@ -1,21 +1,26 @@
 /**
  * PostureLayout — the posture hub of the sovereign-admin console (CMP-052),
- * routes /posture (Overview), /posture/readiness (Readiness) and
- * /posture/security/runtime (Security › Runtime, CMP-101).
+ * routes /posture (Overview), /posture/readiness (Readiness),
+ * /posture/security/runtime (Security › Runtime, CMP-101) and /posture/clusters
+ * (Clusters, CMP-150).
  *
  * The grammar every screen shares: a header with the question the screen
- * answers and the age of its oldest input; one filter bar; one tab bar; then
- * the screen. The whole view is in the address (state.ts). wl= narrows the
+ * answers and its oldest input; one filter bar; one tab bar; then the
+ * screen. The header reads route R18 (InputsLine): the oldest last report of
+ * the producers of the regions in view, each producer that is stale (rule
+ * 9: the figures still show, with the mark), and each region in view whose
+ * findings the figures leave out, with its reason. The whole view is in the address (state.ts). wl= narrows the
  * hub to one workload: the Overview then shows that workload (S2) and every
  * other screen reads the workload's scope.
  */
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import type { ComplianceScopeRef } from '@/lib/useLiveQuery'
-import { errorSentence, RESULTS, SOVEREIGN, useAllSubjects, type SubjectRow } from './api'
+import { errorSentence, RESULTS, SOVEREIGN, useAllSubjects, useClusters, type SubjectRow } from './api'
 import { chooseScope, patch, readState, scopeOf, writeState, type PostureState, type PostureTab } from './state'
 import { OverviewTab } from './OverviewTab'
 import { ReadinessTab } from './ReadinessTab'
+import { ClustersTab, PRODUCER_TITLES } from './ClustersTab'
 import { RuntimeView } from './security/RuntimeView'
 import { WorkloadPanel } from './WorkloadPanel'
 
@@ -33,16 +38,18 @@ const QUESTIONS = {
   overview: 'How ready and how secure is this scope, and where is the biggest gap?',
   readiness: 'Which control fails most, and where?',
   runtime: 'What happened inside containers?',
+  clusters: 'Is every region equipped and reporting?',
   workload: 'Why does this workload score what it scores?',
 }
 
 /** The path of each tab. */
-const PATHS: Record<PostureTab, string> = { overview: '/posture', readiness: '/posture/readiness', runtime: '/posture/security/runtime' }
+const PATHS: Record<PostureTab, string> = { overview: '/posture', readiness: '/posture/readiness', runtime: '/posture/security/runtime', clusters: '/posture/clusters' }
 
 const TABS: Array<[PostureTab, string]> = [
   ['overview', 'Overview'],
   ['readiness', 'Readiness'],
   ['runtime', 'Security › Runtime'],
+  ['clusters', 'Clusters'],
 ]
 
 /** The keys of one screen, left behind when the tab changes. */
@@ -73,9 +80,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         <p data-testid="posture-question" className="text-sm text-[var(--color-text)]">
           {state.wl && tab === 'overview' ? QUESTIONS.workload : QUESTIONS[tab]}
         </p>
-        <p data-testid="posture-oldest-input" className="text-xs text-[var(--color-text-dim)]">
-          Oldest input: n/a — the API does not serve the report times of the producers yet.
-        </p>
+        <InputsLine sov={sov} region={state.region} />
       </header>
       <FilterBar hub={hub} rows={rows} />
       {facets.error ? <p data-testid="posture-filters-error" className="mb-2 text-xs text-[var(--color-text-dim)]">The choices of the filter bar are not read: {errorSentence(facets.error)}</p> : null}
@@ -95,7 +100,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }
@@ -162,5 +167,40 @@ function FilterBar({ hub, rows }: { hub: Hub; rows: SubjectRow[] }) {
         </button>
       ) : null}
     </div>
+  )
+}
+
+/**
+ * The inputs of the screen, from route R18 for the regions in view: the
+ * oldest last report of their producers; each stale producer (its figures
+ * still show, with this mark); each region whose findings the figures leave
+ * out, with the reason. A failed read says so.
+ */
+function InputsLine({ sov, region }: { sov: string; region: string }) {
+  const clusters = useClusters(sov)
+  const items = (clusters.data ?? []).filter((i) => !region || i.cluster === region)
+  const cells = items.flatMap((i) => i.producers.map((p) => ({ ...p, region: i.cluster })))
+  const oldest = cells.filter((c) => c.lastReport).sort((a, b) => Date.parse(a.lastReport ?? '') - Date.parse(b.lastReport ?? ''))[0]
+  const text = clusters.error
+    ? `Oldest input: not read — ${errorSentence(clusters.error)}`
+    : !clusters.data
+      ? 'Oldest input: …'
+      : oldest
+        ? `Oldest input: ${PRODUCER_TITLES[oldest.producer]} in ${oldest.region}, last report ${oldest.lastReport}.`
+        : 'Oldest input: n/a — no producer of the regions in view has reported.'
+  return (
+    <>
+      <p data-testid="posture-oldest-input" className="text-xs text-[var(--color-text-dim)]">{text}</p>
+      {cells.filter((c) => c.state === 'stale').map((c) => (
+        <p key={`${c.region}|${c.producer}`} data-testid="posture-stale" className="text-xs text-[var(--color-text-dim)]">
+          Stale: {PRODUCER_TITLES[c.producer]} in {c.region}. {c.reason}.
+        </p>
+      ))}
+      {items.filter((i) => i.state !== 'delivered').map((i) => (
+        <p key={i.cluster} data-testid="posture-region-left-out" className="text-xs text-[var(--color-text-dim)]">
+          {i.cluster} is not in these figures: {i.reason}.
+        </p>
+      ))}
+    </>
   )
 }

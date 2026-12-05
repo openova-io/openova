@@ -1053,12 +1053,13 @@ checks:
 - id: CMP-G24
   title: Every region lists its producers; region figures sum to the Sovereign's
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Every region lists its producers; region figures sum to the Sovereign's
+  implementation: tests/acceptance/sovereign/internal/suite/check_regions.go
   delivered_by: CMP-150
 - id: CMP-G25
   title: Export counts equal the framework route

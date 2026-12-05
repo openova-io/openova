@@ -1707,6 +1707,13 @@ const consolePostureRuntimeRoute = createRoute({
   path: '/posture/security/runtime',
   component: () => <PostureLayout tab="runtime" />,
 })
+// CMP-150 — Clusters (S12): every region with its producers, the group
+// Platform conformance and the platform exemptions, pushed by the streams.
+const consolePostureClustersRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/clusters',
+  component: () => <PostureLayout tab="clusters" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2390,6 +2397,7 @@ const routeTree = rootRoute.addChildren([
     consolePostureRoute,
     consolePostureReadinessRoute,
     consolePostureRuntimeRoute,
+    consolePostureClustersRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains

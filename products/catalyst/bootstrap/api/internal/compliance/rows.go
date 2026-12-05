@@ -3,6 +3,7 @@ package compliance
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -10,10 +11,12 @@ import (
 
 // The rows of the posture routes R1 to R5 (CMP-045): every number is read
 // from the read model and scored with the rules of score.go; a route only
-// filters, sorts and pages them. A route reads one cluster: the one its
-// Sovereign id resolves to. Filtering by region and the sum over clusters
-// come with the producer view of CMP-150, and so do the fields oldestInput
-// and staleProducers of a posture, which are not written until then.
+// filters, sorts and pages them. Routes R1 to R4 sum the regions of the
+// request, or read the one ?region= names, each region judged by its own
+// model (CMP-150, inView); route R5 reads the region of its path. The age of
+// the oldest input and the stale mark are the producers of route R18, which
+// the console reads beside the figures: the fields OldestInput and
+// StaleProducers of a Posture are not written.
 
 // ClusterScoped is the namespace segment of a cluster-scoped subject in a
 // workload id and in the path of route R5.
@@ -169,6 +172,26 @@ type axisRow struct {
 	Gap         string `json:"gap"`
 	GapLost     int    `json:"gapLost"`
 	Reason      string `json:"reason"`
+
+	SpeaksFor *speaksFor `json:"speaksFor"` // null when the model of every region in the figures holds the axis
+}
+
+// speaksFor is said of a figure whose check or axis the model of a region in
+// the figures does not hold (CMP-150): it sums Regions of Of regions; the
+// figure of each of NotHeld is not known, with the reason, never zero.
+type speaksFor struct {
+	Regions int            `json:"regions"`
+	Of      int            `json:"of"`
+	NotHeld []RegionAnswer `json:"notHeld"`
+}
+
+// holdsCheck and holdsAxis say whether the model names the check or the axis.
+func holdsCheck(m *Model, id string) bool {
+	return slices.ContainsFunc(m.Checks, func(c Check) bool { return c.ID == id })
+}
+
+func holdsAxis(m *Model, id string) bool {
+	return slices.ContainsFunc(m.Axes, func(a Axis) bool { return a.ID == id })
 }
 
 // postureRow is the Posture of route R1 and, in comparison, the value of
@@ -190,6 +213,10 @@ type postureRow struct {
 	// those, the ones with at least one check whose result is fail (CMP-052).
 	Subjects        int `json:"subjects"`
 	SubjectsFailing int `json:"subjectsFailing"`
+
+	// Regions are the regions in view with the answer of their findings: a
+	// region not delivered or not known is left out of the figures (CMP-150).
+	Regions []RegionAnswer `json:"regions"`
 }
 
 type checkRow struct {
@@ -200,11 +227,14 @@ type checkRow struct {
 	Severity    string    `json:"severity"`
 	Weight      int       `json:"weight"`
 	Mandatory   bool      `json:"mandatory"`
-	Mode        *string   `json:"mode"` // null: no policy object of the engine has the check's name
+	Mode        *string   `json:"mode"`                 // null: no policy object of the engine has the check's name, or ModeReason
+	ModeReason  string    `json:"modeReason,omitempty"` // why the mode is not known: a region other than the request's is in the row (CMP-150)
 	OwnerSide   string    `json:"ownerSide"`
 	Remediation string    `json:"remediation"`
 	Counts      countsRow `json:"counts"`
 	PassRate    *int      `json:"passRate"` // null when no result is pass, fail or warn
+
+	SpeaksFor *speaksFor `json:"speaksFor"` // null when the model of every region in the figures holds the check
 }
 
 type evidenceRow struct {
@@ -251,32 +281,21 @@ type subjectRow struct {
 	RuntimeReason    string              `json:"runtimeReason"`
 }
 
-// postureOf is the row of a posture the model m scored. ScopePosture gives
-// one value per axis of the model, in the model's order.
-func postureOf(p Posture, m *Model) postureRow {
+// postureOf is the row of a posture the models scored: each axis has the
+// title and the group of the first model that names it.
+func postureOf(p Posture, models ...*Model) postureRow {
 	out := postureRow{Scope: p.Scope, ID: p.ID, Cluster: p.Cluster, Overall: p.Overall, Level: p.Level, Partial: p.Partial,
 		Capped: p.Capped, Axes: []axisRow{}, Counts: countsRow(p.Counts), ModelVersion: p.ModelVersion}
-	for i, a := range p.Axes {
-		out.Axes = append(out.Axes, axisRow{ID: a.ID, Title: m.Axes[i].Title, Group: m.Axes[i].Group, Value: a.Value, Level: a.Level,
-			Num: a.Num, Den: a.Den, Subjects: a.Subjects, NotMeasured: a.NotMeasured, Gap: a.Gap, GapLost: a.GapLost, Reason: a.Reason})
-	}
-	return out
-}
-
-// postureRow is route R1: the posture of the scope, its subjects and those
-// failing, and, in comparison, the axis values of the Sovereign.
-func (sc scoped) postureRow(scope, id string) postureRow {
-	out := postureOf(ScopePostureMeasured(sc.model, scope, id, sc.cluster, sc.subjects, sc.view.findingsOf(sc.subjects), sc.view.covers, sc.view.measure), sc.model)
-	out.Subjects = len(sc.judged)
-	for _, j := range sc.judged {
-		if j.counts.Fail > 0 {
-			out.SubjectsFailing++
+	for _, a := range p.Axes {
+		var def Axis
+		for _, m := range models {
+			if i := slices.IndexFunc(m.Axes, func(x Axis) bool { return x.ID == a.ID }); i >= 0 {
+				def = m.Axes[i]
+				break
+			}
 		}
-	}
-	all := ScopePostureMeasured(sc.model, ScopeSovereign, "", sc.cluster, sc.view.subjects, sc.view.findingsOf(sc.view.subjects), sc.view.covers, sc.view.measure)
-	out.Comparison = map[string]*int{}
-	for _, a := range all.Axes {
-		out.Comparison[a.ID] = a.Value
+		out.Axes = append(out.Axes, axisRow{ID: a.ID, Title: def.Title, Group: def.Group, Value: a.Value, Level: a.Level,
+			Num: a.Num, Den: a.Den, Subjects: a.Subjects, NotMeasured: a.NotMeasured, Gap: a.Gap, GapLost: a.GapLost, Reason: a.Reason})
 	}
 	return out
 }
@@ -299,10 +318,7 @@ func (sc scoped) checkRows(axis string, modes map[string]string) []checkRow {
 		if m, ok := modes[c.ID]; ok {
 			row.Mode = &m
 		}
-		if judgedN := n.Pass + n.Fail + n.Warn; judgedN > 0 {
-			rate := 100 * n.Pass / judgedN
-			row.PassRate = &rate
-		}
+		row.PassRate = passRate(row.Counts)
 		out = append(out, row)
 	}
 	return out
@@ -529,4 +545,251 @@ func decisionOf(refs []DecisionRef, check string) (name, state string) {
 		}
 	}
 	return name, state
+}
+
+// regionError is a region left out of the figures that the answer cannot do
+// without: the region a filter names, or every region in view. The routes
+// answer 503 with the code region-<state> and the region's reason (CMP-150).
+type regionError struct{ RegionAnswer }
+
+func (e regionError) Error() string { return "region " + e.Cluster + ": " + e.Reason }
+
+// regionErr is the error of a region left out: errModelNotLoaded for a
+// region whose only want is its model, as for one cluster before CMP-150.
+func regionErr(a RegionAnswer) error {
+	if a.Reason == ReasonModelNotLoaded {
+		return errModelNotLoaded
+	}
+	return regionError{a}
+}
+
+// region is one region of a request: its answer and, when its findings are
+// delivered, its view.
+type region struct {
+	answer RegionAnswer
+	view   view
+}
+
+// inView is one scope over the regions in view (CMP-150): those of the
+// request, or the one the filter names. The figures of routes R1 to R4 sum
+// the scope of each region in view whose findings are delivered, each judged
+// by its own model; regions lists every region in view with its answer, so
+// a region left out is named, never counted as having no findings. The view
+// is the union of the models in the figures: the filter's region's alone.
+type inView struct {
+	cluster string         // the region the filter names, else the request's
+	regions []RegionAnswer // the regions in view, in order
+	parts   []scoped       // the scope in each region in view that is delivered, in order
+	whole   []ScorePart    // the Sovereign scope of every delivered region of the request: the comparison of R1
+	measure Measure        // the measures (rule R) of the view of the region whose runtime detections reach the API
+}
+
+// mayLie says whether a subject of the cluster may belong to the scope: the
+// id of a namespace or a workload names its cluster.
+func mayLie(scope, id, cluster string) bool {
+	c, _, _ := strings.Cut(id, "/")
+	return scope != ScopeNamespace && scope != ScopeWorkload || strings.EqualFold(c, cluster)
+}
+
+// inView returns the scope in the regions of the request (the first is the
+// request's), or in the one filter names. Errors: a region left out
+// (regionErr) when no region in view is delivered, or when no subject belongs
+// to a scope other than the Sovereign and a region where it may lie (mayLie)
+// is left out; else errScopeNotFound when none belongs to it.
+func (rm *ReadModel) inView(clusters []string, filter, scope, id string) (inView, error) {
+	iv := inView{cluster: clusters[0], regions: []RegionAnswer{}}
+	if filter != "" {
+		iv.cluster = filter
+	}
+	runtime := ""
+	if rm.runtime != nil {
+		runtime = rm.runtime.Cluster()
+	}
+	var left, lying []RegionAnswer
+	found := 0
+	for _, c := range clusters {
+		r := region{answer: rm.Region(c)}
+		if r.answer.State == RegionDelivered {
+			if r.view = rm.view(c); r.view.model == nil { // the model went between the two reads
+				r.answer.State, r.answer.Reason = RegionNotKnown, ReasonModelNotLoaded
+			}
+		}
+		if r.answer.State == RegionDelivered {
+			iv.whole = append(iv.whole, ScorePart{Model: r.view.model, Subjects: r.view.subjects, Findings: r.view.findingsOf(r.view.subjects), Covers: r.view.covers})
+			if iv.measure == nil || c == runtime {
+				iv.measure = r.view.measure
+			}
+		}
+		if filter != "" && c != filter {
+			continue
+		}
+		iv.regions = append(iv.regions, r.answer)
+		if r.answer.State != RegionDelivered {
+			left = append(left, r.answer)
+			if mayLie(scope, id, c) {
+				lying = append(lying, r.answer)
+			}
+			continue
+		}
+		sc := scoped{cluster: c, model: r.view.model, view: r.view}
+		for _, s := range r.view.subjects {
+			if scope == ScopeSovereign || inScope(s, scope, id) {
+				sc.subjects = append(sc.subjects, s)
+				sc.judged = append(sc.judged, judge(r.view.model, s, r.view.bySubject[s.Key], r.view.covers))
+			}
+		}
+		found += len(sc.subjects)
+		iv.parts = append(iv.parts, sc)
+	}
+	switch {
+	case len(iv.regions) == 0:
+		return iv, badParameter{"region", "no region of the request is named " + filter}
+	case len(iv.parts) == 0:
+		return iv, regionErr(left[0])
+	case scope != ScopeSovereign && found == 0 && len(lying) > 0:
+		return iv, regionErr(lying[0])
+	case scope != ScopeSovereign && found == 0:
+		return iv, errScopeNotFound
+	}
+	return iv, nil
+}
+
+// model is the model of the first region in the figures: it gives the levels.
+func (iv inView) model() *Model { return iv.parts[0].model }
+
+// models are the models of the regions in the figures, in order.
+func (iv inView) models() []*Model {
+	out := make([]*Model, 0, len(iv.parts))
+	for _, sc := range iv.parts {
+		out = append(out, sc.model)
+	}
+	return out
+}
+
+// holds says whether a model in the figures names the check or the axis id.
+func (iv inView) holds(holds func(*Model, string) bool, id string) bool {
+	return slices.ContainsFunc(iv.models(), func(m *Model) bool { return holds(m, id) })
+}
+
+// speaks is the speaksFor of the check or the axis id (what): nil when every
+// model in the figures holds it.
+func (iv inView) speaks(holds func(*Model, string) bool, id, what string) *speaksFor {
+	s := &speaksFor{Of: len(iv.parts), NotHeld: []RegionAnswer{}}
+	for _, sc := range iv.parts {
+		if holds(sc.model, id) {
+			s.Regions++
+			continue
+		}
+		s.NotHeld = append(s.NotHeld, RegionAnswer{Cluster: sc.cluster, State: RegionNotKnown, Reason: "this region's model (version " + sc.model.Version + ") does not hold this " + what})
+	}
+	if s.Regions == s.Of {
+		return nil
+	}
+	return s
+}
+
+// postureRow is route R1 over the regions in view: the posture summed over
+// them, an axis per axis of their models (speaksFor), its subjects and those
+// failing, the Sovereign-wide axis values of every delivered region in
+// comparison, and the regions with their answers.
+func (iv inView) postureRow(scope, id string) postureRow {
+	m := iv.model()
+	parts := make([]ScorePart, 0, len(iv.parts))
+	for _, sc := range iv.parts {
+		parts = append(parts, ScorePart{Model: sc.model, Subjects: sc.subjects, Findings: sc.view.findingsOf(sc.subjects), Covers: sc.view.covers})
+	}
+	out := postureOf(ScopePostureOver(m, scope, id, iv.cluster, parts, iv.measure), iv.models()...)
+	for i := range out.Axes {
+		out.Axes[i].SpeaksFor = iv.speaks(holdsAxis, out.Axes[i].ID, "axis")
+	}
+	for _, sc := range iv.parts {
+		out.Subjects += len(sc.judged)
+		for _, j := range sc.judged {
+			out.SubjectsFailing += one(j.counts.Fail > 0)
+		}
+	}
+	out.Comparison = map[string]*int{}
+	for _, a := range ScopePostureOver(m, ScopeSovereign, "", iv.cluster, iv.whole, iv.measure).Axes {
+		out.Comparison[a.ID] = a.Value
+	}
+	out.Regions = iv.regions
+	return out
+}
+
+// checkRows is route R2 over the regions in view: a row per check of their
+// models (the first's in its order, then those only a later one names), its
+// counts summed over the regions whose model holds it (speaksFor). modes are
+// those of the engine of the cluster modesOf, the request's, the only one
+// read: a row of another region, or one that sums a subject of another, has
+// mode null with the reason.
+func (iv inView) checkRows(axis string, modes map[string]string, modesOf string) []checkRow {
+	out, at := []checkRow{}, map[string]int{}
+	for _, sc := range iv.parts {
+		m, reason := modes, ""
+		if sc.cluster != modesOf {
+			m, reason = nil, "the mode of the engine of region "+sc.cluster+" is not read here"
+		}
+		for _, row := range sc.checkRows(axis, m) {
+			row.ModeReason = reason
+			if i, ok := at[row.ID]; ok {
+				out[i].Counts = out[i].Counts.plus(row.Counts)
+				if reason != "" && len(sc.judged) > 0 && out[i].ModeReason == "" {
+					out[i].Mode, out[i].ModeReason = nil, reason
+				}
+				continue
+			}
+			at[row.ID] = len(out)
+			out = append(out, row)
+		}
+	}
+	for i := range out {
+		out[i].PassRate = passRate(out[i].Counts)
+		out[i].SpeaksFor = iv.speaks(holdsCheck, out[i].ID, "check")
+	}
+	return out
+}
+
+// merged sorts the rows of every region by their keys.
+func merged[T any](iv inView, rowsOf func(scoped) ([]T, []string)) ([]T, []string) {
+	type keyed struct {
+		key string
+		row T
+	}
+	var all []keyed
+	for _, sc := range iv.parts {
+		rows, keys := rowsOf(sc)
+		for i := range rows {
+			all = append(all, keyed{keys[i], rows[i]})
+		}
+	}
+	sort.SliceStable(all, func(a, b int) bool { return all[a].key < all[b].key })
+	rows, keys := []T{}, []string{}
+	for _, x := range all {
+		rows, keys = append(rows, x.row), append(keys, x.key)
+	}
+	return rows, keys
+}
+
+// findingRows is route R3 over the regions in view.
+func (iv inView) findingRows(check, axis string, result Result) ([]findingRow, []string) {
+	return merged(iv, func(sc scoped) ([]findingRow, []string) { return sc.findingRows(check, axis, result) })
+}
+
+// subjectRows is route R4 over the regions in view.
+func (iv inView) subjectRows(sortBy string, result Result) ([]subjectRow, []string) {
+	return merged(iv, func(sc scoped) ([]subjectRow, []string) { return sc.subjectRows(sortBy, result) })
+}
+
+// plus is the sum of two counts.
+func (c countsRow) plus(o countsRow) countsRow {
+	return countsRow{c.Pass + o.Pass, c.Fail + o.Fail, c.Warn + o.Warn, c.NA + o.NA, c.Waived + o.Waived, c.Exempt + o.Exempt, c.NotMeasured + o.NotMeasured}
+}
+
+// passRate is 100 pass / (pass + fail + warn), nil when that is 0.
+func passRate(c countsRow) *int {
+	if n := c.Pass + c.Fail + c.Warn; n > 0 {
+		rate := 100 * c.Pass / n
+		return &rate
+	}
+	return nil
 }

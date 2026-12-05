@@ -1,0 +1,213 @@
+/**
+ * ClustersTab.test.tsx — screen S12, Clusters (CMP-150), on route R18 as the
+ * API answers it, every state checked by its text: the producers of every
+ * region, a region left out with its reason, the tiles and their n/a with
+ * the reason, the group Platform conformance, the exemptions, the region
+ * filter, a read that fails or is pending, the header of every screen, and
+ * the push: frames and events of the producers read the regions again, time
+ * alone never does.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
+import { PostureLayout } from './PostureLayout'
+import { installFetch } from './fixture'
+import type { ClusterRow, ProducerRow } from './api'
+import { FakeEventSource } from '@/test/fakeEventSource'
+import { resetLiveStreams } from '@/lib/liveStream'
+
+vi.mock('@/shared/lib/useResolvedDeploymentId', () => ({ useResolvedDeploymentId: () => ({ deploymentId: 'd1', isLoading: false }) }))
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => ({ orgScoped: false, org: null, loading: false }) }))
+
+const NO_CACHE = 'The API holds no cache of this region: its data is not delivered'
+const LOCK = 'The intent lock publishes no count in the cluster: the API cannot read lock violations'
+
+const p = (producer: ProducerRow['producer'], state: ProducerRow['state'], lastReport: string | null, reason = '', version = 'v1.2.3', ready: boolean | null = true): ProducerRow => ({
+  producer, state, ready, version, lastReport, reason,
+})
+
+const C1: ClusterRow = {
+  cluster: 'c1', state: 'delivered', reason: '',
+  producers: [
+    p('engine', 'reporting', '2026-12-04T10:00:00Z'),
+    p('scanner', 'stale', '2026-12-02T10:00:00Z', 'The scanner has not reported in 24 hours'),
+    p('sensor', 'reporting', '2026-12-04T11:00:00Z'),
+    p('backup', 'not-reporting', null, 'The backup tool is not installed in this region', '', null),
+  ],
+  lockViolations: null, lockReason: LOCK,
+  conformance: { group: 'Platform conformance', state: 'reporting', reason: '', counts: { pass: 3, fail: 1, warn: 0, na: 0, waived: 0, exempt: 0, notMeasured: 0 },
+    results: [{ check: 'FND-G01', result: 'fail', severity: 'high', message: 'a release is behind', report: 'conformance', observedAt: '2026-12-04T09:00:00Z' },
+      { check: 'FND-G02', result: 'pass', severity: '', message: 'the nodes are ready', report: 'conformance', observedAt: null }] },
+  exemptions: [{ namespace: 'kube-system', checks: ['*'], reason: 'Cluster system namespace.', owner: 'sovereign-admin' }],
+}
+
+const C2: ClusterRow = {
+  cluster: 'c2', state: 'not-delivered', reason: NO_CACHE,
+  producers: (['engine', 'scanner', 'sensor', 'backup'] as const).map((n) => p(n, 'not-known', null, NO_CACHE, '', null)),
+  lockViolations: null, lockReason: LOCK,
+  conformance: { group: 'Platform conformance', state: 'not-known', reason: NO_CACHE, counts: null, results: null },
+  exemptions: null,
+}
+
+let reads: number
+let answer: { status: number; body: unknown } | 'pending'
+beforeEach(() => {
+  installFetch()
+  reads = 0
+  answer = { status: 200, body: { items: [C1, C2] } }
+  const fixture = globalThis.fetch
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const u = new URL(String(input instanceof Request ? input.url : input), 'http://console.test')
+    if (u.searchParams.get('region') === 'c2' && /\/(posture|checks|findings|subjects)$/.test(u.pathname)) {
+      return new Response(JSON.stringify({ error: 'region-not-delivered', parameter: 'region', detail: `Region c2: ${NO_CACHE}` }), { status: 503, headers: { 'Content-Type': 'application/json' } })
+    }
+    if (!u.pathname.endsWith('/compliance/clusters')) return fixture(input)
+    reads++
+    if (answer === 'pending') return new Promise<Response>(() => {})
+    return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { 'Content-Type': 'application/json' } })
+  })
+})
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+function renderHub(entry: string) {
+  const root = createRootRoute({ component: () => <Outlet /> })
+  const routes = [
+    createRoute({ getParentRoute: () => root, path: '/posture', component: () => <PostureLayout tab="overview" /> }),
+    createRoute({ getParentRoute: () => root, path: '/posture/clusters', component: () => <PostureLayout tab="clusters" /> }),
+  ]
+  const router = createRouter({ routeTree: root.addChildren(routes), history: createMemoryHistory({ initialEntries: [entry] }) })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })
+  render(
+    <QueryClientProvider client={qc}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+  return { search: () => new URLSearchParams(router.state.location.searchStr), path: () => router.state.location.pathname }
+}
+
+const text = (id: string) => screen.getByTestId(id).textContent
+const texts = (id: string) => screen.queryAllByTestId(id).map((e) => e.textContent)
+const value = (tile: string) => text(`posture-tile-${tile}-value`)
+const keys = () => screen.queryAllByTestId('posture-clusters-producers-row').map((r) => r.getAttribute('data-key'))
+const cells = (key: string) => Array.from(screen.getAllByTestId('posture-clusters-producers-row').find((r) => r.getAttribute('data-key') === key)?.children ?? []).map((c) => c.textContent)
+
+describe('posture hub — Clusters (S12)', () => {
+  it('lists every producer of every region with its answer, names the region left out, and never counts what is not known', async () => {
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(keys()).toHaveLength(8))
+    expect(text('posture-question')).toBe('Is every region equipped and reporting?')
+    expect(cells('c1|scanner')).toEqual(['c1', 'Scanner', 'stale', 'v1.2.3', 'yes', '2026-12-02T10:00:00Z', 'The scanner has not reported in 24 hours'])
+    expect(cells('c1|backup')).toEqual(['c1', 'Backup tool', 'not-reporting', '—', '—', '—', 'The backup tool is not installed in this region'])
+    expect(cells('c2|engine')).toEqual(['c2', 'Policy engine', 'not-known', '—', '—', '—', NO_CACHE])
+    expect([value('clusters-reporting'), value('clusters-lock'), value('clusters-conformance')]).toEqual(['2', 'n/a', 'n/a'])
+    expect(text('posture-tile-clusters-lock-reason')).toBe(`c1: ${LOCK}`)
+    expect(text('posture-tile-clusters-conformance-reason')).toBe(`c2: ${NO_CACHE}`)
+    expect(texts('posture-clusters-region-left-out')).toEqual([`c2: its findings are not delivered, so the figures of the hub leave it out: ${NO_CACHE}.`])
+    expect(texts('posture-clusters-conformance-result')).toEqual(['FND-G01failhigha release is behind2026-12-04T09:00:00Z', 'FND-G02pass—the nodes are readyNot known'])
+    expect(texts('posture-clusters-conformance-reason')).toEqual([`Not known: ${NO_CACHE}.`])
+    expect(texts('posture-clusters-exemption')).toEqual(['kube-system: *; Cluster system namespace. (sovereign-admin)'])
+    expect(texts('posture-clusters-exemptions-reason')).toEqual([`Not known: ${NO_CACHE}.`])
+    // The header of every screen: the oldest input, the stale mark, the region left out.
+    expect(text('posture-oldest-input')).toBe('Oldest input: Scanner in c1, last report 2026-12-02T10:00:00Z.')
+    expect(texts('posture-stale')).toEqual(['Stale: Scanner in c1. The scanner has not reported in 24 hours.'])
+    expect(texts('posture-region-left-out')).toEqual([`c2 is not in these figures: ${NO_CACHE}.`])
+  })
+
+  it('the region filter keeps one region, whose counts are known; a region of no cluster says so', async () => {
+    renderHub('/posture/clusters?region=c1')
+    await waitFor(() => expect(keys()).toEqual(['c1|engine', 'c1|scanner', 'c1|sensor', 'c1|backup']))
+    expect(value('clusters-conformance')).toBe('1')
+    expect(texts('posture-region-left-out')).toEqual([])
+    cleanup()
+    renderHub('/posture/clusters?region=c9')
+    await waitFor(() => expect(text('posture-clusters-none')).toBe('The region c9 is not a region of this Sovereign.'))
+    expect(text('posture-oldest-input')).toBe('Oldest input: n/a — no producer of the regions in view has reported.')
+  })
+
+  it('filtered to a region not delivered, the Overview shows its reason, not an empty view', async () => {
+    renderHub('/posture?region=c2')
+    await waitFor(() => expect(text('posture-error')).toBe(`Region c2: ${NO_CACHE}.`))
+  })
+
+  it('the tile Producers reporting lists the others; a second click clears it', async () => {
+    const h = renderHub('/posture/clusters')
+    await waitFor(() => expect(keys()).toHaveLength(8))
+    fireEvent.click(screen.getByTestId('posture-tile-clusters-reporting'))
+    await waitFor(() => expect(h.search().get('tile')).toBe('not-reporting'))
+    expect(keys()).toEqual(['c1|scanner', 'c1|backup', 'c2|engine', 'c2|scanner', 'c2|sensor', 'c2|backup'])
+    fireEvent.click(screen.getByTestId('posture-tile-clusters-reporting'))
+    await waitFor(() => expect(h.search().get('tile')).toBeNull())
+    expect(keys()).toHaveLength(8)
+  })
+
+  it('a group that does not report and a model that exempts nothing say so; every producer reporting leaves the table its sentence', async () => {
+    const quiet = { ...C1, producers: C1.producers.map((x) => ({ ...x, state: 'reporting' as const, reason: '' })), exemptions: [],
+      conformance: { group: 'Platform conformance', state: 'not-reporting' as const, reason: 'No conformance run has reported in this region', counts: null, results: null } }
+    answer = { status: 200, body: { items: [quiet] } }
+    renderHub('/posture/clusters?tile=not-reporting')
+    await waitFor(() => expect(text('posture-clusters-producers-empty')).toBe('Every producer of the regions in view reports.'))
+    expect(value('clusters-conformance')).toBe('n/a')
+    expect(text('posture-tile-clusters-conformance-reason')).toBe('c1: No conformance run has reported in this region')
+    expect(texts('posture-clusters-conformance-reason')).toEqual(['Not reporting: No conformance run has reported in this region.'])
+    expect(texts('posture-clusters-exemptions-reason')).toEqual(['The model of this region exempts no namespace.'])
+  })
+
+  it('a read that fails says so, on the screen and in the header; a read still pending says so', async () => {
+    answer = { status: 500, body: { error: 'internal', detail: 'no answer' } }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(text('posture-error')).toBe('The route answered HTTP 500 internal: no answer.'))
+    expect(text('posture-oldest-input')).toBe('Oldest input: not read — The route answered HTTP 500 internal: no answer.')
+    cleanup()
+    answer = 'pending'
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(text('posture-clusters-reading')).toBe('Reading the regions…'))
+    expect(text('posture-oldest-input')).toBe('Oldest input: …')
+  })
+})
+
+describe('posture hub — Clusters, pushed', () => {
+  let undo: () => void
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    undo = FakeEventSource.install()
+  })
+  afterEach(() => {
+    resetLiveStreams()
+    undo()
+    vi.useRealTimers()
+  })
+
+  const stream = async (part: string) => {
+    await vi.waitFor(() => expect(FakeEventSource.live().filter((e) => e.url.includes(part))).toHaveLength(1))
+    const es = FakeEventSource.live().find((e) => e.url.includes(part)) as FakeEventSource
+    act(() => es.open())
+    return es
+  }
+  const advance = async (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+  const workloadEvent = (kind: string, name: string) => ({ cluster: 'c1', kind, type: 'MODIFIED', at: '2026-12-04T12:00:00Z',
+    object: { metadata: { namespace: 'x', name, labels: { 'app.kubernetes.io/name': name } } } })
+
+  it('a change frame, an event of a producer\x27s workload and a run of the backup tool read the regions again; another workload and time alone do not', async () => {
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(keys()).toHaveLength(8))
+    const comp = await stream('/sovereigns/d1/compliance/stream')
+    const k8s = await stream('/sovereigns/d1/k8s/stream')
+    expect((new URL(k8s.url, 'http://x').searchParams.get('kinds') ?? '').split(',').sort()).toEqual(['daemonset', 'deployment', 'velerobackup'])
+    await advance(1000)
+    const settled = reads
+    await advance(180_000) // three minutes with both streams open: no timed read
+    act(() => k8s.emit('message', workloadEvent('deployment', 'web')))
+    await advance(1000)
+    expect(reads).toBe(settled)
+    act(() => comp.emit('change', { seq: 7, cluster: 'c2', scopes: [{ scope: 'sovereign', id: '' }], kinds: ['producer'] }))
+    await waitFor(() => expect(reads).toBe(settled + 1))
+    act(() => k8s.emit('message', workloadEvent('daemonset', 'falco')))
+    await waitFor(() => expect(reads).toBe(settled + 2))
+    act(() => k8s.emit('message', { ...workloadEvent('velerobackup', 'nightly-1'), object: { metadata: { namespace: 'velero', name: 'nightly-1' } } }))
+    await waitFor(() => expect(reads).toBe(settled + 3))
+  })
+})

@@ -31,8 +31,9 @@ import (
 // On a run with the capability multi-region, the detections of the second
 // region do not reach the API, whose NATS has no link to that region's: R13
 // lists every cluster other than the API's own as not delivered, and the
-// posture of such a cluster answers with no number for the axis runtime and
-// the reason that its detections are not delivered; a refused request fails.
+// posture of such a cluster (the region filter of the posture route, CMP-150)
+// answers with no number for the axis runtime and the reason that its
+// detections are not delivered; a refused request fails.
 //
 // The run leaves no open finding behind: it deletes the namespace of the Pod,
 // and the product closes the findings of a namespace that no longer exists
@@ -238,7 +239,7 @@ func (c runtimeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 				return fmt.Errorf("R13 lists %d clusters as not delivered (%v) on a run of %d regions", len(others), others, len(cc.Regions))
 			}
 			for _, x := range others {
-				v, reason, err := runtimeAxisValue(ctx, cc.API, "/api/v1/sovereigns/"+url.PathEscape(x)+"/compliance/posture")
+				v, reason, err := runtimeAxisValue(ctx, cc.API, base+"/posture?region="+url.QueryEscape(x))
 				switch {
 				case err != nil:
 					return err

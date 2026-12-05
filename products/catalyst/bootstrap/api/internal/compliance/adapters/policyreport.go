@@ -5,6 +5,7 @@ package adapters
 
 import (
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
@@ -47,6 +48,10 @@ func (PolicyReport) Apply(ev k8scache.Event, r compliance.Resolver) []compliance
 		message, _, _ := unstructured.NestedString(res, "message")
 		source, _, _ := unstructured.NestedString(res, "source")
 		if policy == "" || result == "" {
+			continue
+		}
+		if sourceOf(source) == compliance.SourceConformance {
+			out = append(out, conformanceFinding(ev, evidence, res, policy, result, message))
 			continue
 		}
 		kind, ns, name := ResourceFor(obj, res)
@@ -136,4 +141,27 @@ func truncate(s string) string {
 		return s
 	}
 	return s[:maxMessage]
+}
+
+// conformanceFinding is a result of the conformance report of the suite
+// (CMP-150): its subject is the gate check it names, the result's policy, of
+// kind ConformanceKind in the event's cluster, in the group ConformanceGroup,
+// observed at the result's own time when it has one. The read model never
+// scores it; route R18 lists it.
+func conformanceFinding(ev k8scache.Event, evidence compliance.ObjectRef, res map[string]any, policy, result, message string) compliance.Finding {
+	severity, _, _ := unstructured.NestedString(res, "severity")
+	at := ev.At
+	if s, ok, _ := unstructured.NestedInt64(res, "timestamp", "seconds"); ok {
+		at = time.Unix(s, 0).UTC()
+	}
+	return compliance.Finding{
+		Check:      policy,
+		Source:     compliance.SourceConformance,
+		Subject:    compliance.SubjectKey{Cluster: ev.Cluster, Kind: compliance.ConformanceKind, Name: policy},
+		Result:     ResultOf(result),
+		Message:    truncate(message),
+		Evidence:   evidence,
+		Properties: map[string]string{"group": compliance.ConformanceGroup, "severity": severity},
+		ObservedAt: at,
+	}
 }

@@ -46,6 +46,9 @@ type clusterState struct {
 	dropped  map[ObjectRef]int       // the results of each source object that no producer of the model owns
 	refs     map[SubjectKey]int      // how many findings name each subject
 	subjects map[SubjectKey]Subject  // every subject with a finding
+	// conformance holds each source object that has results of the conformance
+	// suite: never findings of a subject, listed by route R18 (CMP-150)
+	conformance map[ObjectRef]bool
 }
 
 // ReadModel holds, per cluster, the model loaded from the cluster's own
@@ -341,7 +344,11 @@ func sourceKey(a Adapter, ev k8scache.Event) ObjectRef {
 // Apply replaces every finding of the event's object with what its adapter
 // now returns. It returns the subjects the change touched that still have a
 // finding, and those that lost their last one, both in key order. A finding
-// whose source no producer owns is dropped and counted. An event of kind
+// whose source no producer owns is dropped and counted. A result of the
+// conformance suite (SourceConformance) is neither kept nor dropped: while an
+// object has or had such results, current holds a subject of kind
+// ConformanceKind named after the object, which has no finding (CMP-150).
+// An event of kind
 // k8scache.KindComplianceModel goes to ApplyModel; an object that does not
 // load is logged with warn and changes nothing. After it the objects of a
 // ModelReader's kinds are applied again (reapply). An event of kind
@@ -366,9 +373,13 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	}
 	ref := sourceKey(a, ev)
 	var kept []Finding
-	dropped := 0
+	dropped, conformance := 0, false
 	facts := map[SubjectKey]Subject{}
 	for _, f := range a.Apply(ev, rm.resolver) {
+		if f.Source == SourceConformance {
+			conformance = true // neither a finding nor dropped: route R18 reads it from the cache
+			continue
+		}
 		if !rm.owned(ev.Cluster, f.Source) {
 			dropped++
 			continue
@@ -383,7 +394,7 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 	defer rm.mu.Unlock()
 	cs := rm.clusters[ev.Cluster]
 	if cs == nil {
-		cs = &clusterState{bySource: map[ObjectRef][]Finding{}, dropped: map[ObjectRef]int{}, refs: map[SubjectKey]int{}, subjects: map[SubjectKey]Subject{}}
+		cs = &clusterState{bySource: map[ObjectRef][]Finding{}, dropped: map[ObjectRef]int{}, refs: map[SubjectKey]int{}, subjects: map[SubjectKey]Subject{}, conformance: map[ObjectRef]bool{}}
 		rm.clusters[ev.Cluster] = cs
 	}
 	touched := map[SubjectKey]bool{}
@@ -420,6 +431,17 @@ func (rm *ReadModel) Apply(ev k8scache.Event) (current, gone []Subject) {
 			cs.subjects[k] = s
 		}
 		current = append(current, cs.subjects[k])
+	}
+	// A change of the conformance results of the object names the object as a
+	// subject of kind ConformanceKind that has no finding, so the change frame
+	// names the Sovereign, whose route R18 lists them.
+	if conformance || cs.conformance[ref] {
+		current = append(current, Subject{Key: SubjectKey{Cluster: ev.Cluster, Kind: ConformanceKind, Name: ref.Name}})
+	}
+	if conformance {
+		cs.conformance[ref] = true
+	} else {
+		delete(cs.conformance, ref)
 	}
 	sortSubjects(current)
 	sortSubjects(gone)
