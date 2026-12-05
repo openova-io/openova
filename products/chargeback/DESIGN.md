@@ -5748,7 +5748,7 @@ the two bodies). The storefront builds against exactly this:
                                         "included_from": "plan.xl"},
                              …, "plan.xl": {"state": "included"}}},
                   {"key": "bandwidth", "name": "Bandwidth", "group": "capacity", "kind": "quantity", "unit": "Mbps",
-                   "addon_sku": "eip.bandwidth_mbps", "teaser": false,
+                   "teaser": false,
                    "cells": {"plan.s": {"state": "included", "quantity": 50, "overage": "hard_cap"},
                              "plan.l": {"state": "included", "quantity": 250, "overage": "metered"}, …}},
                   {"key": "dr_topology", "name": "DR topology", "group": "resilience", "kind": "level",
@@ -5769,6 +5769,12 @@ only when set), `packages[].icon` (alt = the package's name), and
 `packages[].accent` / `packages[].badge`. `src` is a **path** relative to
 the origin that serves the document; a reader resolves it against the
 document's URL.
+
+A quantity feature names no `addon_sku` in the document: its SKU is the meter
+of the units above what a package includes, not an add-on, and the offer
+contract's `addon_sku` is an add-on (`^addon\.`). The price of such a unit is
+the meter's, in the package's `grow.overage_rates`; the feature row keeps the
+meter as its `addon_sku`, and the rating bills the excess at it.
 
 A level cell with a purchasable next level carries it:
 `{"state": "included", "level": 0, "next_level_addon": {"addon_sku": "addon.backup_daily", "price_month": "1.500"}}`

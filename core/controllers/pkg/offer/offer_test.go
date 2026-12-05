@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -159,6 +160,63 @@ func TestParseRefuses(t *testing.T) {
 	}
 	if _, err := Parse(append(append([]byte(nil), defaultBody...), []byte("{}")...)); err == nil || !strings.Contains(err.Error(), "data after the document") {
 		t.Errorf("data after the document: %v", err)
+	}
+}
+
+// engineDefault is the document the billing engine publishes from its default
+// plans book, written by the engine's own builder
+// (products/chargeback/internal/offerpub, TestDefaultBook_PublishesWhatTheContractAccepts).
+const engineDefault = "../../../../products/chargeback/internal/offerpub/testdata/published-default-offer.json"
+
+// TestParse_TheEngineDefaultOffer: what the engine publishes from its default
+// plans book parses, so catalyst-api commits it. Its quantity features name no
+// add-on: the units above a package are metered usage. The document as the
+// engine built it before, with the meter item as the add-on of bandwidth and
+// disk, is refused on exactly those two.
+func TestParse_TheEngineDefaultOffer(t *testing.T) {
+	body, err := os.ReadFile(engineDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := Parse(body)
+	if err != nil {
+		t.Fatalf("Parse refuses the engine's default offer: %v", err)
+	}
+	if d.Version != 1 || d.Seller != "t01.omani.works" || len(d.Packages) != 4 || d.Smallest().SKU != "plan.s" {
+		t.Fatalf("header: version %d, seller %q, %d packages", d.Version, d.Seller, len(d.Packages))
+	}
+	quantity := map[string]string{}
+	for _, f := range d.Features {
+		if f.Kind != "quantity" {
+			continue
+		}
+		quantity[f.Key] = f.AddonSKU
+		for sku, c := range f.Cells {
+			if c.State == "included" && c.Overage != "metered" {
+				t.Errorf("%s on %s: overage %q, want metered", f.Key, sku, c.Overage)
+			}
+		}
+	}
+	if len(quantity) != 2 || quantity["bandwidth"] != "" || quantity["disk"] != "" {
+		t.Fatalf("the quantity features and their add-on: %v, want bandwidth and disk with none", quantity)
+	}
+	var doc map[string]any
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	for i, sku := range []string{"eip.bandwidth_mbps", "k8s.pvc_gb"} {
+		doc["features"].([]any)[i].(map[string]any)["addon_sku"] = sku
+	}
+	b, _ := json.Marshal(doc)
+	if doc["content_hash"], err = Hash(b); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = json.Marshal(doc)
+	_, err = Parse(b)
+	if err == nil || !strings.Contains(err.Error(), `features[0].addon_sku: "eip.bandwidth_mbps" does not match`) || !strings.Contains(err.Error(), `features[1].addon_sku: "k8s.pvc_gb" does not match`) {
+		t.Errorf("a meter item as the add-on of bandwidth and disk: Parse error %v", err)
 	}
 }
 

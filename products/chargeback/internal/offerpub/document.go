@@ -347,6 +347,14 @@ func Build(pb store.PriceBook, features []store.Feature, cells []store.Entitleme
 			return ""
 		}
 		pf := packageFeature{Key: f.Key, Name: f.Name, Blurb: f.Blurb, Group: f.Group, Kind: f.Kind, Unit: f.Unit, Levels: f.Levels, AddonSKU: f.AddonSKU, Teaser: f.Teaser, Icon: iconOf(f.IconID, f.Name, f.IconBG), Cells: map[string]packageCell{}}
+		if f.Kind == store.FeatureKindQuantity {
+			// A quantity feature's SKU is the meter its included quantity is
+			// an allowance on, never an add-on: the units above it are usage
+			// (overage metered), priced by the package's grow.overage_rates.
+			// The offer contract's addon_sku names an add-on (^addon\.), so
+			// the document names none for it; the store keeps the meter.
+			pf.AddonSKU = ""
+		}
 		published[f.Key] = map[string]packageCell{}
 		for _, p := range plans {
 			cell := packageCell{State: store.EntitlementNotOffered}

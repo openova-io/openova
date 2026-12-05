@@ -199,8 +199,10 @@ func TestPackagesDocumentShape(t *testing.T) {
 	}
 	// Quantity: the unit, the quantity and the overage per cell; a package
 	// with no cell reads not offered, and is not a teaser (no teaser flag).
+	// The feature's meter (eip.bandwidth_mbps) is not an add-on: the document
+	// names none (the offer contract's addon_sku is an add-on).
 	bw2 := byKey["bandwidth"]
-	if bw2["kind"] != "quantity" || bw2["unit"] != "Mbps" || bw2["group"] != "capacity" || bw2["addon_sku"] != "eip.bandwidth_mbps" {
+	if _, named := bw2["addon_sku"]; bw2["kind"] != "quantity" || bw2["unit"] != "Mbps" || bw2["group"] != "capacity" || named {
 		t.Fatalf("bandwidth = %v", bw2)
 	}
 	bwc := bw2["cells"].(map[string]any)
