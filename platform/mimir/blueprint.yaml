@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-mimir
 spec:
-  version: 1.0.28
+  version: 1.0.29
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
