@@ -1,25 +1,19 @@
-# sovereign-tls-hetzner — the HETZNER overlay of sovereign-tls (#4706 point-3).
+# The sovereign-tls folder of the Hetzner provider pack: the shared folder
+# clusters/_template/sovereign-tls with the load-balancer annotations of the
+# Hetzner cloud controller on its two Gateways (#4706). The Flux Kustomization
+# sovereign-tls (clusters/_template/root/base-primary/sovereign-tls.yaml)
+# builds <the overlay of the Sovereign's pack>/sovereign-tls, so these
+# annotations are applied on a Hetzner Sovereign only and the shared folder
+# names no cloud. This folder is not part of the overlay that provider-pack
+# applies: ../kustomization.yaml does not list it.
 #
-# The 8 load-balancer.hetzner.cloud/* annotations used to be hardcoded in the
-# SHARED Gateway bases (../sovereign-tls/cilium-gateway*.yaml), so every
-# Huawei Sovereign rendered Hetzner vendor annotations (vendor-leak). They now
-# live here, applied ONLY when cloud-init points the sovereign-tls Flux
-# Kustomization at this overlay (`path: .../sovereign-tls-hetzner`, gated on
-# `%{ if provider == "hetzner" }` in cloudinit-control-plane.tftpl). Huawei
-# points at the bare base and renders ZERO hetzner annotations; its front
-# door is the gateway ELB → node:443/:80 hostNetwork path.
-#
-# This lives in GIT (fetched by Flux), NOT in cloud-init — the tftpl carries
-# only a 9-byte path suffix, keeping the rendered user_data under Hetzner's
-# 32 KiB cap (the inline-patches first cut blew it: 33886 > 32256).
-#
-# The ${...} vars are Flux postBuild substitutions (kustomize patches apply
-# BEFORE postBuild, so they substitute cluster-side exactly as before).
-# 8-annotation cap per TBD-A36 (#1896) — do NOT add a 9th.
+# The ${...} values are substituted by the postBuild of sovereign-tls
+# (kustomize patches apply before postBuild). At most 8 annotations on a
+# Gateway (TBD-A36, #1896): do not add a 9th.
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
-  - ../sovereign-tls
+  - ../../../sovereign-tls
 patches:
   - target:
       kind: Gateway

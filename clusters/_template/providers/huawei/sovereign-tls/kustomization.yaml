@@ -1,0 +1,11 @@
+# The sovereign-tls folder of this provider pack: the shared folder
+# clusters/_template/sovereign-tls as it is. The Flux Kustomization
+# sovereign-tls (clusters/_template/root/base-primary/sovereign-tls.yaml)
+# builds <the overlay of the Sovereign's pack>/sovereign-tls; a pack whose
+# Gateways need values of its cloud adds them here as patches. This folder is
+# not part of the overlay that provider-pack applies: ../kustomization.yaml
+# does not list it.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../../sovereign-tls

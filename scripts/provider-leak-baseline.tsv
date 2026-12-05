@@ -78,8 +78,7 @@ platform/powerdns/chart/values.yaml	1
 platform/seaweedfs/blueprint.yaml	1
 platform/seaweedfs/chart/Chart.yaml	1
 platform/seaweedfs/chart/templates/networkpolicy.yaml	1
-platform/seaweedfs/chart/templates/storageclass.yaml	6
-platform/seaweedfs/chart/values.yaml	2
+platform/seaweedfs/chart/values.yaml	1
 platform/self-sovereign-cutover/chart/templates/00-gitea-admin-secret-bridge-job.yaml	1
 platform/self-sovereign-cutover/chart/templates/01-gitea-mirror-job.yaml	1
 platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml	9
