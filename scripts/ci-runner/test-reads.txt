@@ -1,0 +1,11 @@
+# The files of the repository outside scripts/ci-runner that the runner's tests read, one path
+# from the root of the repository per line. deploy-runner.sh archives them with scripts/ci-runner
+# into the release's stage, in the repository's layout, and runs the tests there; ownci's tests
+# read such a file only through repoFile (hand_test.go), which fails on a path not listed here.
+# The hand-over job (handover-hermetic) of the workflow, its host mode and the paths of its step
+# decide (TestTheHandOverJobOfConformanceLocalRunsOnTheMachine, TestAJobOfAStartByHandIsRequired-
+# WhenItsPathsChange, TestTheGateOfAHeadThatNeedsAStartByHand).
+.github/workflows/conformance-local.yaml
+# The workflow that runs the runner's tests: its paths start them on every change of what they
+# read, and a step runs every test-*.sh of the runner (TestTheRunnersTestsRunWhenTheirInputsChange).
+.github/workflows/test-ungated-trees.yaml

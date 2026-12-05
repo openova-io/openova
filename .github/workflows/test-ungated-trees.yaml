@@ -64,7 +64,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
-      - 'scripts/ci-runner/ownci/**'
+      - 'scripts/ci-runner/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -89,7 +89,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
-      - 'scripts/ci-runner/ownci/**'
+      - 'scripts/ci-runner/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -442,6 +442,50 @@ jobs:
 
       - name: the built JavaScript holds every bootstrap-kit Blueprint name
         run: bash scripts/check-console-bundle.sh products/catalyst/bootstrap/ui/dist/assets
+
+  # The shell tests of the repository's own CI runner (scripts/ci-runner/test-*.sh). Nothing else
+  # runs them, and the deploy (deploy-runner.sh) runs only ownci's Go tests, which read the
+  # runner's scripts and lists too: both start on every change of scripts/ci-runner (the paths
+  # above). The step runs each test on its own and fails when any one fails, naming it; ownci's
+  # TestTheRunnersTestsRunWhenTheirInputsChange fails when a test-*.sh of the runner is not named
+  # here or a file the tests read is not in the paths.
+  ci-runner-shell:
+    name: shell tests — scripts/ci-runner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: yq of the runner (versions.env), checked by its digest
+        run: |
+          set -eu
+          . scripts/ci-runner/versions.env
+          d="$RUNNER_TEMP/tools"
+          mkdir -p "$d"
+          wget -qO "$d/yq" "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64"
+          echo "${YQ_SHA256}  $d/yq" | sha256sum -c -
+          chmod 0755 "$d/yq"
+          echo "$d" >> "$GITHUB_PATH"
+      - name: the runner's shell tests
+        working-directory: scripts/ci-runner
+        env:
+          # test-queue.sh: twenty starts, each at least this many seconds after the one before.
+          OWNCI_LIGHT_GAP: '2'
+        run: |
+          yq --version
+          failed=""
+          for t in test-deploy-stage.sh test-dispatch.sh test-hand-run.sh test-queue.sh test-sweep.sh; do
+            echo "::group::$t"
+            if sh "./$t"; then
+              echo "$t: passed"
+            else
+              failed="$failed $t"
+            fi
+            echo "::endgroup::"
+          done
+          if [ -n "$failed" ]; then
+            echo "::error::the runner's shell tests failed:$failed"
+            exit 1
+          fi
 
   modules-tested:
     name: every Go module is tested on pull requests, or listed
