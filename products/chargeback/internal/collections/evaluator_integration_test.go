@@ -70,8 +70,26 @@ func always(context.Context) (bool, error) { return true, nil }
 // Reminders fire once per stage and never twice, however often the
 // evaluator runs, and the escalation suspends the Organization at the
 // configured age through the platform seam; settling the invoice resumes it.
+//
+// The schedule counts days past due by UTC calendar date (DaysPastDue): the
+// due DATE — the one the reminder mail names — is day 0 for the whole of it,
+// whatever the hour the invoice was issued at. So the invoice is issued on a
+// fixed clock at both edges of a UTC day, 23:30 and 00:30, and each run lands
+// on the edge of its own date that this rule makes hardest: a stage is owed
+// from the first minute of its date and not yet in the last minute of the
+// date before, however many hours have elapsed since the due instant.
 func TestIntegrationRemindersFireOncePerStageAndEscalationSuspendsThenResumes(t *testing.T) {
+	for _, issued := range []time.Time{
+		time.Date(2026, 2, 1, 23, 30, 0, 0, time.UTC),
+		time.Date(2026, 2, 1, 0, 30, 0, 0, time.UTC),
+	} {
+		t.Run("issued "+issued.Format("15:04")+" UTC", func(t *testing.T) { remindersFireOncePerStage(t, issued) })
+	}
+}
+
+func remindersFireOncePerStage(t *testing.T, issued time.Time) {
 	st := testdb.Open(t)
+	st.SetClock(func() time.Time { return issued })
 	ctx := context.Background()
 	if _, err := st.UpdateBillingSettings(ctx, store.BillingSettings{DiscountRule: store.DefaultDiscountRule, InvoicePrefix: "INV", CommercialProvider: store.ProviderInternal,
 		ReminderDays: []int{-3, 0, 7, 14, 30}, EscalationDays: 45, EscalationAction: store.EscalationSuspend}); err != nil {
@@ -87,59 +105,70 @@ func TestIntegrationRemindersFireOncePerStageAndEscalationSuspendsThenResumes(t 
 	}
 	inv := issueDue(t, st, c.ID, "2026-01-01", "1000.000000", 30)
 	due := *inv.DueAt
+	if !due.Equal(issued.AddDate(0, 0, 30)) {
+		t.Fatalf("due at %v, want 30 days after the issue at %v", due, issued)
+	}
+	dueDate := dateOnly(due)
 
 	mail := &recMail{}
 	plat := &platform.Fake{}
 	enf := &Enforcer{Store: st, Platform: plat}
 	ev := &Evaluator{Store: st, Mail: mail, Enforcer: enf, PublicURL: "https://billing.t99.omani.works", Owns: always}
 
-	run := func(day int) Report {
+	// first is the first minute of the UTC date `day` days after the due
+	// date, last the last minute of that date.
+	first := func(day int) time.Time { return dueDate.AddDate(0, 0, day).Add(time.Minute) }
+	last := func(day int) time.Time { return dueDate.AddDate(0, 0, day+1).Add(-time.Minute) }
+	run := func(day int, at func(int) time.Time) Report {
 		t.Helper()
-		rep, err := ev.RunAt(ctx, due.AddDate(0, 0, day).Add(time.Hour))
+		rep, err := ev.RunAt(ctx, at(day))
 		if err != nil {
 			t.Fatalf("run at day %d: %v", day, err)
 		}
 		return rep
 	}
 	// Ten days before due: nothing is due to be sent.
-	if rep := run(-10); rep.Reminders != 0 || rep.Mails != 0 {
+	if rep := run(-10, last); rep.Reminders != 0 || rep.Mails != 0 {
 		t.Fatalf("day -10 = %+v", rep)
 	}
 	// Three days before: the first stage, to both admins. Running again the
 	// same day sends nothing more.
-	if rep := run(-3); rep.Reminders != 1 || rep.Mails != 2 {
+	if rep := run(-3, first); rep.Reminders != 1 || rep.Mails != 2 {
 		t.Fatalf("day -3 = %+v", rep)
 	}
-	if rep := run(-3); rep.Reminders != 0 || rep.Mails != 0 {
+	if rep := run(-3, last); rep.Reminders != 0 || rep.Mails != 0 {
 		t.Fatalf("day -3 again = %+v, must send nothing twice", rep)
 	}
 	if subj := mail.subjects(); len(subj) != 2 || !strings.Contains(subj[0], "is due on") {
 		t.Fatalf("subjects = %v", subj)
 	}
-	// On the due date: stage 0.
-	if rep := run(0); rep.Reminders != 1 {
+	// On the due date: stage 0, from its first minute (before the due
+	// instant itself when the invoice was issued late in the day).
+	if rep := run(0, first); rep.Reminders != 1 {
 		t.Fatalf("day 0 = %+v", rep)
 	}
 	// A skipped run: at day 20 the 7 and 14 stages are both owed, and each
 	// is sent exactly once.
-	if rep := run(20); rep.Reminders != 2 {
+	if rep := run(20, first); rep.Reminders != 2 {
 		t.Fatalf("day 20 = %+v", rep)
 	}
-	if rep := run(21); rep.Reminders != 0 {
+	if rep := run(21, last); rep.Reminders != 0 {
 		t.Fatalf("day 21 = %+v", rep)
 	}
-	if rep := run(30); rep.Reminders != 1 || rep.Escalations != 0 {
+	if rep := run(30, first); rep.Reminders != 1 || rep.Escalations != 0 {
 		t.Fatalf("day 30 = %+v", rep)
 	}
 	if got := mail.count(); got != 10 {
 		t.Fatalf("mails so far = %d, want 5 stages × 2 admins", got)
 	}
-	// Day 44: not yet. Day 45: the escalation, once, and the platform is
-	// asked to suspend the Organization.
-	if rep := run(44); rep.Escalations != 0 || rep.Suspended != 0 {
+	// Day 44, to its last minute: not yet. Day 45, from its first minute:
+	// the escalation, once, and the platform is asked to suspend the
+	// Organization — less than 45 × 24 hours after the due instant on either
+	// issue hour, which is the calendar rule and not a count of hours.
+	if rep := run(44, last); rep.Escalations != 0 || rep.Suspended != 0 {
 		t.Fatalf("day 44 = %+v", rep)
 	}
-	rep := run(45)
+	rep := run(45, first)
 	if rep.Escalations != 1 || rep.Suspended != 1 {
 		t.Fatalf("day 45 = %+v", rep)
 	}
@@ -152,7 +181,7 @@ func TestIntegrationRemindersFireOncePerStageAndEscalationSuspendsThenResumes(t 
 		t.Fatalf("customer after escalation = suspended_at=%v source=%s status=%s", after.PlatformSuspendedAt, after.SuspensionSource, after.Status)
 	}
 	// Day 60: nothing escalates twice, nothing resumes while it is still owed.
-	if rep := run(60); rep.Escalations != 0 || rep.Suspended != 0 || rep.Resumed != 0 {
+	if rep := run(60, last); rep.Escalations != 0 || rep.Suspended != 0 || rep.Resumed != 0 {
 		t.Fatalf("day 60 = %+v", rep)
 	}
 	if len(plat.Recorded()) != 1 {
@@ -162,7 +191,7 @@ func TestIntegrationRemindersFireOncePerStageAndEscalationSuspendsThenResumes(t 
 	if _, _, err := st.RecordStatementPayment(ctx, inv.ID, store.PaymentInput{Amount: "1000.000000", Reference: "TRF-LATE"}); err != nil {
 		t.Fatal(err)
 	}
-	if rep := run(61); rep.Resumed != 1 {
+	if rep := run(61, first); rep.Resumed != 1 {
 		t.Fatalf("day 61 = %+v, want the suspension lifted", rep)
 	}
 	calls = plat.Recorded()

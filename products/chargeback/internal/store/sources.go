@@ -11,14 +11,23 @@ import (
 	"github.com/lib/pq"
 )
 
-const sourceColumns = `s.id, s.customer_id, COALESCE((SELECT c.name FROM customers c WHERE c.id = s.customer_id), ''), s.kind, s.layer, s.price_book_id,
+// sourceColumnsAsOf renders the source columns; asOfParam is the ordinal of
+// the bound instant a spend stop is still in force against
+// (overage_stopped_until) — the store's present (Store.now), never the
+// database's, so the Source document a spend-limit evaluator under a fixed
+// clock leaves behind reads at that clock too.
+func sourceColumnsAsOf(asOfParam int) string {
+	return fmt.Sprintf(sourceColumnsFmt, asOfParam)
+}
+
+const sourceColumnsFmt = `s.id, s.customer_id, COALESCE((SELECT c.name FROM customers c WHERE c.id = s.customer_id), ''), s.kind, s.layer, s.price_book_id,
 	COALESCE((SELECT b.name FROM price_books b WHERE b.id = s.price_book_id), ''), s.internal,
 	s.region, s.project_id, s.domain_id, s.credential_id, s.status, s.verified_at, s.last_collected_at, s.last_error, s.scope_token,
 	COALESCE((SELECT c.access_key FROM credentials c WHERE c.id = s.credential_id), ''),
 	ARRAY(SELECT f.key FROM source_addons sa JOIN features f ON f.id = sa.feature_id WHERE sa.source_id = s.id ORDER BY f.sort_order, f.key)::text[],
 	s.overage_mode, s.grow_ceiling_vcpu::text, s.grow_ceiling_memory_gb::text, s.grow_ceiling_disk_gb::text, s.grow_ceiling_bandwidth_mbps::text, s.spend_limit_month::text,
 	s.prepaid_amount::text,
-	(SELECT ss.until FROM spend_stops ss WHERE ss.source_id = s.id AND ss.cleared_at IS NULL AND ss.until > now() ORDER BY ss.period_start DESC LIMIT 1)`
+	(SELECT ss.until FROM spend_stops ss WHERE ss.source_id = s.id AND ss.cleared_at IS NULL AND ss.until > $%d::timestamptz ORDER BY ss.period_start DESC LIMIT 1)`
 
 func scanSource(row interface{ Scan(...any) error }) (CostSource, error) {
 	var src CostSource
@@ -66,6 +75,10 @@ func (s CostSource) Label() string {
 }
 
 func (s *Store) querySources(ctx context.Context, where string, args ...any) ([]CostSource, error) {
+	// The instant a spend stop is in force against is bound after the
+	// caller's own values.
+	sourceColumns := sourceColumnsAsOf(len(args) + 1)
+	args = append(args, s.now())
 	rows, err := s.db.QueryContext(ctx, `SELECT `+sourceColumns+` FROM cost_sources s `+where, args...)
 	if err != nil {
 		return nil, mapErr(err)
@@ -104,7 +117,7 @@ func (s *Store) ListAllSources(ctx context.Context, includeInternal bool) ([]Cos
 // GetSource returns one source inside the scope. The internal source (no
 // customer) is visible to the operator only.
 func (s *Store) GetSource(ctx context.Context, scope Scope, id string) (CostSource, error) {
-	src, err := scanSource(s.db.QueryRowContext(ctx, `SELECT `+sourceColumns+` FROM cost_sources s WHERE s.id = $1`, id))
+	src, err := scanSource(s.db.QueryRowContext(ctx, `SELECT `+sourceColumnsAsOf(2)+` FROM cost_sources s WHERE s.id = $1`, id, s.now()))
 	if err != nil {
 		return src, err
 	}
@@ -157,7 +170,7 @@ func (s *Store) EnsureInternalSource(ctx context.Context, projectID string) (src
 // GetInternalSource returns the internal platform source for an Organization
 // slug, or ErrNotFound.
 func (s *Store) GetInternalSource(ctx context.Context, projectID string) (CostSource, error) {
-	return scanSource(s.db.QueryRowContext(ctx, `SELECT `+sourceColumns+` FROM cost_sources s WHERE s.internal AND s.kind = $1 AND s.project_id = $2`, SourceKindPlatform, strings.TrimSpace(projectID)))
+	return scanSource(s.db.QueryRowContext(ctx, `SELECT `+sourceColumnsAsOf(3)+` FROM cost_sources s WHERE s.internal AND s.kind = $1 AND s.project_id = $2`, SourceKindPlatform, strings.TrimSpace(projectID), s.now()))
 }
 
 // RetireOrganizationCustomer turns the customer row that the Sovereign's own

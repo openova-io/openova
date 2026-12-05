@@ -306,11 +306,17 @@ func (s *Store) GetStatement(ctx context.Context, scope Scope, id string) (State
 
 // statementLines reads a statement's rated lines, in the order the invoice
 // prints them: the end customer (on a partner statement), then the SKU, then
-// the source.
+// the source, then the period the line pays for, earliest first (a
+// package's month above the next month billed in advance; a line that names
+// no period pays for the statement's own and comes first), and last the
+// order the rating run wrote the lines in. That is a total order: two lines
+// of one package on one Source tie on everything before the period, and SQL
+// returns tied rows in no fixed order.
 func (s *Store) statementLines(ctx context.Context, id string) ([]RatedLine, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT l.id, l.statement_id, l.customer_id, l.source_id, l.sku, l.quantity::text, l.unit, l.unit_price::text, l.amount::text, l.resource_count,
 			l.end_customer_id, COALESCE(ec.name, ''), l.list_unit_price::text, l.list_amount::text, l.buy_amount::text, l.net_amount::text, l.tax_category, l.tax_rule_id, l.description, l.service_period_start, l.service_period_end
-		FROM rated_lines l LEFT JOIN customers ec ON ec.id = l.end_customer_id WHERE l.statement_id = $1 ORDER BY ec.name, l.sku, l.source_id`, id)
+		FROM rated_lines l LEFT JOIN customers ec ON ec.id = l.end_customer_id WHERE l.statement_id = $1
+		ORDER BY ec.name, l.sku, l.source_id, l.service_period_start NULLS FIRST, l.id`, id)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -457,7 +463,7 @@ func (s *Store) issueStatementOnce(ctx context.Context, id, actor string) (st St
 			return Statement{}, false, err
 		}
 		snapJSON, _ := json.Marshal(snap)
-		now := time.Now().UTC()
+		now := s.now().UTC()
 		if _, err := tx.ExecContext(ctx, `UPDATE statements SET status = 'issued', issued_at = COALESCE(issued_at, $5),
 			invoice_number = $2, po_reference = $3, payment_terms_days = $4,
 			due_at = COALESCE(issued_at, $5) + make_interval(days => $4), tax_snapshot = $6

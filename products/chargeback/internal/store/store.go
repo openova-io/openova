@@ -29,6 +29,26 @@ type Store struct {
 	// document and the console only, and the statement carries no 0.000
 	// lines for them.
 	packageLinesOff atomic.Int32
+	// clock is the present the store reads where its caller passes none
+	// (SetClock); nil is the wall clock.
+	clock func() time.Time
+}
+
+// SetClock makes the store read the present from now instead of the wall
+// clock: the instant an issue stamps (and the due date counts from), what a
+// Source's spend stop is still in force against, and what the delivery
+// log's retention counts back from. A test that drives a period on a fixed
+// clock sets it once after opening the store, so the store answers at the
+// same instant as the evaluator or the handler it drives; the engine never
+// sets it.
+func (s *Store) SetClock(now func() time.Time) { s.clock = now }
+
+// now is the store's present: the clock SetClock gave, else the wall clock.
+func (s *Store) now() time.Time {
+	if s.clock != nil {
+		return s.clock()
+	}
+	return time.Now()
 }
 
 // SetPackageIncludedLines turns the included 0.000 lines of a package on a

@@ -173,6 +173,69 @@ func TestIntegrationStatementsReplaceDraftAndRefuseIssued(t *testing.T) {
 	}
 }
 
+// Lines of one package on one Source tie on the end customer, the SKU and the
+// Source; the statement prints them by the period each pays for, earliest
+// first — a line that names no period pays for the statement's own and comes
+// first — and then in the order the rating run wrote them, whatever order
+// the database keeps them in. Written here in the reverse of that order. The
+// order moves no amount and no total: the statement is pinned on the draft
+// and again after the issue (which fixes its tax), each line's amount by its
+// description and the subtotal, tax and total.
+func TestIntegrationStatementLinesPrintInTheOrderOfThePeriodTheyPayFor(t *testing.T) {
+	st := testdb.Open(t)
+	ctx := context.Background()
+	c := mkCustomer(t, st, "lines")
+	src := mkSource(t, st, c.ID, "lines-project")
+	from, to, _ := store.PeriodBounds("2026-07")
+	day := func(m time.Month, d int) *time.Time { v := time.Date(2026, m, d, 0, 0, 0, 0, time.UTC); return &v }
+	line := func(desc string, amount store.Decimal, svcFrom, svcTo *time.Time) store.RatedLine {
+		return store.RatedLine{SourceID: &src.ID, SKU: "plan.m", Quantity: "1", Unit: "month", UnitPrice: amount, Amount: amount, Description: desc, ServiceFrom: svcFrom, ServiceTo: svcTo}
+	}
+	s, err := st.WriteDraftStatement(ctx, store.StatementDraft{CustomerID: c.ID, PeriodStart: from, PeriodEnd: to.AddDate(0, 0, -1), Currency: "OMR",
+		Subtotal: "16.77", TaxRate: "0.05", Tax: "0.8385", Total: "17.6085", Lines: []store.RatedLine{
+			line("August, billed in advance", "8.98", day(8, 1), day(8, 31)),
+			line("July", "4.49", day(7, 1), day(7, 31)),
+			line("this period, written first", "1.10", nil, nil),
+			line("this period, written second", "2.20", nil, nil),
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"this period, written first", "this period, written second", "July", "August, billed in advance"}
+	amount := map[string]store.Decimal{"this period, written first": "1.100000", "this period, written second": "2.200000", "July": "4.490000", "August, billed in advance": "8.980000"}
+	check := func(when string, got store.Statement) {
+		t.Helper()
+		if len(got.Lines) != len(want) {
+			t.Fatalf("%s: lines = %+v", when, got.Lines)
+		}
+		if got.Subtotal != "16.770000" || got.Tax != "0.838500" || got.Total != "17.608500" {
+			t.Errorf("%s: subtotal %s, tax %s, total %s; want 16.770000, 0.838500, 17.608500", when, got.Subtotal, got.Tax, got.Total)
+		}
+		for _, l := range got.Lines {
+			if l.Amount != amount[l.Description] {
+				t.Errorf("%s: line %q amount %s, want %s", when, l.Description, l.Amount, amount[l.Description])
+			}
+		}
+		for i, w := range want {
+			if got.Lines[i].Description != w {
+				t.Errorf("%s: line %d = %q, want %q", when, i, got.Lines[i].Description, w)
+			}
+		}
+	}
+	got, err := st.GetStatement(ctx, store.OperatorScope, s.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("draft", got)
+	if _, err := st.IssueStatement(ctx, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = st.GetStatement(ctx, store.OperatorScope, s.ID); err != nil {
+		t.Fatal(err)
+	}
+	check("issued", got)
+}
+
 func TestIntegrationPINSessionsInvites(t *testing.T) {
 	st := testdb.Open(t)
 	ctx := context.Background()

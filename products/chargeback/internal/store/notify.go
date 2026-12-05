@@ -603,11 +603,13 @@ func (s *Store) NotificationDeliveryStats(ctx context.Context, sc Scope, since t
 // the log for ever. Called from the hourly housekeeping pass with
 // config.NotificationRetention (NOTIFICATION_RETENTION_DAYS) — how long a
 // record of what was sent to whom may be held is the operator's own
-// data-retention decision, not this product's.
+// data-retention decision, not this product's. The age counts back from the
+// store's present (Store.now) — the engine's clock, which stamps each
+// attempt's `at` too — not the database's.
 func (s *Store) PurgeNotificationDeliveries(ctx context.Context, age time.Duration) error {
 	if age <= 0 {
 		return nil
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM notification_deliveries WHERE at < now() - $1::interval`, fmt.Sprintf("%d seconds", int64(age.Seconds())))
+	_, err := s.db.ExecContext(ctx, `DELETE FROM notification_deliveries WHERE at < $1::timestamptz - $2::interval`, s.now(), fmt.Sprintf("%d seconds", int64(age.Seconds())))
 	return mapErr(err)
 }

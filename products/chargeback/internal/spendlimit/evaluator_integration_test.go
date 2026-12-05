@@ -95,6 +95,10 @@ func TestIntegrationSpendLimitStopsTheUsageAboveThePackage(t *testing.T) {
 	plat := &platform.Fake{}
 	mail := &capture{}
 	now := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	// The store reads the Source document at the evaluator's clock: on the
+	// wall clock a stop until 1 December 2026 was no longer in force from
+	// that day on, and the document rightly carried none.
+	st.SetClock(func() time.Time { return now })
 	e := &Evaluator{Store: st, Platform: plat, Notify: &notify.Notifier{Store: st, Channels: notify.DefaultChannels(mail)}, Now: func() time.Time { return now }}
 	dec1 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 
