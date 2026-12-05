@@ -55,7 +55,7 @@ func call(args ...string) (int, string, string) {
 // oras subcommand makes it fail, and so does a call whose arguments hold $FAILARGS;
 // $REG/unreadable makes every resolve fail with another answer than not found; $REG/cp-lands
 // holds the digest a cp writes instead of its own; with $REG/sig-lost a cp to a .sig tag writes
-// nothing and succeeds.
+// nothing and succeeds, and with $REG/att-lost a cp to a .att tag.
 const orasStandIn = `#!/bin/sh
 echo "$*" >> "$REG/calls"
 for f in $FAIL; do [ "$f" = "$1" ] && { echo "Error: $1 refused" >&2; exit 1; }; done
@@ -95,7 +95,7 @@ cp)
     [ -n "$d" ] && [ -e "$REG/m/$r/$d" ] || nf "$2"
     man=$REG/m/$r/$d blobs=$REG/b/$r
   fi
-  case "$dst" in *.sig) [ -e "$REG/sig-lost" ] && exit 0 ;; esac
+  case "$dst" in *.sig) [ -e "$REG/sig-lost" ] && exit 0 ;; *.att) [ -e "$REG/att-lost" ] && exit 0 ;; esac
   sd=$d; [ -e "$REG/cp-lands" ] && sd=$(cat "$REG/cp-lands")
   at "$dst"
   mkdir -p "$REG/m/$r" "$REG/t/$r" "$REG/b/$r"
@@ -145,8 +145,9 @@ func (w *world) do(sub string, args ...string) (int, string, string) {
 	return call(append(append([]string{sub}, args...), "-oras", w.oras, "-cosign", w.cosig)...)
 }
 
-func (w *world) staged() (int, string, string) {
-	return w.do("staged", "-candidate", cand, "-origin", origin, "-candidates", cands)
+// staged runs staged of a flight (resume false) or of a resume (resume true).
+func (w *world) staged(resume string) (int, string, string) {
+	return w.do("staged", "-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", resume)
 }
 
 func (w *world) stage(dir string) (int, string, string) {
@@ -201,6 +202,15 @@ func (w *world) signWith(repo, digest, k string) {
 }
 
 func (w *world) sign(repo, digest string) { w.signWith(repo, digest, key) }
+
+// unattest removes the attestation tag of repo@digest: what a leg of sign-and-attest leaves that
+// stopped between its signature and its attestation.
+func (w *world) unattest(repo, digest string) {
+	_, att := sigTags(digest)
+	if err := os.Remove(filepath.Join(w.reg, "t", esc(origin+"/"+repo), att)); err != nil {
+		w.t.Fatal(err)
+	}
+}
 
 // signStaged signs every staged artifact of r with the release key.
 func (w *world) signStaged(r built) {
@@ -467,14 +477,16 @@ func TestCandidatesRepositoryIsApartFromTheReleases(t *testing.T) {
 func TestStagedTellsWhetherTheCandidateWasBuilt(t *testing.T) {
 	w := newWorld(t)
 	r := fixture(t, version, "stable")
-	if code, out, errw := w.staged(); code != 0 || out != "version="+version+"\nbuilt=false\n" {
+	if code, out, errw := w.staged("false"); code != 0 || out != "version="+version+"\nbuilt=false\n" {
 		t.Fatalf("exit %d, stdout %q, stderr %s; want built=false", code, out, errw)
 	}
 	if code, _, errw := w.stage(r.dir); code != 0 {
 		t.Fatal(errw)
 	}
-	if code, out, errw := w.staged(); code != 0 || out != "version="+version+"\nbuilt=true\n" {
-		t.Fatalf("exit %d, stdout %q, stderr %s; want built=true", code, out, errw)
+	for _, resume := range []string{"false", "true"} {
+		if code, out, errw := w.staged(resume); code != 0 || out != "version="+version+"\nbuilt=true\n" {
+			t.Fatalf("resume %s: exit %d, stdout %q, stderr %s; want built=true", resume, code, out, errw)
+		}
 	}
 	for _, c := range []struct {
 		name string
@@ -482,9 +494,11 @@ func TestStagedTellsWhetherTheCandidateWasBuilt(t *testing.T) {
 		code int
 		want string
 	}{
-		{"a candidate that is not <time>-<7 hex>", []string{"-candidate", "rc/" + cand, "-origin", origin, "-candidates", cands}, 1, "is not <yyyymmdd>T<hhmmss>Z-<7 hex>"},
-		{"a candidates repository that is not a path", []string{"-candidate", cand, "-origin", origin, "-candidates", "a b"}, 1, "is not a repository path"},
-		{"no candidates repository", []string{"-candidate", cand, "-origin", origin}, 2, "usage: "},
+		{"a candidate that is not <time>-<7 hex>", []string{"-candidate", "rc/" + cand, "-origin", origin, "-candidates", cands, "-resume", "false"}, 1, "is not <yyyymmdd>T<hhmmss>Z-<7 hex>"},
+		{"a candidates repository that is not a path", []string{"-candidate", cand, "-origin", origin, "-candidates", "a b", "-resume", "false"}, 1, "is not a repository path"},
+		{"no candidates repository", []string{"-candidate", cand, "-origin", origin, "-resume", "false"}, 2, "usage: "},
+		{"no -resume: a flight and a resume differ", []string{"-candidate", cand, "-origin", origin, "-candidates", cands}, 2, "usage: "},
+		{"a -resume that is not true or false", []string{"-candidate", cand, "-origin", origin, "-candidates", cands, "-resume", "yes"}, 2, "usage: "},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if code, out, errw := w.do("staged", c.args...); code != c.code || out != "" || !strings.Contains(errw, c.want) {
@@ -493,7 +507,7 @@ func TestStagedTellsWhetherTheCandidateWasBuilt(t *testing.T) {
 		})
 	}
 	write(t, filepath.Join(w.reg, "unreadable"), "")
-	if code, _, errw := w.staged(); code != 1 || !strings.Contains(errw, "not measured") {
+	if code, _, errw := w.staged("true"); code != 1 || !strings.Contains(errw, "not measured") {
 		t.Fatalf("exit %d, stderr %s; a registry that cannot be read is not measured", code, errw)
 	}
 }
@@ -684,15 +698,23 @@ func TestRecordPrintsTheDigestsAndWhatIsNotSigned(t *testing.T) {
 	}
 	head := "version=" + version + "\nbom=" + r.bom + "\nkit=" + r.kit + "\nstaged=" + origin + "/" + candPack + ":" + cand + "@" + r.pack + " " +
 		origin + "/" + candKit + ":" + cand + "@" + r.kit + " " + origin + "/" + candBom + ":" + cand + "@" + r.bom + "\n"
+	refs := func(rows ...row) string {
+		var parts []string
+		for _, x := range rows {
+			parts = append(parts, x.Ref+"@"+x.Digest)
+		}
+		return strings.Join(parts, " ")
+	}
 	for _, c := range []struct {
 		name string
 		sign func()
 		want string
 	}{
-		{"nothing signed: three legs", func() {}, head + "unsigned=" + matrix(all...) + "\nsign=true\n"},
-		{"the kit signed by another key is not signed", func() { w.signWith(candKit, r.kit, otherKey) }, head + "unsigned=" + matrix(all...) + "\nsign=true\n"},
-		{"the kit signed: two legs", func() { w.sign(candKit, r.kit) }, head + "unsigned=" + matrix(all[0], all[2]) + "\nsign=true\n"},
-		{"everything signed: no leg, a re-run signs nothing", func() { w.sign(candPack, r.pack); w.sign(candBom, r.bom) }, head + "unsigned=" + matrix() + "\nsign=false\n"},
+		{"nothing signed: three legs", func() {}, head + "unsigned=" + matrix(all...) + "\nunattested=" + refs(all...) + "\nsign=true\n"},
+		{"the kit signed by another key is not signed", func() { w.signWith(candKit, r.kit, otherKey) }, head + "unsigned=" + matrix(all...) + "\nunattested=" + refs(all[0], all[2]) + "\nsign=true\n"},
+		{"the kit signed: two legs", func() { w.sign(candKit, r.kit) }, head + "unsigned=" + matrix(all[0], all[2]) + "\nunattested=" + refs(all[0], all[2]) + "\nsign=true\n"},
+		{"everything signed: no leg, a re-run signs nothing", func() { w.sign(candPack, r.pack); w.sign(candBom, r.bom) }, head + "unsigned=" + matrix() + "\nunattested=\nsign=false\n"},
+		{"the kit signed and not attested: its leg again", func() { w.unattest(candKit, r.kit) }, head + "unsigned=" + matrix(all[1]) + "\nunattested=" + refs(all[1]) + "\nsign=true\n"},
 	} {
 		c.sign()
 		before := w.state()
@@ -976,6 +998,10 @@ func TestPromoteRefuses(t *testing.T) {
 			"the provider-pack " + origin + "/" + packPath + "@%PACK% is not there after the copy, or does not verify there with the release key: its version tag " + version + " is not set", 3},
 		{"the signature does not arrive with the copy", nil, "", "", "", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "sig-lost"), "") },
 			"the provider-pack " + origin + "/" + packPath + "@%PACK% is not there after the copy, or does not verify there", 3},
+		{"the kit is signed and not attested: nothing is copied", nil, "", "", "", func(t *testing.T, w *world, r built) { w.unattest(candKit, r.kit) },
+			"the candidate " + cand + " cannot be promoted: the kit " + origin + "/" + candKit + "@%KIT% verifies with the release key but has no attestation (no tag %KITATT% beside it)", 0},
+		{"the attestation does not arrive with the copy", nil, "", "", "", func(t *testing.T, w *world, r built) { write(t, filepath.Join(w.reg, "att-lost"), "") },
+			"the attestation of the provider-pack " + origin + "/" + packPath + "@%PACK% is not there after the copy: " + origin + "/" + packPath + ":%PACKATT% holds \"\", not sha256:", 3},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			w := newWorld(t)
@@ -998,7 +1024,9 @@ func TestPromoteRefuses(t *testing.T) {
 			if c.cands != "" {
 				to = c.cands
 			}
-			want := strings.NewReplacer("%BOM%", r.bom, "%KIT%", r.kit, "%PACK%", r.pack).Replace(c.want)
+			_, kitAtt := sigTags(r.kit)
+			_, packAtt := sigTags(r.pack)
+			want := strings.NewReplacer("%BOM%", r.bom, "%KITATT%", kitAtt, "%KIT%", r.kit, "%PACKATT%", packAtt, "%PACK%", r.pack).Replace(c.want)
 			before := w.state(packPath, kitPath, bomPath)
 			dir := filepath.Join(t.TempDir(), "release")
 			code, _, errw := w.do("promote", "-verdict", verdictFile(t, reasons...), "-candidate", cand, "-origin", origin, "-candidates", to,
@@ -1072,6 +1100,122 @@ func TestPromoteRepairsASignatureMissingAtTheRelease(t *testing.T) {
 	if code != 0 || w.state() != whole {
 		t.Fatalf("exit %d, stderr %s", code, errw)
 	}
+}
+
+// TestPromoteRepairsAnAttestationMissingAtTheRelease: a version tag that holds the digest and
+// verifies, but without the candidate's attestation beside it, gets its signature and attestation
+// copied again, and nothing else.
+func TestPromoteRepairsAnAttestationMissingAtTheRelease(t *testing.T) {
+	w := newWorld(t)
+	r := fixture(t, version, "stable")
+	w.staging(r)
+	if code, _, errw := w.promote(passVerdict(t), r.bom, r.kit, t.TempDir()); code != 0 {
+		t.Fatal(errw)
+	}
+	whole := w.state()
+	w.unattest(bomPath, r.bom)
+	w.calls()
+	code, _, errw := w.promote(passVerdict(t), r.bom, r.kit, t.TempDir())
+	sig, att := sigTags(r.bom)
+	same(t, "the writes", writes(w.calls()), []string{"cp " + origin + "/" + candBom + ":" + sig + " " + origin + "/" + bomPath + ":" + sig,
+		"cp " + origin + "/" + candBom + ":" + att + " " + origin + "/" + bomPath + ":" + att})
+	if code != 0 || w.state() != whole {
+		t.Fatalf("exit %d, stderr %s", code, errw)
+	}
+}
+
+// TestASignedArtifactWithoutAttestationIsNotReady: the job sign attests every staged artifact,
+// each provider pack, the kit and the bill of materials. For each, signed by the release key with
+// no attestation (a leg of sign-and-attest that stopped between the two): record lists it as not
+// attested, check and promote refuse it with a sentence that names it and the tag that is missing,
+// promote writes nothing; a re-run of the train (its leg of sign again) attests it, and the
+// release then holds the candidate's attestation beside it.
+func TestASignedArtifactWithoutAttestationIsNotReady(t *testing.T) {
+	for _, c := range []struct{ name, cand, rel string }{{"provider-pack", candPack, packPath}, {"kit", candKit, kitPath}, {"bill of materials", candBom, bomPath}} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newWorld(t)
+			r := fixture(t, version, "stable")
+			w.manifest("openova-io/bp-alpha", dg("a"), "")
+			w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
+			w.staging(r)
+			digest := map[string]string{candPack: r.pack, candKit: r.kit, candBom: r.bom}[c.cand]
+			_, att := sigTags(digest)
+			w.unattest(c.cand, digest)
+			ref := origin + "/" + c.cand + "@" + digest
+			lack := "the " + c.name + " " + ref + " verifies with the release key but has no attestation (no tag " + att + " beside it)"
+			code, out, errw := w.record()
+			if code != 0 || !strings.Contains(out, "\nunattested="+ref+"\nsign=true\n") || !strings.Contains(errw, lack) {
+				t.Fatalf("record: exit %d, stdout %s, stderr %s; want %s listed as not attested", code, out, errw, ref)
+			}
+			if rows := rowsOf(t, out); len(rows) != 1 || rows[0] != (row{origin + "/" + c.cand, digest}) {
+				t.Fatalf("the legs of the job sign are %v, want the one of %s", rows, ref)
+			}
+			before := w.state()
+			w.calls()
+			for name, sub := range map[string]func() (int, string, string){"check": func() (int, string, string) { return w.check(r.bom, r.kit) },
+				"promote": func() (int, string, string) { return w.promote(passVerdict(t), r.bom, r.kit, t.TempDir()) }} {
+				code, out, errw := sub()
+				_, refusal, _ := strings.Cut(errw, "::error::release-publish: ")
+				if code != 1 || out != "" || !strings.Contains(refusal, "the candidate "+cand+" cannot be promoted: "+lack) {
+					t.Fatalf("%s: exit %d, stdout %q, stderr %s; want the refusal %q", name, code, out, errw, lack)
+				}
+			}
+			if len(writes(w.calls())) != 0 || w.state() != before {
+				t.Fatal("a refusal wrote")
+			}
+			if failed, rec := w.train(r, passVerdict(t), false); failed != "" || rec["unattested"] != ref {
+				t.Fatalf("the re-run failed at %q; record printed unattested=%q", failed, rec["unattested"])
+			}
+			cAtt, rAtt := w.tag(c.cand, att), w.tag(c.rel, att)
+			if cAtt == "" || rAtt != cAtt || w.tag(c.rel, version) != digest {
+				t.Fatalf("after the re-run the attestation is %q in the candidates repository and %q in the release, %s:%s holds %q", cAtt, rAtt, c.rel, version, w.tag(c.rel, version))
+			}
+		})
+	}
+}
+
+// TestAResumeBuildsNothing: a resume (its flight wiped the environment already) of a candidate
+// that was staged reads its digests again and the flight's check passes on them, with nothing
+// built and, when everything verifies and is attested, nothing written; a resume of a candidate
+// that was never staged is refused by staged with a sentence before anything is built.
+func TestAResumeBuildsNothing(t *testing.T) {
+	t.Run("staged before the wipe", func(t *testing.T) {
+		w := newWorld(t)
+		r := fixture(t, version, "stable")
+		w.staging(r)
+		before := w.state()
+		code, out, errw := w.staged("true")
+		if code != 0 || out != "version="+version+"\nbuilt=true\n" {
+			t.Fatalf("exit %d, stdout %q, stderr %s; want built=true", code, out, errw)
+		}
+		code, out, errw = w.record()
+		bom, kit := "\nbom="+r.bom+"\n", "\nkit="+r.kit+"\n"
+		if code != 0 || !strings.Contains(out, bom) || !strings.Contains(out, kit) || !strings.HasSuffix(out, "\nsign=false\n") {
+			t.Fatalf("record: exit %d, stdout %s, stderr %s", code, out, errw)
+		}
+		if code, _, errw := w.check(r.bom, r.kit); code != 0 {
+			t.Fatalf("check: exit %d, stderr %s", code, errw)
+		}
+		if calls := w.calls(); len(writes(calls)) != 0 || w.state() != before {
+			t.Fatalf("a resume of a staged candidate wrote:\n%s", calls)
+		}
+	})
+	t.Run("never staged", func(t *testing.T) {
+		w := newWorld(t)
+		code, out, errw := w.staged("true")
+		want := "this resume builds nothing and fires nothing: the candidate " + cand + " was never staged (" + origin + "/" + candBom + ":" + cand +
+			" is not at the origin), so no check passed on it before the wipe and it cannot be promoted"
+		_, refusal, _ := strings.Cut(errw, "::error::release-publish: ")
+		if code != 1 || out != "" || !strings.HasPrefix(refusal, want) || !strings.Contains(refusal, "install by hand with docs/RUNBOOKS.md section 0.7") {
+			t.Fatalf("exit %d, stdout %q, stderr %s; want the refusal %q", code, out, errw, want)
+		}
+		if failed, _ := w.train(fixture(t, version, "stable"), passVerdict(t), true); failed != "stage" {
+			t.Fatalf("a resume train of a candidate never staged failed at %q, want stage", failed)
+		}
+		if calls := w.calls(); len(writes(calls)) != 0 || w.state() != "" {
+			t.Fatalf("a resume of a candidate never staged wrote:\n%s\n%s", calls, w.state())
+		}
+	})
 }
 
 // TestChannelEveryCombination: five conditions, 32 cells; the channel moves only in the cell
@@ -1207,11 +1351,11 @@ func TestChannelRefusesWhatItCannotRead(t *testing.T) {
 // stand-in origin, with the fixture as what the release builder writes: stage (built? build once,
 // push, record), sign (one leg per row: its content, then the shared action's signature), the
 // flight's check before its wipe, and publish (promote, channel). It returns the job that failed
-// and the outputs of record.
-func (w *world) train(r built, verdict string) (string, map[string]string) {
+// and the outputs of record. resume is a dispatch with resume=true.
+func (w *world) train(r built, verdict string, resume bool) (string, map[string]string) {
 	t := w.t
 	rec := map[string]string{}
-	code, out, _ := w.staged()
+	code, out, _ := w.staged(fmt.Sprint(resume))
 	if code != 0 {
 		return "stage", rec
 	}
@@ -1253,7 +1397,7 @@ func (w *world) train(r built, verdict string) (string, map[string]string) {
 // TestTheTrainBuildsOnceAndPublishesThoseDigests is the dry run of the whole order: the release
 // is pushed from a layout once, before the flight, under the candidate's tag; the flight passes
 // its check; publish copies the recorded digests and moves the channel. A second train of the
-// same candidate (a stage exit, a re-run) builds nothing, signs nothing, and writes nothing.
+// same candidate (a stage exit, a re-run, a resume) builds nothing, signs nothing, and writes nothing.
 func TestTheTrainBuildsOnceAndPublishesThoseDigests(t *testing.T) {
 	w := newWorld(t)
 	r := fixture(t, version, "stable")
@@ -1262,7 +1406,7 @@ func TestTheTrainBuildsOnceAndPublishesThoseDigests(t *testing.T) {
 	w.manifest(kitPath, dg("1"), "stable")
 	w.manifest(bomPath, dg("2"), "stable")
 	w.calls()
-	failed, rec := w.train(r, passVerdict(t))
+	failed, rec := w.train(r, passVerdict(t), false)
 	calls := w.calls()
 	if failed != "" || rec["bom"] != r.bom || rec["kit"] != r.kit || strings.Count(calls, "--from-oci-layout") != 3 {
 		t.Fatalf("the job %q failed; recorded %v; oras calls:\n%s", failed, rec, calls)
@@ -1279,9 +1423,11 @@ func TestTheTrainBuildsOnceAndPublishesThoseDigests(t *testing.T) {
 		t.Fatal("the channel did not move")
 	}
 	after := w.state()
-	failed, rec = w.train(r, passVerdict(t))
-	if calls := w.calls(); failed != "" || rec["sign"] != "false" || len(writes(calls)) != 0 || w.state() != after {
-		t.Fatalf("a second train of the candidate: the job %q failed, sign=%s, oras calls:\n%s", failed, rec["sign"], calls)
+	for _, resume := range []bool{false, true} {
+		failed, rec = w.train(r, passVerdict(t), resume)
+		if calls := w.calls(); failed != "" || rec["sign"] != "false" || len(writes(calls)) != 0 || w.state() != after {
+			t.Fatalf("a second train of the candidate (resume %t): the job %q failed, sign=%s, oras calls:\n%s", resume, failed, rec["sign"], calls)
+		}
 	}
 }
 
@@ -1315,7 +1461,7 @@ func TestFailureBeforeTheChannelLeavesIt(t *testing.T) {
 				w.manifest("proxy-dockerhub/library/nginx", dg("b"), "")
 			}
 			t.Setenv("FAILARGS", c.fail)
-			if at, _ := w.train(r, verdictFile(t, c.reasons...)); at != c.failsAt {
+			if at, _ := w.train(r, verdictFile(t, c.reasons...), false); at != c.failsAt {
 				t.Fatalf("the train failed at %q, want %q", at, c.failsAt)
 			}
 			if c.failsAt == "" {

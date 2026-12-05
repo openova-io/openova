@@ -308,8 +308,8 @@ def self_test():
          {LIST[0]: GATE.replace("    environment: gate\n", "")}, "P3 .github/workflows/foundation-gate.yaml: job live uses the access without environment gate")
     case("P3 a job that uses the access may write contents",
          {LIST[0]: GATE.replace("{contents: read, packages: write}", "{contents: write, packages: write}")}, "P3 .github/workflows/foundation-gate.yaml: job live has the permission contents write")
-    case("P3 a job that uses the access may read actions",
-         {LIST[1]: STANDING.replace("{contents: read}", "{contents: read, actions: read}")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions has the permission actions read")
+    case("clean: a job that uses the access may read packages (the flight's check reads the candidates repository)", {LIST[1]: STANDING.replace("{contents: read}", "{contents: read, packages: read}")}, None)
+    case("P3 a job that uses the access may read packages and not more: actions read is refused", {LIST[1]: STANDING.replace("{contents: read}", "{contents: read, packages: read, actions: read}")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions has the permission actions read")
     case("P3 a job that uses the access states no permissions anywhere",
          {LIST[1]: STANDING.replace("    permissions: {contents: read}\n", "")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions states no permissions, so the default token's apply")
     case("P3 a job that uses the access runs on pull_request (no if)",

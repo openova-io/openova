@@ -11,10 +11,13 @@ name: release-train
 #            (1.<yyyymmdd>.<hhmmss> of its cut) on channel stable, its charts and images verified with the release key,
 #            and its provider packs, kit and bill of materials pushed under the candidate's own tag <id> into the
 #            candidates repository, apart from the releases. A candidate staged before (a stage exit, a candidate given
-#            again, a resume, a re-run) is never built again. Its digests are outputs of the train.
-#   sign     one leg per staged artifact that does not verify with the release key yet, through the shared action.
-#   flight   before the wipe, first: the candidate's staged artifacts hold the recorded digests and verify with the
-#            release key (else no flight: a flight never tests a candidate that cannot be promoted). It still installs
+#            again, a resume, a re-run) is never built again. Its digests are outputs of the train. A resume builds
+#            nothing: of a candidate that was never staged it is refused before anything is built.
+#   sign     one leg per staged artifact that does not verify with the release key yet or has no attestation (each
+#            provider pack, the kit and the bill of materials is signed and attested), through the shared action.
+#   flight   before the wipe (on a resume, before the fire), first: the candidate's staged artifacts hold the recorded
+#            digests, verify with the release key and are attested (else no flight: a flight never tests a candidate
+#            that cannot be promoted). It still installs
 #            from the Git branch rc/<id>. Then the complete fire body and the nodes it requests, the certificate budget, the tools,
 #            the variables document of the standing deployment kept, one cloud listing with it (its shape and the
 #            headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate,
@@ -310,13 +313,15 @@ jobs:
           echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
           tar -xzf "$d/oras.tgz" -C "$d" oras
           chmod +x "$d/cosign" "$d/oras"
-      - name: "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again"
+      - name: "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused"
         id: before
+        env:
+          RESUME: ${{ inputs.resume }}
         run: |
           set -euo pipefail
           cd tools/guards
           go run ./cmd/release-publish staged -candidate "$CANDIDATE_ID" -origin "$ORIGIN" -candidates "$CANDIDATES" \
-            -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"
+            -resume "$RESUME" -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"
       - name: Build the release of the candidate, once
         if: steps.before.outputs.built == 'false'
         env:
@@ -342,7 +347,7 @@ jobs:
           cd tools/guards
           go run ./cmd/release-publish stage -candidate "$CANDIDATE_ID" -release-dir "$RUNNER_TEMP/release" -origin "$ORIGIN" \
             -candidates "$CANDIDATES" -oras "$RUNNER_TEMP/tools/oras"
-      - name: The digests of the candidate in the candidates repository, and what is not signed yet
+      - name: The digests of the candidate in the candidates repository, and what is not signed and attested yet
         id: record
         run: |
           set -euo pipefail
@@ -471,7 +476,7 @@ jobs:
           echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
           tar -xzf "$d/oras.tgz" -C "$d" oras
           chmod +x "$d/cosign" "$d/oras"
-      - name: "Before the wipe: the candidate's staged artifacts hold the recorded digests and verify with the release key (else no flight)"
+      - name: "Before the wipe (on a resume, before the fire): the candidate's staged artifacts hold the recorded digests, verify with the release key and are attested (else no flight)"
         env:
           BOM: ${{ needs.stage.outputs.bom }}
           KIT: ${{ needs.stage.outputs.kit }}
@@ -727,8 +732,11 @@ jobs:
       contents: read
       packages: write
     # The root origin is the registry the provisioner writes into ORIGIN_REGISTRY_HOST of every Sovereign, the one check
-    # SOV-G00 reads; the channel is RELEASE_CHANNEL there. Nothing is built here: what the flight tested is what is
-    # published, the digests the job stage recorded, copied with their signatures.
+    # SOV-G00 reads; the channel is RELEASE_CHANNEL there. Nothing is built here: it publishes the digests the job stage
+    # recorded, copied with their signatures and attestations. The flight CHECKED those staged digests before its wipe
+    # and still installs from the candidate's Git branch rc/<id>, where Flux resolves tags at flight time; what the
+    # flight tested and what is published become the same when SOV-510 (the catalogue is the verified kit artifact)
+    # merges and the flight installs the staged kit.
     env:
       CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
       BOM: ${{ needs.stage.outputs.bom }}

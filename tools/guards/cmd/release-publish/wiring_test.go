@@ -171,9 +171,10 @@ var stageJob = yamlMap{
 		yamlMap{"uses": "azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4", "with": yamlMap{"version": "v3.18.4"}},
 		loginStep,
 		toolsStep,
-		yamlMap{"name": "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again", "id": "before",
+		yamlMap{"name": "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused",
+			"id": "before", "env": yamlMap{"RESUME": "${{ inputs.resume }}"},
 			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish staged " + candArgs + " \\\n" +
-				`  -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"` + "\n"},
+				`  -resume "$RESUME" -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"` + "\n"},
 		yamlMap{"name": "Build the release of the candidate, once", "if": notBuilt, "env": yamlMap{"VERSION": "${{ steps.before.outputs.version }}"},
 			"run": "set -euo pipefail\nmkdir -p \"$RUNNER_TEMP/bin\"\n(cd core/cmd/sovereign-ops && go build -o \"$RUNNER_TEMP/bin/sovereign-ops\" .)\n" +
 				`PATH="$RUNNER_TEMP/bin:$PATH" scripts/release-tool release-build --commit "$COMMIT" \` + "\n" +
@@ -187,7 +188,7 @@ var stageJob = yamlMap{
 			"run": "set -euo pipefail\ncd tools/guards\n" +
 				`go run ./cmd/release-publish stage -candidate "$CANDIDATE_ID" ` + releaseArgs + " \\\n" +
 				`  -candidates "$CANDIDATES" -oras "$RUNNER_TEMP/tools/oras"` + "\n"},
-		yamlMap{"name": "The digests of the candidate in the candidates repository, and what is not signed yet", "id": "record",
+		yamlMap{"name": "The digests of the candidate in the candidates repository, and what is not signed and attested yet", "id": "record",
 			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish record " + candArgs + " \\\n  " + key64 + " " + tools + ` > "$RUNNER_TEMP/record"` + "\n" +
 				`cat "$RUNNER_TEMP/record" >> "$GITHUB_OUTPUT"` + "\n" +
 				`{ echo "### rc/$CANDIDATE_ID, built once, in the candidates repository"; echo '` + "```" + `'; sed -n 's/^staged=//p' "$RUNNER_TEMP/record" | tr ' ' '\n'; echo '` + "```" + `'; } >> "$GITHUB_STEP_SUMMARY"` + "\n"},
@@ -220,7 +221,7 @@ var signJob = yamlMap{
 
 // flightCheck is the step of the flight, by value, that refuses before the wipe a candidate the
 // job publish could not promote.
-var flightCheck = yamlMap{"name": "Before the wipe: the candidate's staged artifacts hold the recorded digests and verify with the release key (else no flight)",
+var flightCheck = yamlMap{"name": "Before the wipe (on a resume, before the fire): the candidate's staged artifacts hold the recorded digests, verify with the release key and are attested (else no flight)",
 	"env": yamlMap{"BOM": "${{ needs.stage.outputs.bom }}", "KIT": "${{ needs.stage.outputs.kit }}", "ORIGIN": "ghcr.io", "CANDIDATES": candidates},
 	"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish check " + candArgs + ` -bom "$BOM" -kit "$KIT" \` + "\n  " + key64 + " " + tools + ` >> "$GITHUB_STEP_SUMMARY"` + "\n"}
 
@@ -281,8 +282,9 @@ func builds(step yamlMap) bool {
 
 // TestWorkflowWiring holds by value the jobs stage, sign and publish of release-train.yaml, the
 // flight's check before its wipe and its needs, if and permissions, the order of the jobs, the
-// one step of the workflow that builds a release (in stage, before the flight), the if of verdict
-// that publish relies on, and the step of tree-guards that runs these tests.
+// one step of the workflow that builds a release (in stage, before the flight), the if of every
+// step of stage and sign and of the check that a resume runs, the if of verdict that publish
+// relies on, and the step of tree-guards that runs these tests.
 func TestWorkflowWiring(t *testing.T) {
 	var order []string
 	in := false
@@ -328,11 +330,42 @@ func TestWorkflowWiring(t *testing.T) {
 	check := at(flightCheck["name"].(string))
 	same(t, "the flight's check before its wipe", steps[check], flightCheck)
 	same(t, "the two steps before the flight's check", steps[check-2:check], []any{loginStep, toolsStep})
-	for _, later := range []string{"Before the wipe: store the flight (the fire body, the variables document sealed)", "Wipe the standing environment, inside the maintenance window"} {
+	for _, later := range []string{"Before the wipe: store the flight (the fire body, the variables document sealed)", "Wipe the standing environment, inside the maintenance window",
+		"The end of the wipe", "Fire the stored body (its whole pre-flight gate first)"} {
 		if at(later) < check {
 			t.Errorf("the step %q runs before the flight's check", later)
 		}
 	}
+
+	// A resume (its flight wiped the environment already) runs stage, sign and the check as a flight
+	// does, and builds nothing: no if of these names a resume; the build, its verification and its
+	// push run only on built == 'false', which staged -resume true never prints (it refuses a
+	// candidate never staged: TestAResumeBuildsNothing); sign runs only for what record lists; the
+	// check has no if, so it runs on a resume too, after the wipe and before the fire.
+	ifs := map[string]any{}
+	for _, name := range []string{"stage", "sign"} {
+		ifs[name] = jobs[name].(yamlMap)["if"]
+		for _, s := range jobs[name].(yamlMap)["steps"].([]any) {
+			if n, ok := s.(yamlMap)["name"].(string); ok {
+				ifs[name+": "+n] = s.(yamlMap)["if"]
+			}
+		}
+	}
+	ifs["flight: "+flightCheck["name"].(string)] = steps[check].(yamlMap)["if"]
+	same(t, "the if of the job stage, the job sign, each of their named steps and the flight's check, on a resume as on a flight", ifs, map[string]any{
+		"stage": "github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true'",
+		"stage: Install oras v1.2.2 and cosign v2.4.1 (checksum-verified)":                                                                                     nil,
+		"stage: Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused": nil,
+		"stage: Build the release of the candidate, once":                                                                                                      notBuilt,
+		"stage: Every chart and image of the release verifies with the release key":                                                                            notBuilt,
+		"stage: Push the provider packs, the kit and last the bill of materials under the candidate's tag":                                                     notBuilt,
+		"stage: The digests of the candidate in the candidates repository, and what is not signed and attested yet":                                            nil,
+		"sign": "needs.stage.outputs.sign == 'true'",
+		"sign: Install oras v1.2.2 (checksum-verified)":                                                           nil,
+		"sign: Its one layer, checked against its digest, the source of the bill of materials the action attests": nil,
+		"sign: Sign with the release key and attest":                                                              nil,
+		"flight: " + flightCheck["name"].(string):                                                                 nil,
+	})
 
 	// A release is built once: one step of the whole workflow builds, in stage, when the candidate was not staged before.
 	var building []string
