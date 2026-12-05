@@ -24,7 +24,17 @@
 #       exactly the one written out below too: each entry is one rule of
 #       specs, for the pods of net-pods that are not session pods and carry
 #       the entry's labels. A file net-yml.yml that calls the helper stops
-#       the render.
+#       the render. The file cloud-drivers.yaml renders, for an entry
+#       net-drv of cloudDrivers, nothing while net-drv is not enforced and
+#       exactly the object allow-net-drv written out below while it is. The
+#       file crossplane-system.yaml renders, with cloudApiNames empty, no
+#       rule by name in the rule list of the provider pod (label
+#       pkg.crossplane.io/provider=provider-opentofu) beside the mirror's,
+#       and with two names exactly the two rules written out below, in that
+#       list and nowhere else. The file kube-system.yaml gives the mesh API
+#       server (label k8s-app=clustermesh-apiserver) no egress of its own
+#       with meshPeers empty, and for one peer exactly the egress written
+#       out below: the peer's address and the entity remote-node on its port.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -36,13 +46,18 @@
 #       label, names the namespace, has a term whose operator is not In,
 #       holds no rule or a broken rule), and renders each rule of the list
 #       accepted.txt, an ordinary port, an ordinary port range and a pods
-#       entry admitting the world on 53 among them.
+#       entry admitting the world on 53 among them, and one admitting the
+#       cluster on 53 (the entity cluster in egress is refused).
 #   R6  An entry of enforcedNamespaces that is not a namespace name, a
 #       namespace named twice, or a value that is not a list (a string,
-#       false, 0, an empty string, a map) stops the render.
+#       false, 0, an empty string, a map) stops the render; so does a
+#       cloudDrivers that is not a list, an entry without a namespace name
+#       or kubeletPorts, a namespace named twice, a port 0, or a namespace
+#       that has its own allow file (net-pods of the copy of R4), and a
+#       cloudApiNames that is not a list of DNS names.
 #
 # The test then proves that it can fail: it changes a copy of the chart in
-# thirty-four ways, one or more per rule, and each copy must fail its rule.
+# thirty-eight ways, one or more per rule, and each copy must fail its rule.
 #
 # Usage: bash tests/render.sh [CHART_DIR]
 # Needs: bash, helm, and the usual text tools. No cluster.
@@ -236,6 +251,109 @@ specs:
             protocol: TCP
 EOF
 
+# The object of templates/allow/cloud-drivers.yaml for the driver namespace
+# net-drv (cloudDrivers, kubelet ports 9808 and 8080) with
+# providerAPICIDRs={192.0.2.0/24}.
+cat > "$TMP/expected-drv.yaml" <<'EOF'
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: allow-net-drv
+spec:
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: net-drv
+    matchExpressions:
+      - key: access.openova.io/session
+        operator: DoesNotExist
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: net-drv
+    - fromEntities:
+      - host
+      toPorts:
+      - ports:
+        - port: "9808"
+          protocol: TCP
+        - port: "8080"
+          protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: net-drv
+    - toEntities:
+      - kube-apiserver
+      toPorts:
+      - ports:
+        - port: "443"
+          protocol: TCP
+        - port: "6443"
+          protocol: TCP
+    - toCIDR:
+      - 192.0.2.0/24
+      toPorts:
+      - ports:
+        - port: "443"
+          protocol: TCP
+specs:
+  - endpointSelector:
+      matchLabels:
+        io.kubernetes.pod.namespace: net-drv
+        network.openova.io/metadata-access: "true"
+      matchExpressions:
+        - key: access.openova.io/session
+          operator: DoesNotExist
+    egress:
+      - toCIDR:
+        - 169.254.169.254/32
+        toPorts:
+        - ports:
+          - port: "80"
+            protocol: TCP
+EOF
+
+# The two names of the cloud's API that R4 gives crossplane-system
+# (cloudApiNames), and the two rules they add to the rule list of the
+# provider pod, the only lines in which that render differs from the render
+# with cloudApiNames empty.
+API_NAMES='["api.cloud.example", "**.iam.cloud.example"]'
+cat > "$TMP/expected-api.yaml" <<'EOF'
+      - toFQDNs:
+        - matchName: api.cloud.example
+        toPorts:
+        - ports:
+          - port: "443"
+            protocol: TCP
+      - toFQDNs:
+        - matchPattern: '**.iam.cloud.example'
+        toPorts:
+        - ports:
+          - port: "443"
+            protocol: TCP
+EOF
+
+# The egress of the mesh API server of kube-system (label
+# k8s-app=clustermesh-apiserver) for one peer of meshPeers: the peer's address
+# and, on the same port, the entity remote-node, which a range does not select
+# while policy-cidr-match-mode is not nodes.
+MESH_PEERS='[{"name": "t99-zoneb", "port": 12379, "ips": ["198.51.100.7"]}]'
+cat > "$TMP/expected-mesh.yaml" <<'EOF'
+    egress:
+      - toCIDR:
+        - 198.51.100.7/32
+        toPorts:
+        - ports:
+          - port: "12379"
+            protocol: TCP
+      - toEntities:
+        - remote-node
+        toPorts:
+        - ports:
+          - port: "12379"
+            protocol: TCP
+EOF
+
 # The broken rules of R5: <name>|<what the helper must say>|<rules>. @P@ is
 # a valid port list, so that each case breaks one rule only.
 P='toPorts: [{ports: [{port: "443", protocol: TCP}]}]'
@@ -282,6 +400,7 @@ pod-no-rule|pods entry 0 holds no rule|pods: [{matchLabels: {app: dns}}]
 pod-world-egress|names the entity world;|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [world], @P@}]}]
 pod-all|names the entity all;|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [all], @P@}]}]
 pod-no-port|pods entry 0: egress rule 0 names no port|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [host]}]}]
+pod-cluster-egress|names the entity cluster;|pods: [{matchLabels: {app: dns}, egress: [{toEntities: [cluster], @P@}]}]
 EOF
 # The rules of R5 that the helper must render: <name>|<rules>.
 sed "s/@P@/$P/g" > "$TMP/accepted.txt" <<'EOF'
@@ -295,6 +414,27 @@ by-org-tier|ingress: [{fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.n
 port-range|egress: [{toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}], toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8080", endPort: 8090, protocol: TCP}, {port: "1", endPort: 1024, protocol: UDP}]}]}]
 pod-world|pods: [{matchLabels: {app: dns}, ingress: [{fromEntities: [world], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
 pod-term|pods: [{matchExpressions: [{key: app, operator: In, values: [a, b]}], egress: [{toFQDNs: [{matchName: "git.upstream.example"}], @P@}]}]
+pod-cluster|pods: [{matchLabels: {k8s-app: kube-dns}, ingress: [{fromEntities: [cluster], toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]}]}]
+EOF
+
+# The values of cloudDrivers that must stop the render, with net-drv
+# enforced: <name>|<what the chart must say>|<JSON of cloudDrivers>.
+cat > "$TMP/bad-drivers.txt" <<'EOF'
+not-a-list|cloudDrivers must be a list|{"namespace": "net-drv"}
+no-namespace|cloudDrivers entry 0 names no namespace|[{"kubeletPorts": [9808]}]
+bad-namespace|cloudDrivers entry 0 names no namespace|[{"namespace": "Net_Drv", "kubeletPorts": [9808]}]
+no-ports|cloudDrivers entry 0 names no kubeletPorts|[{"namespace": "net-drv"}]
+twice|cloudDrivers entry 1 names the namespace net-drv twice|[{"namespace": "net-drv", "kubeletPorts": [9808]}, {"namespace": "net-drv", "kubeletPorts": [9808]}]
+port-0|cloudDrivers entry 0: ingress rule 0 names the port 0|[{"namespace": "net-drv", "kubeletPorts": [0]}]
+own-file|cloudDrivers entry 0 names the namespace net-pods, which has its own allow file templates/allow/net-pods.yaml|[{"namespace": "net-pods", "kubeletPorts": [9808]}]
+EOF
+
+# The values of cloudApiNames that must stop the render, with
+# crossplane-system enforced: <name>|<what the chart must say>|<JSON>.
+cat > "$TMP/bad-api-names.txt" <<'EOF'
+not-a-list|cloudApiNames must be a list of DNS names|"api.cloud.example"
+url|cloudApiNames entry 0 (https://api.cloud.example) is not a DNS name|["https://api.cloud.example"]
+open-wildcard|cloudApiNames entry 1 (*.example) is not a DNS name|["api.cloud.example", "*.example"]
 EOF
 
 # The values of R6 that must stop the render: <name>|<helm flag>|<value>.
@@ -330,6 +470,17 @@ object() {
     /^apiVersion: / { if (keep) exit; buf = $0 "\n"; inobj = 1; next }
     inobj && /^  name: / { keep = ($0 == "  name: " want) }
     inobj { buf = buf $0 "\n" }
+    END { if (keep) printf "%s", buf }
+  ' "$1" > "$3"
+}
+
+# podspec <object> <label line> <out>: the entry of the list specs of an
+# object whose selector holds that line, up to the next entry.
+podspec() {
+  awk -v want="$2" '
+    /^  - endpointSelector:$/ { if (keep) exit; buf = ""; inspec = 1 }
+    inspec { buf = buf $0 "\n" }
+    inspec && $0 == want { keep = 1 }
     END { if (keep) printf "%s", buf }
   ' "$1" > "$3"
 }
@@ -394,6 +545,7 @@ check_chart() {
   for f in "$chart"/templates/allow/*.yaml; do
     [ -e "$f" ] || continue
     ns="$(basename "$f" .yaml)"
+    [ "$ns" = cloud-drivers ] && continue
     if ! render "$chart" "$w/other-$ns.yaml" --skip-tests --set 'enforcedNamespaces={net-other}'; then
       echo "R4: the render with enforcedNamespaces={net-other} failed: $(cat "$w/other-$ns.yaml.err")"
       return 1
@@ -411,6 +563,77 @@ check_chart() {
       bad=1
     fi
   done
+  # The cloud's drivers: cloud-drivers.yaml renders allow-<namespace> for an
+  # entry of cloudDrivers whose namespace is enforced, and nothing else.
+  local drv='[{"namespace": "net-drv", "kubeletPorts": [9808, 8080]}]'
+  if [ ! -e "$chart/templates/allow/cloud-drivers.yaml" ]; then
+    echo "R4: templates/allow/cloud-drivers.yaml, the allow objects of cloudDrivers, is missing"
+    bad=1
+  elif ! render "$chart" "$w/drv-other.yaml" --skip-tests --set 'enforcedNamespaces={net-other}' --set-json "cloudDrivers=$drv" \
+    || ! render "$chart" "$w/drv-own.yaml" --skip-tests --set 'enforcedNamespaces={net-drv}' --set 'providerAPICIDRs={192.0.2.0/24}' --set-json "cloudDrivers=$drv"; then
+    echo "R4: the render with an entry of cloudDrivers failed: $(tr '\n' ' ' < "$w/drv-own.yaml.err" | cut -c1-200)"
+    bad=1
+  else
+    if [ "$(names "$w/drv-other.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+      echo "R4: cloud-drivers.yaml renders for net-drv while net-drv is not enforced: $(names "$w/drv-other.yaml")"
+      bad=1
+    fi
+    object "$w/drv-own.yaml" allow-net-drv "$w/drv.yaml"
+    if [ "$(names "$w/drv-own.yaml")" != "allow-net-drv baseline-default-deny baseline-deny-metadata" ] || ! cmp -s "$w/drv.yaml" "$TMP/expected-drv.yaml"; then
+      echo "R4: the object allow-net-drv of cloud-drivers.yaml is not exactly the one written out in this test: $(names "$w/drv-own.yaml")"
+      bad=1
+    fi
+  fi
+  # The cloud's API names of crossplane-system: none with cloudApiNames
+  # empty, exactly the two rules of expected-api.yaml for two names, in the
+  # rule list of the provider pod. A changed copy of the self-test has no
+  # allow file of a namespace, so this judges the chart's own file only.
+  local provider='        pkg.crossplane.io/provider: provider-opentofu'
+  if [ -e "$chart/templates/allow/crossplane-system.yaml" ]; then
+    if ! render "$chart" "$w/api-none.yaml" --skip-tests --set 'enforcedNamespaces={crossplane-system}' --set-json 'cloudApiNames=[]' \
+      || ! render "$chart" "$w/api-two.yaml" --skip-tests --set 'enforcedNamespaces={crossplane-system}' --set-json "cloudApiNames=$API_NAMES"; then
+      echo "R4: the render of crossplane-system with cloudApiNames failed: $(cat "$w/api-none.yaml.err" "$w/api-two.yaml.err" | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+    else
+      object "$w/api-none.yaml" allow-crossplane-system "$w/api-none-obj.yaml"
+      object "$w/api-two.yaml" allow-crossplane-system "$w/api-two-obj.yaml"
+      podspec "$w/api-none-obj.yaml" "$provider" "$w/api-none-pod.yaml"
+      podspec "$w/api-two-obj.yaml" "$provider" "$w/api-two-pod.yaml"
+      if [ ! -s "$w/api-none-pod.yaml" ] || [ "$(grep -c -x -F '      - toFQDNs:' "$w/api-none-pod.yaml")" != 1 ]; then
+        echo "R4: with cloudApiNames empty, the rule list of the provider pod of crossplane-system holds a rule by name beside the mirror's, or no list"
+        bad=1
+      fi
+      { diff "$w/api-none.yaml" "$w/api-two.yaml" || true; } | { grep -E '^[<>] ' || true; } | sed 's/^> //' > "$w/api-all.diff"
+      { diff "$w/api-none-pod.yaml" "$w/api-two-pod.yaml" || true; } | { grep -E '^[<>] ' || true; } | sed 's/^> //' > "$w/api-pod.diff"
+      if ! cmp -s "$w/api-all.diff" "$TMP/expected-api.yaml" || ! cmp -s "$w/api-pod.diff" "$TMP/expected-api.yaml"; then
+        echo "R4: two cloudApiNames do not add exactly the two rules of expected-api.yaml to the rule list of the provider pod of crossplane-system, and nothing else"
+        bad=1
+      fi
+    fi
+  fi
+  # The mesh peers of kube-system: with meshPeers empty the mesh API server
+  # has no egress of its own; with one peer, exactly that of expected-mesh.yaml.
+  local mesh='        k8s-app: clustermesh-apiserver'
+  if [ -e "$chart/templates/allow/kube-system.yaml" ]; then
+    if ! render "$chart" "$w/mesh-none.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set-json 'meshPeers=[]' \
+      || ! render "$chart" "$w/mesh-one.yaml" --skip-tests --set 'enforcedNamespaces={kube-system}' --set-json "meshPeers=$MESH_PEERS"; then
+      echo "R4: the render of kube-system with meshPeers failed: $(cat "$w/mesh-none.yaml.err" "$w/mesh-one.yaml.err" | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+    else
+      object "$w/mesh-none.yaml" allow-kube-system "$w/mesh-none-obj.yaml"
+      object "$w/mesh-one.yaml" allow-kube-system "$w/mesh-one-obj.yaml"
+      podspec "$w/mesh-none-obj.yaml" "$mesh" "$w/mesh-none-pod.yaml"
+      podspec "$w/mesh-one-obj.yaml" "$mesh" "$w/mesh-one-pod.yaml"
+      sed -n '/^    egress:$/,$p' "$w/mesh-one-pod.yaml" > "$w/mesh-one-egress.yaml"
+      if [ ! -s "$w/mesh-none-pod.yaml" ] || grep -q -x -F '    egress:' "$w/mesh-none-pod.yaml"; then
+        echo "R4: with meshPeers empty, the mesh API server of kube-system has an egress of its own, or no rule list"
+        bad=1
+      elif ! cmp -s "$w/mesh-one-egress.yaml" "$TMP/expected-mesh.yaml"; then
+        echo "R4: the egress of the mesh API server of kube-system for one peer of meshPeers is not exactly that of expected-mesh.yaml"
+        bad=1
+      fi
+    fi
+  fi
   rm -rf "$w/dummy"
   cp -R "$chart" "$w/dummy"
   mkdir -p "$w/dummy/templates/allow"
@@ -494,6 +717,28 @@ check_chart() {
       bad=1
     fi
   done < "$TMP/bad-values.txt"
+  # The copy of R4, with its allow file net-pods, so that an entry can name a
+  # namespace that has its own file in a changed copy of the self-test too.
+  while IFS='|' read -r name want json; do
+    if render "$w/dummy" "$w/bad-drv-$name.yaml" --skip-tests --set 'enforcedNamespaces={net-drv}' --set-json "cloudDrivers=$json"; then
+      echo "R6: the cloudDrivers of the case $name render; they must stop the render"
+      bad=1
+    elif ! grep -q -F "$want" "$w/bad-drv-$name.yaml.err"; then
+      echo "R6: the cloudDrivers of the case $name stop the render without the message '$want': $(tr '\n' ' ' < "$w/bad-drv-$name.yaml.err" | cut -c1-200)"
+      bad=1
+    fi
+  done < "$TMP/bad-drivers.txt"
+  if [ -e "$chart/templates/allow/crossplane-system.yaml" ]; then
+    while IFS='|' read -r name want json; do
+      if render "$chart" "$w/bad-api-$name.yaml" --skip-tests --set 'enforcedNamespaces={crossplane-system}' --set-json "cloudApiNames=$json"; then
+        echo "R6: the cloudApiNames of the case $name render; they must stop the render"
+        bad=1
+      elif ! grep -q -F "templates/allow/crossplane-system.yaml: $want" "$w/bad-api-$name.yaml.err"; then
+        echo "R6: the cloudApiNames of the case $name stop the render without the message '$want': $(tr '\n' ' ' < "$w/bad-api-$name.yaml.err" | cut -c1-200)"
+        bad=1
+      fi
+    done < "$TMP/bad-api-names.txt"
+  fi
 
   return "$bad"
 }
@@ -514,7 +759,9 @@ mutant() {
   cp -R "$CHART_DIR" "$dir"
   # A mutant judges the helper on this test's own files (net-dummy, broken.txt, accepted.txt),
   # never on the rules of a real namespace, which a narrowed helper may refuse first.
+  # The rule set of the cloud's drivers stays: it renders only through values this test gives.
   rm -f "$dir"/templates/allow/[a-z0-9]*.yaml
+  cp "$CHART_DIR/templates/allow/cloud-drivers.yaml" "$dir/templates/allow/cloud-drivers.yaml"
   sed -i "$expr" "$dir/$file"
   if cmp -s "$dir/$file" "$CHART_DIR/$file"; then
     echo "FAIL: self-test $name: the change did not apply to $file; the test is out of date." >&2
@@ -569,10 +816,15 @@ mutant pod-world-all  R5 "$H" 's|{{- if and \$set\.pod (eq \$dir "ingress") -}}|
 mutant pod-unchecked  R5 "$H" 's|{{- \$sets = append \$sets (dict "at" \$pat "rules" \$entry "pod" true) -}}|{{- /* not checked */ -}}|'
 mutant pod-ns-ok      R5 "$H" 's|{{- if has \$key (list "io\.kubernetes\.pod\.namespace" "k8s:io\.kubernetes\.pod\.namespace") -}}|{{- if false -}}|'
 mutant pod-in-ok      R5 "$H" 's|{{- if not (and (eq \.operator "In") \.values) -}}|{{- if false -}}|'
+C=templates/allow/cloud-drivers.yaml
+mutant pod-cluster-no R5 "$H" 's|{{- \$ents = without \$ents "world" "cluster" -}}|{{- $ents = without $ents "world" -}}|'
+mutant drv-ungated    R4 "$C" 's|{{- if and \$root\.Values\.enabled (has \$d\.namespace (\$root\.Values\.enforcedNamespaces \| default list)) }}|{{- if true }}|'
+mutant drv-no-kubelet R4 "$C" 's|^  - fromEntities: \[host\]$|  - fromEntities: [ingress]|'
+mutant drv-twice-ok   R6 "$C" 's|{{- if hasKey \$seen \$d\.namespace }}|{{- if false }}|'
 
-if [ "$mutants" != "34" ]; then
-  echo "FAIL: self-test ran $mutants changed copies, expected 34." >&2
+if [ "$mutants" != "38" ]; then
+  echo "FAIL: self-test ran $mutants changed copies, expected 38." >&2
   exit 1
 fi
-echo "  PASS: self-test, 34 changed copies of the chart each fail their rule"
+echo "  PASS: self-test, 38 changed copies of the chart each fail their rule"
 echo "[render] all green."

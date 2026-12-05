@@ -1,0 +1,69 @@
+{{- /*
+openbao: bp-openbao (kit slot 08): the OpenBao server (8200 API, 8201
+cluster, both regions of a pair), its CSI provider (the Secrets Store CSI
+driver of kit slot 15b reads every mounted secret through it, over a socket
+on the node), the config reconciler, the sign-on configurator and landing
+page, the PKI bootstrap Job and the backup and restore-drill CronJobs.
+Ring 4; written from the charts, not yet from a measured flow report: the
+24-hour audit run is its proof (platform/network-policies/audit/README.md).
+In, on 8200, the callers the openbao entry of bp-plane-isolation names with
+their lines (platform/plane-isolation/chart/values.yaml lines 100 to 206),
+each of which has its egress rule in its own allow file or is not yet under
+default deny: catalyst-system, sso-bridge, cert-manager, org-services,
+seaweedfs, axon, powerdns, powerdns-admin, shared-data and crossplane-system
+of this region; external-secrets-system, the OpenBao pods of the peer region
+(templates/peer-trust.yaml lines 85 to 128) and the birth Jobs of chargeback,
+gitea, harbor and keycloak (peerTrust.birthNamespaces, slot 08 line 358),
+of either region; the Organizations by their label openova.io/tier, of
+either region (the birth roles org-birth-<tier> and org-birth-peer-<region>,
+templates/_config.tpl line 915). The gateway serves bao.<sovereign FQDN>
+on 8200 and the landing page on 8080 (templates/httproute.yaml lines 78
+and 143); the kubelet probes 8200 (the server) and 8080 (the CSI provider,
+the landing page). cnpg-system, which the entry names "when used", has no
+line that dials OpenBao and no rule.
+Out: the API server (the kubernetes auth method's TokenReview,
+templates/auth-delegator-rbac.yaml; the reconciler and the Jobs); OpenBao of
+the peer region on 8200 (the key discovery of jwt-peer-<peer>, peer-trust.yaml
+lines 130 to 175); the database engine to the CNPG Clusters of the
+Organizations on 5432 (platform/wordpress-tenant/chart/templates/
+db-credentials.yaml line 20); the region's object storage (the snapshot of
+backup-snapshot.yaml line 49 and the drill of restore-drill.yaml line 103;
+no pod of the namespace must find it closed). The server pods (labels
+app.kubernetes.io/name=openbao, component=server) read the discovery
+document of the realm at auth.<sovereign FQDN> through the gateway (the
+issuer the sign-on bridge writes, platform/sso-bridge/chart/templates/
+configmap-reconciler.yaml line 384, set by templates/
+sso-configure-deployment.yaml line 219).
+*/ -}}
+{{- define "allow.openbao.rules" }}
+{{- $both := dict "key" "io.cilium.k8s.policy.cluster" "operator" "Exists" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: sso-bridge}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}, {matchLabels: {io.kubernetes.pod.namespace: axon}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: crossplane-system}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - fromEndpoints:
+      {{- range list "external-secrets-system" "openbao" "chargeback" "gitea" "harbor" "keycloak" }}
+      - {matchLabels: {io.kubernetes.pod.namespace: {{ . }}}, matchExpressions: [{{ toJson $both }}]}
+      {{- end }}
+      - {matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}, {{ toJson $both }}]}
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8080", protocol: TCP}]}]
+egress:
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}, matchExpressions: [{{ toJson $both }}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+    toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+  {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
+pods:
+  - matchLabels: {app.kubernetes.io/name: openbao, component: server}
+    egress:
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- with .Values.sovereignFQDN }}
+      - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      {{- end }}
+{{- end }}
+{{- include "network-policies.allow" . }}
