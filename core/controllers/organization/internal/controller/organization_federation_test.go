@@ -128,8 +128,8 @@ func TestReconcile_Federation_AzureSSO_HappyPath(t *testing.T) {
 	// where the iac-bootstrap deps are not wired into the Reconciler.
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition (Disabled
 	// in unit tests where PerOrgRealmEnabled is not opted in).
-	if len(got.Status.Conditions) != 7 || got.Status.Conditions[6].Type != "IdentityReady" {
-		t.Fatalf("expected 7 conditions, the last IdentityReady (CTL-203), got %d: %+v",
+	if len(got.Status.Conditions) != 8 || got.Status.Conditions[6].Type != "IdentityReady" || got.Status.Conditions[7].Type != "TLSReady" {
+		t.Fatalf("expected 8 conditions, IdentityReady (CTL-203) then TLSReady (CTL-204), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
 	}
 	if got.Status.Conditions[1].Type != "IdentityProviderConfigured" ||

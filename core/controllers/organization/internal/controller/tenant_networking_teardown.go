@@ -21,7 +21,8 @@
 //      up-path appended to the SHARED console Gateway (cilium-gateway-console /
 //      kube-system) — dead listeners ACCUMULATE on a shared resource;
 //   2. the per-Org wildcard Certificate `org-wildcard-tls-<slug>-<parent>`
-//      (+ its backing TLS Secret, cert-manager-GC'd with it) in kube-system;
+//      (+ its backing TLS Secret, which cert-manager does NOT delete with it:
+//      the teardown deletes it, deleteOrgWildcardTLSSecret) in kube-system;
 //   3. the per-Org console HTTPRoute `catalyst-ui-<host-dashed>` in
 //      catalyst-system (NOT the Org's `<slug>` ns → the ns-prune never reaches it);
 //   4. the central-PowerDNS pool A-records `console.<slug>.<parent>` +
@@ -64,8 +65,16 @@ const TenantNetworkingFinalizer = "orgs.openova.io/tenant-networking"
 // pool DNS were authored). Only such an Org needs the finalizer + teardown; a
 // plain single-domain Org authored none of these, so adding a finalizer for a
 // flow that will never run would needlessly delay its deletion.
+//
+// CTL-204: an internal Organization with names of its own under the Sovereign's
+// domain (orgConsoleTLSNamesForOrg) engages it too: the TLS step writes its
+// certificate and listeners, and the teardown removes them.
 func orgEngagesTenantNetworking(org *orgapi.Organization) bool {
-	return strings.TrimSpace(org.Spec.TenantPublic.ParentDomain) != ""
+	if strings.TrimSpace(org.Spec.TenantPublic.ParentDomain) != "" {
+		return true
+	}
+	_, ok := orgConsoleTLSNamesForOrg(org)
+	return ok
 }
 
 // ensureTenantNetworkingFinalizer adds the finalizer if missing. Returns true

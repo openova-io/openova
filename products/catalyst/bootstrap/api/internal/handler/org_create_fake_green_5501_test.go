@@ -43,18 +43,6 @@ import (
 func newOrgPipelineHandlerWithCRs(t *testing.T, crs ...*unstructured.Unstructured) (*Handler, *dynamicfake.FakeDynamicClient) {
 	t.Helper()
 
-	// The pipeline's step-7 console-TLS finaliser polls the console Gateway
-	// for listener admission and spends its whole 60s budget against a fake
-	// client that has no Gateway. Shrink it the way org_console_tls_test.go
-	// does, or five creates alone would push the package past its 10m
-	// deadline.
-	prevBudget, prevInterval := orgConsoleListenerAdmitBudget, orgConsoleListenerAdmitPollInterval
-	orgConsoleListenerAdmitBudget = 50 * time.Millisecond
-	orgConsoleListenerAdmitPollInterval = 5 * time.Millisecond
-	t.Cleanup(func() {
-		orgConsoleListenerAdmitBudget, orgConsoleListenerAdmitPollInterval = prevBudget, prevInterval
-	})
-
 	dir := t.TempDir()
 	tenantStore, err := store.NewOrganizationProvisionStore(dir)
 	if err != nil {

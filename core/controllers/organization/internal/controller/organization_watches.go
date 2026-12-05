@@ -18,9 +18,16 @@ package controller
 //     Organization that engages tenant networking (a pool parentDomain). Any
 //     other Gateway enqueues nothing.
 //
-// Both watches pass an update only when the object's readiness changed: the
-// status or the observedGeneration of its Ready or Programmed condition, or
-// its status.observedGeneration. A create or a delete always passes.
+//   - Certificate (CTL-204): the console Certificate the TLS step writes carries
+//     openova.io/organization=<slug> and enqueues the Organization <slug> when
+//     its Ready condition, its Issuing condition or its status.notAfter changes,
+//     so TLSReady follows an issuance, a refusal, an expiry and a renewal, and a
+//     renewed Secret is copied into the other regions, without a poll.
+//
+// The first two watches pass an update only when the object's readiness
+// changed: the status or the observedGeneration of its Ready or Programmed
+// condition, or its status.observedGeneration. A create or a delete always
+// passes.
 //
 // Only the cluster this controller runs in is watched. The console Gateways
 // of the other regions are read through their own clients and are still
@@ -61,7 +68,7 @@ var helmReleaseGVK = schema.GroupVersionKind{
 // predicate: Ready on a HelmRelease, Programmed on a Gateway.
 var watchedConditionTypes = []string{"Ready", "Programmed"}
 
-// withDependencyWatches adds the HelmRelease and Gateway watches to the
+// withDependencyWatches adds the HelmRelease, Gateway and Certificate watches to the
 // builder of the Organization controller. SetupWithManager calls it.
 func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder {
 	return b.
@@ -70,7 +77,45 @@ func (r *Reconciler) withDependencyWatches(b *builder.Builder) *builder.Builder 
 			builder.WithPredicates(readinessChanged())).
 		Watches(watchObject(gatewayGVK),
 			handler.EnqueueRequestsFromMapFunc(r.organizationsForConsoleGateway),
-			builder.WithPredicates(readinessChanged()))
+			builder.WithPredicates(readinessChanged())).
+		Watches(watchObject(certificateGVK),
+			handler.EnqueueRequestsFromMapFunc(organizationForLabelledObject),
+			builder.WithPredicates(certificateChanged()))
+}
+
+// certificateChanged passes every create and delete of a Certificate, and an
+// update only when certificateSignature differs.
+func certificateChanged() predicate.Funcs {
+	return predicate.Funcs{
+		CreateFunc: func(event.CreateEvent) bool { return true },
+		DeleteFunc: func(event.DeleteEvent) bool { return true },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			if e.ObjectOld == nil || e.ObjectNew == nil {
+				return true
+			}
+			return certificateSignature(e.ObjectOld) != certificateSignature(e.ObjectNew)
+		},
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
+}
+
+// certificateSignature is the part of a Certificate the TLS step reads: the
+// status and reason of its Ready and Issuing conditions and its expiry.
+func certificateSignature(obj client.Object) string {
+	u, ok := obj.(*unstructured.Unstructured)
+	if !ok {
+		return ""
+	}
+	st := readCertificateState(u)
+	sig := st.NotAfter
+	for _, c := range []*certCondition{st.Ready, st.Issuing} {
+		if c == nil {
+			sig += "|"
+			continue
+		}
+		sig += "|" + c.Status + "/" + c.Reason
+	}
+	return sig
 }
 
 // watchObject is an empty unstructured object of the given kind, the form in

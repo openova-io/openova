@@ -114,7 +114,6 @@ products/catalyst/bootstrap/api/internal/handler/deployments.go	14
 products/catalyst/bootstrap/api/internal/handler/infrastructure.go	1
 products/catalyst/bootstrap/api/internal/handler/janitor.go	53
 products/catalyst/bootstrap/api/internal/handler/k8s.go	2
-products/catalyst/bootstrap/api/internal/handler/org_console_tls.go	3
 products/catalyst/bootstrap/api/internal/handler/parent_domains.go	1
 products/catalyst/bootstrap/api/internal/handler/phase1_watch.go	2
 products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go	3

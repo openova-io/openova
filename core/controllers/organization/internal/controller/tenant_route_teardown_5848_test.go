@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
@@ -62,6 +63,10 @@ func newRoute(ns, name, orgSlug string) *unstructured.Unstructured {
 func teardownReconciler(t *testing.T, objs ...runtime.Object) *Reconciler {
 	t.Helper()
 	scheme := runtime.NewScheme()
+	// The teardown resolves the regions (CTL-204), which reads core Secrets.
+	if err := clientgoscheme.AddToScheme(scheme); err != nil {
+		t.Fatalf("scheme: %v", err)
+	}
 	// Register the List kind explicitly: an UnstructuredList with only the item
 	// GVK set returns ZERO items rather than erroring, which would make this
 	// whole test file pass while the reaper found nothing.
