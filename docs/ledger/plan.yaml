@@ -13722,6 +13722,7 @@ packages:
   - infra/providers/huawei/tests/multi_region.tftest.hcl
   - products/catalyst/bootstrap/api/cmd/api/release_wire.go
   - products/catalyst/bootstrap/api/cmd/api/release_wire_test.go
+  - products/catalyst/bootstrap/api/cmd/tfvars-regenerate/main_test.go
   - products/catalyst/bootstrap/api/internal/handler/deployments_release_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/cloudinit_path_test.go
   - products/catalyst/bootstrap/api/internal/provisioner/control_plane_sources.go
@@ -13732,6 +13733,7 @@ packages:
   - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-hetzner.golden.json
   - products/catalyst/bootstrap/api/internal/provisioner/testdata/tfvars-huawei.golden.json
   - products/catalyst/bootstrap/api/internal/sovself/sovself.go
+  - products/catalyst/bootstrap/api/internal/store/store.go
   - scripts/check-gitrepository-clone-timeout.sh
   - scripts/local-pack.sh
   - scripts/tests/test-kit-flux-substitution.py
