@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T00:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T00:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9332](https://github.com/openova-io/openova/issues/9332) | AIP-270 Virtual keys for Organization Applications (built on first need) | Other |
 | [#9333](https://github.com/openova-io/openova/issues/9333) | CMP-083 Engine exception for a waiver on an enforcing policy | Other |
 | [#9334](https://github.com/openova-io/openova/issues/9334) | FND-204 Alerts leave the cluster as events on the bus | Other |
 | [#9340](https://github.com/openova-io/openova/issues/9340) | SEC-244 Roll-out: products/agenity | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9715](https://github.com/openova-io/openova/issues/9715) | PRD-212 Allow file for namespace model-serving | Other |
 | [#9717](https://github.com/openova-io/openova/issues/9717) | CMP-098 Sensor to the current line | Other |
 | [#9718](https://github.com/openova-io/openova/issues/9718) | NET-327 Bootstrap kit profile for a managed cluster | Other |
+| [#9721](https://github.com/openova-io/openova/issues/9721) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 
 ---
 
@@ -309,8 +309,11 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-04T23:53 | [#9716](https://github.com/openova-io/openova/pull/9716) | #7087 | docs(ledger): plan update |
 | 2026-12-04T23:28 | [#9714](https://github.com/openova-io/openova/pull/9714) | #7087 | docs(ledger): plan update |
+| 2026-12-05T00:02 | [#9713](https://github.com/openova-io/openova/pull/9713) | #9697 | refactor(identity): the console callback of an Organization  |
+| 2026-12-05T00:05 | [#9711](https://github.com/openova-io/openova/pull/9711) | fix(local-pack): the self-test knows the two OpenTofu files  |  |
 | 2026-12-04T22:34 | [#9709](https://github.com/openova-io/openova/pull/9709) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:23 | [#9707](https://github.com/openova-io/openova/pull/9707) | #7087 | docs(ledger): plan update |
+| 2026-12-05T00:04 | [#9705](https://github.com/openova-io/openova/pull/9705) | fix(release): the train builds a candidate once, before its  |  |
 | 2026-12-04T22:20 | [#9704](https://github.com/openova-io/openova/pull/9704) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:11 | [#9703](https://github.com/openova-io/openova/pull/9703) | #7087 | docs(ledger): plan update |
 | 2026-12-04T22:07 | [#9702](https://github.com/openova-io/openova/pull/9702) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-04T21:38 | [#9679](https://github.com/openova-io/openova/pull/9679) | #9675 | feat(access): the session kind, its reconciler and kind pod, |
 | 2026-12-04T15:44 | [#9678](https://github.com/openova-io/openova/pull/9678) | #7087 | docs(ledger): plan update |
 | 2026-12-04T15:39 | [#9677](https://github.com/openova-io/openova/pull/9677) | #7087 | docs(ledger): plan update |
-| 2026-12-04T15:12 | [#9674](https://github.com/openova-io/openova/pull/9674) | #7087 | docs(ledger): plan update |
-| 2026-12-04T21:29 | [#9673](https://github.com/openova-io/openova/pull/9673) | #9652 | fix(test): the API's handler and lifecycle tests finish far  |
-| 2026-12-04T14:19 | [#9671](https://github.com/openova-io/openova/pull/9671) | #7087 | docs(ledger): plan update |
 
 ---
 
