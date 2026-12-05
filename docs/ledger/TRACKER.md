@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T00:15:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-05T00:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9333](https://github.com/openova-io/openova/issues/9333) | CMP-083 Engine exception for a waiver on an enforcing policy | Other |
 | [#9334](https://github.com/openova-io/openova/issues/9334) | FND-204 Alerts leave the cluster as events on the bus | Other |
 | [#9340](https://github.com/openova-io/openova/issues/9340) | SEC-244 Roll-out: products/agenity | Other |
 | [#9344](https://github.com/openova-io/openova/issues/9344) | SOV-310 DNS zones delegated to the Sovereign: its own zone, the webhook on its o | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9717](https://github.com/openova-io/openova/issues/9717) | CMP-098 Sensor to the current line | Other |
 | [#9718](https://github.com/openova-io/openova/issues/9718) | NET-327 Bootstrap kit profile for a managed cluster | Other |
 | [#9721](https://github.com/openova-io/openova/issues/9721) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
+| [#9723](https://github.com/openova-io/openova/issues/9723) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
+| 2026-12-05T00:15 | [#9720](https://github.com/openova-io/openova/pull/9720) | #7087 | docs(ledger): plan update |
 | 2026-12-04T23:53 | [#9716](https://github.com/openova-io/openova/pull/9716) | #7087 | docs(ledger): plan update |
 | 2026-12-04T23:28 | [#9714](https://github.com/openova-io/openova/pull/9714) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:02 | [#9713](https://github.com/openova-io/openova/pull/9713) | #9697 | refactor(identity): the console callback of an Organization  |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-04T16:46 | [#9681](https://github.com/openova-io/openova/pull/9681) | #9676 | feat(secrets): the hand-over inputs Secret of catalyst-infra |
 | 2026-12-04T15:48 | [#9680](https://github.com/openova-io/openova/pull/9680) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:38 | [#9679](https://github.com/openova-io/openova/pull/9679) | #9675 | feat(access): the session kind, its reconciler and kind pod, |
-| 2026-12-04T15:44 | [#9678](https://github.com/openova-io/openova/pull/9678) | #7087 | docs(ledger): plan update |
-| 2026-12-04T15:39 | [#9677](https://github.com/openova-io/openova/pull/9677) | #7087 | docs(ledger): plan update |
 
 ---
 
