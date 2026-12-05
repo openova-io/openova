@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T03:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-05T03:30:10Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9344](https://github.com/openova-io/openova/issues/9344) | SOV-310 DNS zones delegated to the Sovereign: its own zone, the webhook on its o | Other |
-| [#9346](https://github.com/openova-io/openova/issues/9346) | CTL-130 Receiver and system webhook | Other |
 | [#9347](https://github.com/openova-io/openova/issues/9347) | SEC-223 Roll-out: platform/oidc-gate | Other |
 | [#9350](https://github.com/openova-io/openova/issues/9350) | AIP-171 The signer key set resolves inside Organization virtual clusters | Other |
 | [#9351](https://github.com/openova-io/openova/issues/9351) | CMP-091 Scanner kinds in the cache; vulnerabilities by workload | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9723](https://github.com/openova-io/openova/issues/9723) | CLD-088 local pack: profile, adapter, overlay (first files-only proof) | Other |
 | [#9729](https://github.com/openova-io/openova/issues/9729) | SEC-229 The hand-over identity may write the cloud values into each reader's pre | Other |
 | [#9735](https://github.com/openova-io/openova/issues/9735) | CLD-162 The Huawei module and adapter take installation values as inputs | Other |
+| [#9739](https://github.com/openova-io/openova/issues/9739) | CTL-410 Application controller on controller-runtime | Other |
+| [#9740](https://github.com/openova-io/openova/issues/9740) | SOV-510 The catalogue is the verified kit artifact | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T03:24 | [#9738](https://github.com/openova-io/openova/pull/9738) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:41 | [#9736](https://github.com/openova-io/openova/pull/9736) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:22 | [#9734](https://github.com/openova-io/openova/pull/9734) | #7087 | docs(ledger): plan update |
 | 2026-12-05T02:33 | [#9732](https://github.com/openova-io/openova/pull/9732) | #4765 | fix(falco): runtime sensor 0.45.2 from the upstream chart 9. |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-04T21:29 | [#9699](https://github.com/openova-io/openova/pull/9699) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:01 | [#9697](https://github.com/openova-io/openova/pull/9697) | #7087 | docs(ledger): plan update |
 | 2026-12-04T21:45 | [#9695](https://github.com/openova-io/openova/pull/9695) | #9693 | feat(openbao): the database engine across regions: one store |
-| 2026-12-04T19:55 | [#9694](https://github.com/openova-io/openova/pull/9694) | #7087 | docs(ledger): plan update |
 
 ---
 
