@@ -34,7 +34,8 @@
 #              both with the second key.
 #            It writes DIR/parent.env (the digests, the version and the registry's address).
 # bootstrap  Brings up two regions of the local pack (scripts/local-pack.sh up) with the reduced
-#            kit fixtures/kit, the variables document of the contract fixture with the lines of
+#            kit fixtures/kit (in the kit artifact of the tree that the pack builds and signs with the
+#            fixture release key, up --kit-key, SOV-510), the variables document of the contract fixture with the lines of
 #            variables_file (fixtures/variables.env and the fixture CA, public key and version), and
 #            the node registry mirror fixtures/registries.yaml, which sends every pull of a machine
 #            to the fixture parent, with no other endpoint. Right after the apply, up calls
@@ -73,8 +74,11 @@ PACK="$ROOT/scripts/local-pack.sh"
 PARENT_HOST="registry.parent.test"
 PARENT="handover-parent-registry"
 PARENT_VOLUME="handover-parent-data"
-# docker.io/library/registry:2.8.3, by the digest of its index.
-REGISTRY_IMAGE="docker.io/library/registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+# SOV-510: the keys, the signature and its check are those of the local pack's kit
+# (tests/hermetic/lib/kit-registry.sh), and so is the registry image.
+# shellcheck source=tests/hermetic/lib/kit-registry.sh
+. "$ROOT/tests/hermetic/lib/kit-registry.sh"
+REGISTRY_IMAGE=$KR_REGISTRY_IMAGE
 HOSTS_MARK="# handover-hermetic"
 PARENT_CA_ON_MACHINE="/etc/rancher/k3s/parent-ca.pem"
 # HOSTS_ADD: the program (sh -c, arguments <line> <file>) that attach runs in each machine: it
@@ -345,8 +349,7 @@ cmd_parent() {
   chmod 644 "$DIR/certs/registry.key"
 
   log "fixture cosign key pairs (the release key, and another the signature must refuse)"
-  ( cd "$DIR/keys" && COSIGN_PASSWORD="" cosign generate-key-pair --output-key-prefix release > /dev/null 2>&1 \
-      && COSIGN_PASSWORD="" cosign generate-key-pair --output-key-prefix other > /dev/null 2>&1 ) || die "cosign could not make the key pairs"
+  kr_keys "$DIR/keys" release && kr_keys "$DIR/keys" other || die "cosign could not make the key pairs"
 
   log "the registry $PARENT ($REGISTRY_IMAGE)"
   docker volume create "$PARENT_VOLUME" > /dev/null
@@ -429,13 +432,9 @@ cmd_parent() {
   [ "$(yq -r '.kit.path' "$rel")" = "$relpath/catalyst-kit" ] || die "release.yaml names the kit at $(yq -r '.kit.path' "$rel"), not $relpath/catalyst-kit"
   cat /etc/ssl/certs/ca-certificates.crt "$DIR/certs/ca.pem" > "$DIR/certs/bundle.pem" 2> /dev/null || cp "$DIR/certs/ca.pem" "$DIR/certs/bundle.pem"
   for ref in "$PARENT_HOST/$relpath/catalyst-bom@$bom" "$PARENT_HOST/$relpath/catalyst-kit@$kit"; do
-    SSL_CERT_FILE="$DIR/certs/bundle.pem" COSIGN_PASSWORD="" cosign sign --yes --tlog-upload=false --key "$DIR/keys/release.key" "$ref" \
-      > "$DIR/sign.log" 2>&1 || { cat "$DIR/sign.log"; die "cosign could not sign $ref"; }
-    SSL_CERT_FILE="$DIR/certs/bundle.pem" cosign verify --insecure-ignore-tlog=true --key "$DIR/keys/release.pub" "$ref" \
-      > /dev/null 2> "$DIR/verify.log" || { cat "$DIR/verify.log"; die "the signature of $ref does not verify with the fixture key"; }
-    if SSL_CERT_FILE="$DIR/certs/bundle.pem" cosign verify --insecure-ignore-tlog=true --key "$DIR/keys/other.pub" "$ref" > /dev/null 2>&1; then
-      die "the signature of $ref verifies with a key that did not sign it"
-    fi
+    kr_sign "$ref" "$DIR/keys/release.key" "$DIR/certs/bundle.pem" || die "cosign could not sign $ref"
+    kr_verify "$ref" "$DIR/keys/release.pub" "$DIR/keys/other.pub" "$DIR/certs/bundle.pem" \
+      || die "the signature of $ref does not verify with the fixture key, or verifies with a key that did not sign it"
     log "signed: $ref"
   done
   printf 'PARENT_IP=%s\nVERSION=%s\nBOM_DIGEST=%s\nKIT_DIGEST=%s\nCOPIED=%s\n' "$ip" "$VERSION" "$bom" "$kit" "$(grep -c . "$DIR/copies.txt")" > "$DIR/parent.env"
@@ -475,8 +474,10 @@ cmd_bootstrap() {
   [ -s "$DIR/kit-releases.txt" ] || die "the kit $KIT holds no HelmRelease"
   kit_suspends "$ROOT/$KIT" > "$DIR/kit-suspends.txt" || die "the kit $KIT suspends a release by a value that is neither true nor a variable"
   # The command line of the hook quotes the path of this script (a checkout path may hold a space).
+  # SOV-510: the pack installs the kit artifact of this tree with the reduced kit, signed with the
+  # fixture release key, whose public half the variables hand to the machines.
   bash "$PACK" up --regions 2 --branch "$branch" --commit "$commit" ${CHANGED:+--changed "$CHANGED"} \
-    --kit "$KIT" --variables "$DIR/variables.env" --mirror "$ROOT/$HERE/fixtures/registries.yaml" \
+    --kit "$KIT" --kit-key "$DIR/keys/release.key" --variables "$DIR/variables.env" --mirror "$ROOT/$HERE/fixtures/registries.yaml" \
     --after-apply "bash $(printf '%q' "$ROOT/$HERE/handover.sh") attach"
   [ -s "$DIR/parent-pack-ip" ] || die "up did not call attach"
   # shellcheck disable=SC1091
@@ -609,7 +610,7 @@ self_test() {
   # A removed slot whose Flux Kustomizations apply folders of the kit (as slot 12b applies
   # clusters/_template/sovereign-object): the folder only it names goes with it, the folder a kept
   # file names too stays. fk <name> <folder> [<source kind>]: one Flux Kustomization.
-  fk() { printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n  namespace: flux-system\nspec:\n  path: ./clusters/_template/%s\n  sourceRef:\n    kind: %s\n    name: openova\n' "$1" "$2" "${3:-GitRepository}"; }
+  fk() { printf 'apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: %s\n  namespace: flux-system\nspec:\n  path: ./clusters/_template/%s\n  sourceRef:\n    kind: %s\n    name: %s\n' "$1" "$2" "${3:-OCIRepository}" "$([ "${3:-OCIRepository}" = OCIRepository ] && echo catalog || echo openova)"; }
   # lines <file>: its lines joined by "|".
   lines() { tr '\n' '|' < "$1" | sed 's/|$//'; }
   stand_in "$t/tree4" 01-a.yaml
@@ -623,7 +624,7 @@ self_test() {
     "clusters/_template/bootstrap-kit/02-b.yaml|clusters/_template/bootstrap-kit/placement.yaml|clusters/_template/only-b" lines "$t/out"
   same "prune_tree: the folder a kept file applies too stays" "x.yaml" listing "$t/tree4/clusters/_template/shared"
   stand_in "$t/tree5" 01-a.yaml
-  fk only-b only-b OCIRepository > "$t/tree5/clusters/_template/bootstrap-kit/02-b.yaml"
+  fk only-b only-b GitRepository > "$t/tree5/clusters/_template/bootstrap-kit/02-b.yaml"
   expect 1 "prune_tree: a removed slot that names a path in a source the prune does not read is refused" prune_tree "$t/tree5" "$t/list"
   # The fixture source of this tree: its kit folders and value sets, pruned to the slot files of
   # the reduced kit. Then release-build's own reader (sovereign-ops release-refs, no registry) must

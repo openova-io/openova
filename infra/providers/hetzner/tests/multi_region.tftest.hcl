@@ -201,8 +201,8 @@ variables {
 
   domain_mode = "byo"
 
-  # SOV-131: the variables document (contract C5); HANDOVER_AUTO is "false"
-  # so that variables_handover_auto_reaches_cloud_init sees where it goes.
+  # SOV-131: the variables document (contract C5); its REGISTRY_HOST and
+  # REGISTRY_PATH_RELEASE name the catalog of catalog_is_the_verified_kit_artifact.
   variables = {
     SOVEREIGN_MODE                     = "sovereign"
     SOVEREIGN_CONSUME                  = "origin"
@@ -1148,14 +1148,46 @@ run "node_registry_file_without_origin_when_consume_is_local" {
   }
 }
 
-# ── SOV-131: HANDOVER_AUTO reaches FIRE_CUTOVER_ON_HANDOVER; a document
-# without exactly the keys of contract C5 is refused at plan time.
-run "variables_handover_auto_reaches_cloud_init" {
+# ── SOV-510: the catalogue is the kit artifact. The OCIRepository catalog of
+# every control plane reads REGISTRY_SCHEME://REGISTRY_HOST/REGISTRY_PATH_RELEASE/catalyst-kit
+# at the tag of RELEASE_VERSION (empty here: a tag no registry holds), verified with
+# cosign; the root Kustomization reads it; no Git source, no kit key
+# FIRE_CUTOVER_ON_HANDOVER. A document that holds the kit key CATALOG_URL
+# (a candidate, or the registry of the local pack's run) is read from there, over
+# plain HTTP only when its scheme is http. A document without exactly the keys of
+# contract C5 is refused at plan time.
+run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   assert {
-    condition     = strcontains(local.control_plane_flux_bootstrap, "FIRE_CUTOVER_ON_HANDOVER: \"false\"")
-    error_message = "SOV-131: variables[\"HANDOVER_AUTO\"] must reach the substitute FIRE_CUTOVER_ON_HANDOVER of the control-plane cloud-init."
+    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")])
+    error_message = "SOV-510: every control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
+  }
+}
+
+run "catalog_url_and_candidate" {
+  command = plan
+
+  variables {
+    variables = {
+      SOVEREIGN_MODE               = "sovereign", SOVEREIGN_CONSUME = "origin", HANDOVER_AUTO = "false", HANDOVER_HOLD_SECONDS = "600",
+      REGISTRY_HOST                = "registry.parent.example.test", REGISTRY_SCHEME = "https", LOCAL_REGISTRY_HOST = "registry.sov.example.test", ORIGIN_REGISTRY_HOST = "ghcr.io",
+      ORIGIN_REGISTRY_SCHEME       = "https", ORIGIN_REGISTRY_CA_B64 = "", ORIGIN_PROXY_ENDPOINTS_JSON = "{\"docker.io\":\"https://registry.parent.example.test\",\"gcr.io\":\"https://registry.parent.example.test\",\"ghcr.io\":\"https://registry.parent.example.test\",\"harbor.openova.io\":\"https://registry.parent.example.test\",\"quay.io\":\"https://registry.parent.example.test\",\"registry-1.docker.io\":\"https://registry.parent.example.test\",\"registry.k8s.io\":\"https://registry.parent.example.test\",\"xpkg.upbound.io\":\"https://xpkg.example.test\"}", REGISTRY_PULL_SECRET = "ghcr-pull",
+      REGISTRY_PATH_CHARTS         = "openova-io", REGISTRY_PATH_RELEASE = "openova-io/release", REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
+      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", REGISTRY_PATH_NODE_ARTIFACTS = "node-artifacts", REGISTRY_PATH_VULN_DB = "proxy-vulndb/aquasecurity/trivy-db", REGISTRY_PROXY_PROJECTS_JSON = "{\"docker.io\":\"proxy-dockerhub\",\"gcr.io\":\"proxy-gcr\",\"ghcr.io\":\"proxy-ghcr\",\"harbor.openova.io\":\"\",\"quay.io\":\"proxy-quay\",\"registry-1.docker.io\":\"proxy-dockerhub\",\"registry.k8s.io\":\"proxy-k8s\",\"xpkg.upbound.io\":\"\"}",
+      RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "20261120T060000Z-4be7a11", RELEASE_AUTO = "false",
+      RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
+      DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
+      CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
+      SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
+      CATALOG_URL                  = "http://10.88.0.5:5000/openova-io/release/catalyst-kit",
+    }
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_flux_bootstrap, "\n  url: oci://10.88.0.5:5000/openova-io/release/catalyst-kit\n  insecure: true\n  ref:\n    tag: \"20261120T060000Z-4be7a11\"\n")
+    error_message = "SOV-510: a document with the kit key CATALOG_URL http://<host>/<path> must read the catalogue from oci://<host>/<path>, insecure, at the tag of RELEASE_VERSION."
   }
 }
 

@@ -35,7 +35,7 @@
     "REGISTRY_PROXY_PROJECTS_JSON": {"type": "string", "description": "JSON object: canonical registry name to the project path that serves it on every registry in the chain. An empty path means the registry serves that name at its root. The key set is the closed list of names a node may pull from."},
     "RELEASE_PUBLIC_KEY_B64": {"type": "string", "description": "Base64 PEM of the cosign public key that signs the bill of materials and the kit artifact. The trust root handed down by the parent."},
     "RELEASE_CHANNEL": {"type": "string", "enum": ["stable", "candidate", "edge"], "default": "stable"},
-    "RELEASE_VERSION": {"type": "string", "pattern": "^$|^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$", "default": "", "description": "Exact version to run. Empty: follow the local channel tag."},
+    "RELEASE_VERSION": {"type": "string", "pattern": "^$|^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$|^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{7}$", "default": "", "description": "Exact version to run. Empty: follow the local channel tag. A release version (the first form) is read from REGISTRY_PATH_RELEASE; a candidate id of the release train (<yyyymmdd>T<hhmmss>Z-<7 hex>, the second form) is read from the candidates repository. No value is of both forms."},
     "RELEASE_AUTO": {"type": "string", "enum": ["true", "false"], "default": "false", "description": "true lets release-sync move the local channel tag."},
     "RELEASE_SYNC_SCHEDULE": {"type": "string", "default": "0 3 * * *", "description": "Cron expression (UTC) of the release-sync CronJob."},
     "ORIGIN_PARENT_FQDN": {"type": "string", "description": "Parent Sovereign name. Empty on a root Sovereign."},

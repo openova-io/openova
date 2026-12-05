@@ -89,6 +89,17 @@ func bornLocalRepos(catalogue string) string {
 
 // bornLocalKsList are the Kustomizations of flux-system: owner (its source is source)
 // and the roots it applied, but skip. edit changes the one it names.
+// bornLocalCatalogs is the OCIRepository list of flux-system: the catalog, edited.
+func bornLocalCatalogs(edit func(o obj)) string {
+	o := obj{"metadata": kubeMeta("flux-system", "catalog"), "spec": obj{"url": "oci://ghcr.io/openova-io/release/catalyst-kit", "ref": obj{"tag": "2.2.0"},
+		"verify": obj{"provider": "cosign", "secretRef": obj{"name": "release-signing-key"}}},
+		"status": obj{"conditions": []obj{{"type": "Ready", "status": "True", "message": "stored artifact"}}}}
+	if edit != nil {
+		edit(o)
+	}
+	return kubeList(o)
+}
+
 func bornLocalKsList(owner, source, skip string, edit map[string]func(o obj)) string {
 	k := func(name, by, src string) obj {
 		meta := kubeMeta("flux-system", name)
@@ -118,11 +129,12 @@ func bornLocalNotReady(o obj) {
 func init() {
 	scenario := func(change map[string]string) map[string]string {
 		s := map[string]string{
-			"* nodes":                           kubeList(bornLocalNode("node-1", bornLocalArgs), bornLocalNode("node-2", []string{"agent", bornLocalFlag})),
-			"* configmaps flux-system":          bornLocalVars("harbor.t99.example.test"),
-			"* " + bornLocalGit:                 bornLocalRepos(bornLocalCat),
-			"* " + bornLocalKs + " flux-system": bornLocalKsList("sovereign-region", "sovereign-region", "", nil),
-			"b " + bornLocalKs + " flux-system": bornLocalKsList("sovereign-region", "sovereign-region", bornLocalPrimaryOnly, nil),
+			"* nodes":                            kubeList(bornLocalNode("node-1", bornLocalArgs), bornLocalNode("node-2", []string{"agent", bornLocalFlag})),
+			"* configmaps flux-system":           bornLocalVars("harbor.t99.example.test"),
+			"* " + bornLocalGit:                  bornLocalRepos(bornLocalCat),
+			"* " + bornLocalOCI + " flux-system": bornLocalCatalogs(nil),
+			"* " + bornLocalKs + " flux-system":  bornLocalKsList("sovereign-region", "sovereign-region", "", nil),
+			"b " + bornLocalKs + " flux-system":  bornLocalKsList("sovereign-region", "sovereign-region", bornLocalPrimaryOnly, nil),
 		}
 		for k, v := range change {
 			s[k] = v
@@ -156,6 +168,12 @@ func init() {
 		"-no-variables":    {"b configmaps flux-system": kubeList()},
 		"-no-registry":     {"a configmaps flux-system": bornLocalVars("", "LOCAL_REGISTRY_HOST")},
 		"-other-registry":  {"b configmaps flux-system": bornLocalVars("harbor-b.t99.example.test")},
+		"-no-catalog":      {"b " + bornLocalOCI + " flux-system": kubeList()},
+		"-unverified":      {"a " + bornLocalOCI + " flux-system": bornLocalCatalogs(func(o obj) { delete(o["spec"].(obj), "verify") })},
+		"-notation":        {"a " + bornLocalOCI + " flux-system": bornLocalCatalogs(func(o obj) { o["spec"].(obj)["verify"].(obj)["provider"] = "notation" })},
+		"-bad-signature": {"b " + bornLocalOCI + " flux-system": bornLocalCatalogs(func(o obj) {
+			o["status"].(obj)["conditions"] = []obj{{"type": "Ready", "status": "False", "message": "failed to verify the signature using provider 'cosign': no matching signatures"}}
+		})},
 	} {
 		fakeAnswers["born-local"+name] = scenario(change)
 	}
@@ -186,31 +204,35 @@ func TestBornLocalCheck(t *testing.T) {
 		scenario, file string
 		want           []string // the errors of the failed steps, in order; none: PASS
 	}{
-		"born local":                {"born-local", bornLocalFile, nil},
-		"a node lacks the flag":     {"born-local-no-flag", bornLocalFile, []string{"region region-b: k3s.io/node-args of the nodes [node-2] does not hold --disable-default-registry-endpoint"}},
-		"the flag is set false":     {"born-local-flag-false", bornLocalFile, []string{"region region-a: k3s.io/node-args of the nodes [node-1] does not hold"}},
-		"a node has no annotation":  {"born-local-no-annotation", bornLocalFile, []string{"region region-a: k3s.io/node-args of the nodes [node-2] does not hold"}},
-		"a region lists no node":    {"born-local-no-node", bornLocalFile, []string{"region region-b lists no node"}},
-		"the catalogue is outside":  {"born-local-parent-source", bornLocalFile, []string{"region region-a: GitRepositories read from outside the Sovereign: [flux-system/openova https://github.com/openova-io/openova]"}},
-		"a host only ends like it":  {"born-local-lookalike-host", bornLocalFile, []string{"[flux-system/openova https://evilt99.example.test/openova/openova]"}},
-		"no SOVEREIGN_FQDN":         {"born-local-no-fqdn", bornLocalFile, []string{"sovereign-variables of region region-a has no SOVEREIGN_FQDN to judge the hosts by"}},
-		"no GitRepository":          {"born-local-no-repository", bornLocalFile, []string{"region region-b: Flux has no GitRepository, not even the Sovereign's own repository", "region region-b: the owner sovereign-region of [bootstrap-kit bootstrap-kit-crs sovereign-tls] reads the GitRepository flux-system/sovereign-region, which is no GitRepository of the region"}},
-		"today's first-boot root":   {"born-local-today", bornLocalFile, []string{"region region-a: GitRepositories read from outside", today + "https://github.com/openova-io/openova, not the Sovereign's own repository"}},
-		"the owner reads the kit":   {"born-local-catalogue-owner", bornLocalFile, []string{today + bornLocalCat + ", not the Sovereign's own repository"}},
-		"a root applied by hand":    {"born-local-by-hand", bornLocalFile, []string{"region region-a: bootstrap-kit is not owned by a Kustomization of flux-system"}},
-		"a root owned elsewhere":    {"born-local-owner-elsewhere", bornLocalFile, []string{"region region-a: sovereign-tls is not owned by a Kustomization of flux-system"}},
-		"a root is not Ready":       {"born-local-root-not-ready", bornLocalFile, []string{"region region-b: sovereign-tls is not Ready (health check failed)"}},
-		"the owner is behind":       {"born-local-behind", bornLocalFile, []string{"region region-a: " + owner + `applied the revision "main@sha1:0000", its source holds "main@sha1:4f2a9c1b0d4e"`}},
-		"the owner is not Ready":    {"born-local-owner-not-ready", bornLocalFile, []string{"region region-a: " + owner + "is not Ready (health check failed)"}},
-		"the primary lacks a root":  {"born-local-primary-only", bornLocalFile, []string{"region region-a: no Kustomization flux-system/infrastructure-providers"}},
-		"no variables":              {"born-local-no-variables", bornLocalFile, times(3, "region region-b has no ConfigMap flux-system/sovereign-variables")},
-		"no LOCAL_REGISTRY_HOST":    {"born-local-no-registry", bornLocalFile, []string{"sovereign-variables of region region-a has no LOCAL_REGISTRY_HOST"}},
-		"another region's registry": {"born-local-other-registry", bornLocalFile, times(2, "the first endpoint is not https://harbor-b.t99.example.test for [* docker.io harbor.t99.example.test]")},
-		"the origin is first":       {"born-local", strings.Replace(bornLocalFile, `["https://harbor.t99.example.test","https://harbor.openova.io"]`, `["https://harbor.openova.io","https://harbor.t99.example.test"]`, 1), times(4, "the first endpoint is not https://harbor.t99.example.test for [docker.io]")},
-		"no entry for every name":   {"born-local", strings.Replace(bornLocalFile, `"*":{"endpoint":["https://harbor.t99.example.test"]},`, "", 1), times(4, `the registry file has no entry "*"`)},
-		"a YAML file judged":        {"born-local", "mirrors:\n  docker.io:\n    endpoint:\n      - \"https://mirror.gcr.io\"\n", times(4, `the registry file has no entry "*", so a name it does not list does not go to the region's own registry; the first endpoint is not https://harbor.t99.example.test for [docker.io]`)},
-		"a file with no name":       {"born-local", `{"mirrors":{}}`, times(4, "the registry file lists no name")},
-		"no registry file":          {"born-local", "", times(4, "the node has no readable /etc/rancher/k3s/registries.yaml")},
+		"born local":                     {"born-local", bornLocalFile, nil},
+		"a node lacks the flag":          {"born-local-no-flag", bornLocalFile, []string{"region region-b: k3s.io/node-args of the nodes [node-2] does not hold --disable-default-registry-endpoint"}},
+		"the flag is set false":          {"born-local-flag-false", bornLocalFile, []string{"region region-a: k3s.io/node-args of the nodes [node-1] does not hold"}},
+		"a node has no annotation":       {"born-local-no-annotation", bornLocalFile, []string{"region region-a: k3s.io/node-args of the nodes [node-2] does not hold"}},
+		"a region lists no node":         {"born-local-no-node", bornLocalFile, []string{"region region-b lists no node"}},
+		"the catalogue is outside":       {"born-local-parent-source", bornLocalFile, []string{"region region-a: GitRepositories read from outside the Sovereign: [flux-system/openova https://github.com/openova-io/openova]"}},
+		"a host only ends like it":       {"born-local-lookalike-host", bornLocalFile, []string{"[flux-system/openova https://evilt99.example.test/openova/openova]"}},
+		"no SOVEREIGN_FQDN":              {"born-local-no-fqdn", bornLocalFile, []string{"sovereign-variables of region region-a has no SOVEREIGN_FQDN to judge the hosts by"}},
+		"no GitRepository":               {"born-local-no-repository", bornLocalFile, []string{"region region-b: Flux has no GitRepository, not even the Sovereign's own repository", "region region-b: the owner sovereign-region of [bootstrap-kit bootstrap-kit-crs sovereign-tls] reads the GitRepository flux-system/sovereign-region, which is no GitRepository of the region"}},
+		"today's first-boot root":        {"born-local-today", bornLocalFile, []string{"region region-a: GitRepositories read from outside", today + "https://github.com/openova-io/openova, not the Sovereign's own repository"}},
+		"the owner reads the kit":        {"born-local-catalogue-owner", bornLocalFile, []string{today + bornLocalCat + ", not the Sovereign's own repository"}},
+		"a root applied by hand":         {"born-local-by-hand", bornLocalFile, []string{"region region-a: bootstrap-kit is not owned by a Kustomization of flux-system"}},
+		"a root owned elsewhere":         {"born-local-owner-elsewhere", bornLocalFile, []string{"region region-a: sovereign-tls is not owned by a Kustomization of flux-system"}},
+		"a root is not Ready":            {"born-local-root-not-ready", bornLocalFile, []string{"region region-b: sovereign-tls is not Ready (health check failed)"}},
+		"the owner is behind":            {"born-local-behind", bornLocalFile, []string{"region region-a: " + owner + `applied the revision "main@sha1:0000", its source holds "main@sha1:4f2a9c1b0d4e"`}},
+		"the owner is not Ready":         {"born-local-owner-not-ready", bornLocalFile, []string{"region region-a: " + owner + "is not Ready (health check failed)"}},
+		"the primary lacks a root":       {"born-local-primary-only", bornLocalFile, []string{"region region-a: no Kustomization flux-system/infrastructure-providers"}},
+		"no variables":                   {"born-local-no-variables", bornLocalFile, times(3, "region region-b has no ConfigMap flux-system/sovereign-variables")},
+		"no LOCAL_REGISTRY_HOST":         {"born-local-no-registry", bornLocalFile, []string{"sovereign-variables of region region-a has no LOCAL_REGISTRY_HOST"}},
+		"another region's registry":      {"born-local-other-registry", bornLocalFile, times(2, "the first endpoint is not https://harbor-b.t99.example.test for [* docker.io harbor.t99.example.test]")},
+		"the origin is first":            {"born-local", strings.Replace(bornLocalFile, `["https://harbor.t99.example.test","https://harbor.openova.io"]`, `["https://harbor.openova.io","https://harbor.t99.example.test"]`, 1), times(4, "the first endpoint is not https://harbor.t99.example.test for [docker.io]")},
+		"no entry for every name":        {"born-local", strings.Replace(bornLocalFile, `"*":{"endpoint":["https://harbor.t99.example.test"]},`, "", 1), times(4, `the registry file has no entry "*"`)},
+		"a YAML file judged":             {"born-local", "mirrors:\n  docker.io:\n    endpoint:\n      - \"https://mirror.gcr.io\"\n", times(4, `the registry file has no entry "*", so a name it does not list does not go to the region's own registry; the first endpoint is not https://harbor.t99.example.test for [docker.io]`)},
+		"a file with no name":            {"born-local", `{"mirrors":{}}`, times(4, "the registry file lists no name")},
+		"no registry file":               {"born-local", "", times(4, "the node has no readable /etc/rancher/k3s/registries.yaml")},
+		"no catalog":                     {"born-local-no-catalog", bornLocalFile, []string{"region region-b: Flux has no OCIRepository flux-system/catalog"}},
+		"the catalog verifies nothing":   {"born-local-unverified", bornLocalFile, []string{`region region-a: the OCIRepository flux-system/catalog verifies with "" and the key Secret ""`}},
+		"the catalog verifies otherwise": {"born-local-notation", bornLocalFile, []string{`verifies with "notation" and the key Secret "release-signing-key"`}},
+		"a kit with a bad signature":     {"born-local-bad-signature", bornLocalFile, []string{"region region-b: the OCIRepository flux-system/catalog is not Ready (failed to verify the signature"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := &probeFake{t: t, nodes: "node-1 node-2", host: bornLocalHost(c.file)}
@@ -223,11 +245,11 @@ func TestBornLocalCheck(t *testing.T) {
 			if !ok {
 				t.Errorf("want the failed steps %q, got %q (status %s)", c.want, got, r.run.Checks[0].Status)
 			}
-			// Per region three steps, and the probe's start, one per node and its end;
+			// Per region four steps, and the probe's start, one per node and its end;
 			// a region whose probe could not start has no step per node.
-			steps := map[string]int{"no variables": 12, "no LOCAL_REGISTRY_HOST": 12}[name]
+			steps := map[string]int{"no variables": 14, "no LOCAL_REGISTRY_HOST": 14}[name]
 			if steps == 0 {
-				steps = 14
+				steps = 16
 			}
 			if len(r.run.Steps) != steps || len(f.created) != 2 || strings.Join(f.created, " ") != strings.Join(f.deleted, " ") {
 				t.Errorf("want %d steps and two namespaces created and deleted, got %d steps, %v and %v", steps, len(r.run.Steps), f.created, f.deleted)
@@ -258,7 +280,8 @@ func TestBornLocalEvidence(t *testing.T) {
 	}
 	for i, want := range map[int]string{
 		0: `"without_flag":[]`, 1: `"org-acme/acme":"https://gitea.hfmp.t99.example.test/acme/acme.git"`,
-		2: `"owners":{"sovereign-region":"` + bornLocalOwn + `"},"passes":1`, 7: `"docker.io":["https://harbor.t99.example.test","https://harbor.openova.io"]`,
+		2: `"owners":{"sovereign-region":"` + bornLocalOwn + `"},"passes":1`, 3: `"catalog":{"ready":"True","tag":"2.2.0","url":"oci://ghcr.io/openova-io/release/catalyst-kit","verify":"cosign release-signing-key"}`,
+		9: `"docker.io":["https://harbor.t99.example.test","https://harbor.openova.io"]`,
 	} {
 		if e, _ := json.Marshal(r.run.Steps[i].Evidence); !strings.Contains(string(e), want) {
 			t.Errorf("the evidence of step %s lacks %s: %s", r.run.Steps[i].ID, want, e)
@@ -312,7 +335,7 @@ func TestBornLocalSettles(t *testing.T) {
 		"a read fails":                       {[]string{"not JSON"}, []string{repos}, bornLocalLong, 1, "invalid character"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			s := &bornLocalReads{lists: map[string][]string{bornLocalKs: c.ks, bornLocalGit: c.repos}, reads: map[string]int{}}
+			s := &bornLocalReads{lists: map[string][]string{bornLocalKs: c.ks, bornLocalGit: c.repos, bornLocalOCI: {bornLocalCatalogs(nil)}}, reads: map[string]int{}}
 			check := bornLocalTest((&probeFake{t: t, nodes: "node-1 node-2", host: bornLocalHost(bornLocalFile)}).kubectl, c.settle)
 			check.get = s.get
 			r := runCheck(t, "born-local", check, &CheckContext{})
@@ -320,7 +343,7 @@ func TestBornLocalSettles(t *testing.T) {
 			for _, st := range r.run.Steps {
 				steps[st.ID] = st
 			}
-			a, b := steps[bornLocalID+".3"], steps[bornLocalID+".6"]
+			a, b := steps[bornLocalID+".3"], steps[bornLocalID+".7"]
 			passes, _ := a.Evidence["passes"].(int)
 			if (c.passes == 0 && passes < 2) || (c.passes > 0 && passes != c.passes) || b.Evidence["passes"] != 1 {
 				t.Errorf("want %d passes of step 3 in region-a (0: more than one) and one in region-b, got %v and %v", c.passes, a.Evidence["passes"], b.Evidence["passes"])

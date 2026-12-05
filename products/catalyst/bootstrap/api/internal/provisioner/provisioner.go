@@ -893,6 +893,14 @@ type Request struct {
 	// other value must match gitopsBranchPattern (see resolveGitopsBranch).
 	GitopsBranch string `json:"gitopsBranch,omitempty"`
 
+	// ReleaseVersion is the release the new Sovereign installs (SOV-510):
+	// its first boot reads the kit artifact of this release and verifies it
+	// with the release key. A release version (2.2.0) or a candidate id of
+	// the release train (20261120T060000Z-4be7a11); empty in a request means
+	// the release the parent runs. AdmitRelease resolves and checks it once,
+	// at create, and the deployment keeps the value it resolved.
+	ReleaseVersion string `json:"releaseVersion,omitempty"`
+
 	// ZoneDelegation — the parent's decision on the Sovereign's zone, set by
 	// the handler when the deployment is created (DecideZoneDelegation,
 	// SOV-310) and kept for every retry, with the zone the delegation was
@@ -3457,6 +3465,9 @@ func legacyOwnVariables(apiURL string) (string, upstream.Variables, error) {
 			"xpkg.upbound.io":   "",
 		},
 		ReleaseChannel: "stable",
+		// SOV-510: the committed public half of the release key, which every
+		// child receives as RELEASE_PUBLIC_KEY_B64 and verifies its kit with.
+		ReleasePublicKeyB64: upstream.ReleasePublicKeyB64(),
 	}
 	return parentFQDN, own, nil
 }
@@ -3514,6 +3525,9 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	v.HandoverAuto = req.FireCutoverOnHandover == nil || *req.FireCutoverOnHandover
 	v.LocalRegistryHost = "registry." + strings.ToLower(strings.TrimSpace(req.SovereignFQDN))
 	v.K3sVersion = moduleK3sVersion
+	// SOV-510: the release AdmitRelease resolved at create; the tag of the kit
+	// artifact the first boot reads.
+	v.ReleaseVersion = strings.TrimSpace(req.ReleaseVersion)
 	if tz := strings.TrimSpace(req.SovereignTimeZone); tz != "" {
 		v.TimeZone = tz
 	}

@@ -27,7 +27,7 @@ What is rendered, once with the values of the primary region and once with those
   - the bootstrap kit, clusters/_template/bootstrap-kit, with the postBuild of the Kustomization bootstrap-kit
     that the root Kustomization of first boot applies from clusters/_template/root (SOV-154); its ConfigMap
     sovereign-variables holds tests/fixtures/variables/today.env;
-  - every Flux Kustomization the rendered kit defines (its source must be the GitRepository openova): the
+  - every Flux Kustomization the rendered kit defines (its source must be the OCIRepository catalog, the kit artifact): the
     folder of this repository its path names, built from its kustomization.yaml (resources: files and
     folders; patches: one inline strategic merge patch without a target), with its own postBuild, once for
     every combination of its optional sources absent and present.
@@ -192,7 +192,7 @@ def sources(region_values):
     """What each ConfigMap a Kustomization of the kit may substitute from holds when it exists."""
     doc_key, rev_key = registry_keys()
     return {("ConfigMap", "sovereign-variables"): region_values,
-            ("ConfigMap", "sovereign-network-registry"): {doc_key: '{"regions": [{"code": "a"}]}', rev_key: "3f2a9c1b0d4e"}}
+            ("ConfigMap", "sovereign-network-registry"): {doc_key: '{"regions": [{"code": "a"}]}', rev_key: "3f2a9c1b0d4e"}, ("ConfigMap", "sovereign-release"): {"RELEASE_RUNNING_VERSION": "1.4.0", "GITOPS_REVISION": "v1.4.0"}}
 
 
 def boot_kustomization():
@@ -257,7 +257,7 @@ def judge_kustomization(region, ks, models):
     spec = ks.get("spec") or {}
     src = spec.get("sourceRef") or {}
     path = str(spec.get("path") or "")
-    if src.get("kind") != "GitRepository" or src.get("name") != "openova" or not path.startswith("./"):
+    if src.get("kind") != "OCIRepository" or src.get("name") != "catalog" or not path.startswith("./"):
         check(False, "F3 %s: Kustomization %s applies %s from %s, which this test cannot render" % (region, name, path, src))
         return
     post = spec.get("postBuild")
@@ -296,7 +296,7 @@ def main():
         check(False, "F1 %s" % e)
         return 1
     bspec = boot.get("spec") or {}
-    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "sovereign-variables"}],
+    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
           "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMap sovereign-variables" % KIT)
     primary = env(FIXTURE)
     follower = dict(primary, SOVEREIGN_REGION_ROLE="secondary", SECONDARY_HR_SUSPEND="true", SOVEREIGN_REGION_ID="secondary")

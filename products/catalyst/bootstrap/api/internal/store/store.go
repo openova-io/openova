@@ -273,6 +273,7 @@ type RedactedRequest struct {
 	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
 	ClusterMeshID           int                        `json:"clusterMeshId,omitempty"`
 	GitopsBranch            string                     `json:"gitopsBranch,omitempty"`
+	ReleaseVersion          string                     `json:"releaseVersion,omitempty"`
 	KitKeys                 map[string]string          `json:"kitKeys,omitempty"`       // kit keys of the variables document; none holds a secret (contract C5, rule 5)
 	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
@@ -327,6 +328,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		ClusterMeshName:         req.ClusterMeshName,
 		ClusterMeshID:           req.ClusterMeshID,
 		GitopsBranch:            req.GitopsBranch,
+		ReleaseVersion:          req.ReleaseVersion,
 		KitKeys:                 maps.Clone(req.KitKeys),
 		ZoneDelegation:          req.ZoneDelegation,
 		OrgNames:                req.OrgNames,
@@ -422,6 +424,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		ClusterMeshName:         r.ClusterMeshName,
 		ClusterMeshID:           r.ClusterMeshID,
 		GitopsBranch:            r.GitopsBranch,
+		ReleaseVersion:          r.ReleaseVersion,
 		KitKeys:                 maps.Clone(r.KitKeys),
 		ZoneDelegation:          r.ZoneDelegation,
 		OrgNames:                r.OrgNames,

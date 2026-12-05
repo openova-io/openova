@@ -893,7 +893,7 @@ locals {
     marketplace_enabled = var.marketplace_enabled
     qa_fixtures_enabled = var.qa_fixtures_enabled
     # SOV-133: the variables document (contract C5). The shared template
-    # sets the substitute FIRE_CUTOVER_ON_HANDOVER from its key HANDOVER_AUTO.
+    # reads its OCIRepository catalog from it (SOV-510).
     variables = var.variables
     # #4053 console-isolation toggle (Refs #4431 #4212) → shared template's
     # SOVEREIGN_CONSOLE_GATEWAY substitute → slot-13 ingress.gateway.parentRef.name.
@@ -1498,7 +1498,7 @@ locals {
       marketplace_enabled = var.marketplace_enabled
       qa_fixtures_enabled = var.qa_fixtures_enabled
       # SOV-133: the variables document (contract C5). The shared template
-      # sets the substitute FIRE_CUTOVER_ON_HANDOVER from its key HANDOVER_AUTO.
+      # reads its OCIRepository catalog from it (SOV-510).
       variables = var.variables
       # #4053 console-isolation toggle (Refs #4431 #4212) → shared template's
       # SOVEREIGN_CONSOLE_GATEWAY substitute → slot-13 ingress.gateway.parentRef.name.

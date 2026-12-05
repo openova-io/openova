@@ -18,8 +18,7 @@ import (
 )
 
 // Check SOV-G01, Born local: at its root a region reads nothing from outside
-// the Sovereign. In every region (primary first) it asserts three clauses; the
-// fourth of the design, the catalogue as a verified OCIRepository, is SOV-510's.
+// the Sovereign. In every region (primary first) it asserts four clauses:
 //
 //  1. Every Node carries the annotation k3s.io/node-args, the arguments k3s
 //     started with, and they hold --disable-default-registry-endpoint, not
@@ -49,6 +48,10 @@ import (
 //     not Ready or has not applied the revision its source holds, as after a
 //     commit to the Sovereign's repository, the pass is repeated every
 //     bornLocalEvery for up to bornLocalSettle; any other fault fails at once.
+//  4. The catalogue is the kit artifact (SOV-510): the OCIRepository
+//     flux-system/catalog exists with verification on (spec.verify.provider
+//     cosign and a spec.verify.secretRef) and is Ready, so what the region
+//     applies verified with the release key.
 //
 // A ConfigMap, key, annotation, file or list the check cannot read fails the
 // step that needs it; an absent value is never read as a pass.
@@ -60,6 +63,7 @@ const (
 	bornLocalRepository  = "/openova/sovereign-regions"
 	bornLocalGit         = "gitrepositories.source.toolkit.fluxcd.io"
 	bornLocalKs          = "kustomizations.kustomize.toolkit.fluxcd.io"
+	bornLocalOCI         = "ocirepositories.source.toolkit.fluxcd.io"
 )
 
 // bornLocalRoots are RootKustomizations of core/cmd/sovereign-ops/internal/
@@ -133,6 +137,14 @@ func (c bornLocalCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 			})
 			ev["passes"] = passes
 			return err
+		})
+		n++
+		checkStep(rec, bornLocalID, n, "the catalogue of region "+region.ID+" is the OCIRepository flux-system/catalog, verified with cosign, and Ready", func(ev Evidence) error {
+			cats, err := c.get(region, ctx, bornLocalOCI, "flux-system")
+			if err != nil {
+				return err
+			}
+			return bornLocalCatalog(region, cats, ev)
 		})
 	}
 	return secProbe{id: bornLocalID, prefix: "born-local", mode: "born-local", script: bornLocalScript, selector: "kubernetes.io/hostname",
@@ -220,6 +232,27 @@ func bornLocalSources(region kube.Region, repos []kube.Object, fqdn string, ev E
 		return fmt.Errorf("region %s: GitRepositories read from outside the Sovereign: [%s]", region.ID, strings.Join(outside, ", "))
 	}
 	return nil
+}
+
+// bornLocalCatalog is clause 4: the OCIRepository flux-system/catalog verifies
+// the kit artifact with cosign and a key Secret, and is Ready.
+func bornLocalCatalog(region kube.Region, cats []kube.Object, ev Evidence) error {
+	for _, o := range cats {
+		if o.Name() != "catalog" {
+			continue
+		}
+		provider, key := o.Str("spec", "verify", "provider"), o.Str("spec", "verify", "secretRef", "name")
+		status, _, message, _ := o.Condition("Ready")
+		ev["catalog"] = map[string]string{"url": o.Str("spec", "url"), "tag": o.Str("spec", "ref", "tag"), "verify": provider + " " + key, "ready": status}
+		switch {
+		case provider != "cosign" || key == "":
+			return fmt.Errorf("region %s: the OCIRepository flux-system/catalog verifies with %q and the key Secret %q, not cosign and the release key", region.ID, provider, key)
+		case status != "True":
+			return fmt.Errorf("region %s: the OCIRepository flux-system/catalog is not Ready (%s)", region.ID, message)
+		}
+		return nil
+	}
+	return fmt.Errorf("region %s: Flux has no OCIRepository flux-system/catalog: the catalogue is not the verified kit artifact", region.ID)
 }
 
 // bornLocalInside reports whether the host of a source URL is a cluster

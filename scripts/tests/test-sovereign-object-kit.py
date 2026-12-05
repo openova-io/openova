@@ -8,7 +8,7 @@ parent wrote the network registry. It fails unless:
   K1  bp-catalyst-platform (slot 13), which ships the Sovereign kind, is suspended in the follower and not in the
       primary: the gap this slot closes.
   K2  in both regions the kit holds exactly one Flux Kustomization flux-system/sovereign-object; it is not suspended,
-      applies ./clusters/_template/sovereign-object from the GitRepository openova with prune, force and without
+      applies ./clusters/_template/sovereign-object from the OCIRepository catalog with prune, force and without
       wait, substitutes from the ConfigMap sovereign-network-registry, optional, sets at least one inline variable
       and none of the registry's keys inline (an inline variable overrides the ConfigMap), and pins the image
       ghcr.io/openova-io/openova/sovereign-ops to a commit id.
@@ -153,8 +153,8 @@ def main():
         s = ks[0][1]["spec"]
         check(ks[0][1]["metadata"].get("namespace") == "flux-system", "K2 %s: it is in flux-system" % region)
         check(s.get("suspend") in (None, False), "K2 %s: it is not suspended" % region)
-        check(s.get("path") == "./" + FOLDER and s.get("sourceRef") == {"kind": "GitRepository", "name": "openova"},
-              "K2 %s: it applies ./%s from the GitRepository openova" % (region, FOLDER))
+        check(s.get("path") == "./" + FOLDER and s.get("sourceRef") == {"kind": "OCIRepository", "name": "catalog"},
+              "K2 %s: it applies ./%s from the OCIRepository catalog" % (region, FOLDER))
         check(s.get("prune") is True and s.get("force") is True and s.get("wait") is False, "K2 %s: prune, force, no wait" % region)
         check(((s.get("postBuild") or {}).get("substituteFrom") or []) == [{"kind": "ConfigMap", "name": "sovereign-network-registry", "optional": True}],
               "K2 %s: it substitutes from the optional ConfigMap sovereign-network-registry only" % region)

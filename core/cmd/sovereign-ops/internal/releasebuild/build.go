@@ -63,6 +63,10 @@ type deps struct {
 type input struct {
 	tree, commit, created, version, channel, out string
 	valueSets, upgradeFrom                       []string
+	// kitOnly: write the kit artifact alone (kitOnlyBuild).
+	kitOnly bool
+	// outside: the paths outside the kit that it names (kitOutside).
+	outside []string
 }
 
 type multiFlag []string
@@ -70,7 +74,7 @@ type multiFlag []string
 func (m *multiFlag) String() string     { return strings.Join(*m, " ") }
 func (m *multiFlag) Set(v string) error { *m = append(*m, v); return nil }
 
-const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable)"
+const usage = "usage: release-build --commit <sha> --version <V> [--channel stable|candidate|edge] [--out <dir>] [--repo <checkout>] [--values <file>[+<file>]] [--upgrade-from <range>] (both repeatable) [--kit-only]"
 
 // Main runs release-build with the registries, helm and git of this machine.
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
@@ -89,6 +93,7 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	repo := fs.String("repo", ".", "the git checkout that holds the commit")
 	var sets, upgrade multiFlag
 	fs.Var(&sets, "values", "a value set: files of the commit joined by + (repeatable)")
+	fs.BoolVar(&in.kitOnly, "kit-only", false, "write the kit artifact alone: no release.yaml, no chart, image or provider pack")
 	fs.Var(&upgrade, "upgrade-from", "a version range that may upgrade to this one (repeatable; default >=<major>.0.0 <version>)")
 	if err := fs.Parse(args); err != nil || *commit == "" || in.version == "" || fs.NArg() != 0 {
 		return nil, errors.New(usage)
@@ -120,6 +125,18 @@ func mainWith(ctx context.Context, args []string, stderr io.Writer, d deps) ([]s
 	if in.commit, in.created, err = extract(ctx, "git", *repo, *commit, tree, keep); err != nil {
 		return nil, err
 	}
+	// SOV-510: the kit artifact also holds every file outside the kit that a
+	// kustomization.yaml of the kit names, at its path in the tree.
+	outside, err := kitOutside(tree)
+	if err != nil {
+		return nil, err
+	}
+	if len(outside) > 0 {
+		if _, _, err = extract(ctx, "git", *repo, in.commit, tree, func(p string) bool { return underAny(p, outside) }); err != nil {
+			return nil, err
+		}
+	}
+	in.outside = outside
 	in.tree = tree
 	return build(ctx, in, d)
 }
@@ -181,6 +198,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	}
 	if entries, err := os.ReadDir(in.out); err == nil && len(entries) > 0 {
 		return nil, fmt.Errorf("the output folder %s is not empty", in.out)
+	}
+	if in.kitOnly {
+		return kitOnlyBuild(in, v)
 	}
 	work, err := os.MkdirTemp("", "release-build-work-")
 	if err != nil {
