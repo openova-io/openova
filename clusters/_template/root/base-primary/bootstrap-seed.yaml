@@ -30,7 +30,7 @@ spec:
   prune: true
   force: true
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog
   wait: true
   timeout: 5m

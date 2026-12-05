@@ -54,8 +54,8 @@ spec:
   wait: false
   force: true
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
       newTag: f6f603d

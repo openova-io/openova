@@ -52,6 +52,10 @@ func newCluster() *fakeCluster {
 			"data": map[string]interface{}{"SOVEREIGN_FQDN": fqdn, "SOVEREIGN_REGION_KEY": "a", "PROVIDER": "huawei"}},
 		"Kustomization/bootstrap-kit": ks("bootstrap-kit"),
 		"Kustomization/sovereign-tls": ks("sovereign-tls"),
+		"OCIRepository/catalog": {"apiVersion": "source.toolkit.fluxcd.io/v1", "kind": "OCIRepository", "metadata": meta("catalog"),
+			"spec": map[string]interface{}{"url": "oci://ghcr.io/openova-io/release/catalyst-kit", "ref": map[string]interface{}{"tag": "2.2.0"},
+				"verify": map[string]interface{}{"provider": "cosign", "secretRef": map[string]interface{}{"name": "release-signing-key"}}},
+			"status": map[string]interface{}{"artifact": map[string]interface{}{"revision": "2.2.0@sha256:abc"}}},
 	}}
 }
 
@@ -75,10 +79,10 @@ func TestSeedRepoWritesOnceThenNoop(t *testing.T) {
 	c := newCluster()
 	evidence, err := seed(c, w)
 	commits := w.Commits()
-	if err != nil || len(commits) != 1 || len(evidence) != 5 || evidence[0] != "commit "+commits[0].SHA {
+	if err != nil || len(commits) != 1 || len(evidence) != 6 || evidence[0] != "commit "+commits[0].SHA {
 		t.Fatalf("first run: error %v, %d commits, evidence %q", err, len(commits), evidence)
 	}
-	if got := strings.Join(commits[0].Paths, " "); got != root+"sovereign-variables.yaml "+root+"bootstrap-kit.yaml "+
+	if got := strings.Join(commits[0].Paths, " "); got != root+"sovereign-variables.yaml "+root+"source-catalog.yaml "+root+"bootstrap-kit.yaml "+
 		root+"sovereign-tls.yaml "+root+"kustomization.yaml" {
 		t.Fatalf("paths %s", got)
 	}
@@ -95,8 +99,11 @@ func TestSeedRepoWritesOnceThenNoop(t *testing.T) {
 		}
 	}
 	if got := read(t, w, "kustomization.yaml"); got != "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"+
-		"resources:\n- sovereign-variables.yaml\n- bootstrap-kit.yaml\n- sovereign-tls.yaml\n" {
+		"resources:\n- sovereign-variables.yaml\n- source-catalog.yaml\n- bootstrap-kit.yaml\n- sovereign-tls.yaml\n" {
 		t.Fatalf("kustomization.yaml:\n%s", got)
+	}
+	if cat := read(t, w, "source-catalog.yaml"); !strings.Contains(cat, "kind: OCIRepository") || !strings.Contains(cat, "provider: cosign") || strings.Contains(cat, "status") || strings.Contains(cat, "uid") {
+		t.Fatalf("source-catalog.yaml:\n%s", cat)
 	}
 	evidence, err = seed(c, w)
 	if err != nil || len(w.Commits()) != 1 || len(evidence) != 1 || !strings.HasPrefix(evidence[0], "seeded already: "+root+"kustomization.yaml is blob ") {
@@ -206,5 +213,17 @@ func TestRule5MatchesUpstream(t *testing.T) {
 	}
 	if !namesSecret("POWERDNS_API_KEY") || !namesSecret("A_TOKEN") || namesSecret("SOVEREIGN_REGION_KEY") || namesSecret("SOVEREIGN_FQDN") {
 		t.Error("namesSecret does not apply rule 5")
+	}
+}
+
+// TestSeedRepoRegionWithoutTheKitArtifact: a region whose first boot predates
+// the kit artifact has no catalog; its root is committed without one.
+func TestSeedRepoRegionWithoutTheKitArtifact(t *testing.T) {
+	w := fake.New()
+	defer w.Close()
+	c := newCluster()
+	delete(c.objects, "OCIRepository/catalog")
+	if _, err := seed(c, w); err != nil || len(w.Commits()) != 1 || strings.Contains(strings.Join(w.Commits()[0].Paths, " "), "catalog") {
+		t.Fatalf("error %v, commits %v", err, w.Commits())
 	}
 }

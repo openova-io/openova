@@ -35,8 +35,8 @@ spec:
     - ./overlay-check
   prune: true
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog
   dependsOn:
     - name: bootstrap-secrets
   wait: false
@@ -44,3 +44,8 @@ spec:
     substituteFrom:
       - kind: ConfigMap
         name: sovereign-variables
+      # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
+      # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true

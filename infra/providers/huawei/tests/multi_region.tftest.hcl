@@ -109,8 +109,8 @@ variables {
   catalyst_api_url      = "https://console.openova.io/sovereign"
   default_storage_class = "evs-ssd"
 
-  # SOV-131: the variables document (contract C5); HANDOVER_AUTO is "false"
-  # so that variables_handover_auto_reaches_cloud_init sees where it goes.
+  # SOV-131: the variables document (contract C5); its REGISTRY_HOST and
+  # REGISTRY_PATH_RELEASE name the catalog of catalog_is_the_verified_kit_artifact.
   variables = {
     SOVEREIGN_MODE                     = "sovereign"
     SOVEREIGN_CONSUME                  = "origin"
@@ -1531,9 +1531,10 @@ run "node_registry_file_without_origin_when_consume_is_local" {
   }
 }
 
-# ── SOV-131: HANDOVER_AUTO reaches FIRE_CUTOVER_ON_HANDOVER; a document
-# without exactly the keys of contract C5 is refused at plan time.
-run "variables_handover_auto_reaches_cloud_init" {
+# ── SOV-510: the catalogue is the verified kit artifact (the OCIRepository
+# catalog, no Git source); a document without exactly the keys of contract C5
+# is refused at plan time.
+run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   variables {
@@ -1551,8 +1552,8 @@ run "variables_handover_auto_reaches_cloud_init" {
   }
 
   assert {
-    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER: \"false\"")
-    error_message = "SOV-131: variables[\"HANDOVER_AUTO\"] must reach the substitute FIRE_CUTOVER_ON_HANDOVER of the control-plane cloud-init."
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
+    error_message = "SOV-510: the control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }
 

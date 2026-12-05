@@ -124,6 +124,45 @@ self_test() {
       failed=1
     fi
   }
+  # change_flux_line <line> <new line>: in the copy, the line of the Flux
+  # bootstrap document /var/lib/catalyst/flux-bootstrap.yaml becomes <new
+  # line>, by its line in the template (the body is six spaces deeper there).
+  # It first renders the copy (the output flux_bootstrap_yaml) and asserts
+  # that the rendered document and the template each hold the line exactly
+  # once; else it prints a sentence naming the line and both counts, changes
+  # nothing, and exits 1.
+  change_flux_line() {
+    local line="$1" new="$2" state="$WORK/flux.tfstate" in_doc in_tpl
+    rm -f "$state"
+    if ! "$TOFU_BIN" -chdir="$dir" init -input=false -no-color > "$WORK/init.log" 2>&1 \
+      || ! "$TOFU_BIN" -chdir="$dir" apply -auto-approve -input=false -no-color -state="$state" > "$WORK/apply.log" 2>&1 \
+      || ! "$TOFU_BIN" -chdir="$dir" output -no-color -state="$state" -raw flux_bootstrap_yaml > "$WORK/flux.yaml"; then
+      echo "the copy did not render, so the line '$line' of the Flux bootstrap document cannot be checked"
+      return 1
+    fi
+    in_doc=$(grep -c -x -F -- "$line" "$WORK/flux.yaml" || true)
+    in_tpl=$(grep -c -x -F -- "      $line" "$tpl" || true)
+    if [ "$in_doc" != 1 ] || [ "$in_tpl" != 1 ]; then
+      echo "the line '$line' is in the rendered flux-bootstrap.yaml $in_doc times and in the template $in_tpl times, not once each: changing it would change no line or more than one"
+      return 1
+    fi
+    L="      $line" N="      $new" awk '$0 == ENVIRON["L"] { print ENVIRON["N"]; next } { print }' "$tpl" > "$tpl.new" && mv "$tpl.new" "$tpl"
+  }
+  # guard_refuses <line> <count the sentence names> <name of the case>: the
+  # template must be as it was before the call.
+  guard_refuses() {
+    local out
+    cp "$tpl" "$WORK/tpl.before"
+    if out=$(change_flux_line "$1" '  golden self-test') ; then
+      echo "FAIL  $3: the line '$1' was changed"
+      failed=1
+    elif [[ "$out" == *"'$1' is in the rendered flux-bootstrap.yaml $2"* ]] && cmp -s "$tpl" "$WORK/tpl.before"; then
+      echo "ok    $3"
+    else
+      echo "FAIL  $3: the sentence does not name the line '$1' $2, or the template changed: $out"
+      failed=1
+    fi
+  }
 
   fresh
   expect pass 'run "golden"... pass' "the committed golden file matches the render"
@@ -152,9 +191,32 @@ self_test() {
   # #7893: the file hashes. A changed line inside the packed Flux bootstrap
   # document fails the hash of that file, and a wrong stored file hash fails
   # the run even when the render hash is right.
+  # The line the case changes is the cosign check of the catalogue: SOV-510
+  # made the verified kit artifact the only source of first boot, with no
+  # fall-back, so that line stays while the document holds a catalogue at
+  # all. Until SOV-510 the case changed the GitRepository's "interval: 1m";
+  # SOV-510 removed that line, the edit changed nothing and the case passed
+  # where it must fail. change_flux_line refuses a line that is not in the
+  # rendered document exactly once, so the case cannot rot that way again.
   fresh
-  sed -i 's|^        interval: 1m$|        interval: 2m|' "$tpl"
-  expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the packed Flux bootstrap document fails its file hash"
+  local why
+  if why=$(change_flux_line '    provider: cosign' '    provider: notation'); then
+    expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the packed Flux bootstrap document fails its file hash"
+  else
+    echo "FAIL  a changed line of the packed Flux bootstrap document fails its file hash: $why"
+    failed=1
+  fi
+
+  # The guard of that case has teeth: a line the rendered document does not
+  # hold (the removed GitRepository's), or holds twice (a line this case adds
+  # twice to the copy's document, so the case does not depend on how many
+  # objects the document holds), is refused with a sentence that names it,
+  # and the template stays as it was.
+  fresh
+  guard_refuses '  interval: 1m' '0 times' "the case's guard refuses a line the rendered Flux bootstrap document does not hold"
+  fresh
+  awk 'index($0, "<<FLUXBOOTSTRAP") { print; print "      golden-self-test: twice"; print "      golden-self-test: twice"; next } { print }' "$tpl" > "$tpl.new" && mv "$tpl.new" "$tpl"
+  guard_refuses 'golden-self-test: twice' '2 times' "the case's guard refuses a line the rendered Flux bootstrap document holds more than once"
 
   fresh
   sed -i 's|^    "/etc/rancher/k3s/registries.yaml": "[0-9a-f]*"|    "/etc/rancher/k3s/registries.yaml": "0000000000000000000000000000000000000000000000000000000000000000"|' "$dir/$GOLDEN_NAME"
@@ -184,7 +246,7 @@ self_test() {
     echo "self-test FAILED"
     return 1
   fi
-  echo "self-test passed: 11 cases"
+  echo "self-test passed: 13 cases"
 }
 
 case "${1:-}" in

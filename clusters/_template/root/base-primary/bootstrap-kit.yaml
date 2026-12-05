@@ -8,8 +8,8 @@ spec:
   path: ./clusters/_template/bootstrap-kit
   prune: true
   sourceRef:
-    kind: GitRepository
-    name: openova
+    kind: OCIRepository
+    name: catalog
   # SEC-153: the bootstrap Secrets that the kit reads are rendered first.
   dependsOn:
     - name: bootstrap-secrets
@@ -22,3 +22,8 @@ spec:
     substituteFrom:
       - kind: ConfigMap
         name: sovereign-variables
+      # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
+      # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
+      - kind: ConfigMap
+        name: sovereign-release
+        optional: true

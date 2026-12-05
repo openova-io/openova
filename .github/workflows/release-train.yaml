@@ -17,8 +17,8 @@ name: release-train
 #            provider pack, the kit and the bill of materials is signed and attested), through the shared action.
 #   flight   before the wipe (on a resume, before the fire), first: the candidate's staged artifacts hold the recorded
 #            digests, verify with the release key and are attested (else no flight: a flight never tests a candidate
-#            that cannot be promoted). It still installs
-#            from the Git branch rc/<id>. Then the complete fire body and the nodes it requests, the certificate budget, the tools,
+#            that cannot be promoted). It installs that staged kit: the body names the candidate in releaseVersion
+#            (SOV-510), and rc/<id> in gitopsBranch only as the record the rules of the train read. Then the complete fire body and the nodes it requests, the certificate budget, the tools,
 #            the variables document of the standing deployment kept, one cloud listing with it (its shape and the
 #            headroom after the wipe), the pre-flight checks that need no wiped state, the rule of the same candidate,
 #            the cloud-init log of the deployment stored sealed, or the mothership's answer that it holds none (debug
@@ -426,6 +426,8 @@ jobs:
       PREV_ID: ${{ needs.cut.outputs.wipe_id }}
       FQDN: ${{ needs.cut.outputs.wipe_fqdn }}
       CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
+      # The record of the candidate a deployment runs (gitopsBranch, read back by scripts/sovereign-lifecycle.sh:
+      # resume-check and the rule of the same candidate); what is installed is releaseVersion (the fire body).
       GITOPS_BRANCH: rc/${{ needs.cut.outputs.candidate_id }}
       COMMIT: ${{ needs.cut.outputs.commit }}
       STAGE_EXIT: ${{ inputs.stage_exit }}
@@ -503,7 +505,10 @@ jobs:
         if: ${{ !inputs.resume }}
         run: |
           set -euo pipefail
-          bash scripts/sovereign-lifecycle.sh request-body "${FQDN%%.*}" "${FQDN#*.}" > "$RUNNER_TEMP/body.json"
+          bash scripts/sovereign-lifecycle.sh request-body "${FQDN%%.*}" "${FQDN#*.}" > "$RUNNER_TEMP/body.request"
+          # SOV-510: the parent installs the candidate staged above, its kit read from the candidates repository and
+          # verified there by digest and the release key; a parent that does not read that repository refuses it.
+          jq -c --arg v "$CANDIDATE_ID" '. + {releaseVersion: $v}' "$RUNNER_TEMP/body.request" > "$RUNNER_TEMP/body.json"
           echo "FIRE_BODY=$RUNNER_TEMP/body.json" >> "$GITHUB_ENV"
       - name: "Resume: the body and the variables document the flight stored before its wipe"
         if: ${{ inputs.resume }}
@@ -734,9 +739,8 @@ jobs:
     # The root origin is the registry the provisioner writes into ORIGIN_REGISTRY_HOST of every Sovereign, the one check
     # SOV-G00 reads; the channel is RELEASE_CHANNEL there. Nothing is built here: it publishes the digests the job stage
     # recorded, copied with their signatures and attestations. The flight CHECKED those staged digests before its wipe
-    # and still installs from the candidate's Git branch rc/<id>, where Flux resolves tags at flight time; what the
-    # flight tested and what is published become the same when SOV-510 (the catalogue is the verified kit artifact)
-    # merges and the flight installs the staged kit.
+    # and installs that staged kit (releaseVersion, SOV-510: the catalogue is the verified kit artifact), so what the
+    # flight tested is what is published.
     env:
       CANDIDATE_ID: ${{ needs.cut.outputs.candidate_id }}
       BOM: ${{ needs.stage.outputs.bom }}

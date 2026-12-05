@@ -9,10 +9,13 @@ import (
 	"testing"
 )
 
-// fluxKs is a Flux Kustomization that applies the folder p from a source of kind.
+// fluxKs is a Flux Kustomization that applies the folder p from a source of kind: the
+// OCIRepository catalog, the kit's own source, or the GitRepository openova, which the prune
+// does not read (SOV-510).
 func fluxKs(name, p, kind string) string {
+	src := map[string]string{"OCIRepository": "catalog", "GitRepository": "openova"}[kind]
 	return "---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: " + name +
-		"\n  namespace: flux-system\nspec:\n  path: " + p + "\n  sourceRef:\n    kind: " + kind + "\n    name: openova\n"
+		"\n  namespace: flux-system\nspec:\n  path: " + p + "\n  sourceRef:\n    kind: " + kind + "\n    name: " + src + "\n"
 }
 
 // cmDoc is a plain ConfigMap.
@@ -28,13 +31,13 @@ func pruneTree(t *testing.T) string {
 	root := t.TempDir()
 	put(t, root, kitDir+"/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - 01-keep.yaml\n  - 02-gone.yaml\n")
 	put(t, root, kitDir+"/01-keep.yaml", slot("HelmRelease", "keep"))
-	put(t, root, kitDir+"/02-gone.yaml", slot("HelmRelease", "gone")+fluxKs("only", "./clusters/_template/only", "GitRepository")+
-		fluxKs("shared-too", "clusters/_template/shared", "GitRepository"))
+	put(t, root, kitDir+"/02-gone.yaml", slot("HelmRelease", "gone")+fluxKs("only", "./clusters/_template/only", "OCIRepository")+
+		fluxKs("shared-too", "clusters/_template/shared", "OCIRepository"))
 	put(t, root, template+"/only/kustomization.yaml", "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - job.yaml\n  - ../deeper/x.yaml\n  - ../../../products/x/crd.yaml\n  - https://example.test/remote.yaml\n")
 	put(t, root, template+"/only/job.yaml", cmDoc("job"))
 	put(t, root, template+"/deeper/x.yaml", cmDoc("x"))
 	put(t, root, template+"/shared/a.yaml", cmDoc("a"))
-	put(t, root, template+"/root/root.yaml", fluxKs("shared", "./clusters/_template/shared", "GitRepository"))
+	put(t, root, template+"/root/root.yaml", fluxKs("shared", "./clusters/_template/shared", "OCIRepository"))
 	put(t, root, template+"/kept-only/a.yaml", cmDoc("b"))
 	put(t, root, "keep.txt", "# kept\n01-keep.yaml\n")
 	return root
@@ -98,13 +101,13 @@ func TestPruneFollowsAnInlinePatchOfAKeptFile(t *testing.T) {
 // reference in a kept file does not.
 func TestPruneRefusesWhatItCannotClassifyInARemovedFile(t *testing.T) {
 	cases := []struct{ name, file, text, want string }{
-		{"a source the prune does not read", kitDir + "/02-gone.yaml", fluxKs("o", "./clusters/_template/only", "OCIRepository"),
-			"takes spec.path \"./clusters/_template/only\" from the OCIRepository openova"},
-		{"a path with a variable that may lie in the kit", kitDir + "/02-gone.yaml", fluxKs("o", "./clusters/${FQDN}/x", "GitRepository"),
+		{"a source the prune does not read", kitDir + "/02-gone.yaml", fluxKs("o", "./clusters/_template/only", "GitRepository"),
+			"takes spec.path \"./clusters/_template/only\" from the GitRepository openova"},
+		{"a path with a variable that may lie in the kit", kitDir + "/02-gone.yaml", fluxKs("o", "./clusters/${FQDN}/x", "OCIRepository"),
 			"a path with a variable that may lie in clusters/_template"},
-		{"a path that holds the whole kit", kitDir + "/02-gone.yaml", fluxKs("o", "./", "GitRepository"),
+		{"a path that holds the whole kit", kitDir + "/02-gone.yaml", fluxKs("o", "./", "OCIRepository"),
 			"which holds the whole of clusters/_template"},
-		{"a path the tree does not hold", kitDir + "/02-gone.yaml", fluxKs("o", "./clusters/_template/nowhere", "GitRepository"),
+		{"a path the tree does not hold", kitDir + "/02-gone.yaml", fluxKs("o", "./clusters/_template/nowhere", "OCIRepository"),
 			"names clusters/_template/nowhere, which the tree does not hold"},
 		{"a chart from a source the prune does not read", kitDir + "/02-gone.yaml",
 			"apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      chart: ./c\n      sourceRef:\n        kind: Bucket\n        name: b\n",
@@ -118,7 +121,7 @@ func TestPruneRefusesWhatItCannotClassifyInARemovedFile(t *testing.T) {
 			root := pruneTree(t)
 			text := c.text
 			if c.file == kitDir+"/02-gone.yaml" {
-				text = slot("HelmRelease", "gone") + fluxKs("only", "./clusters/_template/only", "GitRepository") + c.text
+				text = slot("HelmRelease", "gone") + fluxKs("only", "./clusters/_template/only", "OCIRepository") + c.text
 			}
 			put(t, root, c.file, text)
 			code, out, errs := pruneIn(root)
@@ -129,7 +132,7 @@ func TestPruneRefusesWhatItCannotClassifyInARemovedFile(t *testing.T) {
 	}
 	t.Run("the same in a kept file", func(t *testing.T) {
 		root := pruneTree(t)
-		put(t, root, template+"/root/other.yaml", fluxKs("o", "./clusters/_template/only", "OCIRepository")+fluxKs("v", "./clusters/${FQDN}/x", "GitRepository"))
+		put(t, root, template+"/root/other.yaml", fluxKs("o", "./clusters/_template/only", "GitRepository")+fluxKs("v", "./clusters/${FQDN}/x", "OCIRepository"))
 		if code, out, errs := pruneIn(root); code != 0 || !strings.Contains(out, template+"/only\n") {
 			t.Fatalf("exit %d, want 0 with only/ removed: %s%s", code, out, errs)
 		}
