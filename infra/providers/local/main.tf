@@ -5,8 +5,12 @@
 # runs systemd and cloud-init; cloud-init reads its user-data from the NoCloud
 # seed directory, which the module fills before the container starts. The
 # control-plane machine boots the shared template
-# infra/providers/_shared/cloudinit-control-plane.tftpl, unmodified; the
-# workers boot cloudinit-worker.tftpl of this module.
+# infra/providers/_shared/cloudinit-control-plane.tftpl, unmodified (its
+# provider prelude is local.machine_resolver_step); the workers boot
+# cloudinit-worker.tftpl of this module, whose k3s agent runs with
+# --disable-default-registry-endpoint, the registry rule of the control plane
+# (SOV-132): a name with an entry in registries.yaml is pulled from that
+# entry's endpoints only, never from the name's own public address.
 #
 # Two values of the shared render are set here after the render, each at a
 # text of its Flux bootstrap document that must occur exactly once (the
@@ -125,6 +129,23 @@ locals {
   # Kustomization's spec.patches on its child sovereign-tls, which the up
   # step's own entry (it patches the child bootstrap-kit) leaves alone.
   mesh_self_patch = "\n    - patch: '{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: sovereign-tls, namespace: flux-system}, spec: {patches: [{target: {kind: ConfigMap, name: cilium-mesh-values}, patch: \"{apiVersion: v1, kind: ConfigMap, metadata: {name: cilium-mesh-values, namespace: flux-system}, data: {values.yaml: ''{cilium: {clustermesh: {useAPIServer: true, config: {enabled: false}, apiserver: {kvstoremesh: {enabled: true}, tls: {authMode: legacy, auto: {enabled: true, method: helm}}, service: {type: ClusterIP, externalTrafficPolicy: null}}}}}''}}\"}]}}'"
+
+  # NET-185 on a machine of this pack. A machine is a container on the pack's Docker network,
+  # so its resolver is Docker's, at 127.0.0.11. Once the kit's DNS front (bp-powerdns) holds
+  # host port 53 (POWERDNS_DNSDIST_HOSTPORT), Cilium's socket balancer sends a host process's
+  # query to any 127.0.0.0/8 address on port 53 to the dnsdist Pod (the NET-185 step of the
+  # shared template, which moves systemd-resolved's stub off loopback on a real node; this
+  # image masks systemd-resolved and Docker's resolver cannot leave loopback). So, for a kit
+  # that holds that front, scripts/local-pack.sh up passes the host's own upstream name
+  # servers (var.machine_nameservers), and every machine writes exactly those into its
+  # /etc/resolv.conf before k3s starts, which hands them on to the Pods: the provider prelude
+  # of the shared template on a control plane, the first item of runcmd on a worker. Without
+  # them nothing is rendered and the first boot is that of a kit without the front.
+  machine_resolver_step = length(var.machine_nameservers) == 0 ? "" : join("\n", [
+    "- |",
+    "  printf 'nameserver %s\\n' ${join(" ", var.machine_nameservers)} > /etc/resolv.conf",
+    "  echo \"[resolver] the host's upstream name servers: ${join(" ", var.machine_nameservers)}\"",
+  ])
 
   substitute_lines = { for code, subs in local.pack_substitutes : code => join("", [
     for k in sort(keys(subs)) : "\n      ${k}: ${jsonencode(subs[k])}"
@@ -247,7 +268,7 @@ locals {
     cloud_credentials_secret_yaml = "apiVersion: v1\nkind: Secret\nmetadata:\n  name: cloud-credentials\n  namespace: flux-system\ntype: Opaque\ndata: {}"
     crossplane_provider_yaml      = ""
     provider_id_cmd               = ""
-    provider_prelude              = ""
+    provider_prelude              = local.machine_resolver_step
     kubeconfig_put_block          = ""
     k3s_extra_args                = "--node-label=topology.kubernetes.io/region=${r.code} --node-label=topology.kubernetes.io/zone=${r.code}"
     node_ip_cmd                   = "printf '%s' '${local.control_plane_ip[r.code]}'"
@@ -301,6 +322,7 @@ locals {
     k3s_token            = random_password.k3s_agent_token[m.region].result
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     registry_mirror_yaml = var.registry_mirror_yaml
+    machine_resolver     = local.machine_resolver_step
   }) }
 }
 

@@ -155,6 +155,61 @@ run "workers_join_their_region" {
   }
 }
 
+run "a_kit_without_the_dns_front_changes_no_first_boot" {
+  command = plan
+
+  # machine_nameservers is not set: scripts/local-pack.sh up gives it only for a kit that holds the
+  # DNS front with its host port 53.
+  assert {
+    condition = alltrue(concat(
+      [for k, m in docker_container.control_plane : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "> /etc/resolv.conf")],
+      [for k, m in docker_container.worker : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "> /etc/resolv.conf")],
+    ))
+    error_message = "without the host's name servers no machine may write its /etc/resolv.conf: a kit without the DNS front keeps Docker's resolver."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.worker : strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "\nruncmd:\n  - mkdir -p /var/lib/catalyst\n")])
+    error_message = "without the host's name servers the runcmd of a worker must start as it does without this step."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.worker : strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "\n      ExecStart=/usr/local/bin/k3s agent --disable-default-registry-endpoint\n")])
+    error_message = "SOV-132: every worker must start the k3s agent with --disable-default-registry-endpoint, the registry rule of the control plane: without it a worker pulls a name of registries.yaml from its public address and hands the image to its control plane."
+  }
+}
+
+run "the_dns_front_gives_every_machine_the_hosts_name_servers_before_k3s" {
+  command = plan
+
+  variables {
+    machine_nameservers = ["192.0.2.53", "198.51.100.53"]
+  }
+
+  assert {
+    condition = alltrue([for k, m in docker_container.control_plane : (
+      [for i, c in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).runcmd : i if c == "printf 'nameserver %s\\n' 192.0.2.53 198.51.100.53 > /etc/resolv.conf\necho \"[resolver] the host's upstream name servers: 192.0.2.53 198.51.100.53\"\n"][0] <
+      [for i, c in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).runcmd : i if try(strcontains(c, "INSTALL_K3S_EXEC="), false)][0]
+    )])
+    error_message = "every control plane must write exactly the host's name servers given into /etc/resolv.conf (the shared template's provider prelude) before it installs k3s: from the moment dnsdist takes host port 53, Cilium sends a host process's query to Docker's 127.0.0.11 to dnsdist, and the machine loses every name."
+  }
+
+  assert {
+    condition     = alltrue([for k, m in docker_container.worker : yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).runcmd[0] == "printf 'nameserver %s\\n' 192.0.2.53 198.51.100.53 > /etc/resolv.conf\necho \"[resolver] the host's upstream name servers: 192.0.2.53 198.51.100.53\"\n"])
+    error_message = "the first item of runcmd on every worker must write exactly the host's name servers given into /etc/resolv.conf, before the k3s agent starts."
+  }
+}
+
+run "a_name_server_on_loopback_is_refused" {
+  command = plan
+
+  variables {
+    machine_nameservers = ["8.8.8.8", "127.0.0.53"]
+  }
+
+  expect_failures = [var.machine_nameservers]
+}
+
 run "network_registry_has_its_form" {
   command = plan
 

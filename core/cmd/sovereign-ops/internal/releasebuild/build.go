@@ -14,7 +14,11 @@
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
 // pins; every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
-// of its Chart.yaml annotation artifacthub.io/images, of the kit's plain
+// and once more per value set with the values documents its valuesFrom reads
+// that the kit holds merged under them (layers.go: the mesh layer turns on
+// Cilium's mesh API server; a layer the kit does not hold fails the build
+// unless runtimeLayers names its writer), of its Chart.yaml annotation
+// artifacthub.io/images, of the kit's plain
 // manifests and of its image overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each
 // reference is resolved to a digest at the registry it names: one that cannot
@@ -296,6 +300,9 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	for _, s := range j.slots {
 		for si, values := range s.values {
 			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), values})
+		}
+		for _, l := range s.layered {
+			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), l.values})
 		}
 	}
 	if len(j.slots) == 0 {

@@ -29,7 +29,7 @@ write_files:
       Type=notify
       ExecStartPre=-/sbin/modprobe br_netfilter
       ExecStartPre=-/sbin/modprobe overlay
-      ExecStart=/usr/local/bin/k3s agent
+      ExecStart=/usr/local/bin/k3s agent --disable-default-registry-endpoint
       KillMode=process
       Delegate=yes
       LimitNOFILE=1048576
@@ -43,7 +43,8 @@ write_files:
       [Install]
       WantedBy=multi-user.target
 runcmd:
-  - mkdir -p /var/lib/catalyst
+%{ if machine_resolver != "" }  ${indent(2, machine_resolver)}
+%{ endif }  - mkdir -p /var/lib/catalyst
   - |
     cd /tmp
     for i in 1 2 3 4 5; do

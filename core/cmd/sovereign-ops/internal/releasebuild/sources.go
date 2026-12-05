@@ -17,28 +17,34 @@ const kitDir = "clusters/_template"
 
 // slot is one HelmRelease of the kit: its chart pin, the HelmRepository it
 // names (namespace/name, or kind:namespace/name for another source kind),
-// and its values, one map per value set.
+// its values, one map per value set, the layers of its valuesFrom and the
+// renderings with the documents of those layers that the kit holds.
 type slot struct {
 	where, releaseName, namespace, source string
 	chart                                 ref
 	values                                []map[string]interface{}
+	layers                                []layer
+	layered                               []layered
 }
 
 // found is one reference and where it was read.
 type found struct{ value, where string }
 
 // kitSources is what the kit names: its slots, the images of its plain
-// manifests and image overrides, its Crossplane packages, and the slots whose
-// chart a release cannot list.
+// manifests and image overrides, its Crossplane packages, the slots whose
+// chart a release cannot list, and the data of its ConfigMaps, per value set
+// and per namespace/name, one entry per document.
 type kitSources struct {
 	slots         []*slot
 	images, xpkgs []found
 	problems      []string
+	layerProblems []string
 	repos         map[string]string
 	overridden    map[string]bool
 	plain         []found
 	bySlot        map[string]*slot
 	valueSet      int
+	configMaps    []map[string][]map[string]string
 }
 
 type header struct {
@@ -80,9 +86,12 @@ func files(tree, dir string, keep func(name string) bool) ([]string, error) {
 }
 
 // readKit reads every YAML file of the kit, substituted with each value set.
-// The slots are read with the first set; their values and the images with
-// every set.
+// The slots are read with the first set; their values, the images and the
+// documents of their layers with every set.
 func readKit(tree string, sets []map[string]string) (*kitSources, error) {
+	if len(sets) == 0 {
+		return nil, fmt.Errorf("the kit is read with no value set: no slot, image or layer of it could be judged")
+	}
 	names, err := files(tree, kitDir, func(n string) bool { return strings.HasSuffix(n, ".yaml") || strings.HasSuffix(n, ".yml") })
 	if err != nil || len(names) == 0 {
 		return nil, fmt.Errorf("%s holds no YAML file (%v)", kitDir, err)
@@ -90,6 +99,7 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 	k := &kitSources{repos: map[string]string{}, overridden: map[string]bool{}, bySlot: map[string]*slot{}}
 	for si, vars := range sets {
 		k.valueSet = si
+		k.configMaps = append(k.configMaps, map[string][]map[string]string{})
 		for _, name := range names {
 			b, err := os.ReadFile(filepath.Join(tree, name)) // #nosec G304 -- a file of the extracted source tree
 			if err != nil {
@@ -121,6 +131,7 @@ func readKit(tree string, sets []map[string]string) (*kitSources, error) {
 		}
 	}
 	k.slots = kept
+	k.resolveLayers()
 	// An image of a plain manifest whose name an image override names is
 	// rewritten by that override, which is listed instead.
 	for _, f := range k.plain {
@@ -159,7 +170,8 @@ func (k *kitSources) read(name string, doc []byte) error {
 						SourceRef      struct{ Kind, Name, Namespace string }
 					}
 				}
-				Values map[string]interface{}
+				Values     map[string]interface{}
+				ValuesFrom []struct{ Kind, Name, ValuesKey, TargetPath string }
 			}
 		}
 		if err := yaml.Unmarshal(doc, &o); err != nil {
@@ -185,6 +197,16 @@ func (k *kitSources) read(name string, doc []byte) error {
 			if s.source = c.SourceRef.Namespace + "/" + c.SourceRef.Name; c.SourceRef.Kind != "HelmRepository" {
 				s.source = c.SourceRef.Kind + ":" + s.source
 			}
+			// A valuesFrom entry names an object of the HelmRelease's own namespace.
+			for _, v := range o.Spec.ValuesFrom {
+				if v.TargetPath != "" {
+					continue
+				}
+				if v.ValuesKey == "" {
+					v.ValuesKey = "values.yaml"
+				}
+				s.layers = append(s.layers, layer{v.Kind, h.Metadata.Namespace, v.Name, v.ValuesKey})
+			}
 			k.bySlot[key] = s
 			k.slots = append(k.slots, s)
 		}
@@ -207,6 +229,18 @@ func (k *kitSources) read(name string, doc []byte) error {
 		k.xpkgs = append(k.xpkgs, found{o.Spec.Package, where})
 		return err
 	default:
+		// The text values of a ConfigMap: the documents a slot's valuesFrom may read.
+		var o struct{ Data map[string]interface{} }
+		if h.APIVersion == "v1" && h.Kind == "ConfigMap" && yaml.Unmarshal(doc, &o) == nil {
+			data := map[string]string{}
+			for key, v := range o.Data {
+				if text, ok := v.(string); ok {
+					data[key] = text
+				}
+			}
+			key := layerKey(h.Metadata.Namespace, h.Metadata.Name)
+			k.configMaps[k.valueSet][key] = append(k.configMaps[k.valueSet][key], data)
+		}
 		ims, err := imagesIn(doc)
 		for _, im := range ims {
 			k.plain = append(k.plain, found{im, where})
