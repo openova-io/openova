@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T00:30:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-05T00:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,8 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T00:42 | [#9725](https://github.com/openova-io/openova/pull/9725) | #7087 | docs(ledger): plan update |
+| 2026-12-05T00:41 | [#9724](https://github.com/openova-io/openova/pull/9724) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:22 | [#9722](https://github.com/openova-io/openova/pull/9722) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:15 | [#9720](https://github.com/openova-io/openova/pull/9720) | #7087 | docs(ledger): plan update |
+| 2026-12-05T00:33 | [#9719](https://github.com/openova-io/openova/pull/9719) | #9708 | fix(scripts): migrate a live Sovereign region to the overlay |
 | 2026-12-04T23:53 | [#9716](https://github.com/openova-io/openova/pull/9716) | #7087 | docs(ledger): plan update |
 | 2026-12-04T23:28 | [#9714](https://github.com/openova-io/openova/pull/9714) | #7087 | docs(ledger): plan update |
 | 2026-12-05T00:02 | [#9713](https://github.com/openova-io/openova/pull/9713) | #9697 | refactor(identity): the console callback of an Organization  |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-04T18:48 | [#9684](https://github.com/openova-io/openova/pull/9684) | #9669 | feat(chargeback): the billing engine writes its events to an |
 | 2026-12-04T16:33 | [#9683](https://github.com/openova-io/openova/pull/9683) | #7087 | docs(ledger): plan update |
 | 2026-12-04T16:20 | [#9682](https://github.com/openova-io/openova/pull/9682) | #7087 | docs(ledger): plan update |
-| 2026-12-04T16:46 | [#9681](https://github.com/openova-io/openova/pull/9681) | #9676 | feat(secrets): the hand-over inputs Secret of catalyst-infra |
-| 2026-12-04T15:48 | [#9680](https://github.com/openova-io/openova/pull/9680) | #7087 | docs(ledger): plan update |
-| 2026-12-04T21:38 | [#9679](https://github.com/openova-io/openova/pull/9679) | #9675 | feat(access): the session kind, its reconciler and kind pod, |
 
 ---
 
