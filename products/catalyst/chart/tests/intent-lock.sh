@@ -9,8 +9,8 @@
 #      binding rule is a rule of the policy; the audit annotation's false
 #      branch is '' and not null. Which stages are at deny is held by guard
 #      G6 (scripts/check-lock-stages.py and its baseline), not here.
-#   2. intentLock.stages.applications=deny: the binding of applications
-#      carries Deny alone as well, and no other binding gains it.
+#   2. intentLock.stages.applications=audit: the binding of applications
+#      carries ["Audit", "Warn"], and every other binding keeps its action.
 #   3. The render fails for an action other than audit or deny, and for a
 #      stage that has no entry in intentLock.resources.
 #
@@ -18,13 +18,14 @@
 # throwaway API server, reached with the command in $KUBECTL (default
 # kubectl; .github/workflows/intent-lock-apiserver.yaml sets it to a kubectl
 # inside a k3s container). Files go to it on standard input.
-#   4. The API server accepts the policy and the nine bindings.
+#   4. The API server accepts the policy and the nine bindings of case 2.
 #   5. At audit, a cluster-admin create of an Application is admitted with
 #      the lock's warning, and the metric
 #      apiserver_validating_admission_policy_check_total counts it with
 #      enforcement_action="audit".
-#   6. With stage applications at deny, a cluster-admin create is refused by
-#      the lock, and a label change, which leaves spec unchanged, passes.
+#   6. With the defaults, where stage applications is at deny, a
+#      cluster-admin create is refused by the lock, and a label change,
+#      which leaves spec unchanged, passes.
 #
 # Usage: bash tests/intent-lock.sh [CHART_DIR] [--apiserver]
 set -euo pipefail
@@ -90,13 +91,14 @@ out="$(judge "$TMP/default.yaml" "$DENY")"
 [ "$(denies "$TMP/default.yaml")" = "$(wc -w <<<"$DENY")" ] || fail "want one binding with Deny for each stage at deny in values.yaml: ${DENY:-none}"
 echo "  PASS (one policy, nine bindings, Deny exactly for: ${DENY:-none})"
 
-echo "[intent-lock] case 2: intentLock.stages.applications=deny"
-case " $DENY " in *" applications "*) fail "values.yaml sets applications to deny; cases 2 and 5 need it at audit" ;; esac
-render --set intentLock.stages.applications=deny > "$TMP/deny.yaml"
-out="$(judge "$TMP/deny.yaml" "$DENY applications")"
+echo "[intent-lock] case 2: intentLock.stages.applications=audit"
+KEEP=" $DENY "
+KEEP="${KEEP// applications / }"
+render --set intentLock.stages.applications=audit > "$TMP/audit.yaml"
+out="$(judge "$TMP/audit.yaml" "$KEEP")"
 [ -z "$out" ] || fail "$out"
-[ "$(denies "$TMP/deny.yaml")" = "$(( $(wc -w <<<"$DENY") + 1 ))" ] || fail "want Deny for applications and for: ${DENY:-none}"
-echo "  PASS (Deny for applications and for: ${DENY:-none})"
+[ "$(denies "$TMP/audit.yaml")" = "$(wc -w <<<"$KEEP")" ] || fail "want Deny for:$KEEP"
+echo "  PASS (Audit, Warn for applications; Deny for:$KEEP)"
 
 echo "[intent-lock] case 3: the render refuses wrong stage data"
 if render --set intentLock.stages.applications=enforce > /dev/null 2>&1; then fail "an action other than audit or deny rendered"; fi
@@ -125,7 +127,7 @@ echo "[intent-lock] case 4: the API server accepts the policy and the bindings"
 k apply --server-side -f - < crds/application.yaml
 k wait --for=condition=Established crd/applications.apps.openova.io --timeout=60s
 k create namespace lock-test
-k apply -f - < "$TMP/default.yaml"
+k apply -f - < "$TMP/audit.yaml"
 [ "$(k get validatingadmissionpolicybindings -l app.kubernetes.io/name=catalyst-intent-lock -o name | wc -l)" = 9 ] || fail "want nine bindings on the API server"
 echo "  PASS"
 
@@ -138,8 +140,8 @@ awk '/^apiserver_validating_admission_policy_check_total[{]/ && /policy="catalys
   || fail "no audit series of the lock in /metrics"
 echo "  PASS"
 
-echo "[intent-lock] case 6: deny refuses a create and lets a label change pass"
-k apply -f - < "$TMP/deny.yaml"
+echo "[intent-lock] case 6: the defaults deny a create and let a label change pass"
+k apply -f - < "$TMP/default.yaml"
 until_dry_run "denied request"
 if out="$(app denied | k create -f - 2>&1)"; then fail "the create at deny was admitted: $out"; fi
 grep -qF "$LOCK_MSG" <<<"$out" || fail "the create at deny was refused, but not by the lock: $out"
