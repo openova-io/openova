@@ -210,5 +210,15 @@ func TestSetupWithManager_WiresEveryWatch(t *testing.T) {
 	envStatus.Object["status"] = map[string]interface{}{"phase": "Ready"}
 	refused("environment-status", func() { informers["Environment"].Update(env, envStatus) })
 	expect("Organization created", func() { informers["Organization"].Add(parentObject("Organization", "beta")) }, "beta/obs", "beta/shop")
+	// The realm an Organization reports is status, not spec: its change
+	// starts the passes of the Organization's Applications; another status
+	// change does not.
+	orgOld := parentObject("Organization", "beta")
+	orgRealm := orgOld.DeepCopy()
+	orgRealm.Object["status"] = map[string]interface{}{"perOrgRealm": map[string]interface{}{"state": "Ready", "realmName": "beta"}}
+	expect("Organization realm turns Ready", func() { informers["Organization"].Update(orgOld, orgRealm) }, "beta/obs", "beta/shop")
+	orgOther := orgRealm.DeepCopy()
+	orgOther.Object["status"].(map[string]interface{})["vcluster"] = map[string]interface{}{"phase": "Ready"}
+	refused("organization-status-without-realm", func() { informers["Organization"].Update(orgRealm, orgOther) })
 	expect("Blueprint created", func() { informers["Blueprint"].Add(parentObject("Blueprint", "bp-wordpress")) }, "acme/site", "beta/shop")
 }
