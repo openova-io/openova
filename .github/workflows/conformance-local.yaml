@@ -659,7 +659,12 @@ jobs:
   # regions of the local pack that scripts/local-pack.sh brings up on that reduced kit, with their
   # variables and their node registry mirror pointing at the fixture parent; the job passes when
   # every HelmRelease of the reduced kit is Ready in both regions (tests/hermetic/handover/Makefile,
-  # handover.sh). It has no workflow, runner or mode of its own. It runs on a start by hand and on a
+  # handover.sh). Part 2 (SOV-212) adds to the parent its API, PowerDNS, a mail catcher and an S3
+  # store (each probed: it takes its credential and refuses another), then starts the flip by the
+  # console's start route and follows it to its end (make handover), then runs the lifecycle
+  # checks of the suite that list local (make assert); the job passes when both pass, and make
+  # assert runs after a failed make handover too, so the record of the checks is in every run's
+  # log. It has no workflow, runner or mode of its own. It runs on a start by hand and on a
   # merge group that changes a path of the scenario (the step decide names them; otherwise every
   # later step is skipped and it ends green under the same name), never on a pull request: its if is
   # false there, so a pull request still starts at most the 13 jobs of scripts/check-pr-jobs.py
@@ -669,7 +674,7 @@ jobs:
     name: handover-hermetic
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -693,7 +698,7 @@ jobs:
           fi
           printf '%s\n' "$changed" > "$RUNNER_TEMP/changed-paths.txt"
           # The paths of the scenario: its files, the pack, the kit, the release builder, the cutover.
-          paths='^(tests/hermetic/handover/|tools/guards/cmd/handover-kit/|scripts/local-pack\.sh$|infra/providers/(local|_shared)/|clusters/_template/|core/cmd/sovereign-ops/|core/controllers/pkg/(upstream|release)/|platform/self-sovereign-cutover/|products/catalyst/bootstrap/api/internal/handler/cutover|\.github/workflows/conformance-local\.yaml$)'
+          paths='^(tests/hermetic/handover/|tools/guards/cmd/handover-(kit|stub)/|tests/acceptance/sovereign/|scripts/local-pack\.sh$|infra/providers/(local|_shared)/|clusters/_template/|core/cmd/sovereign-ops/|core/controllers/pkg/(upstream|release)/|platform/self-sovereign-cutover/|products/catalyst/bootstrap/api/internal/handler/cutover|\.github/workflows/conformance-local\.yaml$)'
           if hit="$(grep -m 1 -E "$paths" "$RUNNER_TEMP/changed-paths.txt")"; then
             echo "The change touches $hit: the scenario runs."
             echo "run=true" >> "$GITHUB_OUTPUT"
@@ -768,6 +773,7 @@ jobs:
         run: make -C tests/hermetic/handover self-test
 
       - name: Bootstrap (fixture parent, then two regions on the reduced kit)
+        id: bootstrap
         if: steps.decide.outputs.run == 'true'
         env:
           GHCR_USER: ${{ secrets.GHCR_PULL_USER || github.actor }}
@@ -782,6 +788,15 @@ jobs:
             export CHANGED="$RUNNER_TEMP/changed-paths.txt"
           fi
           make -C tests/hermetic/handover bootstrap
+
+      - name: Hand-over (the flip, started by its start route and followed to its end)
+        if: steps.decide.outputs.run == 'true'
+        run: make -C tests/hermetic/handover handover
+
+      # After a failed hand-over too: the checks say what the flip left.
+      - name: Assertions (the lifecycle checks of the suite that list local)
+        if: always() && steps.decide.outputs.run == 'true' && steps.bootstrap.outcome == 'success'
+        run: make -C tests/hermetic/handover assert
 
       - name: Collect evidence
         if: failure() && steps.decide.outputs.run == 'true'
@@ -798,6 +813,7 @@ jobs:
             ${{ runner.temp }}/handover/*.log
             ${{ runner.temp }}/handover/*.txt
             ${{ runner.temp }}/handover/release/release.yaml
+            ${{ runner.temp }}/handover/cutover-*.json
           if-no-files-found: warn
 
       - name: Down

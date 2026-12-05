@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# handover.sh - the hand-over scenario, part 1 (SOV-210): a fixture parent, and two regions of
-# the local provider pack bootstrapped against it. tests/hermetic/handover/Makefile runs it; the
-# job handover-hermetic of .github/workflows/conformance-local.yaml runs the Makefile.
+# handover.sh - the hand-over scenario: a fixture parent, and two regions of the local provider
+# pack bootstrapped against it (part 1, SOV-210); the parent's API, PowerDNS, mail catcher and S3
+# store, the flip started by its start route, and the lifecycle checks of the suite (part 2,
+# SOV-212). tests/hermetic/handover/Makefile runs it; the job handover-hermetic of
+# .github/workflows/conformance-local.yaml runs the Makefile.
 #
 #   bash tests/hermetic/handover/handover.sh parent
 #   bash tests/hermetic/handover/handover.sh bootstrap
+#   bash tests/hermetic/handover/handover.sh handover
+#   bash tests/hermetic/handover/handover.sh assert
 #   bash tests/hermetic/handover/handover.sh down
 #   bash tests/hermetic/handover/handover.sh --self-test
 #
@@ -31,20 +35,31 @@
 #              is tried COPY_ATTEMPTS times; each copy that fails is named and the step fails;
 #            - the signature: catalyst-bom and catalyst-kit signed by digest with the fixture key; the
 #              step passes only when cosign verifies both with the fixture public key and refuses
-#              both with the second key.
-#            It writes DIR/parent.env (the digests, the version and the registry's address).
+#              both with the second key;
+#            - the parent's other services (SOV-212), each a container on the default bridge with
+#              a fixture credential under DIR/keys, each probed so that it takes the credential and
+#              refuses another: the parent's API (API, handover-stub of tools/guards, serving TLS
+#              on 443 at API_HOST under API_BASE with a certificate of the fixture CA, over the
+#              store folder DIR/stores), PowerDNS (PDNS, its API on 8081 at PDNS_HOST; pdns_probe),
+#              a mail catcher (MAIL, SMTP on 1025 with a login and its API on 8025 at MAIL_HOST;
+#              mail_probe) and an S3 store (S3, on 8333 at S3_HOST; handover-stub s3-probe creates
+#              the bucket S3_BUCKET). This host reaches each by its name through a line of
+#              /etc/hosts, as the registry.
+#            It writes DIR/parent.env (the digests, the version, the addresses and the URLs of the
+#            services; never a credential).
 # bootstrap  Brings up two regions of the local pack (scripts/local-pack.sh up) with the reduced
 #            kit fixtures/kit, the variables document of the contract fixture with the lines of
 #            variables_file (fixtures/variables.env and the fixture CA, public key and version), and
 #            the node registry mirror fixtures/registries.yaml, which sends every pull of a machine
 #            to the fixture parent, with no other endpoint. Right after the apply, up calls
-#            `handover.sh attach <network> <machine>...`: the registry joins the pack's network under
-#            the name PARENT_HOST, and every machine gets the fixture CA at PARENT_CA_ON_MACHINE and
-#            a line of /etc/hosts that names PARENT_HOST at the registry's address on that network
-#            (HOSTS_ADD): the reduced kit holds the DNS front, so up gives every machine the host's
-#            upstream name servers in place of Docker's resolver (resolver_plan of local-pack.sh),
-#            and only Docker's resolver knows the names of the pack's network.
-#            Then, in each region, the k3s CoreDNS resolves PARENT_HOST to that address (the key
+#            `handover.sh attach <network> <machine>...`: the registry and the parent's services join
+#            the pack's network, each under its name, and every machine gets the fixture CA at
+#            PARENT_CA_ON_MACHINE and a line of /etc/hosts that names PARENT_HOST at the registry's
+#            address on that network (HOSTS_ADD): the reduced kit holds the DNS front, so up gives
+#            every machine the host's upstream name servers in place of Docker's resolver
+#            (resolver_plan of local-pack.sh), and only Docker's resolver knows the names of the
+#            pack's network. Then, in each region, the k3s CoreDNS resolves each name of the
+#            parent to its address there (coredns_entry; the key
 #            COREDNS_KEY of ConfigMap kube-system/coredns-custom, written by server-side apply as the
 #            field manager FIELD_MANAGER), and the step waits until every HelmRelease of the reduced
 #            kit is Ready in each region, or suspended in that region by the kit (kit_suspends: a
@@ -55,13 +70,35 @@
 #            Environment: BRANCH and COMMIT (the commit under test; default the HEAD of this tree),
 #            CHANGED (a file of changed paths for up --changed, optional), GHCR_USER and GHCR_TOKEN
 #            (the pack's pull credential; see scripts/local-pack.sh).
-# down       Removes the registry container and its volume, the line of /etc/hosts, and then the
-#            pack (scripts/local-pack.sh down). Exit status of the pack's down.
+# handover   The flip (SOV-212). The console of the primary region answers with the owner session
+#            (scripts/local-pack.sh discovery, which also starts its port forward again); the
+#            parent's API is given the child: handover-stub seed writes the deployment of the pack,
+#            handed over and holding everything, with a release token and an owner session (each
+#            under DIR/keys), and handover-stub api-probe checks that the API holds it and refuses
+#            what the parent refuses. Then POST /api/v1/sovereign/cutover/start of the console must
+#            answer 200, and GET /api/v1/sovereign/cutover/status is read every 15 seconds until
+#            handover_judge ends the wait: the flip completed (every step success: pass), failed
+#            for good (fail), or HANDOVER_LIMIT seconds passed (fail). It prints one line per step,
+#            "<region> <step> <result> <seconds>", every 2 minutes and at the end, with each step of
+#            fixtures/handover-steps.txt that the chain does not have yet as absent. The variables
+#            (fixtures/variables.env) set HANDOVER_AUTO to false, so nothing but this route starts
+#            the flip, and HANDOVER_HOLD_SECONDS to 30.
+# assert     The lifecycle checks (SOV-212): the gate suite tests/acceptance/sovereign, as built by
+#            scripts/local-pack.sh up, runs on the pack with --run-in local and a manifest of the
+#            checks of the area SOV only (assert_manifest of scripts/acceptance-gate.py export), so
+#            the suite runs each of them that lists local, is expected-fail or required and is a
+#            Go file of the suite. assert_plan prints which it runs and, as not-built, which list
+#            local and are not built yet. Exit status of the suite: 0 when its discovery steps and
+#            every required check pass (an expected-fail check may fail).
+# down       Removes the registry container and its volume, the parent's services, the lines of
+#            /etc/hosts, and then the pack (scripts/local-pack.sh down). Exit status of the pack's
+#            down.
 #
 # DIR is HANDOVER_DIR, default $RUNNER_TEMP/handover or /tmp/handover. Requires bash, git, go, kubectl,
-# docker, openssl, curl, jq, yq (v4), helm, oras and cosign; parent also needs sudo -n for the line
-# of /etc/hosts. --self-test needs bash, jq, yq, git, go and kubectl. Nothing publishes a port and nothing uses a
-# node port: the machines reach the registry on the pack's own network.
+# docker, openssl, curl, jq, yq (v4), helm, oras and cosign; parent also needs sudo -n for the lines
+# of /etc/hosts, assert python3 (the export of the gate manifest). --self-test needs bash, jq, yq,
+# git, go and kubectl. Nothing publishes a port and nothing uses a node port: the machines reach the
+# parent on the pack's own network.
 # Exit codes: 0 pass; 1 fail; 2 wrong usage.
 set -euo pipefail
 
@@ -90,10 +127,33 @@ COPY_PARALLEL=6
 READY_LIMIT=1800
 COREDNS_KEY="parent-test.server"
 FIELD_MANAGER="handover-hermetic"
+# The parent's other services (SOV-212). The API is handover-stub run in REGISTRY_IMAGE.
+API="handover-parent-api"
+API_HOST="console.parent.test"
+API_BASE="/sovereign"
+PDNS="handover-parent-pdns"
+PDNS_HOST="pdns.parent.test"
+# docker.io/powerdns/pdns-auth-50:5.0.3, by the digest of its index.
+PDNS_IMAGE="docker.io/powerdns/pdns-auth-50@sha256:1f136c4fa4f995279b43c6a8413dde05147cc9b74a437e188f92b0088c523a8d"
+MAIL="handover-parent-mail"
+MAIL_HOST="mail.parent.test"
+MAIL_USER="handover-parent"
+# docker.io/axllent/mailpit:v1.21.8, by the digest of its index.
+MAIL_IMAGE="docker.io/axllent/mailpit@sha256:81370195cd4a0eab9604d17c2617a7525b0486f9365555253b6c5376c6350f1a"
+S3="handover-parent-s3"
+S3_HOST="s3.parent.test"
+S3_ACCESS="handover-parent"
+S3_BUCKET="handover-state"
+# docker.io/chrislusf/seaweedfs:4.22, by the digest of its index.
+S3_IMAGE="docker.io/chrislusf/seaweedfs@sha256:84429e5f21fad82246f5cfae7b39e9a17da18afb62f2b79c25ccd364ab02793b"
+SERVICE_LIMIT=120
+HANDOVER_LIMIT=3600
+# A failed step that the API's reconciler has not taken up within this many seconds is final.
+FAIL_GRACE=600
 
 log() { echo "[handover $(date -u +%H:%M:%S)] $*"; }
 die() { echo "handover: $*" >&2; exit 1; }
-usage() { sed -n '6,9p' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
+usage() { sed -n '8,13p' "${BASH_SOURCE[0]}" | sed 's/^# //' >&2; exit 2; }
 
 # --- pure parts (covered by --self-test) -------------------------------------------------
 
@@ -273,12 +333,103 @@ k3s_version_of() {
   awk '/^variable "k3s_version"/ {v = 1} v && /default *=/ {gsub(/.*= *"|".*/, ""); print; exit}' "$1"
 }
 
-# coredns_entry <address>: the ConfigMap kube-system/coredns-custom with the one key COREDNS_KEY: a
-# server block of the zone parent.test that answers PARENT_HOST with the address.
+# coredns_entry <address> <name> [<address> <name>]...: the ConfigMap kube-system/coredns-custom
+# with the one key COREDNS_KEY: a server block of the zone parent.test that answers each name of
+# the fixture parent with its address. Exit 1 on an address that is not IPv4, a name outside the
+# zone parent.test, or no pair.
 coredns_entry() {
-  [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  local lines=""
+  [ $# -ge 2 ] && [ $(( $# % 2 )) = 0 ] || return 1
+  while [ $# -gt 0 ]; do
+    [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] && [[ "$2" =~ ^[a-z0-9-]+\.parent\.test$ ]] || return 1
+    lines+="            $1 $2"$'\n'
+    shift 2
+  done
   printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: coredns-custom\n  namespace: kube-system\ndata:\n'
-  printf '  %s: |\n    parent.test:53 {\n        hosts {\n            %s %s\n        }\n    }\n' "$COREDNS_KEY" "$1" "$PARENT_HOST"
+  printf '  %s: |\n    parent.test:53 {\n        hosts {\n%s        }\n    }\n' "$COREDNS_KEY" "$lines"
+}
+
+# services: one line "<container> <name>" per container of the fixture parent, the registry first.
+services() {
+  printf '%s %s\n' "$PARENT" "$PARENT_HOST" "$API" "$API_HOST" "$PDNS" "$PDNS_HOST" "$MAIL" "$MAIL_HOST" "$S3" "$S3_HOST"
+}
+
+# handover_judge <region> <file of the target steps> <now, seconds since 1970>: stdin is the answer
+# of GET /api/v1/sovereign/cutover/status. Prints one line per step of the answer, "<region>
+# <step> <result> <seconds>" (result pending while the step has none; seconds from its start to its
+# end, "-" until it ends), then "<region> <step> absent -" for each step of the file that the
+# answer does not list. Exit 0 when the flip completed: cutoverComplete is true and every step,
+# of one at least, is success. Exit 1 when it failed for good: a step failed and the API's
+# reconciler has spent its repetitions of it (raw.autoRetryHalted "true"), or it failed FAIL_GRACE
+# seconds ago or more and the reconciler has not taken it up (raw.autoRetryStep is another step).
+# Exit 3 while the flip goes on. Exit 2 when stdin is not a status answer.
+handover_judge() {
+  local s v
+  s=$(cat)
+  printf '%s' "$s" | jq -r --arg region "$1" --rawfile want "$2" '
+    def secs: if (. // "") == "" then null else (sub("\\.[0-9]+"; "") | fromdateiso8601) end;
+    if (.steps | type) != "array" then error("not a status answer") else . end
+    | [.steps[].name] as $names
+    | (.steps[] | "\($region) \(.name) \(if (.result // "") == "" then "pending" else .result end) \((.startedAt | secs) as $b | (.finishedAt | secs) as $e | if $b != null and $e != null then $e - $b else "-" end)"),
+      ($want | split("\n")[] | select(. != "" and (startswith("#") | not)) | . as $w | select($names | index($w) | not) | "\($region) \($w) absent -")' \
+    || return 2
+  v=$(printf '%s' "$s" | jq -r --argjson now "$3" --argjson grace "$FAIL_GRACE" '
+    def secs: if (. // "") == "" then null else (sub("\\.[0-9]+"; "") | fromdateiso8601) end;
+    ([.steps[] | select(.result == "failed")] | .[0]) as $f
+    | if .cutoverComplete == true and (.steps | length) > 0 and all(.steps[]; .result == "success") then "complete"
+      elif $f == null then "running"
+      elif (.raw.autoRetryHalted // "") == "true" then "failed"
+      elif (.raw.autoRetryStep // "") != $f.name and ($now - (($f.finishedAt | secs) // $now)) >= $grace then "failed"
+      else "running" end') || return 2
+  case "$v" in complete) return 0 ;; failed) return 1 ;; *) return 3 ;; esac
+}
+
+# assert_manifest: stdin is the gate manifest (scripts/acceptance-gate.py export); stdout the same
+# with the checks of the area SOV only.
+assert_manifest() {
+  jq -e 'if (.checks | type) != "array" then error("not a gate manifest") else .checks |= map(select(.owner == "SOV")) end'
+}
+
+# assert_plan: stdin is the gate manifest. One line per check of the area SOV that lists local:
+# "run <id> <state>" when the suite runs it (expected-fail or required, and a Go file of the suite
+# tests/acceptance/sovereign), else "not-built <id>"; in the order of the manifest.
+assert_plan() {
+  jq -r '.checks[] | select(.owner == "SOV" and ((.runs_in // []) | index("local")))
+    | if ((.state == "expected-fail" or .state == "required") and ((.implementation // "") | test("^tests/acceptance/sovereign/.*\\.go$")))
+      then "run \(.id) \(.state)" else "not-built \(.id)" end'
+}
+
+# pdns_probe <API URL> <key file>: the PowerDNS API answers its server for the key (200) and
+# refuses another key (401). Exit 1 naming the answers otherwise.
+pdns_probe() {
+  local k good bad
+  k=$(cat "$2")
+  good=$(curl -sS -o /dev/null -w '%{http_code}' -H "X-API-Key: $k" "$1/api/v1/servers/localhost") || good=none
+  bad=$(curl -sS -o /dev/null -w '%{http_code}' -H "X-API-Key: not-$k" "$1/api/v1/servers/localhost") || bad=none
+  [ "$good" = 200 ] && [ "$bad" = 401 ] && return 0
+  echo "PowerDNS at $1: its key gave $good (want 200), another key $bad (want 401)" >&2
+  return 1
+}
+
+# mail_probe <host:port of SMTP> <user> <password file> <API URL> <scratch folder>: the catcher
+# takes a message sent with the login, refuses one sent without a login and one with another
+# password, and its API then lists exactly the one it took. Exit 1 naming what failed otherwise.
+mail_probe() {
+  local smtp=$1 user=$2 pass n
+  pass=$(cat "$3")
+  printf 'Subject: handover probe\r\n\r\nthe parent mail catcher takes mail with its login\r\n' > "$5/probe.eml"
+  curl -sS --url "smtp://$smtp" --mail-from probe@parent.test --mail-rcpt owner@child.test --user "$user:$pass" -T "$5/probe.eml" \
+    || { echo "the mail catcher at $smtp refused a message sent with its login" >&2; return 1; }
+  if curl -sS --url "smtp://$smtp" --mail-from probe@parent.test --mail-rcpt owner@child.test -T "$5/probe.eml" 2> /dev/null; then
+    echo "the mail catcher at $smtp took a message sent without a login" >&2; return 1
+  fi
+  if curl -sS --url "smtp://$smtp" --mail-from probe@parent.test --mail-rcpt owner@child.test --user "$user:not-$pass" -T "$5/probe.eml" 2> /dev/null; then
+    echo "the mail catcher at $smtp took a message sent with another password" >&2; return 1
+  fi
+  n=$(curl -sS "$4/api/v1/messages" | jq -r '.total') || n=none
+  [ "$n" = 1 ] && return 0
+  echo "the mail catcher's API at $4 lists $n messages, want 1 (the one sent with the login)" >&2
+  return 1
 }
 
 # jq_of <YAML file> <jq expression>: the expression on the file, as compact JSON. A key is read as
@@ -438,20 +589,103 @@ cmd_parent() {
     fi
     log "signed: $ref"
   done
+  cmd_services
   printf 'PARENT_IP=%s\nVERSION=%s\nBOM_DIGEST=%s\nKIT_DIGEST=%s\nCOPIED=%s\n' "$ip" "$VERSION" "$bom" "$kit" "$(grep -c . "$DIR/copies.txt")" > "$DIR/parent.env"
+  cat "$DIR/services.env" >> "$DIR/parent.env"
   log "parent: done; $(grep -c . "$DIR/copies.txt") artifacts, catalyst-bom $bom, catalyst-kit $kit"
+}
+
+# bridge_ip <container>: its address on the default bridge (the Docker of the runner no longer fills
+# the deprecated .NetworkSettings.IPAddress).
+bridge_ip() { docker inspect -f '{{with index .NetworkSettings.Networks "bridge"}}{{.IPAddress}}{{end}}' "$1"; }
+
+# hosts_add <address> <name>: this host resolves the name to the address, through one line of
+# /etc/hosts marked HOSTS_MARK (written with sudo -n).
+hosts_add() {
+  [ "$(getent hosts "$2" | awk '{print $1}')" = "$1" ] && return 0
+  if ! sudo -n sed -i "/ $2 $HOSTS_MARK\$/d" /etc/hosts || ! echo "$1 $2 $HOSTS_MARK" | sudo -n tee -a /etc/hosts > /dev/null; then
+    die "this host must resolve $2 to $1: add the line '$1 $2' to /etc/hosts"
+  fi
+  [ "$(getent hosts "$2" | awk '{print $1}')" = "$1" ] || die "this host does not resolve $2 to $1 after the line of /etc/hosts"
+}
+
+# answers <seconds> <command>...: the command exits 0 within that many seconds (tried every 2).
+answers() {
+  local limit=$1 t0
+  shift
+  t0=$(date +%s)
+  until "$@" > /dev/null 2>&1; do
+    [ $(( $(date +%s) - t0 )) -lt "$limit" ] || return 1
+    sleep 2
+  done
+}
+
+# services: the parent's API, PowerDNS, the mail catcher and the S3 store, each probed (cmd_parent).
+cmd_services() {
+  local u g c cn host key ip
+  log "the parent's API ($API_HOST), PowerDNS ($PDNS_HOST), mail catcher ($MAIL_HOST) and S3 store ($S3_HOST)"
+  ( cd "$ROOT/tools/guards" && CGO_ENABLED=0 go build -o "$DIR/bin/handover-stub" ./cmd/handover-stub ) || die "handover-stub did not build"
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$API_HOST" \
+    -keyout "$DIR/certs/api.key" -out "$DIR/keys/api.csr" 2> /dev/null || die "the API's key could not be made"
+  printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$API_HOST" > "$DIR/keys/api.ext"
+  openssl x509 -req -in "$DIR/keys/api.csr" -CA "$DIR/certs/ca.pem" -CAkey "$DIR/keys/ca.key" -CAcreateserial \
+    -days 2 -extfile "$DIR/keys/api.ext" -out "$DIR/certs/api.pem" 2> /dev/null || die "the API's certificate could not be signed"
+  for c in pdns-api-key mail-password s3-secret; do
+    openssl rand -hex 24 > "$DIR/keys/$c" || die "the credential $c could not be made"
+  done
+  printf '{"identities":[{"name":"%s","credentials":[{"accessKey":"%s","secretKey":"%s"}],"actions":["Admin","Read","Write","List","Tagging"]}]}\n' \
+    "$S3_ACCESS" "$S3_ACCESS" "$(cat "$DIR/keys/s3-secret")" > "$DIR/keys/s3.json"
+  mkdir -p "$DIR/stores"
+  u=$(id -u) g=$(id -g)
+  # The API runs as this user, so the store folder stays this user's.
+  docker run -d --name "$API" --user "$u:$g" -v "$DIR/bin:/stub:ro" -v "$DIR/certs:/certs:ro" -v "$DIR/stores:/stores" \
+    --entrypoint /stub/handover-stub "$REGISTRY_IMAGE" serve -store /stores -addr :443 -base "$API_BASE" \
+    -cert /certs/api.pem -key /certs/api.key > /dev/null || die "the parent's API did not start"
+  docker run -d --name "$PDNS" "$PDNS_IMAGE" --api=yes --api-key="$(cat "$DIR/keys/pdns-api-key")" --webserver=yes \
+    --webserver-address=0.0.0.0 --webserver-allow-from=0.0.0.0/0 > /dev/null || die "PowerDNS did not start"
+  docker run -d --name "$MAIL" -e MP_SMTP_AUTH="$MAIL_USER:$(cat "$DIR/keys/mail-password")" -e MP_SMTP_AUTH_ALLOW_INSECURE=true \
+    "$MAIL_IMAGE" > /dev/null || die "the mail catcher did not start"
+  docker run -d --name "$S3" -v "$DIR/keys/s3.json:/etc/s3.json:ro" "$S3_IMAGE" \
+    server -dir=/data -s3 -s3.port=8333 -s3.config=/etc/s3.json > /dev/null || die "the S3 store did not start"
+  : > "$DIR/services.env"
+  for c in "$API:$API_HOST:API_IP" "$PDNS:$PDNS_HOST:PDNS_IP" "$MAIL:$MAIL_HOST:MAIL_IP" "$S3:$S3_HOST:S3_IP"; do
+    IFS=: read -r cn host key <<< "$c"
+    ip=$(bridge_ip "$cn")
+    [ -n "$ip" ] || die "$cn has no address on the default bridge"
+    hosts_add "$ip" "$host"
+    echo "$key=$ip" >> "$DIR/services.env"
+  done
+  printf 'API_URL=https://%s%s\nPDNS_API_URL=http://%s:8081\nMAIL_SMTP=%s:1025\nMAIL_API_URL=http://%s:8025\nS3_URL=http://%s:8333\nS3_BUCKET=%s\n' \
+    "$API_HOST" "$API_BASE" "$PDNS_HOST" "$MAIL_HOST" "$MAIL_HOST" "$S3_HOST" "$S3_BUCKET" >> "$DIR/services.env"
+  answers "$SERVICE_LIMIT" curl -fsS -o /dev/null -H "X-API-Key: $(cat "$DIR/keys/pdns-api-key")" \
+    "http://$PDNS_HOST:8081/api/v1/servers/localhost" || { docker logs "$PDNS" 2>&1 | tail -n 20; die "PowerDNS does not answer"; }
+  pdns_probe "http://$PDNS_HOST:8081" "$DIR/keys/pdns-api-key" || die "PowerDNS does not refuse what it must"
+  answers "$SERVICE_LIMIT" curl -fsS -o /dev/null "http://$MAIL_HOST:8025/api/v1/messages" || { docker logs "$MAIL" 2>&1 | tail -n 20; die "the mail catcher does not answer"; }
+  mail_probe "$MAIL_HOST:1025" "$MAIL_USER" "$DIR/keys/mail-password" "http://$MAIL_HOST:8025" "$DIR/keys" || die "the mail catcher does not refuse what it must"
+  answers "$SERVICE_LIMIT" curl -sS -o /dev/null "http://$S3_HOST:8333/" || { docker logs "$S3" 2>&1 | tail -n 20; die "the S3 store does not answer"; }
+  "$DIR/bin/handover-stub" s3-probe -url "http://$S3_HOST:8333" -access "$S3_ACCESS" -secret-file "$DIR/keys/s3-secret" -bucket "$S3_BUCKET" \
+    || die "the S3 store does not refuse what it must"
+  # No deployment is in the store yet: the custody route refuses without the owner session.
+  answers "$SERVICE_LIMIT" bash -c "[ \"\$(curl -sS -o /dev/null -w '%{http_code}' --cacert '$DIR/certs/ca.pem' 'https://$API_HOST$API_BASE/api/v1/deployments/none/custody')\" = 401 ]" \
+    || { docker logs "$API" 2>&1 | tail -n 20; die "the parent's API does not answer 401 at https://$API_HOST$API_BASE with the fixture CA"; }
+  log "services: the parent's API, PowerDNS, the mail catcher and the S3 store take their credential and refuse another"
 }
 
 # attach <network> <machine>...: called by scripts/local-pack.sh up right after the apply.
 cmd_attach() {
-  local net=${1:-} m ip
+  local net=${1:-} m ip c host
   if [ -z "$net" ] || [ $# -lt 2 ]; then usage; fi
   shift
-  if ! docker inspect -f '{{json .NetworkSettings.Networks}}' "$PARENT" | jq -e --arg n "$net" 'has($n)' > /dev/null; then
-    docker network connect --alias "$PARENT_HOST" "$net" "$PARENT" || die "the registry could not join the network $net"
-  fi
-  ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$PARENT")
-  [ -n "$ip" ] || die "the registry has no address on the network $net"
+  : > "$DIR/parent-pack-hosts"
+  while read -r c host; do
+    if ! docker inspect -f '{{json .NetworkSettings.Networks}}' "$c" | jq -e --arg n "$net" 'has($n)' > /dev/null; then
+      docker network connect --alias "$host" "$net" "$c" || die "$c could not join the network $net"
+    fi
+    ip=$(docker inspect -f "{{(index .NetworkSettings.Networks \"$net\").IPAddress}}" "$c")
+    [ -n "$ip" ] || die "$c has no address on the network $net"
+    echo "$ip $host" >> "$DIR/parent-pack-hosts"
+  done < <(services)
+  ip=$(awk -v h="$PARENT_HOST" '$2 == h {print $1}' "$DIR/parent-pack-hosts")
   echo "$ip" > "$DIR/parent-pack-ip"
   for m in "$@"; do
     docker exec "$m" mkdir -p "$(dirname "$PARENT_CA_ON_MACHINE")" || die "the folder of the fixture CA could not be made on $m"
@@ -462,11 +696,11 @@ cmd_attach() {
     docker exec "$m" sh -c "$HOSTS_ADD" attach "$ip $PARENT_HOST" /etc/hosts \
       || die "the line of $PARENT_HOST could not be put in /etc/hosts of $m"
   done
-  log "attach: $PARENT is $PARENT_HOST at $ip on $net; the fixture CA and the line of $PARENT_HOST in /etc/hosts are on $*"
+  log "attach: on $net, $(tr '\n' ';' < "$DIR/parent-pack-hosts"); the fixture CA and the line of $PARENT_HOST in /etc/hosts are on $*"
 }
 
 cmd_bootstrap() {
-  local d="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}" branch commit code kc t0 last=0 all
+  local d="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}" branch commit code kc t0 last=0 all hosts
   [ -f "$DIR/parent.env" ] || die "no $DIR/parent.env: run parent first"
   commit="${COMMIT:-$(git -C "$ROOT" rev-parse HEAD)}"
   branch="${BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)}"
@@ -487,13 +721,14 @@ cmd_bootstrap() {
       | suspended_here "$DIR/kit-suspends.txt" > "$DIR/$code-kit-suspends.txt" \
       || die "$code: the ConfigMap flux-system/sovereign-variables cannot be read"
     log "$code: the kit suspends here: $(tr '\n' ' ' < "$DIR/$code-kit-suspends.txt")"
-    coredns_entry "$(cat "$DIR/parent-pack-ip")" \
+    read -r -a hosts <<< "$(tr '\n' ' ' < "$DIR/parent-pack-hosts")"
+    coredns_entry "${hosts[@]}" \
       | kubectl --kubeconfig "$kc" apply --server-side --field-manager="$FIELD_MANAGER" -f - > /dev/null \
       || die "$code: the ConfigMap kube-system/coredns-custom was not applied"
     kubectl --kubeconfig "$kc" -n kube-system patch deploy coredns --field-manager="$FIELD_MANAGER" \
       -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":{\"catalyst.openova.io/restartedAt\":\"$(date -u +%FT%TZ)\",\"catalyst.openova.io/restartedBy\":\"$FIELD_MANAGER\"}}}}}" > /dev/null \
       || die "$code: CoreDNS was not restarted"
-    log "$code: CoreDNS resolves $PARENT_HOST"
+    log "$code: CoreDNS resolves every name of the parent: $(awk '{print $2}' "$DIR/parent-pack-hosts" | tr '\n' ' ')"
   done
   log "wait for every HelmRelease of the reduced kit ($(grep -c . "$DIR/kit-releases.txt")) in both regions"
   t0=$(date +%s)
@@ -519,10 +754,105 @@ cmd_bootstrap() {
   log "bootstrap: every HelmRelease of the reduced kit is Ready (or suspended by the kit) in $REGION_A and $REGION_B after $(( $(date +%s) - t0 ))s more"
 }
 
+# console <method> <path> <out file>: one call of the console API of the pack with the owner session
+# of up's env file; prints the HTTP status ("none" when no answer came).
+console() {
+  local c
+  c=$(curl -sS -X "$1" -o "$3" -w '%{http_code}' --max-time 60 --cookie "catalyst_session=$(cat "$SESSION_TOKEN_FILE")" \
+    "$CONSOLE_URL$2" 2> "$3.err") || c=none
+  echo "$c"
+}
+
+cmd_handover() {
+  local d="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}" code t0 last=0 v fqdn
+  [ -f "$DIR/parent.env" ] || die "no $DIR/parent.env: run parent first"
+  [ -f "$d/env" ] || die "no $d/env: run bootstrap first"
+  # shellcheck disable=SC1091
+  . "$d/env"
+  log "the console answers with the owner session in both regions (scripts/local-pack.sh discovery)"
+  if ! bash "$PACK" discovery > "$DIR/handover-discovery.txt" 2>&1; then
+    tail -n 40 "$DIR/handover-discovery.txt"
+    die "the console of the pack does not answer: the flip cannot be started"
+  fi
+  fqdn=$(kubectl --kubeconfig "$d/$REGION_A.kubeconfig" --request-timeout=30s -n flux-system get configmap sovereign-variables \
+    -o jsonpath='{.data.SOVEREIGN_FQDN}') || die "$REGION_A: the ConfigMap flux-system/sovereign-variables cannot be read"
+  [ -n "$fqdn" ] || die "$REGION_A: the ConfigMap flux-system/sovereign-variables has no SOVEREIGN_FQDN"
+  log "the parent's API holds the child $DEPLOYMENT_ID ($fqdn), handed over"
+  rm -f "$DIR/keys/release-token" "$DIR/keys/owner-session"
+  "$DIR/bin/handover-stub" seed -store "$DIR/stores" -id "$DEPLOYMENT_ID" -fqdn "$fqdn" -state handed-over -regions 2 \
+    -token-out "$DIR/keys/release-token" -session-out "$DIR/keys/owner-session" || die "the parent's API could not be given the child"
+  "$DIR/bin/handover-stub" api-probe -url "https://$API_HOST$API_BASE" -ca "$DIR/certs/ca.pem" -id "$DEPLOYMENT_ID" \
+    -session-file "$DIR/keys/owner-session" -token-file "$DIR/keys/release-token" || die "the parent's API does not refuse what it must"
+  log "start the flip: POST $CONSOLE_URL/api/v1/sovereign/cutover/start"
+  code=$(console POST /api/v1/sovereign/cutover/start "$DIR/cutover-start.json")
+  if [ "$code" != 200 ]; then
+    cat "$DIR/cutover-start.json" "$DIR/cutover-start.json.err" 2> /dev/null
+    die "the start route answered $code, not 200"
+  fi
+  t0=$(date +%s)
+  while :; do
+    code=$(console GET /api/v1/sovereign/cutover/status "$DIR/cutover-status.json")
+    if [ "$code" = 200 ]; then
+      if handover_judge "$REGION_A" "$ROOT/$HERE/fixtures/handover-steps.txt" "$(date +%s)" < "$DIR/cutover-status.json" > "$DIR/handover-steps.txt"; then v=0; else v=$?; fi
+    else
+      v=3
+      log "the status route answered $code"
+      # No answer: catalyst-api may have been replaced during the flip and the console's port
+      # forward ended with its pod; discovery starts the forward again, as before the start.
+      if [ "$code" = none ] && ! bash "$PACK" discovery > "$DIR/handover-discovery.txt" 2>&1; then
+        log "discovery after no answer: $(tail -n 1 "$DIR/handover-discovery.txt")"
+      fi
+    fi
+    case "$v" in
+      0) cat "$DIR/handover-steps.txt"; log "handover: the flip completed in $REGION_A after $(( $(date +%s) - t0 ))s"; return 0 ;;
+      1) cat "$DIR/handover-steps.txt"
+         die "the flip failed at $(jq -r '.failedStep // "?"' "$DIR/cutover-status.json"): $(jq -r '.lastError // ""' "$DIR/cutover-status.json" | head -c 400)" ;;
+      2) cat "$DIR/cutover-status.json"; die "the status route answered something that is not a status" ;;
+    esac
+    if [ $(( $(date +%s) - t0 )) -ge "$HANDOVER_LIMIT" ]; then
+      cat "$DIR/handover-steps.txt" 2> /dev/null
+      die "the flip did not end within ${HANDOVER_LIMIT}s"
+    fi
+    if [ $(( $(date +%s) - last )) -ge 120 ]; then
+      log "the flip: $(tr '\n' ';' < "$DIR/handover-steps.txt" 2> /dev/null)"
+      last=$(date +%s)
+    fi
+    sleep 15
+  done
+}
+
+cmd_assert() {
+  local d="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}" bin rc
+  [ -f "$d/env" ] || die "no $d/env: run bootstrap first"
+  # shellcheck disable=SC1091
+  . "$d/env"
+  bin="$d/bin/sovereign-acceptance"
+  [ -x "$bin" ] || die "no $bin: run bootstrap first (scripts/local-pack.sh up builds the suite)"
+  python3 "$ROOT/scripts/acceptance-gate.py" export > "$DIR/gates.json" || die "the gate manifest could not be exported"
+  assert_manifest < "$DIR/gates.json" > "$DIR/assert-gates.json" || die "the gate manifest has no list of checks"
+  assert_plan < "$DIR/gates.json" > "$DIR/assert-plan.txt" || die "the gate manifest has no list of checks"
+  log "the lifecycle checks that list local: $(tr '\n' ';' < "$DIR/assert-plan.txt")"
+  if ! bash "$PACK" discovery > "$DIR/assert-discovery.txt" 2>&1; then
+    tail -n 40 "$DIR/assert-discovery.txt"
+    die "the console of the pack does not answer: the checks cannot run"
+  fi
+  if CATALYST_SESSION="$(cat "$SESSION_TOKEN_FILE")" SUITE_GIT_SHA="$(git -C "$ROOT" rev-parse HEAD)" "$bin" run --env local-pack \
+      --run-in local --journeys '' --manifest "$DIR/assert-gates.json" --repo-root "$ROOT" --capabilities multi-region \
+      --console "$CONSOLE_URL" --deployment "$DEPLOYMENT_ID" --kubeconfig-a "$d/$REGION_A.kubeconfig" \
+      --kubeconfig-b "$d/$REGION_B.kubeconfig" > "$DIR/assert.txt" 2>&1; then rc=0; else rc=$?; fi
+  cat "$DIR/assert.txt"
+  sed 's/^/assert: /' "$DIR/assert-plan.txt"
+  [ "$rc" = 0 ] || die "the suite exited $rc: a discovery step or a required lifecycle check did not pass"
+  log "assert: the lifecycle checks that list local ran on the pack; every required one passed"
+}
+
 cmd_down() {
-  if docker inspect "$PARENT" > /dev/null 2>&1; then docker rm -f "$PARENT" > /dev/null || log "the container $PARENT was not removed"; fi
+  local c
+  for c in "$PARENT" "$API" "$PDNS" "$MAIL" "$S3"; do
+    if docker inspect "$c" > /dev/null 2>&1; then docker rm -f -v "$c" > /dev/null || log "the container $c was not removed"; fi
+  done
   if docker volume inspect "$PARENT_VOLUME" > /dev/null 2>&1; then docker volume rm "$PARENT_VOLUME" > /dev/null || log "the volume $PARENT_VOLUME was not removed"; fi
-  if grep -q " $HOSTS_MARK\$" /etc/hosts 2> /dev/null; then sudo -n sed -i "/ $HOSTS_MARK\$/d" /etc/hosts || log "the line of $PARENT_HOST stays in /etc/hosts"; fi
+  if grep -q " $HOSTS_MARK\$" /etc/hosts 2> /dev/null; then sudo -n sed -i "/ $HOSTS_MARK\$/d" /etc/hosts || log "the lines of the parent stay in /etc/hosts"; fi
   bash "$PACK" down
 }
 
@@ -725,10 +1055,30 @@ self_test() {
     done < "$ROOT/$HERE/fixtures/extra-images.txt"
     [ "$m" -gt 0 ]; }
   expect 0 "extra-images.txt: it names images, each with a path in the parent" extra_paths
-  coredns_entry 10.0.0.5 > "$t/coredns.yaml" || true
-  same "coredns_entry: one server block of the zone parent.test answers the parent's name" "parent.test:53|10.0.0.5 registry.parent.test" \
-    bash -c "yq '.data[\"$COREDNS_KEY\"]' '$t/coredns.yaml' | awk 'NR == 1 {printf \"%s|\", \$1} \$2 == \"$PARENT_HOST\" {print \$1, \$2}'"
-  expect 1 "coredns_entry: an address that is not IPv4 is refused" coredns_entry "10.0.0.5; evil"
+  coredns_entry 10.0.0.5 "$PARENT_HOST" 10.0.0.6 console.parent.test > "$t/coredns.yaml" || true
+  same "coredns_entry: one server block of the zone parent.test answers each name of the parent with its address" \
+    "parent.test:53|10.0.0.5 registry.parent.test|10.0.0.6 console.parent.test" \
+    bash -c "yq '.data[\"$COREDNS_KEY\"]' '$t/coredns.yaml' | awk 'NR == 1 {printf \"%s\", \$1} \$2 ~ /parent.test\$/ {printf \"|%s %s\", \$1, \$2} END {print \"\"}'"
+  expect 1 "coredns_entry: an address that is not IPv4 is refused" coredns_entry "10.0.0.5; evil" "$PARENT_HOST"
+  expect 1 "coredns_entry: a name outside the zone parent.test is refused" coredns_entry 10.0.0.5 registry.example.test
+  expect 1 "coredns_entry: an address without its name is refused" coredns_entry 10.0.0.5
+  same "services: the registry, then the parent's API, PowerDNS, mail catcher and S3 store, each under a name of the zone" \
+    "registry.parent.test console.parent.test pdns.parent.test mail.parent.test s3.parent.test" bash -c "$(declare -f services); PARENT=$PARENT PARENT_HOST=$PARENT_HOST API=$API API_HOST=$API_HOST PDNS=$PDNS PDNS_HOST=$PDNS_HOST MAIL=$MAIL MAIL_HOST=$MAIL_HOST S3=$S3 S3_HOST=$S3_HOST services | awk '{print \$2}' | tr '\n' ' ' | sed 's/ \$//'"
+  # pdns_probe and mail_probe on stand-ins of curl. with_curl <stand-in> <command>...: the command
+  # with curl answered by the stand-in. yes_curl answers yes to anything; pdns_curl takes only the
+  # key k1; mail_curl takes mail only with the login u:p1; anypass_curl takes mail with any login.
+  with_curl() { local f=$1; shift; ( curl() { "$f" "$@"; }; "$@" ); }
+  yes_curl() { case "$*" in *api/v1/messages*) printf '{"total":1}' ;; *http_code*) printf 200 ;; esac; }
+  pdns_curl() { case "$*" in *"X-API-Key: k1 "*) printf 200 ;; *) printf 401 ;; esac; }
+  mail_curl() { case "$*" in *api/v1/messages*) printf '{"total":1}' ;; *"--user u:p1 "*) return 0 ;; *) return 67 ;; esac; }
+  anypass_curl() { case "$*" in *api/v1/messages*) printf '{"total":1}' ;; *"--user u:"*) return 0 ;; *) return 67 ;; esac; }
+  printf 'k1' > "$t/pdns-key"
+  printf 'p1' > "$t/mail-pass"
+  expect 0 "pdns_probe: a PowerDNS that takes its key and refuses another passes" with_curl pdns_curl pdns_probe http://pdns.parent.test:8081 "$t/pdns-key"
+  expect 1 "pdns_probe: a PowerDNS that answers yes to any key stops the run" with_curl yes_curl pdns_probe http://pdns.parent.test:8081 "$t/pdns-key"
+  expect 0 "mail_probe: a mail catcher that takes mail only with its login passes" with_curl mail_curl mail_probe mail.parent.test:1025 u "$t/mail-pass" http://mail.parent.test:8025 "$t"
+  expect 1 "mail_probe: a mail catcher that takes mail without a login stops the run" with_curl yes_curl mail_probe mail.parent.test:1025 u "$t/mail-pass" http://mail.parent.test:8025 "$t"
+  expect 1 "mail_probe: a mail catcher that takes mail with another password stops the run" with_curl anypass_curl mail_probe mail.parent.test:1025 u "$t/mail-pass" http://mail.parent.test:8025 "$t"
   kit_releases "$ROOT/$KIT" > "$t/rels" || true
   expect 0 "kit_releases: the reduced kit's HelmReleases include the cutover and the console" bash -c \
     "grep -q -x flux-system/bp-self-sovereign-cutover '$t/rels' && grep -q -x flux-system/bp-catalyst-platform '$t/rels' && grep -q -x flux-system/local-path '$t/rels'"
@@ -742,6 +1092,69 @@ self_test() {
   hosts_whole() { sh -c "$HOSTS_ADD" t "10.0.0.5 $PARENT_HOST" "$t/hosts-longer" && [ "$(grep -c -x -F "10.0.0.5 $PARENT_HOST" "$t/hosts-longer")" = 1 ]; }
   expect 0 "HOSTS_ADD: a longer line that starts with it is not it (compared whole)" hosts_whole
 
+  # The flip (SOV-212). st <cutoverComplete> <result of step b> <autoRetryHalted> <autoRetryStep>
+  # <finishedAt of b>: a status answer of two steps, a (success, 30 seconds) and b.
+  st() { printf '{"cutoverComplete":%s,"failedStep":"%s","steps":[{"name":"a","result":"success","startedAt":"2026-12-04T10:00:00Z","finishedAt":"2026-12-04T10:00:30Z"},{"name":"b","result":"%s","startedAt":"2026-12-04T10:01:00Z","finishedAt":"%s"}],"raw":{"autoRetryHalted":"%s","autoRetryStep":"%s"}}' \
+    "$1" "$([ "$2" = failed ] && echo b)" "$2" "$5" "$3" "$4"; }
+  printf 'a\nb\n' > "$t/steps-ab"
+  now=$(date -u -d 2026-12-04T10:20:00Z +%s)
+  # Every combination of: the result of b (success, running, failed), cutoverComplete (true, false),
+  # autoRetryHalted (true, empty), autoRetryStep (b, empty, another step) and the age of b's end
+  # (recent: 5 minutes, under FAIL_GRACE; old: 15 minutes). One row per result and flag; its 12
+  # cells are the exit codes for halted/retry/age in the order tbr tbo t-r t-o tar tao -br -bo --r --o -ar -ao.
+  # 0 completed, 1 failed for good, 3 goes on.
+  judge_table='success true  000000000000
+success false 333333333333
+running true  333333333333
+running false 333333333333
+failed  true  111111333131
+failed  false 111111333131'
+  bad_cells=""
+  while read -r res comp cells; do
+    i=0
+    for h in true ""; do for r in b "" a; do for age in 2026-12-04T10:15:00Z 2026-12-04T10:05:00Z; do
+      want=${cells:$i:1}; i=$((i + 1))
+      st "$comp" "$res" "$h" "$r" "$age" > "$t/st.json"
+      if handover_judge R "$t/steps-ab" "$now" < "$t/st.json" > /dev/null 2>&1; then got=0; else got=$?; fi
+      [ "$got" = "$want" ] || bad_cells+="$res/$comp/halted=${h:--}/retry=${r:--}/end=$age: $got want $want; "
+    done; done; done
+  done <<< "$judge_table"
+  same "handover_judge: every combination of result, cutoverComplete, halted, retry step and age of the failure (72 cells) gives its exit code" "" printf '%s' "$bad_cells"
+  printf 'a\nownership-pivot\n# a comment\nb\n' > "$t/steps-target"
+  st false failed "" "" 2026-12-04T10:15:00Z > "$t/st.json"
+  same "handover_judge: one line per step with its result and seconds, and each step of the file the chain lacks as absent" \
+    "R a success 30|R b failed 840|R ownership-pivot absent -" bash -c "$(declare -f handover_judge); FAIL_GRACE=$FAIL_GRACE handover_judge R '$t/steps-target' $now < '$t/st.json' | tr '\n' '|' | sed 's/|\$//'"
+  printf '{"cutoverComplete":false,"steps":[{"name":"a","result":""}]}' > "$t/st-pending.json"
+  # judge_lines <arguments of handover_judge>: its lines, whatever its exit code.
+  judge_lines() { handover_judge "$@" || true; }
+  same "handover_judge: a step with no result yet is pending, with no seconds" "R a pending -" judge_lines R /dev/null "$now" < "$t/st-pending.json"
+  printf '{"cutoverComplete":true,"steps":[]}' > "$t/st-empty.json"
+  expect 3 "handover_judge: cutoverComplete with no step is not a completed flip" handover_judge R /dev/null "$now" < "$t/st-empty.json"
+  expect 2 "handover_judge: input that is not a status answer is an error" handover_judge R /dev/null "$now" < "$t/hr-junk.json"
+  printf '{"error":"cutover-unconfigured"}' > "$t/st-err.json"
+  expect 2 "handover_judge: an error answer is not a status answer" handover_judge R /dev/null "$now" < "$t/st-err.json"
+  same "handover-steps.txt: the six steps of the flip" "harbor-prewarm ownership-pivot upstream-flip registry-pivot parent-release egress-block-test" \
+    bash -c "grep -v -e '^#' -e '^\$' '$ROOT/$HERE/fixtures/handover-steps.txt' | tr '\n' ' ' | sed 's/ \$//'"
+  same "variables.env: nothing but the start route starts the flip (HANDOVER_AUTO false), and its hold is 30 seconds" \
+    "HANDOVER_AUTO=false HANDOVER_HOLD_SECONDS=30" bash -c "grep -e '^HANDOVER_AUTO=' -e '^HANDOVER_HOLD_SECONDS=' '$ROOT/$HERE/fixtures/variables.env' | tr '\n' ' ' | sed 's/ \$//'"
+
+  # The lifecycle checks (SOV-212). gate <id> <owner> <state> <runs_in> <implementation>: one check.
+  gate() { printf '{"id":"%s","owner":"%s","state":"%s","runs_in":%s,"implementation":"%s"}' "$@"; }
+  printf '{"schema":"s","checks":[%s,%s,%s,%s,%s,%s,%s,%s]}' \
+    "$(gate SOV-G01 SOV expected-fail '["local","cloud"]' tests/acceptance/sovereign/internal/suite/check_born_local.go)" \
+    "$(gate SOV-G02 SOV expected-fail '["cloud"]' tests/acceptance/sovereign/internal/suite/x.go)" \
+    "$(gate SOV-G03 SOV not-built '["local","cloud"]' '')" \
+    "$(gate SOV-G09 SOV expected-fail '["local"]' scripts/restore-drill.sh)" \
+    "$(gate SOV-G17 SOV required '["local"]' tests/acceptance/sovereign/internal/suite/y.go)" \
+    "$(gate FND-G01 FND required '["local"]' tests/acceptance/sovereign/internal/suite/z.go)" \
+    "$(gate SOV-G21 SOV not-built '["local"]' tests/acceptance/sovereign/internal/suite/w.go)" \
+    "$(gate SOV-G20 SOV expected-fail '["local"]' tests/acceptance/sovereign/README.md)" > "$t/gates.json"
+  same "assert_plan: a lifecycle check that lists local runs when expected-fail or required and a Go file of the suite, else is not-built; others are left out" \
+    "run SOV-G01 expected-fail|not-built SOV-G03|not-built SOV-G09|run SOV-G17 required|not-built SOV-G21|not-built SOV-G20" oneline assert_plan < "$t/gates.json"
+  same "assert_manifest: the manifest the suite gets holds the checks of the area SOV only" "SOV-G01 SOV-G02 SOV-G03 SOV-G09 SOV-G17 SOV-G21 SOV-G20" \
+    bash -c "$(declare -f assert_manifest); assert_manifest < '$t/gates.json' | jq -r '[.checks[].id] | join(\" \")'"
+  expect 5 "assert_manifest: input that is not a gate manifest is an error" assert_manifest < "$t/hr-empty.json"
+
   echo "self-test: $n cases, $fail failed"
   [ "$fail" = 0 ]
 }
@@ -749,6 +1162,8 @@ self_test() {
 case "${1:-}" in
   parent) cmd_parent ;;
   bootstrap) cmd_bootstrap ;;
+  handover) cmd_handover ;;
+  assert) cmd_assert ;;
   attach) shift; cmd_attach "$@" ;;
   copy) shift; [ $# = 4 ] || usage; cmd_copy "$@" ;;
   down) cmd_down ;;
