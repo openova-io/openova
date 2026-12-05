@@ -21,7 +21,12 @@ prometheus/catalyst-api); the model gateway of namespace model-gateway (the
 signer key set, jwksURL of slot 81); the pods of the Organizations, by their
 namespace label openova.io/tier and of either region, to catalyst-api and
 the tool server (agentPlaneServices of the Organization controller). On 8082
-the continuum controller of the peer region (PEER_URL_TEMPLATE). The kubelet
+the continuum controller of the peer region (PEER_URL_TEMPLATE). On 8443, to
+the WebSocket proxy's pods alone (the list pods, by their label
+app.kubernetes.io/instance k8s-ws-proxy), its access leg, the session pods of
+the access plane, of namespace guacamole by their label
+access.openova.io/session: guacd of a session of kind pod dials it
+(core/controllers/access/internal/kinds/pod.go lines 57 and 61). The kubelet
 probes 8080 and 8081.
 Out: Gitea of namespace gitea on 3000, of either region (CATALYST_GITEA_URL,
 CATALYST_GITOPS_REPO_URL, the controllers' giteaURL, the catalogue, the
@@ -121,5 +126,10 @@ egress:
   - toCIDR: {{ toJson . }}
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
+pods:
+  - matchLabels: {app.kubernetes.io/instance: k8s-ws-proxy}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, access.openova.io/session: "true"}}]
+        toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}
