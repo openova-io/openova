@@ -485,7 +485,7 @@ Field 12 equals the `precondition` of the package in the plan file, field 14 its
 7. It waits with `python3 scripts/plan.py checks --pr <pr> --wait`. A pending check is not green. When every check has finished green it says so on the pull request, reports, and stops.
 8. The architect reviews the pull request, merges it as one squash commit, closes the Issue and starts the next session.
 
-The checks `work-package / scope`, `work-package / precondition` and `work-package / acceptance` (workflow `work-package.yaml`) judge every work package by its entry in the plan file on `main`. Evidence is a CI record or a gate record. Output in a terminal is not evidence. Each acceptance command runs in its own fresh checkout of the commit under test and never sees what an earlier one wrote: a command builds what it needs itself (a chart's dependencies, `node_modules`, a build output).
+The checks `work-package / scope`, `work-package / precondition` and `work-package / acceptance` (workflow `work-package.yaml`) judge every work package by its entry in the plan file on `main`. Evidence is a CI record or a gate record. Output in a terminal is not evidence. Each acceptance command runs in its own fresh checkout of the commit under test (in step 5, before the commit: HEAD with the uncommitted work, tracked or untracked, without the files Git ignores) and never sees what an earlier one wrote: a command builds what it needs itself (a chart's dependencies, `node_modules`, a build output).
 
 ### 11.4 Lanes, limits and locks
 

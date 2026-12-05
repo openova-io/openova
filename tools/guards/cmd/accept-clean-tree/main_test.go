@@ -1,7 +1,8 @@
 // Package main holds the tests of scripts/accept-clean-tree.sh, through which
 // scripts/plan.py accept runs every acceptance command of a work package: each
-// command runs from the same state, its own fresh git worktree of the commit
-// under test, and the checkout that accept is run in is never written.
+// command runs from the same state, its own fresh git worktree of the work
+// under test (HEAD with the uncommitted changes of the checkout, without the
+// files Git ignores), and the checkout that accept is run in is never written.
 //
 // There is no command in this folder: the script is the tool and these tests
 // are its self-test. They are Go so that the Python does not grow
@@ -31,7 +32,8 @@ import (
 // box is a scratch repository with a bare origin, the plan file plan.py reads
 // and a .gitignore that ignores *.lock, committed and pushed; then an
 // uncommitted change and an untracked file, the work of the person who runs
-// accept. tmp is the TMPDIR of every run, log a file outside every checkout
+// accept before the commit (docs/PROTOCOL.md 11.3 step 5), and an ignored
+// file. tmp is the TMPDIR of every run, log a file outside every checkout
 // where the commands write the folder they ran in.
 type box struct {
 	root, work, tmp, log, pid, head string
@@ -124,7 +126,15 @@ func newBox(t *testing.T, packages func(b box) [][]string) box {
 	b.head = b.git(t, "rev-parse", "HEAD")
 	put(t, filepath.Join(b.work, "a.txt"), "a\nchanged\n")
 	put(t, filepath.Join(b.work, "untracked.txt"), "u\n")
+	put(t, filepath.Join(b.work, "kept.lock"), "k\n")
 	return b
+}
+
+// state is what accept must not write besides the files: the index and HEAD
+// of the checkout.
+func (b box) state(t *testing.T) string {
+	t.Helper()
+	return b.git(t, "ls-files", "--stage") + "\n" + b.git(t, "status", "--porcelain") + "\n" + b.git(t, "rev-parse", "HEAD")
 }
 
 // files is every file of the checkout outside .git, with its content.
@@ -218,40 +228,63 @@ func same(t *testing.T, what string, got, want map[string]string) {
 	}
 }
 
-// A1 writes an ignored file and an untracked file; A2 fails when either is
-// there. A3 sees the commit, not the uncommitted work of the checkout. A4 reads
-// origin/main and the merge base, as the commands of a pull request do.
+// writes and unseen are A1 and A2 of TestEachCommandRunsFromTheSameState: A1
+// writes an ignored file and an untracked file; A2 fails when either is there.
+func writes(b box) string {
+	return "pwd >> '" + b.log + "' && touch x.lock new.txt && test -e x.lock && test -e new.txt"
+}
+
+func unseen(b box) string {
+	return "pwd >> '" + b.log + "' && test ! -e x.lock && test ! -e new.txt"
+}
+
+// A2 does not see what A1 wrote. A3 sees the work of the checkout, its
+// uncommitted change and its untracked file, and not its ignored file. A4
+// reads origin/main and the merge base, as the commands of a pull request do:
+// a diff against the merge base sees the work, which is not committed yet.
 func TestEachCommandRunsFromTheSameState(t *testing.T) {
 	b := newBox(t, func(b box) [][]string {
 		return [][]string{{
-			"pwd >> '" + b.log + "' && touch x.lock new.txt && test -e x.lock && test -e new.txt",
-			"pwd >> '" + b.log + "' && test ! -e x.lock && test ! -e new.txt",
-			"test \"$(cat a.txt)\" = a && test ! -e untracked.txt",
-			"test \"$(git merge-base origin/main HEAD)\" = \"$(git rev-parse origin/main)\" && git diff --quiet origin/main HEAD",
+			writes(b),
+			unseen(b),
+			"grep -qx changed a.txt && test \"$(cat untracked.txt)\" = u && test ! -e kept.lock",
+			"base=\"$(git merge-base origin/main HEAD)\" && test \"$base\" = \"$(git rev-parse origin/main)\" && " +
+				"git diff --quiet \"$base\" -- .gitignore docs && ! git diff --quiet \"$base\" -- a.txt && ! git diff --quiet \"$base\" -- untracked.txt",
 		}}
 	})
-	before := b.files(t)
+	before, state := b.files(t), b.state(t)
 	out, err := b.accept("AAA-001").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "A4 passed") {
 		t.Fatalf("accept: %v, want every command to pass:\n%s", err, out)
 	}
-	if r := b.ran(t); len(r) != 2 || r[0] == r[1] {
-		t.Errorf("A1 and A2 ran in %v, want two different folders", r)
+	// One path for the commands of one run, a fresh worktree at it each time:
+	// A2 passed, so it did not see what A1 wrote there.
+	if r := b.ran(t); len(r) != 2 || r[0] != r[1] || !strings.HasPrefix(r[0], b.tmp+string(filepath.Separator)) {
+		t.Errorf("A1 and A2 ran in %v, want one folder under %s", r, b.tmp)
 	}
 	same(t, "a run that passed", b.files(t), before)
+	if s := b.state(t); s != state {
+		t.Errorf("a run that passed changed the index or HEAD of the checkout:\n%s\nwant\n%s", s, state)
+	}
 	if l := b.left(t); len(l) > 0 {
 		t.Errorf("a run that passed left %v", l)
 	}
 }
 
-// The check of A2 can fail: in one tree it sees what A1 wrote.
+// The check of A2 can fail: run as plan.py ran them before, one after
+// another in the one tree of the checkout, A2 sees what A1 wrote. Through
+// accept both pass (TestEachCommandRunsFromTheSameState).
 func TestTheCheckCanFailInOneTree(t *testing.T) {
-	b := newBox(t, func(b box) [][]string {
-		return [][]string{{"touch x.lock new.txt && test ! -e x.lock"}, {"touch x.lock new.txt && test ! -e new.txt"}}
-	})
-	for _, id := range []string{"AAA-001", "AAA-002"} {
-		if out, err := b.accept(id).CombinedOutput(); err == nil || !strings.Contains(string(out), "A1 failed: exit code 1") {
-			t.Errorf("%s: %v, want A1 to fail with exit code 1:\n%s", id, err, out)
+	b := newBox(t, func(box) [][]string { return [][]string{{"true"}} })
+	for n, c := range []struct {
+		command string
+		pass    bool
+	}{{writes(b), true}, {unseen(b), false}} {
+		// #nosec G204 -- bash is fixed; the commands are A1 and A2 above.
+		run := exec.Command("bash", "-euo", "pipefail", "-c", c.command)
+		run.Dir, run.Env = b.work, b.env()
+		if out, err := run.CombinedOutput(); (err == nil) != c.pass {
+			t.Errorf("A%d in one tree: %v, want passed=%v:\n%s", n+1, err, c.pass, out)
 		}
 	}
 }
@@ -262,15 +295,53 @@ func TestAFailedCommandLeavesNothing(t *testing.T) {
 	b := newBox(t, func(b box) [][]string {
 		return [][]string{{"pwd >> '" + b.log + "' && touch x.lock new.txt && exit 4", "true"}}
 	})
-	before := b.files(t)
+	before, state := b.files(t), b.state(t)
 	out, err := b.accept("AAA-001").CombinedOutput()
 	if err == nil || !strings.Contains(string(out), "A1 failed: exit code 4") || strings.Contains(string(out), "A2 $") {
 		t.Fatalf("accept: %v, want A1 to fail with exit code 4 and A2 not to run:\n%s", err, out)
 	}
 	same(t, "a run that failed", b.files(t), before)
+	if s := b.state(t); s != state {
+		t.Errorf("a run that failed changed the index or HEAD of the checkout:\n%s\nwant\n%s", s, state)
+	}
 	if l := b.left(t); len(l) > 0 {
 		t.Errorf("a run that failed left %v", l)
 	}
+}
+
+// running reports whether the process pid still runs the program whose
+// arguments, each ended by a NUL as /proc/<pid>/cmdline has them, are want. A
+// pid that is gone, a zombie (its cmdline is empty) or a pid the system gave to
+// another program since is not running.
+func running(t *testing.T, pid int, want string) bool {
+	t.Helper()
+	if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+		return false
+	} else if err != nil && !errors.Is(err, syscall.EPERM) {
+		t.Fatalf("signal 0 to %d: %v", pid, err)
+	}
+	text, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return string(text) == want
+}
+
+// background is the pid the command wrote: that of the process it started in
+// the background ($!), not of its shell.
+func (b box) background(t *testing.T) int {
+	t.Helper()
+	text, err := os.ReadFile(b.pid)
+	if err != nil {
+		return 0
+	}
+	var pid int
+	if _, err := fmt.Sscan(string(text), &pid); err != nil || pid <= 1 {
+		return 0
+	}
+	return pid
 }
 
 // SIGTERM to the process group of accept, as timeout(1) and a runner that
@@ -278,7 +349,8 @@ func TestAFailedCommandLeavesNothing(t *testing.T) {
 // checkout is as it was, and no temporary checkout is left.
 func TestSigtermLeavesNothing(t *testing.T) {
 	b := newBox(t, func(b box) [][]string {
-		return [][]string{{"pwd >> '" + b.log + "' && touch x.lock new.txt && sleep 61 & echo $$ > '" + b.pid + "' && sleep 62"}}
+		// The files are written before the pid, so the stop comes after them.
+		return [][]string{{"pwd >> '" + b.log + "' && touch x.lock new.txt && { sleep 61 & } && echo $! > '" + b.pid + "' && sleep 62"}}
 	})
 	before := b.files(t)
 	c := b.accept("AAA-001")
@@ -286,17 +358,17 @@ func TestSigtermLeavesNothing(t *testing.T) {
 	if err := c.Start(); err != nil {
 		t.Fatal(err)
 	}
-	var group int
-	for i := 0; i < 300 && group == 0; i++ {
+	// The probe is first seen to find the sleep running, so its later answer
+	// "ended" is evidence and not the answer of a probe that cannot see it.
+	pid := 0
+	for i := 0; i < 300 && (pid == 0 || !running(t, pid, "sleep\x0061\x00")); i++ {
 		time.Sleep(100 * time.Millisecond)
-		if text, err := os.ReadFile(b.pid); err == nil {
-			_, _ = fmt.Sscan(string(text), &group)
-		}
+		pid = b.background(t)
 	}
-	if group == 0 {
+	if pid == 0 || !running(t, pid, "sleep\x0061\x00") {
 		_ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
 		_ = c.Wait()
-		t.Fatal("the command did not start within 30 seconds")
+		t.Fatal("the command did not start its background sleep within 30 seconds")
 	}
 	if err := syscall.Kill(-c.Process.Pid, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
@@ -307,16 +379,15 @@ func TestSigtermLeavesNothing(t *testing.T) {
 	// The script ends the command's process group and removes its worktree
 	// after plan.py has gone: wait for that, at most 30 seconds.
 	var l []string
-	var alive error
 	for i := 0; i < 300; i++ {
-		alive = syscall.Kill(-group, 0)
-		if l = b.left(t); len(l) == 0 && errors.Is(alive, syscall.ESRCH) {
+		if l = b.left(t); len(l) == 0 && !running(t, pid, "sleep\x0061\x00") {
 			break
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if !errors.Is(alive, syscall.ESRCH) {
-		t.Errorf("the process group %d of the command still runs after SIGTERM", group)
+	if running(t, pid, "sleep\x0061\x00") {
+		_ = syscall.Kill(pid, syscall.SIGKILL)
+		t.Errorf("the sleep %d the command started in the background still runs after SIGTERM", pid)
 	}
 	if len(l) > 0 {
 		t.Errorf("a run stopped by SIGTERM left %v", l)
@@ -324,9 +395,119 @@ func TestSigtermLeavesNothing(t *testing.T) {
 	same(t, "a run stopped by SIGTERM", b.files(t), before)
 }
 
+// A process the command leaves running ends with the command, when the
+// command passed as when it failed, so it never writes into a removed tree.
+func TestABackgroundProcessEndsWithTheCommand(t *testing.T) {
+	for _, end := range []string{"true", "exit 5"} {
+		b := newBox(t, func(b box) [][]string {
+			return [][]string{{"pwd >> '" + b.log + "' && { sleep 63 > /dev/null 2>&1 & } && echo $! > '" + b.pid + "' && " + end}}
+		})
+		if out, err := b.accept("AAA-001").CombinedOutput(); (err == nil) != (end == "true") {
+			t.Fatalf("%s: accept: %v:\n%s", end, err, out)
+		}
+		pid := b.background(t)
+		if pid == 0 {
+			t.Fatalf("%s: the command wrote no pid of its background sleep", end)
+		}
+		alive := true
+		for i := 0; i < 100 && alive; i++ {
+			if alive = running(t, pid, "sleep\x0063\x00"); alive {
+				time.Sleep(100 * time.Millisecond)
+			}
+		}
+		if alive {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+			t.Errorf("%s: the sleep %d the command left running still runs 10 seconds after accept ended", end, pid)
+		}
+		if l := b.left(t); len(l) > 0 {
+			t.Errorf("%s: the run left %v", end, l)
+		}
+	}
+}
+
+// When git cannot remove the worktree of a run (here the command removed its
+// .git file, so git no longer takes the folder for a worktree), the script
+// removes the folder and its own entry of the checkout's worktrees, and no
+// other: the stale entry of another worktree, whose folder is gone, is still
+// there after the run.
+func TestTheFallBackRemovesOnlyItsOwnEntry(t *testing.T) {
+	b := newBox(t, func(b box) [][]string {
+		return [][]string{{"pwd >> '" + b.log + "' && rm .git"}}
+	})
+	for _, name := range []string{"stale", "control"} {
+		b.git(t, "worktree", "add", "-q", "--detach", filepath.Join(b.tmp, "..", name), "HEAD")
+	}
+	if err := os.RemoveAll(filepath.Join(b.tmp, "..", "stale")); err != nil {
+		t.Fatal(err)
+	}
+	// The control: git refuses to remove a worktree without its .git file, so
+	// the run takes the fall-back path.
+	control := filepath.Join(b.tmp, "..", "control")
+	if err := os.Remove(filepath.Join(control, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	// #nosec G204 -- git is fixed; the path is the control above.
+	refuse := exec.Command("git", "worktree", "remove", "--force", "--force", control)
+	refuse.Dir, refuse.Env = b.work, b.env()
+	if out, err := refuse.CombinedOutput(); err == nil {
+		t.Fatalf("git removed a worktree without its .git file, so this test would not reach the fall-back path:\n%s", out)
+	}
+	if err := os.RemoveAll(control); err != nil {
+		t.Fatal(err)
+	}
+	b.git(t, "worktree", "remove", "--force", "--force", control)
+	listed := b.git(t, "worktree", "list", "--porcelain")
+	if !strings.Contains(listed, "/stale\n") {
+		t.Fatalf("no stale entry to keep:\n%s", listed)
+	}
+	if out, err := b.accept("AAA-001").CombinedOutput(); err != nil || !strings.Contains(string(out), "A1 passed") {
+		t.Fatalf("accept: %v, want A1 to pass:\n%s", err, out)
+	}
+	if got := b.git(t, "worktree", "list", "--porcelain"); got != listed {
+		t.Errorf("the worktrees of the checkout after the run:\n%s\nwant as before it, the stale entry kept:\n%s", got, listed)
+	}
+	b.git(t, "worktree", "prune")
+	if l := b.left(t); len(l) > 0 {
+		t.Errorf("the run left %v", l)
+	}
+}
+
+// A command that reads its standard input gets end of file at once, though the
+// standard input of accept stays open and holds a line (as a terminal would):
+// an acceptance command never waits for a person, and the run ends.
+func TestAReadOfStandardInputGetsEndOfFile(t *testing.T) {
+	b := newBox(t, func(box) [][]string {
+		return [][]string{{"if read -r x; then echo \"read [$x]\"; exit 7; fi && echo end-of-file"}}
+	})
+	in, feed, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = in.Close(); _ = feed.Close() }()
+	if _, err := feed.WriteString("y\n"); err != nil {
+		t.Fatal(err)
+	}
+	c := b.accept("AAA-001")
+	var out strings.Builder
+	c.Stdin, c.Stdout, c.Stderr = in, &out, &out
+	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	stop := time.AfterFunc(60*time.Second, func() { _ = feed.Close(); _ = syscall.Kill(-c.Process.Pid, syscall.SIGKILL) })
+	err = c.Wait()
+	if !stop.Stop() {
+		t.Fatalf("the run still waited 60 seconds after it started:\n%s", out.String())
+	}
+	if err != nil || !strings.Contains(out.String(), "end-of-file") || !strings.Contains(out.String(), "A1 passed") {
+		t.Errorf("accept: %v, want the read to get end of file and A1 to pass:\n%s", err, out.String())
+	}
+}
+
 // The script on its own: the exit status is the command's, under
-// bash -euo pipefail; a usage error is 2; outside a Git checkout it is 3 and
-// nothing is left.
+// bash -euo pipefail; the work of the checkout is a commit on HEAD, and a
+// clean checkout runs HEAD itself; a usage error is 2; outside a Git checkout
+// it is 3 and nothing is left.
 func TestTheScript(t *testing.T) {
 	b := newBox(t, func(box) [][]string { return [][]string{{"true"}} })
 	script := filepath.Join(b.root, "scripts/accept-clean-tree.sh")
@@ -347,16 +528,41 @@ func TestTheScript(t *testing.T) {
 	for _, c := range []struct {
 		command string
 		want    int
-	}{{"exit 4", 4}, {"false | true", 1}, {"unset x; echo \"$x\"", 1}, {"test -e a.txt && test ! -e untracked.txt", 0}} {
+	}{{"exit 4", 4}, {"false | true", 1}, {"unset x; echo \"$x\"", 1},
+		{"test \"$(git rev-parse HEAD^)\" = " + b.head + " && grep -qx changed a.txt && test -e untracked.txt && test ! -e kept.lock", 0}} {
 		if got, out := run(b.work, c.command); got != c.want {
 			t.Errorf("%q: exit %d, want %d:\n%s", c.command, got, c.want, out)
 		}
 	}
+	b.git(t, "checkout", "--", "a.txt")
+	if err := os.Remove(filepath.Join(b.work, "untracked.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if got, out := run(b.work, "test \"$(git rev-parse HEAD)\" = "+b.head+" && test \"$(cat a.txt)\" = a"); got != 0 {
+		t.Errorf("a clean checkout (an ignored file only): exit %d, want HEAD itself to run:\n%s", got, out)
+	}
 	if got, _ := run(b.work); got != 2 {
 		t.Errorf("no command: exit %d, want 2", got)
 	}
-	if got, out := run(b.tmp, "true"); got != 3 || !strings.Contains(out, "no worktree of HEAD could be made") {
+	if got, out := run(b.tmp, "true"); got != 3 || !strings.Contains(out, "no worktree of HEAD and the work of the checkout could be made") {
 		t.Errorf("outside a checkout: exit %d, want 3 and the reason:\n%s", got, out)
+	}
+	// A folder at the path of the run that the run did not make (here the
+	// test's, as another run under the same parent or another user would have
+	// one) is neither used nor emptied: the command runs in a fresh folder.
+	taken := filepath.Join(b.tmp, fmt.Sprintf("plan-accept-%d", os.Getpid()))
+	put(t, filepath.Join(taken, "theirs"), "t\n")
+	if got, out := run(b.work, "pwd >> '"+b.log+"'"); got != 0 {
+		t.Errorf("the path of the run taken: exit %d, want 0:\n%s", got, out)
+	}
+	if r := b.ran(t); len(r) != 1 || strings.HasPrefix(r[0], taken+string(filepath.Separator)) || !strings.HasPrefix(r[0], b.tmp) {
+		t.Errorf("the command ran in %v, want one folder under %s and outside %s", r, b.tmp, taken)
+	}
+	if text, err := os.ReadFile(filepath.Join(taken, "theirs")); err != nil || string(text) != "t\n" {
+		t.Errorf("the folder the run did not make changed: %q, %v", text, err)
+	}
+	if err := os.RemoveAll(taken); err != nil {
+		t.Fatal(err)
 	}
 	if l := b.left(t); len(l) > 0 {
 		t.Errorf("the script left %v", l)

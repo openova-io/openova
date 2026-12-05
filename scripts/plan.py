@@ -29,7 +29,7 @@ Commands for one pull request. They never fetch: they read the commits they are 
 
     python3 scripts/plan.py check-pr --base B --head H --body-file F [--branch R] [--author A]   the scope fence and the dependency gate
     python3 scripts/plan.py precondition --id ID       runs the precondition of a package in this checkout
-    python3 scripts/plan.py accept --id ID             runs the acceptance commands of a package in order, each in a fresh worktree of HEAD
+    python3 scripts/plan.py accept --id ID             runs the acceptance commands of a package in order, each in a fresh worktree of HEAD and the uncommitted work
     python3 scripts/plan.py checks --pr N [--wait]     the checks on the head commit of pull request N
 
 check-pr needs no pull request: before the push it is run with --base origin/main --head HEAD and the body in a file.
@@ -969,7 +969,7 @@ def run_precondition(p, root, say=print):
 
 
 def run_acceptance(p, root, say=print, out=None):
-    """Runs the acceptance commands in order, each in its own fresh worktree of HEAD (scripts/accept-clean-tree.sh). 1 at the first that does not exit 0, and when there is none."""
+    """Runs the acceptance commands in order, each in its own fresh worktree of HEAD with the uncommitted work of root (scripts/accept-clean-tree.sh). 1 at the first that does not exit 0, and when there is none."""
     if not p["acceptance"]:
         say("%s has no acceptance command in the plan, so nothing proves the work" % p["id"])
         return 1
