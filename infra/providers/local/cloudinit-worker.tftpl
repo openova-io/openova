@@ -1,7 +1,10 @@
 #cloud-config
 # Worker machine of the local provider pack. It joins the k3s server of its
 # region's control-plane machine. The k3s binary comes from the k3s release
-# and is checked against the release's own checksum file.
+# and is checked against the release's own checksum file. From k3s 1.35 on
+# its kubelet runs with the Pod Certificate feature gates, the gates the
+# control plane sets on its own kubelet (SOV-724); below 1.35 the control
+# plane sets no gate, and neither does the worker.
 write_files:
   - path: /etc/rancher/k3s/registries.yaml
     permissions: '0600'
@@ -17,6 +20,10 @@ write_files:
         - catalyst.openova.io/role=worker
         - topology.kubernetes.io/region=${region}
         - topology.kubernetes.io/zone=${region}
+%{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
+      kubelet-arg:
+        - feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
+%{ endif ~}
   - path: /etc/systemd/system/k3s-agent.service
     permissions: '0644'
     content: |

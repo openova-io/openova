@@ -146,7 +146,7 @@ variables {
     MAIL_RELAY_PORT                    = "587"
     MAIL_FROM                          = ""
     MAIL_RELAY_SECRET                  = ""
-    K3S_VERSION                        = "v1.34.13+k3s1"
+    K3S_VERSION                        = "v1.35.10+k3s1"
     K3S_UPGRADE_CONCURRENCY            = "1"
     CLOUD_CREDENTIAL_MODE              = "supplied"
     CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *"
@@ -700,10 +700,14 @@ run "k3s_server_and_agent_tokens" {
 # the API server, controller manager, scheduler and kubelet, and with
 # certificates.k8s.io/v1beta1 served; every worker's kubelet gets the gates.
 # Below 1.35 a server with these gates does not start, so nothing is added.
+# SOV-724: the default of k3s_version is on the 1.35 line, so every run of
+# this file renders the gates unless it names an older release, as the first
+# run below does.
 run "pod_certificate_gates_absent_below_k3s_1_35" {
   command = plan
 
   variables {
+    k3s_version = "v1.34.13+k3s1"
     regions = [
       {
         code               = "me-east-215-a"
@@ -732,7 +736,6 @@ run "pod_certificate_gates_from_k3s_1_35" {
   command = plan
 
   variables {
-    k3s_version = "v1.35.10+k3s1"
     regions = [
       {
         code               = "me-east-215-a"
@@ -744,6 +747,11 @@ run "pod_certificate_gates_from_k3s_1_35" {
         worker_count       = 2
       }
     ]
+  }
+
+  assert {
+    condition     = var.k3s_version == "v1.35.10+k3s1"
+    error_message = "SOV-724: this run must render the module default of k3s_version, v1.35.10+k3s1."
   }
 
   assert {
@@ -1292,7 +1300,7 @@ run "worst_case_user_data_fits_the_api_limit" {
       "HANDOVER_AUTO"                      = "true"
       "HANDOVER_HOLD_SECONDS"              = "600"
       "K3S_UPGRADE_CONCURRENCY"            = "1"
-      "K3S_VERSION"                        = "v1.34.13+k3s1"
+      "K3S_VERSION"                        = "v1.35.10+k3s1"
       "KURED_END_TIME"                     = "05:00"
       "KURED_START_TIME"                   = "01:00"
       "KURED_TIME_ZONE"                    = ""
@@ -1493,7 +1501,7 @@ run "node_registry_file_without_origin_when_consume_is_local" {
       MAIL_RELAY_PORT                    = "587"
       MAIL_FROM                          = ""
       MAIL_RELAY_SECRET                  = ""
-      K3S_VERSION                        = "v1.34.13+k3s1"
+      K3S_VERSION                        = "v1.35.10+k3s1"
       K3S_UPGRADE_CONCURRENCY            = "1"
       CLOUD_CREDENTIAL_MODE              = "supplied"
       CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *"
@@ -1618,7 +1626,7 @@ run "variables_refuses_a_key_that_is_not_a_key_name" {
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
-      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.35.10+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
       CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
       SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
       sovereign_cnpg_instances     = "3",
@@ -1652,7 +1660,7 @@ run "variables_refuses_a_value_with_a_control_character" {
       RELEASE_PUBLIC_KEY_B64       = "", RELEASE_CHANNEL = "stable", RELEASE_VERSION = "", RELEASE_AUTO = "false",
       RELEASE_SYNC_SCHEDULE        = "0 3 * * *", ORIGIN_PARENT_FQDN = "parent.example.test", ORIGIN_PARENT_API_URL = "https://console.parent.example.test/sovereign", DNS_MODE = "delegated",
       DNS_UPSTREAM_API_URL         = "", MAIL_MODE = "local", MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587",
-      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.34.13+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
+      MAIL_FROM                    = "", MAIL_RELAY_SECRET = "", K3S_VERSION = "v1.35.10+k3s1", K3S_UPGRADE_CONCURRENCY = "1",
       CLOUD_CREDENTIAL_MODE        = "supplied", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *", CLOUD_CREDENTIAL_ROTATION_NONCE = "", GITOPS_REPO_URL = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
       SOVEREIGN_TIME_ZONE          = "UTC", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00", KURED_TIME_ZONE = "",
       SOVEREIGN_CNPG_INSTANCES     = "3\nSOVEREIGN_MODE=standalone",

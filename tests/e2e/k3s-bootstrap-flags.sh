@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # k3s bootstrap flags, proven on a CI runner (SEC-125).
 #
-# Starts k3s v1.34.13+k3s1 as containers on one container network: three
+# Starts k3s v1.35.10+k3s1 as containers on one container network: three
 # servers and one agent. Every server runs with the bootstrap flags that the
 # shared boot template (infra/providers/_shared/cloudinit-control-plane.tftpl)
 # is to carry:
@@ -9,9 +9,14 @@
 #   K3S_TOKEN=<server token>
 #   --secrets-encryption --secrets-encryption-provider=secretbox
 #   --agent-token=<agent token> --write-kubeconfig-mode=0600
+#   the Pod Certificate feature gates ClusterTrustBundle,
+#   ClusterTrustBundleProjection and PodCertificateRequest on the API server,
+#   controller manager, scheduler and kubelet, and
+#   --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true
+#   (the template sets them from k3s 1.35 on, SOV-724)
 #
-# The agent joins with K3S_TOKEN=<agent token>. Both tokens are random, 64
-# characters each, and differ. Four assertions:
+# The agent joins with K3S_TOKEN=<agent token> and the gates on its kubelet.
+# Both tokens are random, 64 characters each, and differ. Five assertions:
 #
 #   (1) four nodes are Ready: three servers (role etcd) and one agent;
 #   (2) `k3s secrets-encrypt status` prints `Encryption Status: Enabled` and
@@ -23,7 +28,10 @@
 #       clear);
 #   (4) a fourth server started with the AGENT token is refused: it stops
 #       with a non-zero exit code, logs `failed to bootstrap cluster data:
-#       not authorized`, and never becomes a node.
+#       not authorized`, and never becomes a node;
+#   (5) certificates.k8s.io/v1beta1 serves clustertrustbundles and
+#       podcertificaterequests, and the kubelet configuration (configz) of
+#       each of the four nodes turns the three gates on.
 #
 # Each assertion is a function of captured text or files. So `--self-test`
 # proves, without a container runtime, that each one can fail.
@@ -38,12 +46,12 @@
 #   tests/e2e/k3s-bootstrap-flags.sh --self-test   no containers
 # Environment: CONTAINER_RUNTIME (default docker), K3S_IMAGE, WAIT_SECONDS
 # (default 300: the longest wait for one node).
-# Exit codes: 0 the four assertions hold, 1 an assertion failed, 2 could not run.
+# Exit codes: 0 the five assertions hold, 1 an assertion failed, 2 could not run.
 set -euo pipefail
 
-K3S_VERSION='v1.34.13+k3s1'
+K3S_VERSION='v1.35.10+k3s1'
 # The default image names the release by its tag and fixes its content by the digest of its multi-platform index.
-K3S_IMAGE="${K3S_IMAGE:-docker.io/rancher/k3s:v1.34.13-k3s1@sha256:fb940fd33b04fe6894e5c09ca1d976e25a5eb378e2ee49144401d660dd1d306f}"
+K3S_IMAGE="${K3S_IMAGE:-docker.io/rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f}"
 RT="${CONTAINER_RUNTIME:-docker}"
 WAIT_SECONDS="${WAIT_SECONDS:-300}"
 CANARY_SECRET='k3s-flags-canary'
@@ -51,6 +59,7 @@ CONTROL_CONFIGMAP='k3s-flags-control'
 ENC_PREFIX='k8s:enc:secretbox:v1:'
 REFUSAL='failed to bootstrap cluster data: not authorized'
 MEMBER_DIR='/var/lib/rancher/k3s/server/db/etcd/member'
+GATES='ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true'
 
 say() { printf '%s\n' "$*"; }
 
@@ -95,6 +104,27 @@ join_refused() {
     say "      $5 is a node of the cluster"
     return 1
   fi
+}
+
+# (5) $1: a file with `kubectl get --raw /apis/certificates.k8s.io/v1beta1`,
+# rest: one file per node with `kubectl get --raw /api/v1/nodes/<node>/proxy/configz`.
+pod_certificates_served() {
+  local list="$1" f r gate gates
+  shift
+  grep -q -F '"groupVersion":"certificates.k8s.io/v1beta1"' "$list" || { say "      certificates.k8s.io/v1beta1 is not served"; return 1; }
+  for r in clustertrustbundles podcertificaterequests; do
+    grep -q -F "\"name\":\"$r\"" "$list" || { say "      certificates.k8s.io/v1beta1 does not serve $r"; return 1; }
+  done
+  [ "$#" = 4 ] || { say "      $# kubelet configurations, not four"; return 1; }
+  for f in "$@"; do
+    gates="$(grep -o '"featureGates":{[^}]*}' "$f")" || { say "      the kubelet configuration $f has no feature gates"; return 1; }
+    for gate in ClusterTrustBundle ClusterTrustBundleProjection PodCertificateRequest; do
+      case "$gates" in
+        *"\"$gate\":true"*) ;;
+        *) say "      the kubelet configuration $f does not turn on $gate"; return 1 ;;
+      esac
+    done
+  done
 }
 
 # ----------------------------------------------------------------- self-test
@@ -186,6 +216,34 @@ self_test() {
   : > "$t/nodes"
   check fail '(4) an empty node list can fail' join_refused exited 1 "$t/log" "$t/nodes" x-server-4
 
+  served() { printf '{"kind":"APIResourceList","apiVersion":"v1","groupVersion":"certificates.k8s.io/%s","resources":[%s]}\n' "$1" "$2" > "$t/v1beta1"; }
+  local ctb='{"name":"clustertrustbundles","singularName":"clustertrustbundle","namespaced":false,"kind":"ClusterTrustBundle"}'
+  local pcr='{"name":"podcertificaterequests","singularName":"podcertificaterequest","namespaced":true,"kind":"PodCertificateRequest"}'
+  kubelet() { printf '{"kubeletconfig":{"enableServer":true,"featureGates":{%s},"maxPods":110}}\n' "$2" > "$t/configz-$1"; }
+  local all='"ClusterTrustBundle":true,"ClusterTrustBundleProjection":true,"PodCertificateRequest":true'
+  local z=("$t/configz-1" "$t/configz-2" "$t/configz-3" "$t/configz-4")
+  served v1beta1 "$ctb,$pcr"
+  kubelet 1 "$all"; kubelet 2 "$all"; kubelet 3 "$all"; kubelet 4 "$all"
+  check pass '(5) both resources served by v1beta1, the three gates on four kubelets' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  printf 'Error from server (NotFound): the server could not find the requested resource\n' > "$t/v1beta1"
+  check fail '(5) a v1beta1 that is not served can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  served v1 "$ctb,$pcr"
+  check fail '(5) the resources served by another version can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  served v1beta1 "$ctb"
+  check fail '(5) a v1beta1 without podcertificaterequests can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  served v1beta1 "$pcr"
+  check fail '(5) a v1beta1 without clustertrustbundles can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  served v1beta1 "$ctb,$pcr"
+  check fail '(5) three kubelet configurations can fail' pod_certificates_served "$t/v1beta1" "${z[@]:0:3}"
+  kubelet 4 '"ClusterTrustBundleProjection":true,"PodCertificateRequest":true'
+  check fail '(5) a kubelet without ClusterTrustBundle can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  kubelet 4 '"ClusterTrustBundle":true,"PodCertificateRequest":true'
+  check fail '(5) a kubelet without ClusterTrustBundleProjection can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  kubelet 4 '"ClusterTrustBundle":true,"ClusterTrustBundleProjection":true,"PodCertificateRequest":false'
+  check fail '(5) a kubelet with PodCertificateRequest off can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+  printf '{"kubeletconfig":{"enableServer":true,"maxPods":110}}\n' > "$t/configz-4"
+  check fail '(5) a kubelet without feature gates can fail' pod_certificates_served "$t/v1beta1" "${z[@]}"
+
   [ "$failed" = 0 ] || return 1
   say "self-test: $cases cases passed"
 }
@@ -227,6 +285,17 @@ status_enabled() { rt exec "$1" k3s secrets-encrypt status > "$WORK/status" 2>/d
 take_member() { rm -rf "$WORK/member" && rt cp "$NET-server-1:$MEMBER_DIR" "$WORK/member"; }
 canary_sealed() { take_member && canary_encrypted "$WORK/member" "$1" "$2"; }
 stopped() { [ "$(state_of "$1")" != running ]; }
+# The node list is the one assertion (4) took: the four nodes, without the refused server.
+take_gates() {
+  local n
+  CONFIGZ=()
+  rt exec "$NET-server-1" kubectl get --raw /apis/certificates.k8s.io/v1beta1 > "$WORK/v1beta1" 2>/dev/null < /dev/null || return 1
+  while read -r n _; do
+    rt exec "$NET-server-1" kubectl get --raw "/api/v1/nodes/$n/proxy/configz" > "$WORK/configz-$n" 2>/dev/null < /dev/null || return 1
+    CONFIGZ+=("$WORK/configz-$n")
+  done < "$WORK/nodes"
+}
+gates_on() { take_gates && pod_certificates_served "$WORK/v1beta1" "${CONFIGZ[@]}"; }
 
 finish() {
   local code=$? n
@@ -247,6 +316,7 @@ prove() {
   command -v "$RT" >/dev/null 2>&1 || { say "cannot run: the container runtime '$RT' is not installed"; exit 2; }
   NET="k3sflags-$$"
   NODES=()
+  CONFIGZ=()
   WORK="$(mktemp -d)"
   trap finish EXIT
   local server_token agent_token canary control url n i pulled=0 state code
@@ -256,7 +326,10 @@ prove() {
   control="$(random_hex)"
   local flags=(--disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server
                --secrets-encryption --secrets-encryption-provider=secretbox
-               "--agent-token=$agent_token" --write-kubeconfig-mode=0600)
+               "--agent-token=$agent_token"
+               "--kube-apiserver-arg=feature-gates=$GATES" --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true
+               "--kube-controller-manager-arg=feature-gates=$GATES" "--kube-scheduler-arg=feature-gates=$GATES"
+               "--kubelet-arg=feature-gates=$GATES" --write-kubeconfig-mode=0600)
 
   say "k3s $K3S_VERSION from $K3S_IMAGE, container runtime $RT"
   for i in 1 2 3 4 5; do
@@ -277,7 +350,7 @@ prove() {
     wait_for "$WAIT_SECONDS" api_ready "$NET-server-$n" || fail "(1) server $n did not join within ${WAIT_SECONDS}s"
   done
   say "starting the agent with the agent token"
-  start_node "$NET-agent-1" "$agent_token" agent --server "$url"
+  start_node "$NET-agent-1" "$agent_token" agent --server "$url" "--kubelet-arg=feature-gates=$GATES"
 
   if ! wait_for "$WAIT_SECONDS" four_ready; then
     cat "$WORK/nodes" 2>/dev/null || true
@@ -316,7 +389,13 @@ prove() {
   grep -F "$REFUSAL" "$WORK/server-4.log" | tail -n 1 | cut -c1-300
   pass "(4) a fourth server with the agent token is refused: exit code $code, and it is not a node"
 
-  say "PASS  the four assertions hold"
+  if ! wait_for 60 gates_on; then
+    pod_certificates_served "$WORK/v1beta1" "${CONFIGZ[@]}" || true
+    fail "(5) the Pod Certificate APIs are not served, or a kubelet runs without the gates"
+  fi
+  pass "(5) certificates.k8s.io/v1beta1 serves clustertrustbundles and podcertificaterequests; the kubelet of each of the four nodes runs with the three gates"
+
+  say "PASS  the five assertions hold"
 }
 
 case "${1:-}" in

@@ -1,0 +1,12 @@
+# The k3s-images.txt of the k3s release v1.35.10+k3s1, as published (sha256 15b696115bae3642056cef479bf5bfe758a13eaf54b925662f0560758b7c393d):
+# https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-images.txt
+# The images k3s itself pulls. scripts/check-mothership-proxy-image-path.sh reads the file named after
+# the default of variable k3s_version (infra/providers/huawei/variables.tf); a new version needs its file.
+docker.io/rancher/klipper-helm:v0.13.3-build20261021
+docker.io/rancher/klipper-lb:v0.4.17
+docker.io/rancher/local-path-provisioner:v0.0.37
+docker.io/rancher/mirrored-coredns-coredns:1.14.7
+docker.io/rancher/mirrored-library-busybox:1.37.0
+docker.io/rancher/mirrored-library-traefik:3.7.15
+docker.io/rancher/mirrored-metrics-server:v0.9.0
+docker.io/rancher/mirrored-pause:3.10.2
