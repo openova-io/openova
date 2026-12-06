@@ -914,6 +914,11 @@ type Request struct {
 	// has delegated: zero, the central write, for a deployment created before
 	// it. Any value of a create request is replaced.
 	OrgNames OrgNames `json:"orgNames,omitzero"`
+
+	// CloudCredentialMode: supplied (the default, also empty) gives the child the account key, as before, minted
+	// a key minted for it (SOV-405, cloud_identity.go); CloudIdentity comes from the events of Provision, never a body.
+	CloudCredentialMode string        `json:"cloudCredentialMode,omitempty"`
+	CloudIdentity       CloudIdentity `json:"-"`
 }
 
 // gitopsBranchPattern lists the Git refs a deployment request may name:
@@ -995,6 +1000,9 @@ func (r *Request) Validate() error {
 	// cloud profile.
 	if err := r.normalize(); err != nil {
 		return err
+	}
+	if fe := RefuseCredentialMode(r); fe != nil { // SOV-405
+		return fe
 	}
 	// A control-plane SKU per region, and a worker SKU when WorkerCount > 0:
 	// what the adapter's Normalize left in place.
@@ -1494,6 +1502,9 @@ type Event struct {
 	// callback so intra-region sibling edges land in the
 	// install-<region>:<chart> namespace.
 	DependsOn []string `json:"dependsOn,omitempty"`
+
+	// CloudIdentity — on the "cloud-identity" events: minted, revoked (SOV-405).
+	CloudIdentity CloudIdentity `json:"cloudIdentity,omitzero"`
 }
 
 // Result captures the OpenTofu outputs the wizard's success screen needs
@@ -2070,6 +2081,9 @@ type Provisioner struct {
 	// behaviour) so air-gapped operators pinning a provider mirror are
 	// unaffected.
 	TofuPluginCacheDir string
+
+	// IdentityRun runs provider-identity; nil runs identityCommand (SOV-405).
+	IdentityRun func(ctx context.Context, verb, provider string, stdin []byte) ([]byte, error)
 }
 
 // New returns a Provisioner with paths read from environment.
@@ -2270,7 +2284,7 @@ func (p *Provisioner) resolveModulePath(provider string) string {
 
 // Provision runs the full sequence. Emits events into the channel; returns
 // Result on success.
-func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- Event) (*Result, error) {
+func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- Event) (_ *Result, err error) {
 	// Stamp the GHCR pull token from the Provisioner (read once from
 	// CATALYST_GHCR_PULL_TOKEN at New()) onto every Request BEFORE
 	// validation. The handler does not — and must not — accept this
@@ -2321,6 +2335,17 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		}
 	}
 
+	// SOV-405, mode minted: mint first, revoke on a failure; no text holds a secret.
+	minted, err := p.mintIdentity(ctx, req, events)
+	if minted != nil {
+		send := emit
+		emit = func(phase, level, msg string) { send(phase, level, minted.scrub(msg)) }
+		defer func() { err = minted.release(ctx, req.Provider, events, emit, err) }()
+	}
+	if err != nil {
+		return nil, err
+	}
+
 	// Per-deployment workdir keyed by Sovereign FQDN — re-running with the
 	// same FQDN is idempotent (tofu apply on existing state).
 	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
@@ -2345,8 +2370,12 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 
 	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
 	// in the working directory at apply time.
-	if err := writeTfvars(deployDir, req); err != nil {
+	// Mode minted: from the child request, refused if they hold an account value.
+	if err := writeTfvars(deployDir, minted.child(req)); err != nil {
 		return nil, fmt.Errorf("write tfvars: %w", err)
+	}
+	if err := minted.guard(deployDir); err != nil {
+		return nil, err
 	}
 
 	// The adapter's checks before `tofu init` (providers.Preflighter): a limit
@@ -3559,6 +3588,9 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	}
 	req.MailRelay.apply(&v)
 	v.CloudCredentialMode = "supplied"
+	if req.CloudCredentialMode == CredentialModeMinted {
+		v.CloudCredentialMode = CredentialModeMinted // SOV-405: the child holds a minted key
+	}
 	originRegistry := legacyOriginRegistry
 	if address := OriginRegistryByProvider[strings.ToLower(strings.TrimSpace(req.Provider))]; address != "" {
 		originRegistry = address

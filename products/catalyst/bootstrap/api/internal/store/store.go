@@ -277,6 +277,8 @@ type RedactedRequest struct {
 	KitKeys                 map[string]string          `json:"kitKeys,omitempty"`       // kit keys of the variables document; none holds a secret (contract C5, rule 5)
 	ZoneDelegation          provisioner.ZoneDelegation `json:"zoneDelegation,omitzero"` // SOV-310: decided at creation, kept for every retry, with the zone written into
 	OrgNames                provisioner.OrgNames       `json:"orgNames,omitzero"`       // SOV-330: decided with the zone, kept for every retry, with the pool zones delegated
+	CloudCredentialMode     string                     `json:"cloudCredentialMode,omitempty"`
+	CloudIdentity           provisioner.CloudIdentity  `json:"cloudIdentity,omitzero"`
 }
 
 // Redact returns a RedactedRequest derived from req with every
@@ -332,6 +334,8 @@ func Redact(req provisioner.Request) RedactedRequest {
 		KitKeys:                 maps.Clone(req.KitKeys),
 		ZoneDelegation:          req.ZoneDelegation,
 		OrgNames:                req.OrgNames,
+		CloudCredentialMode:     req.CloudCredentialMode,
+		CloudIdentity:           req.CloudIdentity,
 	}
 	// Credentials: present-and-non-empty → redactedMarker; empty → empty.
 	// This is the test-load-bearing branch for TestRedact_OmitsAllSecrets.
@@ -428,6 +432,8 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		KitKeys:                 maps.Clone(r.KitKeys),
 		ZoneDelegation:          r.ZoneDelegation,
 		OrgNames:                r.OrgNames,
+		CloudCredentialMode:     r.CloudCredentialMode,
+		CloudIdentity:           r.CloudIdentity,
 	}
 }
 

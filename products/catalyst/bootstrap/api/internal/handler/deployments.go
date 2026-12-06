@@ -497,7 +497,7 @@ func fromRecord(rec store.Record) *Deployment {
 	// in restoreFromStore via shouldResumePhase1 + resumePhase1Watch.
 	if isPhase0InFlightStatus(rec.Status) {
 		dep.Status = "failed"
-		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Hetzner resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (hcloud server, lb, network, firewall, ssh-key) before retrying. The wizard cannot resume — start a new deployment."
+		dep.Error = "catalyst-api restarted during provisioning — this deployment was abandoned mid-apply. Hetzner resources tagged with `catalyst-deployment-id=" + rec.ID + "` are orphans and must be purged manually (hcloud server, lb, network, firewall, ssh-key) before retrying. The wizard cannot resume — start a new deployment." + rec.Request.CloudIdentity.Leftover() // SOV-405: a minted key not revoked
 		dep.FinishedAt = time.Now()
 	}
 	return dep
@@ -547,7 +547,7 @@ func (h *Handler) recordEventAndPersist(d *Deployment, ev provisioner.Event) pro
 		copy(d.eventsBuf, d.eventsBuf[1:])
 		d.eventsBuf = d.eventsBuf[:len(d.eventsBuf)-1]
 	}
-	d.eventsBuf = append(d.eventsBuf, ev)
+	d.eventsBuf = append(d.eventsBuf, ev.KeepIdentity(&d.Request)) // SOV-405: the deployment keeps a minted cloud identity
 	rec := d.toRecord()
 	d.mu.Unlock()
 

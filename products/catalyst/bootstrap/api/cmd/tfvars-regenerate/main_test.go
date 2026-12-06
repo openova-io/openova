@@ -68,6 +68,7 @@ func request(provider string) provisioner.Request {
 		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
 		OrgNames: provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
 	}
+	r.CloudCredentialMode, r.CloudIdentity = provisioner.CredentialModeSupplied, provisioner.CloudIdentity{Identity: "sov-rg", KeyID: "key-rg", Revoked: true} // SOV-405
 	switch provider {
 	case "huawei":
 		r.Credentials = map[string]string{"access_key": "test-huawei-access-key", "secret_key": "test-huawei-secret-key", "project_id": "test-huawei-project", "region": "region-1"}
