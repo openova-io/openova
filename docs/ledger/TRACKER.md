@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T17:30:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-06T17:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
 | 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:30 | [#9858](https://github.com/openova-io/openova/pull/9858) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 | 2026-12-06T09:13 | [#9825](https://github.com/openova-io/openova/pull/9825) | #9820 | feat(providers): capability InventoryLister lists the machin |
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
-| 2026-12-06T11:33 | [#9821](https://github.com/openova-io/openova/pull/9821) | #9816 | refactor(sovereign-ops): closure-copy, the copy of the signe |
 
 ---
 
