@@ -1,0 +1,528 @@
+package closure
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+)
+
+// accept is every manifest media type the copy carries: OCI and Docker,
+// single and multi-platform.
+var accept = strings.Join([]string{
+	"application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+	"application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json",
+}, ", ")
+
+var (
+	digestRe    = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	challengeRe = regexp.MustCompile(`([a-z]+)="([^"]*)"`)
+	// errNotFound is a manifest, tag or blob the registry does not hold.
+	errNotFound = errors.New("not found")
+)
+
+// maxManifest is the largest manifest or signature payload read into memory.
+const maxManifest = 4 << 20
+
+// registry speaks the OCI distribution API to one host, over https with the
+// system's certificate authorities and the ones of its CA file, or over http
+// when its scheme says so. TLS verification is never turned off. A registry
+// that answers 401 with a Bearer challenge is asked for a token of that
+// challenge's scope, with the host's login when there is one.
+type registry struct {
+	host, scheme string
+	client       *http.Client
+	login        string // base64 user:password, or empty for anonymous
+	mu           sync.Mutex
+	tokens       map[string]string // repository -> the last token its challenge gave
+}
+
+func newRegistry(host, scheme, caFile, login string) (*registry, error) {
+	if scheme != "https" && scheme != "http" {
+		return nil, fmt.Errorf("the scheme of %s is %q, want https or http", host, scheme)
+	}
+	if host == "" || strings.ContainsAny(host, "/ ") {
+		return nil, fmt.Errorf("the registry host %q is not a host name", host)
+	}
+	pool, err := x509.SystemCertPool()
+	if err != nil || pool == nil {
+		pool = x509.NewCertPool()
+	}
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile) // #nosec G304 -- the CA bundle the step mounts
+		if err != nil {
+			return nil, fmt.Errorf("the CA bundle of %s: %w", host, err)
+		}
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("the CA bundle %s of %s holds no PEM certificate", caFile, host)
+		}
+	}
+	// Proxy nil: no proxy of the environment is used; the step dials the
+	// registry and the addresses it names (its token service, a redirect of a
+	// read, an upload address), directly.
+	tr := &http.Transport{Proxy: nil, TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		MaxIdleConnsPerHost: 16, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 2 * time.Minute}
+	r := &registry{host: host, scheme: scheme, login: login, tokens: map[string]string{}}
+	// A redirect: Go has copied the Authorization header when the new host name is the same, on any
+	// port, or a subdomain; it goes to this registry's own scheme and host:port only, and back on them
+	// after a hop elsewhere too.
+	r.client = &http.Client{Transport: tr, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		req.Header.Del("Authorization")
+		if a := via[0].Header.Get("Authorization"); a != "" && r.own(req.URL) {
+			req.Header.Set("Authorization", a)
+		}
+		return r.keepTLS(req.URL)
+	}}
+	return r, nil
+}
+
+// own: the address is on this registry's own scheme and host:port, the only one its login goes to.
+func (r *registry) own(u *url.URL) bool {
+	return u.Scheme == r.scheme && strings.EqualFold(u.Host, r.host)
+}
+
+// errLeavesTLS is an address of an https registry that is not https.
+var errLeavesTLS = errors.New("refused, an https registry is never followed to plain http")
+
+// keepTLS refuses an address that an https registry names (its token
+// service, a redirect, an upload address) when it is not https: the login
+// and the bytes of an https registry never travel without TLS.
+func (r *registry) keepTLS(u *url.URL) error {
+	if r.scheme == "https" && u.Scheme != "https" {
+		return fmt.Errorf("%s names %s: %w", r.host, u.Redacted(), errLeavesTLS)
+	}
+	return nil
+}
+
+func (r *registry) String() string { return r.host }
+
+// statusError is an answer of the registry that is not the one asked for.
+type statusError struct {
+	method, what string
+	code         int
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s %s: the registry answered HTTP %d", e.method, e.what, e.code)
+}
+
+// classify turns an answer into an error: 404 is errNotFound; 408, 429 and
+// 5xx are transient, the rest is a refusal.
+func classify(method, what string, code int) error {
+	switch {
+	case code == http.StatusNotFound:
+		return fmt.Errorf("%s %s: %w", method, what, errNotFound)
+	case code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500:
+		return ops.Transient(&statusError{method, what, code})
+	}
+	return &statusError{method, what, code}
+}
+
+// do sends one request for repository repo. body returns a fresh body for
+// each try (nil for none): a 401 is answered once with the token of its
+// challenge and the request is sent again. A failure to connect is transient.
+// The login and the token go only to this registry's own scheme and host:port:
+// an address on another host or port it names (an upload address, a redirect
+// of a read, see newRegistry) gets neither, and its 401 is not answered.
+func (r *registry) do(ctx context.Context, method, target, repo string, hdr http.Header, body func() (io.ReadCloser, int64, error)) (*http.Response, error) {
+	u := target
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		u = r.scheme + "://" + r.host + target
+	}
+	pu, err := url.Parse(u)
+	if err != nil {
+		return nil, err
+	}
+	if err = r.keepTLS(pu); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", method, r.host+"/"+repo, err)
+	}
+	own := r.own(pu)
+	for try := 0; ; try++ {
+		req, err := http.NewRequestWithContext(ctx, method, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		if body != nil {
+			b, n, err := body()
+			if err != nil {
+				return nil, err
+			}
+			req.Body, req.ContentLength = b, n
+		}
+		for k, v := range hdr {
+			req.Header[k] = v
+		}
+		r.mu.Lock()
+		tok := r.tokens[repo]
+		r.mu.Unlock()
+		if own && tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		} else if own && r.login != "" {
+			req.Header.Set("Authorization", "Basic "+r.login)
+		}
+		resp, err := r.client.Do(req) // #nosec G107 -- the registry of --from or --to
+		if err != nil {
+			return nil, connectError(method, u, err)
+		}
+		if resp.StatusCode != http.StatusUnauthorized || try > 0 || !own {
+			return resp, nil
+		}
+		ch := resp.Header.Get("Www-Authenticate")
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+		_ = resp.Body.Close()
+		tok, err = r.token(ctx, ch)
+		if err != nil {
+			return nil, fmt.Errorf("%s %s: %w", method, u, err)
+		}
+		r.mu.Lock()
+		r.tokens[repo] = tok
+		r.mu.Unlock()
+	}
+}
+
+// token answers a Bearer challenge.
+func (r *registry) token(ctx context.Context, challenge string) (string, error) {
+	scheme, params, _ := strings.Cut(challenge, " ")
+	if !strings.EqualFold(scheme, "Bearer") {
+		return "", fmt.Errorf("the registry refused the login of %s (challenge %q)", r.host, scheme)
+	}
+	p := map[string]string{}
+	for _, m := range challengeRe.FindAllStringSubmatch(params, -1) {
+		p[m[1]] = m[2]
+	}
+	realm, err := url.Parse(p["realm"])
+	if p["realm"] == "" || err != nil || !realm.IsAbs() {
+		return "", fmt.Errorf("the Bearer challenge of %s names no realm address", r.host)
+	}
+	if err := r.keepTLS(realm); err != nil {
+		return "", err
+	}
+	q := url.Values{}
+	for _, k := range []string{"service", "scope"} {
+		if p[k] != "" {
+			q.Set(k, p[k])
+		}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p["realm"]+"?"+q.Encode(), nil)
+	if err != nil {
+		return "", err
+	}
+	if r.login != "" {
+		req.Header.Set("Authorization", "Basic "+r.login)
+	}
+	resp, err := r.client.Do(req) // #nosec G107 -- the realm the registry names
+	if err != nil {
+		return "", connectError(http.MethodGet, "the token service of "+r.host, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var b struct {
+		Token       string `json:"token"`
+		AccessToken string `json:"access_token"`
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", classify(http.MethodGet, "the token service of "+r.host, resp.StatusCode)
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&b); err != nil || b.Token+b.AccessToken == "" {
+		return "", fmt.Errorf("the token service of %s answered no token", r.host)
+	}
+	if b.Token != "" {
+		return b.Token, nil
+	}
+	return b.AccessToken, nil
+}
+
+// manifest reads repo:ref (a tag or a digest). It returns the bytes, their
+// media type and their digest. A digest ref must be the digest of the bytes
+// read: a registry that serves other bytes for it is refused.
+func (r *registry) manifest(ctx context.Context, repo, ref string) ([]byte, string, string, error) {
+	what := r.host + "/" + repo + refSep(ref) + ref
+	resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+"/manifests/"+ref, repo, http.Header{"Accept": {accept}}, nil)
+	if err != nil {
+		return nil, "", "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", "", classify(http.MethodGet, what, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
+	if err != nil {
+		return nil, "", "", ops.Transient(fmt.Errorf("GET %s: %w", what, err))
+	}
+	if len(b) > maxManifest {
+		return nil, "", "", fmt.Errorf("GET %s: the manifest is larger than %d bytes", what, maxManifest)
+	}
+	d := digestOf(b)
+	if digestRe.MatchString(ref) && d != ref {
+		return nil, "", "", fmt.Errorf("GET %s: the registry served bytes of digest %s: refused, the content does not match its digest", what, d)
+	}
+	mt := resp.Header.Get("Content-Type")
+	var m struct {
+		MediaType string `json:"mediaType"`
+	}
+	if json.Unmarshal(b, &m) == nil && m.MediaType != "" {
+		mt = m.MediaType
+	}
+	return b, mt, d, nil
+}
+
+// tagDigest returns the digest repo:tag holds, or "" when the tag is absent.
+func (r *registry) tagDigest(ctx context.Context, repo, tag string) (string, error) {
+	_, _, d, err := r.manifest(ctx, repo, tag)
+	if errors.Is(err, errNotFound) {
+		return "", nil
+	}
+	return d, err
+}
+
+// headTag is tagDigest asked with HEAD, which reads no manifest: the digest
+// is the one Docker-Content-Digest names. Without that header it reads the
+// manifest. What the digest names is read by digest, and checked, later.
+func (r *registry) headTag(ctx context.Context, repo, tag string) (string, error) {
+	resp, err := r.do(ctx, http.MethodHead, "/v2/"+repo+"/manifests/"+tag, repo, http.Header{"Accept": {accept}}, nil)
+	if err != nil {
+		return "", err
+	}
+	_ = resp.Body.Close()
+	switch d := resp.Header.Get("Docker-Content-Digest"); {
+	case resp.StatusCode == http.StatusNotFound:
+		return "", nil
+	case resp.StatusCode != http.StatusOK:
+		return "", classify(http.MethodHead, r.host+"/"+repo+":"+tag, resp.StatusCode)
+	case digestRe.MatchString(d):
+		return d, nil
+	}
+	return r.tagDigest(ctx, repo, tag)
+}
+
+// has asks whether repo holds the manifest or the blob (kind "manifests" or
+// "blobs") of digest d.
+func (r *registry) has(ctx context.Context, kind, repo, d string) (bool, error) {
+	hdr := http.Header{}
+	if kind == "manifests" {
+		hdr.Set("Accept", accept)
+	}
+	resp, err := r.do(ctx, http.MethodHead, "/v2/"+repo+"/"+kind+"/"+d, repo, hdr, nil)
+	if err != nil {
+		return false, err
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, classify(http.MethodHead, r.host+"/"+repo+"@"+d, resp.StatusCode)
+}
+
+func (r *registry) putManifest(ctx context.Context, repo, ref, mediaType string, b []byte) error {
+	what := r.host + "/" + repo + refSep(ref) + ref
+	resp, err := r.do(ctx, http.MethodPut, "/v2/"+repo+"/manifests/"+ref, repo, http.Header{"Content-Type": {mediaType}},
+		func() (io.ReadCloser, int64, error) { return io.NopCloser(bytes.NewReader(b)), int64(len(b)), nil })
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated && resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+		return classify(http.MethodPut, what, resp.StatusCode)
+	}
+	return nil
+}
+
+// fetchBlob writes blob d of repo into a file of dir and returns its path.
+// The bytes must be of digest d, else the blob is refused.
+func (r *registry) fetchBlob(ctx context.Context, repo, d, dir string) (string, error) {
+	what := r.host + "/" + repo + "@" + d
+	resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+d, repo, nil, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return "", classify(http.MethodGet, what, resp.StatusCode)
+	}
+	f, err := os.CreateTemp(dir, "blob-")
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, cerr := io.Copy(io.MultiWriter(f, h), resp.Body)
+	if err := errors.Join(cerr, f.Close()); err != nil {
+		_ = os.Remove(f.Name())
+		return "", ops.Transient(fmt.Errorf("GET %s: %w", what, err))
+	}
+	if got := "sha256:" + hex.EncodeToString(h.Sum(nil)); got != d {
+		_ = os.Remove(f.Name())
+		return "", fmt.Errorf("GET %s: the registry served bytes of digest %s: refused, the content does not match its digest", what, got)
+	}
+	return f.Name(), nil
+}
+
+// blobBytes reads a small blob (a signature payload, release.yaml) into
+// memory, refused unless it is of digest d.
+func (r *registry) blobBytes(ctx context.Context, repo, d string) ([]byte, error) {
+	what := r.host + "/" + repo + "@" + d
+	resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+d, repo, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, classify(http.MethodGet, what, resp.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
+	if err != nil {
+		return nil, ops.Transient(fmt.Errorf("GET %s: %w", what, err))
+	}
+	if got := digestOf(b); got != d {
+		return nil, fmt.Errorf("GET %s: the registry served bytes of digest %s: refused, the content does not match its digest", what, got)
+	}
+	return b, nil
+}
+
+// pushBlob uploads the file at p as blob d of repo, in one PUT.
+func (r *registry) pushBlob(ctx context.Context, repo, d, p string) error {
+	what := r.host + "/" + repo + "@" + d
+	resp, err := r.do(ctx, http.MethodPost, "/v2/"+repo+"/blobs/uploads/", repo, nil, nil)
+	if err != nil {
+		return err
+	}
+	loc := resp.Header.Get("Location")
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusAccepted || loc == "" {
+		return classify(http.MethodPost, what+" (upload)", resp.StatusCode)
+	}
+	lu, err := url.Parse(loc)
+	if err != nil {
+		return fmt.Errorf("POST %s: the upload location %q: %w", what, loc, err)
+	}
+	q := lu.Query()
+	q.Set("digest", d)
+	lu.RawQuery = q.Encode()
+	target := lu.String()
+	if !lu.IsAbs() {
+		target = lu.RequestURI()
+	}
+	resp, err = r.do(ctx, http.MethodPut, target, repo, http.Header{"Content-Type": {"application/octet-stream"}},
+		func() (io.ReadCloser, int64, error) {
+			f, err := os.Open(filepath.Clean(p))
+			if err != nil {
+				return nil, 0, err
+			}
+			st, err := f.Stat()
+			if err != nil {
+				_ = f.Close()
+				return nil, 0, err
+			}
+			return f, st.Size(), nil
+		})
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		return classify(http.MethodPut, what, resp.StatusCode)
+	}
+	return nil
+}
+
+// connectError is a request that got no answer: transient, unless the
+// server's certificate is not trusted, which no retry changes.
+func connectError(method, what string, err error) error {
+	var verify *tls.CertificateVerificationError
+	err = fmt.Errorf("%s %s: %w", method, what, err)
+	if errors.As(err, &verify) {
+		return fmt.Errorf("%w: refused, the certificate is not one the step trusts (the system's authorities and --from-ca or --to-ca)", err)
+	}
+	if errors.Is(err, errLeavesTLS) {
+		return err
+	}
+	return ops.Transient(err)
+}
+
+func digestOf(b []byte) string {
+	sum := sha256.Sum256(b)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func refSep(ref string) string {
+	if strings.HasPrefix(ref, "sha256:") {
+		return "@"
+	}
+	return ":"
+}
+
+// loginsOf reads the logins of Docker configuration files (the key auths,
+// or the user name and password of each entry), by host.
+func loginsOf(files []string) (map[string]string, error) {
+	out := map[string]string{}
+	for _, f := range files {
+		b, err := os.ReadFile(f) // #nosec G304 -- a Docker configuration the step mounts
+		if err != nil {
+			return nil, fmt.Errorf("the login file: %w", err)
+		}
+		var cfg struct {
+			Auths map[string]struct {
+				Auth     string `json:"auth"`
+				Username string `json:"username"`
+				Password string `json:"password"`
+			} `json:"auths"`
+		}
+		if err := json.Unmarshal(b, &cfg); err != nil {
+			return nil, fmt.Errorf("the login file %s is not a Docker configuration", f)
+		}
+		for k, v := range cfg.Auths {
+			host := strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(k, "https://"), "http://"), "/")
+			host, _, _ = strings.Cut(host, "/")
+			a := v.Auth
+			if a == "" && v.Username != "" {
+				a = base64.StdEncoding.EncodeToString([]byte(v.Username + ":" + v.Password))
+			}
+			if a != "" {
+				out[host] = a
+			}
+		}
+	}
+	return out, nil
+}
+
+// loginDir reads the files username and password of a mounted Secret and
+// returns the base64 login. An empty dir gives none.
+func loginDir(dir string) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	u, uerr := os.ReadFile(filepath.Join(dir, "username")) // #nosec G304 -- the Secret the step mounts
+	p, perr := os.ReadFile(filepath.Join(dir, "password")) // #nosec G304 -- the Secret the step mounts
+	if err := errors.Join(uerr, perr); err != nil {
+		return "", fmt.Errorf("the login of %s: %w", dir, err)
+	}
+	user, pass := strings.TrimSpace(string(u)), strings.TrimSpace(string(p))
+	if user == "" || pass == "" {
+		return "", fmt.Errorf("the login of %s has an empty username or password", dir)
+	}
+	return base64.StdEncoding.EncodeToString([]byte(user + ":" + pass)), nil
+}
