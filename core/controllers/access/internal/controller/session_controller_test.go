@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"maps"
 	"math/big"
 	"net/http/httptest"
 	"os"
@@ -38,6 +39,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/broker"
+	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 )
 
@@ -64,6 +66,7 @@ type sessRig struct {
 	now                 time.Time
 	creates, deletes    []string
 	failCreate, hideGet string
+	ev                  *sender // session_closed (ACC-107)
 }
 
 func kindOf(o client.Object) string {
@@ -83,7 +86,7 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 		s.AddKnownTypeWithName(gv.WithKind(kind), &unstructured.Unstructured{})
 		s.AddKnownTypeWithName(gv.WithKind(kind+"List"), &unstructured.UnstructuredList{})
 	}
-	g := &sessRig{now: t0}
+	g := &sessRig{now: t0, ev: &sender{}}
 	g.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
 		WithStatusSubresource(&accessv1.AccessSession{}, &accessv1.AccessGrant{}, &accessv1.AccessTarget{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -114,6 +117,7 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 		t.Fatal(err)
 	}
 	g.r = &SessionReconciler{Client: g.c, Reader: reader, Signals: broker.NewSignals(), TTL: 30 * 24 * time.Hour, Now: func() time.Time { return g.now }, ProxyCAFile: ca,
+		Events: g.ev, Source: "access-controller/t1.omani.works/region-a",
 		Env: kinds.Env{AccessNamespace: "guacamole", ProxyHost: "k8s-ws-proxy.catalyst-system.svc.cluster.local", ProxyPort: 8443, RecordingLimit: resource.MustParse("2Gi"),
 			Images: map[string]string{"guacd": "r/guacd@sha256:aa", "agent": "r/agent@sha256:bb"}, Ingest: "http://access-controller.guacamole.svc.cluster.local:8081"}}
 	return g
@@ -372,9 +376,32 @@ func (g *sessRig) update(t *testing.T, o client.Object, key types.NamespacedName
 	}
 }
 
+// rereads are the ends the target and the grant, read again at each
+// reconcile, decide: the target deleted, break-glass withdrawn from it while
+// a session without a grant runs, the grant no longer naming the target.
+func rereads(t *testing.T) map[string]func(*sessRig) {
+	return map[string]func(*sessRig){
+		accessv1.EndTargetDeleted: func(g *sessRig) { _ = g.c.Delete(context.Background(), target(true, 1, "1h")) },
+		accessv1.EndBreakGlassWithdrawn: func(g *sessRig) {
+			g.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) {
+				s := o.(*accessv1.AccessSession)
+				s.Spec.GrantRef, s.Spec.BreakGlass = nil, &accessv1.BreakGlass{Reason: "the database is down"}
+			})
+			g.update(t, &accessv1.AccessTarget{}, types.NamespacedName{Namespace: "acme", Name: "shell"}, func(o client.Object) {
+				no := false
+				o.(*accessv1.AccessTarget).Spec.Policy.BreakGlass.Allowed = &no
+			})
+		},
+		accessv1.EndNotInGrant: func(g *sessRig) {
+			g.update(t, &accessv1.AccessGrant{}, types.NamespacedName{Namespace: "acme", Name: "g"}, func(o client.Object) { o.(*accessv1.AccessGrant).Spec.TargetRef.Name = "db" })
+		},
+	}
+}
+
 // TestSessionEnd_Conditions: each end condition of a running session puts it
 // in Closing with its reason; the agent's ready makes it Active.
 func TestSessionEnd_Conditions(t *testing.T) {
+	re := rereads(t)
 	ctx, grantKey := context.Background(), types.NamespacedName{Namespace: "acme", Name: "g"}
 	grantPhase := func(phase string) func(*sessRig) {
 		return func(g *sessRig) {
@@ -404,6 +431,9 @@ func TestSessionEnd_Conditions(t *testing.T) {
 		{"the pod is gone", func(g *sessRig) {
 			_ = g.c.Delete(ctx, &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podKey.Name, Namespace: podKey.Namespace}})
 		}, accessv1.PhaseClosing, "pod-failed"},
+		{"the target was deleted", re[accessv1.EndTargetDeleted], accessv1.PhaseClosing, "target-deleted"},
+		{"break-glass withdrawn from the target of a session without a grant", re[accessv1.EndBreakGlassWithdrawn], accessv1.PhaseClosing, "break-glass-withdrawn"},
+		{"the grant no longer names the target", re[accessv1.EndNotInGrant], accessv1.PhaseClosing, "not-in-grant"},
 	} {
 		rig := started(t)
 		c.act(rig)
@@ -532,5 +562,130 @@ func TestSessionWatches(t *testing.T) {
 	byTarget := rig.r.sessionsOf(func(s *accessv1.AccessSession) string { return s.Spec.TargetRef.Name })
 	if got := byTarget(context.Background(), tg); len(got) != 1 || got[0].NamespacedName != sessKey {
 		t.Fatalf("the target maps to %v", got)
+	}
+}
+
+// closing reconciles until the session is Closed, Failed or gone; the last read.
+func (g *sessRig) closing(t *testing.T) *accessv1.AccessSession {
+	var last accessv1.AccessSession
+	for range 6 {
+		if err := g.c.Get(context.Background(), sessKey, &last); apierrors.IsNotFound(err) {
+			last.Status.Phase = accessv1.PhaseClosed // its finalizer went with the Closed write
+		}
+		if last.Status.Phase == accessv1.PhaseClosed || last.Status.Phase == accessv1.PhaseFailed {
+			break
+		}
+		g.now = g.now.Add(closeWait)
+		_, _ = g.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: sessKey})
+	}
+	return &last
+}
+
+// TestSessionClosed_EveryEnding: each cause of an end puts the session in
+// Closing; it is Closed (Failed) only once session_closed was acknowledged.
+func TestSessionClosed_EveryEnding(t *testing.T) {
+	ctx := context.Background()
+	report := func(reason string) func(*sessRig) {
+		return func(g *sessRig) {
+			g.r.Signals.Post(g.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, reason })
+		}
+	}
+	cases := map[string]func(*sessRig){"user": report("user"), "idle": report("idle"), "credential-expired": report("credential-expired"),
+		"recording-failed": report("recording-failed"), "recording-volume-full": report("recording-volume-full"), "review": report("review"),
+		"expired": func(g *sessRig) { g.now = t0.Add(30 * time.Minute) },
+		"grant-suspended": func(g *sessRig) {
+			g.update(t, &accessv1.AccessGrant{}, types.NamespacedName{Namespace: "acme", Name: "g"}, func(o client.Object) {
+				o.(*accessv1.AccessGrant).Status.Phase = accessv1.PhaseSuspended
+			})
+		},
+		"grant-deleted": func(g *sessRig) {
+			_ = g.c.Delete(ctx, &accessv1.AccessGrant{ObjectMeta: metav1.ObjectMeta{Name: "g", Namespace: "acme"}})
+		},
+		"pod-failed": func(g *sessRig) {
+			g.update(t, &corev1.Pod{}, podKey, func(o client.Object) { o.(*corev1.Pod).Status.Phase = corev1.PodFailed })
+		},
+		"operator":     func(g *sessRig) { _ = g.c.Delete(ctx, g.session(t)) },
+		"start-failed": nil, // the target is not Ready at the start
+	}
+	maps.Copy(cases, rereads(t))
+	if len(cases) != len(accessv1.EndReasons) {
+		t.Fatalf("%d cases for %d end reasons", len(cases), len(accessv1.EndReasons))
+	}
+	for _, reason := range accessv1.EndReasons {
+		tg, g, pod, s := objects(cases[reason] != nil, true)
+		rig := newSessRig(t, tg, g, pod, s)
+		if cause := cases[reason]; cause != nil {
+			rig = started(t)
+			rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID = true, "1a:2b" })
+			rig.reconcile(t)
+			cause(rig)
+		}
+		rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) { o.SetAnnotations(map[string]string{broker.AnnotationOpening: "01JOPEN"}) })
+		rig.ev.fail = errors.New("no ack")
+		rig.reconcile(t)
+		if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosing || s.Status.EndReason != reason || len(rig.ev.got) != 0 {
+			t.Errorf("%s: without the acknowledgement the session is %q, %q, %d sent", reason, s.Status.Phase, s.Status.EndReason, len(rig.ev.got))
+		}
+		rig.ev.fail = nil
+		s = rig.closing(t)
+		want, started := map[bool]string{true: accessv1.PhaseFailed, false: accessv1.PhaseClosed}[cases[reason] == nil], map[bool]string{false: "2026-11-20T14:00:00Z"}[cases[reason] == nil]
+		data := map[string]string{}
+		if len(rig.ev.got) == 1 {
+			_ = json.Unmarshal(rig.ev.got[0].Data, &data)
+		}
+		if s.Status.Phase != want || len(rig.ev.got) != 1 || rig.ev.got[0].Type != "io.openova."+events.SubjectSessionClosed || data["openingID"] != "01JOPEN" ||
+			data["sessionUID"] != string(s.UID) || data["session"] != "s-1" || data["namespace"] != "acme" || data["subject"] != subject ||
+			data["endReason"] != reason || data["startedAt"] != started || data["endedAt"] != events.Time(s.Status.EndedAt.Time) {
+			t.Errorf("%s: %q, sent %d, session_closed %v", reason, s.Status.Phase, len(rig.ev.got), data)
+		}
+	}
+}
+
+// TestSessionClosed_RetrySendsTheSameID: a retry after a failed Closed write,
+// by the same leader or by the next one after a restart between the
+// acknowledgement and the write, sends the same envelope id (the session's UID
+// and reason), so the stream keeps one closing record.
+func TestSessionClosed_RetrySendsTheSameID(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		rig := started(t)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+		rig.reconcile(t)
+		rig.r.Client = interceptor.NewClient(rig.c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
+			if s, ok := o.(*accessv1.AccessSession); ok && s.Status.Phase == accessv1.PhaseClosed && len(rig.ev.got) < 2 {
+				if restart { // the next leader: a reconciler of its own, nothing in memory
+					next := *rig.r
+					next.Signals, rig.r = broker.NewSignals(), &next
+				}
+				return errors.New("conflict")
+			}
+			return c.SubResource(sub).Update(ctx, o, opts...)
+		}})
+		if s := rig.closing(t); s.Status.Phase != accessv1.PhaseClosed || len(rig.ev.got) != 2 || rig.ev.got[0].ID != rig.ev.got[1].ID ||
+			rig.ev.got[0].ID != "5b0f6f0e-6f1e-4c58-9d0c-0d6b1f1f3a11/user" {
+			t.Fatalf("restart %v: phase %q, sent %d, ids %v", restart, s.Status.Phase, len(rig.ev.got), rig.ev.got)
+		}
+	}
+}
+
+// TestSessionBreakGlass: without a grant a session starts only where the target
+// allows break-glass, and no grant ends it; the broker's tunnel count is written.
+func TestSessionBreakGlass(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		tg, _, pod, s := objects(true, true)
+		s.Spec.GrantRef, s.Spec.BreakGlass, tg.Spec.Policy.BreakGlass.Allowed = nil, &accessv1.BreakGlass{Reason: "the database is down"}, &allowed
+		rig := newSessRig(t, tg, pod, s)
+		if rig.reconcile(t); allowed != (rig.session(t).Status.Phase == accessv1.PhaseStarting) || !allowed && rig.session(t).Status.EndReason != accessv1.EndStartFailed {
+			t.Fatalf("allowed %v: %+v", allowed, rig.session(t).Status)
+		}
+		if allowed {
+			rig.update(t, &corev1.Pod{}, podKey, func(o client.Object) {
+				o.(*corev1.Pod).Status.Phase, o.(*corev1.Pod).Status.PodIP = corev1.PodRunning, "10.0.0.7"
+			})
+			rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.Connections = true, "1a:2b", 2 })
+			rig.reconcile(t)
+			if rig.reconcile(t); rig.session(t).Status.Phase != accessv1.PhaseActive || rig.session(t).Status.Connections != 2 {
+				t.Fatalf("a break-glass session: %+v", rig.session(t).Status)
+			}
+		}
 	}
 }

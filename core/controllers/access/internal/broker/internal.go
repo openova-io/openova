@@ -33,6 +33,7 @@ import (
 type Signal struct {
 	Ready, Closed        bool
 	CredentialID, Reason string
+	Connections          int32 // the tunnels the broker opened (ACC-107)
 }
 
 type entry struct {

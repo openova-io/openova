@@ -1,7 +1,7 @@
 {{- /*
 The access controller (ADR-0033), one replica, in the region that
 bp-guacamole.controllerRendered names (decision A21). Port 8080 serves /healthz and
-/metrics, port 8081 the internal routes of the session agents (ACC-104); the
+/metrics (and /readyz and the broker's routes, ACC-107), port 8081 the internal routes of the session agents (ACC-104); the
 image is pinned by digest. ACCESS_IMAGE_GUACD and ACCESS_IMAGE_AGENT name the
 images of the session pods it builds, each set once CI has written its digest.
 It mounts the exec proxy's own authority, a public certificate, for them.
@@ -18,6 +18,8 @@ metadata:
     {{- include "bp-guacamole.controllerLabels" . | nindent 4 }}
 spec:
   replicas: {{ $a.controller.replicas }}
+  # Only the lease holder is Ready (/readyz): the old copy stops first, or a rolling update waits for ever (ACC-107).
+  strategy: {type: Recreate}
   selector:
     matchLabels:
       {{- include "bp-guacamole.controllerSelectorLabels" . | nindent 6 }}
@@ -53,6 +55,15 @@ spec:
             - {{ printf "--session-object-ttl-days=%v" $a.sessionObjectTTLDays | quote }}
             - {{ printf "--recording-volume-size-limit=%s" $a.session.recordingVolumeSizeLimit | quote }}
             - --proxy-ca-file=/etc/access/proxy-ca/ca.crt
+            # The broker (ACC-107): the session limit, the idle rule, break-glass.
+            - {{ printf "--max-concurrent-per-grant=%v" $a.session.maxConcurrentPerGrant | quote }}
+            - {{ printf "--idle-timeout-minutes=%v" $a.session.idleTimeoutMinutes | quote }}
+            - {{ printf "--break-glass-group=%s" $a.breakGlass.group | quote }}
+            # The token the gate passes (decision A7): empty without the FQDN.
+            {{- $iss := ternary (printf "https://auth.%s/realms/%s" $a.sovereignFQDN $a.signOn.realm) "" (ne $a.sovereignFQDN "") }}
+            - {{ printf "--token-issuer=%s" $iss | quote }}
+            - {{ printf "--token-audience=%s" $a.signOn.audience | quote }}
+            - {{ printf "--token-keys-url=%s" (ternary (printf "%s/protocol/openid-connect/certs" $iss) "" (ne $iss "")) | quote }}
             - --leader-elect=true
           {{- if or $img.guacd.digest $img.agent.digest }}
           env:
@@ -79,9 +90,10 @@ spec:
               path: /healthz
               port: http
             periodSeconds: 20
+          # Ready on the copy that holds the lease, where the broker's reports are taken.
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
             periodSeconds: 10
           resources:

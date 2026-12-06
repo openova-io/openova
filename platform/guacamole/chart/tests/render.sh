@@ -8,7 +8,7 @@
 #   2. the values of kit slot 52, substituted as Flux does, with a digest,
 #      render exactly the objects of the access plane and the Application;
 #   3. the Deployment: image by digest, flags with the slot's values, one
-#      replica, the pull secret ghcr-pull, the hardened container, probes;
+#      replica (Recreate), the pull secret ghcr-pull, the hardened container, probes;
 #      global.imageRegistry moves it;
 #      the images of the session pods (ACC-106) as ACCESS_IMAGE_GUACD and
 #      ACCESS_IMAGE_AGENT, each once its digest is set, moved the same way;
@@ -31,7 +31,9 @@
 #      network policy selects the session label and allows DNS and the
 #      controller's port 8081 alone. The evaluation of the policy is
 #      core/cmd/cert-manager-dynadot-webhook/accesssessionpods.
-# Usage: bash tests/render.sh. Needs helm and yq (CI: the versions of
+#  11. slot 13c through the oidc-gate chart and its post-render patch (kubectl kustomize, as Flux): only
+#      oidc-gate-guacamole passes the bearer and refreshes, below its client's token life (ACC-107).
+# Usage: bash tests/render.sh. Needs helm, yq and kubectl (CI: the versions of
 # .github/workflows/blueprint-release.yaml).
 
 set -euo pipefail
@@ -101,13 +103,20 @@ same "the image" "$(pod '.containers[0].image')" "\"$REPO@$DIGEST\""
 same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address=:8080","--sovereign-fqdn=t1.omani.works",' \
   '"--region-id=region-a","--nats-url=nats://nats-jetstream.nats-system.svc.cluster.local:4222",' \
   '"--session-namespace=guacamole","--denied-target-namespaces=openbao,kube-system,flux-system,guacamole","--internal-address=:8081",' \
-  '"--session-object-ttl-days=30","--recording-volume-size-limit=2Gi","--proxy-ca-file=/etc/access/proxy-ca/ca.crt","--leader-elect=true"]')"
+  '"--session-object-ttl-days=30","--recording-volume-size-limit=2Gi","--proxy-ca-file=/etc/access/proxy-ca/ca.crt",' \
+  '"--max-concurrent-per-grant=2","--idle-timeout-minutes=15","--break-glass-group=sovereign-admins",' \
+  '"--token-issuer=https://auth.t1.omani.works/realms/sovereign","--token-audience=guacamole-gate",' \
+  '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true"]')"
+render "$TMP/broker.yaml" --set access.session.maxConcurrentPerGrant=5 --set access.session.idleTimeoutMinutes=60 --set access.breakGlass.group=ops-break-glass
+same "the broker's flags" "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[0].args[] | select(test("^--(max-concurrent|idle|break-glass)"))' "$TMP/broker.yaml")" \
+  "$(printf '%s\n' --max-concurrent-per-grant=5 --idle-timeout-minutes=60 --break-glass-group=ops-break-glass)"
 # The exec proxy's own authority: the key ca.crt alone of the Secret
 # bp-k8s-ws-proxy mirrors here, never its tls.key, at the file the flag names.
 same "the volumes" "$(pod '.volumes')" \
   '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-client-tls","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}}]'
 same "the mounts" "$(pod '.containers[0].volumeMounts')" '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true}]'
 same "the replicas" "$(yq '.spec.replicas' "$TMP/deploy.yaml")" "1"
+same "the update strategy" "$(yq -o=json -I=0 '.spec.strategy' "$TMP/deploy.yaml")" '{"type":"Recreate"}'
 same "the service account" "$(pod '.serviceAccountName')" '"access-controller"'
 # After the cutover the image comes from the private project openova-io of the
 # Sovereign's registry; ghcr-pull carries its login (27 Nov 2026: ImagePullBackOff without it).
@@ -116,7 +125,7 @@ same "the pod security context" "$(pod '.securityContext')" '{"runAsNonRoot":tru
 same "the container security context" "$(pod '.containers[0].securityContext')" \
   '{"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}}'
 same "the probes" "$(pod '.containers[0] | [.livenessProbe.httpGet, .readinessProbe.httpGet]')" \
-  '[{"path":"/healthz","port":"http"},{"path":"/healthz","port":"http"}]'
+  '[{"path":"/healthz","port":"http"},{"path":"/readyz","port":"http"}]'
 same "the ports" "$(pod '.containers[0].ports')" '[{"name":"http","containerPort":8080,"protocol":"TCP"},{"name":"internal","containerPort":8081,"protocol":"TCP"}]'
 same "the ports of the Service" "$(yq -N -o=json -I=0 'select(.kind == "Service") | .spec.ports' "$TMP/slot-render.yaml")" \
   '[{"name":"http","port":8080,"targetPort":"http","protocol":"TCP"},{"name":"internal","port":8081,"targetPort":"internal","protocol":"TCP"}]'
@@ -257,12 +266,27 @@ same "the images of the session-pod policy with global.imageRegistry" "$(images_
   "!variables.shape || object.spec.containers.all(c, c.image == (c.name == 'guacd' ? 'registry.t1.omani.works/${G#ghcr.io/}' : 'registry.t1.omani.works/${A#ghcr.io/}'))"
 same "the controller's images with global.imageRegistry" "$(env_of "$TMP/fence-pivot.yaml")" \
   "[{\"name\":\"ACCESS_IMAGE_GUACD\",\"value\":\"registry.t1.omani.works/${G#ghcr.io/}\"},{\"name\":\"ACCESS_IMAGE_AGENT\",\"value\":\"registry.t1.omani.works/${A#ghcr.io/}\"}]"
-# The network policy: the session label, no peer in, DNS and the controller's internal port out.
+# The network policy: the session label, the controller's tunnel in (ACC-107), DNS and the controller's internal port out.
 same "the session network policy" "$(yq -N -o=json -I=0 'select(.kind == "CiliumClusterwideNetworkPolicy") | .spec' "$TMP/slot-render.yaml")" "$(printf '%s' \
-  '{"endpointSelector":{"matchLabels":{"access.openova.io/session":"true"}},"ingress":[{}],"egress":[' \
+  '{"endpointSelector":{"matchLabels":{"access.openova.io/session":"true"}},"ingress":[' \
+  '{"fromEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"guacamole","app.kubernetes.io/name":"access-controller"}}],' \
+  '"toPorts":[{"ports":[{"port":"8443","protocol":"TCP"}]}]}],"egress":[' \
   '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"kube-system","k8s-app":"kube-dns"}}],' \
   '"toPorts":[{"ports":[{"port":"53","protocol":"UDP"},{"port":"53","protocol":"TCP"}],"rules":{"dns":[{"matchPattern":"*"}]}}]},' \
   '{"toEndpoints":[{"matchLabels":{"io.kubernetes.pod.namespace":"guacamole","app.kubernetes.io/name":"access-controller"}}],' \
   '"toPorts":[{"ports":[{"port":"8081","protocol":"TCP"}]}]}]}')"
+# 11. The gate of slot 13c, as Flux renders it.
+mkdir "$TMP/gate"
+sed -e 's/\${SOVEREIGN_FQDN}/t1.omani.works/g' -e 's/\${[A-Za-z_][A-Za-z0-9_]*:[=-]\([^}]*\)}/\1/g' "$repo_root/clusters/_template/bootstrap-kit/13c-bp-oidc-gate.yaml" |
+  yq 'select(.kind == "HelmRelease")' > "$TMP/gate/hr.yaml"
+helm template oidc-gate "$repo_root/platform/oidc-gate/chart" --namespace oidc-gate -f <(yq '.spec.values' "$TMP/gate/hr.yaml") > "$TMP/gate/all.yaml"
+yq '{"resources": ["all.yaml"], "patches": .spec.postRenderers[0].kustomize.patches}' "$TMP/gate/hr.yaml" > "$TMP/gate/kustomization.yaml"
+kubectl kustomize "$TMP/gate" > "$TMP/gate.yaml" || fail "the post-render patch of slot 13c does not apply"
+same "the gates' bearer and refresh flags" "$(yq -N 'select(.kind == "Deployment") | .metadata.name as $n | .spec.template.spec.containers[0].args[] |
+  select(test("^--(pass-authorization-header|cookie-refresh)")) | $n + " " + .' "$TMP/gate.yaml")" "$(printf '%s\n' "oidc-gate-guacamole --pass-authorization-header=true" "oidc-gate-guacamole --cookie-refresh=5m")"
+refresh="$(yq -N 'select(.metadata.name == "oidc-gate-guacamole") | .spec.template.spec.containers[0].args[] | select(test("^--cookie-refresh=")) | sub("^--cookie-refresh=", "")' "$TMP/gate.yaml")"
+life="$(yq -N 'select(.metadata.name == "oidc-gate-guacamole-sso-registration") | .data["client.json"] | from_json | .attributes["access.token.lifespan"]' "$TMP/gate.yaml")"
+[ $(($(sed -e 's/h/*3600+/g; s/m/*60+/g; s/s/+/g; s/+$//' <<< "$refresh"))) -lt "$life" ] || fail "--cookie-refresh=$refresh is not below the token's life, $life seconds"
+echo "PASS: --cookie-refresh=$refresh is below the token's life, $life seconds"
 
 echo "All render tests passed."

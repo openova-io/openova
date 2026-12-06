@@ -142,6 +142,8 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
 	{from: "oidc-gate", to: "powerdns-admin", port: 80},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
+	// ACC-107: the guacamole gate alone, to the access controller, of either region.
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	// sso-bridge: the reconciler.
 	{from: "sso-bridge", to: "openbao", port: 8200},
 	{from: "sso-bridge", to: "entity:kube-apiserver", port: 443},
@@ -209,6 +211,8 @@ var n164Edges = []n164Edge{
 	// A session pod of the access plane to the exec proxy's access leg (kind
 	// pod); its egress is judged by its fence: no allow object selects it.
 	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
+	// The broker's tunnel to a session pod's agent (ACC-107): the namespace rule, its fence.
+	{from: "guacamole/app.kubernetes.io/name=access-controller", to: "guacamole/access.openova.io/session=true", port: 8443},
 	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
 	{from: "catalyst-system", to: "nats-system", port: 4222},
 	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
@@ -276,8 +280,9 @@ var n164EgressOnly = []n164Edge{
 // catalyst-system; the namespace default, on the main port of each namespace
 // of the ring; the plain pods of catalyst, powerdns and org-services, to
 // the peers only some of their pods reach (the list pods); the pods of
-// guacamole that are not session pods, to the exec proxy's access leg; and a
-// session pod, to the plain pods of catalyst-system on that port.
+// guacamole that are not session pods, to the exec proxy's access leg; a
+// session pod, to the plain pods of catalyst-system on that port; and a pod
+// of the sign-on gate but the guacamole one, to the access controller.
 var n164Unconfigured = []n164Edge{
 	{from: "org-services", to: "keycloak", port: 8080},
 	{from: "external-secrets-system", to: "keycloak", port: 8080},
@@ -299,6 +304,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "catalyst-system", port: 8080},
 	{from: "guacamole", to: "catalyst-system", port: 8443},
 	{from: "guacamole/access.openova.io/session=true", to: "catalyst-system", port: 8443},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "default", to: "keycloak", port: 8080},
 	{from: "default", to: "oidc-gate", port: 4180},
 	{from: "default", to: "cnpg", port: 5432},

@@ -95,6 +95,20 @@ access:
     # network policy access-session-base (templates/policy-session-base.yaml).
     admissionPolicy: true
     basePolicy: true
+    # The broker (ACC-107): open sessions per grant (1 to 5); idle minutes (5 to 60).
+    maxConcurrentPerGrant: 2
+    idleTimeoutMinutes: 15
+  # Members may open a session without a grant, with a reason (ACC-107).
+  breakGlass:
+    group: sovereign-admins
+  # The broker verifies the ID token the gate passes on every call (decision
+  # A7): issued by https://auth.<sovereignFQDN>/realms/<realm>, for audience,
+  # signed by a key of <issuer>/protocol/openid-connect/certs. The realm and
+  # client of the gate guacamole of slot 13c. No default issuer: without
+  # sovereignFQDN the controller does not start.
+  signOn:
+    realm: sovereign
+    audience: guacamole-gate
   # Days a Closed or Failed AccessSession is kept before the controller
   # deletes it, 7 to 365 (ACC-104; --session-object-ttl-days).
   sessionObjectTTLDays: 30

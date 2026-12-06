@@ -193,9 +193,10 @@ var n163Edges = []n162Edge{
 // admits them. Every rule of an allow file names the line of a chart or of
 // the code that opens its connection; a flow without one has no rule. The
 // seed peers of Dragonfly are never pointed at harbor-core (the cutover points
-// them at registry.<fqdn>, through the gateway). No caller dials the access
-// controller yet: the guacamole entry of the sign-on gate is off and no route
-// serves it. Nothing of
+// them at registry.<fqdn>, through the gateway). Only the guacamole gate reaches the
+// access controller (ACC-107; a pods entry, which ring 3 judges), never the namespace
+// oidc-gate as a whole, and nothing comes through the gateway to it but by that gate; the realm's
+// key document is the controller's alone (the same entry), never every pod's. Nothing of
 // guacamole or catalyst-system writes to the S3 gateway, and no pod of
 // seaweedfs calls the API server. catalyst-api reaches neither harbor-core nor
 // the bridge port of NewAPI, and Harbor and NewAPI sign on through
@@ -205,6 +206,7 @@ var n163Unconfigured = []n162Edge{
 	{from: "oidc-gate", to: "guacamole", port: 8080},
 	{from: "entity:ingress", to: "guacamole", port: 8080},
 	{from: "entity:remote-node", to: "guacamole", port: 8080},
+	{from: "guacamole", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "guacamole", to: "seaweedfs", port: 8333},
 	{from: "catalyst-system", to: "seaweedfs", port: 8333},
 	{from: "seaweedfs", to: "entity:kube-apiserver", port: 443},
@@ -764,10 +766,14 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 		if p, ok := allow[to]; ok && enforced[to] {
 			admitted := n162Admits(p.Spec.Ingress, true, d.From.Namespace, port, false, "")
-			if d.From.Namespace == to {
+			if pod, ok := n164ServicePods[d.To.Namespace+"/"+d.To.Service]; d.From.Namespace == to || (ok && !admitted) {
 				// The helper's first rule admits the object's own namespace on
-				// every port; n162Admits reads only the rules with ports.
-				admitted = n164Admits(n163Policy(t, raw[to]), n164End{ns: to}.podLabels("local"), true, n164End{ns: d.From.Namespace, labels: d.From.Labels}, "local", port, "TCP")
+				// every port, a pods entry by the labels of both ends; n162Admits reads only the main rules with ports.
+				end := n164End{ns: to}
+				if ok {
+					end = n164Parse(t, pod)
+				}
+				admitted = n164Admits(n163Policy(t, raw[to]), end.podLabels("local"), true, n164End{ns: d.From.Namespace, labels: d.From.Labels}, "local", port, "TCP")
 			}
 			if !admitted {
 				t.Errorf("the dial table row %s expects allow, and the ingress of allow-%s does not admit %s on %d", d.Name, to, d.From.Namespace, port)
@@ -792,6 +798,15 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		if n164FenceAdmits(t, root, helmBin, from, false, to, "local", d.To.Port, "TCP") != (d.Expect == "allow") {
 			t.Errorf("the dial table row %s expects %s, and the fence of the session pod of %s says otherwise", d.Name, d.Expect, d.From.Namespace)
 		}
+	}
+	// ACC-107: the access controller's pods entry admits the guacamole gate's
+	// pods alone, never a plain pod of namespace oidc-gate.
+	ctl := n164Parse(t, n164ServicePods["guacamole/access-controller"]).podLabels("local")
+	if n164Admits(n163Policy(t, raw["guacamole"]), ctl, true, n164End{ns: "oidc-gate"}, "local", 8080, "TCP") {
+		t.Error("allow-guacamole admits every pod of oidc-gate to the access controller on 8080; only the guacamole gate's pods dial it")
+	}
+	if !n164Admits(n163Policy(t, raw["guacamole"]), ctl, false, n164Parse(t, "dns:auth.t99.omani.works"), "local", 443, "TCP") {
+		t.Error("allow-guacamole does not admit the access controller to auth.<fqdn> on 443; the broker reads the realm's key document there")
 	}
 	// A row from namespace chargeback to the bus is admitted by the ingress of
 	// allow-nats-system, by the labels of its dial Pod, exactly when it expects

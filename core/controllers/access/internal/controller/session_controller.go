@@ -25,6 +25,7 @@ import (
 
 	accessv1 "github.com/openova-io/openova/core/controllers/access/api/v1alpha1"
 	"github.com/openova-io/openova/core/controllers/access/internal/broker"
+	"github.com/openova-io/openova/core/controllers/access/internal/events"
 	"github.com/openova-io/openova/core/controllers/access/internal/kinds"
 )
 
@@ -52,6 +53,10 @@ type SessionReconciler struct {
 	Signals     *broker.Signals
 	TTL         time.Duration // access.sessionObjectTTLDays
 	Now         func() time.Time
+
+	// Events takes session_closed before a session is recorded Closed (ACC-107).
+	Events events.Sender
+	Source string
 }
 
 // Reconcile moves a session through Pending, Starting, Active, Closing and
@@ -162,13 +167,20 @@ func (r *SessionReconciler) plan(ctx context.Context, s *accessv1.AccessSession)
 	} else if err != nil {
 		return fail(err)
 	}
-	if s.Spec.GrantRef == nil {
+	switch {
+	case s.Spec.GrantRef == nil && s.Spec.BreakGlass == nil:
 		return why("the session names no grant")
-	}
-	if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.GrantRef.Name}, &g); apierrors.IsNotFound(err) {
-		return why("the grant %s does not exist", s.Spec.GrantRef.Name)
-	} else if err != nil {
-		return fail(err)
+	case s.Spec.GrantRef == nil && !t.BreakGlassAllowed():
+		return why("the target allows no session without a grant")
+	case s.Spec.GrantRef == nil: // break-glass: the grant's checks below hold for this stand-in
+		g = accessv1.AccessGrant{Spec: accessv1.AccessGrantSpec{TargetRef: s.Spec.TargetRef, Subject: s.Spec.Subject, Account: s.Spec.Account,
+			Window: accessv1.Window{NotAfter: s.Spec.NotAfter}}, Status: accessv1.AccessGrantStatus{Phase: accessv1.PhaseActive}}
+	default:
+		if err := r.Reader.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.GrantRef.Name}, &g); apierrors.IsNotFound(err) {
+			return why("the grant %s does not exist", s.Spec.GrantRef.Name)
+		} else if err != nil {
+			return fail(err)
+		}
 	}
 	k, known := kinds.Get(t.Spec.Kind)
 	switch {
@@ -250,8 +262,11 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 		s.Status.PodIP = pod.Status.PodIP
 	}
 	var g accessv1.AccessGrant
-	grant := accessv1.EndGrantDeleted
-	switch err := r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.GrantRef.Name}, &g); {
+	var t accessv1.AccessTarget
+	grant, target := accessv1.EndGrantDeleted, ""
+	switch err := r.getGrant(ctx, s, &g); {
+	case err == nil && (g.Spec.TargetRef.Name != s.Spec.TargetRef.Name || g.Spec.Subject.Email != s.Spec.Subject.Email):
+		grant = accessv1.EndNotInGrant
 	case err == nil && g.Status.Phase == accessv1.PhaseActive:
 		grant = ""
 	case err == nil && g.Status.Phase == accessv1.PhaseExpired:
@@ -261,6 +276,14 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 	case !apierrors.IsNotFound(err):
 		return 0, err
 	}
+	switch err := r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.TargetRef.Name}, &t); {
+	case apierrors.IsNotFound(err):
+		target = accessv1.EndTargetDeleted
+	case err != nil:
+		return 0, err
+	case s.Spec.GrantRef == nil && !t.BreakGlassAllowed():
+		target = accessv1.EndBreakGlassWithdrawn
+	}
 	switch {
 	case sig.Closed:
 		end(s, sig.Reason, now)
@@ -268,6 +291,8 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 		end(s, accessv1.EndExpired, now)
 	case grant != "":
 		end(s, grant, now)
+	case target != "":
+		end(s, target, now)
 	case gone:
 		end(s, accessv1.EndPodFailed, now)
 	case sig.Ready && s.Status.Phase == accessv1.PhaseStarting:
@@ -279,7 +304,20 @@ func (r *SessionReconciler) watch(ctx context.Context, s *accessv1.AccessSession
 		meta.SetStatusCondition(&s.Status.Conditions, metav1.Condition{Type: accessv1.ConditionIssued, Status: metav1.ConditionTrue,
 			Reason: "AgentReady", Message: "the agent reported the credential " + sig.CredentialID})
 	}
+	if sig.Connections > s.Status.Connections { // the broker reports each tunnel it opened
+		s.Status.Connections = sig.Connections
+	}
 	return s.Spec.NotAfter.Sub(now), nil
+}
+
+// getGrant reads the session's grant; a break-glass session's stand-in stays
+// Active on the session's target and subject.
+func (r *SessionReconciler) getGrant(ctx context.Context, s *accessv1.AccessSession, g *accessv1.AccessGrant) error {
+	if s.Spec.GrantRef == nil {
+		g.Status.Phase, g.Spec.TargetRef, g.Spec.Subject = accessv1.PhaseActive, s.Spec.TargetRef, s.Spec.Subject
+		return nil
+	}
+	return r.Get(ctx, types.NamespacedName{Namespace: s.Namespace, Name: s.Spec.GrantRef.Name}, g)
 }
 
 // close removes the pod first; once it is gone, the mount class, then the
@@ -319,11 +357,37 @@ func (r *SessionReconciler) close(ctx context.Context, s *accessv1.AccessSession
 			return 0, fmt.Errorf("session %s: %s %s is not gone yet (%v)", client.ObjectKeyFromObject(s), o.GetKind(), key, err)
 		}
 	}
+	if err := r.sendClosed(ctx, s); err != nil {
+		return 0, err // the session stays Closing until its closing record is acknowledged
+	}
 	s.Status.Phase = accessv1.PhaseClosed
 	if s.Status.EndReason == accessv1.EndStartFailed {
 		s.Status.Phase = accessv1.PhaseFailed
 	}
 	return r.TTL, nil
+}
+
+// sendClosed sends session_closed and waits for the acknowledgement. Its id
+// is the session's UID and end reason, so a retry, by this leader or the next
+// after a restart, sends the same id and the stream drops the copy.
+func (r *SessionReconciler) sendClosed(ctx context.Context, s *accessv1.AccessSession) error {
+	started := ""
+	if s.Status.StartedAt != nil {
+		started = events.Time(s.Status.StartedAt.Time)
+	}
+	ce, err := events.Envelope(events.SubjectSessionClosed, r.Source, events.SessionClosed{OpeningID: s.Annotations[broker.AnnotationOpening],
+		SessionUID: string(s.UID), Namespace: s.Namespace, Session: s.Name, Subject: s.Spec.Subject.Email, StartedAt: started,
+		EndedAt: events.Time(s.Status.EndedAt.Time), EndReason: s.Status.EndReason})
+	if err != nil {
+		return err
+	}
+	ce.ID = string(s.UID) + "/" + s.Status.EndReason
+	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	defer cancel()
+	if err := r.Events.SendCloudEvent(sendCtx, ce); err != nil {
+		return fmt.Errorf("session %s: send session_closed: %w", client.ObjectKeyFromObject(s), err)
+	}
+	return nil
 }
 
 // expire deletes a Closed or Failed session once it is older than the TTL.
