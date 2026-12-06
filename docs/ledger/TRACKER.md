@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T19:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T20:00:02Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9491](https://github.com/openova-io/openova/issues/9491) | NET-131 Mesh layer from Git with the shared authority | Other |
 | [#9497](https://github.com/openova-io/openova/issues/9497) | CTL-174 Platform placement is committed, not patched | Other |
 | [#9498](https://github.com/openova-io/openova/issues/9498) | CTL-180 Batch B1: Organization record from Git | Other |
 | [#9499](https://github.com/openova-io/openova/issues/9499) | CTL-250 Retire giteapr and the iac repository; guard for Git writers | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9868](https://github.com/openova-io/openova/issues/9868) | SOV-240 The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | Other |
 | [#9870](https://github.com/openova-io/openova/issues/9870) | BSS-131 The engine books model usage events | Other |
 | [#9874](https://github.com/openova-io/openova/issues/9874) | CTL-195 Entitlement decisions arrive as events | Other |
+| [#9879](https://github.com/openova-io/openova/issues/9879) | SOV-724 Kubernetes 1.35 with the feature gates of the agent substrate | Other |
 
 ---
 
