@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T02:30:08Z` |
+| Last refreshed | `2026-12-06T02:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T02:30 | [#9795](https://github.com/openova-io/openova/pull/9795) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
+| 2026-12-06T02:35 | [#9790](https://github.com/openova-io/openova/pull/9790) | #7067 | fix(controllers): every Application of a customer Organizati |
 | 2026-12-06T00:50 | [#9788](https://github.com/openova-io/openova/pull/9788) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:17 | [#9787](https://github.com/openova-io/openova/pull/9787) | #9781 | feat(compliance): a policy is switched between audit and enf |
 | 2026-12-06T00:09 | [#9786](https://github.com/openova-io/openova/pull/9786) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T11:55 | [#9759](https://github.com/openova-io/openova/pull/9759) | #7087 | docs(ledger): plan update |
 | 2026-12-05T18:24 | [#9758](https://github.com/openova-io/openova/pull/9758) | #9733 | fix(helm): a second build of a chart's dependencies in the s |
 | 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
-| 2026-12-05T21:09 | [#9753](https://github.com/openova-io/openova/pull/9753) | #9735 | refactor(huawei): the module and the adapter take installati |
-| 2026-12-05T23:58 | [#9752](https://github.com/openova-io/openova/pull/9752) | #9740 | refactor(catalogue): the catalogue of a Sovereign is the kit |
 
 ---
 
