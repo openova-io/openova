@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T14:15:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T14:30:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T14:29 | [#9856](https://github.com/openova-io/openova/pull/9856) | #9840 | fix(providers): every Hetzner control-plane node keeps the s |
+| 2026-12-06T14:22 | [#9855](https://github.com/openova-io/openova/pull/9855) | #9854 | feat(sovereign-ops): ownership-pivot installs an own cloud k |
 | 2026-12-06T13:45 | [#9853](https://github.com/openova-io/openova/pull/9853) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:30 | [#9852](https://github.com/openova-io/openova/pull/9852) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
@@ -314,6 +316,7 @@ flowchart LR
 | 2026-12-06T12:44 | [#9846](https://github.com/openova-io/openova/pull/9846) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
+| 2026-12-06T14:23 | [#9843](https://github.com/openova-io/openova/pull/9843) | #9831 | feat(provisioner): in mode minted the child gets a key minte |
 | 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-06T06:07 | [#9814](https://github.com/openova-io/openova/pull/9814) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:45 | [#9813](https://github.com/openova-io/openova/pull/9813) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:14 | [#9812](https://github.com/openova-io/openova/pull/9812) | #9805 | feat(model-plane): kit slot 42 installs bp-bge, switched wit |
-| 2026-12-06T06:56 | [#9811](https://github.com/openova-io/openova/pull/9811) | #9810 | refactor(chargeback): the spend limits and budgets are evalu |
-| 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
-| 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
 
 ---
 
