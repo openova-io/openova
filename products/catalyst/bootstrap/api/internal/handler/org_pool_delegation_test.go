@@ -322,6 +322,11 @@ func createOn(h *Handler, body []byte) *httptest.ResponseRecorder {
 }
 
 // createHandler is a parent with the pool-domain manager fake whose creates end before any network call.
+//
+// An accepted create starts its provisioning in the background (runProvisioning), and that run stages the tofu module
+// under CATALYST_TOFU_WORKDIR, a TempDir of t, until it ends. A test that returned with the run still writing there met
+// "TempDir RemoveAll cleanup: ... directory not empty" on a loaded machine (6 December). The cleanup registered here runs
+// before the TempDirs are removed (cleanups run last-registered first) and waits for every run h started to end.
 func createHandler(t *testing.T, fake pdmClient) *Handler {
 	t.Helper()
 	t.Setenv("CATALYST_EGRESS_CIDRS", "192.0.2.10/32")
@@ -329,7 +334,35 @@ func createHandler(t *testing.T, fake pdmClient) *Handler {
 	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
 	t.Setenv("PATH", t.TempDir()) // no tofu: the provisioning a create starts ends before any network call
 	pdm.ResetManagedDomains()
-	return NewWithPDM(slog.Default(), fake)
+	h := NewWithPDM(slog.Default(), fake)
+	t.Cleanup(func() { waitForProvisioningRuns(t, h) })
+	return h
+}
+
+// waitForProvisioningRuns waits until every provisioning run h started has ended: runProvisioning closes dep.done after
+// its last write. 60 s is only an upper limit that ends a hung run; a run with no tofu on PATH ends in milliseconds.
+func waitForProvisioningRuns(t *testing.T, h *Handler) {
+	t.Helper()
+	deadline := time.After(60 * time.Second)
+	h.deployments.Range(func(_, v any) bool {
+		dep, ok := v.(*Deployment)
+		if !ok {
+			return true
+		}
+		dep.mu.Lock()
+		done := dep.done
+		dep.mu.Unlock()
+		if done == nil {
+			return true // a record the test stored itself: no run
+		}
+		select {
+		case <-done:
+			return true
+		case <-deadline:
+			t.Errorf("the provisioning run of %s did not end within 60s of the test's end", dep.ID)
+			return false
+		}
+	})
 }
 
 // refused fails t unless w is the 409 org-pool-domain-taken naming zone.
