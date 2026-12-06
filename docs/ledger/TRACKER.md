@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T03:15:03Z` |
+| Last refreshed | `2026-12-06T03:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9396](https://github.com/openova-io/openova/issues/9396) | AIP-320 Model access for a Sovereign that holds no login: backend kind upstream  | Other |
 | [#9399](https://github.com/openova-io/openova/issues/9399) | FND-166 Retire the ledger tooling | Other |
 | [#9408](https://github.com/openova-io/openova/issues/9408) | CTL-122 Organization intent path, its Kustomization and its account | Other |
 | [#9411](https://github.com/openova-io/openova/issues/9411) | CTL-032 Remove kubectl and helm from the API image | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9789](https://github.com/openova-io/openova/issues/9789) | CTL-415 Identity values reach every Application of a customer Organization | Other |
 | [#9793](https://github.com/openova-io/openova/issues/9793) | CLD-173 Facts for unit modules: day2_facts, the facts ConfigMap, the join token | Other |
 | [#9794](https://github.com/openova-io/openova/issues/9794) | CLD-181 Hetzner pack: inventory by name prefix | Other |
+| [#9797](https://github.com/openova-io/openova/issues/9797) | CMP-093 Security tab | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T03:22 | [#9796](https://github.com/openova-io/openova/pull/9796) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:30 | [#9795](https://github.com/openova-io/openova/pull/9795) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:35 | [#9790](https://github.com/openova-io/openova/pull/9790) | #7067 | fix(controllers): every Application of a customer Organizati |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T12:04 | [#9760](https://github.com/openova-io/openova/pull/9760) | #7087 | docs(ledger): plan update |
 | 2026-12-05T11:55 | [#9759](https://github.com/openova-io/openova/pull/9759) | #7087 | docs(ledger): plan update |
 | 2026-12-05T18:24 | [#9758](https://github.com/openova-io/openova/pull/9758) | #9733 | fix(helm): a second build of a chart's dependencies in the s |
-| 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
 
 ---
 
