@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T12:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-06T13:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9463](https://github.com/openova-io/openova/issues/9463) | CTL-132 Ten-minute safety interval | Other |
 | [#9467](https://github.com/openova-io/openova/issues/9467) | CTL-132 Ten-minute safety interval | Other |
 | [#9468](https://github.com/openova-io/openova/issues/9468) | CTL-162 Batch A: Application intent from Git | Other |
 | [#9472](https://github.com/openova-io/openova/issues/9472) | SEC-233 Roll-out: platform/gitea | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9835](https://github.com/openova-io/openova/issues/9835) | SOV-152 The GitHub address pins leave first boot | Other |
 | [#9838](https://github.com/openova-io/openova/issues/9838) | CMP-123 Frameworks screen | Other |
 | [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
+| [#9847](https://github.com/openova-io/openova/issues/9847) | CMP-170 Efficiency measure | Other |
 
 ---
 
@@ -307,9 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T12:44 | [#9846](https://github.com/openova-io/openova/pull/9846) | #7087 | docs(ledger): plan update |
+| 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
+| 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
+| 2026-12-06T12:19 | [#9836](https://github.com/openova-io/openova/pull/9836) | #3840 | refactor(cloud-init): first boot pins no GitHub host address |
 | 2026-12-06T11:26 | [#9833](https://github.com/openova-io/openova/pull/9833) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:55 | [#9832](https://github.com/openova-io/openova/pull/9832) | #7087 | docs(ledger): plan update |
 | 2026-12-06T10:46 | [#9831](https://github.com/openova-io/openova/pull/9831) | #6058 | fix(handover): the standing loops of the parent end for good |
@@ -325,6 +329,7 @@ flowchart LR
 | 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:07 | [#9814](https://github.com/openova-io/openova/pull/9814) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:45 | [#9813](https://github.com/openova-io/openova/pull/9813) | #7087 | docs(ledger): plan update |
+| 2026-12-06T12:14 | [#9812](https://github.com/openova-io/openova/pull/9812) | #9805 | feat(model-plane): kit slot 42 installs bp-bge, switched wit |
 | 2026-12-06T06:56 | [#9811](https://github.com/openova-io/openova/pull/9811) | #9810 | refactor(chargeback): the spend limits and budgets are evalu |
 | 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
@@ -332,11 +337,6 @@ flowchart LR
 | 2026-12-06T04:31 | [#9802](https://github.com/openova-io/openova/pull/9802) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:22 | [#9801](https://github.com/openova-io/openova/pull/9801) | #9794 | fix(providers): the Hetzner adapter lists the servers of a d |
 | 2026-12-06T03:49 | [#9800](https://github.com/openova-io/openova/pull/9800) | #7087 | docs(ledger): plan update |
-| 2026-12-06T04:34 | [#9799](https://github.com/openova-io/openova/pull/9799) | #9793 | feat(providers): the facts of the unit modules reach the clu |
-| 2026-12-06T05:07 | [#9798](https://github.com/openova-io/openova/pull/9798) | #9797 | feat(posture): Security tab: vulnerabilities, hardening, net |
-| 2026-12-06T03:22 | [#9796](https://github.com/openova-io/openova/pull/9796) | #7087 | docs(ledger): plan update |
-| 2026-12-06T02:30 | [#9795](https://github.com/openova-io/openova/pull/9795) | #7087 | docs(ledger): plan update |
-| 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
 
 ---
 

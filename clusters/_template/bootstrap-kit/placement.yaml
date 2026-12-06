@@ -400,6 +400,9 @@ spec:
     # ── #4291 DE-VCLUSTER (Refs #4293 #3642 #3373) — vllm → native host ns ──
     - {file: 39-bp-vllm.yaml, hr: bp-vllm, vcluster: host, target: host, namespace: vllm,
        justification: "#4291 DE-VCLUSTER §C — LLM inference is a platform plane, not a tenant boundary; native host ns + per-component default-deny CNP (Refs #4293)"}
+    # ── bp-bge (42, PRD-208) — embeddings and reranking of the model plane ──
+    - {file: 42-bp-bge.yaml, hr: bp-bge, vcluster: host, target: host, namespace: model-serving,
+       justification: "PRD-208 — the model plane's embedding and rerank server is a platform plane, not a tenant boundary: the meter of model-gateway is its one caller; host namespace model-serving under the default deny of slot 26 (PRD-212)"}
     - {file: 51-bp-k8s-ws-proxy.yaml, hr: bp-k8s-ws-proxy, vcluster: host, target: host,
        namespace: catalyst-system,
        justification: "#4291 DE-VCLUSTER §C — the §4 mgmt-vCluster target is retired (no platform-plane vClusters); a per-node-host-reach DaemonSet is host by nature (Refs #4293)"}

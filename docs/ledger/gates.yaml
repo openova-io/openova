@@ -2023,7 +2023,7 @@ checks:
 - id: PRD-G03
   title: Model endpoints private
   owner: PRD
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
@@ -2035,7 +2035,7 @@ checks:
 - id: PRD-G04
   title: Embeddings served inside the Sovereign
   owner: PRD
-  state: expected-fail
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []

@@ -232,7 +232,7 @@ The task routes of section 1.6 (AIP-145) read the quantities their answer report
 | `POST /v1/embeddings`, `POST /v1/rerank` | `llm.tokens.input`: `usage.prompt_tokens`, or `usage.total_tokens` when `prompt_tokens` is absent or 0 |
 | `POST /v1/audio/transcriptions` | `llm.audio.seconds`: `usage.seconds` of a `usage` of type `duration`, else `duration` of a `verbose_json` answer. `llm.tokens.input` and `llm.tokens.output`: `input_tokens` and `output_tokens` of a `usage` of type `tokens` |
 
-An answer that reports none of these, or whose JSON body is larger than 8 MiB, is counted by `llm.requests` alone. So is a streamed answer (`text/event-stream`, for example a transcription asked with the form field `stream`): it needs no `data: [DONE]`, it counts once the back end has ended it, and the meter reads no quantity from its events.
+An answer that reports none of these, or whose JSON body is larger than 8 MiB, is counted by `llm.requests` alone. A task route answers in one body: a streamed answer (`text/event-stream`, however it was asked for, for example a transcription with the form field `stream`) carries no quantity the meter reads, so the meter refuses it with 400 `unsupported_parameter`, passes nothing of it on and publishes no event.
 
 One whole message body:
 
@@ -249,7 +249,7 @@ One whole message body:
                        {"meter": "llm.requests", "quantity": 1}]}}
 ```
 
-The meter publishes at most one event per request: exactly one when the back end answered with a 2xx status and a usage block was read, streamed or not; for a task route, exactly one for every 2xx answer; none for an error, a refusal, a stream that the caller abandoned before its usage chunk, or a task stream that broke off before the back end ended it.
+The meter publishes at most one event per request: exactly one when the back end answered with a 2xx status and a usage block was read, streamed or not; for a task route, exactly one for every 2xx answer in one body; none for an error, a refusal (a streamed answer of a task route among them), or a stream that the caller abandoned before its usage chunk.
 
 The subject `catalyst.usage.recorded`, without a version, is a different subject. It loses its only producer in AIP-111. Its consumer and its registry entry belong to area BSS.
 

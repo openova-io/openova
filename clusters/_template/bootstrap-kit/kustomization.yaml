@@ -270,6 +270,11 @@ resources:
   # 80's `defaultChannels.vllm.enabled` so the newapi channel is
   # composed iff this Deployment is rendered.
   - 39-bp-vllm.yaml
+  # bp-bge (slot 42, PRD-208) — embeddings and reranking on CPU, the task back
+  # ends embedding and rerank of slot 81, in namespace model-serving. Its
+  # workloads render in the primary region where MODEL_PLANE_EMBEDDINGS is
+  # true; everywhere else the release holds the Namespace only.
+  - 42-bp-bge.yaml
   - 49-bp-cert-manager-powerdns-webhook.yaml
   - 50-cluster-autoscaler-source.yaml
   # qa-loop iter-7 Fix #39 — exec fan-out (Apache Guacamole + per-node

@@ -91,6 +91,16 @@ spec:
       stub:
         url: http://model-stub.model-gateway.svc.cluster.local:8081
         enabled: true
+      # The task back ends of slot 42 (PRD-208): the one Infinity server of bp-bge,
+      # Service bge-bp-bge of namespace model-serving in this region, serves both
+      # routes. Each is on where MODEL_PLANE_EMBEDDINGS is true, the key that
+      # switches slot 42; an alias of a back end that is off is not rendered.
+      embedding:
+        url: http://bge-bp-bge.model-serving.svc.cluster.local:7997
+        enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+      rerank:
+        url: http://bge-bp-bge.model-serving.svc.cluster.local:7997
+        enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
     aliases:
       - name: agent-default
         backend: simulation
@@ -107,6 +117,19 @@ spec:
         upstreamModel: echo
         firstByteTimeoutSeconds: 10
         requestTimeoutSeconds: 30
+      # The servedName of the two models of slot 42.
+      # Infinity answers in one body: 13 texts a second and 1.2 seconds for 8
+      # reranked chunks were measured on CPU (spike PRD-080).
+      - name: embed-default
+        backend: embedding
+        upstreamModel: granite-embedding-107m-multilingual
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 120
+      - name: rerank-default
+        backend: rerank
+        upstreamModel: mmarco-mminilmv2-l12-h384-v1
+        firstByteTimeoutSeconds: 60
+        requestTimeoutSeconds: 60
     meter:
       replicas: 2
       spoolSize: 1Gi

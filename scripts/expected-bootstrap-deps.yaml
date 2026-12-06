@@ -606,10 +606,13 @@ slots:
     name: bp-anthropic-adapter
     depends_on: [bp-llm-gateway]
     wave: W2.K4
+  # Slot 42 — bp-bge, embeddings and reranking of the model plane (PRD-208).
+  # storage-ready (slot 15b): its weights claim binds a volume of the default
+  # class. It keeps no database, so not bp-cnpg.
   - slot: 42
     name: bp-bge
-    depends_on: [bp-cnpg]
-    wave: W2.K4
+    depends_on: [storage-ready]
+    wave: present
   - slot: 43
     name: bp-nemo-guardrails
     depends_on: [bp-llm-gateway, bp-bge, bp-cnpg]
