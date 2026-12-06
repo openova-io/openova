@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T23:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T23:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
 | 2026-12-06T22:08 | [#9896](https://github.com/openova-io/openova/pull/9896) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:58 | [#9893](https://github.com/openova-io/openova/pull/9893) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:53 | [#9892](https://github.com/openova-io/openova/pull/9892) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T15:44 | [#9851](https://github.com/openova-io/openova/pull/9851) | #9847 | feat(compliance): the axis efficiency, the memory each workl |
 | 2026-12-06T14:51 | [#9850](https://github.com/openova-io/openova/pull/9850) | #9827 | feat(compliance): the break-glass uses of each region on the |
 | 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
-| 2026-12-06T13:56 | [#9848](https://github.com/openova-io/openova/pull/9848) | #9827 | fix(suite): the register test changes its own entry wherever |
 
 ---
 
