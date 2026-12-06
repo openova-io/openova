@@ -1,0 +1,120 @@
+package closure
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"os"
+	"strings"
+)
+
+const usage = "usage: closure-copy (--version <v> | --channel <c>) --to <host> --release-path <path> " +
+	"(--from <host> [--set-channel <c>] [--pack-repo <git address> --git-credentials <dir> [--pack-path <path>]] | --verify-only) " +
+	"[--from-scheme https|http] [--to-scheme https|http] [--from-ca <file>] [--to-ca <file>] [--auth-file <file>]... [--to-login-dir <dir>]"
+
+// Workers and Attempts of a run: eight artifacts at once, three tries each.
+const (
+	Workers  = 8
+	Attempts = 3
+)
+
+// config is what the flags of closure-copy say.
+type config struct {
+	version, channel, from, to, fromScheme, toScheme, fromCA, toCA, releasePath string
+	setChannel, packRepo, packPath, gitCreds, toLoginDir                        string
+	verifyOnly                                                                  bool
+	authFiles                                                                   []string
+}
+
+type files []string
+
+func (f *files) String() string     { return strings.Join(*f, ",") }
+func (f *files) Set(v string) error { *f = append(*f, v); return nil }
+
+// parse reads the flags. --version wins over --channel when both are given
+// (the step passes both variables, RELEASE_VERSION empty by default); one of
+// them is needed. --verify-only reads only --to and writes nothing, so it is
+// refused beside --from, --set-channel or --pack-repo.
+func parse(args []string, stderr io.Writer) (config, error) {
+	var c config
+	fs := flag.NewFlagSet("closure-copy", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	fs.StringVar(&c.version, "version", "", "the release version: the tag of catalyst-bom")
+	fs.StringVar(&c.channel, "channel", "", "the release channel, when --version is empty")
+	fs.StringVar(&c.from, "from", "", "the origin registry host")
+	fs.StringVar(&c.to, "to", "", "the Sovereign's registry host")
+	fs.StringVar(&c.fromScheme, "from-scheme", "https", "https or http")
+	fs.StringVar(&c.toScheme, "to-scheme", "https", "https or http")
+	fs.StringVar(&c.fromCA, "from-ca", "", "a PEM bundle trusted for --from beside the system's")
+	fs.StringVar(&c.toCA, "to-ca", "", "a PEM bundle trusted for --to beside the system's")
+	fs.StringVar(&c.releasePath, "release-path", "", "REGISTRY_PATH_RELEASE: the path of catalyst-bom and catalyst-kit")
+	fs.BoolVar(&c.verifyOnly, "verify-only", false, "check the release on --to and write nothing")
+	fs.StringVar(&c.setChannel, "set-channel", "", "move this channel tag on --to to the release, last")
+	fs.StringVar(&c.packRepo, "pack-repo", "", "the Git repository that receives the provider pack as tag v<version>")
+	fs.StringVar(&c.packPath, "pack-path", "", "the provider pack to push, when the release lists more than one")
+	fs.StringVar(&c.gitCreds, "git-credentials", "", "a directory with the files username and password for --pack-repo")
+	fs.StringVar(&c.toLoginDir, "to-login-dir", "", "a directory with the files username and password for --to")
+	fs.Var((*files)(&c.authFiles), "auth-file", "a Docker configuration with registry logins (repeatable)")
+	err := fs.Parse(args)
+	bad := err != nil || fs.NArg() != 0 || (c.version == "" && c.channel == "") || c.to == "" || c.releasePath == "" ||
+		(c.packPath != "" && c.packRepo == "") || (c.gitCreds != "" && c.packRepo == "") || (c.packRepo != "" && c.gitCreds == "")
+	if c.verifyOnly {
+		bad = bad || c.from != "" || c.setChannel != "" || c.packRepo != ""
+	} else {
+		bad = bad || c.from == ""
+	}
+	if bad {
+		return c, errors.New(usage)
+	}
+	return c, nil
+}
+
+// Main runs closure-copy with the release key of the environment variable
+// RELEASE_PUBLIC_KEY_B64.
+func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
+	c, err := parse(args, stderr)
+	if err != nil {
+		return nil, err
+	}
+	key, err := parseKey(os.Getenv("RELEASE_PUBLIC_KEY_B64"))
+	if err != nil {
+		return nil, err
+	}
+	logins, err := loginsOf(c.authFiles)
+	if err != nil {
+		return nil, err
+	}
+	toLogin := logins[c.to]
+	if c.toLoginDir != "" {
+		if toLogin, err = loginDir(c.toLoginDir); err != nil {
+			return nil, err
+		}
+	}
+	to, err := newRegistry(c.to, c.toScheme, c.toCA, toLogin)
+	if err != nil {
+		return nil, err
+	}
+	tmp, err := os.MkdirTemp("", "closure-copy-")
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	o := Options{Version: c.version, Channel: c.channel, To: to, ReleasePath: c.releasePath, Key: key, VerifyOnly: c.verifyOnly,
+		SetChannel: c.setChannel, Workers: Workers, Attempts: Attempts, TempDir: tmp, Log: stderr}
+	if !c.verifyOnly {
+		if o.From, err = newRegistry(c.from, c.fromScheme, c.fromCA, logins[c.from]); err != nil {
+			return nil, err
+		}
+	}
+	if c.packRepo != "" {
+		login, err := loginDir(c.gitCreds)
+		if err != nil {
+			return nil, err
+		}
+		if o.Pack, err = newPackRepo(c.packRepo, c.packPath, login, "git"); err != nil {
+			return nil, err
+		}
+	}
+	return Run(ctx, o)
+}
