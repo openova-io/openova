@@ -1,8 +1,8 @@
 // peer_kubeconfig_sov141_test.go — SOV-141: each peer region's handover-peer
 // kubeconfig is stored by the parent and is what the parent gives the
 // Sovereign's primary region, in place of the region's parent-bootstrap
-// kubeconfig. The tests drive the REAL receiver, the REAL hand-over export and
-// the REAL redelivery pass, through the forward-client seam.
+// kubeconfig. The tests drive the REAL receiver and the REAL hand-over export,
+// through the forward-client seam.
 
 package handler
 
@@ -119,24 +119,6 @@ func TestExportSecondaryKubeconfigs_SendsThePeerKubeconfig_SOV141(t *testing.T) 
 	fqdn := "t41.omani.works"
 	dep := makeDep(sov141DepID, fqdn, []string{"fsn1", "nbg1"})
 	h.exportSecondaryKubeconfigsToChild(dep, fqdn, sov141DepID)
-
-	sov141AssertPeerOnly(t, chroot)
-}
-
-// TestReforwardSecondaryKubeconfigs_SendsThePeerKubeconfig_SOV141 drives the
-// REAL redelivery pass, which must send the same document as the export.
-func TestReforwardSecondaryKubeconfigs_SendsThePeerKubeconfig_SOV141(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-	chroot := &fakeChrootServer{}
-	srv := httptest.NewServer(chroot.handler())
-	defer srv.Close()
-	withChrootForwardClient(t, srv)
-	sov141Seed(t, dir)
-
-	h := newExportTestHandler(t)
-	dep := makeDep(sov141DepID, "t41.omani.works", []string{"fsn1", "nbg1"})
-	h.reforwardSecondaryKubeconfigsToChild(dep)
 
 	sov141AssertPeerOnly(t, chroot)
 }

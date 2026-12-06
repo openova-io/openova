@@ -51,6 +51,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -1551,23 +1552,6 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		h.k8sCache.QuarantineDeployment(dep.ID)
 	}
 
-	// #6015 — start the durable secondary-kubeconfig delivery loop for EVERY
-	// multi-region deployment, whatever Phase-1 concluded. This deliberately
-	// sits OUTSIDE the `finalStatus == "ready"` branch below.
-	//
-	// Before this line, both producers of the chroot's
-	// `/var/lib/catalyst/kubeconfigs` hung off that branch: the one-shot export
-	// inside fireHandover, and the level-triggered re-forward buried in
-	// runClusterMeshSteadyStateHeal (itself only reachable after full mesh +
-	// cnpg-pair convergence). On hw293 a single failed HelmRelease — the
-	// DORMANT-by-design `self-sovereign-cutover` chart — latched
-	// finalStatus=failed, so neither producer ever ran and the Sovereign never
-	// received region B's kubeconfig even though region B's apiserver was
-	// healthy throughout. A HelmRelease census is not a statement about
-	// apiserver reachability, and it must not decide whether a Sovereign is
-	// allowed to see its own peer region.
-	h.spawnPostHandoverHook(func() { h.runSecondaryKubeconfigDelivery(dep) })
-
 	// Issues #764 + #768 — auto-fire the handover JWT mint immediately
 	// after Phase-1 reaches OutcomeReady. Until this landed, the
 	// operator was stranded on the wizard's provision page after a
@@ -2074,17 +2058,18 @@ func (h *Handler) runHandoverJobSweep(dep *Deployment) {
 func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 	// #4811 — one establish+heal loop per deployment. A second concurrent
 	// trigger (the startup retry racing markPhase1Done / converged-late, or two
-	// restore passes) LoadOrStores the same dep ID and becomes a no-op instead
+	// restore passes) finds the loop in h.loops and becomes a no-op instead
 	// of spinning a competing loop that thrashes the same idempotent Secret
-	// writes. Cleared on return so a later legitimate re-trigger (the next
+	// writes. Removed on return so a later legitimate re-trigger (the next
 	// catalyst-api roll) still runs.
-	if _, active := h.clusterMeshLoopActive.LoadOrStore(dep.ID, struct{}{}); active {
+	wake, started := h.loops.Start(dep.ID, loopClusterMesh)
+	if !started {
 		h.log.Info("clustermesh: establish loop already active for deployment — skipping duplicate start",
 			"id", dep.ID,
 		)
 		return
 	}
-	defer h.clusterMeshLoopActive.Delete(dep.ID)
+	defer h.loops.Stop(dep.ID, loopClusterMesh)
 
 	defer func() {
 		if r := recover(); r != nil {
@@ -2136,6 +2121,25 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 
 	backoff := initialBackoff
 	for attempt := 1; ; attempt++ {
+		// SOV-340: on the parent the loop ends at the Sovereign's hand-over
+		// and dials nothing while that state is not known (parentLoopPass, clustermesh.go).
+		switch h.parentLoopPass(dep, loopClusterMesh) {
+		case lifecycle.PassEnd:
+			return
+		case lifecycle.PassSkip:
+			if status := dep.meshLoopStatus(); !clusterMeshLoopMayContinue(status) {
+				h.log.Info("clustermesh: reconcile loop stopped — deployment left the meshable lifecycle statuses",
+					"id", dep.ID, "status", status, "attempt", attempt)
+				return
+			}
+			if sleepErr := lifecycle.Wait(ctx, backoff, wake); sleepErr != nil {
+				h.log.Warn("clustermesh: reconcile loop retry budget exhausted while the hand-over state was not known",
+					"id", dep.ID, "attempts", attempt, "err", sleepErr)
+				return
+			}
+			backoff = min(backoff*2, maxBackoff)
+			continue
+		}
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
 		statuses, cnpgPairConverged, err := h.autoEstablishClusterMesh(attemptCtx, dep)
 		cancelAttempt()
@@ -2167,7 +2171,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 			// above fires exactly once (the operator's "converged" signal);
 			// the heal phase runs on its own long-lived ctx (not the retry
 			// budget) and ends only when the deployment leaves status=ready.
-			h.runClusterMeshSteadyStateHeal(dep)
+			h.runClusterMeshSteadyStateHeal(dep, wake)
 			return
 		}
 		if err != nil {
@@ -2211,7 +2215,7 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 		}
 		h.emitClusterMeshProgress(dep, "warn",
 			fmt.Sprintf("ClusterMesh reconcile: attempt %d ended with %s — retrying in %s", attempt, progress, backoff))
-		if sleepErr := sleepCtx(ctx, backoff); sleepErr != nil {
+		if sleepErr := lifecycle.Wait(ctx, backoff, wake); sleepErr != nil {
 			h.emitClusterMeshProgress(dep, "warn",
 				fmt.Sprintf("ClusterMesh reconcile: retry budget exhausted after %d attempt(s) with %s — next trigger is a catalyst-api restart or the post-handover finalisation", attempt, progress))
 			h.log.Warn("clustermesh: reconcile loop retry budget exhausted",
@@ -2257,7 +2261,10 @@ func (h *Handler) runAutoEstablishClusterMesh(dep *Deployment) {
 //     caller; steady-state stays quiet (debug-level log) on the common
 //     no-drift pass and only emits a clustermesh-progress event when a
 //     pass actually re-heals or regresses.
-func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
+//   - On the parent it ends at the Sovereign's hand-over (SOV-340): wake is
+//     the channel h.loops gave the loop, which the hand-over signals; nil
+//     waits the full interval.
+func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan struct{}) {
 	interval := h.clusterMeshSteadyStateInterval
 	if interval <= 0 {
 		interval = clusterMeshSteadyStateIntervalDefault
@@ -2288,7 +2295,7 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
 			return
 		}
 
-		if sleepErr := sleepCtx(ctx, interval); sleepErr != nil {
+		if sleepErr := lifecycle.Wait(ctx, interval, wake); sleepErr != nil {
 			// ctx cancelled (process shutdown) — stop quietly.
 			h.log.Info("clustermesh: steady-state heal phase stopped — context cancelled",
 				"id", dep.ID,
@@ -2307,19 +2314,15 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment) {
 			)
 			return
 		}
-
-		// #4000 — DURABLE secondary-kubeconfig delivery. Re-forward every
-		// on-disk secondary kubeconfig to the chroot's
-		// /api/v1/sovereign/secondary-kubeconfig endpoint on every steady-state
-		// pass. The one-shot handover export (exportSecondaryKubeconfigsToChild)
-		// fires only at fireHandover + operator re-mint; if both windows missed
-		// the chroot's `api.<fqdn>` backend, the chroot's kubeconfigs dir stays
-		// EMPTY forever and the placement resolver collapses every multi-region
-		// app to a false `singleton` (the hw174 ea30d1d816f2eee2 root cause).
-		// The chroot's handler is idempotent (overwrite + AddCluster no-op) and
-		// applies the #3991/#4000 EIP→private-IP heal, so this level-triggered
-		// re-forward makes a fresh prov converge to active-active zero-touch.
-		h.reforwardSecondaryKubeconfigsToChild(dep)
+		// SOV-340: on the parent the heal ends at the Sovereign's hand-over
+		// (the hand-over wakes the wait above) and dials nothing while that
+		// state is not known (parentLoopPass, clustermesh.go).
+		switch h.parentLoopPass(dep, loopClusterMesh) {
+		case lifecycle.PassEnd:
+			return
+		case lifecycle.PassSkip:
+			continue
+		}
 
 		attemptCtx, cancelAttempt := context.WithTimeout(ctx, attemptTimeout)
 		statuses, cnpgPairConverged, err := h.autoEstablishClusterMesh(attemptCtx, dep)
@@ -2491,13 +2494,19 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	// below returns early: the hand-over is complete from here on, and
 	// the wipe route then asks for confirmation (internal/lifecycle).
 	dep.mu.Lock()
-	if dep.Result != nil {
+	completed := dep.Result != nil
+	if completed {
 		dep.Result.HandoverFiredAt = &now
 		dep.Result.HandoverURL = handoverURL
 		dep.Result.HandoverCompletedAt = &now
 	}
 	dep.mu.Unlock()
 	h.persistDeployment(dep)
+	if completed {
+		// SOV-340: the parent's standing loops for this Sovereign read the
+		// record now and end (parentLoopPass, clustermesh.go).
+		h.loops.Wake(dep.ID)
+	}
 
 	// Mother → child cutover data transfer. POST the full deployment
 	// record to the child's catalyst-api so its `/api/v1/deployments/{id}/*`

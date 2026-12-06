@@ -43,7 +43,6 @@ package handler
 
 import (
 	"io"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -183,77 +182,4 @@ func TestSecondaryKubeconfigPersist_LeavesNoPhantomRegionOnDisk_6108(t *testing.
 		t.Fatalf("#6108: the region scan sees %v, want exactly [me-east-215-b-1] — "+
 			"a temp file must never be counted as a region", keys)
 	}
-}
-
-// TestReforwardSecondaryKubeconfigs_DoesNotShipATornRead_6108 pins the SECOND
-// sender — the #6015 level-triggered redelivery loop.
-//
-// #6112 gave waitForSecondaryKubeconfig the usability contract; this loop reads
-// the same directory and POSTs to the same receiver and was left on
-// `len(raw) > 0`. That split matters more than it looks: the poller runs ONCE
-// per handover, while this loop runs for the lifetime of the Sovereign, so the
-// unguarded path is the one that runs essentially always.
-//
-// Two regions on disk, one torn and one complete, so the assertion and its
-// control run through the SAME loop, the SAME directory scan and the SAME POST
-// path in a single pass. The complete region proves the loop still delivers;
-// the torn one proves it no longer ships a shell. A loop that simply stopped
-// forwarding — a worse defect than the one it replaces — fails the control.
-func TestReforwardSecondaryKubeconfigs_DoesNotShipATornRead_6108(t *testing.T) {
-	const depID = "a0077ba47e3720e5"
-	dir := t.TempDir()
-	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-
-	chroot := &fakeChrootServer{}
-	srv := httptest.NewServer(chroot.handler())
-	defer srv.Close()
-	withChrootForwardClient(t, srv)
-
-	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-b-1.yaml"), hw293StubKubeconfig)
-	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-c-1.yaml"), completeKubeconfigSameCluster)
-
-	h := newExportTestHandler(t)
-	dep := makeDep(depID, "hw293.omantel.biz",
-		[]string{"me-east-215-a", "me-east-215-b", "me-east-215-c"})
-
-	h.reforwardSecondaryKubeconfigsToChild(dep)
-
-	posted := chroot.regionsPosted()
-	for _, r := range posted {
-		if r == "me-east-215-b-1" {
-			t.Fatalf("#6108: the redelivery loop shipped the %d-byte torn document to the chroot. "+
-				"The receiver's gate (#6054) 422s it, a 4xx ends the retry policy, and the region "+
-				"stays credential-less while every on-disk reader still counts it delivered.\n"+
-				"regionsPosted=%v", len(hw293StubKubeconfig), posted)
-		}
-	}
-
-	// CONTROL — the loop must still deliver the region whose document IS usable,
-	// with the right bytes. Same loop, same pass, same directory.
-	var sawComplete bool
-	for _, body := range chrootBodies(chroot) {
-		if body["regionKey"] != "me-east-215-c-1" {
-			continue
-		}
-		sawComplete = true
-		if body["kubeconfigYaml"] != completeKubeconfigSameCluster {
-			t.Fatalf("CONTROL FAILED: the complete region was delivered with the wrong bytes (%d)",
-				len(body["kubeconfigYaml"]))
-		}
-	}
-	if !sawComplete {
-		t.Fatalf("CONTROL FAILED: the loop delivered NOTHING — the change stopped forwarding instead of "+
-			"stopping torn forwarding, which is a worse defect than the one it replaces.\nregionsPosted=%v",
-			posted)
-	}
-}
-
-// chrootBodies exposes every payload the fake chroot received, so a test can
-// assert on the BYTES delivered rather than only on which regions were named.
-func chrootBodies(s *fakeChrootServer) []map[string]string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	out := make([]map[string]string, 0, len(s.received))
-	out = append(out, s.received...)
-	return out
 }

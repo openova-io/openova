@@ -27,8 +27,10 @@
 //
 // Every assertion below is written to be RED against the pre-#6015 code:
 //   - Coverage_*: pre-fix HandleApplicationPlacement hardcoded `true`.
-//   - Delivery_*: pre-fix reforwardSecondaryKubeconfigsToChild had exactly one
-//     caller, gated behind mesh+cnpg convergence behind status=ready.
+//
+// The Delivery_* tests went with the standing delivery loop they drove: the
+// parent sends a Sovereign nothing on a period any more (SOV-340); the one-shot
+// hand-over export is tested in peer_kubeconfig_sov141_test.go.
 //
 // Each negative case is paired with a CONTROL that shares its fixture shape and
 // must stay GREEN, so a red negative proves the defect and not the harness.
@@ -47,7 +49,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -303,192 +304,15 @@ func TestOrgConsoleTLSPool_PopulatedDirCanStillYieldAnEmptyPool_6015(t *testing.
 	}
 }
 
-// ---------------------------------------------------------------------------
-// The population seam — delivery must not be gated on the Phase-1 outcome.
-// ---------------------------------------------------------------------------
-
-// THE NEGATIVE CASE. A deployment whose Phase-1 concluded `failed` still has a
-// live secondary region whose kubeconfig sits on the mother's disk. Pre-#6015
-// nothing ever forwarded it: exportSecondaryKubeconfigsToChild is inside
-// fireHandover (`finalStatus == "ready"`), and the only caller of
-// reforwardSecondaryKubeconfigsToChild was runClusterMeshSteadyStateHeal, which
-// runAutoEstablishClusterMesh reaches only after full mesh + cnpg-pair
-// convergence — itself spawned only on the same ready branch.
-//
-// A failed HelmRelease census says NOTHING about whether region B's apiserver
-// answers. On hw293 the single failure was `self-sovereign-cutover`, a chart
-// that is DORMANT by design.
-func TestSecondaryKubeconfigDelivery_RunsOnFailedDeployment_6015(t *testing.T) {
-	depID := "a0077ba47e3720e5"
-	fqdn := "hw293.omantel.biz"
-	dir := t.TempDir()
-	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-
-	chroot := &fakeChrootServer{}
-	srv := httptest.NewServer(chroot.handler())
-	defer srv.Close()
-	withChrootForwardClient(t, srv)
-
-	// A COMPLETE kubeconfig (#6108). This fixture used to be the cluster-block-only
-	// document — the hw293 stub's exact shape — so this test asserted that the
-	// delivery loop POSTs SOMETHING while the something it POSTed could never have
-	// built a client. The subject here is "delivery is not gated on the Phase-1
-	// outcome", and that subject is only meaningful over a document a Sovereign
-	// could actually use.
-	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-b-1.yaml"), completeKubeconfigSameCluster)
-
-	h := newExportTestHandler(t)
-	h.secondaryKubeconfigDeliveryInterval = 5 * time.Millisecond
-	dep := makeDep(depID, fqdn, []string{"me-east-215-a", "me-east-215-b"})
-
-	// The hw293 state: Phase-1 concluded failed on one dormant chart.
-	dep.mu.Lock()
-	dep.Status = "failed"
-	dep.mu.Unlock()
-
-	go h.runSecondaryKubeconfigDelivery(dep)
-	t.Cleanup(func() {
-		dep.mu.Lock()
-		dep.Status = "wiped" // ends the loop
-		dep.mu.Unlock()
-	})
-
-	if !waitForRegionPost(chroot, "me-east-215-b-1", 3*time.Second) {
-		t.Fatalf("#6015: the Sovereign never received region-b's kubeconfig for a status=failed deployment — "+
-			"delivery is still gated behind the Phase-1 outcome; regionsPosted=%v", chroot.regionsPosted())
-	}
-}
-
-// THE WIRING. The loop above is only worth anything if something STARTS it on
-// the path hw293 actually took: Phase-1 concluding FAILED. Pre-#6015 the only
-// spawn sites were inside `if outcome == OutcomeReady && finalStatus ==
-// "ready"`, so this drives the REAL markPhase1Done with a failed outcome and
-// asserts the Sovereign still gets its peer's kubeconfig.
-//
-// Without this test the hook could be deleted from phase1_watch.go and every
-// other #6015 assertion would stay green — a guard that cannot fail on the
-// delivered defect.
-//
-// CONTROL: the identical fixture with a SINGLE region must deliver NOTHING, so
-// a green negative cannot be produced by a loop that simply POSTs always.
-func TestMarkPhase1Done_FailedOutcomeStillStartsDelivery_6015(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		regions    []string
-		wantPosted bool
-	}{
-		{name: "control: single-region Sovereign has no peer to deliver to", regions: []string{"me-east-215-a"}, wantPosted: false},
-		{name: "hw293: two regions, Phase-1 concluded FAILED on one dormant chart", regions: []string{"me-east-215-a", "me-east-215-b"}, wantPosted: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			depID := "a0077ba47e3720e5"
-			dir := t.TempDir()
-			t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-
-			chroot := &fakeChrootServer{}
-			srv := httptest.NewServer(chroot.handler())
-			defer srv.Close()
-			withChrootForwardClient(t, srv)
-
-			// Region B's kubeconfig IS on the mother's disk — the hw293 state.
-			// COMPLETE (#6108): see the sibling test above for why the
-			// cluster-block-only fixture made this assertion vacuous.
-			mustWrite(t, filepath.Join(dir, depID+"-me-east-215-b-1.yaml"), completeKubeconfigSameCluster)
-
-			h := NewWithPDM(silentLogger(), &fakePDM{})
-			h.secondaryKubeconfigDeliveryInterval = 5 * time.Millisecond
-			dep := makeDep(depID, "hw293.omantel.biz", tc.regions)
-			dep.mu.Lock()
-			dep.Status = "phase1-watching"
-			dep.Result = &provisioner.Result{SovereignFQDN: "hw293.omantel.biz"}
-			dep.mu.Unlock()
-			h.deployments.Store(depID, dep)
-
-			// The hw293 census: 64 of 65 installed, `self-sovereign-cutover`
-			// (dormant at slot 06a by design) failed → OutcomeFailed.
-			h.markPhase1Done(dep, map[string]string{
-				"cilium":                 helmwatch.StateInstalled,
-				"catalyst-platform":      helmwatch.StateInstalled,
-				"self-sovereign-cutover": helmwatch.StateFailed,
-			}, helmwatch.OutcomeFailed)
-
-			dep.mu.Lock()
-			status := dep.Status
-			dep.mu.Unlock()
-			if status != "failed" {
-				t.Fatalf("precondition: markPhase1Done did not latch Status=failed (got %q) — the test would not exercise the gate it targets", status)
-			}
-			t.Cleanup(func() {
-				dep.mu.Lock()
-				dep.Status = "wiped"
-				dep.mu.Unlock()
-			})
-
-			got := waitForRegionPost(chroot, "me-east-215-b-1", 3*time.Second)
-			if got != tc.wantPosted {
-				t.Fatalf("#6015: region-b kubeconfig delivered = %t, want %t — a failed HelmRelease census must not decide "+
-					"whether a Sovereign may see its own peer region; regionsPosted=%v", got, tc.wantPosted, chroot.regionsPosted())
-			}
-		})
-	}
-}
-
-// CONTROL: the loop must STOP once the Sovereign is being torn down, or a wiped
-// deployment would keep POSTing at a dead endpoint forever. Also pins that
-// `failed` is NOT a stop reason — the whole point of the fix.
-func TestSecondaryKubeconfigDelivery_StopsOnlyOnTeardown_6015(t *testing.T) {
-	for _, st := range []string{"wiping", "wiped", "aborted"} {
-		if !secondaryKubeconfigDeliveryStopped(st) {
-			t.Errorf("#6015: status %q must STOP the delivery loop", st)
-		}
-	}
-	for _, st := range []string{"failed", "ready", "provisioning", "phase1-watching", ""} {
-		if secondaryKubeconfigDeliveryStopped(st) {
-			t.Errorf("#6015: status %q must NOT stop the delivery loop — it says nothing about apiserver reachability", st)
-		}
-	}
-}
-
-// CONTROL: a SINGLE-region deployment has no peer kubeconfig to deliver, so the
-// loop must decline rather than spin. Pins that the new loop is not a fire-hose.
-func TestSecondaryKubeconfigDelivery_DeclinesSingleRegion_6015(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-
-	chroot := &fakeChrootServer{}
-	srv := httptest.NewServer(chroot.handler())
-	defer srv.Close()
-	withChrootForwardClient(t, srv)
-
-	depID := "dep-single"
-	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-b-1.yaml"), "apiVersion: v1\nkind: Config\n")
-
-	h := newExportTestHandler(t)
-	h.secondaryKubeconfigDeliveryInterval = 5 * time.Millisecond
-	dep := makeDep(depID, "t99.omani.works", []string{"me-east-215-a"})
-
-	done := make(chan struct{})
-	go func() { h.runSecondaryKubeconfigDelivery(dep); close(done) }()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatalf("#6015: the delivery loop must RETURN immediately for a single-region deployment, not spin")
-	}
-	if n := len(chroot.regionsPosted()); n != 0 {
-		t.Fatalf("#6015: single-region deployment posted %d kubeconfig(s), want 0", n)
-	}
-}
-
 // withChrootForwardClient routes the production forward client at the httptest
 // server for the duration of the test, so the assertions bind to the REAL
-// reforwardSecondaryKubeconfigsToChild rather than to a local re-implementation
-// of it (a test that re-implements the production loop cannot fail on a defect
-// in the production loop).
+// exportSecondaryKubeconfigsToChild rather than to a local re-implementation
+// of it (a test that re-implements the production sender cannot fail on a
+// defect in the production sender).
 func withChrootForwardClient(t *testing.T, srv *httptest.Server) {
 	t.Helper()
 	// #6058 — swap through the guarded accessor. A plain assign here raced
-	// the detached runSecondaryKubeconfigDelivery goroutine this suite
-	// spawns, which reads the same var every tick.
+	// a detached sender goroutine reading the same var.
 	t.Cleanup(swapSecondaryKubeconfigForwardClient(func() *http.Client {
 		return &http.Client{Timeout: 5 * time.Second, Transport: newRoundTripperToServer(srv)}
 	}))
