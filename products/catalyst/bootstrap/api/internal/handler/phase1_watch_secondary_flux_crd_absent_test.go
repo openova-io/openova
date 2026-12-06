@@ -39,10 +39,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
@@ -52,16 +52,17 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 )
 
-// fakeDynamicFactoryHRListErrorUntil — closure that returns fake dynamic
-// clients whose List against the HelmRelease GVR fails with listErr for the
-// first `failCalls` List invocations ACROSS ALL clients it builds, then
-// succeeds (empty list). Simulates the hw255 #5012 shape: the CRD is cleanly
-// absent while the probe runs (cloud-init is still mid cilium-rollout), then
-// flux-install lands and the CRD becomes servable. The counter is shared
-// across client builds because the probe, the late-landing waiter, and the
-// real watcher each build their own client through the same factory.
-func fakeDynamicFactoryHRListErrorUntil(listErr error, failCalls int64) func(string) (dynamic.Interface, error) {
-	var calls atomic.Int64
+// fakeDynamicFactoryHRListErrorUntilLanded — closure that returns fake dynamic
+// clients whose List against the HelmRelease GVR fails with listErr until the
+// test closes landed, then succeeds (empty list). Simulates the hw255 #5012
+// shape: the CRD is cleanly absent while the probe runs (cloud-init is still
+// mid cilium-rollout), then flux-install lands and the CRD becomes servable.
+// The TEST decides when flux lands, so the absent-recorded state lasts until
+// the test has seen it: a count of failing calls instead let the CRD land
+// ~150ms after the region was recorded, a window a poller on a loaded host
+// can miss. Every client the factory builds (the probe, the late-landing
+// waiter, the real watcher) reads the same channel.
+func fakeDynamicFactoryHRListErrorUntilLanded(listErr error, landed <-chan struct{}) func(string) (dynamic.Interface, error) {
 	return func(_ string) (dynamic.Interface, error) {
 		scheme := newFakeSchemeForHandler()
 		client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
@@ -69,14 +70,28 @@ func fakeDynamicFactoryHRListErrorUntil(listErr error, failCalls int64) func(str
 			map[schema.GroupVersionResource]string{helmwatch.HelmReleaseGVR: "HelmReleaseList"},
 		)
 		client.PrependReactor("list", "helmreleases", func(_ clienttesting.Action) (bool, runtime.Object, error) {
-			if calls.Add(1) <= failCalls {
+			select {
+			case <-landed:
+				return false, nil, nil // fall through to the default (empty-list) reactor
+			default:
 				return true, nil, listErr
 			}
-			return false, nil, nil // fall through to the default (empty-list) reactor
 		})
 		return client, nil
 	}
 }
+
+// eventWait bounds every wait of this file on a watcher event. It is only an
+// upper limit: waitUntil returns the moment the condition holds (milliseconds
+// on a quiet machine), and a host at load 26 under -race must still fit.
+const eventWait = 30 * time.Second
+
+// awaitedWatchTimeout is the phase-1 watch timeout of a test that waits for a
+// REAL watcher to be registered. A secondary watcher deletes its own slot when
+// its Watch returns (phase1_watch.go, after watcher.Watch), so a short timeout
+// would end the very state the test waits for; the deferred stop() ends the
+// watcher instead.
+const awaitedWatchTimeout = 10 * time.Minute
 
 // TestProbeFluxCRDAbsentForRegion covers the secondary probe verdicts in
 // isolation, exactly mirroring TestProbeFluxCRDAbsent for the primary.
@@ -182,7 +197,8 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDAbsent(t *testing.T) {
 	defer stop()
 
 	// Wait until the region is recorded absent AND the loud warn has landed.
-	if !waitUntil(2*time.Second, func() bool {
+	// Both last: the CRD never lands, so nothing clears them.
+	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
 		recorded := containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region)
 		dep.mu.Unlock()
@@ -218,16 +234,24 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDAbsent(t *testing.T) {
 // TestSpawnSecondaryRegionWatchers_FluxCRDPresent proves no regression: a
 // secondary whose Flux CRD is present spins a normal real watcher and records
 // nothing absent. #5012.
+//
+// One HelmRelease is still installing: a watcher whose every HelmRelease is
+// Ready converges, returns from Watch and deletes its own slot, so with three
+// Ready releases the registered watcher lived ~100ms, and a poller on a loaded
+// host missed it (measured: started, five region-tagged events, slot gone).
+// Unconverged, and with a watch timeout longer than the test, the watcher stays
+// registered until the deferred stop().
 func TestSpawnSecondaryRegionWatchers_FluxCRDPresent(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.dynamicFactory = fakeDynamicFactoryFromObjects(
 		makeReadyHR("bp-cilium"),
 		makeReadyHR("bp-cert-manager"),
 		makeReadyHR("bp-flux"),
+		makeHRWithReady("bp-gitea", metav1.ConditionUnknown, "Progressing", "Reconciliation in progress"),
 	)
 	h.fluxCRDProbeBudget = 2 * time.Second
 	h.fluxCRDProbePollInterval = 20 * time.Millisecond
-	h.phase1WatchTimeout = 5 * time.Second
+	h.phase1WatchTimeout = awaitedWatchTimeout
 
 	kcDir := t.TempDir()
 	h.kubeconfigsDir = kcDir
@@ -243,7 +267,7 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDPresent(t *testing.T) {
 	defer stop()
 
 	// Wait until a REAL (non-nil) watcher is registered for the region.
-	if !waitUntil(3*time.Second, func() bool {
+	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
 		sw, exists := dep.secondaryWatchers[region]
 		dep.mu.Unlock()
@@ -267,14 +291,16 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDPresent(t *testing.T) {
 // counts — the region must not stay frozen at 0/0 degraded.
 func TestSpawnSecondaryRegionWatchers_FluxCRDLandsLate(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
-	// The probe polls ~6 times inside its 150ms budget; 30 failing List calls
-	// comfortably outlast the budget (positive absent verdict) and then keep
-	// the late-landing waiter polling for a few more rounds before the CRD
-	// becomes servable.
-	h.dynamicFactory = fakeDynamicFactoryHRListErrorUntil(hrCRDNotFound(), 30)
+	// The CRD stays absent through the whole 150ms probe budget (positive
+	// absent verdict) and the late-landing waiter keeps polling until the test
+	// lands flux, after it has seen the region recorded degraded.
+	landed := make(chan struct{})
+	h.dynamicFactory = fakeDynamicFactoryHRListErrorUntilLanded(hrCRDNotFound(), landed)
 	h.fluxCRDProbeBudget = 150 * time.Millisecond
 	h.fluxCRDProbePollInterval = 10 * time.Millisecond
-	h.phase1WatchTimeout = 5 * time.Second
+	// The real watcher sees no HelmRelease and runs until its watch timeout;
+	// it must outlive the wait for it (the deferred stop() ends it).
+	h.phase1WatchTimeout = awaitedWatchTimeout
 
 	kcDir := t.TempDir()
 	h.kubeconfigsDir = kcDir
@@ -291,7 +317,7 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDLandsLate(t *testing.T) {
 
 	// Phase A — the probe must first classify absent and record the region
 	// degraded (the surface fires while flux genuinely isn't there yet).
-	if !waitUntil(2*time.Second, func() bool {
+	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
 		recorded := containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region)
 		dep.mu.Unlock()
@@ -300,9 +326,12 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDLandsLate(t *testing.T) {
 		t.Fatalf("timed out waiting for region %q to first be recorded flux-crd-absent", region)
 	}
 
+	// Flux lands.
+	close(landed)
+
 	// Phase B — once the CRD lands, the record must clear and a REAL watcher
 	// must be registered.
-	if !waitUntil(3*time.Second, func() bool {
+	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
 		cleared := !containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region)
 		sw, exists := dep.secondaryWatchers[region]
