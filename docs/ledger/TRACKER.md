@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T20:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-06T20:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9497](https://github.com/openova-io/openova/issues/9497) | CTL-174 Platform placement is committed, not patched | Other |
-| [#9498](https://github.com/openova-io/openova/issues/9498) | CTL-180 Batch B1: Organization record from Git | Other |
 | [#9499](https://github.com/openova-io/openova/issues/9499) | CTL-250 Retire giteapr and the iac repository; guard for Git writers | Other |
 | [#9500](https://github.com/openova-io/openova/issues/9500) | CTL-360 Live-query hook and removal of the first-rank polls | Other |
 | [#9501](https://github.com/openova-io/openova/issues/9501) | SEC-342 Upstream pods to injection: Gitea | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9870](https://github.com/openova-io/openova/issues/9870) | BSS-131 The engine books model usage events | Other |
 | [#9874](https://github.com/openova-io/openova/issues/9874) | CTL-195 Entitlement decisions arrive as events | Other |
 | [#9879](https://github.com/openova-io/openova/issues/9879) | SOV-724 Kubernetes 1.35 with the feature gates of the agent substrate | Other |
+| [#9881](https://github.com/openova-io/openova/issues/9881) | PRD-306 Transcription in the model plane: slot 85, kit key, alias | Other |
+| [#9885](https://github.com/openova-io/openova/issues/9885) | FND-152 Chart bp-conformance and its slot | Other |
 
 ---
 
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
+| 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
+| 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
+| 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
 | 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:07 | [#9867](https://github.com/openova-io/openova/pull/9867) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:19 | [#9836](https://github.com/openova-io/openova/pull/9836) | #3840 | refactor(cloud-init): first boot pins no GitHub host address |
 | 2026-12-06T11:26 | [#9833](https://github.com/openova-io/openova/pull/9833) | #7087 | docs(ledger): plan update |
-| 2026-12-06T08:55 | [#9832](https://github.com/openova-io/openova/pull/9832) | #7087 | docs(ledger): plan update |
-| 2026-12-06T10:46 | [#9831](https://github.com/openova-io/openova/pull/9831) | #6058 | fix(handover): the standing loops of the parent end for good |
-| 2026-12-06T08:30 | [#9830](https://github.com/openova-io/openova/pull/9830) | #7087 | docs(ledger): plan update |
-| 2026-12-06T08:26 | [#9828](https://github.com/openova-io/openova/pull/9828) | #7087 | docs(ledger): plan update |
 
 ---
 
