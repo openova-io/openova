@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T05:00:06Z` |
+| Last refreshed | `2026-12-06T05:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9427](https://github.com/openova-io/openova/issues/9427) | CLD-124 Remove the legacy credential aliases | Other |
 | [#9428](https://github.com/openova-io/openova/issues/9428) | SEC-231 Roll-out: platform/postgres | Other |
 | [#9430](https://github.com/openova-io/openova/issues/9430) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
 | [#9432](https://github.com/openova-io/openova/issues/9432) | BSS-102 catalyst-api commits and serves the offer | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9804](https://github.com/openova-io/openova/issues/9804) | CLD-165 Billing engine: the cloud endpoint is a required setting | Other |
 | [#9805](https://github.com/openova-io/openova/issues/9805) | PRD-208 Embeddings and rerank in the model plane: slot 42, kit key, aliases | Other |
 | [#9808](https://github.com/openova-io/openova/issues/9808) | CTL-205 Initial Applications and the storefront path through the API | Other |
+| [#9810](https://github.com/openova-io/openova/issues/9810) | BSS-113 Spend limit and budget are evaluated when the ledger is written | Other |
 
 ---
 
@@ -307,10 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:31 | [#9802](https://github.com/openova-io/openova/pull/9802) | #7087 | docs(ledger): plan update |
 | 2026-12-06T03:49 | [#9800](https://github.com/openova-io/openova/pull/9800) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:34 | [#9799](https://github.com/openova-io/openova/pull/9799) | #9793 | feat(providers): the facts of the unit modules reach the clu |
+| 2026-12-06T05:07 | [#9798](https://github.com/openova-io/openova/pull/9798) | #9797 | feat(posture): Security tab: vulnerabilities, hardening, net |
 | 2026-12-06T03:22 | [#9796](https://github.com/openova-io/openova/pull/9796) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:30 | [#9795](https://github.com/openova-io/openova/pull/9795) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T15:20 | [#9766](https://github.com/openova-io/openova/pull/9766) | #7067 | refactor(controllers): the application-controller runs on co |
 | 2026-12-06T01:56 | [#9765](https://github.com/openova-io/openova/pull/9765) | #9756 | refactor(kit): one Velero chart for every cloud, the checksu |
 | 2026-12-05T22:50 | [#9764](https://github.com/openova-io/openova/pull/9764) | #9744 | feat(access): the admission policy of the session pods and t |
-| 2026-12-05T12:58 | [#9763](https://github.com/openova-io/openova/pull/9763) | #9755 | feat(chargeback): every entitlement decision is recorded wit |
-| 2026-12-05T12:25 | [#9762](https://github.com/openova-io/openova/pull/9762) | #7087 | docs(ledger): plan update |
 
 ---
 
