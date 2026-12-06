@@ -389,104 +389,10 @@ export const SECURITY_DOMAIN_POLICIES: ReadonlySet<string> = new Set([
  * compliance routes (pages/sovereign/posture/security/RuntimeView.tsx,
  * CMP-101); the route the helper here called is deleted. */
 
-/* ── Trivy SBOM + CVE (C11-010) ─────────────────────────────────── */
-
-export interface VulnerabilitySeverityCounts {
-  critical: number
-  high: number
-  medium: number
-  low: number
-  unknown: number
-  total: number
-}
-
-export interface SBOMComponent {
-  name: string
-  version?: string
-  type?: string // library | application | operating-system
-  purl?: string
-  licenses?: string
-}
-
-export interface SBOMContainerEntry {
-  container: string
-  image?: string
-  digest?: string
-  severity: VulnerabilitySeverityCounts
-  components?: SBOMComponent[]
-  reportName?: string
-  scanCompletedAt?: string
-}
-
-export interface SBOMPodResponse {
-  pod: string
-  namespace: string
-  containers: SBOMContainerEntry[]
-  countsByContainer: Record<string, VulnerabilitySeverityCounts>
-  totalCounts: VulnerabilitySeverityCounts
-  updatedAt: string
-  installed: boolean
-}
-
-export interface SBOMSummaryResponse {
-  total: VulnerabilitySeverityCounts
-  byNamespace: Record<string, VulnerabilitySeverityCounts>
-  byImage: Record<string, VulnerabilitySeverityCounts>
-  pods: number
-  containers: number
-  installed: boolean
-  updatedAt: string
-}
-
-function emptyCounts(): VulnerabilitySeverityCounts {
-  return { critical: 0, high: 0, medium: 0, low: 0, unknown: 0, total: 0 }
-}
-
-export async function getSBOMForPod(
-  sovereignId: string,
-  namespace: string,
-  podName: string,
-): Promise<SBOMPodResponse> {
-  const params = new URLSearchParams()
-  params.set('ns', namespace)
-  params.set('pod', podName)
-  const url = `${complianceBase(sovereignId)}/sbom?${params.toString()}`
-  const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
-  if (!res.ok) {
-    throw new Error(`sbom: HTTP ${res.status}`)
-  }
-  const raw = (await res.json()) as Partial<SBOMPodResponse> | null
-  const safe = raw ?? {}
-  return {
-    pod: safe.pod ?? podName,
-    namespace: safe.namespace ?? namespace,
-    containers: Array.isArray(safe.containers) ? safe.containers : [],
-    countsByContainer: safe.countsByContainer ?? {},
-    totalCounts: safe.totalCounts ?? emptyCounts(),
-    updatedAt: safe.updatedAt ?? new Date().toISOString(),
-    installed: !!safe.installed,
-  }
-}
-
-export async function getSBOMSummary(sovereignId: string): Promise<SBOMSummaryResponse> {
-  const res = await authedFetch(`${complianceBase(sovereignId)}/sbom/summary`, {
-    headers: { Accept: 'application/json' },
-  })
-  if (!res.ok) {
-    throw new Error(`sbom summary: HTTP ${res.status}`)
-  }
-  const raw = (await res.json()) as Partial<SBOMSummaryResponse> | null
-  const safe = raw ?? {}
-  return {
-    total: safe.total ?? emptyCounts(),
-    byNamespace: safe.byNamespace ?? {},
-    byImage: safe.byImage ?? {},
-    pods: typeof safe.pods === 'number' ? safe.pods : 0,
-    containers: typeof safe.containers === 'number' ? safe.containers : 0,
-    installed: !!safe.installed,
-    updatedAt: safe.updatedAt ?? new Date().toISOString(),
-  }
-}
+/* The vulnerabilities of a Pod are read by its vulnerability tab from route
+ * R12 of the compliance routes at the scope of the Pod's workload
+ * (pages/sovereign/cloud-list/SBOMTab.tsx, CMP-093); the routes the SBOM
+ * helpers here called are deleted. */
 
 /* ── Per-name policy lookup (C11-003 fix) ───────────────────────── */
 

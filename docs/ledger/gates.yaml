@@ -963,12 +963,13 @@ checks:
 - id: CMP-G15
   title: The Security tab lists workloads; not scanned shows n/a (browser)
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The Security tab lists workloads; not scanned shows n/a (browser)
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/posture
   delivered_by: CMP-093
 - id: CMP-G16
   title: A runtime detection arrives by push in the primary region; other regions are not delivered
