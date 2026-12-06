@@ -54,9 +54,10 @@ func quietComplianceLogger() *slog.Logger {
 type fakeNATS struct {
 	mu      sync.Mutex
 	entries map[string][]byte
+	puts    map[string]int // the puts of each key since the last takePuts
 }
 
-func newFakeNATS() *fakeNATS { return &fakeNATS{entries: map[string][]byte{}} }
+func newFakeNATS() *fakeNATS { return &fakeNATS{entries: map[string][]byte{}, puts: map[string]int{}} }
 
 func (f *fakeNATS) Put(_ context.Context, key string, value []byte) error {
 	f.mu.Lock()
@@ -64,7 +65,17 @@ func (f *fakeNATS) Put(_ context.Context, key string, value []byte) error {
 	cp := make([]byte, len(value))
 	copy(cp, value)
 	f.entries[key] = cp
+	f.puts[key]++
 	return nil
+}
+
+// takePuts returns the puts of each key since the last call.
+func (f *fakeNATS) takePuts() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.puts
+	f.puts = map[string]int{}
+	return out
 }
 
 func (f *fakeNATS) Get(key string) ([]byte, bool) {
@@ -693,31 +704,6 @@ func TestCompliance_SovereignAlertCount_NilReceiver(t *testing.T) {
 	}
 }
 
-func TestCompliance_StreamSendsScores(t *testing.T) {
-	h, c, _, f := newComplianceTestRig(t)
-	publishModel(f, k8scache.EventAdded, testComplianceModel(kyverno("p"), 1))
-
-	// Subscribe directly to the SSE channel without HTTP — the
-	// HTTP path is identical wiring on top.
-	ch, unsub := c.stream.Subscribe("acme")
-	defer unsub()
-
-	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "x", []map[string]any{
-		{"policy": "p", "rule": "p", "result": "pass",
-			"resources": []any{map[string]any{"kind": "Deployment", "namespace": "ns1", "name": "x"}}},
-	}))
-
-	select {
-	case ev := <-ch:
-		if ev.Event != "score" {
-			t.Fatalf("event type: want score, got %s", ev.Event)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("no SSE event received within 2s")
-	}
-	_ = h
-}
-
 // TestCompliance_StreamSendsChangeFrames: a report sends, once its window
 // ends, a change frame of kind finding that names the workload it judged.
 func TestCompliance_StreamSendsChangeFrames(t *testing.T) {
@@ -813,15 +799,13 @@ func TestCompliance_LabelOr(t *testing.T) {
 	}
 }
 
-// TestHandleComplianceStream_ImmediateSnapshotFrame asserts the SSE
-// /compliance/stream endpoint emits a `data:` snapshot frame on
-// connect — even when the cluster has no compliance state yet.
-//
-// Regression test for qa-loop iter-1 TC-030: the prior implementation
-// only sent a `: connected ...` comment line on connect and waited up
-// to SSEHeartbeatInterval (15s default) for the next event, causing
-// 6s probe timeouts on quiet clusters.
-func TestHandleComplianceStream_ImmediateSnapshotFrame(t *testing.T) {
+// TestHandleComplianceStream_ConnectedAtOnceWithoutASnapshot asserts the SSE
+// /compliance/stream endpoint answers at once with its connected comment,
+// which names the cluster, and sends no snapshot frame: on a quiet cluster the
+// next line is the ping comment of the heartbeat, with no data line before it
+// (CMP-053). The comment, flushed at once, keeps the fix of qa-loop iter-1
+// TC-030: a probe of a quiet cluster no longer waits a heartbeat for a byte.
+func TestHandleComplianceStream_ConnectedAtOnceWithoutASnapshot(t *testing.T) {
 	h, _, _, _ := newComplianceTestRig(t)
 
 	r := chi.NewRouter()
@@ -829,7 +813,13 @@ func TestHandleComplianceStream_ImmediateSnapshotFrame(t *testing.T) {
 	srv := httptest.NewServer(r)
 	defer srv.Close()
 
-	resp, err := http.Get(srv.URL + "/api/v1/sovereigns/acme/compliance/stream")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second) // a line that never comes fails the read, not the run
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/sovereigns/acme/compliance/stream", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatalf("get: %v", err)
 	}
@@ -841,48 +831,19 @@ func TestHandleComplianceStream_ImmediateSnapshotFrame(t *testing.T) {
 		t.Fatalf("content-type: %q", ct)
 	}
 
-	// Expect at least one `data:` line within 1s.
-	type result struct {
-		payload string
-		err     error
+	br := bufio.NewReader(resp.Body)
+	var got []string // the lines that are not empty, up to the first ping
+	for len(got) == 0 || !strings.HasPrefix(got[len(got)-1], ": ping ") {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read: %v after the lines %q", err, got)
+		}
+		if line = strings.TrimSuffix(line, "\n"); line != "" {
+			got = append(got, line)
+		}
 	}
-	doneCh := make(chan result, 1)
-	go func() {
-		br := bufio.NewReader(resp.Body)
-		for {
-			line, err := br.ReadString('\n')
-			if err != nil {
-				doneCh <- result{err: err}
-				return
-			}
-			if strings.HasPrefix(line, "data: ") {
-				doneCh <- result{payload: strings.TrimSpace(strings.TrimPrefix(line, "data: "))}
-				return
-			}
-		}
-	}()
-
-	select {
-	case got := <-doneCh:
-		if got.err != nil {
-			t.Fatalf("never received `data:` frame: %v", got.err)
-		}
-		var ev complianceEvent
-		if err := json.Unmarshal([]byte(got.payload), &ev); err != nil {
-			t.Fatalf("decode payload %q: %v", got.payload, err)
-		}
-		if ev.Type != "snapshot" {
-			t.Fatalf("first event type: want snapshot, got %q", ev.Type)
-		}
-		if ev.Cluster != "acme" {
-			t.Fatalf("event cluster: want acme, got %q", ev.Cluster)
-		}
-		if ev.Score.Scope != "sovereign" {
-			t.Fatalf("snapshot score scope: want sovereign, got %q", ev.Score.Scope)
-		}
-	case <-time.After(1 * time.Second):
-		_ = resp.Body.Close()
-		t.Fatalf("timed out waiting for initial `data:` snapshot frame")
+	if len(got) != 2 || got[0] != ": connected cluster=acme" {
+		t.Fatalf("a quiet stream wrote %q up to its first ping; want only the comment \": connected cluster=acme\" before it", got)
 	}
 }
 

@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -16,8 +15,9 @@ import (
 // scopes whose rows changed and the kinds of change, and the browser refetches
 // the queries of those scopes. A subscriber whose buffer is full loses every
 // frame it holds and receives one resync frame, which means "refetch
-// everything". There is no replay. The score frames of the aggregator are
-// sent as before, with the id line added, until their last reader goes.
+// everything". There is no replay. The stream sends no other frame: the score
+// frames of the aggregator and the snapshot a connection started with went
+// with their last reader (CMP-053).
 
 // ChangeWindow is how long the stream gathers the changed scopes of one
 // cluster before it sends them as one change frame: a scope that changes
@@ -53,7 +53,6 @@ type Frame struct {
 	Seq   uint64
 	Event string
 	Data  []byte // the JSON of the data line
-	Scope string // the scope of a score frame, compared by the route's ?scope= filter; "" passes every filter
 }
 
 // write writes f as one text/event-stream event.
@@ -133,33 +132,6 @@ func (s *Stream) Subscribe(clusters ...string) (<-chan Frame, func()) {
 		delete(s.subs, id)
 		s.mu.Unlock()
 	}
-}
-
-// Next returns a frame of the event with the JSON of v and the next sequence
-// number, for one subscriber only: the snapshot a new connection starts with.
-func (s *Stream) Next(event string, v any) (Frame, error) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return Frame{}, err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.seq++
-	return Frame{Seq: s.seq, Event: event, Data: data}, nil
-}
-
-// Publish sends a frame of the event with the JSON of v to the subscribers
-// of the cluster. scope is the scope this frame carries for the route's filter.
-func (s *Stream) Publish(cluster, event, scope string, v any) error {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return err
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.seq++
-	s.send(cluster, Frame{Seq: s.seq, Event: event, Data: data, Scope: scope})
-	return nil
 }
 
 // send gives f to every subscriber of the cluster without blocking. s.mu is
@@ -281,9 +253,8 @@ func (s *Stream) flush(cluster string) {
 
 // stream is route R19: text/event-stream of the regions of the request (CMP-150:
 // the posture routes sum them). It starts
-// with a comment line and the snapshot frame, then writes every frame of the
-// cluster and a ping comment every heartbeat. ?scope= keeps, of the frames
-// that carry a scope (the score frames), those of that scope.
+// with a comment line, flushed at once, then writes every frame of those
+// clusters and a ping comment every heartbeat.
 func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 	t, ok := d.target(w, r)
 	if !ok {
@@ -298,18 +269,11 @@ func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	scopeFilter := strings.TrimSpace(r.URL.Query().Get("scope"))
 
 	ch, unsub := t.Stream.Subscribe(t.regions()...)
 	defer unsub()
 	if _, err := fmt.Fprintf(w, ": connected cluster=%s\n\n", t.Cluster); err != nil {
 		return
-	}
-	if t.Snapshot != nil {
-		f, err := t.Stream.Next("snapshot", t.Snapshot())
-		if err != nil || f.write(w) != nil {
-			return
-		}
 	}
 	flusher.Flush()
 
@@ -324,9 +288,6 @@ func (d Deps) stream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case f := <-ch:
-			if scopeFilter != "" && f.Scope != "" && f.Scope != scopeFilter {
-				continue
-			}
 			if f.write(w) != nil {
 				return
 			}

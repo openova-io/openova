@@ -28,7 +28,7 @@ type complianceAPI struct {
 	everySubject [2]int            // when set, the score of every subject that resources has no entry for
 	violations   []map[string]string
 	policies     []map[string]string
-	frames       chan string // each text goes to the open stream as the data of one frame
+	frames       chan string // each text goes to the open stream as the data of one change frame
 	waiting      bool        // the seed is applied and its frame is not sent yet
 	early        int         // requests that arrived while waiting
 }
@@ -37,12 +37,12 @@ func (a *complianceAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 	if route == "stream" {
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, ": connected\n\nevent: snapshot\ndata: {\"type\":\"snapshot\"}\n\n")
-		for {
+		_, _ = io.WriteString(w, ": connected cluster=c1\n\n") // the stream of the API sends no snapshot (CMP-053)
+		for seq := 1; ; seq++ {
 			w.(http.Flusher).Flush()
 			select {
 			case text := <-a.frames:
-				_, _ = fmt.Fprintf(w, "event: score\ndata: %s\n\n", text)
+				_, _ = fmt.Fprintf(w, "id: %d\nevent: change\ndata: %s\n\n", seq, text)
 			case <-r.Context().Done():
 				return
 			}
@@ -91,10 +91,18 @@ func complianceRun(t *testing.T, a *complianceAPI, c Check, want string) {
 func TestCompliancePush(t *testing.T) {
 	const image = "registry.example/proxy-ghcr/kyverno/kyverno:v1.18.0"
 	for fault, want := range map[string]string{
-		"":          "", // the seed is counted, pushed and dropped
-		"empty":     "scorecard empty",
-		"refused":   "admission webhook denied the request",
-		"silent":    "no frame named the seed",
+		"":        "", // the seed is counted, pushed and dropped
+		"empty":   "scorecard empty",
+		"refused": "admission webhook denied the request",
+		// The stream sends no frame before the seed's: no snapshot (CMP-053).
+		"silent": "not within 1s (0 frames read): no frame arrived",
+		// CMP-053: a frame counts only as a change frame naming the seed's
+		// workload <cluster>/<ns>/Deployment/cmp-bad. A frame of the same
+		// name in another namespace, one naming only the seed's namespace, and
+		// the score frame the stream sent before do not count.
+		"elsewhere": "not within 1s (1 frames read): no change frame named the seed's workload",
+		"namespace": "not within 1s (1 frames read): no change frame named the seed's workload",
+		"score":     "not within 1s (1 frames read): no change frame named the seed's workload",
 		"uncounted": "the seed's own score numerator 0 and denominator 0 (before the seed 0 and 0)",
 		"passes":    "the seed's own score numerator 5 and denominator 5 (before the seed 0 and 0)",
 		"unlisted":  "0 violations of the seed",
@@ -128,7 +136,7 @@ func TestCompliancePush(t *testing.T) {
 					if fault != "kept" {
 						a.violations = a.violations[:min(1, len(a.violations))]
 					}
-					a.frames <- `{"type":"score","score":{"scope":"sovereign"}}`
+					a.frames <- `{"seq":9,"cluster":"c1","scopes":[{"scope":"sovereign","id":""}],"kinds":["finding"]}`
 				case args[2] == "apply":
 					ns, key := args[1], "deployment/"+args[1]+"/cmp-bad"
 					var seed kube.Object
@@ -168,7 +176,17 @@ func TestCompliancePush(t *testing.T) {
 						case "unlisted":
 							a.violations = a.violations[:1]
 						}
-						a.frames <- `{"type":"score","score":{"scope":"resource","resource":"` + key + `"}}`
+						scopes := `{"scope":"workload","id":"c1/` + ns + `/Deployment/cmp-bad"},{"scope":"namespace","id":"c1/` + ns + `"}`
+						switch fault {
+						case "elsewhere":
+							scopes = `{"scope":"workload","id":"c1/other/Deployment/cmp-bad"},{"scope":"namespace","id":"c1/other"}`
+						case "namespace":
+							scopes = `{"scope":"namespace","id":"c1/` + ns + `"}`
+						case "score":
+							a.frames <- `{"type":"score","score":{"scope":"resource","resource":"` + key + `"}}`
+							return
+						}
+						a.frames <- `{"seq":2,"cluster":"c1","scopes":[` + scopes + `,{"scope":"sovereign","id":""}],"kinds":["finding"]}`
 					})
 				}
 				return nil, nil

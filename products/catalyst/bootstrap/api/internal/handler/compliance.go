@@ -23,8 +23,8 @@
 //
 // Outputs:
 //
-//	- SSE: real-time score change pushes (the same Factory.Subscribe
-//	  fanout the architecture-graph uses)
+//	- SSE: change frames naming the scopes whose rows changed (the
+//	  stream of package compliance); no score frame
 //	- NATS JetStream KV `policy-rollup` — replayable history
 //	  (declared via slice H4 in bp-nats-jetstream)
 //	- Prometheus /metrics — catalyst_compliance_* gauges + counters
@@ -178,8 +178,8 @@ type PolicyView struct {
 // policyMeta carries per-policy metadata read by policyMetaFrom from a
 // policy object of the engine, in the informer store or in an event
 // (policyMetaOf); consumed by policiesFor when building the PolicyView
-// slice. Description / Severity / Rules / Title / Category match the
-// matrix-asserted PolicyDrilldownPage fields.
+// slice: the Description, Severity, Rules, Title and Category of each
+// row of the /policies route.
 type policyMeta struct {
 	severity    string
 	rules       []string
@@ -426,11 +426,11 @@ type ComplianceHandler struct {
 	policyObjects map[[3]string]policyMeta
 
 	// stream — the frames of /compliance/stream (compliance.Stream): the
-	// score frames below and the change frames of every touched scope.
+	// change frames of every touched scope.
 	stream *compliance.Stream
 	// runtime — the runtime detections of rule R, read from NATS (CMP-101).
 	runtime *adapters.Runtime
-	sent    compliance.Sent // the last score published of each scope and id: publishScore sends only a changed one
+	sent    compliance.Sent // the last score published of each scope and id: publishScore writes only a changed one
 
 	// stop — closed by Stop() to halt the watch goroutine.
 	stopOnce sync.Once
@@ -441,14 +441,6 @@ type ComplianceHandler struct {
 	// Start can't race the Subscribe call. nil-tolerant; tests that
 	// don't construct via NewComplianceHandler skip the wait.
 	ready chan struct{}
-}
-
-// complianceEvent is the data of a score frame of /compliance/stream.
-type complianceEvent struct {
-	Type    string `json:"type"`           // "score" | "scorecard"
-	Cluster string `json:"cluster"`
-	Score   Score  `json:"score"`
-	At      time.Time `json:"at"`
 }
 
 // slogish is the minimal logger surface the aggregator needs. The
@@ -852,7 +844,8 @@ func (c *ComplianceHandler) rollups(clusterID string) []Score {
 }
 
 // publishScore writes a Score unlike the last of its scope and id (c.sent) to NATS KV
-// (if wired; a failed put is logged and put again: c.sent.Put), the SSE subscribers and the gauges.
+// (if wired; a failed put is logged and put again: c.sent.Put) and the gauges. The
+// stream sends no score frame: its change frames name the scopes whose rows changed.
 func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, s Score) {
 	if s.Scope == "" || s.ID == "" || !c.sent.Changed(clusterID, s.Scope+"/"+s.ID, s) {
 		return
@@ -865,8 +858,8 @@ func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, 
 		// `nats: invalid key` and the compliance scorecard read path
 		// got ZERO data → SREDashboardPage rendered empty regardless
 		// of Kyverno PolicyReport activity. Replace `:` with `.`
-		// (NATS-native separator). Read path uses fanout SSE +
-		// REST scorecard rebuild from PolicyReports, so no consumer-
+		// (NATS-native separator). Read path uses the
+		// REST scorecard rebuilt from PolicyReports, so no consumer-
 		// side change needed for the historical KV data — it was
 		// never readable anyway.
 		key := s.Scope + "." + s.ID
@@ -877,11 +870,6 @@ func (c *ComplianceHandler) publishScore(ctx context.Context, clusterID string, 
 				c.log.Warn("compliance: nats kv put failed", "scope", s.Scope, "id", s.ID, "err", err)
 			}
 		}
-	}
-	// SSE: a score frame, filtered by the stream's ?scope= on its scope.
-	ev := complianceEvent{Type: "score", Cluster: clusterID, Score: s, At: s.UpdatedAt}
-	if err := c.stream.Publish(clusterID, ev.Type, s.Scope, ev); err != nil {
-		c.log.Warn("compliance: score frame not encoded", "scope", s.Scope, "id", s.ID, "err", err)
 	}
 	// Prometheus.
 	complianceObserve(s, clusterID)
@@ -1384,7 +1372,7 @@ func (c *ComplianceHandler) SovereignAlertCount(clusterID string) int {
 // CompliancePosture is what the posture routes and the stream of package
 // compliance read (CMP-045, registered by compliance.Register): the cluster
 // the request's Sovereign id resolves to, as for the routes above, and the
-// aggregator's read model, stream, policy modes and snapshot. It reads
+// aggregator's read model, stream and policy modes. It reads
 // h.compliance on every request, so the routes may be built before main
 // wires the aggregator; until then they answer 503.
 func (h *Handler) CompliancePosture() compliance.Deps {
@@ -1400,7 +1388,6 @@ func (h *Handler) CompliancePosture() compliance.Deps {
 			Stream:    c.stream,
 			Modes:     func() map[string]string { return c.policyModes(cluster) },
 			ModesIn:   c.policyModes,
-			Snapshot:  func() any { return c.snapshot(cluster) },
 			Heartbeat: c.cfg.SSEHeartbeatInterval,
 		}
 		if c.k8sCache != nil {
@@ -1420,23 +1407,6 @@ func (c *ComplianceHandler) policyModes(clusterID string) map[string]string {
 		out[name] = meta.mode
 	}
 	return out
-}
-
-// snapshot is the data of the first frame of a new stream: the Sovereign
-// rollup of the cluster, or a Sovereign score with no value when no report
-// judged anything yet, so a quiet cluster answers at once.
-func (c *ComplianceHandler) snapshot(clusterID string) complianceEvent {
-	var s Score
-	for _, r := range c.rollups(clusterID) {
-		if r.Scope == compliance.ScopeSovereign {
-			s = r
-			break
-		}
-	}
-	if s.Scope == "" {
-		s = Score{Scope: compliance.ScopeSovereign, ID: clusterID, UpdatedAt: time.Now().UTC()}
-	}
-	return complianceEvent{Type: "snapshot", Cluster: clusterID, Score: s, At: time.Now().UTC()}
 }
 
 // ── Wiring on *Handler ──────────────────────────────────────────────────

@@ -37,7 +37,6 @@ type Target struct {
 	Model     *ReadModel               // the findings and models of every cluster
 	Stream    *Stream                  // the frames of route R19
 	Modes     func() map[string]string // the mode, enforce or audit, of each policy object of the cluster's engine, by name
-	Snapshot  func() any               // the data of the snapshot frame a new stream starts with; nil sends none
 	Heartbeat time.Duration            // the interval of the stream's ping comment
 	Clusters  func() []string          // every cluster of the request's Sovereign the API holds: its regions (routes R1 to R4, R18 and the stream read them; R13 lists the others as not delivered); nil: the request's cluster only
 

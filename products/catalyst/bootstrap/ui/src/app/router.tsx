@@ -88,8 +88,7 @@ import { ParentDomainsPage } from '@/pages/admin/parent-domains/ParentDomainsPag
 // EPIC-2 (#1097) slice P — Blueprint publishing + curate.
 import { PublishPage as BlueprintPublishPage } from '@/pages/admin/blueprints/PublishPage'
 import { CuratePage as BlueprintCuratePage } from '@/pages/admin/blueprints/CuratePage'
-import { SREDashboardPage } from '@/pages/admin/compliance/SREDashboardPage'
-import { PolicyDrilldownPage } from '@/pages/admin/compliance/PolicyDrilldownPage'
+import { complianceRedirectRoutes } from './complianceRedirects'
 import { PostureLayout } from '@/pages/sovereign/posture/PostureLayout'
 import { SettingsPage } from '@/pages/sovereign/SettingsPage'
 import { NotificationsPage } from '@/pages/sovereign/NotificationsPage'
@@ -1249,32 +1248,10 @@ const provisionNotificationsRoute = createRoute({
   beforeLoad: provisionAuthGuard,
 })
 
-/* ── Compliance dashboards (slice U, #1096) ──────────────────────────
- *
- * Mother-side admin surface. Mounted at root under `/admin/compliance/*`
- * (per the slice brief) — sibling to the /provision/$id tree because
- * compliance is fleet-scoped, not per-deployment. The auth gate is the
- * same provisionAuthGuard used by every other admin surface.
- *
- *   /admin/compliance/sre                  — SRE Lead dashboard (U1)
- *   /admin/compliance/policy/$policyName   — per-policy drill-down (U4)
- *
- * Chroot Sovereign Console mirrors live under `/sre/compliance`,
- * `/compliance/policy/$policyName` (added below in the
- * consoleLayoutRoute children).
- */
-const adminComplianceSREDashboardRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/admin/compliance/sre',
-  component: SREDashboardPage,
-  beforeLoad: provisionAuthGuard,
-})
-const adminCompliancePolicyDrilldownRoute = createRoute({
-  getParentRoute: () => rootRoute,
-  path: '/admin/compliance/policy/$policyName',
-  component: PolicyDrilldownPage,
-  beforeLoad: provisionAuthGuard,
-})
+// CMP-053 — the old compliance dashboards are gone; their addresses
+// redirect to the posture hub (complianceRedirects.ts): here the
+// mother-side /admin/compliance/sre and /admin/compliance/policy/$policyName.
+const adminComplianceRedirectRoutes = complianceRedirectRoutes('root', () => rootRoute)
 // Legacy DAG provision view — preserved at a sub-path so existing
 // links and CI smoke tests (which still curl `/provision/legacy/...`)
 // don't 404 mid-rollout.
@@ -1667,28 +1644,13 @@ const consoleOrgRolesRoute = createRoute({
   component: OrgRolesPage,
 })
 
-/* ── Compliance dashboards — chroot Sovereign Console (slice U, #1096) ──
- *
- * Chroot mounts: `/sre/compliance`,
- * `/compliance/policy/$policyName`. Pages are the same components as
- * the mother-side `/admin/compliance/*` routes — `useResolvedDeploymentId`
- * resolves the active sovereign id from `/api/v1/sovereign/self` so the
- * components stay component-id agnostic.
- */
-const consoleSREComplianceRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/sre/compliance',
-  component: SREDashboardPage,
-})
-const consoleCompliancePolicyDrilldownRoute = createRoute({
-  getParentRoute: () => consoleLayoutRoute,
-  path: '/compliance/policy/$policyName',
-  component: PolicyDrilldownPage,
-})
+// CMP-053 — the console addresses of the deleted compliance dashboards,
+// /sre/compliance and /compliance/policy/$policyName, redirect to the
+// posture hub (complianceRedirects.ts).
+const consoleComplianceRedirectRoutes = complianceRedirectRoutes('console', () => consoleLayoutRoute)
 // CMP-052 — the posture hub: Overview (/posture) and Readiness
 // (/posture/readiness). The whole view is in the query of the address,
 // which the hub reads and writes itself (pages/sovereign/posture/state.ts).
-// The pages above keep working until CMP-053 deletes them.
 const consolePostureRoute = createRoute({
   getParentRoute: () => consoleLayoutRoute,
   path: '/posture',
@@ -2025,7 +1987,8 @@ const consoleLegacyCloudRedirectRoutes = LEGACY_CLOUD_REDIRECTS.map((r) =>
  * `/app/$deploymentId/<feature>/<sub>` — `applications`, `resources`,
  * `rbac`, `users`, `blueprints`, `install`, `networking`,
  * `shells`, `organizations`, `settings`, plus mothership-level
- * `/app/dashboard`, `/app/install/*` and `/app/sre/compliance`.
+ * `/app/dashboard` and `/app/install/*` (`/app/sre/compliance` only
+ * redirects to the posture hub since CMP-053).
  *
  * These routes are mounted as ALIASES that re-use the canonical page
  * components from /provision/$deploymentId/* and /admin/* — there is
@@ -2059,13 +2022,9 @@ const appInstallBlueprintRoute = createRoute({
   },
 })
 
-// /app/sre/compliance — mother-side compliance dashboard (sister to
-// /admin/compliance/sre).
-const appSREComplianceRoute = createRoute({
-  getParentRoute: () => appRoute,
-  path: '/sre/compliance',
-  component: SREDashboardPage,
-})
+// /app/sre/compliance — the deleted mother-side compliance dashboard
+// redirects to the posture hub (CMP-053, complianceRedirects.ts).
+const appComplianceRedirectRoutes = complianceRedirectRoutes('app', () => appRoute)
 
 // /app/$deploymentId — landing (re-uses AppsPage like /provision/$deploymentId).
 const appDeploymentRoute = createRoute({
@@ -2319,7 +2278,7 @@ const routeTree = rootRoute.addChildren([
           // dynamic $deploymentId catch-all.
           appInstallRoute,
           appInstallBlueprintRoute,
-          appSREComplianceRoute,
+          ...appComplianceRedirectRoutes,
           // /app/$deploymentId tree.
           appDeploymentRoute,
           appAppsRoute,
@@ -2391,9 +2350,8 @@ const routeTree = rootRoute.addChildren([
   provisionBlueprintsCurateRoute,
   provisionSettingsRoute,
   provisionNotificationsRoute,
-  // Compliance — slice U (#1096). Mother-side admin routes.
-  adminComplianceSREDashboardRoute,
-  adminCompliancePolicyDrilldownRoute,
+  // The deleted compliance dashboards' mother-side addresses (CMP-053).
+  ...adminComplianceRedirectRoutes,
   legacyProvisionRoute,
   designsRoute,
   designsJobsDepsVizRoute,
@@ -2436,9 +2394,8 @@ const routeTree = rootRoute.addChildren([
     // tabs land on the #3378 chain (then /org/users + /org/roles redirect).
     consoleOrgUsersRoute,
     consoleOrgRolesRoute,
-    // Compliance dashboards — chroot routes (slice U, #1096).
-    consoleSREComplianceRoute,
-    consoleCompliancePolicyDrilldownRoute,
+    // The deleted compliance dashboards' console addresses (CMP-053).
+    ...consoleComplianceRedirectRoutes,
     consolePostureRoute,
     consolePostureReadinessRoute,
     consolePostureRuntimeRoute,

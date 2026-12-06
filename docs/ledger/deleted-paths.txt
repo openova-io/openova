@@ -345,3 +345,9 @@ products/catalyst/bootstrap/ui/src/pages/admin/compliance/FalcoAlerts.tsx
 products/catalyst/bootstrap/ui/src/pages/admin/compliance/RuntimeAlertsPage.tsx
 products/catalyst/bootstrap/api/internal/handler/policy_mode.go
 products/catalyst/bootstrap/api/internal/handler/policy_mode_test.go
+products/catalyst/bootstrap/ui/src/pages/admin/compliance
+products/catalyst/bootstrap/ui/src/widgets/compliance
+products/catalyst/bootstrap/ui/src/lib/compliance.api.ts
+products/catalyst/bootstrap/ui/src/lib/useComplianceStream.ts
+products/catalyst/bootstrap/ui/src/lib/useComplianceStream.test.ts
+products/catalyst/bootstrap/ui/e2e/compliance-dashboards.spec.ts
