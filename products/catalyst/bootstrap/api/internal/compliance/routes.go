@@ -43,6 +43,9 @@ type Target struct {
 
 	// ModesIn is Modes for any region of the request (R6, CMP-072); nil: none is read.
 	ModesIn func(region string) map[string]string
+
+	// BreakGlass is the break-glass uses of the console (R18, CMP-152); nil: the API reads no NATS.
+	BreakGlass BreakGlassSource
 }
 
 // regions returns the regions of the request: its cluster first, then every

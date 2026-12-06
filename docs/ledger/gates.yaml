@@ -1120,12 +1120,13 @@ checks:
 - id: CMP-G30
   title: A break-glass write made through the API raises the region's count by push
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A break-glass write made through the API raises the region's count by push
+  implementation: tests/acceptance/sovereign/internal/suite/check_breakglass.go
   delivered_by: CMP-152
 - id: CMP-G31
   title: The access counts equal the grant, target and session objects

@@ -5,7 +5,8 @@
  * the reason, the group Platform conformance, the exemptions, the region
  * filter, a read that fails or is pending, the header of every screen, and
  * the push: frames and events of the producers read the regions again, time
- * alone never does.
+ * alone never does. The break-glass uses (CMP-152): a number, None, and not
+ * known with the reason, by their text; never scored; pushed.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -13,7 +14,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { PostureLayout } from './PostureLayout'
 import { installFetch } from './fixture'
-import type { ClusterRow, ProducerRow } from './api'
+import type { BreakGlassAnswer, ClusterRow, ClustersAnswer, ProducerRow } from './api'
 import { FakeEventSource } from '@/test/fakeEventSource'
 import { resetLiveStreams } from '@/lib/liveStream'
 
@@ -40,6 +41,7 @@ const C1: ClusterRow = {
     results: [{ check: 'FND-G01', result: 'fail', severity: 'high', message: 'a release is behind', report: 'conformance', observedAt: '2026-12-04T09:00:00Z' },
       { check: 'FND-G02', result: 'pass', severity: '', message: 'the nodes are ready', report: 'conformance', observedAt: null }] },
   exemptions: [{ namespace: 'kube-system', checks: ['*'], reason: 'Cluster system namespace.', owner: 'sovereign-admin' }],
+  breakGlass: { uses: 2, reason: '' },
 }
 
 const C2: ClusterRow = {
@@ -48,14 +50,28 @@ const C2: ClusterRow = {
   lockViolations: null, lockReason: LOCK,
   conformance: { group: 'Platform conformance', state: 'not-known', reason: NO_CACHE, counts: null, results: null },
   exemptions: null,
+  breakGlass: { uses: 0, reason: '' },
 }
+
+const SINCE = '2026-11-22T09:00:00Z'
+const DOWN = 'The stream of the audit events is not connected since 2026-12-04T10:00:00Z'
+const SCOPE = (since: string) =>
+  `Counts the writes made with the console's break-glass${since}, each under the region it wrote to; ` +
+  "it does not count a direct write to a cluster with the break-glass group, which only the API server's audit log records, nor a pod session opened with break-glass."
+
+/** Route R18 with the break-glass uses of c1 and c2, and of no known region. */
+function withUses(c1: BreakGlassAnswer, c2: BreakGlassAnswer, regionNotKnown: BreakGlassAnswer, since: string | null): ClustersAnswer {
+  return { items: [{ ...C1, breakGlass: c1 }, { ...C2, breakGlass: c2 }], breakGlass: { since, regionNotKnown } }
+}
+const n = (uses: number): BreakGlassAnswer => ({ uses, reason: '' })
+const notKnown = (reason: string): BreakGlassAnswer => ({ uses: null, reason })
 
 let reads: number
 let answer: { status: number; body: unknown } | 'pending'
 beforeEach(() => {
   installFetch()
   reads = 0
-  answer = { status: 200, body: { items: [C1, C2] } }
+  answer = { status: 200, body: withUses(n(2), n(0), n(1), SINCE) }
   const fixture = globalThis.fetch
   vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
     const u = new URL(String(input instanceof Request ? input.url : input), 'http://console.test')
@@ -167,6 +183,58 @@ describe('posture hub — Clusters (S12)', () => {
     await waitFor(() => expect(text('posture-clusters-reading')).toBe('Reading the regions…'))
     expect(text('posture-oldest-input')).toBe('Oldest input: …')
   })
+
+  it('break-glass uses: each region its own number or None, the uses of no known region, and one sentence of what is counted and what is not', async () => {
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual(['c1: 2 uses', 'c2: None']))
+    expect(text('posture-clusters-break-glass-unknown-region')).toBe('Uses whose region is not known: 1 use')
+    expect(text('posture-clusters-break-glass-scope')).toBe(SCOPE(` since ${SINCE}`))
+    cleanup()
+    renderHub('/posture/clusters?region=c2')
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual(['c2: None']))
+    expect(texts('posture-clusters-break-glass-unknown-region')).toEqual([])
+  })
+
+  it('break-glass uses not known say why, never 0; an API that does not answer them says so', async () => {
+    answer = { status: 200, body: withUses(notKnown(DOWN), notKnown(DOWN), notKnown(DOWN), null) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual([`c1: Not known: ${DOWN}.`, `c2: Not known: ${DOWN}.`]))
+    expect(text('posture-clusters-break-glass-unknown-region')).toBe(`Uses whose region is not known: Not known: ${DOWN}.`)
+    expect(text('posture-clusters-break-glass-scope')).toBe(SCOPE(''))
+    cleanup()
+    answer = { status: 200, body: { items: [{ ...C1, breakGlass: undefined }] } }
+    renderHub('/posture/clusters')
+    const older = 'Not known: This API does not answer the break-glass uses.'
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual([`c1: ${older}`]))
+    expect(text('posture-clusters-break-glass-unknown-region')).toBe(`Uses whose region is not known: ${older}`)
+  })
+
+  it('break-glass uses are never scored: no tile, tone, order or other text of the view changes with them', async () => {
+    const seen = async (body: ClustersAnswer) => {
+      answer = { status: 200, body }
+      renderHub('/posture/clusters')
+      await waitFor(() => expect(keys()).toHaveLength(8))
+      const glass = screen.getByTestId('posture-clusters-break-glass')
+      const rest = screen.getByTestId('posture-clusters').cloneNode(true) as HTMLElement
+      rest.querySelector('[data-testid="posture-clusters-break-glass"]')?.remove()
+      const out = {
+        tiles: ['clusters-reporting', 'clusters-lock', 'clusters-conformance'].map((id) => screen.getByTestId(`posture-tile-${id}`).outerHTML),
+        keys: keys(),
+        header: [text('posture-oldest-input'), ...texts('posture-stale'), ...texts('posture-region-left-out')],
+        rest: rest.outerHTML,
+        regions: texts('posture-clusters-break-glass-region').map((t) => t?.split(':')[0]),
+        tone: Array.from(glass.querySelectorAll('*')).map((e) => `${e.tagName}.${e.className}`),
+      }
+      cleanup()
+      return out
+    }
+    const many = await seen(withUses(n(0), n(9), n(4), SINCE))
+    const none = await seen(withUses(n(0), n(0), n(0), SINCE))
+    const unknown = await seen(withUses(notKnown(DOWN), notKnown(DOWN), notKnown(DOWN), null))
+    expect(many.regions).toEqual(['c1', 'c2'])
+    expect(none).toEqual(many)
+    expect(unknown).toEqual(many)
+  })
 })
 
 describe('posture hub — Clusters, pushed', () => {
@@ -209,5 +277,22 @@ describe('posture hub — Clusters, pushed', () => {
     await waitFor(() => expect(reads).toBe(settled + 2))
     act(() => k8s.emit('message', { ...workloadEvent('velerobackup', 'nightly-1'), object: { metadata: { namespace: 'velero', name: 'nightly-1' } } }))
     await waitFor(() => expect(reads).toBe(settled + 3))
+  })
+
+  it('a frame of a break-glass use shows the new count; with the stream closed the count still arrives', async () => {
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual(['c1: 2 uses', 'c2: None']))
+    const comp = await stream('/sovereigns/d1/compliance/stream')
+    await stream('/sovereigns/d1/k8s/stream')
+    await advance(1000)
+    const settled = reads
+    answer = { status: 200, body: withUses(n(3), n(0), n(1), SINCE) }
+    act(() => comp.emit('change', { seq: 8, cluster: 'c1', scopes: [{ scope: 'sovereign', id: '' }], kinds: ['break-glass'] }))
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual(['c1: 3 uses', 'c2: None']))
+    expect(reads).toBe(settled + 1)
+    act(() => comp.fail())
+    answer = { status: 200, body: withUses(n(4), n(0), n(1), SINCE) }
+    await advance(61_000)
+    await waitFor(() => expect(texts('posture-clusters-break-glass-region')).toEqual(['c1: 4 uses', 'c2: None']))
   })
 })
