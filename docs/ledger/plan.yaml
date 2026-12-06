@@ -12648,8 +12648,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 110
-    lines: 6000
+    files: 120
+    lines: 6500
   repeatable: false
   ticket_rev: 1
   dropped: false
