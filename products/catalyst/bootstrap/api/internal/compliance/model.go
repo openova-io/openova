@@ -173,7 +173,7 @@ var (
 	}
 	validSeverities = map[string]bool{"critical": true, "high": true, "medium": true, "low": true}
 	validOwnerSides = map[string]bool{"organization": true, "sovereign": true}
-	validMeasures   = map[string]bool{MeasureRuntimeClean: true, "memory-efficiency": true}
+	validMeasures   = map[string]bool{MeasureRuntimeClean: true, MeasureMemoryEfficiency: true}
 )
 
 // LoadModel parses and checks the spec of a ComplianceModel object. It

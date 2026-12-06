@@ -703,7 +703,10 @@ func TestAMeasureAxisMeasuresOnlyTheRegionsWhoseModelHoldsIt(t *testing.T) {
 	cart := compliance.Subject{Key: compliance.SubjectKey{Cluster: "c2", Namespace: "shop", Kind: "Deployment", Name: "cart"}}
 	var measured []compliance.Subject
 	parts := []compliance.ScorePart{{Model: lacks, Subjects: []compliance.Subject{web}}, {Model: holds, Subjects: []compliance.Subject{cart}}}
-	compliance.ScopePostureOver(holds, compliance.ScopeSovereign, "", "c1", parts, func(_ string, ss []compliance.Subject) (*int, string) { measured = ss; return nil, "" })
+	compliance.ScopePostureOver(holds, compliance.ScopeSovereign, "", "c1", parts, func(_ string, ss []compliance.Subject) compliance.MeasureValue {
+		measured = ss
+		return compliance.MeasureValue{}
+	})
 	if !reflect.DeepEqual(measured, []compliance.Subject{cart}) {
 		t.Errorf("the measure of the axis runtime got %v, want only c2's %v: c1's model does not hold the axis", measured, cart)
 	}

@@ -6,7 +6,7 @@
 #
 # version is raised by any change to weights, bands, caps or mappings: it is
 # shown beside every score.
-version: "1.2.0"
+version: "1.3.0"
 levels:
   - name: L5
     min: 90
@@ -64,6 +64,16 @@ axes:
     group: run
     type: checks
     naText: No workload in view has a metrics or tracing result.
+  # CMP-170: how close the memory each workload uses is to the memory it
+  # requests over the last 24 whole hours, read from the metrics store of the
+  # region. A workload without a request or a full day of usage is left out
+  # with its reason, never scored 0 or 100.
+  - id: efficiency
+    title: Efficiency
+    group: run
+    type: measure
+    measure: memory-efficiency
+    naText: No workload in view has a memory request and a day of memory usage to compare.
   - id: hardening
     title: Hardening
     group: security

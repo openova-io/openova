@@ -1092,12 +1092,13 @@ checks:
 - id: CMP-G27
   title: The efficiency value of a workload equals its recomputation; no data is not measured
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The efficiency value of a workload equals its recomputation; no data is not measured
+  implementation: tests/acceptance/sovereign/internal/suite/check_efficiency.go
   delivered_by: CMP-170
 - id: CMP-G28
   title: 'A machine report is scored: the counts for one Machine equal its report objects'
