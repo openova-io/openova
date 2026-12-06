@@ -33,3 +33,8 @@ dependencies:
   - name: cluster-autoscaler
     version: "9.46.6"
     repository: "https://kubernetes.github.io/autoscaler"
+  # The cloud API token is the target of an ExternalSecret on the
+  # namespace's store (templates/generated-secrets.yaml, SEC-247).
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"

@@ -175,16 +175,12 @@ velero:
   # The upstream chart's `existingSecret` field expects a Secret in the
   # velero namespace with a single key `cloud` in AWS-CLI INI format
   # (mounted into the pod at /credentials/cloud). The Catalyst umbrella
-  # ships templates/objectstorage-credentials.yaml that synthesises that
-  # Secret from operator-supplied values in
-  # `.Values.objectStorage.s3.accessKey` /
-  # `.Values.objectStorage.s3.secretKey`, which Flux populates from the
-  # canonical flux-system/object-storage Secret (issue #371, vendor-
-  # agnostic since #425) at HelmRelease apply time via valuesFrom.
+  # renders it as the target of an ExternalSecret on the namespace's store
+  # (generatedSecrets below, templates/generated-secrets.yaml, SEC-247).
   #
   # Default `useSecret: false` keeps the upstream chart from creating
   # its own (empty) `velero` Secret — when objectStorage.enabled is
-  # true, the umbrella's templated Secret takes over and the upstream
+  # true, the umbrella's ExternalSecret writes the Secret and the upstream
   # chart references it via existingSecret. Per-Sovereign overlay flips
   # `useSecret: true` + sets `existingSecret: velero-objectstorage-credentials`
   # — see the bootstrap-kit slot for the wiring.
@@ -222,19 +218,53 @@ veleroOverlay:
 # clusters/_template/bootstrap-kit/34-velero.yaml for the canonical
 # mapping.
 objectStorage:
-  # When false, no credentials Secret is rendered (contabo, local dev,
-  # etc.). Per-Sovereign overlay flips to true.
+  # When false, no credentials ExternalSecret is rendered (contabo, local
+  # dev, etc.). Per-Sovereign overlay flips to true.
   enabled: false
-  # When true, skip rendering the velero-namespace credentials Secret
-  # entirely — the operator has already created one out-of-band
-  # (sealed-secret / external-secret / cloud-init / etc.).
+  # When true, render neither the ExternalSecret nor its store nor the keep
+  # hook — the operator has already created the Secret out-of-band.
   useExistingSecret: false
-  # Override the default secret name — must match the upstream chart's
-  # credentials.existingSecret reference.
+  # The Secret's name. The ExternalSecret writes it under the name of its
+  # value in generatedSecrets, so this may only be empty or that name
+  # (templates/generated-secrets.yaml refuses another); it must match the
+  # upstream chart's credentials.existingSecret reference.
   credentialsSecretName: ""
+  # The image of the pre-upgrade hook that keeps the Secret chart 1.2.3
+  # rendered (templates/keep-objectstorage-credentials.yaml): curl, as the
+  # birth Jobs of platform/secrets-lib run it.
+  keepImage: harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
+  # Read by nothing since SEC-247: chart 1.2.3 and before rendered the
+  # Secret from these two, and kit slot 34 sets them through valuesFrom
+  # until its pin moves past that version. The keys now come from the
+  # store (generatedSecrets).
   s3:
-    # Operator-issued S3 access/secret keys. Plaintext at runtime ONLY
-    # — Flux populates these via valuesFrom at HelmRelease apply time,
-    # never committed to git.
     accessKey: ""
     secretKey: ""
+
+# ─── The credentials Secret, from the namespace's store (SEC-247) ─────────
+#
+# Rendered by templates/generated-secrets.yaml (library platform/secrets-lib,
+# openova.generatedSecrets) when objectStorage.enabled and not
+# useExistingSecret. Both values are given from outside (source external):
+# never generated here; while a path is absent no Secret is written and the
+# Velero pod waits for it. The template's key cloud is the AWS-CLI INI file
+# chart 1.2.3 rendered, byte for byte.
+generatedSecrets:
+  velero-objectstorage-credentials:
+    delivery: synced
+    source: external
+    registerId: velero-objectstorage-credentials
+    writer: "the ownership step of the hand-over, as sovereign-ops, from the cloud values of the provider pack"
+    epoch: 1
+    join: [s3-secret-key]
+    template:
+      type: Opaque
+      labels:
+        catalyst.openova.io/blueprint: bp-velero
+        catalyst.openova.io/component: velero
+      data:
+        cloud: "[default]\naws_access_key_id={{ .password }}\naws_secret_access_key={{ index . \"s3-secret-key\" }}\n"
+  s3-secret-key:
+    delivery: synced
+    source: external
+    epoch: 1

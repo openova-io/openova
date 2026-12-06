@@ -18,9 +18,11 @@ description: |
   the BackupStorageLocation via Flux `valuesFrom` against the canonical
   `flux-system/object-storage` Secret — the Sealed Secret name no
   longer leaks the cloud-provider name. The umbrella's
-  templates/objectstorage-credentials.yaml synthesises a velero-
-  namespace Secret with the AWS-CLI INI `cloud` key the upstream chart
-  expects via existingSecret. Adding a future AWS / Azure / GCP / OCI
+  templates/generated-secrets.yaml renders an ExternalSecret on the
+  namespace's store (SEC-247) that writes the velero-namespace Secret
+  with the AWS-CLI INI `cloud` key the upstream chart expects via
+  existingSecret; a pre-upgrade hook keeps the Secret earlier versions
+  rendered until the ExternalSecret takes it over. Adding a future AWS / Azure / GCP / OCI
   Sovereign requires only a sibling `infra/<provider>/` Tofu module —
   this chart Just Works.
 type: application
@@ -44,6 +46,9 @@ dependencies:
   - name: velero
     version: "12.0.1"
     repository: "https://vmware-tanzu.github.io/helm-charts"
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: "file://../../secrets-lib/chart"
 
 annotations:
   # #2935 (2026-06-03): Blueprint-Release hollow-chart guard exemption.
