@@ -38,11 +38,14 @@ spec:
   # sovereign-tls-vars CM, so retry FAST to issue the wildcard promptly
   # after — not at the 5m interval.
   retryInterval: 1m
-  # #4706 point-3 — hetzner gets the -hetzner overlay (base + the
-  # hcloud-ccm LB annotation patches, git-side so cloud-init stays
-  # under the 32 KiB user_data cap); huawei gets the bare base with
-  # ZERO hetzner vendor annotations.
-  path: ./clusters/_template/sovereign-tls
+  # CLD-146: the folder sovereign-tls of the overlay of the Sovereign's
+  # provider pack (clusters/_template/providers/<pack>/sovereign-tls): the
+  # shared ./clusters/_template/sovereign-tls, with the values of the
+  # pack's cloud on its Gateways where the pack has any. The overlay comes
+  # from the kit key PROVIDER_OVERLAY_PATH and fails closed, as in
+  # provider-pack.yaml: empty or unset, the path names a folder that does
+  # not exist and the build fails with that name.
+  path: ${PROVIDER_OVERLAY_PATH:=./clusters/_template/providers/PROVIDER_OVERLAY_PATH-is-empty}/sovereign-tls
   prune: true
   sourceRef:
     kind: OCIRepository

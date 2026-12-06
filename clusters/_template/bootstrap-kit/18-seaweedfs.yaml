@@ -155,3 +155,14 @@ spec:
       self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       configuredRegions: ${SOVEREIGN_CONFIGURED_REGIONS_YAML:-[]}
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
+    # ── The StorageClass seaweedfs-storage — CLD-146 ──
+    # On the CSI driver of the Sovereign's cloud: the kit key
+    # CLOUD_STORAGE_DRIVER, which the provider pack writes from its profile
+    # (spec.storage.driver). No default: absent or empty, the key reaches the
+    # chart empty and the chart refuses the release with a sentence naming
+    # the key; it never falls back to one cloud's driver.
+    seaweedfsOverlay:
+      storageClasses:
+        - name: seaweedfs-storage
+          enabled: true
+          provisioner: "${CLOUD_STORAGE_DRIVER}"
