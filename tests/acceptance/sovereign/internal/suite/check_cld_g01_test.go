@@ -257,22 +257,27 @@ func TestCLDG01ReadKit(t *testing.T) {
 var cldG01ThisRepo = filepath.Join("..", "..", "..", "..", "..")
 
 // TestCLDG01KitOfThisRepository reads the kit and the overlays of this
-// repository. The check stays expected-fail while the two backup releases
-// are suspended by provider-named flags: bp-velero by HCLOUD_HR_SUSPEND and
-// bp-velero-hcs by HUAWEI_HR_SUSPEND. The releases of the overlays carry no
-// flag and are listed by the overlay of their pack, and a release of the
-// region role is not provider-named.
+// repository. Since CLD-143 the one backup release, bp-velero, runs on every
+// cloud with no suspend flag, and the fork bp-velero-hcs is gone: no release
+// of the kit is turned off by a provider-named flag. The releases of the
+// overlays carry no flag and are listed by the overlay of their pack, and a
+// release of the region role is not provider-named.
 func TestCLDG01KitOfThisRepository(t *testing.T) {
 	kit, err := cldG01ReadKit(cldG01ThisRepo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for id, want := range map[string][]cldG01Flag{
-		"flux-system/bp-velero":     {{"HCLOUD_HR_SUSPEND", true}},
-		"flux-system/bp-velero-hcs": {{"HUAWEI_HR_SUSPEND", true}},
-	} {
-		if got := kit.flags[id]; !reflect.DeepEqual(got, want) {
-			t.Errorf("%s has the flags %v; want %v", id, got, want)
+	if f, ok := kit.flags["flux-system/bp-velero"]; !ok || len(f) != 0 {
+		t.Errorf("flux-system/bp-velero: flags %v (present %t); want none", f, ok)
+	}
+	if f, ok := kit.flags["flux-system/bp-velero-hcs"]; ok {
+		t.Errorf("flux-system/bp-velero-hcs is still a release of the kit, with the flags %v", f)
+	}
+	for id, f := range kit.flags {
+		for _, x := range f {
+			if x.named {
+				t.Errorf("%s is suspended by the provider-named flag %s", id, x.name)
+			}
 		}
 	}
 	for id, pack := range map[string]string{

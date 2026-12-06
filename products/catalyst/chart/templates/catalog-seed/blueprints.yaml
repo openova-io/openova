@@ -4090,55 +4090,6 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
-  name: bp-velero-hcs
-  labels:
-    catalyst.openova.io/managed-by: catalog-seed
-    catalyst.openova.io/origin: openova-public
-    catalyst.openova.io/curation: openova-public
-    app.kubernetes.io/managed-by: {{ $managedBy }}
-    app.kubernetes.io/instance: {{ $instance }}
-spec:
-  version: 0.1.2
-  visibility: unlisted
-  class: platform-component
-  lifecycle: experimental
-  card:
-    title: Velero (HCS)
-    description: "HCS-native Velero — Kubernetes backup + disaster recovery for Huawei Cloud Sovereigns. Per ADR-0001 §13 (S3-aware app rule) writes backups DIRECTLY to Huawei OBS (S3-compatible endpoint), mirroring the Hetzner bp-velero pattern but with the `flux-system/object-storage` Secret pointing at OBS. Wave 6 follow-up to PR #2846 which suspended Hetzner-flavored bp-velero on HCS Sovereigns — this Blueprint closes the resulting backup-engine gap (#2847). "
-    icon: velero-hcs.svg
-    docs: https://velero.io/docs/
-  topology:
-    supported: [singleton]
-    defaults:
-      multi-region: singleton
-      single-region: singleton
-    perTopology:
-      singleton:
-        replication:
-          backend: s3-bucket-replication
-          mode: async
-        placement:
-          tier: ""
-          clusters: [A, B]
-          roles:
-            A: singleton
-            B: singleton
-  placementSchema:
-    modes: [single-region]
-    default: single-region
-  manifests:
-    chart: bp-velero-hcs
-  source:
-    kind: HelmRepository
-    type: oci
-    url: oci://ghcr.io/openova-io
-    chart: bp-velero-hcs
-    version: 0.1.2
-  endpoints: []
----
-apiVersion: catalyst.openova.io/v1
-kind: Blueprint
-metadata:
   name: bp-vllm
   labels:
     catalyst.openova.io/managed-by: catalog-seed

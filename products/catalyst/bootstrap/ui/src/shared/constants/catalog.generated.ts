@@ -4295,51 +4295,6 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
-    "id": "bp-velero-hcs",
-    "slug": "velero-hcs",
-    "title": "Velero (HCS)",
-    "summary": "",
-    "icon": "velero-hcs.svg",
-    "tagline": null,
-    "tags": [],
-    "visibility": "unlisted",
-    "class": "platform-component",
-    "lifecycle": "experimental",
-    "version": "0.1.2",
-    "depends": [],
-    "shareable": false,
-    "contextSchema": null,
-    "topology": {
-      "supported": [
-        "singleton"
-      ],
-      "multiRegion": "singleton",
-      "singleRegion": "singleton",
-      "perTopology": {
-        "singleton": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": null,
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "singleton",
-              "B": "singleton"
-            }
-          }
-        }
-      }
-    },
-    "hasUserUIEndpoint": false
-  },
-  {
     "id": "bp-vllm",
     "slug": "vllm",
     "title": "vLLM",
@@ -4649,7 +4604,6 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/trivy/blueprint.yaml",
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
-  "platform/velero-hcs/blueprint.yaml",
   "platform/velero/blueprint.yaml",
   "platform/vllm/blueprint.yaml",
   "platform/vpa/blueprint.yaml",

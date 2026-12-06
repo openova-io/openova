@@ -1,30 +1,37 @@
 # bp-velero — Catalyst bootstrap-kit Blueprint #34 (W2.K3, Tier 7 — Security/Policy).
 #
-# Per-host-cluster backup engine. Per ADR-0001 §13 (S3-aware app rule)
-# + docs/omantel-handover-wbs.md §3 + §3a, on Hetzner Sovereigns Velero
-# writes its backups DIRECTLY to Hetzner Object Storage — NOT SeaweedFS,
-# which is reserved as a POSIX→S3 buffer for legacy POSIX-only writers
-# and is not in the minimal Sovereign set.
+# Per-host-cluster backup engine, ONE chart and ONE release on every cloud
+# (CLD-143). Per ADR-0001 §13 (S3-aware app rule) + docs/omantel-handover-
+# wbs.md §3 + §3a, Velero writes its backups DIRECTLY to the cloud's own
+# object store through its S3 API — NOT SeaweedFS, which is reserved as a
+# POSIX→S3 buffer for legacy POSIX-only writers and is not in the minimal
+# Sovereign set. No flag turns this release off on any cloud.
 #
-# INTENTIONALLY SUSPENDED on non-Hetzner providers (e.g. HCS / Huawei).
-# `kubectl get hr bp-velero` showing empty READY/STATUS columns on a
-# HCS Sovereign is BY DESIGN — Flux does not reconcile suspended HRs,
-# so no Ready condition is ever written. See
-# `${HCLOUD_HR_SUSPEND:=false}` gate on `spec.suspend` below (Wave
-# 5.102 / PR #2447). The cloudinit at
-# `infra/providers/huawei/cloudinit-control-plane.tftpl` substitutes
-# HCLOUD_HR_SUSPEND="true" on HCS Sovereigns; the Hetzner cloudinit
-# leaves the default (false). The gate check FND-G04 counts this
-# suspended HR and does not judge it — no action needed.
-# Velero on Hetzner targets Hetzner Object Storage via the s3-* keys
-# of `flux-system/object-storage`; the HCS-native equivalent that
-# targets Huawei OBS now ships at slot 34a (bp-velero-hcs, #2847,
-# Wave 6 follow-up to #2846) so backups are mandatory on every
-# Sovereign, just via a different chart. Slot 34a defaults
-# spec.suspend=true via ${HUAWEI_HR_SUSPEND:=true} so it stays dormant
-# on Hetzner Sovereigns; the Huawei cloud-init substitutes
-# HUAWEI_HR_SUSPEND="false". Pair invariant: at most ONE of slot 34 /
-# slot 34a reconciles per Sovereign.
+# The one thing that differs per cloud is the request checksum of its object
+# store: some stores reject the CRC32 that velero-plugin-for-aws sends by
+# default, on every write. It comes from the kit key
+# CLOUD_OBJECT_CHECKSUM_ALGORITHM, which each provider pack writes from
+# spec.objectStorage.checksumAlgorithm of its profile ("" turns the checksum
+# off), read by the last valuesFrom entry below from the ConfigMap
+# sovereign-variables that holds the kit keys. Not a post-build substitution:
+# Flux substitutes the object after writing it as YAML again (kustomize
+# Resource.AsYAML, JSON to YAML), which drops the quotes, so the empty value
+# of a pack would become null. A Sovereign without the key fails at that
+# entry, before Helm runs; the chart refuses a value the plugin does not
+# accept (platform/velero/chart/templates/checksum-algorithm.yaml).
+#
+# The fork that one cloud ran (slot 34a, HelmRelease bp-velero-hcs) is
+# deleted. Both HelmReleases are the Helm release `velero` in namespace
+# `velero` (the releaseName and targetNamespace below; Helm stores the
+# release in the target namespace), so where the fork ran, helm-controller
+# finds that release in storage with no history of its own and UPGRADES it
+# in place: the BackupStorageLocation `default`, the credentials Secret and
+# the Velero Deployment are patched, never deleted, and the pod template
+# does not change (tools/chart-upgrade/velero_test.go). The kit's prune
+# deletes the old HelmRelease, and helm-controller uninstalls the release of
+# a deleted HelmRelease unless it is suspended: on a live Sovereign the old
+# one is suspended before its source reaches this revision
+# (docs/ledger/plan/found/CLD-143.md).
 #
 # Wrapper chart: platform/velero/chart/ (umbrella over upstream
 # vmware-tanzu/velero chart, Catalyst-curated values under the `velero:`
@@ -82,9 +89,6 @@ metadata:
     catalyst.openova.io/slot: "34"
     catalyst.openova.io/ring: provider
 spec:
-  # Wave 5.102 (#2447): suspend on non-Hetzner providers (see 55-bp-hcloud-ccm.yaml comment).
-  # Velero needs hcloud-storage backend — Huawei port needs an OBS adapter (Wave 6 scope).
-  suspend: ${HCLOUD_HR_SUSPEND:=false}
   interval: 15m
   releaseName: velero
   targetNamespace: velero
@@ -143,6 +147,14 @@ spec:
       name: object-storage
       valuesKey: s3-secret-key
       targetPath: objectStorage.s3.secretKey
+    # The request checksum of the cloud's object store (see the head of this
+    # file): the kit key as the ConfigMap holds it. Flux sets it with Helm's
+    # --set parser into the location that spec.values below defines, so an
+    # empty value stays the empty string. Required: no key, no install.
+    - kind: ConfigMap
+      name: sovereign-variables
+      valuesKey: CLOUD_OBJECT_CHECKSUM_ALGORITHM
+      targetPath: velero.configuration.backupStorageLocation[0].config.checksumAlgorithm
   # Baseline values supplied by the bootstrap-kit slot. Per-Sovereign
   # overlays in clusters/<sovereign>/bootstrap-kit/34-velero.yaml MAY
   # override any of these (e.g. a different bucket-name strategy, a
@@ -169,3 +181,7 @@ spec:
               key: cloud
             config:
               s3ForcePathStyle: "true"
+              # Replaced on every Sovereign by the valuesFrom entry of the
+              # kit key CLOUD_OBJECT_CHECKSUM_ALGORITHM above; it is what a
+              # render of this file without the Sovereign's ConfigMap shows.
+              checksumAlgorithm: ""

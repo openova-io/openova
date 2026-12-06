@@ -9,7 +9,7 @@ spec:
   module: infra/providers/huawei
   overlay: clusters/_template/providers/huawei
   adapter: products/catalyst/bootstrap/api/internal/providers/huawei
-  charts: [huawei-evs-csi, velero-hcs]
+  charts: [huawei-evs-csi]
   tofuProviders:
     - source: registry.opentofu.org/hashicorp/aws
     - source: registry.opentofu.org/hashicorp/random
