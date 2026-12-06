@@ -6,8 +6,9 @@
 //
 // Architectural role: adapter (Ports + Adapters). The engine and the handlers
 // speak the port of package providers; this package answers it for the local
-// pack. It holds the six required methods and one capability,
-// providers.LivenessProber, and no other.
+// pack. It holds the six required methods and two capabilities,
+// providers.LivenessProber and providers.IdentityManager (identity.go, which
+// includes providers.KeyProber), and no other.
 //
 // Every value of the pack comes from its cloud profile
 // (infra/providers/local/profile.yaml): the regions, zones, flavors and
