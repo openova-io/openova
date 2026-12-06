@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T16:30:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-06T16:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
 | [#9480](https://github.com/openova-io/openova/issues/9480) | SEC-234 Roll-out: platform/harbor | Other |
 | [#9488](https://github.com/openova-io/openova/issues/9488) | CMP-114 Stability, certificate and delivery checks | Other |
 | [#9489](https://github.com/openova-io/openova/issues/9489) | SOV-723 Kubernetes 1.34 on every cloud and in the local pack | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9857](https://github.com/openova-io/openova/issues/9857) | BSS-131 The engine books model usage events | Other |
 | [#9859](https://github.com/openova-io/openova/issues/9859) | CMP-085 Remediation requests | Other |
 | [#9860](https://github.com/openova-io/openova/issues/9860) | SOV-430 Parent side of the release: release token, purge, custody scan and repor | Other |
+| [#9863](https://github.com/openova-io/openova/issues/9863) | ACC-121 Intent routes for targets and grants | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:30 | [#9858](https://github.com/openova-io/openova/pull/9858) | #7087 | docs(ledger): plan update |
 | 2026-12-06T14:29 | [#9856](https://github.com/openova-io/openova/pull/9856) | #9840 | fix(providers): every Hetzner control-plane node keeps the s |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T09:13 | [#9825](https://github.com/openova-io/openova/pull/9825) | #9820 | feat(providers): capability InventoryLister lists the machin |
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:33 | [#9821](https://github.com/openova-io/openova/pull/9821) | #9816 | refactor(sovereign-ops): closure-copy, the copy of the signe |
-| 2026-12-06T07:23 | [#9819](https://github.com/openova-io/openova/pull/9819) | #7087 | docs(ledger): plan update |
 
 ---
 
