@@ -12631,17 +12631,17 @@ packages:
     expect: "exit code: 1"
   acceptance:
   - id: A1
-    run: "cd core/cmd/sovereign-ops && out=\"$(go test -count=1 -v ./internal/flip/ .)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(Flip|Await|PeerKubeconfigs|Host)')\" -ge 11 && printf '%s\\n' \"$out\" | grep -q -E '^--- PASS: TestDispatch '"
+    run: "cd core/cmd/sovereign-ops && out=\"$(go test -count=1 -v ./internal/flip/ .)\" && test \"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test(Flip|Await|PeerKubeconfigs|Host)')\" -ge 11 && grep -q -E '^--- PASS: TestDispatch ' <<<\"$out\""
   - id: A2
-    run: "out=\"$(helm template smoke platform/self-sovereign-cutover/chart)\" && test \"$(printf '%s\\n' \"$out\" | awk '/^    bp\\.openova\\.io\\/cutover-order: /{o=$2; gsub(/\"/, \"\", o)} /^  stepName: /{if (o != \"\") print o \" \" $2; o=\"\"}' | sort -n | paste -s -d, -)\" = \"1 gitea-mirror,2 harbor-projects,3 harbor-prewarm,4 registry-pivot,5 upstream-flip,6 gitea-token-mint,7 egress-block-test\" && printf '%s\\n' \"$out\" | grep -q -x '  totalSteps: \"7\"'"
+    run: "out=\"$(helm template smoke platform/self-sovereign-cutover/chart)\" && test \"$(printf '%s\\n' \"$out\" | awk '/^    bp\\.openova\\.io\\/cutover-order: /{o=$2; gsub(/\"/, \"\", o)} /^  stepName: /{if (o != \"\") print o \" \" $2; o=\"\"}' | sort -n | paste -s -d, -)\" = \"1 gitea-mirror,2 harbor-projects,3 harbor-prewarm,4 registry-pivot,5 upstream-flip,6 gitea-token-mint,7 egress-block-test\" && grep -q -x '  totalSteps: \"7\"' <<<\"$out\""
   - id: A3
     run: "test -z \"$(git ls-files -- platform/self-sovereign-cutover/chart/templates/05-flux-gitrepository-patch-job.yaml platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml platform/self-sovereign-cutover/chart/templates/07-catalyst-api-env-patch-job.yaml platform/self-sovereign-cutover/chart/templates/10-vcluster-registry-pivot-job.yaml platform/self-sovereign-cutover/chart/templates/11-crossplane-provider-pivot-job.yaml platform/self-sovereign-cutover/chart/templates/secondary-pivot-script-configmap.yaml platform/self-sovereign-cutover/chart/tests/follower-region-pivots.sh platform/self-sovereign-cutover/chart/tests/loft-pivot-regions.sh platform/self-sovereign-cutover/chart/tests/perorg-vcluster-registry-pivot.sh platform/self-sovereign-cutover/chart/tests/step05-secondary-chain.sh platform/self-sovereign-cutover/chart/tests/step06-org-tenants-source.sh platform/self-sovereign-cutover/chart/tests/step06-perorg-tenant-source.sh platform/self-sovereign-cutover/chart/tests/step06-pivot-readback.sh platform/self-sovereign-cutover/chart/tests/step06-secondary-durable.sh platform/self-sovereign-cutover/chart/tests/step08-pivot-names-owner.sh platform/self-sovereign-cutover/chart/tests/step5596-secondary-durable-rewrite.sh platform/self-sovereign-cutover/chart/tests/step7938-stage-reapplies-provider-pivot.sh platform/self-sovereign-cutover/chart/tests/step7938-stage-takes-candidate-deletions.sh platform/self-sovereign-cutover/chart/tests/tofu-cli-config-pivot.sh)\""
   - id: A4
     run: "test \"$(cat clusters/_template/bootstrap-kit/*.yaml | grep -c -E '^ *url: \"?oci://ghcr\\.io/')\" = 0 && test \"$(cat clusters/_template/bootstrap-kit/*.yaml | grep -c -F 'url: oci://${REGISTRY_HOST:=ghcr.io}/${REGISTRY_PATH_CHARTS:=openova-io}')\" -ge 59 && grep -q -F 'repository_template = \"${REGISTRY_HOST:=ghcr.io}/openova-io/tofu-providers/' clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml"
   - id: A5
-    run: "cd platform/self-sovereign-cutover/chart && a=\"$(bash tests/flux-source-host-lint.sh)\" && b=\"$(bash tests/provider-package-host-lint.sh)\" && c=\"$(bash tests/host-ks-gate-waits.sh)\" && printf '%s\\n' \"$a\" | grep -q -F 'local-path provisioner source declared in allowSources (PASS)' && printf '%s\\n' \"$b\" | grep -q -F 'the allowed package prints as a DECLARED EXCEPTION' && printf '%s\\n' \"$c\" | grep -q -F 'an absent optional org-tenants does not fail the gate'"
+    run: "cd platform/self-sovereign-cutover/chart && a=\"$(bash tests/flux-source-host-lint.sh)\" && b=\"$(bash tests/provider-package-host-lint.sh)\" && c=\"$(bash tests/host-ks-gate-waits.sh)\" && grep -q -F 'local-path provisioner source declared in allowSources (PASS)' <<<\"$a\" && grep -q -F 'the allowed package prints as a DECLARED EXCEPTION' <<<\"$b\" && grep -q -F 'an absent optional org-tenants does not fail the gate' <<<\"$c\""
   - id: A6
-    run: "cd products/catalyst/bootstrap/api && out=\"$(go test -count=1 -v -run '^TestRelease' ./internal/lifecycle/)\" && printf '%s\\n' \"$out\" | grep -q -E '^--- PASS: TestReleaseFollowerJobIsTheCutoverFollowerMirrorJob '"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(go test -count=1 -v -run '^TestRelease' ./internal/lifecycle/)\" && grep -q -E '^--- PASS: TestReleaseFollowerJobIsTheCutoverFollowerMirrorJob ' <<<\"$out\""
   - id: A7
     run: "test \"$(grep -c '^    tag: \"[0-9a-f]\\{7,40\\}\"  # sovereign-ops pin$' platform/self-sovereign-cutover/chart/values.yaml)\" = 1 && grep -q -F 'paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml platform/self-sovereign-cutover/chart/values.yaml' .github/workflows/build-sovereign-ops.yaml"
   rollback: revert
@@ -12651,7 +12651,7 @@ packages:
     files: 120
     lines: 6500
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: Cutover step 05 runs upstream-flip of sovereign-ops, which sets SOVEREIGN_CONSUME, REGISTRY_HOST and REGISTRY_SCHEME in the variables document of every region in one commit and waits until no Flux source or Crossplane package names the origin registry; the chart sources of the kit and the OpenTofu provider mirror follow those variables; the steps flux-gitrepository-patch, helmrepository-patches, catalyst-api-env-patch, vcluster-registry-pivot and crossplane-provider-pivot are deleted with their tests; and the egress test no longer stops on the local-path provisioner source or on an absent org-tenants Kustomization.
 - id: SOV-241
