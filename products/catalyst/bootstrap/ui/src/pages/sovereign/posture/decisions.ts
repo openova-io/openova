@@ -3,9 +3,9 @@
  * components that draw them:
  *
  *   R8  GET  .../compliance/decisions, ?mine=true, ?toDecide=true   the lists of screen S10, pushed by the compliance stream
- *   R9  POST .../compliance/decisions                               a waiver request (RequestWaiverDialog)
+ *   R9  POST .../compliance/decisions                               a waiver request (RequestWaiverDialog), a remediation request (RequestFixDialog, CMP-085)
  *   R10 POST .../compliance/decisions/{name}/approvals              a verdict (DecisionDrawer)
- *   R11 POST .../compliance/decisions/{name}/revocation             a withdrawal or a revocation (DecisionDrawer)
+ *   R11 POST .../compliance/decisions/{name}/revocation             a withdrawal or a revocation; a remediation request resolved by hand (DecisionDrawer)
  *   GET  /api/v1/whoami                                             the session: whose request a decision is, whether it gives verdicts
  *   GET  .../k8s/compliancemodel                                    the waivers block of each region's compliance model
  *
@@ -217,6 +217,19 @@ export const giveVerdict = (sov: string, name: string, verdict: 'approve' | 'rej
 
 export const revokeDecision = (sov: string, name: string, note: string) => post(`${base(sov)}/decisions/${encodeURIComponent(name)}/revocation`, { note })
 
+/** The body of route R9 for a remediation request (CMP-085): no approval, no end; the server sets the requester and the time. */
+export interface FixRequest {
+  organization: string
+  target: { check: string; namespace: string; kind?: string; name?: string }
+  reason: { code: 'remediation'; text: string }
+  dueAt: string
+}
+
+export const requestFix = (sov: string, r: FixRequest) => post(`${base(sov)}/decisions`, { decision: 'remediate', ...r })
+
+/** The instant a fix due on a day is due: the last second of that day, UTC. The server judges it against its own clock. */
+export const dueAtOf = (day: string) => `${day}T23:59:59Z`
+
 const KEPT = ' What you typed is kept.'
 
 /**
@@ -247,6 +260,16 @@ export function writeSentence(e: unknown): string {
       return `${e.detail ? `${e.detail[0].toUpperCase()}${e.detail.slice(1)}` : 'A waiver holds the same subjects'}: ${text(e.extra.existing) || 'another decision'}. Nothing was sent.${KEPT}`
   }
   return `catalyst-api refused the write: HTTP ${e.status}${e.code ? ` ${e.code}` : ''}${e.detail ? `, ${e.detail}` : ''}. Nothing was changed.${KEPT}`
+}
+
+/**
+ * The sentence of a write of a remediation request that failed (CMP-085):
+ * the server's own sentence of the refusal, as it gave it; a write that did
+ * not reach the API or a session that expired as for a waiver.
+ */
+export function fixSentence(e: unknown): string {
+  if (!(e instanceof WriteError) || e.code === 'network' || e.status === 401 || !e.detail) return writeSentence(e)
+  return `catalyst-api refused it: ${e.detail}. Nothing was changed.${KEPT}`
 }
 
 // ---------------------------------------------------------------- the request
@@ -329,18 +352,23 @@ export function saveDraft(key: string, d: Draft | null): void {
 // ---------------------------------------------------------------- the screen
 
 /** What a session may do with a decision: the rules of routes R10 and R11. */
-export type Action = 'approve' | 'reject' | 'withdraw' | 'revoke'
+export type Action = 'approve' | 'reject' | 'withdraw' | 'revoke' | 'resolve'
 
 /**
  * The actions a decision offers a session. A pending request: its requester
  * withdraws it; another approver who gave no verdict approves or rejects it;
- * an approver revokes it. An active waiver: an approver revokes it. A final
- * decision (rejected, expired, revoked) and any other state: nothing.
+ * an approver revokes it. An active waiver: an approver revokes it. An open
+ * or overdue remediation request (CMP-085): its requester or an approver
+ * marks it resolved, with a reason. A final decision (rejected, expired,
+ * revoked, resolved) and any other state: nothing.
  */
 export function actionsFor(d: Pick<DecisionRow, 'state' | 'requestedBy' | 'approvals'>, me: Me): Action[] {
   const requester = !!me.email && sameEmail(d.requestedBy.email, me.email)
   const decided = !!me.email && d.approvals.some((a) => sameEmail(a.by.email, me.email))
   switch (d.state) {
+    case 'open':
+    case 'overdue':
+      return requester || me.approver ? ['resolve'] : []
     case 'pending':
       if (requester) return ['withdraw']
       if (!me.approver) return []
@@ -356,6 +384,24 @@ export function actionsFor(d: Pick<DecisionRow, 'state' | 'requestedBy' | 'appro
 export function stateLabel(d: Pick<DecisionRow, 'state' | 'requestedBy' | 'revoked'>): string {
   if (d.state === 'revoked' && d.revoked && sameEmail(d.revoked.by.email, d.requestedBy.email)) return 'withdrawn'
   return d.state || 'not known'
+}
+
+/** The type of a decision, in words. */
+export const typeLabel = (d: Pick<DecisionRow, 'decision'>) => (d.decision === 'waive' ? 'Waiver' : d.decision === 'remediate' ? 'Remediation request' : d.decision)
+
+/**
+ * The state of a decision with how it was reached, for the drawer. A
+ * remediation request resolved without a person was measured gone: no
+ * covered workload of the region fails or warns on its check any more; it
+ * opens again if the finding returns.
+ */
+export function stateLine(d: Pick<DecisionRow, 'decision' | 'state' | 'requestedBy' | 'revoked' | 'cluster' | 'dueAt'>): string {
+  const region = d.cluster || 'not named'
+  if (d.decision !== 'remediate') return `${stateLabel(d)}, read from region ${region}`
+  if (d.state === 'resolved' && d.revoked) return `resolved by hand, read from region ${region}`
+  if (d.state === 'resolved') return `resolved: the finding is measured gone in region ${region}; the request opens again if it returns`
+  if (d.state === 'overdue') return `overdue since ${d.dueAt ?? 'not known'} by the clock of catalyst-api, read from region ${region}`
+  return `${stateLabel(d)}, read from region ${region}`
 }
 
 /** The subjects a decision waives, in words. */
@@ -376,7 +422,10 @@ export interface Step {
 export function stepsOf(d: DecisionRow): Step[] {
   const out: Step[] = [{ what: 'Requested', by: d.requestedBy, at: d.requestedAt, note: `${d.reason.code}: ${d.reason.text}` }]
   for (const a of d.approvals) out.push({ what: a.verdict === 'approve' ? 'Approved' : a.verdict === 'reject' ? 'Rejected' : a.verdict, by: a.by, at: a.at, note: a.note ?? '' })
-  if (d.revoked) out.push({ what: stateLabel(d) === 'withdrawn' ? 'Withdrawn' : 'Revoked', by: d.revoked.by, at: d.revoked.at, note: d.revoked.note ?? '' })
+  if (d.revoked) {
+    const what = d.decision === 'remediate' ? 'Resolved by hand' : stateLabel(d) === 'withdrawn' ? 'Withdrawn' : 'Revoked'
+    out.push({ what, by: d.revoked.by, at: d.revoked.at, note: d.revoked.note ?? '' })
+  }
   return out
 }
 
@@ -450,6 +499,17 @@ export function waiverText(f: WaiverRow, policy: PolicyAnswer | undefined): stri
   if (f.result !== 'fail') return f.decision ? `last waiver ${f.decisionState ?? ''}`.trim() : null
   if (policy?.policy && policy.policy.waivable[f.check] === false) return 'not waivable'
   return 'request waiver'
+}
+
+/** The open or overdue remediation request of a check among the decisions route R5 lists for a workload (CMP-085), if any. */
+export function fixOf(decisions: DecisionRow[], check: string): DecisionRow | undefined {
+  return decisions.find((d) => d.decision === 'remediate' && d.target.check === check && (d.state === 'open' || d.state === 'overdue'))
+}
+
+/** The text of a row's fix cell (sort and export): the request that holds it, else what a failing or warning row offers. */
+export function fixText(f: WaiverRow, held: DecisionRow | undefined): string | null {
+  if (held) return `fix ${held.state}, due ${(held.dueAt ?? '').slice(0, 10)}`
+  return f.result === 'fail' || f.result === 'warn' ? 'request fix' : null
 }
 
 /** An active waiver that ends within 14 days of now. */

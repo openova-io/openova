@@ -3,7 +3,8 @@
  * (CMP-082) apart from the screens: what a session may do with a decision in
  * every combination, who gives verdicts by /whoami, the waivers block of a
  * model, the fields of a request and their boundaries, the sentences of a
- * refused write, and the decisions the filters of the bar keep.
+ * refused write, and the decisions the filters of the bar keep; the rules
+ * of a remediation request (CMP-085).
  */
 import { describe, expect, it } from 'vitest'
 import type { DecisionRow } from './api'
@@ -13,14 +14,20 @@ import {
   approverOf,
   dateLimits,
   DAY_MS,
+  dueAtOf,
   expiringSoon,
   fieldOf,
+  fixOf,
+  fixSentence,
+  fixText,
   fieldSentence,
   filtersNotApplied,
   keptDecisions,
   policyFor,
   policyOf,
   stateLabel,
+  stateLine,
+  typeLabel,
   validate,
   writeSentence,
   WriteError,
@@ -46,6 +53,9 @@ describe('actionsFor — every combination of state, requester, approver and a v
     revoked: ['', '', '', '', '', '', '', ''],
     '': ['', '', '', '', '', '', '', ''],
     resolved: ['', '', '', '', '', '', '', ''],
+    // A remediation request (CMP-085): its requester or an approver resolves it by hand while it is open or overdue.
+    open: ['', '', 'resolve', 'resolve', 'resolve', 'resolve', 'resolve', 'resolve'],
+    overdue: ['', '', 'resolve', 'resolve', 'resolve', 'resolve', 'resolve', 'resolve'],
   }
   const cells = Object.entries(TABLE).flatMap(([state, want]) =>
     [0, 1, 2, 3, 4, 5, 6, 7].map((i) => ({ state, requester: i >= 4, approver: (i & 2) !== 0, decided: (i & 1) !== 0, want: want[i] })),
@@ -188,5 +198,33 @@ describe('the state written and the waivers that end soon', () => {
     expect(expiringSoon(row({ state: 'active', expiresAt: at(14 * DAY_MS + 1000) }), now)).toBe(false)
     expect(expiringSoon(row({ state: 'pending', expiresAt: at(DAY_MS) }), now)).toBe(false)
     expect(expiringSoon(row({ state: 'active', expiresAt: null }), now)).toBe(false)
+  })
+})
+
+describe('a remediation request (CMP-085): the sentence of a refusal, the state line, the fix cell', () => {
+  const fix = (over: Partial<DecisionRow> = {}) => row({ decision: 'remediate', state: 'open', expiresAt: null, dueAt: '2026-12-19T23:59:59Z', ...over })
+  it("a refusal is the server's own sentence; a write that did not arrive or a session that expired is said as for a waiver", () => {
+    const due = "dueAt is later than now (2026-12-20T00:00:00Z on the server's clock, UTC)"
+    expect(fixSentence(new WriteError(400, 'invalid-parameter', due, 'dueAt'))).toBe(`catalyst-api refused it: ${due}. Nothing was changed. What you typed is kept.`)
+    expect(fixSentence(new WriteError(0, 'network', 'Failed to fetch'))).toBe(writeSentence(new WriteError(0, 'network', 'Failed to fetch')))
+    expect(fixSentence(new WriteError(401, 'unauthorized', 'a session is required'))).toBe('Your session has expired: sign in again, then send once more. Nothing was changed. What you typed is kept.')
+    expect(fixSentence(new WriteError(503, 'git-unavailable', ''))).toBe('catalyst-api refused the write: HTTP 503 git-unavailable. Nothing was changed. What you typed is kept.')
+  })
+  it('the state line says how the state was reached and by which clock', () => {
+    expect(stateLine(row())).toBe('pending, read from region c1')
+    expect(stateLine(fix())).toBe('open, read from region c1')
+    expect(stateLine(fix({ state: 'overdue' }))).toBe('overdue since 2026-12-19T23:59:59Z by the clock of catalyst-api, read from region c1')
+    expect(stateLine(fix({ state: 'resolved' }))).toBe('resolved: the finding is measured gone in region c1; the request opens again if it returns')
+    expect(stateLine(fix({ state: 'resolved', revoked: { by: { email: ME, name: 'Me' }, at: 'x', note: 'n' } }))).toBe('resolved by hand, read from region c1')
+    expect([typeLabel(row()), typeLabel(fix()), typeLabel(row({ decision: 'other' }))]).toEqual(['Waiver', 'Remediation request', 'other'])
+  })
+  it('the fix cell names the open or overdue request of the check, else offers a request on a failing or warning row only', () => {
+    const held = [fix({ name: 'cd-r', state: 'resolved' }), row({ name: 'cd-w' }), fix({ name: 'cd-o', target: { check: 'probes', namespace: 'acme' } }), fix({ name: 'cd-v', state: 'overdue' })]
+    expect(fixOf(held, 'replicas')?.name).toBe('cd-v')
+    expect(fixOf(held, 'probes')?.name).toBe('cd-o')
+    expect(fixOf(held.slice(0, 2), 'replicas')).toBeUndefined()
+    expect(['fail', 'warn', 'pass', 'not-measured', 'waived'].map((result) => fixText({ check: 'hpa', result }, undefined))).toEqual(['request fix', 'request fix', null, null, null])
+    expect(fixText({ check: 'replicas', result: 'pass' }, fixOf(held, 'replicas'))).toBe('fix overdue, due 2026-12-19')
+    expect(dueAtOf('2026-12-19')).toBe('2026-12-19T23:59:59Z')
   })
 })

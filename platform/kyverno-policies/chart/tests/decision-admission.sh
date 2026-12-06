@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # decision-admission.sh - the admission policy catalyst-compliance-decision
-# (CMP-081) refuses what it must and admits what it must.
+# (CMP-081, the remediation request of CMP-085) refuses what it must and
+# admits what it must.
 #
 # It applies templates/decision-admission.yaml, as it is (the file holds no
 # template directive), to the decisions of fixtures/decision-admission.yaml
@@ -27,14 +28,13 @@ set -euo pipefail
 export LC_ALL=C
 
 TAG="[decision-admission]"
-SUMMARY="pass: 2, fail: 3, warn: 0, error: 0, skip: 0"
 
 # oldPolicy <policy file>: the policy with oldObject read from the field old of the object.
 oldPolicy() { sed -e 's/oldObject == null/!has(object.old)/g' -e 's/oldObject\./object.old./g' "$1"; }
 
-# run <chart> <policy file> <fixtures file> <wanted refusals>: prints one line, returns 0 when the outcome is the wanted one.
+# run <chart> <policy file> <fixtures file> <wanted refusals> <wanted summary>: prints one line, returns 0 when the outcome is the wanted one.
 run() {
-  local chart="$1" policy="$2" fixtures="$3" want="$4" out rc=0 refused summary
+  local chart="$1" policy="$2" fixtures="$3" want="$4" SUMMARY="$5" out rc=0 refused summary
   out="$(kyverno apply "$policy" --resource "$chart/tests/fixtures/$fixtures" \
     --crd-paths "$chart/crds/compliancedecision.yaml" 2>&1)" || rc=$?
   refused="$(printf '%s\n' "$out" | sed -n 's|^policy catalyst-compliance-decision -> resource default/ComplianceDecision/\([a-z0-9-]*\) failed:$|\1|p' | sort | paste -s -d ' ' -)"
@@ -52,8 +52,10 @@ judge() {
   local dir rc=0
   dir="$(mktemp -d)"
   oldPolicy "$2" >"$dir/policy.yaml"
-  run "$1" "$2" decision-admission.yaml "cd-expired-at-request cd-no-expiry cd-self-approved" &&
-    run "$1" "$dir/policy.yaml" decision-update.yaml "cd-approval-rewritten cd-expiry-moved cd-revocation-removed" || rc=$?
+  run "$1" "$2" decision-admission.yaml "cd-expired-at-request cd-no-expiry cd-remediation-approved cd-remediation-due-at-request cd-remediation-no-due cd-remediation-with-expiry cd-self-approved cd-waiver-with-due" \
+    "pass: 3, fail: 8, warn: 0, error: 0, skip: 0" &&
+    run "$1" "$dir/policy.yaml" decision-update.yaml "cd-approval-rewritten cd-due-moved cd-expiry-moved cd-remediation-approval-appended cd-revocation-removed" \
+      "pass: 3, fail: 5, warn: 0, error: 0, skip: 0" || rc=$?
   rm -rf "$dir"
   return "$rc"
 }
@@ -63,7 +65,7 @@ self_test() {
   dir="$(mktemp -d)"
   trap 'rm -rf "$dir"' RETURN
   # Each mutation takes one rule or one clause of rule 1 away, or makes a create read the old object.
-  for case in self-approval expiry create-read-as-update expiry-kept revocation-kept append-only; do
+  for case in self-approval expiry create-read-as-update expiry-kept revocation-kept append-only due due-kept request-bare waiver-undue; do
     case "$case" in
       self-approval) sed '/^    - expression: "!object.spec.approvals.exists/,/^      reason: Forbidden$/d' ;;
       expiry) sed '/^        object.spec.decision != .waive. ||$/,/^      reason: Invalid$/d' ;;
@@ -71,6 +73,10 @@ self_test() {
       expiry-kept) sed 's/object.spec.expiresAt == oldObject.spec.expiresAt/true/' ;;
       revocation-kept) sed 's/(!has(oldObject.spec.revoked) || /(true || /' ;;
       append-only) sed 's/^        oldObject == null || (size(object.spec.approvals)/        true || (size(object.spec.approvals)/' ;;
+      due) sed 's/^        object.spec.decision != .remediate. ||$/        true ||/' ;;
+      due-kept) sed 's/object.spec.dueAt == oldObject.spec.dueAt/true/' ;;
+      request-bare) sed 's/^        (!has(object.spec.expiresAt) && size(object.spec.approvals) == 0) :$/        true :/' ;;
+      waiver-undue) sed 's/^        !has(object.spec.dueAt)$/        true/' ;;
     esac <"$chart/templates/decision-admission.yaml" >"$dir/$case.yaml"
     if cmp -s "$dir/$case.yaml" "$chart/templates/decision-admission.yaml"; then
       echo "self-test FAIL: the mutation $case changed nothing"
