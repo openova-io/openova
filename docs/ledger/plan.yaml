@@ -19731,7 +19731,7 @@ packages:
   dropped: false
   delivers: bp-cnpg-pair and bp-postgres include the binder of platform/secrets-lib with their regions, so the OpenBao of the region where the database is primary is the one store that rotates each static role and takes a role over at a switch only once every region's view of the primary names it, External Secrets writes the current password into both regions' stores at one path that the pods of both regions read, neither region rotates while the views disagree, a dynamic user is issued and read in the primary region only, and a CronJob of the primary region drops the users a former primary issued whose validity has passed.
 - id: SEC-292
-  title: The consumers of the shared database log in with the credentials of the engine
+  title: Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared database with the credentials of the engine
   area: SEC
   epic: null
   type: refactor
@@ -19739,18 +19739,24 @@ packages:
   size: M
   lane: CHARTS
   depends_on: [SEC-291]
-  after: [FND-011, FND-095, FND-183, FND-184, FND-193, CLD-023, CLD-030, CLD-171, CLD-173, SOV-138, SOV-143, SOV-151, SOV-155, SOV-161, SOV-162, SOV-163, SOV-183, SOV-310, SOV-322, SOV-323, SOV-330, SOV-336, SEC-060, SEC-061, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-197, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-239, SEC-242, SEC-247, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-081, NET-133, NET-187, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-090, SVC-130, SVC-136, SVC-220, CTL-041, CTL-130, CTL-172, CTL-174, CTL-176, CTL-333, CTL-801, CMP-067, BSS-124, AIP-040, AIP-109, ACC-104]
+  after: [FND-011, FND-183, FND-184, CLD-171, CLD-173, SOV-138, SOV-143, SOV-151, SOV-155, SOV-161, SOV-162, SOV-310, SOV-322, SOV-323, SOV-330, SOV-336, SEC-060, SEC-061, SEC-095, SEC-096, SEC-153, SEC-154, SEC-181, SEC-197, SEC-201, SEC-221, SEC-223, SEC-233, SEC-234, SEC-235, SEC-236, SEC-242, SEC-247, SEC-249, SEC-253, SEC-341, SEC-342, SEC-343, SEC-344, SEC-345, NET-133, NET-150, NET-164, NET-165, SVC-040, SVC-041, SVC-060, SVC-070, SVC-080, SVC-100, SVC-130, SVC-136, SVC-139, SVC-220, CTL-041, CTL-130, CTL-172, CTL-174, CTL-176, ACC-104]
   touches:
+  - platform/secrets-lib/chart/**
+  - platform/postgres/chart/**
   - platform/harbor/chart/**
-  - platform/gitea/chart/**
   - platform/keycloak/chart/**
   - platform/grafana/chart/**
-  - platform/powerdns/chart/**
   - platform/powerdns-admin/chart/**
-  - platform/newapi/chart/**
-  - products/catalyst/chart/templates/org-services/**
-  - platform/postgres/chart/values.yaml
+  - platform/reloader/chart/**
+  - platform/network-policies/chart/templates/allow/shared-data.yaml
+  - platform/network-policies/chart/templates/allow/openbao.yaml
+  - clusters/_template/bootstrap-kit/09-keycloak.yaml
+  - clusters/_template/bootstrap-kit/11a-bp-powerdns-admin.yaml
   - clusters/_template/bootstrap-kit/16a-bp-postgres-shared.yaml
+  - clusters/_template/bootstrap-kit/16c-bp-postgres-shared-b.yaml
+  - clusters/_template/bootstrap-kit/16d-bp-postgres-shared-c.yaml
+  - clusters/_template/bootstrap-kit/19-harbor.yaml
+  - clusters/_template/bootstrap-kit/25-grafana.yaml
   - scripts/secret-guard-baselines/secret-object-register.yaml
   resources: []
   flips: []
@@ -19761,11 +19767,13 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 55
+    lines: 3500
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: The consumers of the shared database (Harbor, Gitea, Keycloak, Grafana, PowerDNS, PowerDNS-Admin, the Organization services, newapi and openova-flow) log in with static or dynamic credentials of the engine of SEC-291, read from a mounted file in their own region's store, so the managed roles of bp-postgres name no passwordSecret and the class U register entry shared-pg-role-passwords and the hub connection copies (entries binding-*) end.
+  delivers: 'Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared database as static roles of the engine of SEC-291, which now serves a consumer of another namespace, each read as a file from its own region''s store; no managed role of bp-postgres names a passwordSecret; an owner role nobody logs in with cannot log in; the class U register entry shared-pg-role-passwords and the hub connection copies (entries binding-*) end. Gitea, PowerDNS, the Organization services and newapi each have their own database and openova-flow has no chart: they are not consumers of the shared database. The API''s copy functions stay SEC-238''s.'
 - id: SEC-300
   title: Dynamic database users for one first-party service
   area: SEC
