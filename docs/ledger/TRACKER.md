@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T20:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-06T20:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T20:31 | [#9887](https://github.com/openova-io/openova/pull/9887) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
@@ -314,6 +315,7 @@ flowchart LR
 | 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:07 | [#9867](https://github.com/openova-io/openova/pull/9867) | #7087 | docs(ledger): plan update |
+| 2026-12-06T20:42 | [#9866](https://github.com/openova-io/openova/pull/9866) | #9859 | feat(compliance): remediation requests with a due day, open, |
 | 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:47 | [#9864](https://github.com/openova-io/openova/pull/9864) | #9860 | feat(catalyst-api): the parent releases a handed-over Sovere |
 | 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
-| 2026-12-06T12:19 | [#9836](https://github.com/openova-io/openova/pull/9836) | #3840 | refactor(cloud-init): first boot pins no GitHub host address |
-| 2026-12-06T11:26 | [#9833](https://github.com/openova-io/openova/pull/9833) | #7087 | docs(ledger): plan update |
 
 ---
 
