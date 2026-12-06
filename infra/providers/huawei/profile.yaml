@@ -35,5 +35,6 @@ spec:
   # user_data_worst_case.py.
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
+  identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   day2: {contracts: []}

@@ -54,5 +54,6 @@ spec:
     loadBalancer: {mode: controller}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
+  identity: {mode: supplied}
   capabilities: {multiRegion: false, multiCloudRegion: true}
   day2: {contracts: []}

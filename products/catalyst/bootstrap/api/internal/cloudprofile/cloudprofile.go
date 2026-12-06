@@ -139,6 +139,7 @@ type Spec struct {
 	ObjectStorage        ObjectStorage `json:"objectStorage"`
 	Network              Network       `json:"network"`
 	Seal                 Seal          `json:"seal"`
+	Identity             Identity      `json:"identity"`
 	Registry             *Registry     `json:"registry,omitempty"`
 	Bootstrap            Bootstrap     `json:"bootstrap"`
 	Capabilities         Capabilities  `json:"capabilities"`
@@ -253,6 +254,13 @@ type LoadBalancer struct {
 // Seal is owned by area SEC (contract C8).
 type Seal struct {
 	Kind string `json:"kind"`
+}
+
+// Identity is how a Sovereign on the pack gets a cloud key of its own at
+// the ownership pivot: Mode minted (the adapter mints it) or supplied (the
+// owner writes it).
+type Identity struct {
+	Mode string `json:"mode"`
 }
 
 // Registry holds the registry mirror of an installation.

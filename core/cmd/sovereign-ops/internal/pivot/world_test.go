@@ -1,0 +1,336 @@
+package pivot
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+)
+
+// The fixture's secret values. Every test greps what a run gives out for
+// each of them, raw, base64 and JSON escaped.
+var (
+	bootKey   = map[string]string{"access_key": "BOOTAK7Q2M9X4LFIXTURE", "secret_key": "boot-sk/Fixture+Value=0001", "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"}
+	ownKeyFix = map[string]string{"access_key": "OWNAK3H8P1R6TFIXTURE", "secret_key": "own-sk/Fixture+Value=0002", "project_id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"}
+	bucketKey = map[string]string{"access-key": "BUCKETAK5Z0FIXTURE", "secret-key": "bucket-sk/Fixture+Value=0003"}
+)
+
+const (
+	baoTokenFix = "s.fixture-openbao-token-of-role-sovereign-ops" //nolint:gosec // G101: a made-up token of the tests
+	dynadotFix  = "dynadot-fixture-secret-0004"
+	deployment  = "dep-0123456789abcdef"
+	lineageFix  = "7a1b2c3d-0000-4000-8000-00000000f1x0"
+)
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// stateDoc is a state of lineage l at serial s with n resources.
+func stateDoc(l string, s, n int) []byte {
+	res := make([]map[string]string, n)
+	for i := range res {
+		res[i] = map[string]string{"type": "terraform_data", "name": fmt.Sprintf("r%d", i)}
+	}
+	b, _ := json.Marshal(map[string]interface{}{"version": 4, "serial": s, "lineage": l, "resources": res})
+	return b
+}
+
+// custodyTfvars are the bootstrap run's variables: the bootstrap key under the
+// pack's names, and a secret that is no cloud key.
+func custodyTfvars() []byte {
+	b, _ := json.Marshal(map[string]interface{}{"huawei_access_key": bootKey["access_key"], "huawei_secret_key": bootKey["secret_key"],
+		"huawei_project_id": bootKey["project_id"], "dynadot_key": dynadotFix, "regions": []string{"me-east-215-a"}})
+	return b
+}
+
+// world is one Sovereign as a run sees it: its ConfigMaps, its OpenBao, its
+// bucket and the two programs, each a fake. failAt names the one point that
+// fails, once.
+type world struct {
+	t        *testing.T
+	cfg      config
+	cms      map[string]map[string]string
+	kv       map[string]map[string]interface{}
+	bucket   []byte
+	pushes   [][]byte
+	tofuArgs [][]string
+	rotates  [][]byte
+	envs     [][]string
+	failAt   string
+	pushed   bool
+	planExit int    // what tofu plan exits
+	planShow string // what tofu show -json prints
+	identity string // what provider-identity rotate answers
+	planVars []byte // the variables of the last tofu plan
+	planDir  string // the folder of the last tofu plan
+	logins   int
+}
+
+func newWorld(t *testing.T, provider, mode string) *world {
+	t.Helper()
+	dir := t.TempDir()
+	w := &world{t: t, kv: map[string]map[string]interface{}{}, planShow: `{"errored":false,"resource_changes":[]}`}
+	folder := func(name string, files map[string]string) string {
+		p := filepath.Join(dir, name)
+		must(t, os.MkdirAll(p, 0o700))
+		for k, v := range files {
+			must(t, os.WriteFile(filepath.Join(p, k), []byte(v+"\n"), 0o600))
+		}
+		return p
+	}
+	w.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: folder("work", nil),
+		baoAddr: "http://openbao.openbao.svc.cluster.local:8200", bootstrapCreds: folder("boot", bootKey),
+		bucketCreds: folder("bucket", bucketKey), anyDisk: true}
+	w.cms = map[string]map[string]string{
+		"catalyst/self-sovereign-cutover-status": {"step.01-gitea-mirror": "done"},
+		"flux-system/sovereign-variables": {"PROVIDER": provider, "SOVEREIGN_DEPLOYMENT_ID": deployment, "SOVEREIGN_FQDN": "t42.omani.works",
+			"CLOUD_CREDENTIAL_MODE": mode, "OBJECT_STORAGE_BUCKET": "t42-state", "OBJECT_STORAGE_ENDPOINT": "https://obs.example.test",
+			"OBJECT_STORAGE_REGION": "me-east-215"},
+		"flux-system/sovereign-release": {"GITOPS_REVISION": "v1.4.0"},
+	}
+	files, _ := json.Marshal(map[string]string{"terraform.tfstate": base64.StdEncoding.EncodeToString(stateDoc(lineageFix, 9, 3)),
+		"tofu.auto.tfvars.json": base64.StdEncoding.EncodeToString(custodyTfvars())})
+	w.kv[custodyPath] = map[string]interface{}{"deploymentId": deployment, "sovereignFqdn": "t42.omani.works", "files": string(files)}
+	own, _ := json.Marshal(map[string]interface{}{"identity": "sovereign-" + deployment, "keyId": "key-1", "credentials": ownKeyFix})
+	w.identity = string(own)
+	return w
+}
+
+// hit tells whether the point fails now; it fails once.
+func (w *world) hit(point string) bool {
+	if w.failAt == point {
+		w.failAt = ""
+		return true
+	}
+	return false
+}
+
+// setOwnKey writes the own key as the owner does in mode supplied.
+func (w *world) setOwnKey(creds map[string]string) {
+	must(w.t, w.put(context.Background(), w.ownPath(), map[string]interface{}{"credentials": creds}))
+}
+
+func (w *world) ownPath() string {
+	return "catalyst/cloud/" + w.cms["flux-system/sovereign-variables"]["PROVIDER"] + "/sovereign"
+}
+
+func (w *world) status() map[string]string { return w.cms["catalyst/self-sovereign-cutover-status"] }
+
+// run runs ownership-pivot once in the world with its fakes.
+func (w *world) run() ([]string, error) {
+	w.t.Helper()
+	return w.runWith(deps{cluster: w, tofu: tofuFake{w}, identity: identityFake{w},
+		login: func(context.Context) (store, string, error) {
+			w.logins++
+			if w.hit("login") {
+				return nil, "", errors.New("OpenBao POST auth/kubernetes/login: HTTP 403 permission denied")
+			}
+			return w, baoTokenFix, nil
+		}})
+}
+
+// runWith runs ownership-pivot once with d and fails the test when a secret
+// of the fixture is in what the run gives out: the result line the binary
+// prints and writes to its termination log, the arguments and environment of
+// each program it starts, and the status ConfigMap.
+func (w *world) runWith(d deps) ([]string, error) {
+	w.t.Helper()
+	w.pushed = false
+	d.now = func() time.Time { return time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC) }
+	ev, err := run(context.Background(), w.cfg, d)
+	var line bytes.Buffer
+	termLog := filepath.Join(w.t.TempDir(), "termination-log")
+	ops.Finish(&line, termLog, "ownership-pivot", ev, err)
+	logged, _ := os.ReadFile(termLog) // #nosec G304 -- the termination log of the test
+	out := line.String() + string(logged)
+	for _, a := range append(append([][]string{}, w.tofuArgs...), w.envs...) {
+		out += "\n" + strings.Join(a, " ")
+	}
+	st, _ := json.Marshal(w.status())
+	w.noSecret(out+"\n"+string(st), "the result line, the arguments, the environment and the status of a run")
+	return ev, err
+}
+
+// noSecret fails the test when text holds a secret of the fixture.
+func (w *world) noSecret(text, what string) {
+	w.t.Helper()
+	for _, s := range fixtureSecrets() {
+		esc, _ := json.Marshal(s)
+		for _, form := range []string{s, base64.StdEncoding.EncodeToString([]byte(s)), string(esc[1 : len(esc)-1])} {
+			if strings.Contains(text, form) {
+				w.t.Fatalf("%s holds the secret %q:\n%s", what, s, text)
+			}
+		}
+	}
+}
+
+func fixtureSecrets() []string {
+	out := []string{baoTokenFix, dynadotFix}
+	for _, m := range []map[string]string{bootKey, ownKeyFix, bucketKey} {
+		for k, v := range m {
+			if k != "project_id" {
+				out = append(out, v)
+			}
+		}
+	}
+	return out
+}
+
+// The cluster.
+
+func (w *world) configMap(_ context.Context, ns, name string) (map[string]string, error) {
+	m, ok := w.cms[ns+"/"+name]
+	if !ok {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for k, v := range m {
+		out[k] = v
+	}
+	return out, nil
+}
+
+func (w *world) patchConfigMap(_ context.Context, ns, name string, data map[string]string) error {
+	for k, v := range data {
+		if strings.HasPrefix(k, "pivot.") && v == "done" && w.hit("patch:"+strings.TrimPrefix(k, "pivot.")) {
+			return errors.New("PATCH: HTTP 409 the object has been modified")
+		}
+	}
+	m := w.cms[ns+"/"+name]
+	for k, v := range data {
+		if v == "" {
+			delete(m, k)
+		} else {
+			m[k] = v
+		}
+	}
+	return nil
+}
+
+// OpenBao's KV.
+
+func (w *world) get(_ context.Context, path string) (map[string]interface{}, error) {
+	return w.kv[path], nil
+}
+
+func (w *world) put(_ context.Context, path string, data map[string]interface{}) error {
+	if w.hit("put-own-key") {
+		return errors.New("OpenBao POST secret/data/" + path + ": HTTP 503 sealed")
+	}
+	// What OpenBao gives back is what it read as JSON.
+	var v map[string]interface{}
+	b, _ := json.Marshal(data)
+	err := json.Unmarshal(b, &v)
+	w.kv[path] = v
+	return err
+}
+
+// tofuFake is OpenTofu over the world's bucket, which holds the state in
+// clear: the encryption is OpenTofu's, proven with the real binary in
+// real_test.go. It fails the test on any verb that would change the cloud.
+type tofuFake struct{ w *world }
+
+func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, args ...string) ([]byte, []byte, int, error) {
+	w := f.w
+	w.tofuArgs = append(w.tofuArgs, args)
+	w.envs = append(w.envs, env)
+	leak := []byte("Error: the call failed with " + bucketKey["secret-key"] + " and " + baoTokenFix)
+	// A plan sees the variables: its failures also print the own key and the
+	// DNS key the variables hold.
+	planLeak := []byte(string(leak) + ", " + ownKeyFix["secret_key"] + " and " + dynadotFix)
+	switch {
+	case args[0] == "init" && strings.HasPrefix(args[len(args)-1], "-from-module="):
+		if w.hit("init-module") {
+			return nil, leak, 1, nil
+		}
+		pack := filepath.Join(dir, "infra", "providers", w.cms["flux-system/sovereign-variables"]["PROVIDER"])
+		must(w.t, os.MkdirAll(pack, 0o700))
+		return nil, nil, 0, os.WriteFile(filepath.Join(pack, "main.tf"), []byte("# the pack\n"), 0o600)
+	case args[0] == "init":
+		for _, n := range []string{backendFile, encryptionFile} {
+			if _, err := os.Stat(filepath.Join(dir, n)); err != nil {
+				w.t.Errorf("tofu init in %s without %s", dir, n)
+			}
+		}
+		return nil, nil, 0, nil
+	case len(args) > 1 && args[0] == "state" && args[1] == "pull":
+		if w.hit("pull") || (w.pushed && w.hit("pull-after-push")) {
+			return nil, leak, 1, nil
+		}
+		return w.bucket, nil, 0, nil
+	case len(args) > 1 && args[0] == "state" && args[1] == "push":
+		return f.push(args)
+	case args[0] == "plan":
+		w.planDir = dir
+		w.planVars, _ = os.ReadFile(filepath.Join(dir, "ownership-pivot.auto.tfvars.json")) // #nosec G304 -- the variables the run wrote
+		if w.hit("plan") {
+			return nil, planLeak, 1, nil
+		}
+		return nil, nil, w.planExit, nil
+	case args[0] == "show":
+		if w.hit("show") {
+			return nil, planLeak, 1, nil
+		}
+		return []byte(w.planShow), nil, 0, nil
+	}
+	w.t.Errorf("tofu %v must never run", args)
+	return nil, nil, 1, nil
+}
+
+// push takes the state as OpenTofu does: another lineage only with -force,
+// never a lower serial of the same lineage.
+func (f tofuFake) push(args []string) ([]byte, []byte, int, error) {
+	w := f.w
+	if w.hit("push") {
+		return nil, []byte("Error: the bucket did not answer"), 1, nil
+	}
+	b, err := os.ReadFile(args[len(args)-1])
+	must(w.t, err)
+	local, _ := parseState(b)
+	remote, _ := parseState(w.bucket)
+	force := strings.Contains(strings.Join(args, " "), "-force")
+	if remote != nil && !force && (remote.Lineage != local.Lineage || remote.Serial > local.Serial) {
+		return nil, []byte("Error: Failed to write state: cannot overwrite existing state with serial or lineage"), 1, nil
+	}
+	if w.hit("push-lost") {
+		return nil, nil, 0, nil
+	}
+	w.bucket, w.pushed = b, true
+	w.pushes = append(w.pushes, b)
+	if w.hit("push-written") {
+		return nil, []byte("signal: terminated"), 1, nil
+	}
+	return nil, nil, 0, nil
+}
+
+// identityFake is provider-identity: rotate answers w.identity.
+type identityFake struct{ w *world }
+
+func (f identityFake) run(_ context.Context, _ string, env []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
+	w := f.w
+	w.envs = append(w.envs, env)
+	if strings.Join(args, " ") != "rotate --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"] {
+		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
+	}
+	w.rotates = append(w.rotates, stdin)
+	if w.hit("rotate") {
+		return nil, []byte("rotate failed for " + bootKey["secret_key"]), 1, nil
+	}
+	if w.hit("rotate-unsupported") {
+		return nil, nil, 4, nil
+	}
+	return []byte(w.identity), nil, 0, nil
+}
