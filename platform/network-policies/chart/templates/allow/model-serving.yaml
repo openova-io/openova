@@ -14,10 +14,14 @@ app.kubernetes.io/name model-meter of its pods alone (templates/meter.yaml
 line 138), so the gateway's proxy and the stub beside it stay out. The
 kubelet probes 7997 and 8000 (/health). The function tests of both charts
 dial the server inside the namespace.
-Out: nothing but DNS. The kubelet of the node pulls the model image of an
-oci:// source, not a pod, so no rule names the registry; the hub egress of an
-hf:// source is configured by no slot of the kit, and the change that
-configures it adds its rule.
+Out: DNS, and the Hugging Face Hub on 443, from which the server of bp-bge
+fetches the weights of its hf:// models at its first start (kit slot 42,
+PRD-208: the spike-pinned pair at their revisions, kept in the weights claim;
+slot 42 switches the chart's own policy off, so this file is the one writer
+of the namespace's rules): huggingface.co and the hosts that serve its
+files, directly under huggingface.co, hf.co and xethub.hf.co, as for vllm.
+The kubelet of the node pulls the model image of an oci:// source, not a
+pod, so no rule names the registry.
 */ -}}
 {{- define "allow.model-serving.rules" }}
 ingress:
@@ -25,5 +29,8 @@ ingress:
     toPorts: [{ports: [{port: "7997", protocol: TCP}, {port: "8000", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "7997", protocol: TCP}, {port: "8000", protocol: TCP}]}]
+egress:
+  - toFQDNs: [{matchName: "huggingface.co"}, {matchPattern: "*.huggingface.co"}, {matchPattern: "*.hf.co"}, {matchPattern: "*.xethub.hf.co"}]
+    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

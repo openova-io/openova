@@ -17,7 +17,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/_capabilities | - | - | - | - |
 | platform/_catalog | - | - | - | - |
 | platform/_schemas | - | - | - | - |
-| platform/bge | bp-bge | bp-bge | listed | - |
+| platform/bge | bp-bge | bp-bge | listed | 42 |
 | platform/bp-vcluster-helmrepo | bp-vcluster-helmrepo | bp-vcluster-helmrepo | unlisted | 60 |
 | platform/capability-probe | bp-capability-probe | bp-capability-probe | unlisted | - |
 | platform/catalyst-edge-routes | bp-catalyst-edge-routes | bp-catalyst-edge-routes | unlisted | 13e |

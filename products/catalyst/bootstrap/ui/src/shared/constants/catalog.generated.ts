@@ -4890,6 +4890,14 @@ export const BOOTSTRAP_KIT: readonly BootstrapKitEntry[] = [
     "ring": "ai"
   },
   {
+    "id": "bp-bge",
+    "slug": "bge",
+    "label": "bge",
+    "file": "42-bp-bge.yaml",
+    "order": 42,
+    "ring": "ai"
+  },
+  {
     "id": "bp-cert-manager-powerdns-webhook",
     "slug": "cert-manager-powerdns-webhook",
     "label": "cert-manager-powerdns-webhook",

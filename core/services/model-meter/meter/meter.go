@@ -19,15 +19,17 @@
 //     Usage is read from an unstreamed JSON body of at most MaxBodyBytes, or from the last
 //     stream chunk with a usage object. That chunk reaches the caller only if it asked. The
 //     answer of a task route (POST /v1/embeddings, /v1/rerank, /v1/audio/transcriptions) is
-//     read by ParseTask; its request body is forwarded as it came.
+//     read by ParseTask; its request body is forwarded as it came. A task route is metered by
+//     the quantities of one answer body, which a stream does not carry: a 2xx answer of a task
+//     route that is a stream (text/event-stream, however the caller asked for it, for example
+//     with the form field stream) is refused with 400 unsupported_parameter. Nothing of it
+//     reaches the caller and no usage event is published for it.
 //  5. At most one usage event is published per forwarded request: exactly one when the back
 //     end answered with a 2xx status and a usage block was read, none otherwise. A task route
-//     publishes exactly one for every 2xx answer, with llm.requests and the quantities the
-//     answer reports. It is published after the response has been written. A stream that ends,
-//     on either side, before "data: [DONE]" has the status aborted and publishes no event. A
-//     streamed answer of a task route needs no "data: [DONE]": it is passed through as it came,
-//     is answered when the back end has ended its body, and is counted by llm.requests alone;
-//     one that breaks off on either side before that end has the status aborted.
+//     publishes exactly one for every 2xx answer it passes on, with llm.requests and the
+//     quantities the answer reports. It is published after the response has been written. A
+//     stream that ends, on either side, before "data: [DONE]" has the status aborted and
+//     publishes no event.
 //  6. Every request, whatever its outcome, produces one JSON log line, one entry in the ring
 //     of the last RingSize requests and one count in the metrics of the admin listener
 //     (admin.go). None of them holds the text of the request or of the answer.
@@ -246,7 +248,6 @@ type exchange struct {
 	dropUsage  bool       // the caller did not ask for the usage chunk of a stream
 	sse        *sseParser // the parser of a streamed answer
 	task       string     // the task route of the request (taskRoute), or ""
-	ended      bool       // a streamed task answer: the back end ended its body
 	credential string     // the credential sent to the back end (rule 8), or ""
 }
 
@@ -397,9 +398,6 @@ func settle(rec *Record, ex *exchange, aborted bool) {
 		ex.usage = ex.sse.usage
 		aborted = aborted || !ex.sse.done
 	}
-	if ex.task != "" && ex.stream {
-		aborted = aborted || !ex.ended
-	}
 	switch {
 	case ex.failed || ex.httpStatus < 200 || ex.httpStatus > 299:
 		rec.Status = StatusError
@@ -482,7 +480,7 @@ func (h *Handler) finish(rec Record, u Usage, start, firstByte time.Time) {
 // observe is the ModifyResponse hook: it records the status and reads the usage block of an
 // unstreamed 2xx body (ParseTask on a task route, else ParseJSON), then gives the proxy the
 // same bytes to write to the caller. A streamed 2xx body goes through the stream parser as the
-// proxy copies it, or through taskStream on a task route.
+// proxy copies it; on a task route it is refused (errTaskStream, rule 4).
 func (h *Handler) observe(resp *http.Response) error {
 	ex, _ := resp.Request.Context().Value(exchangeKey{}).(*exchange)
 	if ex == nil {
@@ -496,8 +494,8 @@ func (h *Handler) observe(resp *http.Response) error {
 	if strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		ex.stream = true
 		if ex.task != "" {
-			resp.Body = &taskStream{ReadCloser: resp.Body, ended: &ex.ended}
-			return nil
+			// The proxy closes the back end's body and calls backendFailed with this error.
+			return errTaskStream
 		}
 		ex.sse = &sseParser{drop: ex.dropUsage}
 		resp.Body = &meteredBody{rc: resp.Body, p: ex.sse, buf: make([]byte, 32<<10)}
@@ -529,26 +527,22 @@ func (h *Handler) observe(resp *http.Response) error {
 	return nil
 }
 
-// taskStream is a streamed answer of a task route as the proxy copies it to the caller: the
-// back end's bytes unchanged, and ended set once the back end's body has reached its end.
-type taskStream struct {
-	io.ReadCloser
-	ended *bool
-}
-
-// Read implements io.Reader.
-func (t *taskStream) Read(b []byte) (int, error) {
-	n, err := t.ReadCloser.Read(b)
-	if errors.Is(err, io.EOF) {
-		*t.ended = true
-	}
-	return n, err
-}
+// errTaskStream is the refusal of rule 4: a task route answered with a stream, from which the
+// meter reads no quantity.
+var errTaskStream = errors.New("meter: a task route answered with a stream")
 
 // backendFailed is the ErrorHandler of the proxy: the back end could not be reached, or its
-// body could not be read.
+// body could not be read, or a task route answered with a stream (errTaskStream).
 func (h *Handler) backendFailed(w http.ResponseWriter, r *http.Request, err error) {
-	if ex, _ := r.Context().Value(exchangeKey{}).(*exchange); ex != nil {
+	ex, _ := r.Context().Value(exchangeKey{}).(*exchange)
+	if errors.Is(err, errTaskStream) {
+		if ex != nil {
+			ex.httpStatus = http.StatusBadRequest
+		}
+		writeError(w, http.StatusBadRequest, "unsupported_parameter", "a task route answers in one body, not in a stream: send the request without stream")
+		return
+	}
+	if ex != nil {
 		ex.failed = true
 		ex.httpStatus = http.StatusBadGateway
 	}

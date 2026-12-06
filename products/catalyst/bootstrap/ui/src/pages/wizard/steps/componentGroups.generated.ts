@@ -110,6 +110,7 @@ export const RINGS: readonly KitRing[] = [
     required: false,
     releases: [
       { blueprint: "bp-vllm", title: "vLLM", class: "ai-service", lifecycle: "experimental" },
+      { blueprint: "bp-bge", title: "Embeddings and reranker", class: "ai-service", lifecycle: "experimental" },
       { blueprint: "bp-newapi", title: "NewAPI", class: "ai-service", lifecycle: "experimental" },
       { blueprint: "bp-model-gateway", title: "Model Gateway", class: "ai-service", lifecycle: "experimental" },
       { blueprint: "bp-axon", title: "Axon", class: "ai-service", lifecycle: "experimental" },
