@@ -35,7 +35,9 @@ GET /provisioning/console-ready probes server-side
 (core/services/provisioning/handlers/console_ready.go lines 109 to 113) and
 which must resolve to a public address, the Sovereign's own front door: by
 the names under each parent domain of the value parentDomains and through
-the gateway, the entities ingress, host and remote-node.
+the gateway, the entities ingress, host and remote-node; on 8080, catalyst-api
+of namespace catalyst-system, the Organization create POST
+/api/v1/internal/organizations (CATALYST_API_URL, CTL-205).
 */ -}}
 {{- define "allow.org-services.rules" }}
 ingress:
@@ -80,6 +82,8 @@ pods:
     egress:
       - toEntities: [ingress, host, remote-node]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
       {{- with .Values.parentDomains }}
       - toFQDNs:
           {{- range . }}

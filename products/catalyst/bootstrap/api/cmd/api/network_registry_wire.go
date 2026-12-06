@@ -95,6 +95,7 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, f *k8scache.Factory, sar 
 	go apps.start(context.Background())
 	orgs := newOrganizationIntent(log, f, apps.deps)
 	h.SetOrganizationIntent(orgs.get)
+	orgIntakeIntent.set(orgs.get)
 	go orgs.start(context.Background())
 	go newEnvironmentIntent(log, f, apps.deps, handler.ControlPlaneIntent, os.Getenv("CLOUD_PROVIDER")).start(context.Background())
 	access := newAccessIntent(log, f, apps.deps)

@@ -259,6 +259,8 @@ var n164Edges = []n164Edge{
 	{from: "org-services/app=org-provisioning", to: "entity:ingress", port: 443},
 	{from: "org-services/app=org-provisioning", to: "entity:host", port: 443},
 	{from: "org-services/app=org-provisioning", to: "entity:remote-node", port: 443},
+	// CTL-205: the provisioning service creates an Organization on catalyst-api.
+	{from: "org-services/app=org-provisioning", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164EgressOnly are flows of the ring whose receiving side a policy of the
@@ -326,6 +328,7 @@ var n164Unconfigured = []n164Edge{
 	{from: "powerdns", to: "dns:ns1.openova.io", port: 53},
 	{from: "org-services", to: "entity:ingress", port: 443},
 	{from: "org-services", to: "dns:console.acme.omani.homes", port: 443},
+	{from: "org-services", to: "catalyst-system/app.kubernetes.io/name=catalyst-api", port: 8080},
 }
 
 // n164DefaultDecided are the namespaces of the ring whose main port no policy
@@ -1691,6 +1694,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		"catalyst-api-to-org-gateway":  "catalyst-system org-services/gateway:8080 allow",
 		"org-services-to-bus":          "org-services nats-system/nats-jetstream:4222 allow",
 		"org-services-to-api":          "org-services default/kubernetes:443 allow",
+		"provisioning-to-catalyst-api": "org-services catalyst-system/catalyst-api:8080 allow",
+		"org-services-to-catalyst-api": "org-services catalyst-system/catalyst-api:8080 deny",
 		"reflector-to-api":             "reflector default/kubernetes:443 allow",
 		"default-to-dns-api":           "default powerdns/powerdns:8081 deny",
 		"default-to-org-gateway":       "default org-services/gateway:8080 deny",

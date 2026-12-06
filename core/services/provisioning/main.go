@@ -37,13 +37,16 @@ func main() {
 	gitBasePath := getEnv("GIT_BASE_PATH", "clusters/contabo-mkt/tenants")
 	sovereignFQDN := getEnv("SOVEREIGN_FQDN", "")
 	catalogURL := getEnv("CATALOG_URL", "http://catalog.org-services.svc.cluster.local:8082")
-	// Per-Sovereign org-pool parent zone (e.g. "omani.homes"). Empty
-	// disables the Organization.spec.tenantPublic patch in
-	// handlers/tenant_public_patch.go — the existing
-	// Sovereign-wide tenant-wildcard route keeps legacy tenants
-	// reachable. Per docs/INVIOLABLE-PRINCIPLES.md #4 this is never
-	// hardcoded; every Sovereign picks its own pool zone via env.
+	// Per-Sovereign org-pool parent zone (e.g. "omani.homes"), the base of
+	// the apps pool (gitops.ResolveParentDomain). Per
+	// docs/INVIOLABLE-PRINCIPLES.md #4 this is never hardcoded; every
+	// Sovereign picks its own pool zone via env.
 	tenantParentDomain := getEnv("TENANT_PARENT_DOMAIN", "")
+	// catalyst-api, which creates the Organization of a tenant.created
+	// (CTL-205): its address and the ServiceAccount token this service
+	// presents to it.
+	catalystAPIURL := getEnv("CATALYST_API_URL", handlers.DefaultCatalystAPIURL)
+	catalystAPITokenFile := getEnv("CATALYST_API_TOKEN_FILE", handlers.DefaultServiceAccountIdentityFile)
 
 	// GitHub API credentials for committing manifests.
 	githubToken := getEnv("GITHUB_TOKEN", "")
@@ -191,7 +194,7 @@ func main() {
 	// the funnel stamps onto the HelmRelease-shaped per-Org app hostnames
 	// (bp-openclaw → openclaw.<slug>.<parent>, bp-stalwart-tenant →
 	// mail.<slug>.<parent>). Same TENANT_PARENT_DOMAIN env the Handler reads
-	// for the tenant-public patch — wired through the generator so the
+	// for the apps pool (AppsParentDomain) — wired through the generator so the
 	// openclaw/stalwart overlays emit the correct console-isolation hostnames.
 	// Empty falls back to the catalog-canon default pool inside the generator.
 	generator.ParentDomain = tenantParentDomain
@@ -268,23 +271,21 @@ func main() {
 		GitBasePath:        gitBasePath,
 		SovereignFQDN:      sovereignFQDN,
 		GitBranch:          githubBranch,
-		TenantParentDomain: tenantParentDomain,
 		// #4421: the EFFECTIVE apps pool — same gitops.ResolveParentDomain the
 		// generator uses (TENANT_PARENT_DOMAIN, defaulting to omani.homes).
 		// Resolved here so the Org-CR DNS-writer pool the tenant.created handler
 		// stamps always equals the pool the apps-HTTPRoute renders under.
 		AppsParentDomain: gitops.ResolveParentDomain(tenantParentDomain),
 		// #4999: served org-pool TLD set (env TENANT_POOL_DOMAINS; nil → the
-		// apps pool only, SOV-330) so createOrganizationCR + the apps
+		// apps pool only, SOV-330) so the tenant.created consumer + the apps
 		// generator HONOR the customer's chosen served pool TLD.
 		PoolDomains:    handlers.PoolDomainsFromEnv(),
+		OrganizationAPI: &handlers.OrganizationAPI{URL: catalystAPIURL, TokenFile: catalystAPITokenFile},
 		PerOrgGitops:   perOrgGitops,
 		PerOrgRepoName:   perOrgRepoName,
 		PerOrgBranch:     perOrgBranch,
 	}
-	slog.Info("tenant-public patch wired",
-		"tenant_parent_domain", tenantParentDomain,
-		"enabled", tenantParentDomain != "")
+	slog.Info("catalyst-api client wired (CTL-205)", "url", catalystAPIURL, "token_file", catalystAPITokenFile)
 	slog.Info("per-Org gitops commit target wired (#4384)",
 		"per_org_gitops", perOrgGitops, "per_org_repo", perOrgRepoName,
 		"per_org_branch", perOrgBranch, "sovereign_fqdn_set", sovereignFQDN != "")

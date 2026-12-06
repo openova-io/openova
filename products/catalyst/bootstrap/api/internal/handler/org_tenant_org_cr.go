@@ -11,8 +11,8 @@
 // repository (intent.CreateOrganization, scope fleet-intent), and its delete
 // deletes that file (intent.DeleteOrganization); the Kustomization
 // sovereign-intent applies the folder and prunes what leaves it. The
-// storefront door (core/services/provisioning createOrganizationCR) still
-// creates its CR directly; the delete adopts such an Organization first.
+// storefront door commits its file through the internal route of package
+// orgintake (CTL-205); the delete adopts an Organization created before.
 // The spec shape is the one that door mints, so both doors give one shape.
 
 package handler

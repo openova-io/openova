@@ -384,12 +384,6 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 		"deploy_ids": data.DeployIDs,
 		"action":     "install",
 	})
-	// PR #1644 follow-up — patch Organization.spec.tenantPublic with
-	// the freshly-installed product. Day-2 installs use the picked
-	// app_slug; the patch overwrites any prior product binding so the
-	// HTTPRoute always points at the most recently installed product.
-	// hostNS computed above ("tenant-<slug>"). Best-effort.
-	h.emitOrgTenantPublic(ctx, data.TenantSlug, data.AppSlug, hostNS)
 
 	slog.Info("day-2 install completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
@@ -976,45 +970,20 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	}
 
 	// #4290: the host namespace is the org-controller-owned `<slug>` (single
-	// boundary). The funnel tears down ONLY what it produced — the apps-sync
-	// Flux Kustomization and its `<slug>/apps` git tree (it produces no
-	// kubeconfig Secret). The `<slug>` namespace + the `vcluster` HelmRelease
-	// are owned by the org-controller and are pruned by its teardownPerOrgFlux
-	// when the Organization CR is deleted; the funnel must NOT delete them
-	// (doing so would rip the boundary out from under a still-live Org).
-	hostNS := data.Slug
-	// The apps-sync Kustomization name is still emitted as `tenant-<slug>-apps`
-	// by generateAppsSyncKustomization (a flux-system CR name, not a
-	// namespace); keep the literal so teardown deletes the CR the funnel wrote.
-	appsKustName := "tenant-" + data.Slug + "-apps"
-
-	// 1. Delete the per-tenant Flux Kustomization CR from flux-system (the
-	// new location introduced by issue #97). Also try the legacy in-namespace
-	// location for pre-#97 tenants and the "tenant-<slug>" (old parent)
-	// variant that some earlier iterations wrote.
+	// boundary). The funnel tears down ONLY what it produced — its `<slug>`
+	// tree in Git, which holds the apps-sync Flux Kustomization
+	// `tenant-<slug>-apps` (apps-sync.yaml). The `<slug>` namespace + the
+	// `vcluster` HelmRelease are owned by the org-controller and are pruned by
+	// its teardownPerOrgFlux when the Organization CR is deleted; the funnel
+	// must NOT delete them (doing so would rip the boundary out from under a
+	// still-live Org).
 	//
-	// Order matters: delete in flux-system first. That's where active tenants
-	// reconcile; finalizing here releases the CR's managed resources in the
-	// vCluster cleanly. The legacy deletes below are best-effort migrations.
-	if err := h.k8sDelete(fmt.Sprintf(
-		"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/%s",
-		appsKustName)); err != nil {
-		slog.Warn("teardown: could not delete flux-system kustomization",
-			"name", appsKustName, "error", err)
-	}
-	// Legacy location (pre-#97): CR in the tenant namespace. Keep deletion +
-	// finalizer-strip so old tenants don't strand a terminating namespace.
-	for _, kustName := range []string{"tenant-" + data.Slug, appsKustName} {
-		legacyPath := fmt.Sprintf(
-			"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/%s/kustomizations/%s",
-			hostNS, kustName)
-		if err := h.k8sDelete(legacyPath); err != nil {
-			slog.Warn("teardown: could not delete legacy in-ns flux kustomization",
-				"ns", hostNS, "name", kustName, "error", err)
-		}
-	}
+	// CTL-205: this service writes no object of the cluster. The Kustomization
+	// leaves with its file: Flux prunes it when the commit below removes the
+	// tree, and the Applications it applied go with it. It no longer deletes
+	// the Kustomization through the API nor the ones of the pre-#97 location.
 
-	// 2. Prune the tenant directory from Git and remove the entry from the
+	// Prune the tenant directory from Git and remove the entry from the
 	// parent kustomization.
 	tenantDir := h.Generator.TenantDir(data.Slug) + "/"
 	parentPath := h.Generator.BasePath + "/kustomization.yaml"
@@ -1062,25 +1031,18 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	}
 	slog.Info("teardown: pruned git", "slug", data.Slug, "dir", tenantDir)
 
-	// 3. #4290 — DO NOT delete the `<slug>` namespace or the `vcluster`
+	// #4290 — DO NOT delete the `<slug>` namespace or the `vcluster`
 	// HelmRelease here. They are owned by the org-controller (the single
 	// boundary producer) and are pruned by its teardownPerOrgFlux when the
-	// Organization CR is deleted. The funnel previously deleted both (the
-	// `tenant-<slug>` stray it built itself); now that the boundary is the
-	// org-controller's `<slug>`, the funnel deleting it would rip the boundary
-	// out from under a still-live Org (e.g. a day-2 re-install racing the
-	// tenant.deleted, or an Org whose CR has not yet been deleted). The funnel
-	// has already (step 1) deleted its own apps-sync Kustomization and (step 2)
-	// pruned its `<slug>/apps` git tree; Flux prune on that Kustomization
-	// removes the funnel-installed Applications from inside the vCluster. The
-	// org-controller's reconcile owns the rest.
+	// Organization CR is deleted. The funnel deleting them would rip the
+	// boundary out from under a still-live Org (e.g. a day-2 re-install racing
+	// the tenant.deleted, or an Org whose CR has not yet been deleted). The
+	// commit above pruned the funnel's tree; Flux prunes its apps-sync
+	// Kustomization and that removes the funnel-installed Applications from
+	// inside the vCluster. The org-controller's reconcile owns the rest,
+	// cert-manager the finalizers of its own Certificates (CTL-205: this
+	// service no longer strips them).
 	//
-	// Best-effort: strip cert-manager finalizers on any Certificate the funnel
-	// ingress authored in the `<slug>` namespace so a same-slug re-provision
-	// starts clean. This does NOT delete the namespace — it only clears
-	// finalizers on funnel-authored Certificates. Issue #86 carried forward.
-	h.stripCertificateFinalizers(ctx, hostNS)
-
 	// The flux-system kubeconfig copy is not the funnel's to delete: it
 	// belongs to the Organization's boundary tree (Flux prunes it with the
 	// tree) and bp-reflector deletes it when its source in `<slug>` goes.
@@ -1091,98 +1053,6 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	})
 	slog.Info("teardown: tenant removed", "slug", data.Slug)
 	return nil
-}
-
-// stripCertificateFinalizers enumerates cert-manager.io/v1 Certificate CRs in
-// the given namespace and strips their `.metadata.finalizers` so they can be
-// garbage-collected without waiting for cert-manager to reconcile the delete.
-//
-// Why this exists:
-//   - cert-manager attaches
-//     `finalizer.cert-manager.io/certificate-secret-binding` to every
-//     Certificate. When the tenant NS starts Terminating, the cert-manager
-//     controller in the host cluster is still running and expects to
-//     reconcile the delete — but it can't write back into a Terminating NS,
-//     so the finalizer is never removed, the Certificate is never released,
-//     and the NS stays Terminating forever.
-//   - Same defect class as the Flux Kustomization finalizer fixed in #54/#97.
-//   - Best-effort: we swallow enumeration + strip errors. The retry path
-//     that calls us a second time after the 90s timeout re-tries, and
-//     worst-case the legacy strip-by-timeout path still fires.
-//
-// We do NOT delete the Certificates — they're already slated for deletion by
-// the NS terminator. We only drop the finalizer that's blocking GC. Also
-// covers CertificateRequest children (the ACME challenge carriers) because
-// those also carry finalizers in some cert-manager versions.
-func (h *Handler) stripCertificateFinalizers(ctx context.Context, namespace string) {
-	body, err := h.k8sGet(fmt.Sprintf("/apis/cert-manager.io/v1/namespaces/%s/certificates", namespace))
-	if err != nil {
-		// 404 = CRD not installed or NS already gone — both acceptable.
-		if !strings.Contains(err.Error(), "status 404") {
-			slog.Debug("teardown: list certificates failed",
-				"ns", namespace, "error", err)
-		}
-		return
-	}
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name       string   `json:"name"`
-				Finalizers []string `json:"finalizers"`
-			} `json:"metadata"`
-		} `json:"items"`
-	}
-	if jerr := json.Unmarshal(body, &list); jerr != nil {
-		slog.Warn("teardown: decode certificate list",
-			"ns", namespace, "error", jerr)
-		return
-	}
-	stripped := 0
-	for _, item := range list.Items {
-		if len(item.Metadata.Finalizers) == 0 {
-			continue
-		}
-		path := fmt.Sprintf(
-			"/apis/cert-manager.io/v1/namespaces/%s/certificates/%s",
-			namespace, item.Metadata.Name)
-		if perr := h.k8sPatchRemoveFinalizers(path); perr != nil {
-			slog.Warn("teardown: could not strip certificate finalizers",
-				"ns", namespace, "cert", item.Metadata.Name, "error", perr)
-			continue
-		}
-		stripped++
-	}
-	if stripped > 0 {
-		slog.Info("teardown: stripped certificate finalizers",
-			"ns", namespace, "count", stripped)
-	}
-
-	// CertificateRequests — cert-manager's ACME challenge carriers. Some
-	// versions attach finalizers to these too; strip them in the same pass.
-	crBody, crErr := h.k8sGet(fmt.Sprintf("/apis/cert-manager.io/v1/namespaces/%s/certificaterequests", namespace))
-	if crErr != nil {
-		return
-	}
-	var crList struct {
-		Items []struct {
-			Metadata struct {
-				Name       string   `json:"name"`
-				Finalizers []string `json:"finalizers"`
-			} `json:"metadata"`
-		} `json:"items"`
-	}
-	if jerr := json.Unmarshal(crBody, &crList); jerr != nil {
-		return
-	}
-	for _, item := range crList.Items {
-		if len(item.Metadata.Finalizers) == 0 {
-			continue
-		}
-		path := fmt.Sprintf(
-			"/apis/cert-manager.io/v1/namespaces/%s/certificaterequests/%s",
-			namespace, item.Metadata.Name)
-		_ = h.k8sPatchRemoveFinalizers(path)
-	}
 }
 
 func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) error {
@@ -1585,11 +1455,11 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain, plan
 	// vcluster absent from the host NS. Without that service, app pods inside
 	// the vcluster can't resolve DNS and stay Pending for their full 10-min
 	// wait. Issue #103. Observed on tenant e2e90689b today — gitea + vaultwarden
-	// timed out as a side effect. Gate the next step on DNS being synced and
-	// bounce vcluster-0 once if it doesn't appear, before letting app installs
+	// timed out as a side effect. Gate the next step on DNS being synced (the
+	// service no longer restarts vcluster-0, CTL-205) before letting app installs
 	// dispatch.
-	if err := h.waitForVclusterDNSOrKick(ctx, hostNS); err != nil {
-		slog.Warn("vcluster DNS did not sync after kick — proceeding anyway",
+	if err := h.waitForVclusterDNS(ctx, hostNS); err != nil {
+		slog.Warn("vcluster DNS did not sync — proceeding anyway",
 			"ns", hostNS, "error", err)
 		// Don't fail provisioning: apps might still come up if DNS syncs late,
 		// and a hard fail here would strand the tenant. We've done what we can.
@@ -1709,21 +1579,6 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain, plan
 	h.publishEvent(ctx, "provision.completed", tenantID, map[string]string{
 		"provision_id": provisionID,
 	})
-
-	// PR #1644 follow-up — patch Organization.spec.tenantPublic so the
-	// per-tenant HTTPRoute reconciler renders `<slug>.<parentDomain>`
-	// against the just-deployed product. Uses the first app slug as the
-	// "primary product" since the HTTPRoute reconciler emits one route
-	// per Organization (last-write-wins on subsequent installs). The
-	// host namespace is "tenant-<slug>" — matches generateHostIngress's
-	// syncedName() in gitops/gitops.go. Best-effort: failures don't
-	// fail the provision (tenant stays reachable via the Sovereign-wide
-	// tenant-wildcard route).
-	primaryProduct := ""
-	if len(appSlugs) > 0 {
-		primaryProduct = appSlugs[0]
-	}
-	h.emitOrgTenantPublic(ctx, subdomain, primaryProduct, hostNS)
 
 	slog.Info("provisioning completed", "provision_id", provisionID, "tenant", subdomain)
 }

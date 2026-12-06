@@ -26,8 +26,11 @@ the WebSocket proxy's pods alone (the list pods, by their label
 app.kubernetes.io/instance k8s-ws-proxy), its access leg, the session pods of
 the access plane, of namespace guacamole by their label
 access.openova.io/session: guacd of a session of kind pod dials it
-(core/controllers/access/internal/kinds/pod.go lines 57 and 61). The kubelet
-probes 8080 and 8081.
+(core/controllers/access/internal/kinds/pod.go lines 57 and 61). On 8080, to
+catalyst-api alone (the list pods), the provisioning service of namespace
+org-services by its label app=org-provisioning: the Organization create, POST
+/api/v1/internal/organizations (CTL-205; the chart's own carve-out
+baseline-allow-provisioning-org-create). The kubelet probes 8080 and 8081.
 Out: Gitea of namespace gitea on 3000, of either region (CATALYST_GITEA_URL,
 CATALYST_GITOPS_REPO_URL, the controllers' giteaURL, the catalogue, the
 continuum controller and the Jobs); the event bus of namespace nats-system on
@@ -131,5 +134,9 @@ pods:
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, access.openova.io/session: "true"}}]
         toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: catalyst-api}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services, app: org-provisioning}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"net/http"
 	"testing"
 
 	"github.com/openova-io/openova/core/services/provisioning/gitops"
@@ -139,31 +140,25 @@ func TestResolveParentDomain_ConsoleAppsLockstep_4999(t *testing.T) {
 	}
 }
 
-// TestCreateOrganizationCR_HonorsServedPick_NoFail_4999 drives the full handler
-// path with a served payload pick + a configured apps pool: the Org CR must
-// still mint (no provision.org_create_failed), confirming honoring the pick is
-// silent + non-fatal.
-func TestCreateOrganizationCR_HonorsServedPick_NoFail_4999(t *testing.T) {
-	clearK8sEnv(t)
-	pub := &recordingPublisher{}
-	h := &Handler{
-		Producer:         pub,
-		AppsParentDomain: "omani.homes", // Sovereign primary apps pool
-		SovereignFQDN:    "test.omani.works",
-		PoolDomains:      []string{"omani.homes", "omani.rest"}, // the pool domains given to this Sovereign
-	}
+// TestCreateOrganization_HonorsServedPick_NoFail_4999 drives the full handler
+// path with a served payload pick + a configured apps pool: catalyst-api is
+// asked for the Organization under the pick (no provision.org_create_failed),
+// confirming honoring the pick is silent + non-fatal.
+func TestCreateOrganization_HonorsServedPick_NoFail_4999(t *testing.T) {
+	h, api, pub := apiHarness(t, http.StatusCreated, `{"status":"accepted"}`)
+	h.PoolDomains = []string{"omani.homes", "omani.rest"} // the pool domains given to this Sovereign
 	data := tenantCreatedPayload{
 		ID:           "tenant-abc",
 		Slug:         "acme",
 		OwnerEmail:   "owner@example.com",
-		PlanID:       "org-pool-basic",
+		PlanID:       "s",
 		ParentDomain: "omani.rest", // customer's served funnel pick — now honored
 	}
-	// k8s env is scrubbed → expect a non-nil "create Organization" error from the
-	// POST, but crucially NOT a validation failure event.
-	err := h.createOrganizationCR(context.Background(), data)
-	if err == nil {
-		t.Fatalf("expected non-nil error (k8s env scrubbed); got nil")
+	if err := h.createOrganization(context.Background(), "evt-4999", data); err != nil {
+		t.Fatal(err)
+	}
+	if c := api.calls(); len(c) != 1 || c[0].body["parentDomain"] != "omani.rest" {
+		t.Fatalf("catalyst-api was not asked for the Organization under the served pick: %v", c)
 	}
 	if pub.byType("provision.org_create_failed") != nil {
 		t.Errorf("a served payload pick should be silently honored, not fail-published")

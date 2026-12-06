@@ -72,7 +72,7 @@ func customerVisibleFields(steps []store.ProvisionStep) map[string]string {
 func realInternalErrors(slug string) []string {
 	secret := vclusterKubeconfigSecretName(slug)
 
-	// handlers.go:964 — the error k8sRequest returns on any >=400 response.
+	// handlers.go — the error k8sGet returns on any >=400 response.
 	k8sErr := func(method, path string, code int) string {
 		return fmt.Sprintf("k8s %s %s: status %d: %s", method, path, code,
 			`{"kind":"Status","message":"internal error"}`)

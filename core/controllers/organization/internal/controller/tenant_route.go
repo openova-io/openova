@@ -200,6 +200,15 @@ func (r *Reconciler) reconcileTenantRoute(ctx context.Context, org *orgapi.Organ
 				},
 				"backendRefs": apiBackendRefs,
 			},
+			// CTL-205: the gateway forwards nothing under
+			// /api/v1/internal/organizations (no backendRefs; the longest prefix
+			// wins over /api/). Only workloads inside the cluster call it, on
+			// catalyst-api's Service.
+			map[string]any{
+				"matches": []any{
+					map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api/v1/internal/organizations"}},
+				},
+			},
 			map[string]any{
 				"matches": []any{
 					map[string]any{"path": map[string]any{"type": "PathPrefix", "value": "/api/"}},

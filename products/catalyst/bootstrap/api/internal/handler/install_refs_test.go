@@ -20,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -281,7 +282,7 @@ func TestFunnelApplicationsFromOverlay_ValuesBecomeParameters(t *testing.T) {
 	}
 }
 
-func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *testing.T) {
+func TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate(t *testing.T) {
 	t.Setenv("TENANT_GITOPS_PER_ORG", "")
 	var seed []runtime.Object
 	for _, bp := range []string{"bp-newapi", "bp-wordpress-tenant", "bp-openclaw", "bp-stalwart-tenant", "bp-agenity"} {
@@ -294,9 +295,11 @@ func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *
 		DomainMode: store.OrganizationDomainFreeSubdomain, AdminEmail: "a@acme.test",
 		OTECHFQDN: "t01.omani.works",
 	}
-	ready, err := h.installFunnelApplications(context.Background(), rec)
+	rec.PlanSlug = "s"
+	apps, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf)
+	ready := err == nil && apps.Complete()
 	if err != nil || !ready {
-		t.Fatalf("installFunnelApplications = %v, %v", ready, err)
+		t.Fatalf("InstallInitialApplications = %+v, %v", apps, err)
 	}
 	list, _ := dyn.Resource(ApplicationGVR()).Namespace("acme").List(context.Background(), metav1.ListOptions{})
 	if len(list.Items) != 5 {
@@ -310,12 +313,12 @@ func TestInstallFunnelApplications_CreatesApplicationCRs_ThroughSharedCreate(t *
 		}
 	}
 	// Idempotent re-run.
-	if ready, err := h.installFunnelApplications(context.Background(), rec); err != nil || !ready {
-		t.Fatalf("re-run = %v, %v", ready, err)
+	if again, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); err != nil || !again.Complete() || len(again.Present) != 5 {
+		t.Fatalf("re-run = %+v, %v", again, err)
 	}
 	// An Org whose boundary is not reconciled holds the pipeline.
 	rec.Subdomain = "fresh"
-	if ready, _ := h.installFunnelApplications(context.Background(), rec); ready {
+	if fresh, _ := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf); fresh.Complete() {
 		t.Fatal("funnel reported ready for an Organization that does not exist")
 	}
 }

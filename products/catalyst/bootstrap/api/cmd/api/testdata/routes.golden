@@ -192,6 +192,7 @@ POST /api/v1/internal/agent-tokens agenttoken.(*Tokens).HandleIssue-fm 1
 POST /api/v1/internal/cutover/trigger handler.(*Handler).HandleCutoverInternalTrigger-fm 1
 POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImport-fm 1
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
+POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/overage-resume handler.(*Handler).HandleInternalOverageResumeOrganization-fm 1
 POST /api/v1/internal/organizations/{id}/overage-stop handler.(*Handler).HandleInternalOverageStopOrganization-fm 1
 POST /api/v1/internal/organizations/{id}/resume handler.(*Handler).HandleInternalResumeOrganization-fm 1

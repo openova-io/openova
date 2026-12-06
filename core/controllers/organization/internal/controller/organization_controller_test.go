@@ -1096,16 +1096,16 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 	if pr["name"] != "cilium-gateway-console" || pr["namespace"] != "kube-system" {
 		t.Errorf("parentRef: got %+v, want cilium-gateway-console/kube-system", pr)
 	}
-	// #4186 console-route shape: 5 rules. The catch-all `/` → catalyst-ui
+	// #4186 console-route shape: 6 rules. The catch-all `/` → catalyst-ui
 	// is LAST; the auth/api/catalyst rules → catalyst-api. Crucially the
 	// /auth/org-handover endpoint (the secure marketplace→console session
 	// handoff, #4182) is routed to catalyst-api.
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 5 {
-		t.Fatalf("rules: got %d, want 5 (health/handover/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
 	}
 	// Last rule is the catch-all `/` → catalyst-ui.
-	lastBrs, _, _ := unstructured.NestedSlice(rules[4].(map[string]any), "backendRefs")
+	lastBrs, _, _ := unstructured.NestedSlice(rules[5].(map[string]any), "backendRefs")
 	if len(lastBrs) != 1 || lastBrs[0].(map[string]any)["name"] != "catalyst-ui" {
 		t.Errorf("catch-all rule backend: got %v, want catalyst-ui", lastBrs)
 	}
@@ -1138,6 +1138,46 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 	if labels["catalyst.openova.io/component"] != "catalyst-ui" {
 		t.Errorf("expected component=catalyst-ui label, got %q",
 			labels["catalyst.openova.io/component"])
+	}
+}
+
+// TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath
+// — CTL-205: the console route of an Organization holds exactly one rule for
+// the prefix /api/v1/internal/organizations, and it has no backendRefs, so the
+// gateway forwards nothing under it (the longest prefix wins over /api/);
+// every other rule keeps its backend.
+func TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath(t *testing.T) {
+	t.Parallel()
+	org := sampleOrg()
+	org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{ParentDomain: "omani.homes"}
+	r, _, _ := makeReconciler(t, org)
+	scheme := r.Scheme()
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"}, &unstructured.Unstructured{})
+	scheme.AddKnownTypeWithName(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRouteList"}, &unstructured.UnstructuredList{})
+	reconcileTwice(t, r, "acme")
+	hr := unstructured.Unstructured{}
+	hr.SetGroupVersionKind(schema.GroupVersionKind{Group: "gateway.networking.k8s.io", Version: "v1", Kind: "HTTPRoute"})
+	if err := r.Get(context.Background(), client.ObjectKey{Namespace: "catalyst-system", Name: "catalyst-ui-console-acme-omani-homes"}, &hr); err != nil {
+		t.Fatalf("get the console route: %v", err)
+	}
+	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
+	internal := 0
+	for i, rule := range rules {
+		m := rule.(map[string]any)
+		matches, _, _ := unstructured.NestedSlice(m, "matches")
+		_, hasBackends := m["backendRefs"]
+		value, _, _ := unstructured.NestedString(matches[0].(map[string]any), "path", "value")
+		switch {
+		case value == "/api/v1/internal/organizations" && (hasBackends || len(matches) != 1):
+			t.Errorf("rule %d = %v: the internal prefix must have one match and no backendRefs", i, m)
+		case value == "/api/v1/internal/organizations":
+			internal++
+		case !hasBackends:
+			t.Errorf("rule %d = %v lost its backend", i, m)
+		}
+	}
+	if internal != 1 {
+		t.Fatalf("rules for /api/v1/internal/organizations = %d, want 1: %v", internal, rules)
 	}
 }
 
@@ -1206,8 +1246,8 @@ func TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails(t *testi
 	}
 	// The route wires /auth/org-handover → catalyst-api (the sign-in path).
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 5 {
-		t.Fatalf("console route rules: got %d, want 5 (health/handover/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("console route rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
 	}
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
 	var sawOrgHandover bool
@@ -1261,8 +1301,8 @@ func TestReconcile_TenantPublic_DisabledByDefault(t *testing.T) {
 // TestReconcile_TenantPublic_ParentDomainSet_BackendPending covers the
 // #3376 ordering case: the funnel mints the Organization CR with
 // spec.tenantPublic.{parentDomain,subdomain} set but NO backendService
-// (the provisioning service patches backendService LATER, once the
-// purchased product is Ready — tenant_public_patch.go). The reconciler
+// (before CTL-205 the provisioning service patched backendService later,
+// once the purchased product was Ready; nothing writes it now). The reconciler
 // MUST still succeed (NOT fail with TenantRouteFailed), and — #4186 —
 // the console HTTPRoute MUST now be rendered EVEN WHILE backendService is
 // pending. The console host (console.<slug>.<pool>) is served by
@@ -1279,8 +1319,8 @@ func TestReconcile_TenantPublic_DisabledByDefault(t *testing.T) {
 func TestReconcile_TenantPublic_ParentDomainSet_BackendPending(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
-	// parentDomain + subdomain set (exactly what organization_create.go
-	// seeds on the funnel path), but backendService deliberately empty.
+	// parentDomain + subdomain set (exactly what the storefront's
+	// Organization file carries, CTL-205), and no backendService.
 	org.Spec.TenantPublic = orgapi.OrganizationTenantPublic{
 		ParentDomain: "omani.homes",
 		Subdomain:    "acme",
@@ -1322,8 +1362,8 @@ func TestReconcile_TenantPublic_ParentDomainSet_BackendPending(t *testing.T) {
 		t.Fatalf("console route MUST render while backendService is pending (#4186); get catalyst-system/%s: %v", wantName, err)
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 5 {
-		t.Fatalf("rules: got %d, want 5 console-route rules", len(rules))
+	if len(rules) != 6 {
+		t.Fatalf("rules: got %d, want 6 console-route rules", len(rules))
 	}
 }
 
