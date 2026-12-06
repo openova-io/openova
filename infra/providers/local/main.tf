@@ -321,6 +321,7 @@ locals {
     region               = m.region
     k3s_token            = random_password.k3s_agent_token[m.region].result
     k3s_release_url      = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
+    k3s_version          = var.k3s_version
     registry_mirror_yaml = var.registry_mirror_yaml
     machine_resolver     = local.machine_resolver_step
   }) }

@@ -155,6 +155,47 @@ run "workers_join_their_region" {
   }
 }
 
+# SOV-724: the default of k3s_version is on the 1.35 line, so every machine
+# starts with the Pod Certificate feature gates: the control plane through the
+# shared server line, every worker through the kubelet-arg of its k3s config
+# file. Below 1.35 neither carries a gate.
+run "pod_certificate_gates_on_every_machine_from_k3s_1_35" {
+  command = plan
+
+  assert {
+    condition     = var.k3s_version == "v1.35.10+k3s1"
+    error_message = "SOV-724: this run must render the module default of k3s_version, v1.35.10+k3s1."
+  }
+
+  assert {
+    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : strcontains(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), " --kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --write-kubeconfig-mode=0600")] == [true, true]
+    error_message = "SOV-724: on k3s 1.35 every control-plane machine must start k3s with the five gate flags."
+  }
+
+  assert {
+    condition     = [for k in ["region-a-w1", "region-b-w1"] : lookup(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in docker_container.worker[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"])), "kubelet-arg", null)] == [["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"], ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]]
+    error_message = "SOV-724: on k3s 1.35 the k3s config file of every worker must give its kubelet exactly the gates."
+  }
+}
+
+run "pod_certificate_gates_on_no_machine_below_k3s_1_35" {
+  command = plan
+
+  variables {
+    k3s_version = "v1.34.13+k3s1"
+  }
+
+  assert {
+    condition     = join(",", sort(keys(merge(docker_container.control_plane, docker_container.worker)))) == "region-a-cp1,region-a-w1,region-b-cp1,region-b-w1" && alltrue([for k, m in merge(docker_container.control_plane, docker_container.worker) : !strcontains(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), "feature-gates")])
+    error_message = "SOV-724: below k3s 1.35 no machine may carry a feature gate."
+  }
+
+  assert {
+    condition     = [for k in ["region-a-w1", "region-b-w1"] : keys(yamldecode(one([for f in yamldecode(nonsensitive(one([for u in docker_container.worker[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"])))] == [["node-ip", "node-label", "server", "token"], ["node-ip", "node-label", "server", "token"]]
+    error_message = "SOV-724: below k3s 1.35 the k3s config file of every worker must hold exactly server, token, node-ip and node-label."
+  }
+}
+
 run "a_kit_without_the_dns_front_changes_no_first_boot" {
   command = plan
 

@@ -60,6 +60,8 @@ actorJwt:
   agentNameClaim: false
   upgradeTriggerMet: false
 localPack: not-measured
+kitK3s: v1.35.10+k3s1         # SOV-724: the release of a fresh install; the boot templates set nodePreparation on every node from 1.35 on
+kitRerun: not-run             # the spike has not run again on the kit's install path; the verdict stays as measured
 evidence:
   branch: spike/AIP-030
   commit: 612bae143d38f89d22d430186efed49c22ff1abf
