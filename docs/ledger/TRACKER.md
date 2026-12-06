@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T08:15:03Z` |
+| Last refreshed | `2026-12-06T08:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9446](https://github.com/openova-io/openova/issues/9446) | CMP-092 Configuration audit, secrets in images, risky roles, benchmark | Other |
 | [#9447](https://github.com/openova-io/openova/issues/9447) | SOV-225 The release builder, and the root origin check | Other |
 | [#9451](https://github.com/openova-io/openova/issues/9451) | SEC-214 Marketplace Organization path, single-cluster databases: credentials inj | Other |
 | [#9453](https://github.com/openova-io/openova/issues/9453) | CTL-620 Flux upgrade to the 2.10 line | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9820](https://github.com/openova-io/openova/issues/9820) | INF-310 Provider capability InventoryLister | Other |
 | [#9823](https://github.com/openova-io/openova/issues/9823) | SEC-247 Roll-out: seven driver charts with one credential Secret each | Other |
 | [#9824](https://github.com/openova-io/openova/issues/9824) | SOV-405 The parent provisions with a per-child identity | Other |
+| [#9829](https://github.com/openova-io/openova/issues/9829) | SOV-340 The parent's standing loops end at hand-over | Other |
 
 ---
 
@@ -307,9 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T08:26 | [#9828](https://github.com/openova-io/openova/pull/9828) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
 | 2026-12-06T07:23 | [#9819](https://github.com/openova-io/openova/pull/9819) | #7087 | docs(ledger): plan update |
+| 2026-12-06T08:29 | [#9818](https://github.com/openova-io/openova/pull/9818) | #9804 | refactor(chargeback): the cloud endpoint is a required setti |
 | 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:07 | [#9814](https://github.com/openova-io/openova/pull/9814) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:45 | [#9813](https://github.com/openova-io/openova/pull/9813) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T23:10 | [#9779](https://github.com/openova-io/openova/pull/9779) | #7087 | docs(ledger): plan update |
 | 2026-12-05T23:54 | [#9778](https://github.com/openova-io/openova/pull/9778) | fix(api): the Phase-1 watcher judges the kit only after its  |  |
 | 2026-12-05T23:46 | [#9777](https://github.com/openova-io/openova/pull/9777) | #9774 | refactor(crossplane): the adoption Composition and the cloud |
-| 2026-12-05T21:56 | [#9776](https://github.com/openova-io/openova/pull/9776) | #7087 | docs(ledger): plan update |
-| 2026-12-05T22:55 | [#9775](https://github.com/openova-io/openova/pull/9775) | #9773 | feat(chargeback): the six provider modules follow one settin |
 
 ---
 
