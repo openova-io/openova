@@ -325,6 +325,13 @@ run "hetzner_render_is_valid" {
     condition     = !strcontains(output.rendered_cloud_init, "crictl") && !strcontains(output.rendered_cloud_init, "prepull") && !strcontains(output.rendered_cloud_init, "render-test-token")
     error_message = "SOV-149: the rendered cloud-init must pull no image (no crictl, no prepull) and must not carry the registry token in plain text."
   }
+
+  # SOV-152: first boot pins no host address: nothing is written to
+  # /etc/hosts and no CoreDNS server block is added.
+  assert {
+    condition     = !strcontains(output.rendered_cloud_init, "/etc/hosts") && !strcontains(output.rendered_cloud_init, "github-ipv4") && !strcontains(output.rendered_cloud_init, "coredns-custom")
+    error_message = "SOV-152: the rendered cloud-init must not write /etc/hosts, the file github-ipv4-hosts or the ConfigMap coredns-custom."
+  }
 }
 
 run "huawei_render_is_valid" {
@@ -606,6 +613,13 @@ run "huawei_render_is_valid" {
   assert {
     condition     = !strcontains(output.rendered_cloud_init, "crictl") && !strcontains(output.rendered_cloud_init, "prepull") && !strcontains(output.rendered_cloud_init, "ghcr.io/fluxcd/") && !strcontains(output.rendered_cloud_init, "render-test-token")
     error_message = "SOV-149 (huawei branch): the rendered cloud-init must pull no image (no crictl, no prepull, no Flux image list) and must not carry the registry token in plain text."
+  }
+
+  # SOV-152 (IPv4-only branch): IPv6 is off, so no host address is pinned
+  # in /etc/hosts and no CoreDNS server block is added either.
+  assert {
+    condition     = !strcontains(output.rendered_cloud_init, "/etc/hosts") && !strcontains(output.rendered_cloud_init, "github-ipv4") && !strcontains(output.rendered_cloud_init, "coredns-custom")
+    error_message = "SOV-152 (huawei branch): the rendered cloud-init must not write /etc/hosts, the file github-ipv4-hosts or the ConfigMap coredns-custom."
   }
 }
 
