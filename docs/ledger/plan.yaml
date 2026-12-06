@@ -30541,28 +30541,37 @@ packages:
   epic: null
   type: fix
   wave: W2
-  size: S
+  size: M
   lane: CONTROL
   depends_on: [CTL-410]
-  after: [NET-227, SVC-360, CTL-816]
+  after: []
   touches:
   - core/controllers/application/internal/controller/application_controller.go
-  - core/controllers/application/internal/controller/*_test.go
-  - core/controllers/application/internal/controller/testdata/**
+  - core/controllers/application/internal/controller/org_identity_415_test.go
+  - core/controllers/application/internal/controller/org_identity_7067_test.go
+  - core/controllers/application/internal/controller/reconcile_serial.go
+  - core/controllers/application/internal/controller/reconcile_serial_wiring_test.go
+  - core/controllers/application/internal/controller/testdata/reconcile-output.golden
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "grep -c -F 'func (r *Reconciler) resolveOrgIdentity(org *unstructured.Unstructured) *topo.Identity {' core/controllers/application/internal/controller/application_controller.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; cd core/controllers && go build ./... && go vet ./application/... && go test -count=1 ./application/... > /dev/null && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(OrgIdentity_EveryCase|OrgIdentity_TwoOrganizations|OrgIdentity_EveryApplicationEveryRegion|ResolveOrgIdentity_7067|ReconcileOutputGolden)$' ./application/internal/controller/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 5"
+  - id: A2
+    run: "set -o pipefail; cd core/controllers && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^Test(OrgIdentity_FollowsTheOrganization|SetupWithManager_WiresEveryWatch)$' ./application/internal/controller/)\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 2"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: Identity values reach every Application of a customer Organization.
+  delivers: Every Application of a customer Organization carries openova.identity with the realm and issuer of its own Organization in every region file once the organization-controller reports that realm Ready, follows a later change of that realm through the Organization watch, and otherwise carries no identity values and a condition IdentityValues that says why.
 - id: CTL-420
   title: Watches in the organization and environment controllers
   area: CTL
