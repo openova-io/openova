@@ -1,0 +1,202 @@
+package suite
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
+)
+
+// Check SOV-G08, Parent silent: after the hand-over the parent runs nothing
+// for the Sovereign and sends it nothing. Two steps:
+//
+//  1. The custody report of the parent (--parent-custody, the answer of
+//     GET /api/v1/deployments/{id}/custody on the parent) is of this
+//     deployment, was made after its hand-over, and counts the parent's
+//     standing loops for it (holds.standingLoops, read from the parent's one
+//     list of them) as 0. A report without the count fails: a count that was
+//     not made is no zero.
+//  2. In every region, the access log of catalyst-api holds no request on a
+//     route that only the parent calls (parentSilentRoutes) from the end of
+//     the hand-over exports (parentSilentSettle after the hand-over) on, and
+//     that log covers at least parentSilentWindow there. A log that covers
+//     less, or holds no access-log line at all, fails: silence that was not
+//     observed is no silence.
+//
+// The check changes nothing.
+const parentSilentID = "SOV-G08"
+
+const (
+	parentSilentNS        = "catalyst-system"
+	parentSilentContainer = "catalyst-api"
+	// parentSilentSettle is how long the one-shot exports of the hand-over
+	// may still reach the Sovereign: the kubeconfig export waits up to 10
+	// minutes for its file, then every export retries for up to 20 minutes
+	// (handover_export_retry.go, deployment_handover_export.go).
+	parentSilentSettle = 30 * time.Minute
+	// parentSilentWindow is two periods of the 5-minute loops that the
+	// hand-over ends: a loop that still ran would show in it.
+	parentSilentWindow = 10 * time.Minute
+)
+
+// parentSilentRoutes are the routes of a Sovereign's catalyst-api that only
+// the parent calls: the deployment record, the jobs, the tofu archive and
+// the kubeconfigs of the other regions (deployment_handover_export.go,
+// jobs_handover_export.go, tofu_archive_handover_export.go, handover.go,
+// retrycall.go).
+var parentSilentRoutes = []string{
+	"/api/v1/internal/deployments/import",
+	"/api/v1/internal/jobs/import",
+	"/api/v1/handover/tofu-archive",
+	"/api/v1/sovereign/secondary-kubeconfig",
+}
+
+// parentSilentAccess is an access-log line of catalyst-api (cmd/api/main.go,
+// pathOnlyLogEntry.Write) as kubectl logs --timestamps prints it.
+var parentSilentAccess = regexp.MustCompile(`^(\S+) .*\bINFO http method=(\S+) path=(\S+) .*\bstatus=(\d+)`)
+
+// ParentCustody is what the check reads of the parent's custody report.
+type ParentCustody struct {
+	DeploymentID        string `json:"deploymentId"`
+	HandoverCompletedAt string `json:"handoverCompletedAt"`
+	GeneratedAt         string `json:"generatedAt"`
+	Holds               struct {
+		StandingLoops *int `json:"standingLoops"`
+	} `json:"holds"`
+}
+
+// parseParentCustody reads the file that --parent-custody names. It returns
+// nil when the run did not name one.
+func parseParentCustody(path string) (*ParentCustody, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, nil
+	}
+	raw, err := os.ReadFile(path) // #nosec G304 -- the path is the operator's flag
+	if err != nil {
+		return nil, fmt.Errorf("--parent-custody: %w", err)
+	}
+	var c ParentCustody
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return nil, fmt.Errorf("--parent-custody: %s is not a custody report: %w", path, err)
+	}
+	return &c, nil
+}
+
+type parentSilentCheck struct {
+	kubectl kubectlFunc
+	now     func() time.Time
+}
+
+func init() { RegisterCheck(parentSilentCheck{kubectl: kube.Region.Run, now: time.Now}) }
+
+func (parentSilentCheck) ID() string { return parentSilentID }
+
+func (c parentSilentCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
+	var handedOver time.Time
+	rec.Step(parentSilentID+".1", "the parent runs no standing loop for the Sovereign", func(ev Evidence) error {
+		var err error
+		handedOver, err = parentSilentCustody(cc, ev)
+		return err
+	})
+	for i, region := range cc.Regions {
+		rec.Step(parentSilentID+"."+strconv.Itoa(i+2), "no request of the parent reached catalyst-api of region "+region.ID+" after the hand-over", func(ev Evidence) error {
+			if handedOver.IsZero() {
+				return errors.New("the time of the hand-over is not known (step " + parentSilentID + ".1)")
+			}
+			return c.silent(ctx, region, handedOver, ev)
+		})
+	}
+	return nil
+}
+
+// parentSilentCustody judges the custody report and returns the time of the
+// hand-over it names.
+func parentSilentCustody(cc *CheckContext, ev Evidence) (time.Time, error) {
+	if cc.Deploy == nil || cc.Deploy.ParentCustody == nil {
+		return time.Time{}, errors.New("the run was not given the parent's custody report (--parent-custody)")
+	}
+	r := cc.Deploy.ParentCustody
+	ev["deployment"], ev["handover_completed_at"], ev["generated_at"] = r.DeploymentID, r.HandoverCompletedAt, r.GeneratedAt
+	if r.DeploymentID != cc.Deploy.ID {
+		return time.Time{}, fmt.Errorf("the custody report is of deployment %q, not of %q", r.DeploymentID, cc.Deploy.ID)
+	}
+	handedOver, err := time.Parse(time.RFC3339, r.HandoverCompletedAt)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("the custody report names no time of the hand-over: %q", r.HandoverCompletedAt)
+	}
+	generated, err := time.Parse(time.RFC3339, r.GeneratedAt)
+	if err != nil || generated.Before(handedOver) {
+		return time.Time{}, fmt.Errorf("the custody report was not made after the hand-over at %s (generatedAt %q)", r.HandoverCompletedAt, r.GeneratedAt)
+	}
+	if r.Holds.StandingLoops == nil {
+		return time.Time{}, errors.New("the custody report does not count the parent's standing loops (holds.standingLoops)")
+	}
+	ev["standing_loops"] = *r.Holds.StandingLoops
+	if *r.Holds.StandingLoops != 0 {
+		return time.Time{}, fmt.Errorf("the parent still runs %d standing loop(s) for the Sovereign after its hand-over", *r.Holds.StandingLoops)
+	}
+	return handedOver, nil
+}
+
+// silent reads the access log of catalyst-api in region from the end of the
+// hand-over exports on and fails on a request of the parent, or when the log
+// does not cover parentSilentWindow.
+func (c parentSilentCheck) silent(ctx context.Context, region kube.Region, handedOver time.Time, ev Evidence) error {
+	from := handedOver.Add(parentSilentSettle)
+	ev["from"] = from.UTC().Format(time.RFC3339)
+	if now := c.now(); now.Before(from.Add(parentSilentWindow)) {
+		return fmt.Errorf("the hand-over was at %s: the parent's silence can be observed from %s on", handedOver.UTC().Format(time.RFC3339), from.Add(parentSilentWindow).UTC().Format(time.RFC3339))
+	}
+	out, err := c.kubectl(region, ctx, nil, "-n", parentSilentNS, "logs", "deploy/catalyst-api", "-c", parentSilentContainer,
+		"--timestamps", "--since-time="+from.UTC().Format(time.RFC3339))
+	if err != nil {
+		return fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)
+	}
+	var first, last time.Time
+	lines, parent := 0, []string{}
+	sc := bufio.NewScanner(bytes.NewReader(out))
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		m := parentSilentAccess.FindStringSubmatch(sc.Text())
+		if m == nil {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, m[1])
+		if err != nil || at.Before(from) {
+			continue
+		}
+		if first.IsZero() {
+			first = at
+		}
+		last, lines = at, lines+1
+		for _, route := range parentSilentRoutes {
+			if m[3] == route {
+				parent = append(parent, fmt.Sprintf("%s %s %s %s", m[1], m[2], m[3], m[4]))
+			}
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return fmt.Errorf("the access log of catalyst-api cannot be read: %w", err)
+	}
+	ev["access_lines"], ev["parent_requests"] = lines, parent
+	if lines == 0 {
+		return fmt.Errorf("the log of catalyst-api holds no access-log line since %s, so nothing was observed", from.UTC().Format(time.RFC3339))
+	}
+	ev["first"], ev["last"] = first.UTC().Format(time.RFC3339), last.UTC().Format(time.RFC3339)
+	if len(parent) > 0 {
+		return fmt.Errorf("%d request(s) of the parent reached the Sovereign after its hand-over, the first: %s", len(parent), parent[0])
+	}
+	if covered := last.Sub(first); covered < parentSilentWindow {
+		return fmt.Errorf("the log of catalyst-api covers %s since %s, less than %s", covered.Truncate(time.Second), first.UTC().Format(time.RFC3339), parentSilentWindow)
+	}
+	return nil
+}

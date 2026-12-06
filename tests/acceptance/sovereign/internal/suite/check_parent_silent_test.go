@@ -1,0 +1,203 @@
+package suite
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
+)
+
+// The world of check SOV-G08: the hand-over at 12:00, the custody report the
+// parent gave, and the access log of catalyst-api in each region.
+var parentSilentHandover = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+type parentSilentWorld struct {
+	custody *ParentCustody
+	now     time.Time
+	logs    map[string]string // region id -> output of kubectl logs
+	fail    map[string]error  // region id -> error of kubectl logs
+	asked   []string          // the kubectl calls, one line each
+}
+
+func parentSilentCustodyOf(id string, loops *int) *ParentCustody {
+	c := &ParentCustody{DeploymentID: id, HandoverCompletedAt: parentSilentHandover.Format(time.RFC3339),
+		GeneratedAt: parentSilentHandover.Add(time.Hour).Format(time.RFC3339)}
+	c.Holds.StandingLoops = loops
+	return c
+}
+
+func parentSilentInt(n int) *int { return &n }
+
+// parentSilentLog writes the access log of a catalyst-api: a probe every
+// minute from minute `from` to minute `to` after the hand-over, and the
+// extra lines at their minute.
+func parentSilentLog(from, to int, extra map[int]string) string {
+	var b strings.Builder
+	for m := from; m <= to; m++ {
+		at := parentSilentHandover.Add(time.Duration(m) * time.Minute)
+		fmt.Fprintf(&b, "%s %s INFO http method=GET path=/healthz proto=HTTP/1.1 status=200 bytes=2 elapsedMs=0 remote=10.42.0.1:5000\n",
+			at.Format(time.RFC3339Nano), at.Format("2006/01/02 15:04:05"))
+		if line, ok := extra[m]; ok {
+			fmt.Fprintf(&b, "%s %s\n", at.Add(time.Second).Format(time.RFC3339Nano), line)
+		}
+	}
+	return b.String()
+}
+
+func parentSilentDefault() *parentSilentWorld {
+	quiet := parentSilentLog(30, 45, map[int]string{33: "2026/12/06 12:33:01 INFO informer synced kind=Application"})
+	return &parentSilentWorld{
+		custody: parentSilentCustodyOf("dep-1", parentSilentInt(0)),
+		now:     parentSilentHandover.Add(46 * time.Minute),
+		logs:    map[string]string{"region-a": quiet, "region-b": quiet},
+	}
+}
+
+func (w *parentSilentWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
+	w.asked = append(w.asked, r.ID+" "+strings.Join(args, " "))
+	if err := w.fail[r.ID]; err != nil {
+		return nil, err
+	}
+	return []byte(w.logs[r.ID]), nil
+}
+
+func (w *parentSilentWorld) run(t *testing.T) *runner {
+	t.Helper()
+	cc := &CheckContext{Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}},
+		Deploy: &DeploymentInfo{ID: "dep-1", ParentCustody: w.custody}}
+	r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
+	r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(parentSilentID, StateExpectedFail)}},
+		[]Check{parentSilentCheck{kubectl: w.kubectl, now: func() time.Time { return w.now }}}, cc, true)
+	return r
+}
+
+func TestParentSilentCheck(t *testing.T) {
+	const kubeconfigPost = "2026/12/06 12:40:01 INFO http method=POST path=/api/v1/sovereign/secondary-kubeconfig proto=HTTP/1.1 status=201 bytes=30 elapsedMs=12 remote=198.51.100.7:4431"
+	for _, c := range []struct {
+		name   string
+		change func(w *parentSilentWorld)
+		want   []string // the errors of the failed steps, in order; none = PASS
+	}{
+		{"the parent is silent", func(*parentSilentWorld) {}, nil},
+		{"an export of the hand-over itself is not judged", func(w *parentSilentWorld) {
+			w.logs["region-a"] = parentSilentLog(0, 45, map[int]string{2: strings.Replace(kubeconfigPost, "12:40", "12:02", 1)})
+		}, nil},
+		{"the run was not given the report", func(w *parentSilentWorld) { w.custody = nil }, []string{
+			"the run was not given the parent's custody report (--parent-custody)",
+			"the time of the hand-over is not known (step SOV-G08.1)", "the time of the hand-over is not known (step SOV-G08.1)"}},
+		{"the report is of another deployment", func(w *parentSilentWorld) { w.custody.DeploymentID = "dep-2" }, []string{
+			`the custody report is of deployment "dep-2", not of "dep-1"`,
+			"the time of the hand-over is not known", "the time of the hand-over is not known"}},
+		{"the report names no hand-over", func(w *parentSilentWorld) { w.custody.HandoverCompletedAt = "" }, []string{
+			`the custody report names no time of the hand-over: ""`,
+			"the time of the hand-over is not known", "the time of the hand-over is not known"}},
+		{"the report was made before the hand-over", func(w *parentSilentWorld) {
+			w.custody.GeneratedAt = parentSilentHandover.Add(-time.Minute).Format(time.RFC3339)
+		}, []string{"the custody report was not made after the hand-over",
+			"the time of the hand-over is not known", "the time of the hand-over is not known"}},
+		{"the report does not count the loops", func(w *parentSilentWorld) { w.custody.Holds.StandingLoops = nil }, []string{
+			"the custody report does not count the parent's standing loops (holds.standingLoops)",
+			"the time of the hand-over is not known", "the time of the hand-over is not known"}},
+		{"the parent still runs a loop", func(w *parentSilentWorld) { w.custody.Holds.StandingLoops = parentSilentInt(1) }, []string{
+			"the parent still runs 1 standing loop(s) for the Sovereign after its hand-over",
+			"the time of the hand-over is not known", "the time of the hand-over is not known"}},
+		{"the run is too early", func(w *parentSilentWorld) { w.now = parentSilentHandover.Add(39 * time.Minute) }, []string{
+			"the hand-over was at 2026-12-06T12:00:00Z: the parent's silence can be observed from 2026-12-06T12:40:00Z on",
+			"the hand-over was at 2026-12-06T12:00:00Z: the parent's silence can be observed from 2026-12-06T12:40:00Z on"}},
+		{"a request of the parent after the hand-over", func(w *parentSilentWorld) {
+			w.logs["region-b"] = parentSilentLog(30, 45, map[int]string{40: kubeconfigPost})
+		}, []string{"1 request(s) of the parent reached the Sovereign after its hand-over, the first: 2026-12-06T12:40:01Z POST /api/v1/sovereign/secondary-kubeconfig 201"}},
+		{"every route of the parent is judged", func(w *parentSilentWorld) {
+			extra := map[int]string{}
+			for i, route := range parentSilentRoutes {
+				extra[31+i] = strings.Replace(kubeconfigPost, "/api/v1/sovereign/secondary-kubeconfig", route, 1)
+			}
+			w.logs["region-a"] = parentSilentLog(30, 45, extra)
+		}, []string{"4 request(s) of the parent reached the Sovereign after its hand-over, the first: 2026-12-06T12:31:01Z POST /api/v1/internal/deployments/import 201"}},
+		{"the log cannot be read", func(w *parentSilentWorld) {
+			w.fail = map[string]error{"region-b": errors.New("deployments.apps \"catalyst-api\" not found")}
+		}, []string{
+			`the access log of catalyst-api cannot be read: deployments.apps "catalyst-api" not found`}},
+		{"the log holds no access line", func(w *parentSilentWorld) {
+			w.logs["region-a"] = "2026-12-06T12:31:00Z 2026/12/06 12:31:00 INFO informer synced kind=Application\n"
+		}, []string{"the log of catalyst-api holds no access-log line since 2026-12-06T12:30:00Z, so nothing was observed"}},
+		{"the log covers too little", func(w *parentSilentWorld) { w.logs["region-b"] = parentSilentLog(40, 45, nil) }, []string{
+			"the log of catalyst-api covers 5m0s since 2026-12-06T12:40:00Z, less than 10m0s"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := parentSilentDefault()
+			c.change(w)
+			r := w.run(t)
+			got := failedSteps(r)
+			if len(got) != len(c.want) {
+				t.Fatalf("failed steps %q, want %d starting %q", got, len(c.want), c.want)
+			}
+			for i := range got {
+				if !strings.HasPrefix(got[i], c.want[i]) {
+					t.Errorf("failed step %d: %q, want it to start with %q", i, got[i], c.want[i])
+				}
+			}
+			if status := r.run.Checks[0].Status; (len(c.want) == 0) != (status == Pass) {
+				t.Errorf("check status %s with %d failed steps", status, len(got))
+			}
+		})
+	}
+}
+
+// TestParentSilentCheckReadsTheLogFromTheEndOfTheExports: the check asks
+// each region for the log of catalyst-api from 30 minutes after the
+// hand-over on, with time stamps, and changes nothing.
+func TestParentSilentCheckReadsTheLogFromTheEndOfTheExports(t *testing.T) {
+	w := parentSilentDefault()
+	w.run(t)
+	want := []string{
+		"region-a -n catalyst-system logs deploy/catalyst-api -c catalyst-api --timestamps --since-time=2026-12-06T12:30:00Z",
+		"region-b -n catalyst-system logs deploy/catalyst-api -c catalyst-api --timestamps --since-time=2026-12-06T12:30:00Z",
+	}
+	if strings.Join(w.asked, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("kubectl calls:\n%s\nwant:\n%s", strings.Join(w.asked, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestParseParentCustody(t *testing.T) {
+	if got, err := parseParentCustody(" "); got != nil || err != nil {
+		t.Fatalf("no file: got %+v %v, want nil nil", got, err)
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "custody.json")
+	body := `{"deploymentId":"dep-1","sovereignFQDN":"t49.omani.works","state":"handed-over","holds":{"kubeconfigs":0,"standingLoops":0},"handoverCompletedAt":"2026-12-06T12:00:00Z","generatedAt":"2026-12-06T13:00:00Z"}`
+	if err := os.WriteFile(good, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseParentCustody(good)
+	if err != nil || got.DeploymentID != "dep-1" || got.HandoverCompletedAt != "2026-12-06T12:00:00Z" ||
+		got.GeneratedAt != "2026-12-06T13:00:00Z" || got.Holds.StandingLoops == nil || *got.Holds.StandingLoops != 0 {
+		t.Fatalf("got %+v %v", got, err)
+	}
+	bad := filepath.Join(dir, "bad.json")
+	if err := os.WriteFile(bad, []byte("standingLoops: 0"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{bad, filepath.Join(dir, "absent.json")} {
+		if got, err := parseParentCustody(path); got != nil || err == nil || !strings.HasPrefix(err.Error(), "--parent-custody: ") {
+			t.Errorf("%s: want an error that starts with --parent-custody: , got %+v %v", path, got, err)
+		}
+	}
+}
+
+// TestExecuteRefusesParentCustody: a file that is no custody report stops the
+// run before anything runs, as the other values of a run do.
+func TestExecuteRefusesParentCustody(t *testing.T) {
+	cfg := Config{Env: "x", Console: "http://127.0.0.1:9", Session: "x", KubeconfigA: "a", KubeconfigB: "b",
+		RunIn: string(RunInLocal), RepoRoot: ".", ParentCustody: filepath.Join(t.TempDir(), "absent.json")}
+	if _, err := Execute(context.Background(), cfg, io.Discard); err == nil || !strings.HasPrefix(err.Error(), "--parent-custody: ") {
+		t.Errorf("a file that cannot be read: want the run refused, got %v", err)
+	}
+}

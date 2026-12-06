@@ -120,6 +120,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshagents"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -3948,6 +3949,34 @@ func clusterMeshLoopMayContinue(status string) bool {
 	}
 }
 
+// The names of the parent's standing loops in h.loops (SOV-340).
+const (
+	loopClusterMesh             = "clustermesh"
+	loopClusterMeshStartupRetry = "clustermesh-startup-retry"
+)
+
+// standingLoops returns the names of the loops this process runs now for
+// deployment id, sorted; empty when none runs. It is the one list a reader
+// asks (SOV-340).
+func (h *Handler) standingLoops(id string) []string {
+	return h.loops.Standing(id)
+}
+
+// parentLoopPass says what loop does at its next pass for dep (SOV-340). On
+// the Sovereign itself (chrootServesDeployment) the loops are its own and run
+// on. On the parent it reads THAT Sovereign's hand-over state: handed over
+// ends the loop, not handed over runs the pass, not known dials nothing and
+// reads again at the next pass (lifecycle.NextPass logs the end or the skip).
+func (h *Handler) parentLoopPass(dep *Deployment, loop string) lifecycle.Pass {
+	if h.chrootServesDeployment(dep) {
+		return lifecycle.PassRun
+	}
+	dep.mu.Lock()
+	state := lifecycle.ReadHandover(dep.Result)
+	dep.mu.Unlock()
+	return lifecycle.NextPass(h.log, dep.ID, loop, state)
+}
+
 // retryStartupClusterMeshReconcile is the #4811 bounded self-heal for the
 // TRANSIENT "primary kubeconfig unresolved at restore" race. restoreFromStore
 // runs inside New(), sometimes milliseconds BEFORE the k8scache "loaded cluster
@@ -3963,10 +3992,11 @@ func clusterMeshLoopMayContinue(status string) bool {
 // This goroutine re-evaluates shouldStartupClusterMeshReconcile(dep) on
 // clusterMeshStartupRetryInterval and launches runAutoEstablishClusterMesh the
 // FIRST time it passes, then returns (the establish loop owns convergence +
-// steady-state from there; its own clusterMeshLoopActive guard makes any
-// double-start a no-op). It stops when the deployment leaves the
-// ready/rescuable-timeout status gate (a wipe landed mid-wait — the kubeconfigs
-// are gone).
+// steady-state from there; h.loops makes any double-start a no-op). On the
+// parent it ends at the Sovereign's hand-over and launches nothing while that
+// state is not known (SOV-340, parentLoopPass). It stops when the deployment
+// leaves the ready/rescuable-timeout status gate (a wipe landed mid-wait — the
+// kubeconfigs are gone).
 //
 // #5131 — the retry is LEVEL-triggered: it no longer gives up after a fixed
 // budget with "next trigger is a catalyst-api restart". A ready multi-region
@@ -3977,6 +4007,11 @@ func clusterMeshLoopMayContinue(status string) bool {
 // only terminal edges are "resolved → launch establish" and "no longer a mesh
 // candidate → stop"; the budget field is repurposed as a heartbeat-log cadence.
 func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
+	wake, started := h.loops.Start(dep.ID, loopClusterMeshStartupRetry)
+	if !started {
+		return
+	}
+	defer h.loops.Stop(dep.ID, loopClusterMeshStartupRetry)
 	defer func() {
 		if r := recover(); r != nil {
 			h.log.Error("clustermesh: startup reconcile retry panic recovered",
@@ -4006,7 +4041,7 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 		heartbeat = clusterMeshStartupRetryBudgetDefault
 	}
 
-	// A background context: sleepCtx here only paces the loop by `interval`.
+	// A background context: lifecycle.Wait here only paces the loop by `interval`.
 	// The stop condition is the candidate gate below, never a deadline — that
 	// is what makes the retry level-triggered rather than restart-gated.
 	ctx := context.Background()
@@ -4028,6 +4063,13 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 			)
 			return
 		}
+		switch h.parentLoopPass(dep, loopClusterMeshStartupRetry) {
+		case lifecycle.PassEnd:
+			return
+		case lifecycle.PassSkip:
+			_ = lifecycle.Wait(ctx, interval, wake)
+			continue
+		}
 		if h.shouldStartupClusterMeshReconcile(dep) {
 			h.log.Info("clustermesh: startup reconcile primary kubeconfig resolved — launching establish loop",
 				"id", dep.ID,
@@ -4043,7 +4085,7 @@ func (h *Handler) retryStartupClusterMeshReconcile(dep *Deployment) {
 			)
 			lastHeartbeat = time.Now()
 		}
-		_ = sleepCtx(ctx, interval)
+		_ = lifecycle.Wait(ctx, interval, wake)
 	}
 }
 

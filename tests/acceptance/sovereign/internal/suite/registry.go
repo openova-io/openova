@@ -112,6 +112,10 @@ type DeploymentInfo struct {
 	// net.JoinHostPort writes it, what a dial gave from that machine. It is
 	// nil when the run did not say; check NET-G01 then fails.
 	PeerPortsOutside map[string]string
+	// ParentCustody is the parent's custody report of the deployment, read
+	// from the file that --parent-custody names. It is nil when the run did
+	// not say; check SOV-G08 then fails.
+	ParentCustody *ParentCustody
 }
 
 // CheckContext is what a check may read. A check must not modify it.

@@ -8,7 +8,7 @@
 // what it catches:
 //
 //	waitForSecondaryKubeconfig            `err == nil && len(raw) > 0`   → PR #6112
-//	reforwardSecondaryKubeconfigsToChild  `err != nil || len(raw) == 0`  → here
+//	reforwardSecondaryKubeconfigsToChild  `err != nil || len(raw) == 0`  → deleted with its loop (SOV-340)
 //	the store itself                       plain os.WriteFile            → here
 //
 // `os.WriteFile` is O_WRONLY|O_CREATE|O_TRUNC followed by a write, so between
@@ -34,91 +34,12 @@ package handler
 
 import (
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
-
-// ---------------------------------------------------------------------------
-// Rung 2 — the redelivery loop must not ship a torn read.
-// ---------------------------------------------------------------------------
-
-// TestReforwardSecondaryKubeconfigs_RefusesTornRead_6108 drives the REAL
-// level-triggered redelivery loop against a chroot that records what it is sent.
-//
-// Pre-fix the loop's only content check is `len(raw) == 0`, so the 95-byte stub
-// is POSTed on every 5-minute pass forever. Post-#6054 the receiver answers 422
-// each time, so the pair converges on shipping a document neither end can use
-// while the log says only `child 4xx (giving up)` with a bare status number.
-//
-// The CONTROL is the same loop, same directory, same server, one region key
-// apart: the region whose file is COMPLETE must still be delivered. A guard
-// that refused both would pass the negative arm and break delivery.
-func TestReforwardSecondaryKubeconfigs_RefusesTornRead_6108(t *testing.T) {
-	depID := "a0077ba47e3720e5"
-	fqdn := "hw293.omantel.biz"
-	dir := t.TempDir()
-	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-
-	chroot := &fakeChrootServer{}
-	srv := httptest.NewServer(chroot.handler())
-	defer srv.Close()
-	withChrootForwardClient(t, srv)
-
-	// Region B holds the measured torn read; region C holds a complete document.
-	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-b-1.yaml"), hw293StubKubeconfig)
-	mustWrite(t, filepath.Join(dir, depID+"-me-east-215-c-2.yaml"), completeKubeconfigSameCluster)
-
-	h := newExportTestHandler(t)
-	dep := makeDep(depID, fqdn, []string{"me-east-215-a", "me-east-215-b", "me-east-215-c"})
-
-	h.reforwardSecondaryKubeconfigsToChild(dep)
-
-	posted := chroot.regionsPosted()
-	if containsStr(posted, "me-east-215-b-1") {
-		t.Fatalf("#6108: the redelivery loop shipped a %d-byte torn read the receiver can only 422 "+
-			"(missing %v); regionsPosted=%v",
-			len(hw293StubKubeconfig), secondaryKubeconfigDefects(hw293StubKubeconfig), posted)
-	}
-	if !containsStr(posted, "me-east-215-c-2") {
-		t.Fatalf("control: the region with a COMPLETE kubeconfig was not delivered — the gate refuses everything; regionsPosted=%v", posted)
-	}
-}
-
-// CONTROL: once the torn read is REPLACED by the complete document, the very
-// next pass must deliver it. Pins that the refusal is level-triggered and not a
-// latch — a region must be able to recover without a catalyst-api restart.
-func TestReforwardSecondaryKubeconfigs_DeliversAfterTornReadIsReplaced_6108(t *testing.T) {
-	depID := "a0077ba47e3720e5"
-	fqdn := "hw293.omantel.biz"
-	dir := t.TempDir()
-	t.Setenv("CATALYST_K8SCACHE_KUBECONFIGS_DIR", dir)
-
-	chroot := &fakeChrootServer{}
-	srv := httptest.NewServer(chroot.handler())
-	defer srv.Close()
-	withChrootForwardClient(t, srv)
-
-	path := filepath.Join(dir, depID+"-me-east-215-b-1.yaml")
-	mustWrite(t, path, hw293StubKubeconfig)
-
-	h := newExportTestHandler(t)
-	dep := makeDep(depID, fqdn, []string{"me-east-215-a", "me-east-215-b"})
-
-	h.reforwardSecondaryKubeconfigsToChild(dep)
-	if posted := chroot.regionsPosted(); len(posted) != 0 {
-		t.Fatalf("#6108: pass 1 shipped the torn read; regionsPosted=%v", posted)
-	}
-
-	mustWrite(t, path, completeKubeconfigSameCluster)
-	h.reforwardSecondaryKubeconfigsToChild(dep)
-	if posted := chroot.regionsPosted(); !containsStr(posted, "me-east-215-b-1") {
-		t.Fatalf("#6108: the refusal latched — a repaired file was still not delivered; regionsPosted=%v", posted)
-	}
-}
 
 // ---------------------------------------------------------------------------
 // Rung 3 — the store must not be able to PRODUCE a prefix.

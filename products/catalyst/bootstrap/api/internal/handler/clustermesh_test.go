@@ -2543,7 +2543,7 @@ func TestRunClusterMeshSteadyStateHeal_ReCopiesDeletedReplicaSecret(t *testing.T
 
 	healDone := make(chan struct{})
 	go func() {
-		fx.handler.runClusterMeshSteadyStateHeal(fx.dep)
+		fx.handler.runClusterMeshSteadyStateHeal(fx.dep, nil)
 		close(healDone)
 	}()
 
@@ -2611,7 +2611,7 @@ func TestRunClusterMeshSteadyStateHeal_StopsImmediatelyWhenNotReady(t *testing.T
 
 	done := make(chan struct{})
 	go func() {
-		fx.handler.runClusterMeshSteadyStateHeal(fx.dep)
+		fx.handler.runClusterMeshSteadyStateHeal(fx.dep, nil)
 		close(done)
 	}()
 	select {

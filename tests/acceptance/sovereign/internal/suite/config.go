@@ -52,6 +52,9 @@ type Config struct {
 	// "<address>:<port>=<outcome>,..." (see parsePeerPortsOutside). Check
 	// NET-G01 reads it.
 	PeerPortsOutside string
+	// ParentCustody is the file that holds the parent's custody report of the
+	// deployment (see parseParentCustody). Check SOV-G08 reads it.
+	ParentCustody string
 
 	Record     bool
 	RecordDir  string

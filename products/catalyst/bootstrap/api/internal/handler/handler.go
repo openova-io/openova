@@ -25,6 +25,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
@@ -61,25 +62,15 @@ type Handler struct {
 	dynadotAPIKey    string
 	dynadotAPISecret string
 
-	// clusterMeshLoopActive guards against double-starting the establish +
-	// steady-state loop for the same deployment (#4811). runAutoEstablishClusterMesh
-	// LoadOrStores the dep ID on entry and Deletes it on return, so a second
-	// concurrent trigger — the startup retry racing markPhase1Done /
-	// converged-late, or two restore passes — becomes a cheap no-op instead of
-	// two competing loops thrashing the same idempotent Secret writes. Cleared
-	// on return so a later legitimate re-trigger (next catalyst-api roll) still
-	// runs. map[string]struct{}.
-	clusterMeshLoopActive sync.Map
+	// loops is the one list of the loops this process runs for a deployment
+	// now (SOV-340): the cluster-mesh loop and its startup retry add
+	// themselves when they start and remove themselves when they return.
+	// Start refuses a second copy of a loop that runs already (#4811), so the
+	// startup retry racing markPhase1Done / converged-late, or two restore
+	// passes, is a cheap no-op. standingLoops reads it.
+	loops lifecycle.Loops
 	// followerDeliveries — when a pass last changed a follower region's inputs (#7902, crossregion.InputSync).
 	followerDeliveries crossregion.Deliveries
-
-	// secondaryKubeconfigDeliveryActive guards against double-starting the
-	// #6015 secondary-kubeconfig delivery loop for the same deployment.
-	// runSecondaryKubeconfigDelivery LoadOrStores the dep ID on entry and
-	// Deletes it on return, exactly like clusterMeshLoopActive above, so the
-	// Phase-1 terminate trigger and the startup-restore trigger cannot run two
-	// competing loops against the same chroot. map[string]struct{}.
-	secondaryKubeconfigDeliveryActive sync.Map
 
 	// jobsSeedInFlight guards the BACKGROUND jobs.Store refresh (#6749). The
 	// /jobs read path used to run chrootSeedJobsStoreIfEmpty +
@@ -88,18 +79,11 @@ type Handler struct {
 	// reconciler observations, cutover activity) that hang tens of seconds each
 	// while a cutover churns a region — measured 73-98s PER /jobs call on a
 	// converged Sovereign. kickJobsSeedAsync now runs that refresh in a
-	// goroutine, LoadOrStore-ing the dep ID on entry and Deleting it on return
-	// (same pattern as clusterMeshLoopActive), so a burst of /jobs polls
-	// coalesces into one in-flight refresh instead of stacking N slow scans.
+	// goroutine, LoadOrStore-ing the dep ID on entry and Deleting it on return,
+	// so a burst of /jobs polls coalesces into one in-flight refresh instead of
+	// stacking N slow scans.
 	// map[string]struct{}.
 	jobsSeedInFlight sync.Map
-
-	// secondaryKubeconfigDeliveryInterval (#6015) — cadence of the
-	// level-triggered secondary-kubeconfig delivery loop. Zero falls back to
-	// secondaryKubeconfigDeliveryIntervalDefault. Tests inject a sub-second
-	// value so a pass is observable in milliseconds; production leaves it at
-	// zero.
-	secondaryKubeconfigDeliveryInterval time.Duration
 
 	// secondaryKubeconfigSecretKick / …Once (#6027) — the coalescing kick the
 	// delivery endpoint uses to ask RunSecondaryKubeconfigSecretMaterializer

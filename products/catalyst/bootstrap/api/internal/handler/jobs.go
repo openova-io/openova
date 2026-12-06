@@ -846,8 +846,8 @@ func (h *Handler) jobsStoreHasRows(depID string) bool {
 // kickJobsSeedAsync refreshes the deployment's jobs.Store in the BACKGROUND so
 // the /jobs read path never blocks on the seed's multi-region live-cluster
 // LISTs (#6749). At most one refresh runs per deployment at a time
-// (singleflight via h.jobsSeedInFlight, the same LoadOrStore guard
-// clusterMeshLoopActive uses): a burst of 5s-interval polls collapses into one
+// (singleflight via h.jobsSeedInFlight, a LoadOrStore guard): a burst of
+// 5s-interval polls collapses into one
 // in-flight scan instead of stacking N slow ones. The goroutine uses a bounded
 // background context — NOT the request ctx, which is cancelled the moment the
 // response is written — so a wedged region can never leak the goroutine

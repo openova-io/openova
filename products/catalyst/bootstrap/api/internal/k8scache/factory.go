@@ -685,9 +685,10 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 		// #5642 — IDEMPOTENCE GATE. Re-registering a cluster that is
 		// already running on byte-identical credentials must be a no-op.
 		//
-		// It was not. POST /api/v1/sovereign/secondary-kubeconfig is
-		// LEVEL-TRIGGERED: runClusterMeshSteadyStateHeal re-forwards every
-		// on-disk secondary kubeconfig on every pass (5 min), and the
+		// It was not. POST /api/v1/sovereign/secondary-kubeconfig was
+		// LEVEL-TRIGGERED: runClusterMeshSteadyStateHeal re-forwarded every
+		// on-disk secondary kubeconfig on every pass (5 min) until SOV-340
+		// deleted that re-forward, and the
 		// mothership + the region-b node + the chroot each re-POST the
 		// same bytes. Each POST reached the rebuild path below, tore down
 		// the previous clusterState and built a fresh set of 42 informers
@@ -699,9 +700,9 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 		// heap grew ~1.2 MB/s and RSS ~1.7 MB/s until the 4Gi limit
 		// OOMKilled the Pod on a ~60-minute metronome.
 		//
-		// phase1_watch.go's re-forward comment already ASSERTS this
-		// property — "The chroot's handler is idempotent (overwrite +
-		// AddCluster no-op)". This gate makes the assertion true.
+		// The re-forward's comment ASSERTED this property — "The chroot's
+		// handler is idempotent (overwrite + AddCluster no-op)". This gate
+		// makes the assertion true for every sender still POSTing.
 		//
 		// Scope is deliberately narrow: same id, same on-disk path, same
 		// bytes, and an existing registration that was itself file-backed.

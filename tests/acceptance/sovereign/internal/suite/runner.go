@@ -117,6 +117,10 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 	if err != nil {
 		return nil, err
 	}
+	parentCustody, err := parseParentCustody(cfg.ParentCustody)
+	if err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	r := &runner{
 		cfg: cfg, out: out,
@@ -184,7 +188,7 @@ func Execute(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		cc := &CheckContext{RunIn: RunIn(cfg.RunIn), Regions: []kube.Region{r.A, r.B}, API: r.api,
 			Candidate: r.run.Candidate, RepoRoot: cfg.RepoRoot, Deploy: &DeploymentInfo{ID: r.dep, NodesRequested: nodesRequested,
 				PreviousDeploymentID: previousID, PreviousWipeOrphans: previousOrphans, Preflight: preflight, APIPortOutside: apiPortOutside,
-				PeerPortsOutside: peerPortsOutside}, Caps: map[string]bool{}}
+				PeerPortsOutside: peerPortsOutside, ParentCustody: parentCustody}, Caps: map[string]bool{}}
 		for _, c := range r.run.Capabilities {
 			cc.Caps[c] = true
 		}
