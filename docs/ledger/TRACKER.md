@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T15:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-06T15:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,10 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
+| 2026-12-06T15:30 | [#9858](https://github.com/openova-io/openova/pull/9858) | #7087 | docs(ledger): plan update |
 | 2026-12-06T14:29 | [#9856](https://github.com/openova-io/openova/pull/9856) | #9840 | fix(providers): every Hetzner control-plane node keeps the s |
 | 2026-12-06T14:22 | [#9855](https://github.com/openova-io/openova/pull/9855) | #9854 | feat(sovereign-ops): ownership-pivot installs an own cloud k |
 | 2026-12-06T13:45 | [#9853](https://github.com/openova-io/openova/pull/9853) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:30 | [#9852](https://github.com/openova-io/openova/pull/9852) | #7087 | docs(ledger): plan update |
+| 2026-12-06T15:44 | [#9851](https://github.com/openova-io/openova/pull/9851) | #9847 | feat(compliance): the axis efficiency, the memory each workl |
 | 2026-12-06T14:51 | [#9850](https://github.com/openova-io/openova/pull/9850) | #9827 | feat(compliance): the break-glass uses of each region on the |
 | 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:56 | [#9848](https://github.com/openova-io/openova/pull/9848) | #9827 | fix(suite): the register test changes its own entry wherever |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:33 | [#9821](https://github.com/openova-io/openova/pull/9821) | #9816 | refactor(sovereign-ops): closure-copy, the copy of the signe |
 | 2026-12-06T07:23 | [#9819](https://github.com/openova-io/openova/pull/9819) | #7087 | docs(ledger): plan update |
-| 2026-12-06T08:29 | [#9818](https://github.com/openova-io/openova/pull/9818) | #9804 | refactor(chargeback): the cloud endpoint is a required setti |
-| 2026-12-06T15:08 | [#9817](https://github.com/openova-io/openova/pull/9817) | #9808 | refactor(organizations): the storefront creates an Organizat |
-| 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
 
 ---
 
