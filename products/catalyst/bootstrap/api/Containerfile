@@ -79,6 +79,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /catalyst-dns ./cmd/ca
 # /usr/local/bin/machine-controller --controllers=<names>.
 RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /machine-controller ./cmd/machine-controller \
     && upx -q --best --lzma /machine-controller
+# provider-identity: mints, rotates, revokes and probes the cloud identity of
+# one Sovereign through its provider pack's adapter; the credential comes in
+# and goes out only as JSON on standard input and output (CLD-107).
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /provider-identity ./cmd/provider-identity \
+    && upx -q --best --lzma /provider-identity
 
 # ---------- Stage 2: download + verify the OpenTofu CLI ----------
 # The catalyst-api Pod IS the OpenTofu runner — provisioner.runTofu() execs
@@ -146,6 +151,7 @@ ENV TF_CLI_CONFIG_FILE=/etc/opentofu/cli/.tofurc
 COPY --from=build /catalyst-api /catalyst-api
 COPY --from=build /catalyst-dns /usr/local/bin/catalyst-dns
 COPY --from=build /machine-controller /usr/local/bin/machine-controller
+COPY --from=build /provider-identity /usr/local/bin/provider-identity
 
 # Bundle the canonical OpenTofu module(s). provisioner.stageModule() copies these
 # .tf / .tftpl files into a per-deployment workdir at Launch; the path is

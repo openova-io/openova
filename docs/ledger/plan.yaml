@@ -28930,7 +28930,7 @@ packages:
   - id: A5
     run: "bash products/catalyst/chart/tests/internal-org-route-not-public.sh"
   - id: A6
-    run: "cd core/controllers && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestReconcile_TenantPublic_RendersHTTPRoute|TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails|TestReconcile_TenantPublic_ParentDomainSet_BackendPending)$' ./organization/internal/controller/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 3"
+    run: "cd core/controllers && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath|TestReconcile_TenantPublic_RendersHTTPRoute|TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails|TestReconcile_TenantPublic_ParentDomainSet_BackendPending)$' ./organization/internal/controller/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 4"
   rollback: revert
   adr: null
   due: null
@@ -43879,7 +43879,7 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 3200
+    lines: 3500
   repeatable: false
   ticket_rev: 1
   dropped: false

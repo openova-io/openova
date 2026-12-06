@@ -6,6 +6,7 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -70,13 +71,25 @@ func newEngine(addr string) (*engine, error) {
 // do sends one request and returns the body of a 2xx answer. An answer
 // outside 2xx is an *apiError.
 func (e *engine) do(ctx context.Context, method, path string, query url.Values) ([]byte, error) {
+	return e.send(ctx, method, path, query, nil)
+}
+
+// send is do with a JSON body; a nil body sends none.
+func (e *engine) send(ctx context.Context, method, path string, query url.Values, payload []byte) ([]byte, error) {
 	target := e.base + path
 	if len(query) > 0 {
 		target += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, method, target, nil)
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, rd)
 	if err != nil {
 		return nil, err
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := e.client.Do(req)
 	if err != nil {
