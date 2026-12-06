@@ -934,12 +934,13 @@ checks:
 - id: CMP-G12
   title: A remediation request changes no result and resolves
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A remediation request changes no result and resolves
+  implementation: tests/acceptance/sovereign/internal/suite/check_remediation.go
   delivered_by: CMP-085
 - id: CMP-G13
   title: Vulnerability counts equal the reports; unscanned is not measured

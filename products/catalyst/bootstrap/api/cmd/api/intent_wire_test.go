@@ -2,11 +2,20 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"sigs.k8s.io/yaml"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +28,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -244,5 +254,101 @@ func TestIntentSubmitThroughCache(t *testing.T) {
 	got := newIntentCache(f).Get("c1", "application", "acme", "site")
 	if got == nil || got.GetAnnotations()[intent.ChangeIDAnnotation] != out.ChangeID {
 		t.Fatalf("cache holds %v", got)
+	}
+}
+
+// entitlementTestBus runs the server of the chart (nats-server v2.10.16,
+// built once with go install) with the stream CATALYST_ORG, and returns its
+// URL and a JetStream client of it.
+func entitlementTestBus(t *testing.T) (string, jetstream.JetStream) {
+	t.Helper()
+	bin := filepath.Join(os.TempDir(), "offer-consumer-nats-server-2.10.16", "nats-server")
+	if _, err := os.Stat(bin); err != nil {
+		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
+		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("go install nats-server: %v\n%s", err, out)
+		}
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	url, port := "nats://"+l.Addr().String(), fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
+	_ = l.Close()
+	srv := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", port, "-sd", t.TempDir()}}
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
+	nc, err := nats.Connect(url, nats.RetryOnFailedConnect(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	js, _ := jetstream.New(nc)
+	commerceTestUntil(t, "the stream is created", func() bool {
+		_, err := js.CreateStream(context.Background(), jetstream.StreamConfig{Name: "CATALYST_ORG", Subjects: []string{"catalyst.>"}})
+		return err == nil
+	})
+	return url, js
+}
+
+// TestStartEntitlementConsumer: with a CATALYST_NATS_URL of blanks nothing
+// starts. With a URL, building the router registers the durable consumer
+// catalyst-api-entitlement on CATALYST_ORG; a published decision is not
+// acknowledged while the Organization routes have no dependencies, and once
+// orgIntakeIntent hands them over it is answered with them: a decision about
+// an Organization the fleet repository and the cluster do not hold is
+// acknowledged and recorded on the audit bus as entitlement-decision-refused.
+func TestStartEntitlementConsumer(t *testing.T) {
+	if startEntitlementConsumer(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), func(string) string { return " \t" }, nil) {
+		t.Fatal("started with a CATALYST_NATS_URL of blanks")
+	}
+	orgIntakeIntent.set(nil)
+	t.Cleanup(func() { orgIntakeIntent.set(nil) })
+	defer func(d time.Duration) { entitlementRedeliver = d }(entitlementRedeliver)
+	entitlementRedeliver = 100 * time.Millisecond
+	url, js := entitlementTestBus(t)
+	ctx := context.Background()
+	d, bus := goldenDeps(), audit.NewBus(audit.BusConfig{})
+	d.h.SetAuditBus(bus)
+	t.Setenv("CATALYST_NATS_URL", " "+url+" ")
+	buildRouter(d)
+	consumer := func() jetstream.ConsumerInfo {
+		c, err := js.Consumer(ctx, "CATALYST_ORG", "catalyst-api-entitlement")
+		if err != nil {
+			return jetstream.ConsumerInfo{}
+		}
+		return *c.CachedInfo()
+	}
+	commerceTestUntil(t, "the consumer catalyst-api-entitlement is registered", func() bool { return consumer().Name == "catalyst-api-entitlement" })
+	const id = "01JCE0R6N00000000000000009"
+	data, _ := json.Marshal(map[string]any{"decisionId": id, "sequence": 1, "organization": "ghost", "decision": "suspend"})
+	ce, _ := json.Marshal(map[string]any{"specversion": "1.0", "id": id, "type": "io.openova.catalyst.entitlement.decision.v1", "source": "chargeback/t01.omani.works",
+		"subject": "ghost", "time": time.Now().UTC(), "datacontenttype": "application/json", "data": json.RawMessage(data)})
+	if _, err := js.Publish(ctx, "catalyst.entitlement.decision.v1", ce); err != nil {
+		t.Fatal(err)
+	}
+	commerceTestUntil(t, "the decision is delivered again and not acknowledged", func() bool {
+		i := consumer()
+		return i.Delivered.Stream == 1 && i.NumRedelivered > 0 && i.AckFloor.Stream == 0
+	})
+	if ev := bus.List("", nil, 0); len(ev) != 0 {
+		t.Fatalf("the audit bus holds %+v before the Organizations are ready; want nothing", ev)
+	}
+	w := fake.New()
+	t.Cleanup(w.Close)
+	orgIntakeIntent.set(func(context.Context) (intent.Deps, error) {
+		return intent.Deps{Git: w, Cache: emptyCache{}, ClusterID: "c1", FQDN: "t01.omani.works", SyncWait: time.Second}, nil
+	})
+	commerceTestUntil(t, "the decision is acknowledged", func() bool { i := consumer(); return i.AckFloor.Stream == 1 && i.NumAckPending == 0 })
+	ev := bus.List("", nil, 0)
+	if len(ev) != 1 || ev[0].AuditType != "entitlement-decision-refused" || ev[0].Actor != "catalyst-api" || ev[0].Result != "error" ||
+		!strings.HasPrefix(ev[0].Detail, "decision event "+id+": ") || !strings.Contains(ev[0].Detail, "ghost") {
+		t.Fatalf("the audit bus holds %+v; want one entitlement-decision-refused event of %s about ghost", ev, id)
+	}
+	if n := len(w.Commits()); n != 0 {
+		t.Fatalf("%d commits; want none", n)
 	}
 }

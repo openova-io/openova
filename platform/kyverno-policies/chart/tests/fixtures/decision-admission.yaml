@@ -1,4 +1,4 @@
-# The creates of tests/decision-admission.sh: two admitted, three refused.
+# The creates of tests/decision-admission.sh: three admitted, eight refused. The two waivers admitted were written before the remediation request existed (CMP-085) and still validate.
 apiVersion: compliance.openova.io/v1alpha1
 kind: ComplianceDecision
 metadata: {name: cd-requested}
@@ -23,3 +23,33 @@ apiVersion: compliance.openova.io/v1alpha1
 kind: ComplianceDecision
 metadata: {name: cd-expired-at-request}
 spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: accepted-risk, text: A waiver that expires at the instant it is requested.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2026-11-20T09:00:00Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-remediation-requested}
+spec: {decision: remediate, organization: acme, target: {check: multi-replica-drainability, namespace: acme, kind: Deployment, name: web}, reason: {code: remediation, text: Set spec.replicas to two or more before the release.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", dueAt: "2026-12-01T23:59:59Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-remediation-no-due}
+spec: {decision: remediate, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: remediation, text: A request without a due date would never fall due.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-remediation-due-at-request}
+spec: {decision: remediate, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: remediation, text: A request due at the instant it is requested.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", dueAt: "2026-11-20T09:00:00Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-remediation-with-expiry}
+spec: {decision: remediate, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: remediation, text: A request that carries the end of a waiver.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2026-12-20T09:00:00Z", dueAt: "2026-12-01T23:59:59Z", approvals: []}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-remediation-approved}
+spec: {decision: remediate, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: remediation, text: A request that carries an approval of a waiver.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", dueAt: "2026-12-01T23:59:59Z", approvals: [{by: {email: omar@example.org, name: Omar Said}, at: "2026-11-20T10:12:00Z", verdict: approve}]}
+---
+apiVersion: compliance.openova.io/v1alpha1
+kind: ComplianceDecision
+metadata: {name: cd-waiver-with-due}
+spec: {decision: waive, organization: acme, target: {check: multi-replica-drainability, namespace: acme}, reason: {code: fix-scheduled, text: A waiver that carries the due date of a request.}, requestedBy: {email: jane@example.org, name: Jane Roe}, requestedAt: "2026-11-20T09:00:00Z", expiresAt: "2026-12-20T09:00:00Z", dueAt: "2026-12-01T23:59:59Z", approvals: []}

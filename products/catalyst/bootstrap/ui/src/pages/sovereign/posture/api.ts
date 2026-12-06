@@ -138,7 +138,14 @@ export interface Person {
   name: string
 }
 
-/** One row of route R8 (CMP-081): a decision, its state at the time of the read, derived by the model of the region it was read from (cluster). */
+/**
+ * One row of route R8 (CMP-081): a decision, its state at the time of the
+ * read, derived by the model of the region it was read from (cluster). A
+ * waiver (decision waive) is pending, rejected, active, expired or revoked;
+ * a remediation request (remediate, CMP-085) is open, overdue from dueAt on
+ * by the server's clock, or resolved: measured gone in that region, or by a
+ * person with a reason (revoked).
+ */
 export interface DecisionRow {
   name: string
   decision: string
@@ -150,6 +157,8 @@ export interface DecisionRow {
   requestedBy: Person
   requestedAt: string
   expiresAt: string | null
+  /** The instant a remediation request is due (UTC); null on a waiver, absent from an API before CMP-085. */
+  dueAt?: string | null
   approvals: Array<{ by: Person; at: string; verdict: string; note?: string }>
   revoked: { by: Person; at: string; note?: string } | null
   subjectsCovered: number

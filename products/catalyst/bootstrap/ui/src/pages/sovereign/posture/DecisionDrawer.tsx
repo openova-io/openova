@@ -10,6 +10,12 @@
  * decided in the meantime, the write failed) is a sentence in the dialog,
  * which keeps the note typed. A write changes the screen only when the
  * regions applied its commit and the compliance stream says so.
+ *
+ * A remediation request (CMP-085) shows the day it is due instead of an
+ * end, takes no verdict, and is resolved when its finding is measured gone
+ * or by hand: "Mark resolved", offered to its requester and to an approver,
+ * with a reason of 20 to 500 characters; the server's refusal is shown as it
+ * gave it.
  */
 import { useState } from 'react'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/shared/ui/dialog'
@@ -17,13 +23,16 @@ import type { DecisionRow } from './api'
 import { Drawer } from './kit/Drawer'
 import {
   actionsFor,
+  fixSentence,
   giveVerdict,
   meSentence,
   policyFor,
   revokeDecision,
   scopeText,
   stateLabel,
+  stateLine,
   stepsOf,
+  typeLabel,
   writeSentence,
   type Action,
   type Me,
@@ -31,14 +40,15 @@ import {
   type Written,
 } from './decisions'
 
-const ACTION_LABEL: Record<Action, string> = { approve: 'Approve', reject: 'Reject', withdraw: 'Withdraw', revoke: 'Revoke' }
+const ACTION_LABEL: Record<Action, string> = { approve: 'Approve', reject: 'Reject', withdraw: 'Withdraw', revoke: 'Revoke', resolve: 'Mark resolved' }
 const ACTION_TITLE: Record<Action, string> = {
   approve: 'Approve the waiver',
   reject: 'Reject the waiver',
   withdraw: 'Withdraw your request',
   revoke: 'Revoke the waiver',
+  resolve: 'Mark the fix resolved',
 }
-const ACTION_DONE: Record<Action, string> = { approve: 'Approved', reject: 'Rejected', withdraw: 'Withdrawn', revoke: 'Revoked' }
+const ACTION_DONE: Record<Action, string> = { approve: 'Approved', reject: 'Rejected', withdraw: 'Withdrawn', revoke: 'Revoked', resolve: 'Resolved' }
 
 export interface DecisionDrawerProps {
   sov: string
@@ -53,24 +63,27 @@ export function DecisionDrawer({ sov, d, me, model, onClose }: DecisionDrawerPro
   const steps = stepsOf(d)
   const approvals = d.approvals.filter((a) => a.verdict === 'approve').length
   const policy = policyFor(model, d.cluster)
+  const fix = d.decision === 'remediate'
   return (
     <Drawer title={`Decision ${d.name}`} onClose={onClose}>
       <dl data-testid="posture-decision" className="grid grid-cols-[8rem_1fr] gap-1 text-xs">
         <dt>Type</dt>
-        <dd>{d.decision === 'waive' ? 'Waiver' : d.decision}</dd>
+        <dd>{typeLabel(d)}</dd>
         <dt>Check</dt>
         <dd>{d.target.check}</dd>
         <dt>Scope</dt>
         <dd>{scopeText(d)}</dd>
         <dt>Reason</dt>
         <dd>{d.reason.code}: {d.reason.text}</dd>
-        <dt>Ends</dt>
-        <dd>{d.expiresAt ?? 'not given'}</dd>
+        <dt>{fix ? 'Due' : 'Ends'}</dt>
+        <dd data-testid="posture-decision-end">{fix ? `${d.dueAt ?? 'not given'} (UTC, by the clock of catalyst-api)` : (d.expiresAt ?? 'not given')}</dd>
         <dt>State</dt>
-        <dd data-testid="posture-decision-state">{stateLabel(d)}, read from region {d.cluster || 'not named'}</dd>
+        <dd data-testid="posture-decision-state">{stateLine(d)}</dd>
         <dt>Approvals</dt>
         <dd data-testid="posture-decision-approvals">
-          {policy === undefined
+          {fix
+            ? 'None apply: a remediation request takes no verdict.'
+            : policy === undefined
             ? `${approvals}; the number needed is being read.`
             : policy.policy
               ? `${approvals} of ${policy.policy.requiredApprovals} needed by the compliance model of region ${d.cluster}.`
@@ -104,11 +117,15 @@ function Actions({ d, me, onAct }: { d: DecisionRow; me: DecisionDrawerProps['me
   const note =
     requester && d.state === 'pending'
       ? 'You asked for this waiver: a second person gives its verdict.'
-      : actions.length === 0
-        ? d.state === 'pending' || d.state === 'active'
+      : actions.length > 0
+        ? ''
+        : d.state === 'pending' || d.state === 'active'
           ? 'You give no verdict on this waiver: a sovereign-admin of tier admin or owner who did not ask for it does.'
-          : `The decision is ${stateLabel(d)}: nothing more is done with it.`
-        : ''
+          : d.state === 'open' || d.state === 'overdue'
+            ? 'A remediation request is resolved by hand by its requester or by a sovereign-admin of tier admin or owner.'
+            : d.decision === 'remediate' && d.state === 'resolved' && !d.revoked
+              ? 'The fix is measured: the request opens again if the finding returns.'
+              : `The decision is ${stateLabel(d)}: nothing more is done with it.`
   return (
     <div className="mt-3 space-y-2">
       {note ? <p data-testid="posture-decision-me" className="text-xs">{note}</p> : null}
@@ -123,7 +140,11 @@ function Actions({ d, me, onAct }: { d: DecisionRow; me: DecisionDrawerProps['me
   )
 }
 
-/** The dialog of one action: an optional note of at most 500 characters, then the write; a failure keeps the note. */
+/**
+ * The dialog of one action: an optional note of at most 500 characters, then
+ * the write; a failure keeps the note. Marking a remediation request resolved
+ * needs the note, its reason, of 20 to 500 characters.
+ */
 function VerdictDialog({ sov, d, action, onClose }: { sov: string; d: DecisionRow; action: Action; onClose: () => void }) {
   const [note, setNote] = useState('')
   const [sentence, setSentence] = useState('')
@@ -133,12 +154,14 @@ function VerdictDialog({ sov, d, action, onClose }: { sov: string; d: DecisionRo
     if (busy) return
     const n = [...note].length
     if (n > 500) return setSentence(`The note has at most 500 characters; it has ${n}. Nothing was sent.`)
+    const reason = [...note.trim()].length
+    if (action === 'resolve' && reason < 20) return setSentence(`The reason has 20 characters or more; it has ${reason}. Nothing was sent.`)
     setBusy(true)
     setSentence('')
     try {
       setDone(action === 'approve' || action === 'reject' ? await giveVerdict(sov, d.name, action, note) : await revokeDecision(sov, d.name, note))
     } catch (e) {
-      setSentence(writeSentence(e))
+      setSentence(action === 'resolve' ? fixSentence(e) : writeSentence(e))
     } finally {
       setBusy(false)
     }
@@ -166,7 +189,7 @@ function VerdictDialog({ sov, d, action, onClose }: { sov: string; d: DecisionRo
         ) : (
           <div className="space-y-3 text-sm">
             <label className="block">
-              <span className="block text-xs text-[var(--color-text-dim)]">Note (optional, at most 500 characters)</span>
+              <span className="block text-xs text-[var(--color-text-dim)]">{action === 'resolve' ? 'Reason the fix is resolved (20 to 500 characters)' : 'Note (optional, at most 500 characters)'}</span>
               <textarea data-testid="posture-verdict-note" value={note} rows={3} onChange={(e) => setNote(e.target.value)} className="w-full rounded border border-[var(--color-border)] bg-[var(--color-bg)] p-1" />
             </label>
             {sentence ? <p data-testid="posture-verdict-result" className="text-xs">{sentence}</p> : null}

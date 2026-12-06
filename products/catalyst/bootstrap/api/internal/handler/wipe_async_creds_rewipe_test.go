@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -43,8 +44,26 @@ import (
 // cleanup — to finish. Pre-#5193 the entire sequence ran inline inside
 // the HTTP handler, so this assertion would have required the (real,
 // network-bound) purge to complete before any response came back.
+//
+// The proof is the ORDER, not a clock: the purge is held at its PDM
+// release step (after tofu destroy and the orphan sweep) until the test
+// has its 202, so the purge cannot have finished when the response
+// comes. A wall-clock ceiling of 500ms measured the synchronous part of
+// WipeDeployment instead, which under -race on a loaded host took up to
+// ~950ms with the purge correctly detached.
 func TestWipeDeployment_RespondsBeforePurgeCompletes(t *testing.T) {
-	h := NewWithPDM(silentLogger(), &fakePDM{})
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	var releaseOnce sync.Once
+	letPurgeFinish := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(letPurgeFinish)
+	h := NewWithPDM(silentLogger(), &fakePDM{release: func(context.Context, string, string) error {
+		select {
+		case held <- struct{}{}:
+		default:
+		}
+		<-release
+		return nil
+	}})
 
 	dep := &Deployment{
 		ID:        "dep-async-kickoff",
@@ -58,20 +77,20 @@ func TestWipeDeployment_RespondsBeforePurgeCompletes(t *testing.T) {
 	}
 	h.deployments.Store(dep.ID, dep)
 
-	start := time.Now()
-	w := callWipeDeployment(h, dep.ID, "", hetznerWipeBody)
-	elapsed := time.Since(start)
+	// The response must come while the purge is held. An inline purge
+	// would never answer: it waits at the PDM release for this test. 30s
+	// is only an upper limit; the 202 comes in milliseconds.
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- callWipeDeployment(h, dep.ID, "", hetznerWipeBody) }()
+	var w *httptest.ResponseRecorder
+	select {
+	case w = <-answered:
+	case <-time.After(30 * time.Second):
+		t.Fatalf("no response within 30s while the purge is held at its PDM release step — the 202 waits for the purge (it must run in a detached goroutine, not inline)")
+	}
 
 	if w.Code != http.StatusAccepted {
 		t.Fatalf("status=%d, want 202 — body=%s", w.Code, w.Body.String())
-	}
-	// The real purge (network-bound tofu/hetzner calls) takes several
-	// seconds in this test environment (see
-	// TestWipeDeployment_NoS3CredsAnywhereSurfacesError, ~4.5s). A
-	// synchronous implementation would make this response equally
-	// slow; the async one must return near-instantly.
-	if elapsed > 500*time.Millisecond {
-		t.Errorf("WipeDeployment took %v to respond — expected a near-instant 202 (the purge must run in a detached goroutine, not inline)", elapsed)
 	}
 
 	dep.mu.Lock()
@@ -84,6 +103,22 @@ func TestWipeDeployment_RespondsBeforePurgeCompletes(t *testing.T) {
 	if status != "wiping" {
 		t.Errorf("dep.Status=%q immediately after the 202 response, want wiping", status)
 	}
+
+	// The purge runs on after the 202 — past tofu destroy and the orphan
+	// sweep to its PDM release, where it is still held — and has not
+	// finished. 60s ceiling: the same bound as waitForWipeDone (#5255).
+	select {
+	case <-held:
+	case <-time.After(60 * time.Second):
+		t.Fatalf("the purge did not reach its PDM release step within 60s of the 202")
+	}
+	dep.mu.Lock()
+	inFlight, report := dep.wipeInFlight, dep.lastWipeReport
+	dep.mu.Unlock()
+	if !inFlight || report != nil {
+		t.Errorf("held at its PDM release, the purge shows wipeInFlight=%t lastWipeReport=%v — want still in flight with no report", inFlight, report)
+	}
+	letPurgeFinish()
 
 	// Drain the goroutine before returning so it can't leak into a
 	// later test in this same process. 60s ceiling (#5255): a loaded
