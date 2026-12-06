@@ -1,6 +1,8 @@
 /**
  * PostureLayout — the posture hub of the sovereign-admin console (CMP-052),
  * routes /posture (Overview), /posture/readiness (Readiness),
+ * /posture/security/vulnerabilities, /hardening and /network-secrets (Security ›
+ * Vulnerabilities, Hardening, Network and secrets, CMP-093),
  * /posture/security/runtime (Security › Runtime, CMP-101), /posture/decisions
  * (Decisions, CMP-082), /posture/clusters (Clusters, CMP-150) and /posture/policies
  * (Policies, CMP-072).
@@ -25,6 +27,9 @@ import { ClustersTab, PRODUCER_TITLES } from './ClustersTab'
 import { DecisionsTab } from './DecisionsTab'
 import { PoliciesTab } from './PoliciesTab'
 import { RuntimeView } from './security/RuntimeView'
+import { VulnerabilitiesView } from './security/VulnerabilitiesView'
+import { HardeningView } from './security/HardeningView'
+import { NetworkSecretsView } from './security/NetworkSecretsView'
 import { WorkloadPanel } from './WorkloadPanel'
 
 /** What a screen of the hub reads and how it changes the address. */
@@ -40,7 +45,10 @@ export interface Hub {
 const QUESTIONS = {
   overview: 'How ready and how secure is this scope, and where is the biggest gap?',
   readiness: 'Which control fails most, and where?',
+  vulnerabilities: 'Which fix removes the most risk, and what is late?',
   runtime: 'What happened inside containers?',
+  hardening: 'Can a compromised container escape, and are guardrails on?',
+  'network-secrets': 'Is traffic limited, and are secrets kept out of images and manifests?',
   decisions: 'What have I asked for, and what waits for me?',
   clusters: 'Is every region equipped and reporting?',
   policies: 'Which guardrails are on, and what would enforcing one break?',
@@ -51,7 +59,10 @@ const QUESTIONS = {
 const PATHS: Record<PostureTab, string> = {
   overview: '/posture',
   readiness: '/posture/readiness',
+  vulnerabilities: '/posture/security/vulnerabilities',
   runtime: '/posture/security/runtime',
+  hardening: '/posture/security/hardening',
+  'network-secrets': '/posture/security/network-secrets',
   decisions: '/posture/decisions',
   clusters: '/posture/clusters',
   policies: '/posture/policies',
@@ -60,7 +71,10 @@ const PATHS: Record<PostureTab, string> = {
 const TABS: Array<[PostureTab, string]> = [
   ['overview', 'Overview'],
   ['readiness', 'Readiness'],
+  ['vulnerabilities', 'Security › Vulnerabilities'],
   ['runtime', 'Security › Runtime'],
+  ['hardening', 'Security › Hardening'],
+  ['network-secrets', 'Security › Network and secrets'],
   ['decisions', 'Decisions'],
   ['clusters', 'Clusters'],
   ['policies', 'Policies'],
@@ -114,7 +128,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }

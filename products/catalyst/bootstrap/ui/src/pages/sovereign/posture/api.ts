@@ -209,7 +209,7 @@ export async function getJSON<T>(url: string): Promise<T> {
 
 export const base = (sov: string) => `${API_BASE}/v1/sovereigns/${encodeURIComponent(sov)}/compliance`
 
-function url(sov: string, path: string, scope: ComplianceScopeRef, region: string, extra: Record<string, string | number> = {}): string {
+export function url(sov: string, path: string, scope: ComplianceScopeRef, region: string, extra: Record<string, string | number> = {}): string {
   const p = new URLSearchParams()
   if (scope.scope !== 'sovereign') {
     p.set('scope', scope.scope)
@@ -229,9 +229,9 @@ export function workloadId(s: SubjectRef): string {
 export const SOVEREIGN: ComplianceScopeRef = { scope: 'sovereign', id: '' }
 
 /** A scope that is not known yet (a namespace before its cluster) disables the query. */
-type Scope = ComplianceScopeRef | null
+export type Scope = ComplianceScopeRef | null
 
-function useRoute<T>(sov: string, key: readonly unknown[], scope: Scope, fn: () => Promise<T>, comp: boolean | ComplianceScopeRef | null, windowMs?: number) {
+export function useRoute<T>(sov: string, key: readonly unknown[], scope: Scope, fn: () => Promise<T>, comp: boolean | ComplianceScopeRef | null, windowMs?: number) {
   return useLiveQuery<T>({
     queryKey: ['posture', sov, ...key, scope?.scope ?? '', scope?.id ?? ''],
     queryFn: fn,

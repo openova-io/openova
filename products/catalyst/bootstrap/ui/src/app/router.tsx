@@ -1707,6 +1707,23 @@ const consolePostureRuntimeRoute = createRoute({
   path: '/posture/security/runtime',
   component: () => <PostureLayout tab="runtime" />,
 })
+// CMP-093 — Security › Vulnerabilities, Hardening and Network and secrets,
+// pushed by the compliance stream.
+const consolePostureVulnerabilitiesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/vulnerabilities',
+  component: () => <PostureLayout tab="vulnerabilities" />,
+})
+const consolePostureHardeningRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/hardening',
+  component: () => <PostureLayout tab="hardening" />,
+})
+const consolePostureNetworkSecretsRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/security/network-secrets',
+  component: () => <PostureLayout tab="network-secrets" />,
+})
 // CMP-082 — Decisions (S10): what I asked for and what waits for my verdict,
 // pushed by the compliance stream; the waiver request is a dialog of the
 // workload view and of Readiness.
@@ -2412,6 +2429,9 @@ const routeTree = rootRoute.addChildren([
     consolePostureRoute,
     consolePostureReadinessRoute,
     consolePostureRuntimeRoute,
+    consolePostureVulnerabilitiesRoute,
+    consolePostureHardeningRoute,
+    consolePostureNetworkSecretsRoute,
     consolePostureDecisionsRoute,
     consolePostureClustersRoute,
     consolePosturePoliciesRoute,
