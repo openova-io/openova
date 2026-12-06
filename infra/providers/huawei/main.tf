@@ -11,8 +11,9 @@
 #     region me-east-215; fake-regions overlay via VPC isolation).
 #   - 1 security group per VPC. Ingress: TCP 443/80/8443/8080 (Gateway)
 #     + ICMP from any source; TCP 6443 (k3s apiserver) only from
-#     var.admin_cidrs, var.provisioner_cidrs and the Sovereign's own
-#     addresses and node/pod ranges; the ClusterMesh
+#     var.admin_cidrs and the Sovereign's own addresses and node/pod
+#     ranges (the provisioner's ranges, var.provisioner_cidrs, are opened
+#     by the bootstrap unit day2/provisioner-access); the ClusterMesh
 #     dial port (TCP 12379) only from the Sovereign's own public addresses
 #     and node/pod ranges; Cilium WireGuard (UDP 51871) and health
 #     (TCP 4240) only from the node/pod ranges. No rule for 2379, 51820,
@@ -246,10 +247,13 @@ locals {
   )
 
   # NET-011 — the ranges besides sovereign_public_sources that reach the
-  # Kubernetes API port 6443: the sovereign-admin ranges, the provisioner's
-  # egress ranges and every region's node subnet and pod range. A range named
-  # in more than one list gets one rule. All are known at plan time.
-  api_access_cidrs = distinct(concat(var.admin_cidrs, var.provisioner_cidrs, local.mesh_ingress_cidrs))
+  # Kubernetes API port 6443: the sovereign-admin ranges and every region's
+  # node subnet and pod range. A range named in more than one list gets one
+  # rule. All are known at plan time. The provisioner's egress ranges
+  # (var.provisioner_cidrs) are not here: the bootstrap unit
+  # day2/provisioner-access opens them (CLD-176), with its own state, so the
+  # hand-over can empty them without touching this module.
+  api_access_cidrs = distinct(concat(var.admin_cidrs, local.mesh_ingress_cidrs))
 
   # Effective per-region SKU — operator-supplied wins; module defaults
   # back-fill empty entries (s7n.large.4 / m7n.xlarge.8).
@@ -458,9 +462,10 @@ resource "huaweicloud_vpc_subnet" "region" {
 # Default-deny ingress with explicit allow rules for:
 #   - TCP 443  — Cilium Gateway (HTTPS) from 0/0
 #   - TCP 80   — Cilium Gateway (HTTP, ACME HTTP-01 + .well-known) from 0/0
-#   - TCP 6443 — k3s apiserver, only from var.admin_cidrs,
-#                var.provisioner_cidrs, the Sovereign's own public addresses
-#                and every region's node subnet and pod range (NET-011)
+#   - TCP 6443 — k3s apiserver, only from var.admin_cidrs, the Sovereign's
+#                own public addresses and every region's node subnet and pod
+#                range (NET-011); the provisioner's ranges are opened by the
+#                bootstrap unit day2/provisioner-access (CLD-176)
 #   - TCP 12379 — Cilium clustermesh-proxy host-socket dial (#4784) — a
 #                hostNetwork socket BELOW the NodePort range that
 #                TCP-passthroughs to the clustermesh-apiserver etcd, dodging
@@ -573,9 +578,10 @@ resource "huaweicloud_networking_secgroup_rule" "ingress_dns_tcp" {
 
 # NET-011 — the Kubernetes API port. Sources: the Sovereign's own public
 # addresses (local.sovereign_public_sources) and local.api_access_cidrs
-# (var.admin_cidrs, var.provisioner_cidrs, every region's node subnet and
-# pod range) — never 0.0.0.0/0. One rule per target region and per source;
-# static keys.
+# (var.admin_cidrs, every region's node subnet and pod range) — never
+# 0.0.0.0/0. One rule per target region and per source; static keys. The
+# provisioner's ranges get their rules from the bootstrap unit
+# day2/provisioner-access (CLD-176).
 resource "huaweicloud_networking_secgroup_rule" "ingress_6443" {
   for_each = merge(
     {
