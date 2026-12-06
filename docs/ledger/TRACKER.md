@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T13:45:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T14:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-06T13:45 | [#9853](https://github.com/openova-io/openova/pull/9853) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:30 | [#9852](https://github.com/openova-io/openova/pull/9852) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
+| 2026-12-06T13:56 | [#9848](https://github.com/openova-io/openova/pull/9848) | #9827 | fix(suite): the register test changes its own entry wherever |
 | 2026-12-06T12:44 | [#9846](https://github.com/openova-io/openova/pull/9846) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T06:56 | [#9811](https://github.com/openova-io/openova/pull/9811) | #9810 | refactor(chargeback): the spend limits and budgets are evalu |
 | 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
-| 2026-12-06T05:37 | [#9806](https://github.com/openova-io/openova/pull/9806) | #9803 | feat(providers): command provider-identity mints, rotates, r |
 
 ---
 
