@@ -246,7 +246,7 @@ func (m mappers) watches() []watched {
 	return []watched{
 		{helmReleaseGVK, m.helmRelease, helmReleaseAnswerChanged()},
 		{environmentGVK, m.environment, predicate.GenerationChangedPredicate{}},
-		{organizationGVK, m.organization, predicate.GenerationChangedPredicate{}},
+		{organizationGVK, m.organization, organizationChanged()},
 		{blueprintGVK, m.blueprint, predicate.GenerationChangedPredicate{}},
 	}
 }
@@ -344,6 +344,28 @@ func helmReleaseAnswerChanged() predicate.Predicate {
 			return helmReleaseAnswer(e.ObjectOld) != helmReleaseAnswer(e.ObjectNew)
 		},
 	}
+}
+
+// organizationChanged lets an Organization update through when its spec
+// changed (its generation) or when the realm it reports changed
+// (status.perOrgRealm, read by orgRealmStatus as the pass reads it): the
+// Applications of the Organization follow its realm without a timer. Creates
+// and deletes always pass.
+func organizationChanged() predicate.Predicate {
+	return predicate.Funcs{
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			return organizationAnswer(e.ObjectOld) != organizationAnswer(e.ObjectNew)
+		},
+	}
+}
+
+func organizationAnswer(o client.Object) string {
+	u, ok := o.(*unstructured.Unstructured)
+	if !ok {
+		return ""
+	}
+	state, realm, readable := orgRealmStatus(u)
+	return fmt.Sprintf("%d\x00%s\x00%s\x00%t", u.GetGeneration(), state, realm, readable)
 }
 
 func helmReleaseAnswer(o client.Object) string {

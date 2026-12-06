@@ -688,6 +688,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// for non-WordPress Blueprints and for values the operator set explicitly.
 	spec.Parameters = injectOrgDerivedParameters(spec.BlueprintName, org, spec.Parameters)
 
+	// The identity values of every render path of this pass, and the
+	// condition that names them or says why there are none.
+	identity, identityCond := r.resolveOrgIdentity(org)
+
 	// 3. Resolve Blueprint (try v1, fallback v1alpha1).
 	bp, err := r.fetchBlueprint(ctx, spec.BlueprintName)
 	if err != nil {
@@ -976,7 +980,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 
 			hrs, ferr := topo.FanoutHRs(topo.FanoutInputs{
 				Endpoints:     r.resolveAppEndpoints(app, bp, org, envSpec.OrganizationRef),
-				Identity:      r.resolveOrgIdentity(org),
+				Identity:      identity,
 				AppName:       app.GetName(),
 				Existing:      recordedReleaseNames(app),
 				AppNamespace:  app.GetNamespace(),
@@ -1012,7 +1016,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				// oidcGate, …) merged OVER the Blueprint manifests.values,
 				// mirroring the non-fanout path so the fan-out HR is
 				// parameter-complete and the SSO gate renders.
-				Values: mergeMaps(fanoutManifestsValues, spec.Parameters),
+				Values: withoutIdentityValues(mergeMaps(fanoutManifestsValues, spec.Parameters)),
 			})
 			if ferr != nil {
 				// Render-error path — surface as Degraded so the
@@ -1188,7 +1192,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		// placement.Resolve puts the primary first (active-active: every
 		// region is active; the first is named primary).
 		primary := planRegionIDs[0]
-		merged := topo.WithTopologyContract(mergeMaps(bpManifestsValues, spec.Parameters), topo.TopologyContract{
+		merged := topo.WithTopologyContract(withoutIdentityValues(mergeMaps(bpManifestsValues, spec.Parameters)), topo.TopologyContract{
 			Mode:         plan.Mode,
 			Self:         self,
 			Primary:      primary,
@@ -1196,7 +1200,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			AppName:      app.GetName(),
 			AppNamespace: app.GetNamespace(),
 			Endpoints:    appEndpoints,
-			Identity:     r.resolveOrgIdentity(org),
+			Identity:     identity,
 		})
 		out, err := render.Render(render.Inputs{
 			AppName: app.GetName(),
@@ -1475,6 +1479,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		PrimaryRegion: plan.PrimaryRegion,
 		Regions:       regionStatuses,
 		Serving:       &serving.aggregate,
+		Identity:      &identityCond,
 		GiteaRepo:     giteaRepo,
 		Installed: map[string]interface{}{
 			"name":    spec.BlueprintName,
@@ -2377,6 +2382,11 @@ type statusUpdate struct {
 	// leaves any prior Serving condition untouched.
 	Serving *condValue
 
+	// Identity — the ConditionOrgIdentity of a pass that rendered: which
+	// identity values the region files carry, or why none. Nil leaves any
+	// prior one untouched.
+	Identity *condValue
+
 	// ContinuumRef — #4416. The `<namespace>/<name>` of the per-app
 	// Continuum DR contract this Application minted (e.g.
 	// `catalyst/dr-spine-gitea`). Surfaced via `status.continuumRef` — the
@@ -2489,7 +2499,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 					continue
 				}
 				t, _ := cm["type"].(string)
-				if t == "Ready" || (t == ConditionServing && su.Serving != nil) {
+				if t == "Ready" || (t == ConditionServing && su.Serving != nil) || (t == ConditionOrgIdentity && su.Identity != nil) {
 					continue
 				}
 				conditions = append(conditions, c)
@@ -2502,12 +2512,18 @@ func (r *Reconciler) updateStatus(ctx context.Context, app *unstructured.Unstruc
 			"message":            su.Message,
 			"lastTransitionTime": now,
 		})
-		if su.Serving != nil {
+		for _, c := range []struct {
+			typ string
+			v   *condValue
+		}{{ConditionServing, su.Serving}, {ConditionOrgIdentity, su.Identity}} {
+			if c.v == nil {
+				continue
+			}
 			conditions = append(conditions, map[string]interface{}{
-				"type":               ConditionServing,
-				"status":             su.Serving.Status,
-				"reason":             su.Serving.Reason,
-				"message":            su.Serving.Message,
+				"type":               c.typ,
+				"status":             c.v.Status,
+				"reason":             c.v.Reason,
+				"message":            c.v.Message,
 				"lastTransitionTime": now,
 			})
 		}
@@ -3624,29 +3640,118 @@ func ifEmpty(s, def string) string {
 // availability without an extra import in test files).
 var _ = types.NamespacedName{}
 
-// resolveAppEndpoints resolves the Blueprint's public endpoints for app with
-// core/controllers/pkg/endpoints — the SAME resolver catalyst-api reports
-// from — so the chart routes exactly the host the console shows (ADR-0015
-// D2/D7). Every render path (fan-out and per-region) uses it.
-// resolveOrgIdentity — the realm the Organization's users sign in with, when
-// the platform knows it. The Sovereign's own (internal) Organization signs in
-// with the Sovereign realm, `sovereign` at auth.<sovereign-fqdn> — the realm the
-// console owner lives in and every platform SSO client is registered in. A
-// tenant Organization's realm is not resolvable here yet, so nothing is
-// rendered and the chart keeps its own defaults (Refs #7067).
-func (r *Reconciler) resolveOrgIdentity(org *unstructured.Unstructured) *topo.Identity {
-	if org == nil || r.Cfg.SovereignFQDN == "" {
-		return nil
+// ConditionOrgIdentity is the Application condition that names the identity
+// values the controller passed under openova.identity, or says why it passed
+// none.
+const ConditionOrgIdentity = "IdentityValues"
+
+// The reasons of ConditionOrgIdentity.
+const (
+	ReasonIdentitySovereignRealm    = "SovereignRealm"
+	ReasonIdentityOrganizationRealm = "OrganizationRealm"
+	ReasonIdentityNoSovereignFQDN   = "NoSovereignFQDN"
+	ReasonIdentityRealmNotReported  = "RealmNotReported"
+	ReasonIdentityRealmDisabled     = "RealmDisabled"
+	ReasonIdentityRealmFailed       = "RealmFailed"
+	ReasonIdentityRealmMalformed    = "RealmMalformed"
+)
+
+// resolveOrgIdentity returns the identity values every Application of org
+// gets under openova.identity, and the condition that says so. Each value has
+// one source:
+//   - the issuer host: auth.<SOVEREIGN_FQDN>, Keycloak's frontend host, the
+//     same in every region, so every region's file carries the same values;
+//   - the Sovereign's own Organizations (spec.kind internal): the Sovereign
+//     realm and its broker hint, constants of this file (#7067);
+//   - every other Organization: the realm its organization-controller reports
+//     in status.perOrgRealm, used only with state Ready and a realm name equal
+//     to the Organization's own name; no broker hint.
+//
+// Anything else passes no value and the condition says why: never a default,
+// never the Sovereign realm for another Organization's Application, never a
+// realm named for another Organization. No value is a secret.
+func (r *Reconciler) resolveOrgIdentity(org *unstructured.Unstructured) (*topo.Identity, condValue) {
+	name := org.GetName()
+	none := func(reason, format string, args ...interface{}) (*topo.Identity, condValue) {
+		return nil, condValue{Status: "False", Reason: reason, Message: "no identity values are passed: " + fmt.Sprintf(format, args...)}
 	}
+	if r.Cfg.SovereignFQDN == "" {
+		return none(ReasonIdentityNoSovereignFQDN, "the application-controller runs without SOVEREIGN_FQDN, so it cannot name the issuer of any realm")
+	}
+	issuer := func(realm string) string { return "https://auth." + r.Cfg.SovereignFQDN + "/realms/" + realm }
 	kind, _, _ := unstructured.NestedString(org.Object, "spec", "kind")
-	if !strings.EqualFold(strings.TrimSpace(kind), "internal") {
-		return nil
+	if strings.EqualFold(strings.TrimSpace(kind), "internal") {
+		return &topo.Identity{Realm: SovereignRealm, IssuerURL: issuer(SovereignRealm), IDPHint: SovereignRealmIDPHint},
+			condValue{Status: "True", Reason: ReasonIdentitySovereignRealm, Message: fmt.Sprintf(
+				"the Organization %s is the Sovereign's own (spec.kind internal): openova.identity names the Sovereign realm %s, issuer %s",
+				name, SovereignRealm, issuer(SovereignRealm))}
 	}
-	return &topo.Identity{
-		Realm:     SovereignRealm,
-		IssuerURL: "https://auth." + r.Cfg.SovereignFQDN + "/realms/" + SovereignRealm,
-		IDPHint:   SovereignRealmIDPHint,
+	state, realm, ok := orgRealmStatus(org)
+	switch {
+	case !ok:
+		return none(ReasonIdentityRealmMalformed, "the Organization %s reports a status.perOrgRealm that is not an object of strings", name)
+	case state == "":
+		return none(ReasonIdentityRealmNotReported, "the Organization %s reports no realm yet (status.perOrgRealm.state is empty); the Application follows when it does", name)
+	case state == "Disabled":
+		return none(ReasonIdentityRealmDisabled, "the Organization %s has no realm of its own, because per-Organization realms are off in the organization-controller (status.perOrgRealm.state Disabled)", name)
+	case state == "Failed":
+		return none(ReasonIdentityRealmFailed, "the realm of the Organization %s failed (status.perOrgRealm.state Failed; its condition PerOrgRealmProvisioned says why)", name)
+	case state != "Ready":
+		return none(ReasonIdentityRealmMalformed, "the Organization %s reports a status.perOrgRealm.state that is none of Ready, Failed and Disabled", name)
+	case realm != name:
+		return none(ReasonIdentityRealmMalformed, "the Organization %s reports state Ready with a realm name that is not its own (status.perOrgRealm.realmName must be %s)", name, name)
 	}
+	return &topo.Identity{Realm: realm, IssuerURL: issuer(realm)},
+		condValue{Status: "True", Reason: ReasonIdentityOrganizationRealm, Message: fmt.Sprintf(
+			"openova.identity names the realm %s of the Organization %s, issuer %s", realm, name, issuer(realm))}
+}
+
+// orgRealmStatus reads the realm an Organization reports, written by the
+// organization-controller (per_org_realm.go): status.perOrgRealm.state and
+// .realmName. ok is false when either is there and is not a string, or when
+// perOrgRealm is not an object. The Organization watch reads the same two
+// fields (organizationChanged), so a change of either starts a pass.
+func orgRealmStatus(org *unstructured.Unstructured) (state, realm string, ok bool) {
+	raw, found, err := unstructured.NestedFieldNoCopy(org.Object, "status", "perOrgRealm")
+	if err != nil {
+		return "", "", false
+	}
+	if !found {
+		return "", "", true
+	}
+	m, isMap := raw.(map[string]interface{})
+	if !isMap {
+		return "", "", false
+	}
+	state, _, errState := unstructured.NestedString(m, "state")
+	realm, _, errRealm := unstructured.NestedString(m, "realmName")
+	return state, realm, errState == nil && errRealm == nil
+}
+
+// withoutIdentityValues returns values without openova.identity: the
+// controller is the one writer of that key (resolveOrgIdentity), so a value a
+// Blueprint or an Application's parameters carry never reaches a chart. The
+// input is never changed.
+func withoutIdentityValues(values map[string]interface{}) map[string]interface{} {
+	ns, ok := values[topo.TopologyValuesKey].(map[string]interface{})
+	if !ok {
+		return values
+	}
+	if _, has := ns["identity"]; !has {
+		return values
+	}
+	out := make(map[string]interface{}, len(values))
+	for k, v := range values {
+		out[k] = v
+	}
+	clean := make(map[string]interface{}, len(ns))
+	for k, v := range ns {
+		if k != "identity" {
+			clean[k] = v
+		}
+	}
+	out[topo.TopologyValuesKey] = clean
+	return out
 }
 
 // SovereignRealm is the Keycloak realm of the Sovereign itself.
@@ -3656,6 +3761,10 @@ const SovereignRealm = "sovereign"
 // (the alias bp-guacamole and bp-powerdns-admin already hint with).
 const SovereignRealmIDPHint = "catalyst-pin"
 
+// resolveAppEndpoints resolves the Blueprint's public endpoints for app with
+// core/controllers/pkg/endpoints — the SAME resolver catalyst-api reports
+// from — so the chart routes exactly the host the console shows (ADR-0015
+// D2/D7). Every render path (fan-out and per-region) uses it.
 func (r *Reconciler) resolveAppEndpoints(app, bp, org *unstructured.Unstructured, orgRef string) []endpoints.Endpoint {
 	orgSlug := orgRef
 	if org != nil {
