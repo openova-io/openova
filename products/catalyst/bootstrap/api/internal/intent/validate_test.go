@@ -30,7 +30,9 @@ func definitionFiles(t *testing.T, root fs.FS) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	files = append(files, "products/continuum/chart/crds/continuum.yaml", "platform/crossplane-claims/chart/templates/crds/useraccess.yaml")
+	files = append(files, "products/continuum/chart/crds/continuum.yaml", "platform/crossplane-claims/chart/templates/crds/useraccess.yaml",
+		// ACC-121: the routes of internal/accessintent write targets and grants.
+		"platform/guacamole/chart/crds/accesstarget.yaml", "platform/guacamole/chart/crds/accessgrant.yaml")
 	sort.Strings(files)
 	return files
 }

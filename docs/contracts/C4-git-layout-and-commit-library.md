@@ -225,7 +225,7 @@ clusters/<sovereign-fqdn>/
 │   ├── intent-root.yaml                  placeholder ConfigMap, never deleted (CTL-120)
 │   ├── organizations/<slug>.yaml         one Organization (orgs.openova.io/v1, cluster-scoped)   (CTL-180)
 │   ├── access/<name>.yaml                one UserAccess (access.openova.io/v1alpha1)              (CTL-210)
-│   ├── access/<plural>/<name>.yaml       reserved: the access module's own kinds
+│   ├── access/<plural>/<namespace>/<name>.yaml  one AccessTarget or AccessGrant (accesstargets, accessgrants)  (ACC-121)
 │   ├── environments/<name>.yaml          one Environment (catalyst.openova.io/v1, cluster-scoped)    (CTL-182)
 │   ├── settings/platform-values.yaml     ConfigMap catalyst-platform-settings, namespace flux-system  (CTL-220)
 │   ├── settings/console-sidebar.yaml     the ConfigMap the sidebar route writes today                  (CTL-222)
