@@ -12455,7 +12455,7 @@ packages:
   dropped: false
   delivers: Step 03 of the cutover chart offers its named settled-roll override only for a terminal platform HelmRelease that no Flux Kustomization applies, and for one that a Kustomization applies (label kustomize.toolkit.fluxcd.io/name) names the release with its Kustomization and the three remedies that work, while the validation and the record of the override stay as they are and no API route is added.
 - id: SOV-240
-  title: The upstream-flip step; step 3 takes closure-copy as its body; steps 5, 6, 7, 9 and 10 deleted
+  title: The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted
   area: SOV
   epic: SOV-200
   type: refactor
@@ -12467,17 +12467,10 @@ packages:
   touches:
   - core/cmd/sovereign-ops/internal/flip/**
   - platform/self-sovereign-cutover/chart/templates/05-upstream-flip-job.yaml
-  - platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
-  - platform/self-sovereign-cutover/chart/templates/03a-offline-mirror-resolver.yaml
-  - platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml
-  - platform/self-sovereign-cutover/chart/templates/03c-catalog-chart-set.yaml
-  - platform/self-sovereign-cutover/chart/templates/secondary-harbor-prewarm-script-configmap.yaml
   - platform/self-sovereign-cutover/chart/tests/**
   - platform/self-sovereign-cutover/chart/files/release/release-run.sh
   - products/catalyst/bootstrap/api/internal/lifecycle/**
-  - scripts/cutover-copy-functions.sh
   - scripts/values-image-pins.sh
-  - tests/hermetic/provider-package-copy/**
   - clusters/_template/infrastructure/providers/base/provider-opentofu.yaml
   - clusters/_template/infrastructure/providers/hetzner/provider-hcloud.yaml
   - platform/self-sovereign-cutover/chart/templates/rbac.yaml
@@ -12493,8 +12486,8 @@ packages:
   adr: null
   due: null
   budget:
-    files: 100
-    lines: 9000
+    files: 110
+    lines: 6000
   repeatable: false
   ticket_rev: 0
   dropped: false
@@ -12612,17 +12605,31 @@ packages:
   dropped: false
   delivers: Node file rendered from the variables, local-only after the flip; Dragonfly upstream local from first boot
 - id: SOV-260
-  title: Steps 1, 2 and 8 deleted; the sequencer loses the code of all eight
+  title: Step 3 takes closure-copy as its body; steps 1, 2 and 8 deleted; the sequencer loses the code of all eight
   area: SOV
   epic: SOV-200
   type: delete
   wave: W1b
-  size: S
+  size: M
   lane: CONTROL
-  depends_on: [SOV-160, SOV-240]
-  after: [FND-011, FND-095, FND-203, CLD-143, SOV-020, SOV-137, SOV-231, SOV-241, SOV-242, SOV-343, NET-040, NET-080, SVC-040, SVC-041, CTL-346, CTL-801]
+  depends_on: [SOV-160, SOV-230, SOV-240]
+  after: [FND-011, FND-095, FND-203, CLD-143, CLD-173, SOV-020, SOV-137, SOV-175, SOV-231, SOV-241, SOV-242, SOV-340, SOV-343, SOV-344, SOV-521, SOV-522, SOV-523, SOV-760, NET-040, NET-080, SVC-040, SVC-041, CTL-346, CTL-347, CTL-801]
   touches:
   - platform/self-sovereign-cutover/chart/values.yaml
+  - platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/03a-offline-mirror-resolver.yaml
+  - platform/self-sovereign-cutover/chart/templates/03b-bootstrap-kit-pins.yaml
+  - platform/self-sovereign-cutover/chart/templates/03c-catalog-chart-set.yaml
+  - platform/self-sovereign-cutover/chart/templates/secondary-harbor-prewarm-script-configmap.yaml
+  - platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml
+  - platform/self-sovereign-cutover/chart/templates/12-daytwo-harbor-pin-reconciler.yaml
+  - platform/self-sovereign-cutover/chart/tests/**
+  - platform/self-sovereign-cutover/chart/files/release/**
+  - products/catalyst/bootstrap/api/internal/lifecycle/**
+  - scripts/cutover-copy-functions.sh
+  - scripts/values-image-pins.sh
+  - tests/hermetic/provider-package-copy/**
+  - tests/hermetic/handover/**
   - products/catalyst/bootstrap/api/internal/handler/cutover*.go
   - scripts/check-cutover-version-floor.py
   - products/catalyst/bootstrap/api/internal/handler/cutover_chart_floor.go
@@ -12636,11 +12643,13 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 80
+    lines: 12000
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: Six-step chain; sequencer code for deleted steps removed; phase Independent written with cutoverComplete
+  delivers: Step 3 keeps its re-seed and its settled-roll pre-flight and runs sovereign-ops closure-copy as its body, in both regions; the prewarm values and the three enumeration templates are gone and the release mechanism copies by the same command; steps 1, 2 and 8 are deleted; six-step chain; sequencer code for deleted steps removed; phase Independent written with cutoverComplete
 - id: SOV-265
   title: Lock stage flux to deny
   area: SOV
@@ -14009,7 +14018,7 @@ packages:
   wave: W1b
   size: M
   lane: SUBSTRATE
-  depends_on: [CTL-035, FND-032, SOV-230, SOV-240, SOV-510]
+  depends_on: [CTL-035, FND-032, SOV-230, SOV-240, SOV-260, SOV-510]
   after: [FND-038, FND-151, FND-154, FND-155, FND-157, FND-185, FND-203, FND-204, FND-205, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, SOV-151, SOV-171, SOV-175, SOV-310, SOV-322, SOV-340, SOV-343, SOV-521, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-104, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-020, NET-040, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-172, NET-185, NET-192, NET-212, NET-255, NET-322, SVC-040, SVC-135, SVC-136, SVC-138, SVC-160, SVC-275, CTL-039, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-346, CTL-820, CMP-023, CMP-024, CMP-042, CMP-045, CMP-072, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, CMP-152, BSS-030, BSS-060, BSS-102, BSS-106, BSS-150, AIP-040, AIP-042, AIP-106, AIP-116, AIP-120, AIP-131, AIP-135, AIP-141, AIP-270, AIP-275, INF-050, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-108, ACC-114, PRD-207, PRD-208]
   touches:
   - core/cmd/sovereign-ops/internal/releasesync/**
