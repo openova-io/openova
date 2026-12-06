@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T15:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-06T15:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9468](https://github.com/openova-io/openova/issues/9468) | CTL-162 Batch A: Application intent from Git | Other |
 | [#9472](https://github.com/openova-io/openova/issues/9472) | SEC-233 Roll-out: platform/gitea | Other |
 | [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
 | [#9478](https://github.com/openova-io/openova/issues/9478) | SOV-210 Hand-over scenario, part 1: fixture parent and bootstrap on the hermetic | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
 | [#9847](https://github.com/openova-io/openova/issues/9847) | CMP-170 Efficiency measure | Other |
 | [#9854](https://github.com/openova-io/openova/issues/9854) | SOV-410 ownership-pivot, part 1: own key, encrypted state push, plan gate | Other |
+| [#9857](https://github.com/openova-io/openova/issues/9857) | BSS-131 The engine books model usage events | Other |
 
 ---
 
@@ -318,6 +318,7 @@ flowchart LR
 | 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
 | 2026-12-06T14:23 | [#9843](https://github.com/openova-io/openova/pull/9843) | #9831 | feat(provisioner): in mode minted the child gets a key minte |
+| 2026-12-06T15:14 | [#9842](https://github.com/openova-io/openova/pull/9842) | #9838 | feat(posture): Frameworks screen on route R15: every framewo |
 | 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
@@ -334,9 +335,8 @@ flowchart LR
 | 2026-12-06T11:33 | [#9821](https://github.com/openova-io/openova/pull/9821) | #9816 | refactor(sovereign-ops): closure-copy, the copy of the signe |
 | 2026-12-06T07:23 | [#9819](https://github.com/openova-io/openova/pull/9819) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:29 | [#9818](https://github.com/openova-io/openova/pull/9818) | #9804 | refactor(chargeback): the cloud endpoint is a required setti |
+| 2026-12-06T15:08 | [#9817](https://github.com/openova-io/openova/pull/9817) | #9808 | refactor(organizations): the storefront creates an Organizat |
 | 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
-| 2026-12-06T06:07 | [#9814](https://github.com/openova-io/openova/pull/9814) | #7087 | docs(ledger): plan update |
-| 2026-12-06T05:45 | [#9813](https://github.com/openova-io/openova/pull/9813) | #7087 | docs(ledger): plan update |
 
 ---
 
