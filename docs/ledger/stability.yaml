@@ -321,13 +321,15 @@ entries:
       - core/services/tenant/handlers/routes.go
       - core/services/catalog/**
       - core/services/domain/**
-      - core/services/gateway/**
+      - core/services/gateway/Containerfile
+      - core/services/gateway/go.*
+      - core/services/gateway/ratelimit*
       - core/services/notification/**
     evidence:
       date: 2026-11-13
       kind: churn
       ref: "commit 8599f27c1, 90 days: 7 human commits, 1 fixes"
-    notes: They stay as they are; only fixes, tests, guards, deletions and documents change them. core/services/tenant/handlers/handlers.go is left out because its reservedSlugs list is a record that scripts/check-reserved-slugs.py forces with every new platform namespace (ruling 245).
+    notes: They stay as they are; only fixes, tests, guards, deletions and documents change them. core/services/tenant/handlers/handlers.go is left out because its reservedSlugs list is a record that scripts/check-reserved-slugs.py forces with every new platform namespace (ruling 245). The route table and the proxy of the gateway, and a new file beside them (core/services/gateway/main.go, proxy.go and any file this entry does not name), are left out as well, because the design gives the Organization-scoped state stream of the two front ends a route of this gateway (CTL-710) and the register has no field that admits one package to a fix-only entry; the Containerfile, the module files and the rate limiter of the gateway stay fix-only.
   - id: wrapper-charts
     title: Wrapper charts of upstream projects
     class: settling
