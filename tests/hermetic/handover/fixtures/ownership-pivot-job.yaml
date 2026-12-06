@@ -1,0 +1,70 @@
+# The Job of the hand-over step ownership-pivot on a Sovereign of the huawei pack, in the form the
+# command `sovereign-ops ownership-pivot` reads. The cutover chart renders the step (SOV-420); its
+# rendered Job must keep each rule below, and TestOwnershipPivotJob in
+# core/cmd/sovereign-ops/internal/pivot/job_test.go holds this file to them:
+#
+# - The Job holds no OpenBao token. It logs in at run time, once per sub-step, with a projected
+#   token of its own service account (audience openbao, the role sovereign-ops of the OpenBao
+#   chart's stateKey.jobIdentities) and keeps the token it gets in a file of its work folder only.
+# - No credential is in an environment variable, an argument or a secretKeyRef: the bucket's key
+#   pair and the bootstrap cloud key are files of Secret volumes, read-only. The bootstrap key's
+#   items map the keys of the pack's cloud-credentials Secret to the credential keys of the pack's
+#   profile (spec.credentials.fields). Both Secrets must be in the Job's namespace.
+# - The work folder, where the state is in clear between pull and push, is in memory (emptyDir of
+#   medium Memory): the command refuses a work folder on a disk.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: ownership-pivot
+  namespace: catalyst
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: Never
+      serviceAccountName: sovereign-ops
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: ownership-pivot
+          image: ghcr.io/openova-io/openova/sovereign-ops:0.0.0-fixture
+          args:
+            - ownership-pivot
+            - --workdir=/work
+            - --openbao-addr=http://openbao.openbao.svc.cluster.local:8200
+            - --openbao-role=sovereign-ops
+            - --openbao-jwt=/var/run/secrets/openbao/token
+            - --bucket-credentials=/var/run/secrets/openova/object-storage
+            - --bootstrap-credentials=/var/run/secrets/openova/bootstrap-credential
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
+            - {name: object-storage, mountPath: /var/run/secrets/openova/object-storage, readOnly: true}
+            - {name: bootstrap-credential, mountPath: /var/run/secrets/openova/bootstrap-credential, readOnly: true}
+      volumes:
+        - name: work
+          emptyDir: {medium: Memory, sizeLimit: 512Mi}
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+        - name: object-storage
+          secret:
+            secretName: object-storage
+            items:
+              - {key: s3-access-key, path: access-key}
+              - {key: s3-secret-key, path: secret-key}
+        - name: bootstrap-credential
+          secret:
+            secretName: cloud-credentials
+            items:
+              - {key: huawei-ak, path: access_key}
+              - {key: huawei-sk, path: secret_key}
+              - {key: huawei-project-id, path: project_id}

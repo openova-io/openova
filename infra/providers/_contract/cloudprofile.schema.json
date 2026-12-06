@@ -3,7 +3,7 @@
   "$id": "urn:openova:catalyst:cloudprofile:v1alpha1",
   "title": "CloudProfile",
   "description": "Contract C2: the cloud profile of a provider pack (infra/providers/<name>/profile.yaml), and the effective profile after an installation document is merged over it. A data file, never a served resource. A field is here only when a work package reads it.",
-  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of the composite kind> as {available, reason} (SVC); spec.identity.mode as minted or supplied (SOV-410); spec.machines (INF); the value virtual-machine in spec.compute.flavors[].roles (INF-260); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
+  "$comment": "Reserved names. Each joins this schema in its owner's work package, together with its reader, and is closed (additionalProperties false): spec.controlPlaneVolumeEncryption (SEC); spec.network.podRouting, spec.network.mtu, spec.network.ipv4Only (NET); spec.clusterClasses (NET, epic NET-320); spec.services.<plural of the composite kind> as {available, reason} (SVC); spec.machines (INF); the value virtual-machine in spec.compute.flavors[].roles (INF-260); spec.capabilities.accelerators (AIP-291). spec.cost is not reserved.",
   "type": "object",
   "additionalProperties": false,
   "required": ["apiVersion", "kind", "metadata", "spec"],
@@ -21,7 +21,7 @@
     "spec": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["displayName", "lifecycle", "contractVersion", "credentials", "regions", "compute", "storage", "objectStorage", "network", "seal", "bootstrap", "capabilities", "day2"],
+      "required": ["displayName", "lifecycle", "contractVersion", "credentials", "regions", "compute", "storage", "objectStorage", "network", "seal", "identity", "bootstrap", "capabilities", "day2"],
       "properties": {
         "extends": {"$ref": "#/$defs/name", "description": "Installation document only: the pack it extends. Reader: cloudprofile.Merge (CLD-080)."},
         "displayName": {"type": "string", "minLength": 1, "description": "Reader: providers route (CLD-121)."},
@@ -176,6 +176,15 @@
           "description": "Required. Area SEC owns the meaning (contract C8, docs/contracts/c8-seal-provider.md).",
           "properties": {
             "kind": {"enum": ["static-node-file", "cloud-key-service"], "description": "Equals the output kind of the seal hook seal/ of the pack. Reader: TestProviderPacks (CLD-092)."}
+          }
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode"],
+          "description": "Required. How a Sovereign on this pack gets a cloud key of its own at the ownership pivot.",
+          "properties": {
+            "mode": {"enum": ["minted", "supplied"], "description": "minted: the pack's adapter makes the Sovereign's identity and a second key of it (provider-identity mint and rotate); supplied: the owner writes a key of the owner's own account. The default of the kit key CLOUD_CREDENTIAL_MODE of a Sovereign on this pack; supplied is always allowed. minted exactly when the adapter mints identities. Reader: TestProviderPacks (SOV-410)."}
           }
         },
         "registry": {

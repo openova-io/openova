@@ -48,6 +48,7 @@ spec:
   network: {loadBalancer: {mode: external-hostport}}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 0}
+  identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   day2: {contracts: []}
 `

@@ -1061,6 +1061,23 @@ func TestProviderPacks(t *testing.T) {
 				report(t, problems)
 			})
 
+			// identity mode: spec.identity.mode is minted exactly when the
+			// pack's adapter mints identities (providers.IdentityManager);
+			// provider-identity answers mint, rotate and revoke of any other
+			// adapter with exit code 4, and ownership-pivot then cannot install
+			// a key of the Sovereign's own.
+			t.Run("identity mode", func(t *testing.T) {
+				p, err := providers.Get(name)
+				if err != nil {
+					t.Fatalf("spec.identity.mode %q cannot be judged: %v", profile.Spec.Identity.Mode, err)
+				}
+				_, mints := p.(providers.IdentityManager)
+				if want := map[bool]string{true: "minted", false: "supplied"}[mints]; profile.Spec.Identity.Mode != want {
+					t.Errorf("profile.yaml spec.identity.mode is %q; the adapter %s, so it is %s", profile.Spec.Identity.Mode,
+						map[bool]string{true: "mints identities", false: "does not mint identities"}[mints], want)
+				}
+			})
+
 			// The sub-tests adapter and overlay wait for the package that
 			// makes them true for every pack. That package removes the
 			// Skip line.

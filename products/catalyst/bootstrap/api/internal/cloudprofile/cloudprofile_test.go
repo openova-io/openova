@@ -193,6 +193,11 @@ func TestLoadBothPacks(t *testing.T) {
 			t.Errorf("%s profile: spec.seal.kind %q, want static-node-file", name, got)
 		}
 	}
+	for name, want := range map[string]string{"hetzner": "supplied", "huawei": "supplied", "local": "minted"} {
+		if got := profiles[name].Spec.Identity.Mode; got != want {
+			t.Errorf("%s profile: spec.identity.mode %q, want %s", name, got, want)
+		}
+	}
 	packs, err := LoadPacks(providersDir())
 	if err != nil {
 		t.Fatalf("LoadPacks: %v", err)
@@ -263,6 +268,7 @@ spec:
     loadBalancer: {mode: external-hostport}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 0}
+  identity: {mode: supplied}
   capabilities: {multiRegion: true, multiCloudRegion: false}
   day2: {contracts: []}
 `
@@ -314,6 +320,10 @@ func TestValidateRejectsMissingFieldAndBadValues(t *testing.T) {
 	wantField(t, err, ErrMissingField, "spec.seal")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "kind: static-node-file", "kind: node-disk", 1)))
 	wantField(t, err, ErrBadEnum, "spec.seal.kind")
+	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "  identity: {mode: supplied}\n", "", 1)))
+	wantField(t, err, ErrMissingField, "spec.identity")
+	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "identity: {mode: supplied}", "identity: {mode: borrowed}", 1)))
+	wantField(t, err, ErrBadEnum, "spec.identity.mode")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "vcpu: 2", "vcpu: two", 1)))
 	wantField(t, err, ErrBadValue, "spec.compute.flavors[0].vcpu")
 	_, err = Load(fixtureDir(t, strings.Replace(demoProfile, "metadata: {name: demo}", "metadata: {name: other}", 1)))
