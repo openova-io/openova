@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T06:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-06T06:30:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9428](https://github.com/openova-io/openova/issues/9428) | SEC-231 Roll-out: platform/postgres | Other |
 | [#9430](https://github.com/openova-io/openova/issues/9430) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
 | [#9432](https://github.com/openova-io/openova/issues/9432) | BSS-102 catalyst-api commits and serves the offer | Other |
 | [#9433](https://github.com/openova-io/openova/issues/9433) | SEC-213 First Application proof: WordPress runs with its database password injec | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9805](https://github.com/openova-io/openova/issues/9805) | PRD-208 Embeddings and rerank in the model plane: slot 42, kit key, aliases | Other |
 | [#9808](https://github.com/openova-io/openova/issues/9808) | CTL-205 Initial Applications and the storefront path through the API | Other |
 | [#9810](https://github.com/openova-io/openova/issues/9810) | BSS-113 Spend limit and budget are evaluated when the ledger is written | Other |
+| [#9816](https://github.com/openova-io/openova/issues/9816) | SOV-230 closure-copy, the digest copy of the signed closure | Other |
 
 ---
 
@@ -307,12 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:07 | [#9814](https://github.com/openova-io/openova/pull/9814) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:45 | [#9813](https://github.com/openova-io/openova/pull/9813) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:37 | [#9806](https://github.com/openova-io/openova/pull/9806) | #9803 | feat(providers): command provider-identity mints, rotates, r |
 | 2026-12-06T04:31 | [#9802](https://github.com/openova-io/openova/pull/9802) | #7087 | docs(ledger): plan update |
+| 2026-12-06T06:22 | [#9801](https://github.com/openova-io/openova/pull/9801) | #9794 | fix(providers): the Hetzner adapter lists the servers of a d |
 | 2026-12-06T03:49 | [#9800](https://github.com/openova-io/openova/pull/9800) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:34 | [#9799](https://github.com/openova-io/openova/pull/9799) | #9793 | feat(providers): the facts of the unit modules reach the clu |
 | 2026-12-06T05:07 | [#9798](https://github.com/openova-io/openova/pull/9798) | #9797 | feat(posture): Security tab: vulnerabilities, hardening, net |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T21:33 | [#9771](https://github.com/openova-io/openova/pull/9771) | #9651 | fix(cutover): the carve-out that admits the cutover's Jobs i |
 | 2026-12-05T19:37 | [#9770](https://github.com/openova-io/openova/pull/9770) | #7087 | docs(ledger): plan update |
 | 2026-12-05T19:32 | [#9769](https://github.com/openova-io/openova/pull/9769) | #7087 | docs(ledger): plan update |
-| 2026-12-05T19:26 | [#9768](https://github.com/openova-io/openova/pull/9768) | #7087 | docs(ledger): plan update |
-| 2026-12-05T19:17 | [#9767](https://github.com/openova-io/openova/pull/9767) | #7087 | docs(ledger): plan update |
 
 ---
 
