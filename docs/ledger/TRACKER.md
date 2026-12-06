@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T02:15:04Z` |
+| Last refreshed | `2026-12-06T02:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9392](https://github.com/openova-io/openova/issues/9392) | CLD-168 The catalyst API no longer copies the postgres hub Secrets that External | Other |
-| [#9394](https://github.com/openova-io/openova/issues/9394) | FND-037 Retire the shell verifier | Other |
 | [#9396](https://github.com/openova-io/openova/issues/9396) | AIP-320 Model access for a Sovereign that holds no login: backend kind upstream  | Other |
 | [#9399](https://github.com/openova-io/openova/issues/9399) | FND-166 Retire the ledger tooling | Other |
 | [#9408](https://github.com/openova-io/openova/issues/9408) | CTL-122 Organization intent path, its Kustomization and its account | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9781](https://github.com/openova-io/openova/issues/9781) | CMP-072 Mode change from the screen | Other |
 | [#9783](https://github.com/openova-io/openova/issues/9783) | ACC-107 Broker, tunnel and client page: a pod session from the browser | Other |
 | [#9789](https://github.com/openova-io/openova/issues/9789) | CTL-415 Identity values reach every Application of a customer Organization | Other |
+| [#9793](https://github.com/openova-io/openova/issues/9793) | CLD-173 Facts for unit modules: day2_facts, the facts ConfigMap, the join token | Other |
+| [#9794](https://github.com/openova-io/openova/issues/9794) | CLD-181 Hetzner pack: inventory by name prefix | Other |
 
 ---
 
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
 | 2026-12-06T00:50 | [#9788](https://github.com/openova-io/openova/pull/9788) | #7087 | docs(ledger): plan update |
+| 2026-12-06T02:17 | [#9787](https://github.com/openova-io/openova/pull/9787) | #9781 | feat(compliance): a policy is switched between audit and enf |
 | 2026-12-06T00:09 | [#9786](https://github.com/openova-io/openova/pull/9786) | #7087 | docs(ledger): plan update |
 | 2026-12-06T00:37 | [#9785](https://github.com/openova-io/openova/pull/9785) | #9517 | refactor(kit): each provider pack carries its own sovereign- |
 | 2026-12-05T23:59 | [#9784](https://github.com/openova-io/openova/pull/9784) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
 | 2026-12-05T21:09 | [#9753](https://github.com/openova-io/openova/pull/9753) | #9735 | refactor(huawei): the module and the adapter take installati |
 | 2026-12-05T23:58 | [#9752](https://github.com/openova-io/openova/pull/9752) | #9740 | refactor(catalogue): the catalogue of a Sovereign is the kit |
-| 2026-12-05T11:12 | [#9751](https://github.com/openova-io/openova/pull/9751) | #9747 | feat(console): the Decisions screen of the posture hub and t |
-| 2026-12-05T10:51 | [#9750](https://github.com/openova-io/openova/pull/9750) | #9749 | refactor(tls): the console certificate of an Organization is |
 
 ---
 
