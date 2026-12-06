@@ -327,11 +327,10 @@ type ComplianceConfig struct {
 	// NATSPublishTimeout — bound on a single KV.Put call. Default 2s.
 	NATSPublishTimeout time.Duration
 
-	// RuntimeNATSURL — the NATS of this region, whose stream the runtime
-	// detections of rule R are read from (CMP-101): main.go passes
-	// CATALYST_NATS_URL. Empty: never read, so R13 answers known: false (not
-	// read from the stream yet) and the runtime measure is not known.
-	RuntimeNATSURL string
+	// RuntimeNATSURL — the NATS of this region, whose stream rule R reads (CMP-101; CATALYST_NATS_URL); empty: R13 answers
+	// known: false, the runtime measure is not known. UsageURL — the metrics store of this region, which memory-efficiency
+	// reads (CMP-170; CATALYST_MIMIR_URL); empty: every workload is left out.
+	RuntimeNATSURL, UsageURL string
 }
 
 func (c *ComplianceConfig) defaults() {
@@ -492,11 +491,9 @@ func NewComplianceHandler(
 		stop:             make(chan struct{}),
 		ready:            make(chan struct{}),
 	}
-	// Rule R (CMP-101): every runtime detection is attributed to the cluster every
-	// compliance route of the Sovereign reads, and every change of its answer sends
-	// a frame of kind runtime. Its timer reads openDays from the cluster's model;
-	// it reads the stream only once the cache it resolves the owner of a Pod with
-	// has synced.
+	// Rule R (CMP-101): every runtime detection is attributed to the cluster every compliance route of the Sovereign reads,
+	// and every change of its answer sends a frame of kind runtime; its timer reads openDays from the cluster's model. It and
+	// the usage read of memory-efficiency (CMP-170; a read that landed sends a frame of kind usage) wait for the owner cache.
 	c.runtime = adapters.NewRuntime(func() string { return chrootClusterID(k8sCache, "") }, resolver, c.publishRuntime)
 	c.runtime.Rules = func(cluster string) *compliance.RuntimeRules {
 		if m := model.Model(cluster); m != nil {
@@ -505,7 +502,10 @@ func NewComplianceHandler(
 		return nil
 	}
 	c.runtime.Synced = func() bool { return runtimeCacheSynced(k8sCache) }
-	model.RuntimeFrom(c.runtime)
+	publishUsage := func(cl string) {
+		c.publishChanges(context.Background(), cl, compliance.KindUsage, c.model.Current(cl), nil)
+	}
+	model.RuntimeFrom(c.runtime).UsageFrom(compliance.NewUsage(adapters.MimirAt(cfg.UsageURL), lister, resolver, c.runtime.Cluster, c.runtime.Synced, publishUsage))
 	return c
 }
 

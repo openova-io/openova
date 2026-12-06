@@ -112,11 +112,11 @@ type AxisValue struct {
 	Value       *int   // nil = not measured
 	Level       string // "" when Value is nil
 	Num, Den    int    // weighted; zero for a measure axis
-	Subjects    int    // subjects with at least one result in the denominator
-	NotMeasured int    // subjects in scope with none
+	Subjects    int    // subjects with at least one result in the denominator; of a measure axis, those it measured
+	NotMeasured int    // subjects in scope with none; of a measure axis, those it left out
 	Gap         string // the check of the axis with the largest lost weight, "" when none
 	GapLost     int    // that check's lost weight
-	Reason      string // the axis naText when Value is nil
+	Reason      string // the axis naText or the measure's reason when Value is nil; with a value, why a measure left subjects out
 }
 
 // Posture is the score of one scope.

@@ -152,6 +152,7 @@ spec:
                       measure:
                         type: string
                         enum: [runtime-clean, memory-efficiency]
+                        description: 'The measure of an axis of type measure. runtime-clean: the share of workloads with no open runtime finding of rule R (CMP-101). memory-efficiency: how close the memory each workload uses is to its memory request over the last 24 whole hours, read from the metrics store of its region (CMP-170); a workload with no request or less than a full day of usage is left out and counted, never scored. A model with no axis of a measure has no such axis.'
                       naText:
                         type: string
                         minLength: 1

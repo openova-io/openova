@@ -28,8 +28,9 @@ import (
 // is 0. Gap is the check of the axis with the largest sum of weights of fail
 // and warn results. An axis of type measure takes its value from the Measure
 // the caller gives (ScopePostureMeasured; the read model gives rule R's
-// runtime-clean, CMP-101): nil with the measure's reason, or with the axis
-// naText when the measure gives none or no Measure is given.
+// runtime-clean, CMP-101, and memory-efficiency, CMP-170): nil with the
+// measure's reason, or with the axis naText when the measure gives none or
+// no Measure is given; its subjects and not measured are the measure's.
 //
 // Rule 4, overall. Each group's mean is the mean of its non-nil axis values.
 // Overall = round(sum of group weight * group mean / sum of those group
@@ -189,9 +190,19 @@ func ScopePosture(m *Model, scope, id, cluster string, subjects []Subject, fs []
 	return ScopePostureMeasured(m, scope, id, cluster, subjects, fs, covers, nil)
 }
 
-// Measure is the value of the named measure over the subjects of a scope, an
-// integer from 0 to 100, or nil and the reason there is none.
-type Measure func(measure string, subjects []Subject) (*int, string)
+// Measure is the value of the named measure over the subjects of a scope.
+type Measure func(measure string, subjects []Subject) MeasureValue
+
+// MeasureValue is the answer of a Measure: Value, an integer from 0 to 100,
+// or nil and the Reason there is none; with a value, Reason says why some
+// subjects were left out ("" when none was). Subjects and NotMeasured are
+// the subjects measured and left out, when the measure counts them
+// (memory-efficiency, CMP-170); a subject left out never enters the value.
+type MeasureValue struct {
+	Value                 *int
+	Reason                string
+	Subjects, NotMeasured int
+}
 
 // ScopePostureMeasured is ScopePosture with the values of the axes of type
 // measure taken from measure; nil measures nothing.
@@ -245,11 +256,13 @@ func ScopePostureOver(m *Model, scope, id, cluster string, parts []ScorePart, me
 				}
 			}
 			if measure != nil {
-				if v, reason := measure(ax.Measure, held); v != nil {
-					av.Value, av.Level, av.Reason = v, m.level(*v), ""
-					groupValues[ax.Group] = append(groupValues[ax.Group], *v)
-				} else if reason != "" {
-					av.Reason = reason
+				mv := measure(ax.Measure, held)
+				av.Subjects, av.NotMeasured = mv.Subjects, mv.NotMeasured
+				if mv.Value != nil {
+					av.Value, av.Level, av.Reason = mv.Value, m.level(*mv.Value), mv.Reason
+					groupValues[ax.Group] = append(groupValues[ax.Group], *mv.Value)
+				} else if mv.Reason != "" {
+					av.Reason = mv.Reason
 				}
 			}
 			p.Axes = append(p.Axes, av)

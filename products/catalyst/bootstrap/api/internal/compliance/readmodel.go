@@ -66,6 +66,8 @@ type ReadModel struct {
 	benchmarks func(cluster string) ([]NativeReport, error)
 	// runtime is the source of rule R (RuntimeFrom, CMP-101); nil: no cluster has runtime data
 	runtime RuntimeSource
+	// usage is the read of the memory usage of the measure memory-efficiency (UsageFrom, CMP-170); nil: none is read
+	usage *Usage
 
 	mu       sync.RWMutex
 	models   map[string]*Model // the valid model of each cluster
@@ -547,14 +549,15 @@ type view struct {
 	bySubject map[SubjectKey][]Finding
 	covers    Covers
 	runtime   runtimeView // rule R (CMP-101)
+	usage     usageView   // the measure memory-efficiency (CMP-170)
 }
 
 func (rm *ReadModel) view(cluster string) view {
 	m, covers := rm.modelOf(cluster), rm.coversOf(cluster)
-	rv := rm.runtimeOf(m, covers) // before the lock: the source has a lock of its own
+	rv, uv := rm.runtimeOf(m, covers), rm.usage.of(m) // before the lock: each source has a lock of its own
 	rm.mu.RLock()
 	cs := rm.clusters[cluster]
-	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers, runtime: rv}
+	v := view{model: m, bySubject: map[SubjectKey][]Finding{}, covers: covers, runtime: rv, usage: uv}
 	var all []Finding
 	if cs != nil {
 		for _, s := range cs.subjects {

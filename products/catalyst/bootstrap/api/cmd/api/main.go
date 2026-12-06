@@ -398,7 +398,7 @@ func main() {
 			// operator-overridable via env vars per
 			// docs/INVIOLABLE-PRINCIPLES.md #4.
 			compliance := handler.NewComplianceHandler(
-				handler.ComplianceConfig{RuntimeNATSURL: os.Getenv("CATALYST_NATS_URL")}, // the runtime detections of rule R (CMP-101)
+				handler.ComplianceConfig{RuntimeNATSURL: os.Getenv("CATALYST_NATS_URL"), UsageURL: env("CATALYST_MIMIR_URL", defaultMimirURL)}, // rule R (CMP-101), memory-efficiency (CMP-170)
 				log,
 				k8sFactory,
 				newCompliancePolicyRollupPublisherFromEnv(log),
@@ -477,7 +477,7 @@ func main() {
 	// #4 the URL is env-overridable; empty disables the mimir path and
 	// the Pod metrics handler falls back to the metrics-server single
 	// point so clusters without bp-mimir still render (degraded).
-	mimirURL := env("CATALYST_MIMIR_URL", "http://mimir-query-frontend.mimir.svc.cluster.local:8080")
+	mimirURL := env("CATALYST_MIMIR_URL", defaultMimirURL)
 	h.SetMimirURL(mimirURL)
 	log.Info("mimir: query-frontend url wired",
 		"url", mimirURL,
@@ -870,6 +870,11 @@ func main() {
 	<-drained
 	log.Info("catalyst api stopped cleanly")
 }
+
+// defaultMimirURL is the query frontend of the metrics store of the API's own
+// region: the Pod metrics sparkline and the measure memory-efficiency
+// (CMP-170) read it unless CATALYST_MIMIR_URL names another.
+const defaultMimirURL = "http://mimir-query-frontend.mimir.svc.cluster.local:8080"
 
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {

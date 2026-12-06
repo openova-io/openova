@@ -798,12 +798,17 @@ func (rv runtimeView) clean(subjects []Subject) (*int, string) {
 	return &v, ""
 }
 
-// measure is the Measure of the view: rule R's runtime-clean.
-func (v view) measure(name string, subjects []Subject) (*int, string) {
-	if name == MeasureRuntimeClean {
-		return v.runtime.clean(subjects)
+// measure is the Measure of the view: rule R's runtime-clean and the
+// memory-efficiency of the usage read (CMP-170).
+func (v view) measure(name string, subjects []Subject) MeasureValue {
+	switch name {
+	case MeasureRuntimeClean:
+		val, reason := v.runtime.clean(subjects)
+		return MeasureValue{Value: val, Reason: reason}
+	case MeasureMemoryEfficiency:
+		return v.usage.efficiency(subjects)
 	}
-	return nil, ""
+	return MeasureValue{}
 }
 
 // runtimeRow is one finding of route R13.

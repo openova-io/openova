@@ -32,6 +32,7 @@ const (
 	KindRuntime  = "runtime"
 	KindModel    = "model"
 	KindProducer = "producer" // a producer of a region turned stale with no new event (CMP-150)
+	KindUsage    = "usage"    // the memory usage of a window was read (CMP-170)
 )
 
 // The event names of the frames the stream writes itself.
