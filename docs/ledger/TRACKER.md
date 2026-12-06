@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T11:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T12:00:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9455](https://github.com/openova-io/openova/issues/9455) | SEC-115 SECURITY.md section 5 rewritten to the built state | Other |
 | [#9463](https://github.com/openova-io/openova/issues/9463) | CTL-132 Ten-minute safety interval | Other |
 | [#9467](https://github.com/openova-io/openova/issues/9467) | CTL-132 Ten-minute safety interval | Other |
 | [#9468](https://github.com/openova-io/openova/issues/9468) | CTL-162 Batch A: Application intent from Git | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9834](https://github.com/openova-io/openova/issues/9834) | CMP-152 Break-glass uses on the Clusters view | Other |
 | [#9835](https://github.com/openova-io/openova/issues/9835) | SOV-152 The GitHub address pins leave first boot | Other |
 | [#9838](https://github.com/openova-io/openova/issues/9838) | CMP-123 Frameworks screen | Other |
+| [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
+| 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:26 | [#9833](https://github.com/openova-io/openova/pull/9833) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:55 | [#9832](https://github.com/openova-io/openova/pull/9832) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-06T03:22 | [#9796](https://github.com/openova-io/openova/pull/9796) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:30 | [#9795](https://github.com/openova-io/openova/pull/9795) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
-| 2026-12-06T02:35 | [#9790](https://github.com/openova-io/openova/pull/9790) | #7067 | fix(controllers): every Application of a customer Organizati |
-| 2026-12-06T00:50 | [#9788](https://github.com/openova-io/openova/pull/9788) | #7087 | docs(ledger): plan update |
 
 ---
 
