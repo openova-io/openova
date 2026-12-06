@@ -86,7 +86,7 @@ export function Budgets() {
     <div className="stack">
       <PageHeader
         title="Budgets"
-        sub={`${describeWindow(month)} to date · evaluated hourly; each threshold alerts once per month to the notify addresses`}
+        sub={`${describeWindow(month)} to date · evaluated when usage is recorded; each threshold alerts once per month to the notify addresses`}
         actions={
           <button className="primary" onClick={() => setDialog({ kind: 'create' })}>
             New budget
@@ -145,6 +145,7 @@ export function Budgets() {
                           {st.forecast !== null && st.forecast !== undefined ? ` · forecast ${formatMoney(st.forecast, b.currency)} (${formatPct(st.pct_forecast, { digits: 0 })})` : ' · no forecast yet'}
                           {crossed.length ? ` · crossed ${crossed.map((t) => `${t.pct} %${t.alerted_at ? ` at ${when(t.alerted_at)}` : ''}`).join(', ')}` : ' · no threshold crossed'}
                         </div>
+                        {st.status_reason ? <div className="muted small">{st.status_reason}</div> : null}
                       </>
                     ) : statusError ? (
                       <span className="bad small">{statusError}</span>
@@ -188,7 +189,7 @@ export function Budgets() {
           busy={busy}
           onClose={() => setDialog(null)}
           onConfirm={() => remove(dialog.b)}
-          body={<p>Stops the hourly evaluation and its alerts for {scopeOf(dialog.b)}. Past alert records are kept in the audit trail.</p>}
+          body={<p>Stops the evaluation and its alerts for {scopeOf(dialog.b)}. Past alert records are kept in the audit trail.</p>}
         />
       ) : null}
     </div>
@@ -305,7 +306,7 @@ function BudgetModal({ initial, customers, reporting, onClose, onSaved }: { init
           <input value={draft.notify_emails} onChange={(e) => set({ notify_emails: e.target.value })} placeholder="finance@example.com, ops@example.com" />
         </Field>
         <label className="check">
-          <input type="checkbox" checked={draft.active} onChange={(e) => set({ active: e.target.checked })} /> Active — evaluated every hour
+          <input type="checkbox" checked={draft.active} onChange={(e) => set({ active: e.target.checked })} /> Active — evaluated when usage is recorded
         </label>
       </form>
     </Modal>

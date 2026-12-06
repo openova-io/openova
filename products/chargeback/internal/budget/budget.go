@@ -1,6 +1,6 @@
 // Package budget evaluates monthly budgets (#6867, DESIGN.md §3.5): the pure
 // status arithmetic (Evaluate), the month window + forecast plumbing on top of
-// the cost engine (StatusFor), and the hourly threshold evaluator.
+// the cost engine (StatusFor), and the threshold evaluator.
 //
 // Percentages are compared exactly: actual / amount is a rational, never a
 // float64, so a threshold of 7% on a 0.030 budget is crossed at exactly
@@ -27,6 +27,9 @@ const (
 	StatusOK       = "ok"
 	StatusWarning  = "warning"
 	StatusExceeded = "exceeded"
+	// StatusUnknown is a standing the ledger cannot tell: a usage row of the
+	// month has no rate, or a currency no exchange rate. It is never "ok".
+	StatusUnknown = "unknown"
 )
 
 // Input is the budget-shaped input to Evaluate. Period is the calendar month
@@ -71,7 +74,10 @@ type Status struct {
 	PctActual    float64       `json:"pct_actual"`
 	PctForecast  *float64      `json:"pct_forecast"`
 	Status       string        `json:"status"`
-	Thresholds   []Threshold   `json:"thresholds"`
+	// Reason says why the status is unknown, or why an exceeded status
+	// rests on a lower bound; "" when the total is complete.
+	Reason     string      `json:"status_reason"`
+	Thresholds []Threshold `json:"thresholds"`
 }
 
 var hundred = big.NewRat(100, 1)
@@ -293,5 +299,37 @@ func StatusFromExplore(ctx context.Context, r AlertReader, b store.Budget, res s
 			alerts = append(alerts, Alert{Threshold: a.Threshold, At: a.At})
 		}
 	}
-	return Evaluate(FromBudget(b, period), res.Total.Current, forecast, alerts), nil
+	st := Evaluate(FromBudget(b, period), res.Total.Current, forecast, alerts)
+	if why := Incomplete(res); why != "" {
+		// The total leaves rows out, and no price is negative: it is a
+		// LOWER bound. Exceeded by a lower bound is exceeded, and a threshold
+		// it crossed is crossed; anything else is not known.
+		st.Reason = why
+		if st.Status != StatusExceeded {
+			st.Status = StatusUnknown
+		}
+	}
+	return st, nil
+}
+
+// Incomplete says why the explorer's total leaves rows of the window out —
+// a usage SKU without a rate, a book currency without an exchange rate — and
+// is "" when the total is complete.
+func Incomplete(res store.ExploreResult) string {
+	var why []string
+	if len(res.Unpriced) > 0 {
+		skus := make([]string, 0, len(res.Unpriced))
+		for _, u := range res.Unpriced {
+			skus = append(skus, u.SKU)
+		}
+		why = append(why, "no rate for "+strings.Join(skus, ", "))
+	}
+	if len(res.Unconverted) > 0 {
+		cur := make([]string, 0, len(res.Unconverted))
+		for _, u := range res.Unconverted {
+			cur = append(cur, u.Currency)
+		}
+		why = append(why, "no exchange rate for "+strings.Join(cur, ", "))
+	}
+	return strings.Join(why, "; ")
 }

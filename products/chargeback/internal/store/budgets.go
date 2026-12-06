@@ -34,7 +34,7 @@ type Budget struct {
 }
 
 // BudgetAlert records that a threshold was crossed in a period. The unique
-// key (budget, period, threshold) is what makes the hourly evaluator
+// key (budget, period, threshold) is what makes the evaluator
 // idempotent: the second evaluation finds the row and sends nothing.
 type BudgetAlert struct {
 	ID        int64     `json:"id"`
@@ -210,7 +210,7 @@ func (s *Store) DeleteBudget(ctx context.Context, id string) error {
 	return nil
 }
 
-// ListActiveBudgets returns every active budget — what the hourly evaluator
+// ListActiveBudgets returns every active budget — what the evaluator
 // walks. Operator-scoped by nature: alerts go to the configured recipients,
 // not to a session.
 func (s *Store) ListActiveBudgets(ctx context.Context) ([]Budget, error) {

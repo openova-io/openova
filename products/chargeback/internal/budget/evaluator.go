@@ -20,14 +20,16 @@ type Store interface {
 	Audit(ctx context.Context, customerID *string, actor, action string, details any) error
 }
 
-// Evaluator walks every active budget on a schedule, records each threshold
-// crossing once per period, writes an audit entry and mails the budget's
-// recipients (DESIGN.md §3.5).
+// Evaluator evaluates the active budgets — of some customers (RunFor, when
+// their ledger is written) or every one (RunOnce, the daily safety tick) —
+// records each threshold crossing once per period, writes an audit entry
+// and mails the budget's recipients (DESIGN.md §3.5).
 //
 // Idempotence rests on the store, not on memory: RecordBudgetAlert inserts
 // with ON CONFLICT DO NOTHING on (budget, period, threshold) and reports
 // whether THIS call inserted. Only an insert mails and audits, so a restart,
-// a second replica or an overlapping tick can never send a crossing twice.
+// a second replica or an overlapping evaluation can never send a crossing
+// twice.
 type Evaluator struct {
 	Store Store
 	Mail  mail.Sender
@@ -36,19 +38,25 @@ type Evaluator struct {
 	Notify *notify.Notifier
 	// Now defaults to time.Now.
 	Now func() time.Time
-	// Interval between evaluations; default one hour.
-	Interval time.Duration
-	// InitialDelay before the first evaluation after start; default one
-	// minute, so a fresh process does not compete with startup work.
-	InitialDelay time.Duration
+}
+
+// Unknown is a budget whose standing could not be judged, and why: its
+// status could not be read, its total leaves rows out, or a crossing could
+// not be recorded. It is never taken for "within budget": the caller
+// evaluates its customer again.
+type Unknown struct {
+	BudgetID   string  `json:"budget_id"`
+	CustomerID *string `json:"customer_id"`
+	Reason     string  `json:"reason"`
 }
 
 // Report counts what one evaluation did.
 type Report struct {
-	Budgets   int `json:"budgets"`
-	Crossings int `json:"crossings"` // thresholds newly recorded
-	Mails     int `json:"mails"`
-	Errors    int `json:"errors"`
+	Budgets   int       `json:"budgets"`
+	Crossings int       `json:"crossings"` // thresholds newly recorded
+	Mails     int       `json:"mails"`
+	Errors    int       `json:"errors"`
+	Unknown   []Unknown `json:"unknown"`
 }
 
 func (e *Evaluator) now() time.Time {
@@ -58,48 +66,28 @@ func (e *Evaluator) now() time.Time {
 	return time.Now().UTC()
 }
 
-// Run blocks until ctx is done: one evaluation after InitialDelay, then one
-// per Interval.
-func (e *Evaluator) Run(ctx context.Context) {
-	delay := e.InitialDelay
-	if delay <= 0 {
-		delay = time.Minute
-	}
-	interval := e.Interval
-	if interval <= 0 {
-		interval = time.Hour
-	}
-	select {
-	case <-ctx.Done():
-		return
-	case <-time.After(delay):
-	}
-	e.tick(ctx)
-	t := time.NewTicker(interval)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			e.tick(ctx)
-		}
-	}
-}
-
-func (e *Evaluator) tick(ctx context.Context) {
-	rep, err := e.RunOnce(ctx)
-	if err != nil {
-		slog.Warn("budget evaluator", "error", err)
-		return
-	}
-	slog.Info("budget evaluator", "budgets", rep.Budgets, "crossings", rep.Crossings, "mails", rep.Mails, "errors", rep.Errors)
-}
-
 // RunOnce evaluates every active budget for the current month. A failure on
-// one budget is counted and logged; the others are still evaluated. The
-// returned error is only for the listing itself.
+// one budget is counted, logged and reported Unknown; the others are still
+// evaluated. The returned error is only for the listing itself.
 func (e *Evaluator) RunOnce(ctx context.Context) (Report, error) {
+	return e.run(ctx, func(store.Budget) bool { return true })
+}
+
+// RunFor evaluates the active budgets of these customers and every global
+// budget (a global budget sums every customer, so any write moves it). The
+// customer "" stands for a write no customer owns: the global budgets only.
+func (e *Evaluator) RunFor(ctx context.Context, customerIDs []string) (Report, error) {
+	only := make(map[string]bool, len(customerIDs))
+	for _, id := range customerIDs {
+		only[id] = true
+	}
+	if len(only) == 0 {
+		return Report{}, nil
+	}
+	return e.run(ctx, func(b store.Budget) bool { return b.CustomerID == nil || only[*b.CustomerID] })
+}
+
+func (e *Evaluator) run(ctx context.Context, want func(store.Budget) bool) (Report, error) {
 	var rep Report
 	now := e.now()
 	budgets, err := e.Store.ListActiveBudgets(ctx)
@@ -107,13 +95,22 @@ func (e *Evaluator) RunOnce(ctx context.Context) (Report, error) {
 		return rep, err
 	}
 	for _, b := range budgets {
+		if !want(b) {
+			continue
+		}
 		rep.Budgets++
 		st, err := StatusFor(ctx, e.Store, store.OperatorScope, b, now, now)
 		if err != nil {
 			slog.Warn("budget status", "budget_id", b.ID, "error", err)
 			rep.Errors++
+			rep.unknown(b, "read the status: "+err.Error())
 			continue
 		}
+		if st.Status == StatusUnknown {
+			rep.unknown(b, st.Reason)
+		}
+		// A crossing proven by the known part of an incomplete total is a
+		// crossing: it is recorded like any other.
 		for _, th := range st.Thresholds {
 			if !th.Crossed || th.AlertedAt != nil {
 				continue
@@ -122,6 +119,7 @@ func (e *Evaluator) RunOnce(ctx context.Context) (Report, error) {
 			if err != nil {
 				slog.Warn("record budget alert", "budget_id", b.ID, "threshold", th.Pct, "error", err)
 				rep.Errors++
+				rep.unknown(b, fmt.Sprintf("record the %d%% crossing: %v", th.Pct, err))
 				continue
 			}
 			if !inserted {
@@ -155,6 +153,10 @@ func (e *Evaluator) RunOnce(ctx context.Context) (Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+func (r *Report) unknown(b store.Budget, reason string) {
+	r.Unknown = append(r.Unknown, Unknown{BudgetID: b.ID, CustomerID: b.CustomerID, Reason: reason})
 }
 
 // notifier is the notification path: the one wired in, or one built over

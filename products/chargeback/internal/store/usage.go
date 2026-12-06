@@ -125,7 +125,15 @@ func (s *Store) UpsertUsage(ctx context.Context, recs []UsageRecord) (int, error
 		}
 		n += size
 	}
-	return n, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return n, err
+	}
+	sources := make([]string, 0, len(recs))
+	for _, r := range recs {
+		sources = append(sources, r.SourceID)
+	}
+	s.UsageWritten(sources...)
+	return n, nil
 }
 
 // DeleteUsageInRange removes a resource's records whose window starts in
@@ -136,7 +144,40 @@ func (s *Store) DeleteUsageInRange(ctx context.Context, sourceID, resourceID str
 	if err != nil {
 		return 0, mapErr(err)
 	}
-	return res.RowsAffected()
+	return s.usageDeleted(sourceID, res)
+}
+
+// usageDeleted reports the rows a usage delete removed and, when it removed
+// any, tells the hook: a correction that lowers the total is a ledger write
+// too (a lifted limit, a budget back under its threshold).
+func (s *Store) usageDeleted(sourceID string, res sql.Result) (int64, error) {
+	n, err := res.RowsAffected()
+	if err == nil && n > 0 {
+		s.UsageWritten(sourceID)
+	}
+	return n, err
+}
+
+// SourceCustomers maps each of the given Sources to its customer, "" for a
+// Source assigned to none. A Source that does not exist is absent.
+func (s *Store) SourceCustomers(ctx context.Context, sourceIDs []string) (map[string]string, error) {
+	out := make(map[string]string, len(sourceIDs))
+	if len(sourceIDs) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT id::text, COALESCE(customer_id::text, '') FROM cost_sources WHERE id::text = ANY($1)`, pq.Array(sourceIDs))
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, customer string
+		if err := rows.Scan(&id, &customer); err != nil {
+			return nil, mapErr(err)
+		}
+		out[id] = customer
+	}
+	return out, mapErr(rows.Err())
 }
 
 // UsageQuery selects a period and grouping.
@@ -327,5 +368,5 @@ func (s *Store) DeleteUsageForResources(ctx context.Context, sourceID string, re
 	if err != nil {
 		return 0, mapErr(err)
 	}
-	return res.RowsAffected()
+	return s.usageDeleted(sourceID, res)
 }

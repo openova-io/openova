@@ -258,7 +258,7 @@ var catalogue = []Event{
 		Mandatory: true,
 		Channels:  []string{ChannelEmail},
 		DefaultOn: true,
-		Source:    "internal/spendlimit/evaluator.go — the hourly pass",
+		Source:    "internal/spendlimit/evaluator.go — the evaluation on ledger write",
 		Payload: []Field{
 			{Name: "customer_name", Desc: "the customer's name"},
 			{Name: "organization", Desc: "the Organization slug"},
@@ -281,7 +281,7 @@ var catalogue = []Event{
 		Mandatory: false,
 		Channels:  []string{ChannelEmail},
 		DefaultOn: true,
-		Source:    "internal/budget/evaluator.go — the hourly pass",
+		Source:    "internal/budget/evaluator.go — the evaluation on ledger write",
 		Payload: []Field{
 			{Name: "budget_name", Desc: "the budget's name"},
 			{Name: "scope", Desc: "the customer the budget covers, or \"all customers\""},

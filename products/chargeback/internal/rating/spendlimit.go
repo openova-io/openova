@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/openova-io/openova/products/chargeback/internal/store"
@@ -14,9 +15,10 @@ import (
 // compute overage lines and the disk and bandwidth excess — never the
 // package itself. It is enforced while the period runs, not forgiven on the
 // bill: the spend-limit evaluator (internal/spendlimit) rates the period so
-// far every hour, and when the accrued usage above the package reaches the
-// limit it holds the Organization at its package headline (capped) until the
-// next period start. So the usage above the package STOPS at the limit.
+// far each time the ledger is written, and when the accrued usage above the
+// package reaches the limit it holds the Organization at its package headline
+// (capped) until the next period start. So the usage above the package STOPS
+// at the limit.
 //
 // On the statement the usage above the package is billed EXACTLY up to the
 // limit. The rule for the hour that crosses it: the lines are taken in a
@@ -103,10 +105,28 @@ func ClipToSpendLimit(src store.CostSource, lines []store.RatedLine, currency st
 	return true, nil
 }
 
+// UnpricedError is AccruedOverage's answer when a usage row above a package
+// in the period has no rate: the sums in Accrued leave that row out, so each
+// is a LOWER BOUND of the usage above the package (no price is negative). A
+// Source whose lower bound reached its limit has reached it; any other is
+// not known to be under it.
+type UnpricedError struct {
+	// SKUs are the usage SKUs above a package that have no rate.
+	SKUs []string
+	// Accrued is the map AccruedOverage would have returned.
+	Accrued map[string]*big.Rat
+}
+
+func (e *UnpricedError) Error() string {
+	return "no rate for the usage above the package: " + strings.Join(e.SKUs, ", ")
+}
+
 // AccruedOverage rates [from, now) of one customer exactly as the statement
 // run rates a period, up to the terms, and returns each grow Source's usage
 // above its package so far — what the spend-limit evaluator compares with
 // the limit. Only Sources in grow mode with a spend limit are in the map.
+// When a usage SKU above a package has no rate the error is an
+// *UnpricedError carrying the map, each sum a lower bound.
 func AccruedOverage(ctx context.Context, st *store.Store, c store.Customer, from, now time.Time) (map[string]*big.Rat, error) {
 	var detail rateDetail
 	pl, err := ratePeriodLines(ctx, st, c, from, now, &detail)
@@ -123,6 +143,15 @@ func AccruedOverage(ctx context.Context, st *store.Store, c store.Customer, from
 			return nil, err
 		}
 		out[src.ID] = used
+	}
+	var missing []string
+	for _, sku := range detail.unpriced {
+		if overageSKUs[sku] {
+			missing = append(missing, sku)
+		}
+	}
+	if len(missing) > 0 {
+		return out, &UnpricedError{SKUs: missing, Accrued: out}
 	}
 	return out, nil
 }

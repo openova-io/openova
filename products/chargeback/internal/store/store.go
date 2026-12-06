@@ -32,6 +32,9 @@ type Store struct {
 	// clock is the present the store reads where its caller passes none
 	// (SetClock); nil is the wall clock.
 	clock func() time.Time
+	// usageWritten is the hook OnUsageWritten registers (events.go): told,
+	// after the commit, the Sources whose usage rows a write changed.
+	usageWritten atomic.Pointer[func(sourceIDs []string)]
 }
 
 // SetClock makes the store read the present from now instead of the wall
