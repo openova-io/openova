@@ -228,7 +228,6 @@ jobs:
           - cloud-list-pages
           - cloud-nav
           - cloud-shell
-          - compliance-dashboards
           - continuum-dr-section
           - fleet-dashboard
           - install-flow

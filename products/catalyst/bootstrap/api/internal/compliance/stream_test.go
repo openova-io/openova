@@ -71,33 +71,40 @@ func TestChangeFramesGatherTheScopesOfOneWindow(t *testing.T) {
 }
 
 func TestAFullBufferGetsOneResync(t *testing.T) {
-	s, _ := manualStream(2)
+	s, fire := manualStream(2)
 	ch, unsub := s.Subscribe("")
 	defer unsub()
-	for i := 0; i < 3; i++ {
-		if err := s.Publish("c", "score", ScopeSovereign, map[string]int{"n": i}); err != nil {
-			t.Fatal(err)
-		}
+	frame := func(cluster string) { // one change frame of the cluster
+		s.Changed(cluster, KindFinding, []ScopeRef{{ScopeSovereign, ""}})
+		(*fire)[len(*fire)-1]()
+	}
+	for _, c := range []string{"a", "b", "c"} {
+		frame(c)
 	}
 	if got, want := drain(ch), []string{`4 resync {"seq":4}`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("after 3 frames into a buffer of 2: %q, want %q (the frames it held go, a resync comes)", got, want)
 	}
-	_ = s.Publish("c", "score", ScopeSovereign, map[string]int{"n": 3})
-	if got, want := drain(ch), []string{`5 score {"n":3}`}; !reflect.DeepEqual(got, want) {
+	frame("d")
+	if got, want := drain(ch), []string{`5 change {"seq":5,"cluster":"d","scopes":[{"scope":"sovereign","id":""}],"kinds":["finding"]}`}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the next frame: %q, want %q", got, want)
 	}
 }
 
-func TestStreamRouteWritesIDsAndFilters(t *testing.T) {
+// TestStreamRouteWritesIDsAndOnlyChangeFrames — the stream starts with its
+// connected comment and sends no snapshot frame: the first frame it writes is
+// the change frame of id 1, of its own cluster (CMP-053).
+func TestStreamRouteWritesIDsAndOnlyChangeFrames(t *testing.T) {
 	s, fire := manualStream(8)
 	r := chi.NewRouter()
 	Register(r, Deps{Target: func(*http.Request) (Target, bool) {
-		return Target{Cluster: "c", Model: NewReadModel(nil, factsResolver{}), Stream: s, Heartbeat: time.Hour,
-			Snapshot: func() any { return map[string]string{"type": "snapshot"} }}, true
+		return Target{Cluster: "c", Model: NewReadModel(nil, factsResolver{}), Stream: s, Heartbeat: time.Hour}, true
 	}})
 	srv := httptest.NewServer(r)
 	defer srv.Close()
-	res, err := http.Get(srv.URL + "/api/v1/sovereigns/s1/compliance/stream?scope=application")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second) // a frame that never comes fails the read, not the run
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/v1/sovereigns/s1/compliance/stream", nil)
+	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,17 +124,13 @@ func TestStreamRouteWritesIDsAndFilters(t *testing.T) {
 		}
 		return b.String()
 	}
-	if got := read(6); got != ": connected cluster=c\n\nid: 1\nevent: snapshot\ndata: {\"type\":\"snapshot\"}\n\n" {
+	if got := read(2); got != ": connected cluster=c\n\n" {
 		t.Fatalf("the stream starts with %q", got)
 	}
-	_ = s.Publish("c", "score", "resource", map[string]string{"scope": "resource"}) // not of the scope asked for
-	_ = s.Publish("d", "score", "application", map[string]string{"cluster": "d"})   // another cluster
-	_ = s.Publish("c", "score", "application", map[string]string{"scope": "application"})
-	s.Changed("c", KindFinding, []ScopeRef{{ScopeSovereign, ""}})
+	s.Changed("c", KindFinding, []ScopeRef{{ScopeNamespace, "c/ns1"}, {ScopeSovereign, ""}})
 	(*fire)[0]()
-	want := "id: 4\nevent: score\ndata: {\"scope\":\"application\"}\n\n" +
-		"id: 5\nevent: change\ndata: {\"seq\":5,\"cluster\":\"c\",\"scopes\":[{\"scope\":\"sovereign\",\"id\":\"\"}],\"kinds\":[\"finding\"]}\n\n"
-	if got := read(8); got != want {
+	want := "id: 1\nevent: change\ndata: {\"seq\":1,\"cluster\":\"c\",\"scopes\":[{\"scope\":\"namespace\",\"id\":\"c/ns1\"},{\"scope\":\"sovereign\",\"id\":\"\"}],\"kinds\":[\"finding\"]}\n\n"
+	if got := read(4); got != want {
 		t.Errorf("frames %q, want %q", got, want)
 	}
 }

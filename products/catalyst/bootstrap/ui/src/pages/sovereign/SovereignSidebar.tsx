@@ -126,12 +126,10 @@ function deriveActiveSection(pathname: string, hash = ''): ActiveSection {
   // (/catalog/$blueprintName → CatalogDetail).
   if (/^\/catalog(\/|$)/.test(pathname)) return 'catalog'
   if (/^\/jobs(\/|$)/.test(pathname)) return 'jobs'
-  // /posture(/*) (the hub the entry opens, CMP-052) and the older
-  // /sre/compliance + /sec/compliance + /compliance/* pages all highlight
-  // the Compliance nav entry.
+  // /posture(/*), the hub the entry opens (CMP-052), highlights the
+  // Compliance nav entry. The older compliance pages are gone (CMP-053):
+  // their addresses redirect to /posture before a page renders.
   if (/^\/posture(\/|$)/.test(pathname)) return 'compliance'
-  if (/^\/(sre|sec)\/compliance(\/|$)/.test(pathname)) return 'compliance'
-  if (/^\/compliance(\/|$)/.test(pathname)) return 'compliance'
   if (/^\/users(\/|$)/.test(pathname)) return 'users'
   // /organizations(/*) → 'organizations' so the Organizations nav item
   // highlights for the directory, the internal door, and every moved

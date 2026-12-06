@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
@@ -13,38 +12,33 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
-// A report that changes no score sends no score frame, and a changed one
-// sends one frame per changed score. Before, every report sent the resource
-// score of its subject and every rollup of the cluster again: with the rows
-// of the evaluator engine (CMP-111) the compliance stream of the pre-merge
-// install read 33,000 to 45,000 frames in two minutes.
-func TestCompliance_ScoreFrameOnlyForAChangedScore(t *testing.T) {
-	_, c, _, f := newComplianceTestRig(t)
+// A report that changes no score writes no score to NATS KV, and a changed one
+// writes each changed score once; the stream sends change frames only, no
+// score frame (CMP-053). Before, every report sent the resource score of its
+// subject and every rollup of the cluster again: with the rows of the
+// evaluator engine (CMP-111) the compliance stream of the pre-merge install
+// read 33,000 to 45,000 frames in two minutes.
+func TestCompliance_ScorePutOnlyForAChangedScore(t *testing.T) {
+	_, c, nats, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(map[string]compliance.Source{"flux-managed": compliance.SourceEvaluator}, 1))
 	ch, unsub := c.stream.Subscribe("acme")
 	defer unsub()
 
-	// send publishes one evaluator row of the Deployment ns1/billing and
-	// returns the score frames, by scope/id, sent before the change frame
-	// that names the workload: the frames of that row.
+	// send publishes one evaluator row of the Deployment ns1/billing, waits
+	// for the change frame that names the workload and returns the KV puts,
+	// by key, made since the last send: the scores of that row, all put
+	// before its change was noted.
 	send := func(result string) map[string]int {
 		t.Helper()
 		publishToFactory(f, k8scache.KindComplianceEvaluator, mkSyntheticReport("flux-managed", result, "Deployment", "ns1", "billing"))
-		frames := map[string]int{}
 		for deadline := time.After(3 * time.Second); ; {
 			select {
 			case fr := <-ch:
-				switch fr.Event {
-				case "score":
-					var ev complianceEvent
-					if err := json.Unmarshal(fr.Data, &ev); err != nil {
-						t.Fatalf("score frame %s: %v", fr.Data, err)
-					}
-					frames[ev.Score.Scope+"/"+ev.Score.ID]++
-				case compliance.EventChange:
-					if strings.Contains(string(fr.Data), `"id":"acme/ns1/Deployment/billing"`) {
-						return frames
-					}
+				if fr.Event != compliance.EventChange {
+					t.Fatalf("the stream sent the %s frame %s; want change frames only", fr.Event, fr.Data)
+				}
+				if strings.Contains(string(fr.Data), `"id":"acme/ns1/Deployment/billing"`) {
+					return nats.takePuts()
 				}
 			case <-deadline:
 				t.Fatalf("no change frame named acme/ns1/Deployment/billing within 3s of the %s row", result)
@@ -53,26 +47,26 @@ func TestCompliance_ScoreFrameOnlyForAChangedScore(t *testing.T) {
 	}
 
 	first := send("fail")
-	if first["resource/deployment/ns1/billing"] != 1 || first["sovereign/acme"] != 1 {
-		t.Fatalf("the first judgement sent the score frames %v, want the resource deployment/ns1/billing and the sovereign acme once each", first)
+	if first["resource.deployment/ns1/billing"] != 1 || first["sovereign.acme"] != 1 {
+		t.Fatalf("the first judgement put the scores %v, want the resource deployment/ns1/billing and the sovereign acme once each", first)
 	}
 	for i := range 5 {
 		if got := send("fail"); len(got) != 0 {
-			t.Fatalf("the unchanged row %d sent the score frames %v, want none", i+1, got)
+			t.Fatalf("the unchanged row %d put the scores %v, want none", i+1, got)
 		}
 	}
 	changed := send("pass")
-	for id, n := range changed {
+	for key, n := range changed {
 		if n != 1 {
-			t.Errorf("the changed row sent %d frames of %s, want 1", n, id)
+			t.Errorf("the changed row put %s %d times, want once", key, n)
 		}
 	}
 	if len(changed) != len(first) {
-		t.Fatalf("the changed row sent the score frames %v, want one of each score it moved: %v", changed, first)
+		t.Fatalf("the changed row put the scores %v, want one of each score it moved: %v", changed, first)
 	}
-	for id := range first {
-		if changed[id] != 1 {
-			t.Fatalf("the changed row sent the score frames %v, want one of %s", changed, id)
+	for key := range first {
+		if changed[key] != 1 {
+			t.Fatalf("the changed row put the scores %v, want one of %s", changed, key)
 		}
 	}
 }
