@@ -45,11 +45,16 @@ config:
   # PUBLIC_URL — used in invite links and mail. Empty = derived
   # https://chargeback.<sovereignFqdn> (or "" when no FQDN is known).
   publicUrl: ""
-  # HUAWEI_ENDPOINT_TEMPLATE — printf pattern (svc, region) for the HCSO
-  # Kom4DC endpoints (spec §3).
-  huaweiEndpointTemplate: "https://%s.%s.kom4dc.nationalcloud.om"
-  # HUAWEI_INSECURE_TLS — the on-prem CA is not in the distroless bundle.
-  huaweiInsecureTls: true
+  # CLOUD_API_ENDPOINT_TEMPLATE — the cloud's endpoint pattern, an https URL
+  # of a host alone with two %s (service, region), such as
+  # https://%s.%s.<API domain> (spec §3). REQUIRED, no default: the
+  # installation gives it (kit slot 13f builds it from the Sovereign's
+  # variable CLOUD_API_DOMAIN). The engine refuses to start without it.
+  cloudApiEndpointTemplate: ""
+  # CLOUD_API_INSECURE_TLS — false checks the endpoint's certificate; true
+  # only for an on-premises CA outside the image's trust store, as the
+  # installation says (kit slot 13f: the variable CLOUD_API_INSECURE_TLS).
+  cloudApiInsecureTls: false
   # COLLECT_INTERVAL / CTS_POLL_INTERVAL — Go duration strings (spec §3).
   collectInterval: 15m
   ctsPollInterval: 5m

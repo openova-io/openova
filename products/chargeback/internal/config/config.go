@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +51,15 @@ type Config struct {
 	SMTPPass string
 	SMTPFrom string
 
+	// The cloud's endpoint pattern, CLOUD_API_ENDPOINT_TEMPLATE: an https URL
+	// of a host alone with two %s, the service and the region, such as
+	// https://%s.%s.<API domain>. Required, with no default: the installation
+	// gives it (slot 13f builds it from the Sovereign's variable
+	// CLOUD_API_DOMAIN), and FromEnv refuses the start when it is absent,
+	// empty or not such a URL. The second field is CLOUD_API_INSECURE_TLS:
+	// false (the default) checks the endpoint's certificate; true is for an
+	// on-premises CA outside the image's trust store, and the installation
+	// says so (the Sovereign's variable CLOUD_API_INSECURE_TLS).
 	HuaweiEndpointTemplate string
 	HuaweiInsecureTLS      bool
 	CollectInterval        time.Duration
@@ -247,7 +257,8 @@ type Config struct {
 }
 
 // FromEnv builds the configuration; it fails only on values that would make
-// the process unsafe to run (a malformed duration falls back with a warning).
+// the process unsafe to run and on a required value that is absent (a
+// malformed duration falls back with a warning).
 func FromEnv() (Config, error) {
 	c := Config{
 		DatabaseURL:               get("DATABASE_URL", "postgres://chargeback:chargeback@localhost:5432/chargeback?sslmode=disable"),
@@ -261,8 +272,8 @@ func FromEnv() (Config, error) {
 		SMTPUser:                  os.Getenv("SMTP_USER"),
 		SMTPPass:                  os.Getenv("SMTP_PASS"),
 		SMTPFrom:                  get("SMTP_FROM", "chargeback@localhost"),
-		HuaweiEndpointTemplate:    get("HUAWEI_ENDPOINT_TEMPLATE", "https://%s.%s.kom4dc.nationalcloud.om"),
-		HuaweiInsecureTLS:         boolEnv("HUAWEI_INSECURE_TLS", true),
+		HuaweiEndpointTemplate:    strings.TrimSpace(os.Getenv("CLOUD_API_ENDPOINT_TEMPLATE")),
+		HuaweiInsecureTLS:         boolEnv("CLOUD_API_INSECURE_TLS", false),
 		CollectInterval:           durEnv("COLLECT_INTERVAL", 15*time.Minute),
 		CTSPollInterval:           durEnv("CTS_POLL_INTERVAL", 5*time.Minute),
 		CESInterval:               durEnv("CES_INTERVAL", time.Hour),
@@ -328,10 +339,43 @@ func FromEnv() (Config, error) {
 		return c, fmt.Errorf("PROFILE must be sovereign or operator-central, got %q", c.Profile)
 	}
 	c.DefaultOffer = boolEnv("DEFAULT_OFFER", c.Profile == "sovereign")
-	if strings.Count(c.HuaweiEndpointTemplate, "%s") != 2 {
-		return c, fmt.Errorf("HUAWEI_ENDPOINT_TEMPLATE must contain two %%s placeholders (service, region)")
+	if err := checkEndpointTemplate(c.HuaweiEndpointTemplate); err != nil {
+		return c, err
 	}
 	return c, nil
+}
+
+// checkEndpointTemplate refuses a cloud endpoint pattern the engine cannot
+// call: absent or empty, without exactly two %s and no other verb (service,
+// region), or whose rendering is not an https URL of a host alone, every
+// label of the host a name (the slot gives https://%s.%s. when the
+// Sovereign's variable CLOUD_API_DOMAIN is empty, and that is refused).
+// Any ? or # is refused: net/url reads a bare one as an empty query or
+// fragment, and the collector appends its API path after it.
+func checkEndpointTemplate(tpl string) error {
+	if tpl == "" {
+		return errors.New("CLOUD_API_ENDPOINT_TEMPLATE is required and has no default: the cloud's endpoint pattern https://%s.%s.<API domain> (service, region), which the installation gives")
+	}
+	if strings.Count(tpl, "%s") != 2 || strings.Count(tpl, "%") != 2 {
+		return fmt.Errorf("CLOUD_API_ENDPOINT_TEMPLATE %q must contain two %%s placeholders (service, region) and no other %%", tpl)
+	}
+	u, err := url.Parse(fmt.Sprintf(tpl, "service", "region"))
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Path != "" || strings.ContainsAny(tpl, "?#") || !hostName(u.Hostname()) {
+		return fmt.Errorf("CLOUD_API_ENDPOINT_TEMPLATE %q is not an https URL of a host alone, such as https://%%s.%%s.<API domain>", tpl)
+	}
+	return nil
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?$`)
+
+// hostName reports whether every dot-separated label of h is a DNS label.
+func hostName(h string) bool {
+	for _, l := range strings.Split(h, ".") {
+		if !dnsLabel.MatchString(l) {
+			return false
+		}
+	}
+	return true
 }
 
 // IsOperator reports whether an email is in OPERATOR_EMAILS (case-insensitive).

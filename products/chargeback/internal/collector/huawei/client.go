@@ -54,7 +54,7 @@ func (e *GatewayError) NotPublished() bool {
 type Client struct {
 	HTTP     *http.Client
 	Signer   Signer
-	Template string // e.g. https://%s.%s.kom4dc.nationalcloud.om (service, region)
+	Template string // CLOUD_API_ENDPOINT_TEMPLATE, e.g. https://%s.%s.<API domain> (service, region)
 	Metrics  *metrics.Registry
 }
 
@@ -69,7 +69,7 @@ func NewClient(template string, insecureTLS bool, timeout time.Duration, reg *me
 		IdleConnTimeout:     60 * time.Second,
 	}
 	if insecureTLS {
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // on-prem CA, HUAWEI_INSECURE_TLS
+		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // on-prem CA, CLOUD_API_INSECURE_TLS
 	}
 	if reg == nil {
 		reg = metrics.Default

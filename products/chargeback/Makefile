@@ -33,8 +33,10 @@ key:
 	@head -c 32 /dev/urandom | base64
 
 # Runs the service locally in development mode (PIN codes + invite links are
-# logged instead of mailed; collector on; TLS verification off for the
-# on-prem gateway CA). Set APP_ENCRYPTION_KEY and OPERATOR_EMAILS first.
+# logged instead of mailed; collector on). Set APP_ENCRYPTION_KEY,
+# OPERATOR_EMAILS and the cloud's endpoint pattern CLOUD_API_ENDPOINT_TEMPLATE
+# (https://%s.%s.<API domain>, required) first; CLOUD_API_INSECURE_TLS=true
+# only for an on-premises CA outside the trust store.
 run: build
 	DATABASE_URL=$(PG_URL) PUBLIC_URL=http://localhost:8080 LISTEN_ADDR=:8080 $(BIN)
 

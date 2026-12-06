@@ -172,6 +172,7 @@ jobs:
             -e OPERATOR_EMAILS="smoke@example.invalid" \
             -e PUBLIC_URL="http://127.0.0.1:18080" \
             -e PROFILE=sovereign \
+            -e CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
             "$IMG"
           for i in $(seq 1 40); do
             if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
