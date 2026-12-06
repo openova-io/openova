@@ -154,54 +154,52 @@ func TestTranscriptionRequestIsForwardedAsItCame(t *testing.T) {
 	}
 }
 
-func TestStreamedTaskAnswerGivesOneEventWhenTheBackEndEndsIt(t *testing.T) {
-	// A streamed transcription (form field stream=true) sends data events and no
-	// "data: [DONE]". It is answered when the back end ends its body, and counted by
-	// llm.requests alone; one that the back end breaks off is aborted and publishes nothing.
+func TestStreamedTaskAnswerIsRefused(t *testing.T) {
+	// A task route is metered by the quantities of one answer body. A stream carries none the
+	// meter reads, so a streamed answer (here a transcription asked with the form field
+	// stream=true, whose last event even names a duration) would be counted by llm.requests
+	// alone: the meter refuses it with 400, passes nothing of it on and publishes no event,
+	// on each of the three task routes. The same answer unstreamed is passed on and metered.
 	const events = "data: {\"text\":\"hel\"}\n\ndata: {\"text\":\"hello\",\"usage\":{\"type\":\"duration\",\"seconds\":3}}\n\n"
-	for _, tc := range []struct {
-		name, answer string
-		breakOff     bool
-		events       int
-		status       string
-	}{
-		{"ended by the back end without done", events, false, 1, StatusOK},
-		{"ended by the back end after done", events + "data: [DONE]\n\n", false, 1, StatusOK},
-		{"broken off by the back end", events, true, 0, StatusAborted},
+	for _, route := range []struct{ path, alias string }{
+		{RouteEmbeddings, "embed-default"}, {RouteRerank, "rerank-default"}, {RouteTranscriptions, "transcribe-default"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, tc.answer)
-				if tc.breakOff {
-					_ = http.NewResponseController(w).Flush()
-					panic(http.ErrAbortHandler) // the connection closes before the body's end
+		for _, tc := range []struct {
+			name, contentType string
+			status, events    int
+			recStatus         string
+		}{
+			{"streamed", "text/event-stream", http.StatusBadRequest, 0, StatusError},
+			{"streamed, with a charset", "Text/Event-Stream; charset=utf-8", http.StatusBadRequest, 0, StatusError},
+			{"one body", "application/json", http.StatusOK, 1, StatusOK},
+		} {
+			t.Run(route.path+" "+tc.name, func(t *testing.T) {
+				rg := newRig(t, http.StatusOK, tc.contentType, events)
+				status, got := rg.do("meter-simulation", route.path, taskIdentity(route.alias))
+				if status != tc.status {
+					t.Fatalf("the caller got %d %q, want %d", status, got, tc.status)
 				}
-			}))
-			t.Cleanup(backend.Close)
-			pub := &fakePublisher{}
-			h, err := NewHandler(Config{Backends: map[string]Backend{"meter-transcription": {Name: "transcription", URL: backend.URL}},
-				Publisher: pub, Source: testSource, Orgs: noOrgs(), Logger: slog.New(slog.NewJSONHandler(io.Discard, nil))})
-			if err != nil {
-				t.Fatal(err)
-			}
-			req := httptest.NewRequest(http.MethodPost, "http://meter-transcription:8080"+RouteTranscriptions, strings.NewReader("multipart body"))
-			for k, vs := range taskIdentity("transcribe-default") {
-				req.Header[k] = vs
-			}
-			w := httptest.NewRecorder()
-			h.ServeHTTP(w, req)
-			if w.Code != http.StatusOK || w.Body.String() != tc.answer {
-				t.Fatalf("the caller got %d %q, want 200 and the back end's events as they came", w.Code, w.Body.String())
-			}
-			evs := pub.events()
-			if want := []Measure{{MeterRequests, 1}}; len(evs) != tc.events || (tc.events == 1 && !reflect.DeepEqual(evs[0].Measures, want)) {
-				t.Fatalf("events = %+v, want %d with %v", evs, tc.events, want)
-			}
-			if rec, _ := h.Ring().Get("req-0000001"); !rec.Stream || rec.Status != tc.status || rec.Published != (tc.events == 1) {
-				t.Fatalf("ring entry = %+v, want a stream with status %s", rec, tc.status)
-			}
-		})
+				if rg.calls() != 1 {
+					t.Fatalf("the back end got %d requests, want 1", rg.calls())
+				}
+				if n := len(rg.pub.events()); n != tc.events {
+					t.Fatalf("%d events, want %d", n, tc.events)
+				}
+				rec, _ := rg.handler.Ring().Get("req-0000001")
+				if rec.Status != tc.recStatus || rec.HTTPStatus != tc.status || rec.Published != (tc.events == 1) {
+					t.Fatalf("ring entry = %+v, want status %s, HTTP %d", rec, tc.recStatus, tc.status)
+				}
+				if tc.status == http.StatusOK {
+					return
+				}
+				if strings.Contains(string(got), "hello") || !strings.Contains(string(got), `"code":"unsupported_parameter"`) {
+					t.Fatalf("the caller got %q, want the error unsupported_parameter and nothing of the stream", got)
+				}
+				if !rec.Stream {
+					t.Fatalf("ring entry = %+v, want the answer recorded as a stream", rec)
+				}
+			})
+		}
 	}
 }
 

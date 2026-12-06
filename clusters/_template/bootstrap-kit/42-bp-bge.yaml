@@ -1,0 +1,103 @@
+# bp-bge — bootstrap-kit slot 42, embeddings and reranking on CPU for the
+# model plane (chart platform/bge/chart, PRD-201; slot PRD-208). One Infinity
+# server serves the chart's embedding model and reranker, the pair pinned by
+# spike PRD-080 (docs/ledger/plan/spikes/PRD-080.md), on port 7997 of the
+# ClusterIP Service bge-bp-bge in namespace model-serving. The one caller is the
+# meter of the model gateway (slot 81, back ends embedding and rerank, aliases
+# embed-default and rerank-default); no route, never a node port.
+#
+# The switch is the kit key MODEL_PLANE_EMBEDDINGS of the region's variables
+# document ("true" or "false", default false), which a sovereign-admin sets by
+# commit (docs/contracts/c5-kit-keys-settable.txt). Slot 81 reads the same key
+# for its two task back ends, so an alias is rendered only where its back end
+# serves. A value that is neither true nor false is refused by the render of
+# both releases ("bp-bge: enabled must be true or false", "backends.embedding.
+# enabled must be true or false").
+#
+# Every region installs it; the model plane runs in the primary region (one
+# per Sovereign). home renders "true" from SECONDARY_EDGE_SUSPEND, which the
+# control-plane template writes "true" in the primary region and "false" in
+# every other, the inverse of the SECONDARY_HR_SUSPEND that slot 81 reads: no
+# new kit key. In every other region the release renders the Namespace
+# model-serving only (the network policies of slot 26 select it), and its
+# gateway reaches the primary's gateway over the mesh.
+#
+# The weights: the server fetches each hf:// model at its pinned revision from
+# the model hub at its first start, into the weights claim of cache (10Gi of
+# the Sovereign's default class), which keeps them across restarts. oci://
+# model images of the Sovereign's registry would need no fetch; none is
+# published yet.
+#
+# The namespace's one policy is the allow file of slot 26 (PRD-212,
+# platform/network-policies/chart/templates/allow/model-serving.yaml): the
+# meter of model-gateway in on 7997, the kubelet's probes, DNS and the model
+# hub out. So the chart's own NetworkPolicy is off here (networkPolicy.enabled
+# false), as slot 39 does for vllm: one writer of the namespace's rules.
+#
+# dependsOn: storage-ready (slot 15b): the weights claim binds a volume of the
+# default class. Nothing waits for this release: slot 81 does not, because the
+# release serves only where the key is true.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-bge
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "42"
+    catalyst.openova.io/ring: ai
+    catalyst.openova.io/component: bge
+spec:
+  interval: 15m
+  releaseName: bge
+  targetNamespace: model-serving
+  dependsOn:
+    - name: storage-ready
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-bge
+      version: 1.0.1
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  # The function test (one embedding of the declared length) runs after each
+  # install and upgrade; its bound T is the chart default of 300 seconds, so the
+  # install, upgrade and test timeouts are 5m (docs/RUNBOOKS.md section 4.5).
+  # Where the release serves nothing the chart renders no test.
+  install:
+    timeout: 5m
+    remediation:
+      retries: 5
+  upgrade:
+    timeout: 5m
+    remediation:
+      retries: 3
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 5m
+  values:
+    home: ${SECONDARY_EDGE_SUSPEND:=true}
+    enabled: ${MODEL_PLANE_EMBEDDINGS:=false}
+    # The pair spike PRD-080 pinned (docs/ledger/plan/spikes/PRD-080.md). The
+    # aliases of slot 81 name the two servedName values; check PRD-G04 reads
+    # embedding.dimensions from this HelmRelease.
+    embedding:
+      source: hf://ibm-granite/granite-embedding-107m-multilingual
+      revision: d6cffd338414d6a1c1f5decfad5fec62eebc90d5
+      servedName: granite-embedding-107m-multilingual
+      dimensions: 384
+    reranker:
+      source: hf://cross-encoder/mmarco-mMiniLMv2-L12-H384-v1
+      revision: 1427fd652930e4ba29e8149678df786c240d8825
+      servedName: mmarco-mminilmv2-l12-h384-v1
+    # The chart's server image, by the same digest, pulled through the Harbor
+    # proxy: the policy harbor-proxy-pull of the kit refuses any other source
+    # after the hand-over window.
+    image: harbor.openova.io/proxy-dockerhub/michaelf34/infinity:0.0.78-cpu@sha256:5401a057f16f82a7a1202369f674dc15695fe37d8517f3c0263fdfb88b2e2717
+    cache:
+      sizeGi: 10
+    networkPolicy:
+      enabled: false

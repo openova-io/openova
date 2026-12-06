@@ -135,6 +135,8 @@ var n163Edges = []n162Edge{
 	{from: "newapi", to: "external-secrets-system", port: 10250},
 	{from: "newapi", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "vllm", to: "dns:huggingface.co", port: 443},
+	// PRD-208: the server of bp-bge (kit slot 42) fetches its hf:// models at its first start.
+	{from: "model-serving", to: "dns:huggingface.co", port: 443},
 	{from: "entity:host", to: "guacamole", port: 8080},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
 	{from: "chargeback", to: "catalyst-system", port: 8080, app: "catalyst-api"},
@@ -957,6 +959,11 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		own := map[string]string{"ingress": "fromEndpoints", "egress": "toEndpoints"}
 		for _, dir := range []string{"ingress", "egress"} {
 			known := map[string]map[string]bool{`{"` + own[dir] + `":[{"matchLabels":{"io.kubernetes.pod.namespace":"model-serving"}}]}`: nil}
+			if dir == "egress" {
+				// The model hub, where the server of bp-bge (kit slot 42, PRD-208) fetches the
+				// weights of its hf:// models, the rule of vllm.
+				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"*.hf.co"},{"matchPattern":"*.xethub.hf.co"}]}`] = map[string]bool{"443": true}
+			}
 			if dir == "ingress" {
 				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed
 				known[`{"fromEntities":["host"]}`] = listens
@@ -974,7 +981,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 					ok = ok && ports[port]
 				}
 				if !ok {
-					t.Errorf("allow-model-serving holds the %s rule %s on %v: it admits the meter on the ports the gateway dials, the kubelet on the ports the servers listen on and its own namespace, nothing else", dir, pj, n163Ports(r))
+					t.Errorf("allow-model-serving holds the %s rule %s on %v: it admits the meter on the ports the gateway dials, the kubelet on the ports the servers listen on, its own namespace and the model hub on 443, nothing else", dir, pj, n163Ports(r))
 				}
 			}
 		}

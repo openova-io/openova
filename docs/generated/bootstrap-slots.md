@@ -72,6 +72,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 32 | 32-sigstore.yaml | bp-sigstore | sigstore | sigstore-system | bp-sigstore | bp-cert-manager | - | same |
 | 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | - | same |
 | 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.vllm.enabled=${SOVEREIGN_VLLM_ENABLED:-false}` | same |
+| 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
@@ -111,7 +112,6 @@ Entries of `scripts/expected-bootstrap-deps.yaml` whose HelmRelease is in no slo
 | 38 | bp-kserve | bp-knative | W2.K4 |
 | 40 | bp-llm-gateway | bp-cnpg, bp-keycloak | W2.K4 |
 | 41 | bp-anthropic-adapter | bp-llm-gateway | W2.K4 |
-| 42 | bp-bge | bp-cnpg | W2.K4 |
 | 43 | bp-nemo-guardrails | bp-llm-gateway, bp-bge, bp-cnpg | W2.K4 |
 | 44 | bp-temporal | bp-cnpg, bp-cert-manager | W2.K4 |
 | 45 | bp-openmeter | bp-cnpg, bp-nats-jetstream | W2.K4 |
