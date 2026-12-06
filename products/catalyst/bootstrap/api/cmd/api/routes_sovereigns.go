@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"os"
@@ -115,7 +116,8 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/compliance/resource", h.HandleComplianceResource)
 	// The posture routes R1 to R5, the runtime detections R13 (CMP-101) and the
 	// stream R19 (CMP-045).
-	compliance.Register(rg, h.CompliancePosture())
+	// Route R18 carries the break-glass uses of the console (CMP-152).
+	compliance.Register(rg, newBreakGlassPosture(context.Background(), d.log, h, os.Getenv))
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
 	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)

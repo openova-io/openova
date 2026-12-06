@@ -407,6 +407,21 @@ export interface ClusterRow extends RegionAnswer {
   conformance: { group: string; state: ProducerState; reason: string; counts: Counts | null; results: ConformanceResult[] | null }
   /** null unless the region is delivered. */
   exemptions: Array<{ namespace: string; checks: string[]; reason: string; owner: string }> | null
+  /** The uses of the console's break-glass write in this region (CMP-152); never scored. Absent from an API older than it. */
+  breakGlass?: BreakGlassAnswer
+}
+
+/** A number of break-glass uses: null when not known, with the reason. */
+export interface BreakGlassAnswer {
+  uses: number | null
+  reason: string
+}
+
+/** Route R18: the regions, and beside them the time the break-glass uses are counted from (null: not known) and the uses whose region is not known. */
+export interface ClustersAnswer {
+  items: ClusterRow[]
+  /** Absent from an API older than CMP-152. */
+  breakGlass?: { since: string | null; regionNotKnown: BreakGlassAnswer }
 }
 
 /** The workloads of the producers on the state stream, by their label app.kubernetes.io/name. */
@@ -416,7 +431,7 @@ const PRODUCER_LABELS: ReadonlySet<string> = new Set(['kyverno-admission-control
 export const PRODUCER_KINDS = ['deployment', 'daemonset', 'velerobackup'] as const
 
 /** An event of the state stream concerns route R18 when it is a run of the backup tool or of a producer's workload; any other leaves it alone. */
-export function producerEvent(_: ClusterRow[] | undefined, ev: K8sStreamEvent): typeof UNCHANGED | undefined {
+export function producerEvent(_: ClustersAnswer | undefined, ev: K8sStreamEvent): typeof UNCHANGED | undefined {
   if (ev.kind === 'velerobackup') return undefined
   const labels = (ev.object?.metadata as { labels?: Record<string, string> } | undefined)?.labels
   return PRODUCER_LABELS.has(labels?.['app.kubernetes.io/name'] ?? '') ? undefined : UNCHANGED
@@ -425,13 +440,14 @@ export function producerEvent(_: ClusterRow[] | undefined, ev: K8sStreamEvent): 
 /**
  * Route R18: every region of the Sovereign. Pushed by the compliance stream
  * (the change frames of every region, and a frame of kind producer at the
- * instant a producer turns stale) and by the state stream of the producers'
- * workloads; it polls only while a stream is down.
+ * instant a producer turns stale, a frame of kind break-glass at a use) and
+ * by the state stream of the producers' workloads; it polls only while a
+ * stream is down.
  */
 export function useClusters(sov: string) {
-  return useLiveQuery<ClusterRow[]>({
+  return useLiveQuery<ClustersAnswer>({
     queryKey: ['posture', sov, 'clusters'],
-    queryFn: async () => (await getJSON<{ items: ClusterRow[] }>(`${base(sov)}/clusters`)).items,
+    queryFn: () => getJSON<ClustersAnswer>(`${base(sov)}/clusters`),
     sovereignId: sov,
     compliance: true,
     kinds: PRODUCER_KINDS,

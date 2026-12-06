@@ -14,11 +14,17 @@
  * the first: nothing reads as zero for want of a measurement. The view is
  * pushed (useClusters); a read that fails says so.
  *
+ * Break-glass uses (CMP-152): the writes made with the console's break-glass,
+ * under the region each wrote to, in the order of the regions, with those
+ * whose region is not known beside them; a number, None, or not known with
+ * the reason. One sentence says what is counted and what is not. No tile,
+ * tone, score or order reads them.
+ *
  * Tiles: producers reporting (a filter: the others), intent-lock violations,
  * conformance failing.
  */
 import { colsOf, toggleTile } from './state'
-import { errorSentence, useClusters, type ClusterRow, type ProducerRow } from './api'
+import { errorSentence, useClusters, type BreakGlassAnswer, type ClusterRow, type ProducerRow } from './api'
 import type { Hub } from './PostureLayout'
 import { DataTable } from './kit/DataTable'
 import { Tile, Tiles } from './kit/Tile'
@@ -56,12 +62,32 @@ function sum(items: ClusterRow[], of: (i: ClusterRow) => [number | null, string]
   return [n, '']
 }
 
+/** The answer of an API that does not count the break-glass uses (older than CMP-152). */
+const NOT_ANSWERED: BreakGlassAnswer = { uses: null, reason: 'This API does not answer the break-glass uses' }
+
+/** A number of break-glass uses as a sentence: the number, None, or not known with the reason. */
+function usesText(a: BreakGlassAnswer = NOT_ANSWERED): string {
+  if (a.uses === null) return `Not known: ${a.reason}.`
+  if (a.uses === 0) return 'None'
+  return a.uses === 1 ? '1 use' : `${a.uses} uses`
+}
+
+/** What the break-glass uses count, and what they do not, in one sentence. */
+function breakGlassScope(since: string | null): string {
+  return (
+    `Counts the writes made with the console's break-glass${since ? ` since ${since}` : ''}, each under the region it wrote to; ` +
+    "it does not count a direct write to a cluster with the break-glass group, which only the API server's audit log records, " +
+    'nor a pod session opened with break-glass.'
+  )
+}
+
 export function ClustersTab({ hub }: { hub: Hub }) {
   const { sov, state: s, region, go } = hub
   const view = useClusters(sov)
   if (view.error) return <p data-testid="posture-error" className="text-sm text-[var(--color-text-dim)]">{errorSentence(view.error)}</p>
   if (!view.data) return <p data-testid="posture-clusters-reading" className="text-sm text-[var(--color-text-dim)]">Reading the regions…</p>
-  const items = view.data.filter((i) => !region || i.cluster === region)
+  const items = view.data.items.filter((i) => !region || i.cluster === region)
+  const breakGlass = view.data.breakGlass ?? { since: null, regionNotKnown: NOT_ANSWERED }
   if (items.length === 0) {
     return (
       <p data-testid="posture-clusters-none" className="text-sm text-[var(--color-text-dim)]">
@@ -151,6 +177,22 @@ export function ClustersTab({ hub }: { hub: Hub }) {
           )}
         </section>
       ))}
+      <h2 className="mb-2 mt-4 text-sm font-semibold">Break-glass uses</h2>
+      <section data-testid="posture-clusters-break-glass" className="mb-3 text-xs">
+        <p data-testid="posture-clusters-break-glass-scope" className="mb-1 text-[var(--color-text-dim)]">{breakGlassScope(breakGlass.since)}</p>
+        <ul>
+          {items.map((i) => (
+            <li key={i.cluster} data-testid="posture-clusters-break-glass-region">
+              <span className="font-medium">{i.cluster}</span>: {usesText(i.breakGlass)}
+            </li>
+          ))}
+          {region ? null : (
+            <li data-testid="posture-clusters-break-glass-unknown-region">
+              <span className="font-medium">Uses whose region is not known</span>: {usesText(breakGlass.regionNotKnown)}
+            </li>
+          )}
+        </ul>
+      </section>
     </div>
   )
 }

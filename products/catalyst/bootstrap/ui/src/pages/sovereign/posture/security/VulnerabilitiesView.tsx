@@ -149,7 +149,7 @@ export function VulnerabilitiesView({ hub }: { hub: Hub }) {
   const images = useVulnView<VulnImageRow>(sov, view === 'images' ? readScope : null, 'images')
   const vulns = useVulnView<VulnRow>(sov, view === 'vulnerabilities' ? readScope : null, 'vulnerabilities')
   const clusters = useClusters(sov)
-  const scanner = clusters.data?.find((c) => c.cluster === req.cluster)?.producers.find((p) => p.producer === 'scanner')
+  const scanner = clusters.data?.items.find((c) => c.cluster === req.cluster)?.producers.find((p) => p.producer === 'scanner')
 
   // Why no figure is shown: the cluster of the route is not known, the view is of another cluster, or the read failed.
   const blocked = req.error

@@ -206,7 +206,7 @@ function FilterBar({ hub, rows }: { hub: Hub; rows: SubjectRow[] }) {
  */
 function InputsLine({ sov, region }: { sov: string; region: string }) {
   const clusters = useClusters(sov)
-  const items = (clusters.data ?? []).filter((i) => !region || i.cluster === region)
+  const items = (clusters.data?.items ?? []).filter((i) => !region || i.cluster === region)
   const cells = items.flatMap((i) => i.producers.map((p) => ({ ...p, region: i.cluster })))
   const oldest = cells.filter((c) => c.lastReport).sort((a, b) => Date.parse(a.lastReport ?? '') - Date.parse(b.lastReport ?? ''))[0]
   const text = clusters.error

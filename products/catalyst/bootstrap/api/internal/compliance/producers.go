@@ -451,6 +451,7 @@ type clusterRow struct {
 	LockReason     string            `json:"lockReason"`
 	Conformance    conformanceAnswer `json:"conformance"`
 	Exemptions     []exemptionRow    `json:"exemptions"` // null unless the region is delivered
+	BreakGlass     BreakGlassAnswer  `json:"breakGlass"` // the uses of the console's break-glass write (CMP-152)
 }
 
 // clusterRows is route R18 for the regions, and the instant, per region, at
@@ -482,9 +483,10 @@ func (rm *ReadModel) clusterRows(regions []string, now time.Time) ([]clusterRow,
 // R18 GET /clusters: every region of the Sovereign with the answer of its
 // findings, its four producers, the lock violations (not known: no count is
 // published in the cluster), the group "Platform conformance" and the
-// exemptions of its model. It sets the stream to send a frame of kind
-// producer when a producer that reports now turns stale, and drops the
-// instant of a region where none reports.
+// exemptions of its model, and the break-glass uses of each region, with
+// those whose region is not known beside them (CMP-152). It sets the stream
+// to send a frame of kind producer when a producer that reports now turns
+// stale, and drops the instant of a region where none reports.
 func (d Deps) clusters(w http.ResponseWriter, r *http.Request) {
 	t, ok := d.target(w, r)
 	if !ok {
@@ -495,5 +497,9 @@ func (d Deps) clusters(w http.ResponseWriter, r *http.Request) {
 	for c, at := range wakes {
 		t.Stream.Wake(c, at, now)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": rows})
+	uses, total := breakGlassOf(t.BreakGlass)
+	for i := range rows {
+		rows[i].BreakGlass = uses(rows[i].Cluster)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": rows, "breakGlass": total})
 }
