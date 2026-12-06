@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-05T23:45:03Z` |
+| Last refreshed | `2026-12-06T00:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9382](https://github.com/openova-io/openova/issues/9382) | CMP-111 Derived checks on events and deadlines; backup recency | Other |
 | [#9385](https://github.com/openova-io/openova/issues/9385) | FND-205 Declared objectives, and the observability gate check | Other |
 | [#9392](https://github.com/openova-io/openova/issues/9392) | CLD-168 The catalyst API no longer copies the postgres hub Secrets that External | Other |
 | [#9394](https://github.com/openova-io/openova/issues/9394) | FND-037 Retire the shell verifier | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9774](https://github.com/openova-io/openova/issues/9774) | CLD-163 Installation literals leave shared charts and scripts | Other |
 | [#9780](https://github.com/openova-io/openova/issues/9780) | CLD-146 Hetzner values leave the shared network slot; storage driver name from t | Other |
 | [#9781](https://github.com/openova-io/openova/issues/9781) | CMP-072 Mode change from the screen | Other |
+| [#9783](https://github.com/openova-io/openova/issues/9783) | ACC-107 Broker, tunnel and client page: a pod session from the browser | Other |
 
 ---
 
@@ -307,7 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-05T23:59 | [#9784](https://github.com/openova-io/openova/pull/9784) | #7087 | docs(ledger): plan update |
+| 2026-12-05T23:53 | [#9782](https://github.com/openova-io/openova/pull/9782) | #7087 | docs(ledger): plan update |
 | 2026-12-05T23:10 | [#9779](https://github.com/openova-io/openova/pull/9779) | #7087 | docs(ledger): plan update |
+| 2026-12-05T23:54 | [#9778](https://github.com/openova-io/openova/pull/9778) | fix(api): the Phase-1 watcher judges the kit only after its  |  |
+| 2026-12-05T23:46 | [#9777](https://github.com/openova-io/openova/pull/9777) | #9774 | refactor(crossplane): the adoption Composition and the cloud |
 | 2026-12-05T21:56 | [#9776](https://github.com/openova-io/openova/pull/9776) | #7087 | docs(ledger): plan update |
 | 2026-12-05T22:55 | [#9775](https://github.com/openova-io/openova/pull/9775) | #9773 | feat(chargeback): the six provider modules follow one settin |
 | 2026-12-05T21:29 | [#9772](https://github.com/openova-io/openova/pull/9772) | #7087 | docs(ledger): plan update |
@@ -326,17 +330,13 @@ flowchart LR
 | 2026-12-05T18:24 | [#9758](https://github.com/openova-io/openova/pull/9758) | #9733 | fix(helm): a second build of a chart's dependencies in the s |
 | 2026-12-05T11:39 | [#9754](https://github.com/openova-io/openova/pull/9754) | #7087 | docs(ledger): plan update |
 | 2026-12-05T21:09 | [#9753](https://github.com/openova-io/openova/pull/9753) | #9735 | refactor(huawei): the module and the adapter take installati |
+| 2026-12-05T23:58 | [#9752](https://github.com/openova-io/openova/pull/9752) | #9740 | refactor(catalogue): the catalogue of a Sovereign is the kit |
 | 2026-12-05T11:12 | [#9751](https://github.com/openova-io/openova/pull/9751) | #9747 | feat(console): the Decisions screen of the posture hub and t |
 | 2026-12-05T10:51 | [#9750](https://github.com/openova-io/openova/pull/9750) | #9749 | refactor(tls): the console certificate of an Organization is |
 | 2026-12-05T10:10 | [#9748](https://github.com/openova-io/openova/pull/9748) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:37 | [#9746](https://github.com/openova-io/openova/pull/9746) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:20 | [#9745](https://github.com/openova-io/openova/pull/9745) | #7087 | docs(ledger): plan update |
 | 2026-12-05T09:10 | [#9743](https://github.com/openova-io/openova/pull/9743) | #7087 | docs(ledger): plan update |
-| 2026-12-05T10:18 | [#9741](https://github.com/openova-io/openova/pull/9741) | #9706 | fix(commerce): the billing engine's default offer keeps the  |
-| 2026-12-05T03:24 | [#9738](https://github.com/openova-io/openova/pull/9738) | #7087 | docs(ledger): plan update |
-| 2026-12-05T09:25 | [#9737](https://github.com/openova-io/openova/pull/9737) | #9706 | fix(chargeback): the five database tests that fail on main a |
-| 2026-12-05T02:41 | [#9736](https://github.com/openova-io/openova/pull/9736) | #7087 | docs(ledger): plan update |
-| 2026-12-05T02:22 | [#9734](https://github.com/openova-io/openova/pull/9734) | #7087 | docs(ledger): plan update |
 
 ---
 
