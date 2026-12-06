@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T21:45:04Z` |
+| Last refreshed | `2026-12-06T22:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9500](https://github.com/openova-io/openova/issues/9500) | CTL-360 Live-query hook and removal of the first-rank polls | Other |
 | [#9501](https://github.com/openova-io/openova/issues/9501) | SEC-342 Upstream pods to injection: Gitea | Other |
 | [#9502](https://github.com/openova-io/openova/issues/9502) | SEC-343 Upstream pods to injection: Harbor | Other |
 | [#9510](https://github.com/openova-io/openova/issues/9510) | AIP-159 The workspace Pod passes the baseline pod-security level | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9881](https://github.com/openova-io/openova/issues/9881) | PRD-306 Transcription in the model plane: slot 85, kit key, alias | Other |
 | [#9885](https://github.com/openova-io/openova/issues/9885) | FND-152 Chart bp-conformance and its slot | Other |
 | [#9889](https://github.com/openova-io/openova/issues/9889) | CMP-053 Delete the old compliance pages and the old stream frames | Other |
+| [#9894](https://github.com/openova-io/openova/issues/9894) | CTL-710 Push for the Organization console and the storefront | Other |
 
 ---
 
@@ -307,13 +307,17 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T21:58 | [#9893](https://github.com/openova-io/openova/pull/9893) | #7087 | docs(ledger): plan update |
+| 2026-12-06T21:53 | [#9892](https://github.com/openova-io/openova/pull/9892) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:32 | [#9891](https://github.com/openova-io/openova/pull/9891) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:06 | [#9888](https://github.com/openova-io/openova/pull/9888) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:31 | [#9887](https://github.com/openova-io/openova/pull/9887) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
+| 2026-12-06T21:57 | [#9882](https://github.com/openova-io/openova/pull/9882) | #9879 | refactor(k3s): Kubernetes 1.35 with the feature gates of the |
 | 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:48 | [#9877](https://github.com/openova-io/openova/pull/9877) | fix(tests): four tests that fail only on a loaded machine wa |  |
+| 2026-12-06T21:55 | [#9876](https://github.com/openova-io/openova/pull/9876) | #9871 | feat(catalyst-api): entitlement decisions arrive as events a |
 | 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
 | 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:56 | [#9848](https://github.com/openova-io/openova/pull/9848) | #9827 | fix(suite): the register test changes its own entry wherever |
 | 2026-12-06T12:44 | [#9846](https://github.com/openova-io/openova/pull/9846) | #7087 | docs(ledger): plan update |
-| 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
-| 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
-| 2026-12-06T14:23 | [#9843](https://github.com/openova-io/openova/pull/9843) | #9831 | feat(provisioner): in mode minted the child gets a key minte |
-| 2026-12-06T15:14 | [#9842](https://github.com/openova-io/openova/pull/9842) | #9838 | feat(posture): Frameworks screen on route R15: every framewo |
 
 ---
 
