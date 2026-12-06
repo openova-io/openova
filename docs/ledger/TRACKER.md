@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T18:00:02Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-06T18:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9480](https://github.com/openova-io/openova/issues/9480) | SEC-234 Roll-out: platform/harbor | Other |
 | [#9488](https://github.com/openova-io/openova/issues/9488) | CMP-114 Stability, certificate and delivery checks | Other |
 | [#9489](https://github.com/openova-io/openova/issues/9489) | SOV-723 Kubernetes 1.34 on every cloud and in the local pack | Other |
 | [#9491](https://github.com/openova-io/openova/issues/9491) | NET-131 Mesh layer from Git with the shared authority | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9859](https://github.com/openova-io/openova/issues/9859) | CMP-085 Remediation requests | Other |
 | [#9860](https://github.com/openova-io/openova/issues/9860) | SOV-430 Parent side of the release: release token, purge, custody scan and repor | Other |
 | [#9863](https://github.com/openova-io/openova/issues/9863) | ACC-121 Intent routes for targets and grants | Other |
+| [#9868](https://github.com/openova-io/openova/issues/9868) | SOV-240 The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T18:07 | [#9867](https://github.com/openova-io/openova/pull/9867) | #7087 | docs(ledger): plan update |
 | 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
 | 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T11:42 | [#9827](https://github.com/openova-io/openova/pull/9827) | #9823 | refactor(charts): the Velero object-store keys and the Hetzn |
 | 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 | 2026-12-06T09:13 | [#9825](https://github.com/openova-io/openova/pull/9825) | #9820 | feat(providers): capability InventoryLister lists the machin |
-| 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
 
 ---
 
