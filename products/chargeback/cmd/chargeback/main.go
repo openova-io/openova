@@ -216,6 +216,19 @@ func main() {
 	}
 	handler := api.New(deps)
 
+	// The spend limits (DESIGN.md §22.11) and the budgets (#6867) are
+	// evaluated when the ledger is written: the store tells the worker the
+	// Sources of every committed usage write, the worker evaluates each
+	// customer once per debounce window, and every customer at start and
+	// once a day. Registered before the first writer starts.
+	evaluations := spendlimit.Evaluations{Budgets: &budget.Evaluator{Store: st, Mail: deps.Mail, Notify: notifier}}
+	if oc, ok := plat.(platform.OverageClient); ok {
+		evaluations.Limits = &spendlimit.Evaluator{Store: st, Platform: oc, Notify: notifier}
+	}
+	ledgerWorker := &spendlimit.Worker{Customers: st.SourceCustomers, Evaluate: evaluations.Run}
+	st.OnUsageWritten(ledgerWorker.UsageWritten)
+	go ledgerWorker.Run(ctx)
+
 	if cfg.CollectorEnabled {
 		go collector.Run(ctx)
 		slog.Info("collector started", "collect_interval", cfg.CollectInterval, "cts_interval", cfg.CTSPollInterval, "ces_interval", cfg.CESInterval, "endpoint_template", cfg.HuaweiEndpointTemplate, "insecure_tls", cfg.HuaweiInsecureTLS)
@@ -238,18 +251,6 @@ func main() {
 	// every rated bill queued for the operator's billing system, with backoff.
 	// A no-op when the Sovereign invoices internally.
 	go deliverer.Run(ctx)
-	// #6867 — hourly budget evaluator: records each threshold crossing once
-	// per period (budget_alerts), audits it and mails the budget's
-	// recipients. First run one minute after start, then hourly.
-	go (&budget.Evaluator{Store: st, Mail: deps.Mail, Notify: notifier}).Run(ctx)
-	// DESIGN.md §22.11 — the hourly spend-limit evaluator: a grow Source
-	// whose usage above its package reaches its monthly spend limit is held
-	// at its package headline until the next period start, through the same
-	// platform door as suspension (spec.overageStoppedUntil), and its
-	// customer is told.
-	if oc, ok := plat.(platform.OverageClient); ok {
-		go (&spendlimit.Evaluator{Store: st, Platform: oc, Notify: notifier}).Run(ctx)
-	}
 	// DESIGN.md §9.6 — the daily collections evaluator: reminders on the
 	// schedule, the escalation at its age, resumption once settled. A no-op
 	// when the external billing system owns collections.

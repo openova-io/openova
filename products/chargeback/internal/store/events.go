@@ -510,3 +510,44 @@ func (s *Store) DecisionsOf(ctx context.Context, orgSlug string) ([]Decision, er
 	}
 	return out, mapErr(rows.Err())
 }
+
+// THE LEDGER-WRITE HOOK. The spend limits and the budgets are evaluated when
+// the ledger is written, not on a timer (internal/spendlimit Worker): every
+// writer of usage rows tells the store which Sources it changed, AFTER its
+// transaction committed.
+
+// OnUsageWritten registers fn as the hook UsageWritten calls; nil removes it.
+// The engine registers it once, before any writer starts. fn must not block:
+// it is called on the writer's goroutine.
+func (s *Store) OnUsageWritten(fn func(sourceIDs []string)) {
+	if fn == nil {
+		s.usageWritten.Store(nil)
+		return
+	}
+	s.usageWritten.Store(&fn)
+}
+
+// UsageWritten tells the hook that the usage rows of these Sources changed.
+// A writer calls it after its transaction COMMITTED, never inside it: a
+// rolled-back write is not evaluated, and an evaluation started before the
+// commit would not see the rows. Each Source is passed once; empty ids are
+// dropped. UpsertUsage and the two usage deletes call it; a writer with a
+// transaction of its own calls it the same way after its Commit.
+func (s *Store) UsageWritten(sourceIDs ...string) {
+	fn := s.usageWritten.Load()
+	if fn == nil {
+		return
+	}
+	seen := make(map[string]bool, len(sourceIDs))
+	ids := make([]string, 0, len(sourceIDs))
+	for _, id := range sourceIDs {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	if len(ids) > 0 {
+		(*fn)(ids)
+	}
+}

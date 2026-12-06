@@ -92,7 +92,7 @@ export function BudgetsPanel({ customerId, canManage, currency }: { customerId: 
       key: 'status',
       header: 'Status',
       value: (v) => v.status?.status ?? '',
-      render: (v) => (v.status ? <><Badge status={v.status.status} />{v.crossed.length ? <span className="sub">crossed {v.crossed.join(', ')} %</span> : null}</> : <span className="muted">—</span>),
+      render: (v) => (v.status ? <><Badge status={v.status.status} />{v.crossed.length ? <span className="sub">crossed {v.crossed.join(', ')} %</span> : null}{v.status.status_reason ? <span className="sub">{v.status.status_reason}</span> : null}</> : <span className="muted">—</span>),
     },
     ...(canManage
       ? [
@@ -145,7 +145,7 @@ export function BudgetsPanel({ customerId, canManage, currency }: { customerId: 
           />
         </div>
       )}
-      <p className="muted small">A budget caps one calendar month. Every hour the actual month-to-date cost and the forecast are compared with it; each threshold mails the recipients once per month when crossed.</p>
+      <p className="muted small">A budget caps one calendar month. Each time usage is recorded the actual month-to-date cost and the forecast are compared with it; each threshold mails the recipients once per month when crossed.</p>
 
       {dialog?.kind === 'create' || dialog?.kind === 'edit' ? <BudgetFormModal customerId={customerId} budget={dialog.kind === 'edit' ? dialog.budget : undefined} currency={currency} onClose={close} onDone={q.reload} /> : null}
       {dialog?.kind === 'delete' ? (
@@ -221,7 +221,7 @@ function BudgetFormModal({ customerId, budget, currency, onClose, onDone }: { cu
           <input value={form.notify_emails} onChange={(e) => set('notify_emails', e.target.value)} placeholder="finance@example.com, ops@example.com" />
         </Field>
         <label className="check">
-          <input type="checkbox" checked={form.active} onChange={(e) => set('active', e.target.checked)} /> Active — evaluated hourly
+          <input type="checkbox" checked={form.active} onChange={(e) => set('active', e.target.checked)} /> Active — evaluated when usage is recorded
         </label>
       </form>
     </Modal>

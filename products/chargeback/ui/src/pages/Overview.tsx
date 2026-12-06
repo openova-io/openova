@@ -219,6 +219,7 @@ export function OverviewBody({ lens, title, embedded, summary }: { lens: Lens; t
                   <div>
                     <div>{b.name}</div>
                     <div className="muted small">{b.customer_name ?? (b.customer_id ? b.customer_id : 'all customers')}</div>
+                    {b.status_reason ? <div className="muted small">{b.status_reason}</div> : null}
                   </div>
                   <ProgressBar value={b.actual} max={b.amount} thresholds={b.thresholds.map((t) => t.pct)} markers={b.forecast !== null && b.forecast !== undefined ? [{ label: 'forecast', value: b.forecast }] : []} format={(v) => money(v, true)} />
                   <Badge status={b.status} />

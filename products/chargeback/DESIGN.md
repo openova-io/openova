@@ -35,7 +35,7 @@ Legend: ✅ have · ◐ partial · ❌ missing. "Target" = this design.
 | Top-N with "Other" bucket | ✅ | ✅ | ✅ | ❌ | ✅ |
 | MTD / last month / MoM KPIs | ✅ | ✅ | ✅ | ❌ | ✅ |
 | Per-resource cost, ranking, drill-in | ✅ (resource level) | ✅ | ✅ | ❌ | ✅ `resources` + detail |
-| Budgets with thresholds + alerts | ✅ | ✅ | ✅ | ❌ | ✅ CRUD + hourly evaluator + mail |
+| Budgets with thresholds + alerts | ✅ | ✅ | ✅ | ❌ | ✅ CRUD + evaluation on ledger write + mail |
 | Anomaly detection with root-cause drivers | ✅ | ✅ (alerts) | ✅ | ❌ | ✅ z-score on daily series, drivers by SKU/resource |
 | Rightsizing / idle / unattached recommendations | ✅ Compute Optimizer, Trusted Advisor | ✅ Recommender | ✅ Advisor | ❌ | ✅ stopped ECS · unattached EVS · unbound EIP · low CPU · unpriced SKUs · stale sources |
 | Credits / discounts shown separately from list price | ✅ | ✅ | ✅ | ◐ (statement only) | ✅ waterfall list → discount → net → tax |
@@ -630,10 +630,16 @@ set is like that. `GET /resources/{source_id}/{resource_id}` adds `daily[]`,
 `GET|POST /budgets`, `GET|PUT|DELETE /budgets/{id}`, `GET /budgets/{id}/status?period=YYYY-MM`,
 `GET /customers/{id}/budgets`. Budget: `{id,name,customer_id|null,amount,currency,
 period:"monthly",thresholds:[50,80,100],notify_emails:[…],active}`. Status:
-`{actual,forecast,pct_actual,pct_forecast,status:ok|warning|exceeded,
-thresholds:[{pct,crossed,alerted_at}]}`. An hourly evaluator records a crossing
-once per threshold per period (`budget_alerts`), writes an audit entry and mails
-`notify_emails`.
+`{actual,forecast,pct_actual,pct_forecast,status:ok|warning|exceeded|unknown,
+status_reason,thresholds:[{pct,crossed,alerted_at}]}`. `unknown` is a total that
+leaves rows out (a usage SKU without a rate, a currency without an exchange
+rate) and that its known part does not already exceed; `status_reason` says
+which rows. The evaluator runs when the ledger is written: a customer is
+evaluated one minute after its first usage write (two writes in that minute
+give one evaluation), every customer at start and once a day. It records a
+crossing once per threshold per period (`budget_alerts`), writes an audit entry
+and mails `notify_emails`. The spend limits (§22.11) are evaluated in the same
+pass.
 
 A budget's `amount` is in the **reporting currency** (§3.10): `actual` is the
 explorer's converted month total, so the cap must be in the same unit. `currency`

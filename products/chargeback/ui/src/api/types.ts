@@ -1222,7 +1222,10 @@ export interface BudgetStatus {
   forecast: number | null
   pct_actual: number
   pct_forecast: number | null
-  status: 'ok' | 'warning' | 'exceeded' | string
+  /** unknown: the total leaves rows out and is not exceeded by its known part */
+  status: 'ok' | 'warning' | 'exceeded' | 'unknown' | string
+  /** why the status is unknown (or rests on a lower bound); empty when complete */
+  status_reason?: string
   thresholds: BudgetThreshold[]
 }
 
