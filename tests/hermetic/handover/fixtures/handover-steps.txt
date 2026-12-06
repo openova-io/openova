@@ -1,0 +1,10 @@
+# The steps of the hand-over flip, in their order (SOV-212). make handover prints each step that
+# the chain of the pack does not have yet as absent, with the story that adds it, and never waits
+# for it; the status answer of the console is the list of the steps that run. One line per step:
+# its name, then the story that adds it to the chain when the chain lacks it today.
+harbor-prewarm
+ownership-pivot SOV-420
+upstream-flip SOV-240
+registry-pivot
+parent-release SOV-435
+egress-block-test
