@@ -2923,9 +2923,12 @@ func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []stri
 		streamDone <- struct{}{}
 	}()
 
+	// Both pipes are read to their end BEFORE Wait: Wait closes them as soon as it
+	// sees the exit, so an error built after a Wait that came first lost the text a
+	// loaded machine had not read yet ("exit status 1" with no reason).
+	<-streamDone
+	<-streamDone
 	waitErr := cmd.Wait()
-	<-streamDone
-	<-streamDone
 
 	if waitErr != nil {
 		stderrTail := strings.TrimSpace(stderrBuf.String())
@@ -2954,6 +2957,7 @@ func streamLinesTee(r io.Reader, phase, level string, emit func(string, string, 
 			buf.WriteByte('\n')
 		}
 	}
+	_, _ = io.Copy(io.Discard, r) // a line over the scanner's limit ends Scan: read the rest, the command never blocks on a full pipe
 }
 
 func streamLines(r io.Reader, phase, level string, emit func(string, string, string)) {
@@ -2966,6 +2970,7 @@ func streamLines(r io.Reader, phase, level string, emit func(string, string, str
 		}
 		emit(phase, level, line)
 	}
+	_, _ = io.Copy(io.Discard, r) // as in streamLinesTee: the pipe is read to its end
 }
 
 type tofuOutputs struct {
