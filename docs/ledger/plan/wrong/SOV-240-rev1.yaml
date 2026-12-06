@@ -1,0 +1,23 @@
+schema: openova.io/plan-wrong/v1
+id: SOV-240
+ticket_rev: 1
+base_commit: 8b00c8bb3dfefe60359f92edae2d82337bd27423
+stage: acceptance
+ref: A2
+command: |
+    python3 scripts/plan.py accept --id SOV-240; echo "exit code: $?"
+expected: |
+    The last line is "exit code: 0". A2 passes on exit code 0: the chart renders seven steps in the order of the model, and the status ConfigMap counts seven.
+actual: |
+    A1 passed
+    A2 $ out="$(helm template smoke platform/self-sovereign-cutover/chart)" && test "$(printf '%s\n' "$out" | awk '/^    bp\.openova\.io\/cutover-order: /{o=$2; gsub(/"/, "", o)} /^  stepName: /{if (o != "") print o " " $2; o=""}' | sort -n | paste -s -d, -)" = "1 gitea-mirror,2 harbor-projects,3 harbor-prewarm,4 registry-pivot,5 upstream-flip,6 gitea-token-mint,7 egress-block-test" && printf '%s\n' "$out" | grep -q -x '  totalSteps: "7"'
+    A2 failed: exit code 141
+    exit code: 1
+    Measured on the work commit e2ef8a204a (the whole work, rebased on main dca960d245; not pushed; wp/SOV-240 left as it is), helm v3.18.4:
+    - A2 under bash -euo pipefail -c: exit 141 in 9 of 9 runs; plan.py accept stops at A2 every time.
+    - The order clause of A2 alone: exit 0. The render holds the line '  totalSteps: "7"'.
+    - The count clause as written (printf '%s\n' "$out" | grep -q -x '  totalSteps: "7"'): exit 141. The same clause without a pipe (grep -q -x '  totalSteps: "7"' <<<"$out"): exit 0.
+    - Cause: the render is 443,932 bytes; the match is line 5,597 of 7,536, with 108,627 bytes after it. grep -q exits at the match, printf is killed by SIGPIPE writing the rest, and pipefail turns that into exit 141. This holds on any runner, so work-package / acceptance cannot pass.
+    - The same form 'printf ... | grep -q' with lines after the match is a race in A5 and A6: A5 exited 141 in 1 of 3 full runs (each of its three lint tests exits 0 in 10 of 10 runs); the grep stage of A6 (36,715 bytes of output, 22,497 after the match) exited 141 in 2 of 200 runs. A1, A3, A4 and A7 passed 3 of 3.
+    - The rest of the work is green on e2ef8a204a: every chart test of the cutover chart, go vet, go test and golangci-lint of core/cmd/sovereign-ops, products/catalyst/bootstrap/api, tests/e2e/bootstrap-kit and tools/guards.
+reported_at: 2026-12-06T21:13:22Z
