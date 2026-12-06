@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T21:30:03Z` |
+| Last refreshed | `2026-12-06T21:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T21:32 | [#9891](https://github.com/openova-io/openova/pull/9891) | #7087 | docs(ledger): plan update |
 | 2026-12-06T21:06 | [#9888](https://github.com/openova-io/openova/pull/9888) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:31 | [#9887](https://github.com/openova-io/openova/pull/9887) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
 | 2026-12-06T14:23 | [#9843](https://github.com/openova-io/openova/pull/9843) | #9831 | feat(provisioner): in mode minted the child gets a key minte |
 | 2026-12-06T15:14 | [#9842](https://github.com/openova-io/openova/pull/9842) | #9838 | feat(posture): Frameworks screen on route R15: every framewo |
-| 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
 
 ---
 
