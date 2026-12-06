@@ -9,6 +9,7 @@
  * /posture/readiness (Readiness), /posture/security/vulnerabilities (Vulnerabilities, CMP-093),
  * /posture/security/runtime (Runtime, CMP-101), /posture/security/hardening and
  * /posture/security/network-secrets (Hardening, Network and secrets, CMP-093),
+ * /posture/frameworks and /posture/frameworks/$fid (Frameworks, one framework, CMP-123),
  * /posture/decisions (Decisions, CMP-082), /posture/clusters (Clusters, CMP-150) and
  * /posture/policies (Policies, CMP-072).
  *
@@ -34,7 +35,7 @@ export const STATE_KEYS = [
 
 export type StateKey = (typeof STATE_KEYS)[number]
 export type PostureState = Record<StateKey, string>
-export type PostureTab = 'overview' | 'readiness' | 'vulnerabilities' | 'runtime' | 'hardening' | 'network-secrets' | 'decisions' | 'clusters' | 'policies'
+export type PostureTab = 'overview' | 'readiness' | 'vulnerabilities' | 'runtime' | 'hardening' | 'network-secrets' | 'frameworks' | 'decisions' | 'clusters' | 'policies'
 
 /** The keys that do not change which rows a listing holds: changing them keeps the page (a list variant reads every page). */
 const TABLE_ONLY: ReadonlySet<StateKey> = new Set(['open', 'cols', 'group', 'page', 'view'])

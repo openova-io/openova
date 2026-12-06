@@ -1029,12 +1029,13 @@ checks:
 - id: CMP-G21
   title: The Frameworks tab shows what the route returns (browser)
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The Frameworks tab shows what the route returns (browser)
+  implementation: products/catalyst/bootstrap/ui/e2e/gate/posture
   delivered_by: CMP-123
 - id: CMP-G22
   title: A snapshot is one commit, is read back and cannot be written twice
