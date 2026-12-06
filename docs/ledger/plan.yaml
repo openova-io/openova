@@ -43879,7 +43879,7 @@ packages:
   due: null
   budget:
     files: 60
-    lines: 3200
+    lines: 3500
   repeatable: false
   ticket_rev: 1
   dropped: false
