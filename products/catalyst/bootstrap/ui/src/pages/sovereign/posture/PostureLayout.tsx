@@ -3,7 +3,8 @@
  * routes /posture (Overview), /posture/readiness (Readiness),
  * /posture/security/vulnerabilities, /hardening and /network-secrets (Security ›
  * Vulnerabilities, Hardening, Network and secrets, CMP-093),
- * /posture/security/runtime (Security › Runtime, CMP-101), /posture/decisions
+ * /posture/security/runtime (Security › Runtime, CMP-101), /posture/frameworks and
+ * /posture/frameworks/$fid (Frameworks and one framework, CMP-123), /posture/decisions
  * (Decisions, CMP-082), /posture/clusters (Clusters, CMP-150) and /posture/policies
  * (Policies, CMP-072).
  *
@@ -16,7 +17,7 @@
  * hub to one workload: the Overview then shows that workload (S2) and every
  * other screen reads the workload's scope.
  */
-import { useNavigate, useSearch } from '@tanstack/react-router'
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import type { ComplianceScopeRef } from '@/lib/useLiveQuery'
 import { errorSentence, RESULTS, SOVEREIGN, useAllSubjects, useClusters, type SubjectRow } from './api'
@@ -25,6 +26,7 @@ import { OverviewTab } from './OverviewTab'
 import { ReadinessTab } from './ReadinessTab'
 import { ClustersTab, PRODUCER_TITLES } from './ClustersTab'
 import { DecisionsTab } from './DecisionsTab'
+import { FrameworksTab } from './FrameworksTab'
 import { PoliciesTab } from './PoliciesTab'
 import { RuntimeView } from './security/RuntimeView'
 import { VulnerabilitiesView } from './security/VulnerabilitiesView'
@@ -39,7 +41,10 @@ export interface Hub {
   /** The scope the routes read; null while a namespace waits for its cluster. */
   scope: ComplianceScopeRef | null
   region: string
-  go: (change: Partial<PostureState>, tab?: PostureTab) => void
+  /** The framework the path /posture/frameworks/$fid names; '' on every other path. */
+  fid: string
+  /** framework: the framework the tab Frameworks opens; by default the one open while the tab stays, none when it changes. */
+  go: (change: Partial<PostureState>, tab?: PostureTab, framework?: string) => void
 }
 
 const QUESTIONS = {
@@ -49,6 +54,7 @@ const QUESTIONS = {
   runtime: 'What happened inside containers?',
   hardening: 'Can a compromised container escape, and are guardrails on?',
   'network-secrets': 'Is traffic limited, and are secrets kept out of images and manifests?',
+  frameworks: 'How do we stand against a named framework, and what is the evidence?',
   decisions: 'What have I asked for, and what waits for me?',
   clusters: 'Is every region equipped and reporting?',
   policies: 'Which guardrails are on, and what would enforcing one break?',
@@ -63,6 +69,7 @@ const PATHS: Record<PostureTab, string> = {
   runtime: '/posture/security/runtime',
   hardening: '/posture/security/hardening',
   'network-secrets': '/posture/security/network-secrets',
+  frameworks: '/posture/frameworks',
   decisions: '/posture/decisions',
   clusters: '/posture/clusters',
   policies: '/posture/policies',
@@ -75,6 +82,7 @@ const TABS: Array<[PostureTab, string]> = [
   ['runtime', 'Security › Runtime'],
   ['hardening', 'Security › Hardening'],
   ['network-secrets', 'Security › Network and secrets'],
+  ['frameworks', 'Frameworks'],
   ['decisions', 'Decisions'],
   ['clusters', 'Clusters'],
   ['policies', 'Policies'],
@@ -88,6 +96,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
   const sov = deploymentId ?? ''
   const state = readState(useSearch({ strict: false }) as Record<string, unknown>)
   const navigate = useNavigate()
+  const { fid = '' } = useParams({ strict: false }) as { fid?: string }
   // Every subject of the Sovereign gives the choices of the filter bar and the cluster of a namespace.
   const facets = useAllSubjects(sov, SOVEREIGN, '', { sort: 'name' })
   const rows = facets.data ?? []
@@ -96,8 +105,12 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
     state,
     scope: scopeOf(state, rows[0]?.subject.cluster ?? ''),
     region: state.region,
-    go: (change, next = tab) =>
-      void navigate({ to: PATHS[next], search: writeState(patch(state, change)) as never }),
+    fid,
+    go: (change, next = tab, framework = next === tab ? fid : '') =>
+      void navigate({
+        to: next === 'frameworks' && framework ? `${PATHS.frameworks}/${encodeURIComponent(framework)}` : PATHS[next],
+        search: writeState(patch(state, change)) as never,
+      }),
   }
   // A namespace without a region takes its cluster from that read: one that failed or found no subject names none.
   const unscoped = hub.scope === null && !facets.isPending ? `The namespace ${state.ns} is not read: ${facets.error ? errorSentence(facets.error) : 'no subject names its cluster; choose a region.'}` : ''
@@ -120,7 +133,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
             role="tab"
             aria-selected={t === tab}
             data-testid={`posture-tab-${t}`}
-            onClick={() => hub.go(SCREEN_KEYS, t)}
+            onClick={() => hub.go(SCREEN_KEYS, t, '')}
             className={`px-3 py-1.5 text-sm ${t === tab ? 'border-b-2 border-[var(--color-accent)] font-semibold' : 'text-[var(--color-text-dim)]'}`}
           >
             {label}
@@ -128,7 +141,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'frameworks' ? <FrameworksTab hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }

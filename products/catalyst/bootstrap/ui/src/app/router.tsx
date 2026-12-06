@@ -1746,6 +1746,19 @@ const consolePosturePoliciesRoute = createRoute({
   path: '/posture/policies',
   component: () => <PostureLayout tab="policies" />,
 })
+// CMP-123 — Frameworks (S9): every framework route R15 returns, and one
+// framework with its controls; the server hides the drafts from a session
+// that is not a sovereign-admin's.
+const consolePostureFrameworksRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/frameworks',
+  component: () => <PostureLayout tab="frameworks" />,
+})
+const consolePostureFrameworkRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/frameworks/$fid',
+  component: () => <PostureLayout tab="frameworks" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2435,6 +2448,8 @@ const routeTree = rootRoute.addChildren([
     consolePostureDecisionsRoute,
     consolePostureClustersRoute,
     consolePosturePoliciesRoute,
+    consolePostureFrameworksRoute,
+    consolePostureFrameworkRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains
