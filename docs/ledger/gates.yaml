@@ -779,12 +779,13 @@ checks:
 - id: CLD-G17
   title: 'provider-identity on the local pack: mint, probe accepted, rotate, revoke, probe rejected'
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: 'provider-identity on the local pack: mint, probe accepted, rotate, revoke, probe rejected'
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g17.go
   delivered_by: CLD-107
 - id: CLD-G18
   title: 'Object bucket unit Workspace: create, bind, delete'

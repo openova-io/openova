@@ -139,3 +139,64 @@ type ObjectStorageValidator interface {
 	ObjectStorageEndpoint(region string) string
 	ValidateObjectStorage(ctx context.Context, region, accessKey, secretKey string) (bool, error)
 }
+
+// KeyProber reports whether the cloud still accepts a credential. Every
+// adapter implements it; the command provider-identity runs it as its verb
+// probe.
+type KeyProber interface {
+	// ProbeKey asks the cloud once. (true, nil): the cloud accepts creds.
+	// (false, nil): the cloud answered that it does not, the only answer
+	// on which a caller may treat the key as dead. A non-nil error: the
+	// state of the key is not known (no answer, a timeout, a rate limit, a
+	// 5xx, an answer the adapter cannot read); the caller treats the key
+	// neither as live nor as dead. The error text never holds a value of
+	// creds.
+	ProbeKey(ctx context.Context, creds ProviderCreds) (accepted bool, err error)
+}
+
+// IdentityManager mints and retires the cloud identity of one Sovereign and
+// the keys of that identity. It backs the verbs mint, rotate and revoke of
+// the command provider-identity. An adapter whose cloud cannot mint
+// identities implements KeyProber alone.
+//
+// None of the three is atomic in the cloud, so the rotation of a key runs as
+// separate calls in this order: RotateKey makes the new key, the caller hands
+// it out and checks it with ProbeKey, and only then RevokeKey retires the old
+// one. A failure at any point leaves the old key live, so the safe failure is
+// two live keys; no method removes a key that a caller holds, except
+// RevokeKey of that key.
+//
+// MintIdentity and RotateKey are idempotent by IdentityInput.RequestID: a
+// repeat of a request id replaces the key that request made, whose secret
+// cannot be told twice, and never makes another one. A caller repeats a
+// request id only when it does not hold the answer. RevokeKey of a key that
+// is already gone succeeds. Every error text is free of credential values.
+type IdentityManager interface {
+	KeyProber
+	// MintIdentity makes the identity of one Sovereign (DeploymentID,
+	// SovereignFQDN) and its first key, signed with the account credential
+	// in Creds. It refuses when the identity already holds a key of another
+	// request.
+	MintIdentity(ctx context.Context, in IdentityInput) (IdentityOutput, error)
+	// RotateKey makes a second key of the identity, signed with a key of it
+	// in Creds. It refuses when the identity already holds two keys.
+	RotateKey(ctx context.Context, in IdentityInput) (IdentityOutput, error)
+	// RevokeKey deletes the key KeyID of the identity of the key in Creds.
+	RevokeKey(ctx context.Context, in IdentityInput) error
+}
+
+// IdentityInput is the input of the methods of IdentityManager.
+type IdentityInput struct {
+	Creds         ProviderCreds // the credential that signs the call
+	DeploymentID  string        // MintIdentity and RotateKey
+	SovereignFQDN string        // MintIdentity and RotateKey
+	KeyID         string        // RevokeKey only: the key to delete
+	RequestID     string        // MintIdentity and RotateKey: the idempotency key of the call
+}
+
+// IdentityOutput is the new key of MintIdentity and RotateKey.
+type IdentityOutput struct {
+	Identity string        // the cloud's name of the identity
+	KeyID    string        // identifier of the new key
+	Creds    ProviderCreds // the new key, under the credential keys of the pack
+}
