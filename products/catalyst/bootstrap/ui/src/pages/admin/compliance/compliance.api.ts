@@ -122,17 +122,6 @@ export interface ViolationsResponse {
   limit: number
 }
 
-/**
- * EnvironmentPolicyModeUpdate — body of the U5 toggle PUT.
- *
- * The endpoint receives the full set of (policy → mode) overrides the
- * UI wants applied in one shot, so the operator's diff in the
- * confirmation dialog matches exactly what the controller will write.
- */
-export interface EnvironmentPolicyModeUpdate {
-  modes: Record<string, PolicyMode>
-}
-
 /* ── Endpoint helpers ────────────────────────────────────────────── */
 
 function complianceBase(sovereignId: string): string {
@@ -309,31 +298,6 @@ export async function getResourceCompliance(
     environment: safe.environment,
     findings: Array.isArray(safe.findings) ? safe.findings : [],
     updatedAt: safe.updatedAt ?? new Date().toISOString(),
-  }
-}
-
-/**
- * putEnvironmentPolicyMode — U5 toggle PUT call.
- *
- * Per the brief, this writes the updated `EnvironmentPolicy.spec.compliance.modes.<policy>`
- * field. The catalyst-api PUT handler is wired by a follow-up slice;
- * this client surface is in place so the UI is ready the moment the
- * backend ships.
- */
-export async function putEnvironmentPolicyMode(
-  sovereignId: string,
-  environmentRef: string,
-  body: EnvironmentPolicyModeUpdate,
-): Promise<void> {
-  const url = `${API_BASE}/v1/sovereigns/${encodeURIComponent(sovereignId)}/environments/${encodeURIComponent(environmentRef)}/policy`
-  const res = await authedFetch(url, {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify(body),
-  })
-  if (!res.ok) {
-    const detail = await res.text().catch(() => '')
-    throw new Error(`set policy mode: HTTP ${res.status} ${detail}`)
   }
 }
 

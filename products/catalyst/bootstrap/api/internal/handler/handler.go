@@ -16,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
@@ -641,6 +642,8 @@ type Handler struct {
 	// from main.go at startup AFTER k8sCache is up; tests set this
 	// directly via SetComplianceHandler.
 	compliance *ComplianceHandler
+	// policyModes — the mode view route R6 adds to each policy (SetPolicyModes, CMP-072); nil: none.
+	policyModes func(*http.Request, []string) map[string]compliance.ModeView
 
 	// ── Live install flow (EPIC-2 #1097 slice I) ───────────────────
 	// catalogClient — REST client to catalyst-catalog (slice L,

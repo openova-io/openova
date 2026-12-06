@@ -43,14 +43,12 @@ spec:
           type: object
           description: |
             EnvironmentPolicy gates promotion (approvers + soak duration)
-            and configures compliance scoring (per-policy weight + mode
-            permissive|enforcing) for a given Environment.
+            for a given Environment.
 
-            Referenced by Environment.spec.policyRef. Consumed by:
-            - environment-controller for promotion gating (slice C2)
-            - compliance-aggregator for weighted score rollups (#1096)
-            - Kyverno policy renderer (#1096) — `mode` flips between
-              `validationFailureAction: Audit` (permissive) and `Enforce`
+            Referenced by Environment.spec.policyRef. Consumed by the
+            environment-controller for promotion gating (slice C2). The mode
+            of a compliance policy is not set here: it is the action in the
+            policy values document in Git, the same in every region (CMP-072).
 
             See docs/EPICS-1-6-unified-design.md §3.2.5 and §4 (EPIC-1).
           required: [spec]
@@ -87,49 +85,7 @@ spec:
                         Optional compliance-score floor. If set, the
                         candidate Application's score in the lower
                         Environment must meet or exceed this value before
-                        promotion. Tied to spec.compliance.weights.
-                compliance:
-                  type: object
-                  description: |
-                    Per-Environment compliance configuration. The set of
-                    policy names is the public contract (mirror the docs);
-                    weights and modes are tunable.
-                  properties:
-                    weights:
-                      type: object
-                      description: |
-                        Policy name → weight config. Each entry carries
-                        a numeric weight (0-100) and an optional scope
-                        (stateful|stateless|all — default 'all' applied
-                        by the compliance-aggregator at read time, not
-                        by the schema, per K8s structural-schema rules).
-                        Sum is normalized across applicable policies;
-                        scope=stateful entries are dropped from the
-                        denominator on stateless workloads.
-                      additionalProperties:
-                        type: object
-                        required: [weight]
-                        properties:
-                          weight:
-                            type: integer
-                            minimum: 0
-                            maximum: 100
-                          scope:
-                            type: string
-                            enum: [stateful, stateless, all]
-                            description: |
-                              Restrict this policy to a workload class.
-                              Compliance-aggregator treats unset as 'all'.
-                    modes:
-                      type: object
-                      description: |
-                        Policy name → mode (permissive|enforcing). Permissive
-                        = audit-only (Kyverno validationFailureAction=Audit).
-                        Enforcing = blocks at admission (=Enforce).
-                      additionalProperties:
-                        type: string
-                        enum: [permissive, enforcing]
-                  x-kubernetes-preserve-unknown-fields: true
+                        promotion.
               x-kubernetes-preserve-unknown-fields: true
             status:
               type: object
@@ -137,7 +93,7 @@ spec:
                 policyCount:
                   type: integer
                   minimum: 0
-                  description: Number of compliance policies declared in spec.compliance.weights.
+                  description: Number of compliance policies.
                 appliedAt:
                   type: string
                   format: date-time

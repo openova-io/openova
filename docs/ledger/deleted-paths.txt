@@ -343,3 +343,5 @@ platform/vpa/chart/templates/networkpolicy.yaml
 platform/guacamole/chart/templates/crossregion-netpol.yaml
 products/catalyst/bootstrap/ui/src/pages/admin/compliance/FalcoAlerts.tsx
 products/catalyst/bootstrap/ui/src/pages/admin/compliance/RuntimeAlertsPage.tsx
+products/catalyst/bootstrap/api/internal/handler/policy_mode.go
+products/catalyst/bootstrap/api/internal/handler/policy_mode_test.go

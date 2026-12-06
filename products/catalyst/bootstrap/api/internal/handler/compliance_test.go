@@ -1023,6 +1023,28 @@ func TestCompliance_PoliciesModeFollowsEngineObject(t *testing.T) {
 	waitFor(t, 1*time.Second, func() bool { return modes()["audited"] == "enforcing" })
 }
 
+// TestCompliance_PoliciesCarryTheModeView — route R6 adds to each row the mode
+// view SetPolicyModes gives for the names it lists (CMP-072).
+func TestCompliance_PoliciesCarryTheModeView(t *testing.T) {
+	h, _, _, f := newComplianceTestRig(t)
+	publishToFactory(f, "clusterpolicy", mkClusterPolicy("probes-present", "Audit", ""))
+	waitFor(t, time.Second, func() bool { return len(h.ComplianceHandler().policiesFor(context.Background(), "acme")) == 1 })
+	var asked []string
+	h.SetPolicyModes(func(_ *http.Request, names []string) map[string]compliance.ModeView {
+		asked = names
+		return map[string]compliance.ModeView{"probes-present": {ValuesKey: "probesPresent", Regions: []compliance.ModeRegion{{Region: "c2", State: compliance.ModeRequested}}}}
+	})
+	r, rec := chi.NewRouter(), httptest.NewRecorder()
+	r.Get("/api/v1/sovereigns/{id}/compliance/policies", h.HandleCompliancePolicies)
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/acme/compliance/policies", nil))
+	if !strings.Contains(rec.Body.String(), `"valuesKey":"probesPresent"`) || !strings.Contains(rec.Body.String(), `"regions":[{"region":"c2","mode":null,"state":"requested"`) || len(asked) != 1 {
+		t.Fatalf("R6 without the mode view of probes-present (asked %v): %s", asked, rec.Body.String())
+	}
+	if tg, ok := h.CompliancePosture().Target(httptest.NewRequest(http.MethodGet, "/", nil)); !ok || tg.ModesIn == nil || tg.ModesIn("acme")["probes-present"] != "audit" {
+		t.Fatal("the posture target gives no engine mode by region (ModesIn)")
+	}
+}
+
 // TestCompliance_PoliciesIgnoreBaselineParameter — the policies route has
 // no baseline filter: `?baseline=true` lists every policy and the answer
 // carries no baseline keys.

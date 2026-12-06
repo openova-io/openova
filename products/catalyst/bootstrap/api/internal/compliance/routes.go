@@ -40,6 +40,9 @@ type Target struct {
 	Snapshot  func() any               // the data of the snapshot frame a new stream starts with; nil sends none
 	Heartbeat time.Duration            // the interval of the stream's ping comment
 	Clusters  func() []string          // every cluster of the request's Sovereign the API holds: its regions (routes R1 to R4, R18 and the stream read them; R13 lists the others as not delivered); nil: the request's cluster only
+
+	// ModesIn is Modes for any region of the request (R6, CMP-072); nil: none is read.
+	ModesIn func(region string) map[string]string
 }
 
 // regions returns the regions of the request: its cluster first, then every

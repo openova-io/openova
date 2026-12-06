@@ -1365,3 +1365,22 @@ func (h *Handler) HandleKeycloakAdminClientServiceAccountRoles(w http.ResponseWr
 	}
 	writeKCRaw(w, body, status)
 }
+
+// policyModeCallerAuthorized — same authorization shape as
+// rbacAssignCallerAuthorized: realm-role check OR custom `tier` claim.
+// Conservative-by-default — any unrecognised shape rejects.
+func policyModeCallerAuthorized(claims *auth.Claims) bool {
+	if claims == nil {
+		return false
+	}
+	for _, want := range rbacAssignPrivilegedRoles {
+		if claims.HasRealmRole(want) {
+			return true
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(claims.Tier)) {
+	case "admin", "owner":
+		return true
+	}
+	return false
+}
