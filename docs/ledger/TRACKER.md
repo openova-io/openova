@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T11:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-06T11:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9453](https://github.com/openova-io/openova/issues/9453) | CTL-620 Flux upgrade to the 2.10 line | Other |
 | [#9455](https://github.com/openova-io/openova/issues/9455) | SEC-115 SECURITY.md section 5 rewritten to the built state | Other |
 | [#9463](https://github.com/openova-io/openova/issues/9463) | CTL-132 Ten-minute safety interval | Other |
 | [#9467](https://github.com/openova-io/openova/issues/9467) | CTL-132 Ten-minute safety interval | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9829](https://github.com/openova-io/openova/issues/9829) | SOV-340 The parent's standing loops end at hand-over | Other |
 | [#9834](https://github.com/openova-io/openova/issues/9834) | CMP-152 Break-glass uses on the Clusters view | Other |
 | [#9835](https://github.com/openova-io/openova/issues/9835) | SOV-152 The GitHub address pins leave first boot | Other |
+| [#9838](https://github.com/openova-io/openova/issues/9838) | CMP-123 Frameworks screen | Other |
 
 ---
 
@@ -307,14 +307,17 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:26 | [#9833](https://github.com/openova-io/openova/pull/9833) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:55 | [#9832](https://github.com/openova-io/openova/pull/9832) | #7087 | docs(ledger): plan update |
 | 2026-12-06T10:46 | [#9831](https://github.com/openova-io/openova/pull/9831) | #6058 | fix(handover): the standing loops of the parent end for good |
 | 2026-12-06T08:30 | [#9830](https://github.com/openova-io/openova/pull/9830) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:26 | [#9828](https://github.com/openova-io/openova/pull/9828) | #7087 | docs(ledger): plan update |
+| 2026-12-06T11:42 | [#9827](https://github.com/openova-io/openova/pull/9827) | #9823 | refactor(charts): the Velero object-store keys and the Hetzn |
 | 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 | 2026-12-06T09:13 | [#9825](https://github.com/openova-io/openova/pull/9825) | #9820 | feat(providers): capability InventoryLister lists the machin |
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
+| 2026-12-06T11:33 | [#9821](https://github.com/openova-io/openova/pull/9821) | #9816 | refactor(sovereign-ops): closure-copy, the copy of the signe |
 | 2026-12-06T07:23 | [#9819](https://github.com/openova-io/openova/pull/9819) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:29 | [#9818](https://github.com/openova-io/openova/pull/9818) | #9804 | refactor(chargeback): the cloud endpoint is a required setti |
 | 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-06T02:27 | [#9792](https://github.com/openova-io/openova/pull/9792) | #7087 | docs(ledger): plan update |
 | 2026-12-06T02:35 | [#9790](https://github.com/openova-io/openova/pull/9790) | #7067 | fix(controllers): every Application of a customer Organizati |
 | 2026-12-06T00:50 | [#9788](https://github.com/openova-io/openova/pull/9788) | #7087 | docs(ledger): plan update |
-| 2026-12-06T02:17 | [#9787](https://github.com/openova-io/openova/pull/9787) | #9781 | feat(compliance): a policy is switched between audit and enf |
-| 2026-12-06T00:09 | [#9786](https://github.com/openova-io/openova/pull/9786) | #7087 | docs(ledger): plan update |
-| 2026-12-06T00:37 | [#9785](https://github.com/openova-io/openova/pull/9785) | #9517 | refactor(kit): each provider pack carries its own sovereign- |
 
 ---
 
