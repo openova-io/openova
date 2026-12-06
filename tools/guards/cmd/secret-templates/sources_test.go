@@ -156,6 +156,11 @@ func TestTemplateNameFromTheSecretSourcePasses(t *testing.T) {
 			"clusters/packs/one/secrets/kustomization.yaml": overlay,
 			"clusters/packs/one/secrets/extra.yaml":         secret("stringData:\n  KEY: \"${B}\"\n"),
 		},
+		"through an overlay named with a variable whose default is a path": {
+			"clusters/root/a.yaml":                          flux("a", "${OVERLAY:=./clusters/packs/OVERLAY-is-empty}/secrets", seedOnly),
+			"clusters/packs/one/secrets/kustomization.yaml": overlay,
+			"clusters/packs/one/secrets/extra.yaml":         secret("stringData:\n  KEY: \"${B}\"\n"),
+		},
 		"through a folder without a kustomization.yaml": {"clusters/root/a.yaml": flux("a", "./clusters", seedOnly)},
 	} {
 		out, errw := runOn(t, sourceTree(t, extra))
@@ -214,12 +219,13 @@ spec:
 
 func TestRenderedFolders(t *testing.T) {
 	tree := fstest.MapFS{
-		"clusters/o/x/kustomization.yaml":    {Data: []byte("resources:\n  - ../../shared\n  - https://example.test/remote\n  - file.yaml\n")},
-		"clusters/o/x/file.yaml":             {Data: []byte("{}\n")},
-		"clusters/shared/kustomization.yaml": {Data: []byte("resources:\n  - a.yaml\ncomponents:\n  - ../comp\n")},
-		"clusters/shared/a.yaml":             {Data: []byte("{}\n")},
-		"clusters/comp/kustomization.yaml":   {Data: []byte("kind: Component\n")},
-		"clusters/free/sub/deeper/a.yaml":    {Data: []byte("{}\n")},
+		"clusters/o/x/kustomization.yaml":       {Data: []byte("resources:\n  - ../../shared\n  - https://example.test/remote\n  - file.yaml\n")},
+		"clusters/o/x/file.yaml":                {Data: []byte("{}\n")},
+		"clusters/shared/kustomization.yaml":    {Data: []byte("resources:\n  - a.yaml\ncomponents:\n  - ../comp\n")},
+		"clusters/shared/a.yaml":                {Data: []byte("{}\n")},
+		"clusters/comp/kustomization.yaml":      {Data: []byte("kind: Component\n")},
+		"clusters/free/sub/deeper/a.yaml":       {Data: []byte("{}\n")},
+		"clusters/p/one/tls/kustomization.yaml": {Data: []byte("resources:\n  - ../../../shared\n")},
 	}
 	got := func(p string) []string {
 		var out []string
@@ -234,6 +240,12 @@ func TestRenderedFolders(t *testing.T) {
 	}
 	if g := got("./clusters/free"); !reflect.DeepEqual(g, []string{"clusters/free", "clusters/free/sub", "clusters/free/sub/deeper"}) {
 		t.Errorf("a folder without a kustomization.yaml renders %v", g)
+	}
+	if g := got("${P:=./clusters/p/PATH-is-empty}/tls"); !reflect.DeepEqual(g, []string{"clusters/comp", "clusters/p/one/tls", "clusters/shared"}) {
+		t.Errorf("a path through a variable whose default is a path renders %v", g)
+	}
+	if g := got("./clusters/${X}/tls"); len(g) != 0 {
+		t.Errorf("a variable without a path default stands for one folder name, yet the path renders %v", g)
 	}
 	if g := got("../outside"); len(g) != 0 {
 		t.Errorf("a path outside the tree renders %v", g)

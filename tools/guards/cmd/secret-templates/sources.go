@@ -27,7 +27,8 @@ package main
 //
 // Which folders a Flux Kustomization renders: its spec.path (a ${VAR} in it
 // stands for any one folder name, since Flux substitutes the path before it
-// builds), and every folder that a kustomization.yaml there lists under
+// builds; one whose default is a path, ${VAR:=./a/b}, for the path a/<any one
+// folder name>), and every folder that a kustomization.yaml there lists under
 // resources or components, again and again; a folder without a
 // kustomization.yaml renders every folder below it, as Flux generates one.
 // A path that only a kustomize patch sets is not read: a folder rendered only
@@ -70,6 +71,7 @@ var (
 	fluxKind       = regexp.MustCompile(`^\s*kind:\s*["']?Kustomization["']?\s*(#.*)?$`)
 	fluxAPIVersion = regexp.MustCompile(`^\s*apiVersion:\s*["']?kustomize\.toolkit\.fluxcd\.io/`)
 	pathVariable   = regexp.MustCompile(`\$\{[^}]*\}`)
+	pathDefault    = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*:?[-=]([^}]*/[^}]*)\}$`)
 	configMapKind  = regexp.MustCompile(`^(\s*)kind:\s*["']?ConfigMap["']?\s*(#.*)?$`)
 	keyLine        = regexp.MustCompile(`^\s*["']?([-._A-Za-z0-9]+)["']?\s*:(\s|$)`)
 	trackedSuffix  = []string{".yaml", ".yml", ".tpl", ".tftpl"}
@@ -156,7 +158,7 @@ func renderedFolders(tree fs.FS, k fluxKustomization) map[string]bool {
 	matches := []string{p}
 	if pathVariable.MatchString(p) {
 		var err error
-		if matches, err = fs.Glob(tree, pathVariable.ReplaceAllString(p, "*")); err != nil {
+		if matches, err = variableFolders(tree, p); err != nil {
 			return out
 		}
 	}
@@ -166,6 +168,21 @@ func renderedFolders(tree fs.FS, k fluxKustomization) map[string]bool {
 		}
 	}
 	return out
+}
+
+// variableFolders are the folders of tree that a path with variables names. A
+// variable stands for any one folder name; one whose default is a path
+// (${NAME:=./a/b}, the form of the kit key PROVIDER_OVERLAY_PATH) stands for
+// that path with any last folder name (a/*): Flux substitutes a path for it,
+// and the default names the folder that path lies in.
+func variableFolders(tree fs.FS, p string) ([]string, error) {
+	return fs.Glob(tree, pathVariable.ReplaceAllStringFunc(p, func(v string) string {
+		m := pathDefault.FindStringSubmatch(v)
+		if m == nil {
+			return "*"
+		}
+		return path.Join(path.Dir(strings.TrimPrefix(path.Clean("/"+m[1]), "/")), "*")
+	}))
 }
 
 // build adds dir and every folder it builds to out.
