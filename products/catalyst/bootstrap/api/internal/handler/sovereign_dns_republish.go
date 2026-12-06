@@ -107,7 +107,7 @@ func (h *Handler) HandleRepublishDNS(w http.ResponseWriter, r *http.Request) {
 	dep := val.(*Deployment)
 
 	// Ownership check — same gate every other /deployments/{id}* handler uses.
-	if !h.checkOwnership(w, r, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 

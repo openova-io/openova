@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 // exportDeploymentToChild ships the deployment record to the child's
@@ -46,10 +47,7 @@ func (h *Handler) exportDeploymentToChild(dep *Deployment, fqdn string) {
 		)
 		return
 	}
-	dep.mu.Lock()
-	rec := dep.toRecord()
-	depID := dep.ID
-	dep.mu.Unlock()
+	rec, depID := childRecordOf(dep)
 
 	// D16 PR E: kick off secondary-kubeconfig fan-out IMMEDIATELY in its
 	// own goroutine. It is independent of the deployment-record export
@@ -114,6 +112,17 @@ func (h *Handler) exportDeploymentToChild(dep *Deployment, fqdn string) {
 			"id", depID, "url", url, "budget", handoverExportBudget().String(),
 		)
 	}
+}
+
+// childRecordOf is the record the child is sent at the hand-over: the
+// parent's record of dep without the hash of the release token, which the
+// child holds itself (SOV-430).
+func childRecordOf(dep *Deployment) (store.Record, string) {
+	dep.mu.Lock()
+	defer dep.mu.Unlock()
+	rec := dep.toRecord()
+	rec.Custody.ReleaseTokenHash = ""
+	return rec, dep.ID
 }
 
 // secondaryKubeconfigFileWaitBudget bounds how long

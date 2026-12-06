@@ -133,6 +133,9 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if refuseReleased(w, dep) {
+		return
+	}
 
 	bearer := extractBearer(r.Header.Get("Authorization"))
 	if bearer == "" {

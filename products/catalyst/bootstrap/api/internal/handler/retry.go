@@ -103,6 +103,9 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if refuseReleased(w, dep) {
+		return
+	}
 
 	dep.mu.Lock()
 	stillRunning := dep.Status == "provisioning" || dep.Status == "tofu-applying"

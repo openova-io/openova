@@ -239,6 +239,9 @@ func (h *Handler) CreateUserAccess(w http.ResponseWriter, r *http.Request) {
 		writeNotFound(w, depID)
 		return
 	}
+	if refuseReleased(w, dep) {
+		return
+	}
 	var body userAccessRequest
 	if !decodeMutationBody(w, r, &body) {
 		return
@@ -271,6 +274,9 @@ func (h *Handler) UpdateUserAccess(w http.ResponseWriter, r *http.Request) {
 	dep, ok := h.lookupDeploymentForInfra(depID)
 	if !ok {
 		writeNotFound(w, depID)
+		return
+	}
+	if refuseReleased(w, dep) {
 		return
 	}
 	if strings.TrimSpace(name) == "" {
@@ -312,6 +318,9 @@ func (h *Handler) DeleteUserAccess(w http.ResponseWriter, r *http.Request) {
 	dep, ok := h.lookupDeploymentForInfra(depID)
 	if !ok {
 		writeNotFound(w, depID)
+		return
+	}
+	if refuseReleased(w, dep) {
 		return
 	}
 	if strings.TrimSpace(name) == "" {

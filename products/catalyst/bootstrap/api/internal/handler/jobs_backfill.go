@@ -309,6 +309,9 @@ func (h *Handler) RefreshWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if refuseReleased(w, dep) {
+		return
+	}
 
 	// Already-running short-circuit. We hold dep.mu for the read so a
 	// concurrent /refresh-watch + the runPhase1Watch path can't both

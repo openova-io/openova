@@ -76,6 +76,9 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// covers the same path, but the GET is a stateless fast-path test
 	// + reconnect target.
 	rg.Get("/api/v1/deployments/{id}/events", h.GetDeploymentEvents)
+	// The custody report (SOV-430): what the parent holds of the child now,
+	// found by a scan over every place; readable after the release too.
+	rg.With(d.self.MothershipOnly).Get("/api/v1/deployments/{id}/custody", newCustody(d.log, h).Report)
 	// Kubeconfig endpoint — wizard StepSuccess "Download kubeconfig"
 	// button + Sovereign Admin break-glass download + the source the
 	// internal/helmwatch HelmRelease watcher reads from when the

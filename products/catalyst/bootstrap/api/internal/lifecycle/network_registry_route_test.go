@@ -112,6 +112,12 @@ func TestNetworkRegistryRouteRefusals(t *testing.T) {
 			t.Errorf("status %s: %d %v", status, code, body)
 		}
 	}
+	// SOV-430: a released child answers 409 released with its sentence.
+	n = testRegistry(t, doc, memRecords{routeDep: {ID: routeDep, Status: StatusReleased, OwnerEmail: routeOwner}}, cache)
+	if code, body := post(t, n, routeDep, routeOwner); code != http.StatusConflict ||
+		body["error"] != "released" || body["message"] != ReleasedMessage {
+		t.Errorf("released: %d %v", code, body)
+	}
 
 	n = testRegistry(t, doc, ready, cache)
 	n.StateDir = func() string { return t.TempDir() }

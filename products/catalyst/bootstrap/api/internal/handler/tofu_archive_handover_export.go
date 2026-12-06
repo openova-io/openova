@@ -23,8 +23,8 @@
 // Init:0/1 forever, the provisioning Service has zero ready endpoints, and
 // `provisioning/start` 502s. So this one push un-wedges the whole funnel.
 //
-// Before #3376 the archive push lived ONLY inside FinaliseHandover
-// (handover.go), the SYNCHRONOUS wizard finalise path. Auto-handover
+// Before #3376 the archive push lived ONLY inside the synchronous wizard
+// finalise path (since replaced by the child's release). Auto-handover
 // (fireHandover, phase1_watch.go) and the operator re-mint
 // (MintHandoverToken, handover_jwt.go) never pushed it — so an env that
 // converged via auto-handover (every fresh prov) never got the archive.
@@ -47,21 +47,25 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // exportTofuArchiveToChild builds the deployment's phase0 tofu archive
 // from the mothership workdir and POSTs it to the child's
-// /api/v1/handover/tofu-archive with retry. Called as a goroutine from
-// fireHandover (auto-handover) and MintHandoverToken (operator re-mint).
+// /api/v1/handover/tofu-archive with retry, with a new release token
+// (mintReleaseToken). Called as a goroutine from fireHandover
+// (auto-handover) and MintHandoverToken (operator re-mint).
 // Fire-and-forget; failures are logged loudly.
 //
-// Unlike FinaliseHandover's synchronous push, this path does NOT delete
-// the local workdir on success — the workdir is the mother's only
-// recovery source for a re-mint, and FinaliseHandover (when the wizard
-// later calls it) owns the slim-and-delete. Keeping the workdir means a
+// This path does NOT delete the local workdir on success — the workdir is
+// the mother's only recovery source for a re-mint, and the child's release
+// (lifecycle.Custody.Finalise) purges it. Keeping the workdir means a
 // repeated re-mint stays idempotent.
 func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
+	// One send at a time per child, from the mint to the end of the send:
+	// the token the child seals last is the one whose hash was saved last.
+	defer lifecycle.LockMint(depID)()
 	prov := provisioner.New()
 	workdir := filepath.Join(prov.WorkDir, depID)
 	archive, err := buildTofuArchive(workdir)
@@ -72,14 +76,17 @@ func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
 		return
 	}
 	if len(archive) == 0 {
-		// Empty workdir means it was already cleaned (a prior
-		// FinaliseHandover ran, or this is a slim post-handover record).
-		// Nothing to ship — the archive is presumably already sealed on
-		// the child. Not an error; matches buildTofuArchive's empty-map
-		// contract.
+		// Empty workdir means it was already cleaned (the child released
+		// its parent, or this is a slim post-handover record). Nothing to
+		// ship — the archive is presumably already sealed on the child.
+		// Not an error; matches buildTofuArchive's empty-map contract.
 		h.log.Info("tofu-archive-export: workdir empty; nothing to ship (archive likely already sealed on child)",
 			"id", depID, "workdir", workdir,
 		)
+		return
+	}
+	token, ok := mintReleaseToken(h, depID)
+	if !ok {
 		return
 	}
 
@@ -101,6 +108,7 @@ func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
 		SovereignFQDN: fqdn,
 		Files:         archive,
 		CapturedAt:    time.Now().UTC().Format(time.RFC3339),
+		ReleaseToken:  token,
 	})
 	if err != nil {
 		h.log.Error("tofu-archive-export: marshal payload failed",
@@ -112,6 +120,48 @@ func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
 		"id", depID, "url", url, "files", len(archive),
 	)
 	h.postTofuArchiveWithRetry(client, url, body, depID)
+}
+
+// mintReleaseToken mints the child's release token and saves its hash on
+// the record before the send (lifecycle/custody.go). It sends nothing for
+// a released child, or when the hash cannot be saved: a token the parent
+// cannot check later is never sent. The token is never logged.
+func mintReleaseToken(h *Handler, depID string) (string, bool) {
+	defer lifecycle.LockRelease(depID)()
+	v, ok := h.deployments.Load(depID)
+	dep, isDep := v.(*Deployment)
+	if !ok || !isDep {
+		h.log.Error("tofu-archive-export: no deployment to mint a release token for; nothing sent", "id", depID)
+		return "", false
+	}
+	token, hash, err := lifecycle.MintReleaseToken()
+	if err != nil {
+		h.log.Error("tofu-archive-export: release token not minted; nothing sent", "id", depID, "err", err)
+		return "", false
+	}
+	dep.mu.Lock()
+	if dep.Status == lifecycle.StatusReleased {
+		dep.mu.Unlock()
+		h.log.Info("tofu-archive-export: the child is released; nothing sent", "id", depID)
+		return "", false
+	}
+	old := dep.custody.ReleaseTokenHash
+	dep.custody.ReleaseTokenHash = hash
+	rec := dep.toRecord()
+	dep.mu.Unlock()
+	if h.store == nil {
+		return token, true
+	}
+	if err := h.store.Save(rec); err != nil {
+		dep.mu.Lock()
+		if dep.custody.ReleaseTokenHash == hash {
+			dep.custody.ReleaseTokenHash = old
+		}
+		dep.mu.Unlock()
+		h.log.Error("tofu-archive-export: the hash of the release token was not saved; nothing sent", "id", depID, "err", err)
+		return "", false
+	}
+	return token, true
 }
 
 // postTofuArchiveWithRetry POSTs body to url via the shared handover-export

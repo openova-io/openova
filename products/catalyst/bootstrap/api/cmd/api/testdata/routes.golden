@@ -42,6 +42,7 @@ GET /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs handler.(*Ha
 GET /api/v1/deployments/{depId}/reconciliation handler.(*Handler).GetReconciliationDAG-fm 2
 GET /api/v1/deployments/{id} handler.(*Handler).GetDeployment-fm 2
 GET /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).GetCloudInitLog-fm 2
+GET /api/v1/deployments/{id}/custody lifecycle.(*Custody).Report-fm 3
 GET /api/v1/deployments/{id}/events handler.(*Handler).GetDeploymentEvents-fm 2
 GET /api/v1/deployments/{id}/kubeconfig handler.(*Handler).GetKubeconfig-fm 3
 GET /api/v1/deployments/{id}/logs handler.(*Handler).StreamLogs-fm 2
@@ -186,7 +187,7 @@ POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serv
 POST /api/v1/deployments/{id}/phases/{phase}/retry handler.(*Handler).RetryPhase-fm 3
 POST /api/v1/deployments/{id}/republish-dns handler.(*Handler).HandleRepublishDNS-fm 3
 POST /api/v1/deployments/{id}/wipe handler.(*Handler).WipeDeployment-fm 3
-POST /api/v1/handover/finalise/{id} handler.(*Handler).FinaliseHandover-fm 2
+POST /api/v1/handover/finalise/{id} lifecycle.(*Custody).Finalise-fm 4
 POST /api/v1/handover/tofu-archive handler.(*Handler).ReceiveTofuArchive-fm 1
 POST /api/v1/internal/agent-tokens agenttoken.(*Tokens).HandleIssue-fm 1
 POST /api/v1/internal/cutover/trigger handler.(*Handler).HandleCutoverInternalTrigger-fm 1
@@ -263,3 +264,4 @@ PUT /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleK
 chain 1: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm
 chain 2: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict
 chain 3: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict sovself.(*Route).MothershipOnly-fm
+chain 4: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm sovself.(*Route).MothershipOnly-fm

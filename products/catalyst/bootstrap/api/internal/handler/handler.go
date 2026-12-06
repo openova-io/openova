@@ -444,8 +444,8 @@ type Handler struct {
 	// CATALYST_OPENBAO_TOKEN; tests inject via SetOpenBao.
 	openbao *openbao.Client
 
-	// handoverTargetURL — override for the URL FinaliseHandover POSTs
-	// the Tofu archive to. Empty in production; the handler falls
+	// handoverTargetURL — override for the URL exportTofuArchiveToChild
+	// POSTs the Tofu archive to. Empty in production; the handler falls
 	// back to https://api.<sovereignFQDN>/api/v1/handover/tofu-archive.
 	// Tests set this to a httptest.Server URL.
 	handoverTargetURL string
