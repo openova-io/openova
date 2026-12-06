@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T13:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-06T13:15:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:44 | [#9846](https://github.com/openova-io/openova/pull/9846) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:22 | [#9844](https://github.com/openova-io/openova/pull/9844) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T05:37 | [#9806](https://github.com/openova-io/openova/pull/9806) | #9803 | feat(providers): command provider-identity mints, rotates, r |
 | 2026-12-06T04:31 | [#9802](https://github.com/openova-io/openova/pull/9802) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:22 | [#9801](https://github.com/openova-io/openova/pull/9801) | #9794 | fix(providers): the Hetzner adapter lists the servers of a d |
-| 2026-12-06T03:49 | [#9800](https://github.com/openova-io/openova/pull/9800) | #7087 | docs(ledger): plan update |
 
 ---
 
