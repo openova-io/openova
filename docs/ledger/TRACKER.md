@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T21:00:05Z` |
+| Last refreshed | `2026-12-06T21:15:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9499](https://github.com/openova-io/openova/issues/9499) | CTL-250 Retire giteapr and the iac repository; guard for Git writers | Other |
 | [#9500](https://github.com/openova-io/openova/issues/9500) | CTL-360 Live-query hook and removal of the first-rank polls | Other |
 | [#9501](https://github.com/openova-io/openova/issues/9501) | SEC-342 Upstream pods to injection: Gitea | Other |
 | [#9502](https://github.com/openova-io/openova/issues/9502) | SEC-343 Upstream pods to injection: Harbor | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9879](https://github.com/openova-io/openova/issues/9879) | SOV-724 Kubernetes 1.35 with the feature gates of the agent substrate | Other |
 | [#9881](https://github.com/openova-io/openova/issues/9881) | PRD-306 Transcription in the model plane: slot 85, kit key, alias | Other |
 | [#9885](https://github.com/openova-io/openova/issues/9885) | FND-152 Chart bp-conformance and its slot | Other |
+| [#9889](https://github.com/openova-io/openova/issues/9889) | CMP-053 Delete the old compliance pages and the old stream frames | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T21:06 | [#9888](https://github.com/openova-io/openova/pull/9888) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:31 | [#9887](https://github.com/openova-io/openova/pull/9887) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T14:23 | [#9843](https://github.com/openova-io/openova/pull/9843) | #9831 | feat(provisioner): in mode minted the child gets a key minte |
 | 2026-12-06T15:14 | [#9842](https://github.com/openova-io/openova/pull/9842) | #9838 | feat(posture): Frameworks screen on route R15: every framewo |
 | 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
-| 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
 
 ---
 
