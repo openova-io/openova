@@ -73,3 +73,54 @@ func Envelope(subject, source string, data any) (natsbus.CloudEvent, error) {
 
 // Time formats a time of the data.
 func Time(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// The subjects of a session (ACC-107), each written ahead: the broker creates
+// a session only once the stream acknowledged session_opened (and
+// break_glass_used); the reconciler records Closed or Failed only once it
+// acknowledged session_closed.
+const (
+	SubjectSessionOpened  = "catalyst.access.session_opened.v1"
+	SubjectSessionClosed  = "catalyst.access.session_closed.v1"
+	SubjectBreakGlassUsed = "catalyst.access.break_glass_used.v1"
+)
+
+// SessionOpened is the data of SubjectSessionOpened. OpeningID is the envelope
+// id, also in the session's annotation access.openova.io/opening-id; Grant is
+// empty for break-glass.
+type SessionOpened struct {
+	OpeningID     string `json:"openingID"`
+	Namespace     string `json:"namespace"`
+	Target        string `json:"target"`
+	Kind          string `json:"kind"`
+	Grant         string `json:"grant"`
+	Subject       string `json:"subject"`
+	Account       string `json:"account"`
+	ClientAddress string `json:"clientAddress"`
+	BreakGlass    bool   `json:"breakGlass"`
+	NotAfter      string `json:"notAfter"`
+}
+
+// SessionClosed is the data of SubjectSessionClosed. SessionUID and Session
+// are empty when the session could not be created; StartedAt when it never
+// became Active; ManifestSHA256 until recordings are sealed (ACC-111).
+type SessionClosed struct {
+	OpeningID      string `json:"openingID"`
+	SessionUID     string `json:"sessionUID"`
+	Namespace      string `json:"namespace"`
+	Session        string `json:"session"`
+	Subject        string `json:"subject"`
+	StartedAt      string `json:"startedAt"`
+	EndedAt        string `json:"endedAt"`
+	EndReason      string `json:"endReason"`
+	ManifestSHA256 string `json:"manifestSHA256"`
+}
+
+// BreakGlassUsed is the data of SubjectBreakGlassUsed: who, on which target, why, from where.
+type BreakGlassUsed struct {
+	OpeningID     string `json:"openingID"`
+	Namespace     string `json:"namespace"`
+	Target        string `json:"target"`
+	Subject       string `json:"subject"`
+	Reason        string `json:"reason"`
+	ClientAddress string `json:"clientAddress"`
+}

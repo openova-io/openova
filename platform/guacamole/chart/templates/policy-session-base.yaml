@@ -12,8 +12,8 @@ with the session's egress to the controller's port 8081 and what its kind
 reaches (kind pod: the exec proxy on 8443).
 
 Every rule is a flow that a line of every session pod's code dials:
-  ingress  the empty rule: no peer; nothing dials a session pod yet (the
-           broker's tunnel comes with ACC-107, with its rule);
+  ingress  the access controller's pods on 8443, the broker's tunnel to the
+           agent (internal/broker/tunnel.go, DialAgent; ACC-107); no other peer;
   egress   cluster DNS on 53 over UDP and TCP: the agent posts its reports to
            the ingest by name (http://access-controller.<namespace>.svc.cluster.local:8081,
            core/controllers/access/cmd/main.go line 164), and guacd connects
@@ -37,7 +37,14 @@ spec:
     matchLabels:
       access.openova.io/session: "true"
   ingress:
-    - {}
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            app.kubernetes.io/name: access-controller
+      toPorts:
+        - ports:
+            - port: "8443"
+              protocol: TCP
   egress:
     - toEndpoints:
         - matchLabels:

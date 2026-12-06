@@ -62,6 +62,28 @@ type PodTarget struct {
 type TargetPolicy struct {
 	Approval    ApprovalPolicy `json:"approval,omitempty"`
 	MaxDuration string         `json:"maxDuration,omitempty"`
+
+	// Read by the broker, which copies them into a session (ACC-107).
+	Recording  RecordingPolicy  `json:"recording,omitempty"`
+	Controls   ControlsPolicy   `json:"controls,omitempty"`
+	BreakGlass BreakGlassPolicy `json:"breakGlass,omitempty"`
+}
+
+// RecordingPolicy says whether key strokes are recorded (default false).
+type RecordingPolicy struct {
+	Keystrokes bool `json:"keystrokes,omitempty"`
+}
+
+// ControlsPolicy says whether text may be copied out of (default false) or
+// pasted into (default true) a session.
+type ControlsPolicy struct {
+	ClipboardCopy  *bool `json:"clipboardCopy,omitempty"`
+	ClipboardPaste *bool `json:"clipboardPaste,omitempty"`
+}
+
+// BreakGlassPolicy says whether a session may open without a grant (default true).
+type BreakGlassPolicy struct {
+	Allowed *bool `json:"allowed,omitempty"`
 }
 
 // ApprovalPolicy says whether a grant needs approvals, and how many.
@@ -104,6 +126,19 @@ func (t *AccessTarget) MaxDuration() (time.Duration, error) {
 		return 0, fmt.Errorf("target %s/%s: policy.maxDuration: %w", t.Namespace, t.Name, err)
 	}
 	return d, nil
+}
+
+// SessionControls are the controls of a session on the target, by the
+// definition's defaults; break-glass always records key strokes.
+func (t *AccessTarget) SessionControls(breakGlass bool) SessionControls {
+	p := t.Spec.Policy.Controls
+	return SessionControls{Keystrokes: breakGlass || t.Spec.Policy.Recording.Keystrokes,
+		ClipboardCopy: p.ClipboardCopy != nil && *p.ClipboardCopy, ClipboardPaste: p.ClipboardPaste == nil || *p.ClipboardPaste}
+}
+
+// BreakGlassAllowed reports whether a session may open on the target without a grant.
+func (t *AccessTarget) BreakGlassAllowed() bool {
+	return t.Spec.Policy.BreakGlass.Allowed == nil || *t.Spec.Policy.BreakGlass.Allowed
 }
 
 // AccessTargetList is a list of targets.
@@ -186,6 +221,12 @@ func (in *AccessTarget) DeepCopyInto(out *AccessTarget) {
 	if r := in.Spec.Policy.Approval.Required; r != nil {
 		v := *r
 		out.Spec.Policy.Approval.Required = &v
+	}
+	for _, b := range []**bool{&out.Spec.Policy.Controls.ClipboardCopy, &out.Spec.Policy.Controls.ClipboardPaste, &out.Spec.Policy.BreakGlass.Allowed} {
+		if *b != nil {
+			v := **b
+			*b = &v
+		}
 	}
 	out.Status.Conditions = slices.Clone(in.Status.Conditions)
 }
@@ -278,12 +319,15 @@ const (
 	EndStartFailed    = "start-failed"
 	EndPodFailed      = "pod-failed"
 
+	EndTargetDeleted, EndBreakGlassWithdrawn, EndNotInGrant = "target-deleted", "break-glass-withdrawn", "not-in-grant"
+
 	ConditionIssued = "CredentialIssued"
 )
 
 // EndReasons are the values of status.endReason.
 var EndReasons = []string{"user", "idle", "expired", "grant-suspended", "grant-deleted", "operator", "review",
-	"recording-failed", "recording-volume-full", "start-failed", "pod-failed", "credential-expired"}
+	"recording-failed", "recording-volume-full", "start-failed", "pod-failed", "credential-expired",
+	"target-deleted", "break-glass-withdrawn", "not-in-grant"}
 
 // AccessSession is one person's session on a target, under a grant. It lives
 // in the namespace of its target; only the access controller writes it.
@@ -303,6 +347,15 @@ type AccessSessionSpec struct {
 	Account   string          `json:"account,omitempty"`
 	NotAfter  metav1.Time     `json:"notAfter"`
 	Controls  SessionControls `json:"controls"`
+	// BreakGlass is set, GrantRef absent, on a session without a grant (ACC-107).
+	BreakGlass *BreakGlass `json:"breakGlass,omitempty"`
+	// ClientAddress is the browser's address as the gate passed it (ACC-107).
+	ClientAddress string `json:"clientAddress,omitempty"`
+}
+
+// BreakGlass is the stated reason of a session opened without a grant.
+type BreakGlass struct {
+	Reason string `json:"reason"`
 }
 
 // SessionControls are the target's controls, copied at creation.
@@ -361,6 +414,10 @@ func (in *AccessSession) DeepCopyInto(out *AccessSession) {
 	if in.Spec.GrantRef != nil {
 		g := *in.Spec.GrantRef
 		out.Spec.GrantRef = &g
+	}
+	if in.Spec.BreakGlass != nil {
+		b := *in.Spec.BreakGlass
+		out.Spec.BreakGlass = &b
 	}
 	if in.Status.PodRef != nil {
 		p := *in.Status.PodRef

@@ -7,20 +7,35 @@ session pod has DNS only (two rows of
 platform/network-policies/audit/intended-denials.yaml). Written from the charts, not yet from a measured
 flow report: the 24-hour audit run is its proof
 (platform/network-policies/audit/README.md).
-In: the kubelet probes 8080. No caller dials the access controller yet: the
-guacamole entry of the sign-on gate (slot 13c) is off and names the removed
-web application, and no route serves guacamole.<sovereign FQDN>; the package
-that turns the gate on (ACC-107) adds its rule, for the gate of either region
-by the key io.cilium.k8s.policy.cluster, which replaces the chart's own
-cross-region policy, deleted with NET-163.
+In: the kubelet probes 8080. The access controller alone (a pods entry) takes
+the broker's routes on 8080 from the guacamole gate's pods (slot 13c; ACC-107)
+of either region (the cluster key). The broker's tunnel to a session pod
+(8443) is the same-namespace rule; the pod's side is bp-guacamole's fence.
 Out: the bus, nats-jetstream.nats-system.svc:4222 (--nats-url, the audit
 events of the sessions); the API server (the access kinds, the session pods,
-the leader election).
+the leader election); for the controller alone, the realm's key document by
+which the broker verifies the gate's token (decision A7): auth.<sovereignFQDN>
+on 443 by its DNS name (an address outside the cluster) and through the
+in-cluster gateway, as powerdns-admin: ingress is the gateway VIP's identity,
+host and remote-node the hostNetwork cilium-envoy (hostPort 443) of the
+controller's node and of another node.
 */ -}}
 {{- define "allow.guacamole.rules" }}
 ingress:
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+pods:
+  - matchLabels: {app.kubernetes.io/name: access-controller}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-guacamole}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+{{- with .Values.sovereignFQDN }}
+    egress:
+      - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+      - toEntities: [ingress, host, remote-node]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+{{- end }}
 egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]

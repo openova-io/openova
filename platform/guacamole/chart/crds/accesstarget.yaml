@@ -78,6 +78,10 @@ spec:
                       x-kubernetes-validations:
                         - rule: duration(self) >= duration('5m') && duration(self) <= duration('12h')
                           message: spec.policy.maxDuration must be from 5m to 12h
+                    # ACC-107: the broker copies these three into every session of the target.
+                    recording: {type: object, default: {}, properties: {keystrokes: {type: boolean, default: false, description: Whether key strokes are recorded; a break-glass session always records them.}}}
+                    controls: {type: object, default: {}, properties: {clipboardCopy: {type: boolean, default: false, description: Whether text may be copied out of a session.}, clipboardPaste: {type: boolean, default: true, description: Whether text may be pasted into a session.}}}
+                    breakGlass: {type: object, default: {}, properties: {allowed: {type: boolean, default: true, description: Whether a member of the break-glass group may open a session without a grant.}}}
             status:
               type: object
               properties:

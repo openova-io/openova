@@ -29,7 +29,7 @@ env:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright has no Chromium for ubuntu-26.04, the test of the page needs one
     permissions:
       contents: read
     steps:
@@ -41,6 +41,17 @@ jobs:
       - name: go vet
         working-directory: core/controllers
         run: go vet ./access/... ./pkg/natsbus/...
+      - name: A headless browser for the client page's test
+        run: |
+          set -euo pipefail
+          b="$(command -v google-chrome || true)"
+          if [ -z "$b" ]; then
+            cd "$RUNNER_TEMP"; echo '{"private": true}' > package.json; npm install --no-audit --no-fund playwright@1.59.1
+            bash "$GITHUB_WORKSPACE/scripts/playwright-chromium-install.sh"; b="$(node -p 'require("playwright").chromium.executablePath()')"
+          fi
+          "$b" --headless=new --no-sandbox --disable-gpu --dump-dom about:blank > /dev/null
+          echo "ACCESS_PAGE_BROWSER=$b" >> "$GITHUB_ENV"
+          echo "ACCESS_PAGE_REQUIRED=1" >> "$GITHUB_ENV"
       - name: go test (race + count=1)
         working-directory: core/controllers
         run: go test -count=1 -race ./access/... ./pkg/natsbus/...

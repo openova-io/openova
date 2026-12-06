@@ -30,6 +30,17 @@ func TestEnvelope(t *testing.T) {
 				`"ticket":"","notBefore":"2026-11-20T14:00:00Z","notAfter":"2026-11-20T15:00:00Z","approvers":[]}`},
 		SubjectGrantEnded: {GrantEnded{Namespace: "acme", Grant: "g", Subject: "jane.roe@example.org", Reason: ReasonExpired},
 			`{"namespace":"acme","grant":"g","subject":"jane.roe@example.org","reason":"expired"}`},
+		SubjectSessionOpened: {SessionOpened{OpeningID: "01J", Namespace: "acme", Target: "shell", Kind: "pod", Subject: "jane.roe@example.org",
+			ClientAddress: "203.0.113.24", BreakGlass: true, NotAfter: Time(at)},
+			`{"openingID":"01J","namespace":"acme","target":"shell","kind":"pod","grant":"","subject":"jane.roe@example.org","account":"",` +
+				`"clientAddress":"203.0.113.24","breakGlass":true,"notAfter":"2026-11-20T14:00:00Z"}`},
+		SubjectSessionClosed: {SessionClosed{OpeningID: "01J", SessionUID: "u", Namespace: "acme", Session: "s-1", Subject: "jane.roe@example.org",
+			EndedAt: Time(at), EndReason: "idle"},
+			`{"openingID":"01J","sessionUID":"u","namespace":"acme","session":"s-1","subject":"jane.roe@example.org","startedAt":"",` +
+				`"endedAt":"2026-11-20T14:00:00Z","endReason":"idle","manifestSHA256":""}`},
+		SubjectBreakGlassUsed: {BreakGlassUsed{OpeningID: "01J", Namespace: "acme", Target: "shell", Subject: "jane.roe@example.org",
+			Reason: "the database is down", ClientAddress: "203.0.113.24"},
+			`{"openingID":"01J","namespace":"acme","target":"shell","subject":"jane.roe@example.org","reason":"the database is down","clientAddress":"203.0.113.24"}`},
 	} {
 		ce, err := Envelope(subject, "access-controller/t1.omani.works/region-a", c.data)
 		if err != nil {

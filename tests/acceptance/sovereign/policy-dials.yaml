@@ -126,6 +126,8 @@
   {"name": "flux-to-git", "from": {"namespace": "flux-system"}, "to": {"namespace": "gitea", "service": "gitea-http", "port": 3000}, "expect": "allow"},
   {"name": "catalyst-api-to-llm-gateway", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "newapi", "service": "newapi-bp-newapi", "port": 3000}, "expect": "allow"},
   {"name": "access-controller-to-bus", "from": {"namespace": "guacamole"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "allow"},
+# ACC-107: the sign-on gate of guacamole.<fqdn>, that instance's pod alone, reaches the access controller's broker.
+  {"name": "gate-to-access-controller", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-guacamole"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "allow"},
   {"name": "velero-to-api", "from": {"namespace": "velero"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
   {"name": "default-to-registry", "from": {"namespace": "default"}, "to": {"namespace": "harbor", "service": "harbor-core", "port": 80}, "expect": "deny"},

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Access session</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0f172a; color: #e2e8f0; font: 14px system-ui, sans-serif; }
+  header { display: flex; gap: 1.5em; align-items: center; height: 2.5em; padding: 0 1em; background: #1e293b; }
+  #notice { max-width: 40em; margin: 4em auto; padding: 1.5em; background: #1e293b; border-radius: 6px; }
+  #display { position: absolute; top: 2.5em; left: 0; right: 0; bottom: 0; overflow: hidden; }
+  textarea { width: 100%; } button { font: inherit; } [hidden] { display: none !important; }
+</style>
+<script src="/connect/guacamole-common-js/all.min.js" defer></script>
+<script src="/connect/client.js" defer></script>
+</head>
+<body>
+<header>
+  <span id="state">loading</span>
+  <span id="left"></span>
+  <button id="end" hidden>End session</button>
+</header>
+<section id="notice" hidden>
+  <p>This session is recorded and reviewed. What the session shows is kept as evidence, and a reviewer other than you may replay it. Do not open it unless you accept this.</p>
+  <label id="reason-box" hidden>Why do you open a session without a grant? (10 to 500 characters; it is recorded)
+    <textarea id="reason" rows="3" maxlength="500"></textarea>
+  </label>
+  <p><button id="accept">Accept and connect</button></p>
+</section>
+<div id="display" hidden></div>
+</body>
+</html>

@@ -1,7 +1,7 @@
 {{- /*
 oidc-gate: bp-oidc-gate (kit slot 13c). One gate, oauth2-proxy on 4180,
-per enabled entry of instances (powerdns-admin and chargeback; guacamole and
-sso-generality-probe are off), and the release's function test. Written
+per enabled entry of instances (powerdns-admin, chargeback and guacamole;
+sso-generality-probe is off), and the release's function test. Written
 from the charts, not yet from a measured flow report: the 24-hour audit run
 is its proof (platform/network-policies/audit/README.md).
 In, on 4180: the gateway serves each instance's host through its HTTPRoute
@@ -14,7 +14,9 @@ may run in the peer region, so by the key io.cilium.k8s.policy.cluster; the
 upstream of each enabled instance (its `upstream` URL, the pod port after
 the Service): PowerDNS-Admin of namespace powerdns-admin on 80, and the
 billing engine of namespace chargeback on 8080, which runs in the primary
-region only and which the gate of either region reaches.
+region only and which the gate of either region reaches; and the access
+controller of namespace guacamole on 8080, from the guacamole gate alone (a
+pods entry), which runs in the primary region only (ACC-107).
 Beside it the chart's own policies <gate>-gateway-ingress and <gate>-egress
 hold the same flows and the cluster DNS for each gate.
 */ -}}
@@ -29,5 +31,10 @@ egress:
     toPorts: [{ports: [{port: "80", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: chargeback}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+pods:
+  - matchLabels: {catalyst.openova.io/component: oidc-gate-guacamole}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

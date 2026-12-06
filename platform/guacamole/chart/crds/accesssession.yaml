@@ -36,6 +36,7 @@ spec:
               required: [targetRef, subject, notAfter, controls]
               x-kubernetes-validations:
                 - {rule: self == oldSelf, message: spec is immutable}
+                - {rule: has(self.grantRef) != has(self.breakGlass), message: a session names a grant or a break-glass reason, never both and never neither}
               properties:
                 targetRef:
                   type: object
@@ -63,6 +64,9 @@ spec:
                     keystrokes: {type: boolean}
                     clipboardCopy: {type: boolean}
                     clipboardPaste: {type: boolean}
+                # ACC-107: written by the broker, put in its events.
+                breakGlass: {type: object, required: [reason], properties: {reason: {type: string, minLength: 10, maxLength: 500}}, description: Set on a session opened without a grant by a member of the break-glass group.}
+                clientAddress: {type: string, default: "", maxLength: 45, description: The browser's address, the first entry of X-Forwarded-For as the gate passes it.}
             status:
               type: object
               properties:
@@ -85,7 +89,7 @@ spec:
                 endedAt: {type: string, format: date-time}
                 endReason:
                   type: string
-                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired]
+                  enum: [user, idle, expired, grant-suspended, grant-deleted, operator, review, recording-failed, recording-volume-full, start-failed, pod-failed, credential-expired, target-deleted, break-glass-withdrawn, not-in-grant]
                 connections: {type: integer, minimum: 0}
                 conditions:
                   type: array
