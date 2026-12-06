@@ -44,26 +44,14 @@ type Handler struct {
 	// repo on Sovereigns). Operator-overridable via GITHUB_BRANCH env.
 	GitBranch string
 
-	// TenantParentDomain is the org-pool parent zone the provisioning
-	// service stamps onto Organization.spec.tenantPublic when a tenant's
-	// product becomes Ready. Sourced from TENANT_PARENT_DOMAIN env on
-	// the Sovereign's provisioning Deployment (e.g. "omani.homes"). Empty
-	// disables the patch entirely — legacy tenants without an Organization
-	// CR keep working through the Sovereign-wide tenant-wildcard route.
-	// See handlers/tenant_public_patch.go for the patch path. Per
-	// docs/INVIOLABLE-PRINCIPLES.md #4 this knob flows through env, never
-	// hardcoded — every Sovereign picks its own pool zone.
-	TenantParentDomain string
-
 	// AppsParentDomain is the EFFECTIVE org-pool parent zone the per-Org
 	// apps-HTTPRoute generator renders product hosts under (e.g.
-	// openclaw.<slug>.<this>). Unlike TenantParentDomain (empty = "feature
-	// disabled" for the day-2 patch), this is the RESOLVED value the apps
-	// generator actually uses — gitops.ResolveParentDomain(TENANT_PARENT_DOMAIN),
+	// openclaw.<slug>.<this>), the RESOLVED value the apps generator actually
+	// uses — gitops.ResolveParentDomain(TENANT_PARENT_DOMAIN),
 	// which falls back to omani.homes when the env is unset. main.go resolves
 	// it ONCE and hands the SAME value to both the generator and this Handler,
 	// so the per-Org DNS-writer pool (Org.spec.tenantPublic.parentDomain) the
-	// createOrganizationCR handler stamps can never diverge from the pool the
+	// tenant.created consumer sends catalyst-api can never diverge from the pool the
 	// apps render under — the #4421 fix. Without it, a Sovereign with no
 	// TENANT_PARENT_DOMAIN minted apps on the omani.homes default but wrote the
 	// per-Org A-record under the customer's funnel pick (or none), so the app
@@ -78,6 +66,11 @@ type Handler struct {
 	// The apps generator follows the SAME resolved zone (applyTenantChangePerOrg
 	// scoped clone), keeping console==apps under the honored TLD.
 	PoolDomains []string
+
+	// OrganizationAPI creates the Organization of a `tenant.created` through
+	// catalyst-api (CTL-205, organization_api.go). nil: no Organization is
+	// created and the event is sent again.
+	OrganizationAPI *OrganizationAPI
 
 	// PerOrgGitops enables the Sovereign per-Org commit target (#4384). When
 	// true, the day-2 cart install commits the customer's purchased
@@ -572,7 +565,7 @@ func (h *Handler) resolvePlanSlug(ctx context.Context, planID string) string {
 //
 // Fix: read the AUTHORITATIVE persisted plan slug off the Organization CR
 // (`spec.planSlug`), which the funnel resolved ONCE at creation
-// (organization_create.go) and which the EPIC designates the single
+// (the tenant.created consumer) and which the EPIC designates the single
 // truth-source for the resource cap + QoS class. The CR read has no
 // dependency on the live catalog service, so it is immune to the transient. We
 // only fall back to the live catalog (resolvePlanSlug) when the CR genuinely
@@ -612,6 +605,9 @@ func (h *Handler) resolveTenantPlanSlug(ctx context.Context, tenantSlug, planID 
 	// re-run the lookup but inspect whether the catalog was actually reachable
 	// + the plan resolved, rather than trusting resolvePlanSlug's "s" sentinel.
 	slug, reachable := h.lookupPlanSlug(ctx, planID)
+	if reachable && slug == "" {
+		return "s", true // the catalog holds no such plan: the historical default, authoritative
+	}
 	if reachable {
 		return slug, true
 	}
@@ -623,7 +619,7 @@ func (h *Handler) resolveTenantPlanSlug(ctx context.Context, tenantSlug, planID 
 // lookupPlanSlug is the catalog HTTP plan-slug lookup that DISTINGUISHES a
 // confirmed result from an unreachable-catalog transient. It returns
 // (slug, reachable): reachable=true means the catalog answered (the plan
-// resolved, or is genuinely absent → "s" is then a real answer); reachable=false
+// resolved, or is genuinely absent → slug ""); reachable=false
 // means the catalog could not be consulted (no URL / timeout / non-200 / decode
 // error) so the "s" is a GUESS, not a confirmed downgrade. resolvePlanSlug keeps
 // its original always-"s"-on-failure contract for the creation path (which is
@@ -661,14 +657,15 @@ func (h *Handler) lookupPlanSlug(ctx context.Context, planID string) (slug strin
 	if err := json.NewDecoder(resp.Body).Decode(&plans); err != nil {
 		return "s", false
 	}
-	// Catalog answered. A matching plan is authoritative; a genuine miss
-	// (unknown/empty planID) is a real "s" answer (reachable=true).
+	// Catalog answered. A matching plan is authoritative; a genuine miss is ""
+	// with reachable=true: the catalog holds no such plan (CTL-205: the
+	// tenant.created consumer sends it to catalyst-api as it is, which refuses it).
 	for _, p := range plans {
 		if p.ID == planID {
 			return p.Slug, true
 		}
 	}
-	return "s", true
+	return "", true
 }
 
 // appDisplayName returns a human-readable name for an app.
@@ -754,53 +751,31 @@ func (h *Handler) checkAnyPodRunning(namespace string) (bool, error) {
 	return false, nil
 }
 
-// waitForVclusterDNSOrKick polls the host NS for the synced kube-dns service
-// that vcluster's syncer creates (named kube-dns-x-kube-system-x-vcluster).
-// If it doesn't appear within 60s, delete vcluster-0 to force the syncer to
-// re-initialize, then poll for another 60s. Returns nil on success, error if
-// DNS is still missing after the kick. Issue #103.
+// waitForVclusterDNS waits for the synced kube-dns service that the
+// vcluster's syncer creates (named kube-dns-x-kube-system-x-vcluster) in the
+// host NS, for up to 150 seconds. Returns nil once it is there, an error when
+// it is still missing. Issue #103.
 //
 // Why this matters: without kube-dns synced, pods inside the vcluster stay
 // Pending with "waiting for DNS service IP" — every app install that follows
-// times out at 10 min. In today's harness run tenant e2e90689b hit this on
-// provisioning and only recovered when an operator manually restarted
-// vcluster-0. Folding that workaround into the provisioning flow removes the
-// operator-in-the-loop requirement.
-func (h *Handler) waitForVclusterDNSOrKick(ctx context.Context, hostNS string) error {
+// times out at 10 min. CTL-205: this service writes no object of the cluster,
+// so it no longer restarts vcluster-0 when the DNS is late; the vCluster is
+// the organization-controller's.
+func (h *Handler) waitForVclusterDNS(ctx context.Context, hostNS string) error {
 	dnsSvc := "/api/v1/namespaces/" + hostNS + "/services/kube-dns-x-kube-system-x-vcluster"
-	poll := func(timeout time.Duration) bool {
-		deadline := time.Now().Add(timeout)
-		for time.Now().Before(deadline) {
-			if _, err := h.k8sGet(dnsSvc); err == nil {
-				return true
-			}
-			select {
-			case <-ctx.Done():
-				return false
-			case <-time.After(5 * time.Second):
-			}
+	deadline := time.Now().Add(150 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := h.k8sGet(dnsSvc); err == nil {
+			slog.Info("vcluster dns synced", "ns", hostNS)
+			return nil
 		}
-		return false
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
 	}
-
-	if poll(60 * time.Second) {
-		slog.Info("vcluster dns synced", "ns", hostNS)
-		return nil
-	}
-
-	slog.Warn("vcluster dns not synced after 60s — kicking vcluster-0", "ns", hostNS)
-	// Delete vcluster-0 via the DELETE pod endpoint; the StatefulSet will
-	// recreate it and the fresh syncer usually publishes kube-dns within ~12s.
-	if err := h.k8sDelete("/api/v1/namespaces/" + hostNS + "/pods/vcluster-0"); err != nil {
-		slog.Warn("vcluster dns kick: delete vcluster-0 failed — may still recover",
-			"ns", hostNS, "error", err)
-	}
-
-	if poll(90 * time.Second) {
-		slog.Info("vcluster dns synced after kick", "ns", hostNS)
-		return nil
-	}
-	return fmt.Errorf("kube-dns service still missing in %s after vcluster-0 restart", hostNS)
+	return fmt.Errorf("kube-dns service still missing in %s after 150s", hostNS)
 }
 
 // waitForHelmRelease polls Flux's HelmRelease resource until its Ready condition
@@ -1058,40 +1033,10 @@ func (h *Handler) waitForCertificate(ctx context.Context, namespace, name string
 	return fmt.Errorf("certificate %s/%s not ready after %s", namespace, name, timeout)
 }
 
-// k8sGet makes a GET request to the in-cluster Kubernetes API.
+// k8sGet makes a GET request to the in-cluster Kubernetes API. It is the only
+// request this service makes to that API: it reads and never writes (CTL-205).
+// The Organization is created through catalyst-api (organization_api.go).
 func (h *Handler) k8sGet(path string) ([]byte, error) {
-	return h.k8sRequest(http.MethodGet, path, nil)
-}
-
-// k8sDelete issues a DELETE against the in-cluster API. Used for tenant
-// teardown to explicitly drop Flux Kustomization / HelmRelease CRs so their
-// finalizers don't strand the namespace.
-func (h *Handler) k8sDelete(path string) error {
-	body, err := h.k8sRequest(http.MethodDelete, path, nil)
-	if err != nil {
-		// 404 on a delete is success (already gone).
-		if strings.Contains(err.Error(), "status 404") {
-			return nil
-		}
-		return err
-	}
-	_ = body
-	return nil
-}
-
-// k8sPatchRemoveFinalizers strips all .metadata.finalizers from a CR so
-// Kubernetes can garbage-collect it. Used as last-resort when a finalizer
-// is blocking namespace deletion for longer than the timeout.
-func (h *Handler) k8sPatchRemoveFinalizers(path string) error {
-	patch := []byte(`{"metadata":{"finalizers":null}}`)
-	_, err := h.k8sRequest(http.MethodPatch, path, patch)
-	if err != nil && strings.Contains(err.Error(), "status 404") {
-		return nil
-	}
-	return err
-}
-
-func (h *Handler) k8sRequest(method, path string, body []byte) ([]byte, error) {
 	host := os.Getenv("KUBERNETES_SERVICE_HOST")
 	port := os.Getenv("KUBERNETES_SERVICE_PORT")
 	if host == "" || port == "" {
@@ -1104,20 +1049,11 @@ func (h *Handler) k8sRequest(method, path string, body []byte) ([]byte, error) {
 	}
 
 	url := fmt.Sprintf("https://%s:%s%s", host, port, path)
-	var bodyReader io.Reader
-	if body != nil {
-		bodyReader = strings.NewReader(string(body))
-	}
-	req, err := http.NewRequest(method, url, bodyReader)
+	req, err := http.NewRequest(http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+string(tokenBytes))
-	if method == http.MethodPatch {
-		req.Header.Set("Content-Type", "application/merge-patch+json")
-	} else if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
 
 	client := &http.Client{
 		Timeout: 30 * time.Second,
@@ -1132,7 +1068,7 @@ func (h *Handler) k8sRequest(method, path string, body []byte) ([]byte, error) {
 	defer resp.Body.Close()
 	respBody, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return respBody, fmt.Errorf("k8s %s %s: status %d: %s", method, path, resp.StatusCode, string(respBody))
+		return respBody, fmt.Errorf("k8s %s %s: status %d: %s", http.MethodGet, path, resp.StatusCode, string(respBody))
 	}
 	return respBody, nil
 }

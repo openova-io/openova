@@ -45,15 +45,15 @@ func TestLookupPlanSlug_ConfirmedHit(t *testing.T) {
 }
 
 func TestLookupPlanSlug_GenuineMissIsReachable(t *testing.T) {
-	// Catalog answered, plan genuinely absent → "s" is a REAL answer (reachable).
+	// Catalog answered, plan genuinely absent → "" is a REAL answer (reachable).
 	url := catalogPlansStub(t, http.StatusOK, `[{"id":"other","slug":"l"}]`)
 	h := &Handler{CatalogURL: url}
 	slug, reachable := h.lookupPlanSlug(context.Background(), "unknown-uuid")
 	if !reachable {
 		t.Errorf("a genuine plan-miss on a reachable catalog must be reachable=true")
 	}
-	if slug != "s" {
-		t.Errorf("slug = %q, want s (default for a real miss)", slug)
+	if slug != "" {
+		t.Errorf("slug = %q, want \"\" (a real miss names no plan)", slug)
 	}
 }
 

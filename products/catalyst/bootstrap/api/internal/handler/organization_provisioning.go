@@ -69,6 +69,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgdelete"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -1498,17 +1499,17 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 			return persist(rec)
 		}
 
-		// ADR-0015 D5 — the Org's applications are Application CRs created
-		// through the SAME function the console dialog uses
-		// (createApplicationInstance), never bare HelmReleases in the
-		// overlay. They need a Ready boundary (Organization + Environment +
-		// namespace) to resolve their references, so they are created here;
-		// until every one resolves the record holds non-terminal and the
-		// reconciler re-runs this step (each create is idempotent).
-		appsReady, appsErr := h.installFunnelApplications(ctx, rec)
-		if appsErr != nil {
-			h.log.Warn("org-tenant: funnel applications not installed — holding non-terminal",
-				"slug", rec.Subdomain, "org_tenant_id", rec.OrganizationID, "err", appsErr)
+		// CTL-205 — the initial Applications of the plan of the Org's file ("s"
+		// for a record without a catalog plan, as organizationCR writes), all of
+		// the one list; the record holds non-terminal until each has its file.
+		appsRec, appsReady := rec, perOrgGitopsEnabled() // #5425: none for the per-Org tree
+		if !isCatalogPlanSlug(appsRec.PlanSlug) {
+			appsRec.PlanSlug = "s"
+		}
+		if !appsReady {
+			apps, appsErr := h.InstallInitialApplications(ctx, appsRec, orgintake.InitialApplicationsOf)
+			appsReady = errors.Is(appsErr, errNoInitialApplicationRenderer) || (appsErr == nil && apps.Complete())
+			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "err", appsErr)
 		}
 		if !appsReady {
 			rec.LastError = ""

@@ -192,6 +192,14 @@
   {"name": "shared-data-to-api", "from": {"namespace": "shared-data"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "catalyst-system-to-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "org-services-to-api", "from": {"namespace": "org-services"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+# CTL-205: the provisioning service creates an Organization on catalyst-api
+# (POST /api/v1/internal/organizations). A dial Pod with its label
+# app=org-provisioning is admitted by baseline-allow-provisioning-org-create of
+# bp-catalyst-platform and by the pods entries of allow-catalyst-system and
+# allow-org-services; a plain pod of org-services is dropped by the
+# baseline-default-deny of catalyst-system, which no rule for it opens.
+  {"name": "provisioning-to-catalyst-api", "from": {"namespace": "org-services", "labels": {"app": "org-provisioning"}}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "allow"},
+  {"name": "org-services-to-catalyst-api", "from": {"namespace": "org-services"}, "to": {"namespace": "catalyst-system", "service": "catalyst-api", "port": 8080}, "expect": "deny"},
   {"name": "keycloak-to-gateway", "from": {"namespace": "keycloak"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
   {"name": "oidc-gate-to-gateway", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},
   {"name": "sso-bridge-to-gateway", "from": {"namespace": "sso-bridge"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "deny"},

@@ -120,6 +120,25 @@ func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructu
 		organizationSummary("Create", slug), author, via, gitwrite.AbsentSHA, nil)
 }
 
+// ReadOrganization reads the file of Organization slug as Git holds it: the
+// object and the blob SHA of the file. A missing file is gitwrite.ErrNotFound.
+// The internal create route (CTL-205) reads it to answer a repeated order.
+func ReadOrganization(ctx context.Context, d Deps, slug string) (*unstructured.Unstructured, string, error) {
+	if err := organizationDeps(d); err != nil {
+		return nil, "", err
+	}
+	path := OrganizationPath(d.FQDN, slug)
+	content, sha, err := d.Git.Read(ctx, gitwrite.FleetIntent(d.FQDN), OfferRepo, path)
+	if err != nil {
+		return nil, "", err
+	}
+	obj, ok := parseFile(content)
+	if !ok {
+		return nil, "", fmt.Errorf("intent: %s of %s/%s holds no object", path, OfferRepo.Owner, OfferRepo.Name)
+	}
+	return obj, sha, nil
+}
+
 func organizationPathOf(fqdn string) func(*unstructured.Unstructured) string {
 	return func(obj *unstructured.Unstructured) string { return OrganizationPath(fqdn, obj.GetName()) }
 }

@@ -60,6 +60,12 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// internal/handler/internal_auth.go (system:serviceaccount:chargeback:
 	// chargeback) — and then commit the same decision to the Organization's
 	// file as the operator routes do (intent.ApplyEntitlementDecision).
+	// The storefront's order (CTL-205): the provisioning service creates the
+	// Organization of an order here, authenticated like the routes below
+	// (TokenReview + an allow-list naming its ServiceAccount). The route
+	// commits the Organization's file with the order's commerce block, once
+	// per order, and the files of the plan's initial Applications.
+	r.Post("/api/v1/internal/organizations", d.orgIntake.HandleCreate)
 	r.Post("/api/v1/internal/organizations/{id}/suspend", h.HandleInternalSuspendOrganization)
 	r.Post("/api/v1/internal/organizations/{id}/resume", h.HandleInternalResumeOrganization)
 	// #6971 — the BSS spend-limit stop on a grow Organization: the same

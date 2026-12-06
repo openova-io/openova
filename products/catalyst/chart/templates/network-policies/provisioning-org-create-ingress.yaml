@@ -1,0 +1,71 @@
+{{- /*
+CiliumNetworkPolicy — catalyst-api ingress for the provisioning service's
+Organization create (CTL-205).
+
+WHAT THIS ADMITS
+───────────────────────────────────────────────────────────────────────────
+The storefront's provisioning service (Deployment `provisioning` of namespace
+org-services, pod label `app: org-provisioning`,
+templates/org-services/provisioning.yaml line 153) creates an Organization by
+POSTing the in-cluster API:
+
+  http://catalyst-api.catalyst-system.svc.cluster.local:8080
+      /api/v1/internal/organizations
+
+authenticated with its projected ServiceAccount token (TokenReview on the API
+side). `baseline-default-deny` of baseline-catalyst-system.yaml, this file's
+sibling, selects every pod of catalyst-system, and its ingress list does not
+name org-services (org-services is in its EGRESS list only), so without this
+policy every create times out at the catalyst-system ingress hook.
+
+WHY A SEPARATE POLICY
+───────────────────────────────────────────────────────────────────────────
+The same reason as keycloak-backchannel-ingress.yaml and
+chargeback-enforcement-ingress.yaml: the blanket ingress rule carries no
+`toPorts`, and the create needs ONE workload (the provisioning pods, never the
+whole org-services namespace) reaching ONE workload (catalyst-api) on ONE port
+(8080). Cilium admits the union of every policy that selects an endpoint, so
+this is purely additive; `tests/provisioning-org-create-ingress.sh` asserts
+the selector, the peer and the port.
+
+CLUSTERMESH
+───────────────────────────────────────────────────────────────────────────
+bp-catalyst-platform runs both ends in region A (G2 #2574); the cluster key is
+still named, the idiom of the two siblings, so the rule keeps matching a
+source of the peer region.
+*/}}
+{{- if .Values.security.baselineCnp.enabled }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: baseline-allow-provisioning-org-create
+  namespace: catalyst-system
+  labels:
+    openova.io/managed-by: catalyst-baseline
+    openova.io/policy-tier: baseline
+    catalyst.openova.io/component: provisioning-org-create-cnp
+  annotations:
+    policies.openova.io/title: Catalyst-API Organization-Create Ingress From Provisioning
+    policies.openova.io/description: |
+      Admits the provisioning service's pods of namespace org-services, and no
+      other pod of it, to catalyst-api's Service port only, for the
+      ServiceAccount-authenticated Organization create
+      (POST /api/v1/internal/organizations, CTL-205).
+spec:
+  description: "org-services/app=org-provisioning -> catalyst-api:8080 — Organization create (CTL-205)."
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: catalyst-api
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: org-services
+            k8s:app: org-provisioning
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+{{- end }}
