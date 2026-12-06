@@ -22214,7 +22214,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [NET-165]
-  after: [NET-055, FND-011, FND-203, FND-204, CLD-143, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-346, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, INF-050, INF-160, ACC-104, ACC-107, ACC-108, PRD-208, PRD-212]
+  after: [NET-055, FND-011, FND-203, FND-204, CLD-143, CLD-144, CLD-171, SOV-151, SOV-175, SOV-310, SOV-322, SEC-061, SEC-104, SEC-105, SEC-211, SEC-212, SEC-216, SEC-218, SEC-221, SEC-231, SEC-233, SEC-234, SEC-235, SEC-236, SEC-247, SEC-257, SEC-259, SEC-341, SEC-342, SEC-343, NET-030, NET-040, NET-042, NET-096, NET-135, NET-227, SVC-040, SVC-041, SVC-130, SVC-137, SVC-166, SVC-170, SVC-220, SVC-270, SVC-275, CTL-041, CTL-205, CTL-346, CTL-801, CMP-101, BSS-090, AIP-116, AIP-141, AIP-171, AIP-202, INF-050, INF-160, ACC-104, ACC-107, ACC-108, PRD-208, PRD-212]
   touches:
   - platform/plane-isolation/**
   - clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml
@@ -22294,7 +22294,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [NET-164, PRD-505, PRD-511, NET-172]
-  after: [FND-011, NET-165, SVC-040, SVC-041, CMP-101, BSS-090, AIP-171, AIP-202, INF-160, ACC-104, ACC-107, ACC-108, PRD-212]
+  after: [FND-011, NET-165, SVC-040, SVC-041, CTL-205, CMP-101, BSS-090, AIP-171, AIP-202, INF-160, ACC-104, ACC-107, ACC-108, PRD-212]
   touches:
   - platform/network-policies/chart/templates/allow/keycloak.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
@@ -24182,7 +24182,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [NET-325, NET-326, NET-327, NET-328]
-  after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-151, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-172, NET-185, NET-192, NET-212, NET-255, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-072, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, BSS-030, BSS-060, BSS-090, BSS-102, BSS-106, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, PRD-207, PRD-212]
+  after: [FND-032, FND-033, FND-034, FND-035, FND-038, FND-039, FND-041, FND-075, FND-077, FND-131, FND-151, FND-153, FND-154, FND-155, FND-157, FND-185, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SEC-010, SEC-060, SEC-061, SEC-080, SEC-095, SEC-120, SEC-162, SEC-181, SEC-211, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-172, NET-185, NET-192, NET-212, NET-255, SVC-125, SVC-135, SVC-136, SVC-138, SVC-160, CTL-039, CTL-040, CTL-130, CTL-151, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-320, CTL-345, CTL-820, CMP-010, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-072, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, BSS-030, BSS-060, BSS-090, BSS-102, BSS-106, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, PRD-207, PRD-212]
   touches:
   - tests/acceptance/sovereign/
   resources: []
@@ -28964,6 +28964,9 @@ packages:
   - docs/contracts/C9-mutating-routes.yaml
   - docs/ledger/org-pipeline-parity.md
   - docs/ledger/plan/found/CTL-205.md
+  - platform/catalyst-edge-routes/chart/templates/httproute.yaml
+  - platform/network-policies/chart/templates/allow/catalyst-system.yaml
+  - platform/network-policies/chart/templates/allow/org-services.yaml
   - products/catalyst/bootstrap/api/cmd/api/network_registry_wire.go
   - products/catalyst/bootstrap/api/cmd/api/orgintake_wire.go
   - products/catalyst/bootstrap/api/cmd/api/orgintake_wire_test.go
@@ -28979,9 +28982,14 @@ packages:
   - products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go
   - products/catalyst/bootstrap/api/internal/orgintake/orgintake.go
   - products/catalyst/chart/templates/httproute.yaml
+  - products/catalyst/chart/templates/network-policies/provisioning-org-create-ingress.yaml
   - products/catalyst/chart/tests/internal-org-route-not-public.sh
+  - products/catalyst/chart/tests/provisioning-org-create-ingress.sh
   - scripts/baselines/api-structure.json
   - scripts/baselines/direct-cluster-writes.json
+  - scripts/network-guards-exceptions.tsv
+  - tests/acceptance/sovereign/policy-dials.yaml
+  - tests/e2e/bootstrap-kit/ring3_allow_net164_test.go
   resources: []
   flips: []
   implements: []
@@ -28991,7 +28999,7 @@ packages:
     expect: "1"
   acceptance:
   - id: A1
-    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestInternalOrgCreate_AnOrderIsAcceptedOnce|TestInternalOrgCreate_TheCommerceBlockIsWrittenUnchanged|TestInternalOrgCreate_RefusedBodiesCommitNothing|TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall|TestInternalOrgCreate_EveryRegionOfAMultiRegionOrganization|TestInstallInitialApplications_ThePlanPicksThem|TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate|TestPipeline_ARecordWithoutACatalogPlanUsesTheFilesPlan|TestPipeline_CommitsTheInitialApplicationsOfThePlan|TestFunnelApplicationsFromOverlay_ValuesBecomeParameters|TestCreateOrganization_ObservedReadyBoundary_ReportsDone_5501|TestStepsForState)$' ./internal/handler/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 12"
+    run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestInternalOrgCreate_AnOrderIsAcceptedOnce|TestInternalOrgCreate_TheCommerceBlockIsWrittenUnchanged|TestInternalOrgCreate_RefusedBodiesCommitNothing|TestInternalOrgCreate_OnlyTheProvisioningServiceMayCall|TestInternalOrgCreate_EveryRegionOfAMultiRegionOrganization|TestInternalOrgCreate_OneInstallPerProduct|TestInternalOrgCreate_ACommerceBlockWithoutAnOrder|TestInstallInitialApplications_ThePlanPicksThem|TestInstallInitialApplications_CreatesApplicationCRs_ThroughSharedCreate|TestPipeline_ARecordWithoutACatalogPlanUsesTheFilesPlan|TestPipeline_CommitsTheInitialApplicationsOfThePlan|TestFunnelApplicationsFromOverlay_ValuesBecomeParameters|TestCreateOrganization_ObservedReadyBoundary_ReportsDone_5501|TestStepsForState)$' ./internal/handler/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 14"
   - id: A2
     run: "cd products/catalyst/bootstrap/api && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestRoutesGolden|TestOrgIntake_SetK8sCacheHandsTheOrganizationIntentToTheRoute)$' ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 2"
   - id: A3
@@ -28999,15 +29007,17 @@ packages:
   - id: A4
     run: "out=\"$(python3 scripts/check-no-direct-cluster-write.py)\" && grep -qx 'R=0' <<<\"$out\" && python3 scripts/check-api-structure.py && python3 scripts/generators/mutating-routes.py --check && test \"$(grep -c -F 'path: \"/api/v1/internal/organizations\", today: G, writeClass: git' docs/contracts/C9-mutating-routes.yaml)\" = 1 && python3 scripts/check-org-pipeline-parity.py && if grep -n -E '^\\| V[0-9]{2} \\||\\| CTL-205 \\|$' docs/ledger/org-pipeline-parity.md; then false; else test $? = 1; fi"
   - id: A5
-    run: "bash products/catalyst/chart/tests/internal-org-route-not-public.sh"
+    run: "n=\"$(bash products/catalyst/chart/tests/internal-org-route-not-public.sh | sed -n 's/^PASS: \\([0-9]*\\) route objects.*/\\1/p')\" && out=\"$(cd core/controllers && NO_COLOR=1 go test -count=1 -v -run '^TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath$' ./organization/internal/controller/)\" && m=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$((n + m))\" = 5"
   - id: A6
     run: "cd core/controllers && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath|TestReconcile_TenantPublic_RendersHTTPRoute|TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails|TestReconcile_TenantPublic_ParentDomainSet_BackendPending)$' ./organization/internal/controller/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 4"
+  - id: A7
+    run: "bash products/catalyst/chart/tests/provisioning-org-create-ingress.sh && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -timeout 40m -v -run '^TestNetworkPolicies_Ring3$' .)\" && n=\"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\")\" && test \"$n\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The internal route POST /api/v1/internal/organizations, which only the provisioning service may call, commits an Organization's file with the order's commerce block written unchanged, once per order, and the files of the initial Applications its plan names in one list; the provisioning service calls it and makes no write to the Kubernetes API any more.
 - id: CTL-207
@@ -30849,7 +30859,7 @@ packages:
   size: M
   lane: GATE
   depends_on: [CTL-162, CTL-180, CTL-210, FND-035, FND-130, FND-184, FND-185]
-  after: [FND-027, FND-029, FND-037, FND-038, FND-039, FND-064, FND-065, FND-072, FND-075, FND-077, FND-141, FND-144, FND-151, FND-153, FND-154, FND-155, FND-157, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-076, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-040, CTL-151, CTL-190, CTL-320, CTL-345, CTL-620, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-072, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, BSS-030, BSS-060, BSS-090, BSS-102, BSS-106, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, PRD-207, PRD-212]
+  after: [FND-027, FND-029, FND-037, FND-038, FND-039, FND-064, FND-065, FND-072, FND-075, FND-077, FND-141, FND-144, FND-151, FND-153, FND-154, FND-155, FND-157, FND-204, FND-205, FND-207, FND-209, CLD-030, CLD-067, CLD-076, CLD-107, CLD-121, CLD-125, CLD-143, CLD-144, CLD-171, SOV-170, SOV-171, SOV-175, SOV-225, SOV-310, SOV-340, SOV-343, SOV-510, SOV-721, SOV-723, SEC-010, SEC-060, SEC-061, SEC-073, SEC-126, SEC-180, SEC-181, SEC-213, SEC-218, SEC-221, SEC-290, SEC-300, NET-010, NET-013, NET-020, NET-060, NET-097, NET-102, NET-103, NET-134, NET-150, NET-162, NET-163, NET-164, NET-165, NET-172, NET-192, NET-212, NET-255, NET-322, SVC-060, SVC-070, SVC-125, SVC-135, SVC-136, SVC-137, SVC-138, SVC-160, CTL-039, CTL-040, CTL-151, CTL-190, CTL-205, CTL-320, CTL-345, CTL-620, CTL-815, CTL-820, CMP-023, CMP-024, CMP-042, CMP-043, CMP-045, CMP-072, CMP-081, CMP-083, CMP-087, CMP-091, CMP-092, CMP-101, CMP-111, CMP-114, CMP-121, CMP-150, BSS-030, BSS-060, BSS-090, BSS-102, BSS-106, BSS-150, AIP-040, AIP-042, AIP-106, AIP-120, AIP-130, AIP-131, AIP-135, AIP-171, AIP-202, AIP-270, AIP-275, INF-051, INF-052, INF-054, INF-056, INF-057, INF-133, INF-140, INF-160, ACC-010, ACC-102, ACC-103, ACC-104, ACC-105, ACC-107, ACC-108, ACC-114, PRD-207, PRD-212]
   touches:
   - scripts/rebuild-from-git-drill.sh
   - tests/acceptance/sovereign/**
@@ -46368,7 +46378,7 @@ packages:
   size: XS
   lane: CHARTS
   depends_on: [NET-150, PRD-401]
-  after: [FND-011, NET-030, NET-040, NET-162, NET-163, NET-164, NET-165, CMP-101, BSS-090, AIP-171, AIP-202, INF-160, ACC-104, ACC-107, ACC-108, PRD-212]
+  after: [FND-011, NET-030, NET-040, NET-162, NET-163, NET-164, NET-165, CTL-205, CMP-101, BSS-090, AIP-171, AIP-202, INF-160, ACC-104, ACC-107, ACC-108, PRD-212]
   touches:
   - platform/network-policies/chart/values.yaml
   - tests/acceptance/sovereign/policy-dials.yaml
