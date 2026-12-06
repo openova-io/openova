@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T18:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T19:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:07 | [#9867](https://github.com/openova-io/openova/pull/9867) | #7087 | docs(ledger): plan update |
 | 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
+| 2026-12-06T18:47 | [#9864](https://github.com/openova-io/openova/pull/9864) | #9860 | feat(catalyst-api): the parent releases a handed-over Sovere |
 | 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
 | 2026-12-06T15:30 | [#9858](https://github.com/openova-io/openova/pull/9858) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T08:30 | [#9830](https://github.com/openova-io/openova/pull/9830) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:26 | [#9828](https://github.com/openova-io/openova/pull/9828) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:42 | [#9827](https://github.com/openova-io/openova/pull/9827) | #9823 | refactor(charts): the Velero object-store keys and the Hetzn |
-| 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 
 ---
 
