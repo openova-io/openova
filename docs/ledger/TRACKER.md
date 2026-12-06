@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T06:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
+| Last refreshed | `2026-12-06T07:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -310,6 +310,7 @@ flowchart LR
 | 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:07 | [#9814](https://github.com/openova-io/openova/pull/9814) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:45 | [#9813](https://github.com/openova-io/openova/pull/9813) | #7087 | docs(ledger): plan update |
+| 2026-12-06T06:56 | [#9811](https://github.com/openova-io/openova/pull/9811) | #9810 | refactor(chargeback): the spend limits and budgets are evalu |
 | 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:37 | [#9806](https://github.com/openova-io/openova/pull/9806) | #9803 | feat(providers): command provider-identity mints, rotates, r |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T21:29 | [#9772](https://github.com/openova-io/openova/pull/9772) | #7087 | docs(ledger): plan update |
 | 2026-12-05T21:33 | [#9771](https://github.com/openova-io/openova/pull/9771) | #9651 | fix(cutover): the carve-out that admits the cutover's Jobs i |
 | 2026-12-05T19:37 | [#9770](https://github.com/openova-io/openova/pull/9770) | #7087 | docs(ledger): plan update |
-| 2026-12-05T19:32 | [#9769](https://github.com/openova-io/openova/pull/9769) | #7087 | docs(ledger): plan update |
 
 ---
 
