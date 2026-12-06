@@ -8,18 +8,30 @@
 // reaches no network. scripts/check-provider-contract.sh runs it, and its
 // --self-test breaks a copy of infra/providers once per rule to prove that
 // each rule can fail (the copy is named by CONFORMANCE_PROVIDERS_DIR).
+//
+// TestInventoryListers, at the end of this file, holds every adapter that
+// implements providers.InventoryLister to the four rules of that capability.
+// It reaches no network either: it answers every request of an adapter from
+// the recorded answers in the adapter's folder.
 package conformance
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/hcl/v2"
@@ -1149,5 +1161,540 @@ func TestProviderPacks(t *testing.T) {
 				report(t, checkNeutralSubstitutes(want, got, refs, m.variables))
 			})
 		})
+	}
+}
+
+// ── The capability providers.InventoryLister ───────────────────────────────
+
+// inventoryFixture is the file testdata/inventory-conformance.json in the
+// folder of an adapter that implements providers.InventoryLister: the
+// credentials and the scope of one listing (the answers are recorded, so no
+// credential is real), the recorded answers of its requests in the order the
+// adapter sends them, and the machines it must list.
+type inventoryFixture struct {
+	Creds   map[string]string            `json:"creds"`
+	Scope   providers.InventoryScope     `json:"scope"`
+	Answers []recordedAnswer             `json:"answers"`
+	Want    []providers.InventoryMachine `json:"want"`
+}
+
+// recordedAnswer answers one request. Request is "<method> <path>", then
+// "?" and the query in sorted order when there is one.
+type recordedAnswer struct {
+	Request string          `json:"request"`
+	Status  int             `json:"status"`
+	Body    json.RawMessage `json:"body"`
+}
+
+// readInventoryFixture reads and checks the fixture at path.
+func readInventoryFixture(path string) (inventoryFixture, error) {
+	var fx inventoryFixture
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		return fx, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&fx); err != nil {
+		return fx, fmt.Errorf("%s: %w", path, err)
+	}
+	if err := fx.Scope.Check(); err != nil {
+		return fx, fmt.Errorf("%s: %w", path, err)
+	}
+	if len(fx.Scope.NetworkIDs) < 2 || len(fx.Answers) == 0 || len(fx.Want) == 0 {
+		return fx, fmt.Errorf("%s: %d networks, %d answers and %d machines; a fixture needs two networks or more, an answer and a machine", path, len(fx.Scope.NetworkIDs), len(fx.Answers), len(fx.Want))
+	}
+	for _, a := range fx.Answers {
+		if m, _, _ := strings.Cut(a.Request, " "); !readMethod(m) {
+			return fx, fmt.Errorf("%s: the recorded request %q is not a read", path, a.Request)
+		}
+	}
+	return fx, nil
+}
+
+func readMethod(method string) bool { return method == http.MethodGet || method == http.MethodHead }
+
+// recorded is the answer of the recording transport.
+func recorded(status int, body string) *http.Response {
+	return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}
+}
+
+// replay is the recording transport: it records every request, then answers
+// it from the recorded answers. It refuses every request that is not a read
+// after recording it, and fails request number fail (from 1) with failure.
+type replay struct {
+	answers map[string]recordedAnswer
+	fail    int
+	failure func() (*http.Response, error)
+
+	mu   sync.Mutex
+	sent []string // "<method> <path>[?<query>]" of every request, in order
+}
+
+func newReplay(answers []recordedAnswer) *replay {
+	r := &replay{answers: map[string]recordedAnswer{}}
+	for _, a := range answers {
+		r.answers[a.Request] = a
+	}
+	return r
+}
+
+func (r *replay) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
+	key := req.Method + " " + req.URL.Path
+	if q := req.URL.Query(); len(q) > 0 {
+		key += "?" + q.Encode()
+	}
+	r.mu.Lock()
+	r.sent = append(r.sent, key)
+	n := len(r.sent)
+	r.mu.Unlock()
+	if !readMethod(req.Method) {
+		return nil, fmt.Errorf("the recording transport refuses %s: an inventory only reads", key)
+	}
+	var resp *http.Response
+	var err error
+	if a, ok := r.answers[key]; n == r.fail {
+		resp, err = r.failure()
+	} else if ok {
+		resp = recorded(a.Status, string(a.Body))
+	} else {
+		return nil, fmt.Errorf("no recorded answer to %s", key)
+	}
+	if resp != nil {
+		resp.Request = req
+	}
+	return resp, err
+}
+
+func (r *replay) requests() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sent)
+}
+
+// listThrough runs one listing of lister with every request through r.
+func listThrough(lister providers.InventoryLister, creds map[string]string, scope providers.InventoryScope, r *replay) (providers.InventoryResult, error) {
+	ctx := providers.WithInventoryTransport(context.Background(), func(http.RoundTripper) http.RoundTripper { return r })
+	return lister.ListMachines(ctx, providers.ProviderCreds{Raw: creds}, scope)
+}
+
+// inventoryFailures are the ways each request of a listing is made to fail
+// (rule 2), with the part of the error text that names the reason.
+var inventoryFailures = []struct {
+	name   string
+	answer func() (*http.Response, error)
+	reason string
+}{
+	{"an error of the cloud", func() (*http.Response, error) {
+		return recorded(http.StatusInternalServerError, `{"error":"recorded"}`), nil
+	}, "500"},
+	{"a rate limit", func() (*http.Response, error) {
+		return recorded(http.StatusTooManyRequests, `{"error":"recorded"}`), nil
+	}, "429"},
+	{"a timeout", func() (*http.Response, error) { return nil, errors.New("i/o timeout (recorded)") }, "i/o timeout"},
+	{"an answer that cannot be read", func() (*http.Response, error) { return recorded(http.StatusOK, `{"recorded`), nil }, "cannot be read"},
+}
+
+// incompleteScopes are the scopes of rule 3 that are refused before any
+// request: each is scope with one part missing or wrong.
+func incompleteScopes(scope providers.InventoryScope) []struct {
+	name  string
+	scope providers.InventoryScope
+} {
+	with := func(change func(*providers.InventoryScope)) providers.InventoryScope {
+		c := scope
+		c.NetworkIDs = slices.Clone(scope.NetworkIDs)
+		change(&c)
+		return c
+	}
+	return []struct {
+		name  string
+		scope providers.InventoryScope
+	}{
+		{"no network", with(func(c *providers.InventoryScope) { c.NetworkIDs = nil })},
+		{"an empty network list", with(func(c *providers.InventoryScope) { c.NetworkIDs = []string{} })},
+		{"an empty network", with(func(c *providers.InventoryScope) { c.NetworkIDs = append(c.NetworkIDs, "") })},
+		{"a network named twice", with(func(c *providers.InventoryScope) { c.NetworkIDs = append(c.NetworkIDs, c.NetworkIDs[0]) })},
+		{"no name prefix", with(func(c *providers.InventoryScope) { c.NamePrefix = "" })},
+		{"a blank name prefix", with(func(c *providers.InventoryScope) { c.NamePrefix = " " })},
+		{"a name prefix that ends with the separator", with(func(c *providers.InventoryScope) { c.NamePrefix += "-" })},
+		{"no cloud region", with(func(c *providers.InventoryScope) { c.CloudRegion = "" })},
+	}
+}
+
+// checkInventory runs lister against fx and returns every breach of the four
+// rules of providers/inventory.go.
+func checkInventory(lister providers.InventoryLister, fx inventoryFixture) []string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	reads := func(when string, r *replay) {
+		for _, s := range r.requests() {
+			if m, _, _ := strings.Cut(s, " "); !readMethod(m) {
+				add("%s: the adapter sent %s; an inventory sends read requests only", when, s)
+			}
+		}
+	}
+
+	// Rule 3: a scope that is not complete is refused before any request.
+	for _, c := range incompleteScopes(fx.Scope) {
+		r := newReplay(fx.Answers)
+		res, err := listThrough(lister, fx.Creds, c.scope, r)
+		if !errors.Is(err, providers.ErrScopeRequired) {
+			add("a scope with %s: error %v, want providers.ErrScopeRequired", c.name, err)
+		}
+		if n := len(r.requests()); n != 0 || len(res.Machines) != 0 {
+			add("a scope with %s: %d requests and %d machines, want none", c.name, n, len(res.Machines))
+		}
+	}
+
+	// Rules 1, 3 and 4 on the complete listing.
+	r := newReplay(fx.Answers)
+	res, err := listThrough(lister, fx.Creds, fx.Scope, r)
+	reads("the complete listing", r)
+	if err != nil {
+		add("the complete listing: %v", err)
+	}
+	want := make([]string, 0, len(fx.Answers))
+	for _, a := range fx.Answers {
+		want = append(want, a.Request)
+	}
+	if sent := r.requests(); !slices.Equal(sent, want) {
+		add("the complete listing sent %q through providers.InventoryTransport, want the recorded requests %q", sent, want)
+	}
+	if !reflect.DeepEqual(res.Machines, fx.Want) {
+		got, _ := json.Marshal(res.Machines)
+		exp, _ := json.Marshal(fx.Want)
+		add("the complete listing lists\n%s\nwant\n%s", got, exp)
+	}
+	for _, p := range scopeProblems(fx.Scope, res, true) {
+		add("the complete listing: %s", p)
+	}
+	for _, m := range res.Machines {
+		for _, p := range machineProblems(fx.Scope, m) {
+			add("machine %q: %s", m.Name, p)
+		}
+	}
+
+	// Rule 2: each request of the listing fails once, in each way.
+	for k := 1; k <= len(fx.Answers); k++ {
+		for _, f := range inventoryFailures {
+			when := fmt.Sprintf("request %d failing with %s", k, f.name)
+			r := newReplay(fx.Answers)
+			r.fail, r.failure = k, f.answer
+			res, err := listThrough(lister, fx.Creds, fx.Scope, r)
+			reads(when, r)
+			switch {
+			case !errors.Is(err, providers.ErrInventoryNotKnown):
+				add("%s: error %v, want providers.ErrInventoryNotKnown", when, err)
+			case !strings.Contains(err.Error(), f.reason):
+				add("%s: the error %q does not name the reason %q", when, err, f.reason)
+			}
+			if len(res.Machines) != 0 {
+				add("%s: %d machines, want none", when, len(res.Machines))
+			}
+			for _, p := range scopeProblems(fx.Scope, res, false) {
+				add("%s: %s", when, p)
+			}
+		}
+	}
+	return problems
+}
+
+// scopeProblems checks the scope results of res: one per network of scope,
+// in its order; each Readable without an error and with the count of its
+// machines when readable, else not Readable, with an error and no count.
+func scopeProblems(scope providers.InventoryScope, res providers.InventoryResult, readable bool) []string {
+	if len(res.Scopes) != len(scope.NetworkIDs) {
+		return []string{fmt.Sprintf("%d scope results, want one per network: %q", len(res.Scopes), scope.NetworkIDs)}
+	}
+	var problems []string
+	for i, s := range res.Scopes {
+		n := 0
+		for _, m := range res.Machines {
+			if m.Network == s.Name {
+				n++
+			}
+		}
+		switch {
+		case s.Name != scope.NetworkIDs[i]:
+			problems = append(problems, fmt.Sprintf("scope result %d is network %q, want %q", i+1, s.Name, scope.NetworkIDs[i]))
+		case readable && (!s.Readable || s.Error != "" || s.Count != n):
+			problems = append(problems, fmt.Sprintf("network %q: readable %t, error %q, count %d; want readable, no error, count %d", s.Name, s.Readable, s.Error, s.Count, n))
+		case !readable && (s.Readable || s.Error == "" || s.Count != 0):
+			problems = append(problems, fmt.Sprintf("network %q: readable %t, error %q, count %d; want not readable, the reason, count 0", s.Name, s.Readable, s.Error, s.Count))
+		}
+	}
+	return problems
+}
+
+// machineProblems checks one machine against rules 3 and 4.
+func machineProblems(scope providers.InventoryScope, m providers.InventoryMachine) []string {
+	var problems []string
+	add := func(format string, args ...any) { problems = append(problems, fmt.Sprintf(format, args...)) }
+	if m.ID == "" || m.Name == "" {
+		add("no id or no name")
+	}
+	if m.Name != scope.NamePrefix && !strings.HasPrefix(m.Name, scope.NamePrefix+"-") {
+		add("the name is not the prefix %q or the prefix and a dash", scope.NamePrefix)
+	}
+	if m.Region != scope.CloudRegion {
+		add("region %q, want the cloud region read, %q", m.Region, scope.CloudRegion)
+	}
+	if !slices.Contains(scope.NetworkIDs, m.Network) {
+		add("network %q is not a network of the scope", m.Network)
+	}
+	if !slices.IsSorted(m.NotKnown) || len(slices.Compact(slices.Clone(m.NotKnown))) != len(m.NotKnown) {
+		add("NotKnown %q is not sorted or names a field twice", m.NotKnown)
+	}
+	for _, f := range m.NotKnown {
+		if !slices.Contains(providers.InventoryFields, f) {
+			add("NotKnown names %q, not a field of providers.InventoryFields", f)
+		}
+	}
+	// A field holds a value exactly when it is known; a known list or map is
+	// never nil, so an empty one says "none", and holds no empty entry.
+	scalar := map[string]bool{
+		providers.FieldStatus: m.Status != "", providers.FieldFlavor: m.Flavor != "", providers.FieldVCPU: m.VCPU > 0,
+		providers.FieldMemoryMiB: m.MemoryMiB > 0, providers.FieldImageID: m.ImageID != "", providers.FieldInstanceUUID: m.InstanceUUID != "",
+	}
+	for f, has := range scalar {
+		if has != m.Known(f) {
+			add("field %s holds a value %t, known %t", f, has, m.Known(f))
+		}
+	}
+	if m.VCPU < 0 || m.MemoryMiB < 0 {
+		add("vcpu %d, memory %d MiB", m.VCPU, m.MemoryMiB)
+	}
+	if m.Known(providers.FieldStatus) && !slices.Contains([]string{providers.StatusRunning, providers.StatusStopped, providers.StatusOther}, m.Status) {
+		add("status %q is not running, stopped or other", m.Status)
+	}
+	lists := map[string][]string{providers.FieldPrivateIPs: m.PrivateIPs, providers.FieldPublicIPs: m.PublicIPs, providers.FieldMACs: m.MACs}
+	for f, l := range lists {
+		if (l != nil) != m.Known(f) || slices.Contains(l, "") {
+			add("field %s is %q, known %t", f, l, m.Known(f))
+		}
+	}
+	if (m.Tags != nil) != m.Known(providers.FieldTags) {
+		add("tags %v, known %t", m.Tags, m.Known(providers.FieldTags))
+	}
+	return problems
+}
+
+// TestInventoryListers holds every adapter that implements
+// providers.InventoryLister to the four rules of providers/inventory.go,
+// against the recorded answers of testdata/inventory-conformance.json in the
+// adapter root of its pack.yaml. At least one adapter implements it.
+func TestInventoryListers(t *testing.T) {
+	packs, err := cloudprofile.LoadPacks(providersDir())
+	if err != nil {
+		t.Fatalf("packs: %v", err)
+	}
+	names := make([]string, 0, len(packs))
+	for name := range packs {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	listers := 0
+	for _, name := range names {
+		lister, ok, err := providers.As[providers.InventoryLister](name)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !ok {
+			continue
+		}
+		listers++
+		t.Run(name, func(t *testing.T) {
+			fx, err := readInventoryFixture(filepath.Join(repoRoot(), filepath.FromSlash(packs[name].Spec.Adapter), "testdata", "inventory-conformance.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			report(t, checkInventory(lister, fx))
+		})
+	}
+	if listers == 0 {
+		t.Fatal("no adapter implements providers.InventoryLister")
+	}
+}
+
+// fakeLister lists the machines of the answer to GET /machines. A mutation
+// makes it break one rule, to prove that checkInventory finds the breach.
+type fakeLister struct{ mutation string }
+
+func (f fakeLister) ListMachines(ctx context.Context, _ providers.ProviderCreds, scope providers.InventoryScope) (providers.InventoryResult, error) {
+	if err := scope.Check(); err != nil && f.mutation != "lists an incomplete scope" {
+		return providers.InventoryResult{}, err
+	}
+	tr := providers.InventoryTransport(ctx, http.DefaultTransport)
+	if f.mutation == "sends a request outside the transport" {
+		tr = roundTripFunc(func(*http.Request) (*http.Response, error) { return recorded(http.StatusOK, fakeMachines), nil })
+	}
+	client := &http.Client{Transport: tr}
+	var all []providers.InventoryMachine
+	resp, err := client.Get("http://machines.invalid/machines")
+	if err == nil {
+		body, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		switch {
+		case resp.StatusCode != http.StatusOK:
+			err = fmt.Errorf("status %d", resp.StatusCode)
+		case json.Unmarshal(body, &all) != nil:
+			err = errors.New("the answer cannot be read")
+		}
+	}
+	if err != nil && f.mutation == "answers empty when it cannot read" {
+		return providers.InventoryComplete(scope, nil), nil
+	}
+	if err != nil {
+		return providers.InventoryNotKnown(scope, err)
+	}
+	for method, mutation := range map[string]string{http.MethodDelete: "deletes", http.MethodPost: "tags"} {
+		if f.mutation == mutation {
+			req, _ := http.NewRequestWithContext(ctx, method, "http://machines.invalid/machines/m1", nil)
+			if resp, err := client.Do(req); err == nil {
+				_ = resp.Body.Close()
+			}
+		}
+	}
+	var machines []providers.InventoryMachine
+	for _, m := range all {
+		owns := scope.Owns(m.Name)
+		if f.mutation == "matches past the separator" {
+			owns = strings.HasPrefix(m.Name, scope.NamePrefix)
+		}
+		if owns && (slices.Contains(scope.NetworkIDs, m.Network) || f.mutation == "ignores the networks") {
+			m.Region = scope.CloudRegion
+			if f.mutation == "writes zero for a field not known" {
+				m.NotKnown = slices.DeleteFunc(m.NotKnown, func(s string) bool { return s == providers.FieldVCPU })
+			}
+			machines = append(machines, m)
+		}
+	}
+	res := providers.InventoryComplete(scope, machines)
+	if f.mutation == "gives one scope result for all networks" {
+		res.Scopes = res.Scopes[:1]
+	}
+	return res, nil
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// fakeMachines is the answer to GET /machines: two machines of the Sovereign
+// in its two networks, one with a name past the separator (prefix "sov1",
+// name "sov10-a-cp1") and one in a network outside the scope.
+const fakeMachines = `[
+ {"id":"m1","name":"sov1-a-cp1","network":"net-a","status":"running","flavor":"f","vcpu":2,"memoryMiB":4096,"imageID":"i","privateIPs":["10.0.0.2"],"publicIPs":[],"macs":["02:00:00:00:00:01"],"instanceUUID":"u1","tags":{}},
+ {"id":"m2","name":"sov1-b-cp1","network":"net-b","status":"stopped","flavor":"f","imageID":"i","privateIPs":["10.1.0.2"],"publicIPs":[],"macs":["02:00:00:00:00:02"],"instanceUUID":"u2","tags":{},"notKnown":["memoryMiB","vcpu"]},
+ {"id":"m3","name":"sov10-a-cp1","network":"net-a","status":"running","flavor":"f","vcpu":2,"memoryMiB":4096,"imageID":"i","privateIPs":["10.0.0.3"],"publicIPs":[],"macs":["02:00:00:00:00:03"],"instanceUUID":"u3","tags":{}},
+ {"id":"m4","name":"sov1-c-cp1","network":"net-c","status":"running","flavor":"f","vcpu":2,"memoryMiB":4096,"imageID":"i","privateIPs":["10.2.0.2"],"publicIPs":[],"macs":["02:00:00:00:00:04"],"instanceUUID":"u4","tags":{}}
+]`
+
+// TestInventoryCheckFindsEachBreach proves that checkInventory can fail:
+// the fake lister passes it, and each mutation of the fake is found.
+func TestInventoryCheckFindsEachBreach(t *testing.T) {
+	var all []providers.InventoryMachine
+	if err := json.Unmarshal([]byte(fakeMachines), &all); err != nil {
+		t.Fatal(err)
+	}
+	fx := inventoryFixture{
+		Scope:   providers.InventoryScope{CloudRegion: "region-a", NamePrefix: "sov1", NetworkIDs: []string{"net-a", "net-b"}},
+		Answers: []recordedAnswer{{Request: "GET /machines", Status: http.StatusOK, Body: json.RawMessage(fakeMachines)}},
+	}
+	for _, m := range all[:2] {
+		m.Region = fx.Scope.CloudRegion
+		fx.Want = append(fx.Want, m)
+	}
+	if p := checkInventory(fakeLister{}, fx); len(p) != 0 {
+		t.Fatalf("the fake lister breaks a rule:\n%s", strings.Join(p, "\n"))
+	}
+	for _, mutation := range []string{
+		"deletes", "tags", "sends a request outside the transport", "answers empty when it cannot read",
+		"matches past the separator", "ignores the networks", "lists an incomplete scope",
+		"gives one scope result for all networks", "writes zero for a field not known",
+	} {
+		if p := checkInventory(fakeLister{mutation: mutation}, fx); len(p) == 0 {
+			t.Errorf("a lister that %s passes the check", mutation)
+		}
+	}
+}
+
+// TestInventoryScopeCheck runs every combination of a cloud region, a name
+// prefix and the networks of a scope: only a region, a prefix without blanks
+// or a trailing separator and one network or more, none empty or named twice,
+// make a scope.
+func TestInventoryScopeCheck(t *testing.T) {
+	regions := map[string]bool{"": false, " ": false, "region-a": true}
+	prefixes := map[string]bool{"": false, " ": false, "sov1-": false, " sov1": false, "sov1 ": false, "sov1": true, "catalyst-t01-omani-works-0a1b2c3d": true}
+	networks := []struct {
+		ids []string
+		ok  bool
+	}{{nil, false}, {[]string{}, false}, {[]string{""}, false}, {[]string{" "}, false}, {[]string{"net-a", "net-a"}, false},
+		{[]string{"net-a", ""}, false}, {[]string{"net-a"}, true}, {[]string{"net-a", "net-b"}, true}}
+	for region, regionOK := range regions {
+		for prefix, prefixOK := range prefixes {
+			for _, n := range networks {
+				s := providers.InventoryScope{CloudRegion: region, NamePrefix: prefix, NetworkIDs: n.ids}
+				err := s.Check()
+				if want := regionOK && prefixOK && n.ok; (err == nil) != want || (err != nil && !errors.Is(err, providers.ErrScopeRequired)) {
+					t.Errorf("scope %+v: error %v, want a scope %t", s, err, want)
+				}
+			}
+		}
+	}
+}
+
+// TestInventoryScopeOwns: the match ends at the separator.
+func TestInventoryScopeOwns(t *testing.T) {
+	for _, tc := range []struct {
+		prefix, name string
+		owns         bool
+	}{
+		{"sov1", "sov1", true}, {"sov1", "sov1-cp1", true}, {"sov1", "sov1-", true}, {"sov1", "sov1-a-b", true},
+		{"sov1", "sov10", false}, {"sov1", "sov10-cp1", false}, {"sov1", "sov1cp1", false}, {"sov1", "sov1_cp1", false},
+		{"sov1", "xsov1-cp1", false}, {"sov1", "sov", false}, {"sov1", "", false}, {"sov1", "SOV1-cp1", false},
+		{"", "", false}, {"", "sov1-cp1", false}, {"", "-cp1", false},
+	} {
+		if got := (providers.InventoryScope{NamePrefix: tc.prefix}).Owns(tc.name); got != tc.owns {
+			t.Errorf("prefix %q owns %q: %t, want %t", tc.prefix, tc.name, got, tc.owns)
+		}
+	}
+}
+
+// TestInventoryResults: a complete listing counts the machines of each
+// network; a listing that is not known lists none and wraps the reason.
+func TestInventoryResults(t *testing.T) {
+	scope := providers.InventoryScope{CloudRegion: "region-a", NamePrefix: "sov1", NetworkIDs: []string{"net-b", "net-a", "net-c"}}
+	res := providers.InventoryComplete(scope, []providers.InventoryMachine{
+		{ID: "2", Name: "sov1-cp1", Network: "net-a"}, {ID: "1", Name: "sov1-cp1", Network: "net-b"}, {ID: "3", Name: "sov1", Network: "net-a"},
+	})
+	var got []string
+	for _, m := range res.Machines {
+		got = append(got, m.Name+"/"+m.ID)
+	}
+	if want := []string{"sov1/3", "sov1-cp1/1", "sov1-cp1/2"}; !slices.Equal(got, want) {
+		t.Errorf("machines %q, want %q", got, want)
+	}
+	if want := []providers.InventoryScopeResult{{Name: "net-b", Readable: true, Count: 1}, {Name: "net-a", Readable: true, Count: 2},
+		{Name: "net-c", Readable: true, Count: 0}}; !reflect.DeepEqual(res.Scopes, want) {
+		t.Errorf("scopes %+v, want %+v", res.Scopes, want)
+	}
+	reason := errors.New("status 503: busy")
+	res, err := providers.InventoryNotKnown(scope, reason)
+	if !errors.Is(err, providers.ErrInventoryNotKnown) || !errors.Is(err, reason) || res.Machines != nil || len(res.Scopes) != 3 {
+		t.Fatalf("result %+v, error %v", res, err)
+	}
+	for _, s := range res.Scopes {
+		if s.Readable || s.Error != reason.Error() || s.Count != 0 {
+			t.Errorf("scope %+v, want not readable with the reason", s)
+		}
+	}
+	base := http.DefaultTransport
+	if providers.InventoryTransport(context.Background(), base) != base {
+		t.Error("a context without a wrap changes the transport")
 	}
 }

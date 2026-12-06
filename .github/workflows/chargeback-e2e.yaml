@@ -81,6 +81,7 @@ jobs:
           DATABASE_URL="$CB_PG" APP_ENCRYPTION_KEY="$KEY" OPERATOR_EMAILS="$CB_OPERATOR" \
           TRUSTED_FORWARD_AUTH_HEADER="$CB_HEADER" COLLECTOR_ENABLED=false ADAPTER_ENABLED=false \
           LISTEN_ADDR=":18080" PUBLIC_URL="$CB_BASE" PROFILE=sovereign \
+          CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
             nohup /tmp/chargeback > /tmp/chargeback.log 2>&1 &
           for i in $(seq 1 40); do
             curl -fsS "$CB_BASE/healthz" >/dev/null 2>&1 && { echo "up"; exit 0; }

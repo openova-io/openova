@@ -1,0 +1,142 @@
+{
+  "creds": {
+    "runner_socket": "tcp://machine-driver.invalid:2375"
+  },
+  "scope": {
+    "cloudRegion": "local-1",
+    "namePrefix": "catalyst-t01-omani-works-0a1b2c3d",
+    "networkIds": ["net-fixture-a", "net-fixture-b"]
+  },
+  "answers": [
+    {
+      "request": "GET /containers/json?all=true&filters=%7B%22name%22%3A%5B%22catalyst-t01-omani-works-0a1b2c3d%22%5D%7D",
+      "status": 200,
+      "body": [
+        {
+          "Id": "c0000000000000000000000000000000000000000000000000000000000000001",
+          "Names": ["/catalyst-t01-omani-works-0a1b2c3d-cp1"],
+          "ImageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+          "State": "running",
+          "Labels": {"catalyst.openova.io/role": "control-plane"},
+          "NetworkSettings": {"Networks": {"catalyst-t01-omani-works-0a1b2c3d": {
+            "NetworkID": "net-fixture-a", "IPAddress": "172.18.0.2", "MacAddress": "02:42:ac:12:00:02"}}}
+        },
+        {
+          "Id": "c0000000000000000000000000000000000000000000000000000000000000002",
+          "Names": ["/catalyst-t01-omani-works-0a1b2c3d-worker1"],
+          "ImageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+          "State": "exited",
+          "Labels": {},
+          "NetworkSettings": {"Networks": {"catalyst-t01-omani-works-0a1b2c3d-b": {
+            "NetworkID": "net-fixture-b", "IPAddress": "", "MacAddress": ""}}}
+        },
+        {
+          "Id": "c0000000000000000000000000000000000000000000000000000000000000003",
+          "Names": ["/catalyst-t01-omani-works-0a1b2c3d-cp2"],
+          "ImageID": "",
+          "State": "created",
+          "Labels": null,
+          "NetworkSettings": {"Networks": {"catalyst-t01-omani-works-0a1b2c3d": {
+            "NetworkID": "net-fixture-a", "IPAddress": "172.18.0.3", "MacAddress": "02:42:ac:12:00:03"}}}
+        },
+        {
+          "Id": "c0000000000000000000000000000000000000000000000000000000000000004",
+          "Names": ["/catalyst-t01-omani-works-0a1b2c3d-worker2", "/catalyst-t01-omani-works-0a1b2c3d-alias"],
+          "ImageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+          "Labels": {"catalyst.openova.io/role": "worker"},
+          "NetworkSettings": {"Networks": {
+            "bridge": {"NetworkID": "net-fixture-other", "IPAddress": "172.17.0.4", "MacAddress": "02:42:ac:11:00:04"},
+            "catalyst-t01-omani-works-0a1b2c3d-b": {"NetworkID": "net-fixture-b", "IPAddress": "10.1.0.4", "MacAddress": "02:42:0a:01:00:04"}}}
+        },
+        {
+          "Id": "c0000000000000000000000000000000000000000000000000000000000000091",
+          "Names": ["/catalyst-t01-omani-works-0a1b2c3d0-cp1"],
+          "ImageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+          "State": "running",
+          "Labels": {},
+          "NetworkSettings": {"Networks": {"catalyst-t01-omani-works-0a1b2c3d0": {
+            "NetworkID": "net-fixture-a", "IPAddress": "172.18.0.91", "MacAddress": "02:42:ac:12:00:91"}}}
+        },
+        {
+          "Id": "c0000000000000000000000000000000000000000000000000000000000000092",
+          "Names": ["/catalyst-t01-omani-works-0a1b2c3d-cp9"],
+          "ImageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+          "State": "running",
+          "Labels": {},
+          "NetworkSettings": {"Networks": {"bridge": {
+            "NetworkID": "net-fixture-other", "IPAddress": "172.17.0.92", "MacAddress": "02:42:ac:11:00:92"}}}
+        }
+      ]
+    }
+  ],
+  "want": [
+    {
+      "id": "c0000000000000000000000000000000000000000000000000000000000000001",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-cp1",
+      "region": "local-1",
+      "network": "net-fixture-a",
+      "status": "running",
+      "flavor": "",
+      "vcpu": 0,
+      "memoryMiB": 0,
+      "imageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+      "privateIPs": ["172.18.0.2"],
+      "publicIPs": null,
+      "macs": ["02:42:ac:12:00:02"],
+      "instanceUUID": "",
+      "tags": {"catalyst.openova.io/role": "control-plane"},
+      "notKnown": ["flavor", "instanceUUID", "memoryMiB", "publicIPs", "vcpu"]
+    },
+    {
+      "id": "c0000000000000000000000000000000000000000000000000000000000000003",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-cp2",
+      "region": "local-1",
+      "network": "net-fixture-a",
+      "status": "other",
+      "flavor": "",
+      "vcpu": 0,
+      "memoryMiB": 0,
+      "imageID": "",
+      "privateIPs": ["172.18.0.3"],
+      "publicIPs": null,
+      "macs": ["02:42:ac:12:00:03"],
+      "instanceUUID": "",
+      "tags": null,
+      "notKnown": ["flavor", "imageID", "instanceUUID", "memoryMiB", "publicIPs", "tags", "vcpu"]
+    },
+    {
+      "id": "c0000000000000000000000000000000000000000000000000000000000000002",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-worker1",
+      "region": "local-1",
+      "network": "net-fixture-b",
+      "status": "stopped",
+      "flavor": "",
+      "vcpu": 0,
+      "memoryMiB": 0,
+      "imageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+      "privateIPs": null,
+      "publicIPs": null,
+      "macs": null,
+      "instanceUUID": "",
+      "tags": {},
+      "notKnown": ["flavor", "instanceUUID", "macs", "memoryMiB", "privateIPs", "publicIPs", "vcpu"]
+    },
+    {
+      "id": "c0000000000000000000000000000000000000000000000000000000000000004",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-worker2",
+      "region": "local-1",
+      "network": "net-fixture-b",
+      "status": "",
+      "flavor": "",
+      "vcpu": 0,
+      "memoryMiB": 0,
+      "imageID": "sha256:f000000000000000000000000000000000000000000000000000000000000001",
+      "privateIPs": ["10.1.0.4", "172.17.0.4"],
+      "publicIPs": null,
+      "macs": ["02:42:0a:01:00:04", "02:42:ac:11:00:04"],
+      "instanceUUID": "",
+      "tags": {"catalyst.openova.io/role": "worker"},
+      "notKnown": ["flavor", "instanceUUID", "memoryMiB", "publicIPs", "status", "vcpu"]
+    }
+  ]
+}

@@ -257,3 +257,11 @@ spec:
       # already knows for its handover mail.
       operatorEmails: ${SOVEREIGN_OWNER_EMAIL:-}
       profile: sovereign
+      # The cloud's endpoint pattern (service, region) and whether its
+      # certificate is checked, from the Sovereign's variables the cloud's
+      # substitutes write out of the installation document: CLOUD_API_DOMAIN
+      # and CLOUD_API_INSECURE_TLS (contract docs/contracts/c5-kit-keys.txt).
+      # No default on purpose: an empty domain renders https://%s.%s. and the
+      # engine refuses to start, and an empty flag checks the certificate.
+      cloudApiEndpointTemplate: "https://%s.%s.${CLOUD_API_DOMAIN}"
+      cloudApiInsecureTls: "${CLOUD_API_INSECURE_TLS}"

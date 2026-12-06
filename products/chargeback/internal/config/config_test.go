@@ -240,3 +240,111 @@ func TestEnforcementTransportDefaultsToHTTPAndRefusesOtherValues(t *testing.T) {
 		})
 	}
 }
+
+// TestMain gives every test the one required setting that has no default,
+// the cloud's endpoint pattern; a test of that setting sets its own value.
+func TestMain(m *testing.M) {
+	if err := os.Setenv("CLOUD_API_ENDPOINT_TEMPLATE", "https://%s.%s.example-cloud.test"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
+// CLOUD_API_ENDPOINT_TEMPLATE is required and has no default: the start is
+// refused when it is absent, empty or not an https URL of a host alone with
+// two %s (service, region). An accepted value is used as given, trimmed.
+func TestCloudEndpointIsRequiredWithNoDefault(t *testing.T) {
+	const required = "CLOUD_API_ENDPOINT_TEMPLATE is required and has no default"
+	const placeholders = "must contain two %s placeholders (service, region) and no other %"
+	const notURL = "is not an https URL of a host alone"
+	cases := []struct {
+		name, tpl, refusal string
+		absent             bool
+	}{
+		{"absent", "", required, true},
+		{"empty", "", required, false},
+		{"blank", "   ", required, false},
+		{"the slot with an empty API domain", "https://%s.%s.", notURL, false},
+		{"one placeholder", "https://%s.example-cloud.test", placeholders, false},
+		{"three placeholders", "https://%s.%s.%s.example-cloud.test", placeholders, false},
+		{"another verb", "https://%s.%s.%d.example-cloud.test", placeholders, false},
+		{"a verb in place of the region", "https://%s.%d.example-cloud.test", placeholders, false},
+		{"not https", "http://%s.%s.example-cloud.test", notURL, false},
+		{"no scheme", "%s.%s.example-cloud.test", notURL, false},
+		{"a path", "https://%s.%s.example-cloud.test/v3", notURL, false},
+		{"a trailing slash", "https://%s.%s.example-cloud.test/", notURL, false},
+		{"a query", "https://%s.%s.example-cloud.test?x=1", notURL, false},
+		{"a fragment", "https://%s.%s.example-cloud.test#x", notURL, false},
+		{"a user", "https://user@%s.%s.example-cloud.test", notURL, false},
+		{"an empty label", "https://%s..%s.example-cloud.test", notURL, false},
+		{"the installation's pattern", "https://%s.%s.example-cloud.test", "", false},
+		{"with a port", "https://%s.%s.example-cloud.test:8443", "", false},
+		{"surrounding blanks", "  https://%s.%s.Example-Cloud.test ", "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLOUD_API_ENDPOINT_TEMPLATE", tc.tpl)
+			if tc.absent {
+				if err := os.Unsetenv("CLOUD_API_ENDPOINT_TEMPLATE"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			c, err := FromEnv()
+			if tc.refusal != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refusal) {
+					t.Fatalf("FromEnv() = %v; want the refusal %q", err, tc.refusal)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := strings.TrimSpace(tc.tpl); c.HuaweiEndpointTemplate != want {
+				t.Fatalf("endpoint template = %q, want %q", c.HuaweiEndpointTemplate, want)
+			}
+		})
+	}
+}
+
+// CLOUD_API_INSECURE_TLS is false when unset: the endpoint's certificate is
+// checked unless the installation says its CA is outside the trust store.
+func TestCloudCertificatesAreCheckedByDefault(t *testing.T) {
+	cases := []struct {
+		env  string
+		want bool
+	}{
+		{"", false},
+		{"false", false},
+		{"not a boolean", false},
+		{"true", true},
+	}
+	for _, tc := range cases {
+		t.Run("["+tc.env+"]", func(t *testing.T) {
+			t.Setenv("CLOUD_API_INSECURE_TLS", tc.env)
+			c, err := FromEnv()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.HuaweiInsecureTLS != tc.want {
+				t.Fatalf("insecure TLS = %v, want %v", c.HuaweiInsecureTLS, tc.want)
+			}
+		})
+	}
+}
+
+// A bare trailing ? or # parses as an empty query or fragment, yet the
+// collector would append its API path after it: the start is refused.
+func TestCloudEndpointRefusesABareQueryOrFragmentMark(t *testing.T) {
+	for name, tpl := range map[string]string{
+		"a bare query mark":    "https://%s.%s.example-cloud.test?",
+		"a bare fragment mark": "https://%s.%s.example-cloud.test#",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CLOUD_API_ENDPOINT_TEMPLATE", tpl)
+			_, err := FromEnv()
+			if err == nil || !strings.Contains(err.Error(), "is not an https URL of a host alone") {
+				t.Fatalf("FromEnv() = %v; want the refusal of %q", err, tpl)
+			}
+		})
+	}
+}

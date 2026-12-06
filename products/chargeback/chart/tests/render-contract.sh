@@ -10,8 +10,9 @@
 #      policy.cilium.io/enforced pod label, every spec §6 env, the
 #      database of SEC-300 (DATABASE_URL the Cluster's address with no
 #      credential, DATABASE_OPENBAO_ROLE, OPENBAO_ADDR, the projected token
-#      of audience openbao, the wait-for-database gate) and no
-#      APP_ENCRYPTION_KEY.
+#      of audience openbao, the wait-for-database gate), no
+#      APP_ENCRYPTION_KEY, and no cloud endpoint with certificate checks on
+#      (CLD-165: the installation gives the endpoint).
 #   2. SOVEREIGN placement (sovereignFqdn set): HTTPRoute chargeback.<fqdn>
 #      on kube-system/cilium-gateway; PUBLIC_URL derived; ClusterIP only;
 #      NEVER an Ingress, NEVER a NodePort (§854).
@@ -106,7 +107,7 @@ sp_fail="$(sed -n 's/^            failureThreshold: \([0-9][0-9]*\)$/\1/p' <<<"$
 has "$def" 'policy.cilium.io/enforced: "true"' "defaults: pod label policy.cilium.io/enforced missing"
 has "$def" 'automountServiceAccountToken: false' "defaults: SA token mounted — zero-RBAC contract broken"
 for env in LISTEN_ADDR DATABASE_URL OPERATOR_EMAILS PUBLIC_URL \
-           HUAWEI_ENDPOINT_TEMPLATE HUAWEI_INSECURE_TLS COLLECT_INTERVAL CTS_POLL_INTERVAL PROFILE; do
+           CLOUD_API_ENDPOINT_TEMPLATE CLOUD_API_INSECURE_TLS COLLECT_INTERVAL CTS_POLL_INTERVAL PROFILE; do
   has "$def" "name: $env" "defaults: env $env not wired"
 done
 lacks "$def" 'name: APP_ENCRYPTION_KEY' "defaults: env APP_ENCRYPTION_KEY rendered — the master key is the mounted file (SEC-257)"
@@ -129,7 +130,18 @@ grep -A1 -x -- '            - name: openova-token' <<<"$dep" | grep -q -x '     
   || fail "defaults: the token is not mounted at /var/run/secrets/openova-token (baocreds.DefaultJWTFile)"
 has "$def" 'name: wait-for-database$' "defaults: wait-for-database initContainer missing"
 lacks "$def" 'wait-for-database-url' "defaults: the DSN gate of the deleted DSN Secret still renders"
-has "$def" 'value: "https://%s.%s.kom4dc.nationalcloud.om"' "defaults: HUAWEI_ENDPOINT_TEMPLATE default missing"
+# CLD-165: the cloud's endpoint is required with no default (the installation
+# gives it through slot 13f, and the engine refuses to start without it), and
+# the certificate is checked unless the installation says otherwise.
+[ "$(env_of "$dep" CLOUD_API_ENDPOINT_TEMPLATE)" = '              value: ""' ] \
+  || fail "defaults: CLOUD_API_ENDPOINT_TEMPLATE is $(env_of "$dep" CLOUD_API_ENDPOINT_TEMPLATE), not empty — the chart must carry no cloud endpoint"
+[ "$(env_of "$dep" CLOUD_API_INSECURE_TLS)" = '              value: "false"' ] \
+  || fail "defaults: CLOUD_API_INSECURE_TLS is $(env_of "$dep" CLOUD_API_INSECURE_TLS), not \"false\" — certificate checks are on by default"
+given="$(deployment "$(render --set-string 'config.cloudApiEndpointTemplate=https://%s.%s.example-cloud.test' --set-string config.cloudApiInsecureTls=true)")"
+[ "$(env_of "$given" CLOUD_API_ENDPOINT_TEMPLATE)" = '              value: "https://%s.%s.example-cloud.test"' ] \
+  || fail "config.cloudApiEndpointTemplate is not rendered as CLOUD_API_ENDPOINT_TEMPLATE: $(env_of "$given" CLOUD_API_ENDPOINT_TEMPLATE)"
+[ "$(env_of "$given" CLOUD_API_INSECURE_TLS)" = '              value: "true"' ] \
+  || fail "config.cloudApiInsecureTls=true (the slot's string) is not rendered as CLOUD_API_INSECURE_TLS \"true\": $(env_of "$given" CLOUD_API_INSECURE_TLS)"
 has "$def" 'value: "sovereign"' "defaults: PROFILE default missing"
 # #7909 — a fresh Sovereign publishes the offer the engine ships: DEFAULT_OFFER
 # is on by default (DESIGN.md §22.12), and a placement can turn it off.

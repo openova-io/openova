@@ -181,9 +181,7 @@ products/catalyst/chart/values.yaml	3
 products/chargeback/blueprint.yaml	5
 products/chargeback/chart/Chart.yaml	1
 products/chargeback/chart/templates/cilium-egress-networkpolicy.yaml	1
-products/chargeback/chart/templates/deployment.yaml	4
 products/chargeback/chart/templates/serviceaccount.yaml	1
-products/chargeback/chart/values.yaml	2
 products/chargeback/cmd/chargeback/main.go	6
 products/chargeback/cmd/seed-history/apply.go	2
 products/chargeback/cmd/seed-history/book.go	1
@@ -199,7 +197,7 @@ products/chargeback/internal/api/publiccatalog.go	15
 products/chargeback/internal/api/sources.go	8
 products/chargeback/internal/api/sources_purge.go	4
 products/chargeback/internal/capacity/capacity.go	13
-products/chargeback/internal/config/config.go	6
+products/chargeback/internal/config/config.go	5
 products/chargeback/internal/rating/pricebook.go	7
 products/chargeback/internal/rating/run.go	2
 products/chargeback/internal/recommend/recommend.go	13

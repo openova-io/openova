@@ -130,7 +130,12 @@ version: 0.1.85
 # customer at start and once a day, instead of by two hourly loops; a
 # standing that cannot be known is "unknown" with its reason and evaluated
 # again, never "within the limit". No chart template changed.
-appVersion: 0.1.76
+# 0.1.77 (CLD-165): the cloud's endpoint pattern is a required setting with
+# no default, CLOUD_API_ENDPOINT_TEMPLATE (the engine refuses to start
+# without it; slot 13f builds it from the Sovereign's CLOUD_API_DOMAIN), and
+# CLOUD_API_INSECURE_TLS defaults to false. Values config.cloudApiEndpointTemplate
+# and config.cloudApiInsecureTls replace the two keys named after a cloud.
+appVersion: 0.1.77
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`
