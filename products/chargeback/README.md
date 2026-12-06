@@ -546,8 +546,8 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 | `OPERATOR_EMAILS` | empty | comma-separated operator sign-ins |
 | `PUBLIC_URL` | `http://localhost:8080` | used in invite links and to mark the cookie Secure |
 | `SMTP_HOST/PORT/USER/PASS/FROM` | unset | PIN + invite mail; unset ⇒ logged at info level (development mode) |
-| `HUAWEI_ENDPOINT_TEMPLATE` | `https://%s.%s.kom4dc.nationalcloud.om` | `(service, region)` |
-| `HUAWEI_INSECURE_TLS` | `true` | on-prem CA |
+| `CLOUD_API_ENDPOINT_TEMPLATE` | required, no default | the cloud's endpoint pattern, an https URL of a host alone with two `%s` (service, region), such as `https://%s.%s.<API domain>`; absent, empty or another shape stops the start. Kit slot 13f builds it from the Sovereign's variable `CLOUD_API_DOMAIN`. Chart: `config.cloudApiEndpointTemplate` |
+| `CLOUD_API_INSECURE_TLS` | `false` | `true` skips the check of the endpoint's certificate, only for an on-premises CA outside the image's trust store, as the installation says (slot 13f: the variable `CLOUD_API_INSECURE_TLS`). Chart: `config.cloudApiInsecureTls` |
 | `COLLECT_INTERVAL` / `CTS_POLL_INTERVAL` / `CES_INTERVAL` | `15m` / `5m` / `1h` | collector cadences |
 | `COLLECTOR_ENABLED` | `true` | set `false` on API-only replicas |
 | `COST_ROLLUP_ENABLED` | `true` | the daily cost rollup (DESIGN.md §20): the aggregated usage ledger the explorer and the Overview read. `false` is the kill switch for BOTH halves — nothing is built and no window is served from the rollup, so every read rates over the hourly `usage_records` (DESIGN.md §20.8 measures what that costs). The answers are identical either way, and no money is cached either way: a price change is always immediate |

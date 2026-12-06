@@ -174,10 +174,10 @@ spec:
               value: {{ .Values.config.operatorEmails | quote }}
             - name: PUBLIC_URL
               value: {{ include "chargeback.publicUrl" . | quote }}
-            - name: HUAWEI_ENDPOINT_TEMPLATE
-              value: {{ .Values.config.huaweiEndpointTemplate | quote }}
-            - name: HUAWEI_INSECURE_TLS
-              value: {{ .Values.config.huaweiInsecureTls | toString | quote }}
+            - name: CLOUD_API_ENDPOINT_TEMPLATE
+              value: {{ .Values.config.cloudApiEndpointTemplate | quote }}
+            - name: CLOUD_API_INSECURE_TLS
+              value: {{ .Values.config.cloudApiInsecureTls | toString | quote }}
             - name: COLLECT_INTERVAL
               value: {{ .Values.config.collectInterval | quote }}
             - name: CTS_POLL_INTERVAL
