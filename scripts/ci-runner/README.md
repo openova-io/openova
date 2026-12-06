@@ -29,13 +29,51 @@ head that had not ended as `error` "superseded"; no status is ever written on a 
 another head's run.
 
 Inside the runs, every workflow waits in the machine's queue (`/var/lib/ci/queue/`, the same
-order: the priority file is read again at every turn, installs included) and starts when the
-1-minute load is under `OWNCI_MAX_LOAD` (20), more than `OWNCI_MIN_FREE_GB` (16) GB of memory
-are available, fewer than `OWNCI_MAX_LIGHT` (8) light workflows run, and 20 seconds have passed
-since the last start. A light workflow first waits for the run of the same workflow that goes
-on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the install check
-`conformance-local` and `test-mesh-hermetic`, which bring two regions of the local pack up) run
-on the machine itself, one at a time.
+order: the priority file is read again at every turn, installs included) and starts, one
+admission at a time on the machine (`queue.sh`), when more than `OWNCI_MIN_FREE_GB` (16) GB of
+memory are available and:
+
+- **a light workflow**: the 1-minute load is under the machine's vCPU count (`nproc`, 16; a
+  machine's `OWNCI_MAX_LOAD` or `OWNCI_MAX_LOAD_BESIDE_HOST` can lower it, never raise it), no
+  host workflow is in its bring-up (below), fewer than `OWNCI_MAX_LIGHT` (10; 6 beside an
+  install) light workflows run, fewer job containers (`act-*`) than vCPUs run, and
+  `OWNCI_LIGHT_GAP` (10) seconds have passed since the last start;
+- **a host workflow** (the jobs of `host-jobs.txt`: the install check `conformance-local`,
+  `test-mesh-hermetic`, `registry-drain` and the hermetic tests, which bring regions of the local
+  pack up on the machine itself, one at a time): no light workflow waits there, and the 1-minute
+  load is under half the vCPUs (8; `OWNCI_HOST_MAX_LOAD` can lower it), or, once it has waited
+  `OWNCI_HOST_LOAD_WAIT` (1800 s) in the queue, under the vCPUs, so that light workflows holding
+  the load between 8 and 16 do not hold it back for ever. Its admission starts its
+  **bring-up**: `/var/lib/ci/queue/host.bringup` holds its end (`OWNCI_HOST_BRINGUP`, 600 s after
+  the admission) and the pid of its `run-workflow.sh`; while that process lives and the end has
+  not come, no light workflow starts on the machine, and `pick-light.sh` sends the light
+  workflows of every head to the other machines first;
+- **either**: the machine does not wait on its disk: "some avg10" of `/proc/pressure/io` (the
+  share of the last 10 seconds in which some task waited for the disk) is under
+  `OWNCI_MAX_IO_PRESSURE` (25 for a light workflow, 10 for a host one; a host one that has
+  waited `OWNCI_HOST_LOAD_WAIT` in the queue is held to 25, as the light ones are, so a steady
+  disk load they run beside does not hold it for ever; the queue's line every 5 minutes names
+  the rule it waits on). On 4 December the
+  machines stood at a load of 34 with 2 of 16 cores busy: that load was disk wait (iowait 25 to
+  39 %, "some avg10" 38 %, about 900 synchronous writes a second on the system disk, 119 of 125
+  GB of memory free), which the load rule reads as work. A machine whose kernel has no such file
+  is judged by the load rule alone, and the workflow's output says so once.
+
+Why (measured on 4 December, the host-job metrics and `admitted.log` of the three machines): the
+light workflows beside an install were admitted under the load limit of 16, but the host
+workflows had no load rule: 11 of 21 started at a load of 8 or more (up to 33, the next host
+workflow of a run starting on the load of the one before it), and the loads then peaked at 13
+to 69 (above 40 seven times), 1 to 51 minutes after the start. One admitted workflow can also
+start a whole matrix before the load shows it. At a load of 31 a `docker run --rm
+ownci/ubuntu:24.04 true` took 36.9 s (0.4 s at 8.6): act's own Docker calls passed their
+deadlines. With the rules above those 11 host starts would have waited until the load fell
+under 8 (an estimate, not a measurement: a few minutes, since the 1-minute load falls by about
+two thirds a minute once the work before it ends, and the light-first rule already made them
+wait for the light workflows queued there), and the 93 of 1,007 light admissions that came in
+the first 10 minutes after a host admission would have gone to another machine (the bring-ups
+of the three machines seldom overlapped), or waited at most those 10 minutes. A light
+workflow first waits for the run of the same workflow that goes on, so that it holds no place
+while it waits.
 
 **Priority, light first (ruling 275).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an
@@ -52,8 +90,8 @@ machine run no head and no install: `run-pr.sh` of the install machines hands it
 workflows (`light-remote.sh`: the run folder is copied there once per run, the workflow runs in a
 unit of its own in that machine's queue, the priority file first, and its output, job logs and
 results come back; when it does not answer, the workflow runs where its head runs). Its limits
-are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
-memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
+are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`; its `OWNCI_MAX_LOAD=32`
+no longer counts above its 16 vCPUs; the memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
 not started yet to it.
 
 **Time limits.** A job that runs longer than its `timeout-minutes` (90 minutes when its workflow
@@ -106,15 +144,86 @@ seconds; the image events of the pack's clusters every minute) into the run fold
    the result, the duration, the first failed step and the log on the runner. A job whose `if:`
    is false gets `success` "skipped"; a job whose needed job failed gets `failure` "not run".
    Two workflows with a job of the same name share the context; it shows the worse.
+   **Slow Docker is not the change's failure.** act gives up removing a job's container after
+   60 s ("Delete .../containers/<id>?force=1&v=1: context deadline exceeded"; 5 % of the jobs at a
+   load under 8, 9 % at 16 to 24, on 4 December) and then stops before the jobs of the workflow's
+   later stages ("Error occurred running finally ... (original error: <nil>)", exit code 1):
+   - a job whose steps all succeeded is `success` whatever act's cleanup answered, and a workflow
+     whose every job is so judged passes (exit code 0, also for a release chain);
+   - a job act never reached is `success` "skipped" when its `if` is false with certainty on the
+     event and this run's results (a chain of `&&` with a false comparison of
+     `github.event_name`, `needs.<id>.result` or a string; or no status function and a skipped
+     need), the term named in the description; any other such job makes the workflow run once
+     more;
+   - the run once more does not start a job that already succeeded: `ownci watch` keeps it with
+     its outputs (`kept-<workflow>.jsonl` of the run folder), `ownci keep` puts in its place a
+     stub on the machine itself (`runs-on: ownci-kept`, no container) that writes the same
+     outputs, so act hands them to the jobs that need it, and its status stays the first
+     success. act maps `ownci-kept` to the machine (`-P ownci-kept=-self-hosted`) only in a run
+     where `ownci keep` replaced a job, and `ownci keep` refuses a workflow with a job of its own
+     on `ownci-kept`, so such a job never runs outside a container. A matrix job, a call of a
+     reusable workflow, or one whose outputs are not exactly
+     `${{ steps.<id>.outputs.<name> }}` of a `run:` step, runs again;
+   - the run once more names its containers as the first try did, so it starts only when every
+     container and volume of the first try is gone (`leftovers.sh`: removed by their exact
+     names and the run's label, waited for at most `OWNCI_GONE_WAIT`, 120 s; only Docker's own
+     answer "No such container" / "no such volume" says one is gone: a docker call that timed
+     out or failed leaves it there, and a listing of the label that did not answer is asked
+     again); every run's containers and volumes go the same way when it ends;
+   - when that wait ends with one left, when a job ended while the disk was full and its
+     containers were still there (or a fourth time: `OWNCI_DISK_REQUEUE`), when a job still met a
+     container Docker was removing ("removal of container ... is already in progress", "volume is
+     in use"), or when act stopped in a cleanup again before a job whose `if` cannot be read, the
+     job could not be run for a reason that is the runner's. Its status is written once, `error`
+     **"runner error, not the change's: <cause in a few words>; by hand: sh
+     /opt/ownci/src/run-pr.sh <pr> <workflow>"** (the cause is shortened, never the command, to
+     fit GitHub's 140 characters; a context two workflows share names its parts first, as
+     always). It is final for the run: `ci-gate` counts it red, naming it, and ends; nothing starts
+     the workflow again by itself. A job of that try that had a result of the change (a failure,
+     or a success that is not kept) keeps it; only the jobs with none are the runner's.
+   - **Nothing runs it again by itself.** A runner that decides every merge stays simple enough
+     to be right: a workflow started again by the poll needed a count per head, a wait on other
+     machines and a `ci-gate` that waits, and each of those could end green on a red change or
+     pending for ever. The cause, the machine's load, is bounded by the admission above.
+   - **By hand**: the command of the status, on the machine of the head (its `.machine` on
+     ci-runner-1, or the poll's log) once the head's run has ended, runs that workflow again for
+     the same head and writes its jobs with their real result. A context it shares with a
+     workflow it does not run is combined from every part of the head's selection, the others'
+     from the head's earlier runs (`ownci earlier`), and is error when those give none, never
+     success from one part.
 6. `leak-check.sh` looks for every secret the workflow got in its job logs, act's log, its
-   output and its artifacts (a token by its first 8 characters); a hit posts the failure
+   output, its artifacts and the outputs of its kept jobs (`kept-<workflow>.jsonl`, raw values
+   act does not mask; a token by its first 8 characters); a hit posts the failure
    status `ownci secret-leak`.
 7. `ownci gate` posts `ci-gate` once the head's jobs have ended: `success` only when every
-   other status of the head is `success`; the description names the red ones.
+   other status of the head is `success`; the description names the red ones. A command that
+   posts (`ownci status`, `gate`, `restate`, `supersede`, `queue`, `watch`) tries each of its
+   posts and exits 1 when a status is not on GitHub as it last wrote it (for `watch`: a job whose
+   last post failed). `run-pr.sh` never stops on a failed post: it logs it with the command
+   that posts it by hand, makes every later post all the same (`ci-gate` last, whatever
+   `restate` did), and exits 1 at its end. A context shared by several workflows one part of
+   which is a runner's error keeps "runner error, not the change's" and the by-hand command
+   in its description, whoever writes it (`watch` or `restate`): the cause is shortened, then
+   the list of parts, to fit GitHub's 140 characters.
 
 Files: `/var/lib/ci/<pr>/<head sha>/<check name>.log` (one per job), `act-<workflow>.jsonl`,
 and per run `run-<time>-<pid>/` with the checkout, the event, the selection, `results.tsv`, the
 output of each workflow and its artifacts.
+
+**The copies of the checkout (1.3 GB, 13,000 files and a 690 MB `.git`), measured on 4
+December.** `light-remote.sh` copies the run folder to another machine once per run and machine
+(a lock and a marker): 85 copies, 4 s median, 7 s at the 90th percentile, 19 s at most. Each job
+that checks out gets its own copy from act (`docker cp` into the job's own volume), and keeps
+it: a job writes into its checkout (builds, `node_modules`, chart dependencies), so one shared
+read-only copy is not GitHub's checkout, act's `--bind` shares one writable folder among all
+the jobs of a workflow, and the machines' ext4 has no copy-on-write clone (`cp --reflink`). That
+copy took 8 s median at a load under 8 and 10 to 11 s at 16 or more (90th percentile 17 s, and
+23 to 26 s): it hardly grows with the load. What grows is Docker itself: creating a job's container took
+1 s median at a load under 8 and 6 s at 24 or more (90th percentile 25 and 92 s, at most 228
+s), and removing it reached act's 60 s limit. So the copies stay as they are, and the admission
+rules above keep the load from where Docker slows down. (The 184 s of the job that failed on
+pull request 9564 were 102 s of container creation, 15 s of copy, 6 s of steps and 60 s of a
+removal that did not end.)
 
 ## Tokens and secrets (`job-secrets.txt`)
 
@@ -236,7 +345,8 @@ Kubernetes Service of type NodePort.
 
 The machines run the runner of `main`. A change is made in a small pull request off `main`,
 reviewed and merged, then deployed by hand on ci-runner-1: `sh /opt/ownci/src/deploy-runner.sh`.
-It builds and tests the release of `main` (`scripts/ci-runner` and `ownci`) under
+It builds and tests the release of `main` (`scripts/ci-runner` and `ownci`: `go test`, `test-queue.sh
+rules`, `test-leftovers.sh`, `test-run-workflow.sh`, `test-run-pr.sh`, `test-leak-check.sh`) under
 `/opt/ownci/releases/<commit>/`, stages it on every machine, and only then switches each machine
 by one rename of `/opt/ownci/current` (`/opt/ownci/src` and `/usr/local/bin/ownci` point into it),
 so scripts and binary change together; it exits 1 naming the machine when a stage or a switch
