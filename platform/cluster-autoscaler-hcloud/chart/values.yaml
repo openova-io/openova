@@ -104,14 +104,16 @@ cluster-autoscaler:
   # ─── Hetzner credentials + node-bootstrap config (issue #921) ───────
   # Wired via `extraEnvSecrets`: the upstream deployment template lifts
   # each `name → {name, key}` entry into a regular env var with a
-  # secretKeyRef. The Secrets themselves are rendered by templates/
-  # hetzner-token-secret.yaml + hetzner-node-config-secret.yaml in this
-  # umbrella chart, sourced from canonical flux-system Secrets via Flux
-  # `valuesFrom` at HelmRelease apply time (matches the velero / harbor
-  # object-storage pattern — see clusters/_template/bootstrap-kit/
-  # 34-velero.yaml).
+  # secretKeyRef. Secret hetzner-node-config is rendered by templates/
+  # hetzner-node-config-secret.yaml in this umbrella chart, sourced from
+  # the canonical flux-system Secret via Flux `valuesFrom` at HelmRelease
+  # apply time; Secret cloud-credential is written by the ExternalSecret
+  # of templates/generated-secrets.yaml from the namespace's store
+  # (generatedSecrets below, SEC-247).
   #
-  # HCLOUD_TOKEN — Hetzner Cloud API token (mandatory).
+  # HCLOUD_TOKEN — Hetzner Cloud API token (mandatory), Secret
+  # cloud-credential key token; templates/generated-secrets.yaml refuses
+  # another name or key.
   #
   # HCLOUD_CLUSTER_CONFIG / HCLOUD_CLOUD_INIT — at least one of these
   # MUST be set or cluster-autoscaler 1.32.x exits with the FATAL
@@ -131,12 +133,9 @@ cluster-autoscaler:
   # populated CLOUD_INIT (or vice-versa) is the recommended Phase-1
   # shape.
   #
-  # Per-Sovereign overlays MAY override `name:` to point at a different
-  # Secret (e.g. an ExternalSecret materialised from OpenBao once the
-  # Sovereign reaches Phase 2+).
   extraEnvSecrets:
     HCLOUD_TOKEN:
-      name: hcloud-token
+      name: cloud-credential
       key: token
     HCLOUD_CLUSTER_CONFIG:
       name: hetzner-node-config
@@ -230,12 +229,10 @@ cluster-autoscaler:
 # configurable; cluster overlays MAY override without rebuilding the
 # Blueprint OCI artifact.
 clusterAutoscalerHcloud:
-  # Hetzner API token — rendered into a namespace-local Secret from the
-  # canonical flux-system/cloud-credentials.hcloud-token via Flux
-  # `valuesFrom`. The HelmRelease in clusters/_template/bootstrap-kit/
-  # 26-cluster-autoscaler.yaml writes the value into
-  # `clusterAutoscalerHcloud.hcloudToken` at apply time so it never
-  # appears in the committed manifest.
+  # Read by nothing since SEC-247: chart 1.3.0 and before rendered Secret
+  # hcloud-token from this value, and kit slot 50 sets it through
+  # valuesFrom until its pin moves past that version. The token now comes
+  # from the store (generatedSecrets below).
   hcloudToken: ""
 
   # ─── Node-bootstrap config (issue #921) ────────────────────────────
@@ -316,3 +313,26 @@ clusterAutoscalerHcloud:
   # overlays flip this on with the Sovereign's apiserver Service CIDR.
   networkPolicy:
     enabled: false
+
+# ─── The cloud API token, from the namespace's store (SEC-247) ────────────
+#
+# Rendered by templates/generated-secrets.yaml (library platform/secrets-lib,
+# openova.generatedSecrets): ExternalSecret cloud-credential writes Secret
+# cloud-credential, key token, which cluster-autoscaler.extraEnvSecrets
+# .HCLOUD_TOKEN names. The value is given from outside (source external):
+# never generated here; while the path is absent no Secret is written and a
+# new autoscaler pod waits for it.
+generatedSecrets:
+  cloud-credential:
+    delivery: synced
+    source: external
+    registerId: cloud-credential
+    writer: "the ownership step of the hand-over, as sovereign-ops, from the cloud values of the provider pack"
+    epoch: 1
+    template:
+      type: Opaque
+      labels:
+        catalyst.openova.io/blueprint: bp-cluster-autoscaler-hcloud
+        catalyst.openova.io/component: cluster-autoscaler-hcloud
+      data:
+        token: "{{ .password }}"

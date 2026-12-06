@@ -27,28 +27,28 @@
 # over upstream kubernetes/autoscaler cluster-autoscaler chart 9.46.6
 # (appVersion 1.32.0). Catalyst-curated values flow under the
 # `cluster-autoscaler:` key + a vendor-agnostic
-# `clusterAutoscalerHcloud.*` block that ships the namespace-local
-# Hetzner-API-token Secret (`hcloud-token`).
+# `clusterAutoscalerHcloud.*` block (the node bootstrap Secret
+# `hetzner-node-config`).
 #
 # Reconciled by: Flux on the new Sovereign's k3s control plane.
 #
-# Hetzner-token wiring (mirrors the velero/harbor object-storage pattern
-# in 19-harbor.yaml + 34-velero.yaml):
-#   - cloud-init writes `flux-system/cloud-credentials` Secret with the
-#     `hcloud-token` key (see infra/hetzner/cloudinit-control-plane.tftpl
-#     §"cloud-credentials-secret"). That Secret is the canonical Hetzner-
-#     API-token holder for every Day-2 mutation seam (Crossplane provider-
-#     hcloud, this autoscaler, future hcloud Floating-IP claims).
-#   - This HelmRelease lifts the `hcloud-token` value into the umbrella
-#     chart's `clusterAutoscalerHcloud.hcloudToken` value via Flux
-#     `valuesFrom`. The umbrella chart then synthesises a namespace-local
-#     `cluster-autoscaler/hcloud-token` Secret (templates/hetzner-token-
-#     secret.yaml) the upstream chart's `extraEnvSecrets.HCLOUD_TOKEN`
-#     wiring binds as the deployment's HCLOUD_TOKEN env var.
+# Hetzner-token wiring (SEC-247): the chart renders ExternalSecret
+# `cloud-credential` on the namespace's store (templates/generated-
+# secrets.yaml), which writes Secret `cluster-autoscaler/cloud-credential`
+# (key token) from the store value openova/apps/cluster-autoscaler/
+# cloud-credential/e1 that the ownership step of the hand-over writes; the
+# upstream chart's `extraEnvSecrets.HCLOUD_TOKEN` binds it as the
+# deployment's HCLOUD_TOKEN env var. Up to chart 1.3.0 the chart rendered
+# Secret `hcloud-token` from `clusterAutoscalerHcloud.hcloudToken`, which
+# the first valuesFrom entry below still lifts from the `hcloud-token` key
+# of `flux-system/cloud-credentials` (written by cloud-init) until the
+# chart pin moves past 1.3.0; the newer chart reads nothing from it.
 #
-# dependsOn: (none) — cluster-autoscaler is independent of every other
-# bootstrap-kit blueprint at install time. The cloud-credentials Secret
-# is provisioned by cloud-init BEFORE Flux installs anything.
+# dependsOn: bp-external-secrets-stores (SEC-247) — the chart renders
+# SecretStore openbao and ExternalSecret cloud-credential, kinds of
+# bp-external-secrets, read from bp-openbao. The node bootstrap keys still
+# come from the cloud-credentials Secret cloud-init writes BEFORE Flux
+# installs anything.
 
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -65,6 +65,12 @@ spec:
   interval: 15m
   releaseName: cluster-autoscaler
   targetNamespace: cluster-autoscaler
+  dependsOn:
+    # bp-external-secrets-stores (SEC-247): the chart renders SecretStore
+    # openbao and ExternalSecret cloud-credential, kinds of
+    # bp-external-secrets, read from bp-openbao; before them a fresh
+    # install fails with `no matches for kind`.
+    - name: bp-external-secrets-stores
   chart:
     spec:
       chart: bp-cluster-autoscaler-hcloud
@@ -110,7 +116,9 @@ spec:
   # Secret cloud-init writes at Phase 0
   # (infra/hetzner/cloudinit-control-plane.tftpl §"cloud-credentials-
   # secret"):
-  #   - hcloud-token       → API token (mandatory)
+  #   - hcloud-token       → API token, read by chart 1.3.0 and before
+  #                          only; later charts take it from the store
+  #                          (ExternalSecret cloud-credential, SEC-247)
   #   - hcloud-cloud-init  → base64(cloud-init.yaml) — the autoscaler-
   #                          spawned worker's bootstrap, identical to the
   #                          Phase-0 worker user_data. Required by

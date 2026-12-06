@@ -556,14 +556,15 @@ slots:
     wave: W2.K3
   - slot: 34
     name: bp-velero
-    # No dependsOn — Velero writes DIRECTLY to the cloud's object store
-    # per ADR-0001 §13 + WBS §3 (S3-aware app rule), on every cloud (one
-    # chart since CLD-143; slot 34a is deleted). The previous SeaweedFS
-    # dependency was retired in #384; Velero's BackupStorageLocation
-    # consumes the flux-system/object-storage Secret (issues #371, #425)
-    # via Flux valuesFrom, populated at HelmRelease apply time — no
-    # in-cluster prerequisite Blueprint.
-    depends_on: []
+    # Velero writes DIRECTLY to the cloud's object store per ADR-0001 §13
+    # + WBS §3 (S3-aware app rule), on every cloud (one chart since
+    # CLD-143; slot 34a is deleted). The previous SeaweedFS dependency was
+    # retired in #384; Velero's BackupStorageLocation consumes the
+    # flux-system/object-storage Secret (issues #371, #425) via Flux
+    # valuesFrom, populated at HelmRelease apply time.
+    # bp-external-secrets-stores dep (SEC-247): the chart renders an
+    # ExternalSecret and a SecretStore for the credentials Secret.
+    depends_on: [bp-external-secrets-stores]
     wave: W2.K3
 
   # ---- Tier 8 + 9: edge + apps + AI runtime (W2.K4, slots 35-48) ------------
@@ -648,14 +649,13 @@ slots:
   # ---- Slot 50 — Cluster Autoscaler (Hetzner). Issue #767.
   # Adds/removes Hetzner workers in response to FailedScheduling events,
   # bounded by per-Sovereign min/max node-group config the operator picks
-  # at launch. Hetzner token wired from flux-system/cloud-credentials —
-  # the same Secret Crossplane provider-hcloud reads, so no sibling-
-  # blueprint dep at install time. Lands AFTER slot 49 (the existing
-  # forward-declared cohort fills slots 36-49) to avoid colliding with
-  # the W2.K4 numbering plan.
+  # at launch. Lands AFTER slot 49 (the existing forward-declared cohort
+  # fills slots 36-49) to avoid colliding with the W2.K4 numbering plan.
+  # bp-external-secrets-stores dep (SEC-247): the chart renders an
+  # ExternalSecret and a SecretStore for the cloud API token.
   - slot: 50
     name: bp-cluster-autoscaler-hcloud
-    depends_on: []
+    depends_on: [bp-external-secrets-stores]
     wave: present
 
   # ---- Slots 51 + 52 — exec fan-out (qa-loop iter-7 Fix #39).

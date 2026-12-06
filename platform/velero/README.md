@@ -39,7 +39,7 @@ Velero speaks S3 natively through `velero-plugin-for-aws`, so it writes straight
 |---|---|
 | Backup endpoint | Per-Sovereign cloud object store (Huawei OBS on kom4dc; any S3-compatible backend elsewhere) |
 | Plugin | `velero-plugin-for-aws` (every supported cloud's native object store speaks the S3 API) |
-| Credential seam | `flux-system/object-storage` Secret, wired via Flux `valuesFrom` (vendor-agnostic since #425) |
+| Credential seam | Secret `velero/velero-objectstorage-credentials` (key `cloud`), written by the chart's ExternalSecret from the namespace's store, paths `openova/apps/velero/velero-objectstorage-credentials/e1` and `openova/apps/velero/s3-secret-key/e1`, written at hand-over (SEC-247); the endpoint and bucket still come from `flux-system/object-storage` via Flux `valuesFrom` |
 | Survives cluster loss | Yes — backups live in the cloud object store, not in-cluster volumes |
 
 ---

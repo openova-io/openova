@@ -49,15 +49,26 @@
 #     via their respective `infra/<provider>/` Tofu modules — the seam
 #     is vendor-agnostic by name).
 #   - This HelmRelease references that Secret via Flux `valuesFrom`,
-#     pulling each key into the appropriate Helm value path. The
-#     umbrella chart's templates/objectstorage-credentials.yaml then
-#     synthesises a velero-namespace Secret with a `cloud` key in the
-#     AWS-CLI INI format upstream Velero expects (mounted at
-#     /credentials/cloud).
+#     pulling each key into the appropriate Helm value path.
+#   - The credentials Secret velero-objectstorage-credentials (key
+#     `cloud`, the AWS-CLI INI format upstream Velero expects, mounted at
+#     /credentials/cloud) is written by the chart's ExternalSecret on the
+#     namespace's store (templates/generated-secrets.yaml, SEC-247) from
+#     the store values openova/apps/velero/velero-objectstorage-
+#     credentials/e1 and openova/apps/velero/s3-secret-key/e1, which the
+#     ownership step of the hand-over writes. Chart 1.2.3 and before
+#     rendered the Secret from objectStorage.s3.accessKey/.secretKey,
+#     which the s3-access-key and s3-secret-key entries below still set
+#     until the chart pin moves past 1.2.3; the newer chart reads neither
+#     and keeps the Secret they rendered (a pre-upgrade hook marks it
+#     helm.sh/resource-policy: keep) until the ExternalSecret takes it
+#     over.
 #
-# dependsOn: none — Velero is independent of all other minimal-set
-# blueprints. Earlier revisions of this slot dependsOn'd bp-seaweedfs;
-# that dependency is REMOVED per the cloud-direct architecture rule
+# dependsOn: bp-external-secrets-stores (SEC-247) — the chart renders
+# SecretStore openbao and ExternalSecret velero-objectstorage-
+# credentials, kinds of bp-external-secrets, read from bp-openbao.
+# Earlier revisions of this slot dependsOn'd bp-seaweedfs; that
+# dependency is REMOVED per the cloud-direct architecture rule
 # (SeaweedFS is no longer a Velero prerequisite on Sovereigns).
 
 ---
@@ -92,6 +103,12 @@ spec:
   interval: 15m
   releaseName: velero
   targetNamespace: velero
+  dependsOn:
+    # bp-external-secrets-stores (SEC-247): the chart renders SecretStore
+    # openbao and ExternalSecret velero-objectstorage-credentials, kinds of
+    # bp-external-secrets, read from bp-openbao; before them a fresh
+    # install fails with `no matches for kind`.
+    - name: bp-external-secrets-stores
   chart:
     spec:
       chart: bp-velero

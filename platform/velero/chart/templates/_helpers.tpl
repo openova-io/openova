@@ -19,7 +19,9 @@ catalyst.openova.io/component: velero
 Object Storage credential secret name — the velero-namespace Secret
 that ships the operator-issued S3 keys to Velero's deployment in the
 AWS-CLI INI format that velero-plugin-for-aws expects at
-/credentials/cloud (AWS_SHARED_CREDENTIALS_FILE).
+/credentials/cloud (AWS_SHARED_CREDENTIALS_FILE). Since SEC-247 an
+ExternalSecret writes it under its value's name, which
+templates/generated-secrets.yaml requires this to equal.
 
 Renamed from `hetznerCredentialsSecretName` in #425 — the chart is
 vendor-agnostic now; the override key `objectStorage
