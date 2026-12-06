@@ -24,27 +24,46 @@ catalystBlueprint:
 # ─── Upstream chart values (subchart key: velero) ────────────────────────
 velero:
   # Pin upstream Velero image — DO NOT use floating tags.
+  #
+  # The three images of this chart (Velero, the AWS plugin, kubectl) are
+  # pulled through the shared registry prefix harbor.openova.io/proxy-<source>
+  # that every chart of the kit uses (#5017): the kyverno policy
+  # harbor-proxy-pull admits only pod images under */proxy-*/* or
+  # */openova-io/*, and the Velero Deployment is `strategy: Recreate`
+  # (upstream), so a denied image takes Velero to zero pods. The cutover's
+  # registry pivot turns the prefix into the Sovereign's own registry. The
+  # pre-upgrade upgrade-crds hook Job runs the Velero image too.
   image:
-    repository: docker.io/velero/velero
+    repository: harbor.openova.io/proxy-dockerhub/velero/velero
     tag: "v1.18.0"
     pullPolicy: IfNotPresent
 
-  # kubectl image (used by upgradeCRDs Job) — pin to a known-stable
-  # registry.k8s.io/kubectl version. Per-Sovereign overlays MAY pin a
-  # specific tag.
+  # kubectl image (the label-namespace hook Job, rendered only when
+  # namespace.labels is set). Per-Sovereign overlays MAY pin a specific tag.
   kubectl:
     image:
-      repository: registry.k8s.io/kubectl
+      repository: harbor.openova.io/proxy-k8s/kubectl
+
+  # upgrade-crds hook Job resources — REQUIRED (#5017): the kyverno policy
+  # resource-requests (Enforce) denies a Job pod without requests.cpu and
+  # requests.memory, and Helm's rollback of a failed upgrade renders the
+  # hook of the old release again, which wedges the release.
+  upgradeJobResources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
 
   # Plugin init containers — REQUIRED for Velero to talk to ANY backup
   # backend. The AWS plugin (S3-compatible) is the Catalyst standard
-  # because Hetzner Object Storage (and every other supported cloud's
-  # native object store) exposes an S3 API. Per-Sovereign overlays
-  # append additional plugin init containers if a CSI snapshotter /
-  # cloud-native plugin is also needed.
+  # because every supported cloud's native object store exposes an S3
+  # API. Per-Sovereign overlays append additional plugin init containers
+  # if a CSI snapshotter / cloud-native plugin is also needed.
   initContainers:
     - name: velero-plugin-for-aws
-      image: velero/velero-plugin-for-aws:v1.14.0
+      image: harbor.openova.io/proxy-dockerhub/velero/velero-plugin-for-aws:v1.14.0
       imagePullPolicy: IfNotPresent
       volumeMounts:
         - mountPath: /target
@@ -102,6 +121,16 @@ velero:
   # the manifest at default-render time (so empty bucket/provider doesn't
   # produce a half-broken BSL); the per-Sovereign overlay MUST flip it
   # to `true` once it supplies real config.
+  #
+  # With backupsEnabled true every location MUST carry
+  # config.checksumAlgorithm, the request checksum of the cloud's object
+  # store: kit slot 34 sets it, through valuesFrom, from the kit key
+  # CLOUD_OBJECT_CHECKSUM_ALGORITHM, which each provider pack writes from
+  # spec.objectStorage.checksumAlgorithm of its profile ("" turns it off).
+  # templates/checksum-algorithm.yaml refuses a location without it (the
+  # plugin would send CRC32, which some object stores reject on every
+  # write) and a value the plugin does not accept. Helm replaces a list
+  # wholesale, so the slot's list is the one that renders.
   configuration:
     backupStorageLocation:
       - name: default

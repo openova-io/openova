@@ -130,8 +130,6 @@ spec:
        namespace: sigstore-system, justification: "HOST-MINIMUM §4 — signature verification substrate"}
     - {file: 34-velero.yaml, hr: bp-velero, vcluster: host, target: host,
        namespace: velero, justification: "HOST-MINIMUM §4 — cluster backup substrate"}
-    - {file: 34a-bp-velero-hcs.yaml, hr: bp-velero-hcs, vcluster: host, target: host,
-       namespace: velero, justification: "HOST-MINIMUM §4 — cluster backup substrate (HCS)"}
     - {file: 49-bp-cert-manager-powerdns-webhook.yaml, hr: bp-cert-manager-powerdns-webhook, vcluster: host, target: host,
        namespace: cert-manager, justification: "HOST-MINIMUM §4 — ACME DNS01 webhook substrate"}
     - {file: 50-cluster-autoscaler.yaml, hr: bp-cluster-autoscaler-hcloud, vcluster: host, target: host,

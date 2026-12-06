@@ -1,0 +1,36 @@
+{{- /*
+The request checksum of the object store (CLD-143). It renders nothing; it
+refuses a render that would send the wrong checksum.
+
+velero-plugin-for-aws v1.14.0 reads config.checksumAlgorithm of each
+BackupStorageLocation: without the key it sends CRC32, "" sends no checksum,
+and it accepts CRC32, CRC32C, SHA1 and SHA256 besides (object_store.go,
+validChecksumAlg). Some object stores reject a request checksum on every
+write (XAmzContentSHA256Mismatch), so the value is the cloud's: kit slot 34
+reads it from the kit key CLOUD_OBJECT_CHECKSUM_ALGORITHM, which each provider
+pack writes from spec.objectStorage.checksumAlgorithm of its profile.
+
+A location without the key would silently get the plugin's CRC32; a value
+that is not a string (Helm's --set parser, which Flux uses for a valuesFrom
+targetPath, makes null, true, false and numbers of those words) is not a
+checksum name; and a value the plugin does not accept fails only at run time
+with the location Unavailable. All three are refused here, with a sentence,
+before anything is applied.
+*/ -}}
+{{- if .Values.velero.backupsEnabled }}
+{{- $accepted := list "" "CRC32" "CRC32C" "SHA1" "SHA256" }}
+{{- range $i, $bsl := .Values.velero.configuration.backupStorageLocation }}
+{{- $where := printf "velero.configuration.backupStorageLocation[%d] (%s)" $i ($bsl.name | default "default") }}
+{{- $config := $bsl.config | default dict }}
+{{- if not (hasKey $config "checksumAlgorithm") }}
+{{- fail (printf "%s has no config.checksumAlgorithm: set it from the kit key CLOUD_OBJECT_CHECKSUM_ALGORITHM (empty turns the request checksum off); without it velero-plugin-for-aws sends CRC32, which some object stores reject on every write" $where) }}
+{{- end }}
+{{- $alg := index $config "checksumAlgorithm" }}
+{{- if not (kindIs "string" $alg) }}
+{{- fail (printf "%s has config.checksumAlgorithm %v (%s), not a string: the kit key CLOUD_OBJECT_CHECKSUM_ALGORITHM must name a checksum or be empty" $where $alg (kindOf $alg)) }}
+{{- end }}
+{{- if not (has $alg $accepted) }}
+{{- fail (printf "%s has config.checksumAlgorithm %q; velero-plugin-for-aws accepts only \"\" (no checksum), CRC32, CRC32C, SHA1 or SHA256" $where $alg) }}
+{{- end }}
+{{- end }}
+{{- end }}

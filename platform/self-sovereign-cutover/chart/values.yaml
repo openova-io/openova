@@ -1391,7 +1391,6 @@ helmRepositories:
     - "bp-powerdns-admin"
     - "bp-sso-bridge"
     - "bp-vcluster-helmrepo"
-    - "bp-velero-hcs"
     - "bp-vllm"
     # openova-catalog (TBD-C19, 2026-05-18) — the named Flux v1
     # HelmRepository the application-controller renders every

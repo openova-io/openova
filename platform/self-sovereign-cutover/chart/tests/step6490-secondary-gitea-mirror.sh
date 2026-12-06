@@ -82,7 +82,7 @@ if [ -n "${BASE_TREE}" ]; then
   if [ -d "${MAIN_CHART}" ]; then
     helm template ssc "${MAIN_CHART}" --set sovereign.fqdn="${FQDN}" --set mirrorResync.enabled=true \
       >"${TMP}/main.yaml" 2>/dev/null
-    # Normalise TWENTY-SEVEN axes that are EXPECTED to differ from origin/main and are NOT
+    # Normalise TWENTY-EIGHT axes that are EXPECTED to differ from origin/main and are NOT
     # the secondary-leg leak this byte-check guards:
     #   1. the chart-version baked into helm.sh/chart labels (the 0.1.19x bump);
     #   2. the #6490 git-auth MECHANISM on the ALWAYS-rendered primary resync push
@@ -281,6 +281,11 @@ if [ -n "${BASE_TREE}" ]; then
     #      leg. While origin/main lacks ws_settle, the step-08 document is left out of BOTH
     #      trees; tests/egress-hold-workspaces.sh and tests/step08-pivot-names-owner.sh
     #      execute the change. The axis switches itself off once origin/main holds it.
+    #  28. the HelmRepository bp-velero-hcs left the kit with its chart (CLD-143), so its
+    #      name left helmRepositories.names, in EVERY topology (step 06 lists it in
+    #      helmrepository-names.txt, step 03 reads the same list); not the follower gitea
+    #      leg. The line of that name is left out of BOTH trees; once origin/main holds the
+    #      change neither tree has it and the axis does nothing.
     drop04r=0
     grep -qF 'status ConfigMap not read on' "${TMP}/main.yaml" || drop04r=1
     drop344=0
@@ -324,6 +329,7 @@ if [ -n "${BASE_TREE}" ]; then
         (drop7900==1 || drop7922==1 || drop7938==1 || drop7938b==1 || drop7938c==1 || drop7938k==1 || drop03s==1 || drop7938t==1 || drop08k==1 || drop522==1 || droppiv==1 || drop04o==1 || dropcpy==1 || dropnoa==1 || droptofu==1 || drop344==1 || dropstk==1 || drop04r==1 || dropws==1) && /^---$/ {next}
         /^# Source: / {_d7 = (drop7900==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|08-egress-block-test-job|10-auto-trigger-job|11-crossplane-provider-pivot-job)\.yaml$/) || (drop7922==1 && $0 ~ /\/templates\/03-harbor-prewarm-job\.yaml$/) || (drop7938==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|03c-catalog-chart-set)\.yaml$/) || (drop7938b==1 && $0 ~ /\/templates\/03-harbor-prewarm-job\.yaml$/) || (drop7938c==1 && $0 ~ /\/templates\/08-egress-block-test-job\.yaml$/) || (drop7938k==1 && $0 ~ /\/templates\/03-harbor-prewarm-job\.yaml$/) || (drop03s==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|rbac)\.yaml$/) || (drop7938t==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|12-daytwo-harbor-pin-reconciler)\.yaml$/) || (drop08k==1 && $0 ~ /\/templates\/08-egress-block-test-job\.yaml$/) || (drop522==1 && $0 ~ /\/templates\/11-crossplane-provider-pivot-job\.yaml$/) || (droppiv==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|03a-offline-mirror-resolver)\.yaml$/) || (drop04o==1 && $0 ~ /\/templates\/04-registry-pivot-daemonset\.yaml$/) || (dropcpy==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|03a-offline-mirror-resolver|08-egress-block-test-job|12-daytwo-harbor-pin-reconciler|secondary-harbor-prewarm-script-configmap)\.yaml$/) || (dropnoa==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|secondary-harbor-prewarm-script-configmap)\.yaml$/) || (droptofu==1 && $0 ~ /\/templates\/(03-harbor-prewarm-job|11-crossplane-provider-pivot-job|12-daytwo-harbor-pin-reconciler)\.yaml$/) || (drop344==1 && $0 ~ /\/templates\/(08-egress-block-test-job|rbac)\.yaml$/) || (dropstk==1 && $0 ~ /\/templates\/08-egress-block-test-job\.yaml$/) || (drop04r==1 && $0 ~ /\/templates\/04-registry-pivot-daemonset\.yaml$/) || (dropws==1 && $0 ~ /\/templates\/08-egress-block-test-job\.yaml$/)}
         _d7==1 {next}
+        $0 == "    bp-velero-hcs" {next}
         /if ! \$\{fresh_pull_fn\}; then$/ {print; _fp=1; next}
         _fp==1 {_fp=0; if ($0 ~ /kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true \|\| true$/) next}
         /^ *reboot_hold_release\(\) \{$/ {_rh=1; next}
@@ -495,9 +501,9 @@ if [ -n "${BASE_TREE}" ]; then
     norm "${TMP}/main.yaml" >"${TMP}/main.norm"
     norm "${TMP}/off.yaml"  >"${TMP}/off.norm"
     if diff -q "${TMP}/main.norm" "${TMP}/off.norm" >/dev/null; then
-      pass "the ENTIRE single-region render is byte-identical to the main this tree left (${BASE_TREE}), modulo the twenty-seven axes normalised above, each verified by its own test"
+      pass "the ENTIRE single-region render is byte-identical to the main this tree left (${BASE_TREE}), modulo the twenty-eight axes normalised above, each verified by its own test"
     else
-      fail "single-region render DIFFERS from the main this tree left (${BASE_TREE}) beyond the twenty-seven normalised axes — see diff:"
+      fail "single-region render DIFFERS from the main this tree left (${BASE_TREE}) beyond the twenty-eight normalised axes — see diff:"
       diff "${TMP}/main.norm" "${TMP}/off.norm" | head -40
     fi
   else

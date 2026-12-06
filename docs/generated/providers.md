@@ -54,7 +54,7 @@ One row for each pack, in the order of the folder names.
 | File | Field | Value |
 |---|---|---|
 | pack.yaml | spec.contractVersion | `1` |
-| pack.yaml | spec.charts | `huawei-evs-csi`, `velero-hcs` |
+| pack.yaml | spec.charts | `huawei-evs-csi` |
 | pack.yaml | spec.tofuProviders | `registry.opentofu.org/hashicorp/aws`, `registry.opentofu.org/hashicorp/random`, `registry.opentofu.org/hashicorp/time`, `registry.opentofu.org/huaweicloud/huaweicloud` |
 | pack.yaml | spec.leakTokens | `huawei`, `huaweicloud`, `myhuaweicloud`, `hcso`, `evs`, `elb`, `eip`, `ecs`, `cce`, `hcs`, `obs` |
 | profile.yaml | spec.contractVersion | `1` |

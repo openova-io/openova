@@ -75,7 +75,6 @@ resources:
   - ../../../../bootstrap-kit/31-falco.yaml
   - ../../../../bootstrap-kit/32-sigstore.yaml
   - ../../../../bootstrap-kit/34-velero.yaml
-  - ../../../../bootstrap-kit/34a-bp-velero-hcs.yaml
   - ../../../../bootstrap-kit/39-bp-vllm.yaml
   - ../../../../bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml
   - ../../../../bootstrap-kit/51-bp-k8s-ws-proxy.yaml

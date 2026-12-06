@@ -556,22 +556,13 @@ slots:
     wave: W2.K3
   - slot: 34
     name: bp-velero
-    # No dependsOn — Velero on Hetzner Sovereigns writes DIRECTLY to
-    # Hetzner Object Storage per ADR-0001 §13 + WBS §3 (S3-aware app
-    # rule). The previous SeaweedFS dependency was retired in #384;
-    # Velero's BackupStorageLocation now consumes flux-system/hetzner-
-    # object-storage Secret (issue #371) via Flux valuesFrom, populated
-    # at HelmRelease apply time — no in-cluster prerequisite Blueprint.
-    depends_on: []
-    wave: W2.K3
-  - slot: 34a
-    name: bp-velero-hcs
-    # Wave 6 follow-up to PR #2846/#2847 (2026-06-02). HCS-native Velero
-    # variant — provider-keyed via HUAWEI_HR_SUSPEND substitute, defaults
-    # to suspended on Hetzner (where slot 34 is active) and active on
-    # Huawei (where slot 34's bp-velero is suspended via HCLOUD_HR_SUSPEND).
-    # Writes to Huawei OBS via S3-compatible endpoint per ADR-0001 §13.
-    # No dependsOn — same S3-aware-app pattern as bp-velero.
+    # No dependsOn — Velero writes DIRECTLY to the cloud's object store
+    # per ADR-0001 §13 + WBS §3 (S3-aware app rule), on every cloud (one
+    # chart since CLD-143; slot 34a is deleted). The previous SeaweedFS
+    # dependency was retired in #384; Velero's BackupStorageLocation
+    # consumes the flux-system/object-storage Secret (issues #371, #425)
+    # via Flux valuesFrom, populated at HelmRelease apply time — no
+    # in-cluster prerequisite Blueprint.
     depends_on: []
     wave: W2.K3
 
