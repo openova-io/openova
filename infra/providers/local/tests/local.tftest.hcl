@@ -327,3 +327,23 @@ run "mesh_layer_of_the_pack_absent_with_one_region_net131" {
     error_message = "NET-131: one region must get neither the pack's mesh layer patch nor a key of the shared mesh layer."
   }
 }
+
+# CLD-173: output day2_facts. Every per-region fact is a JSON object whose keys
+# are exactly the region codes: the one machine network, the region's /24 and
+# its control-plane machine; the pack has no security groups and no key pairs.
+run "day2_facts_two_regions" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(output.day2_facts.network_ids_json) == { "region-a" = docker_network.machines.id, "region-b" = docker_network.machines.id } && jsondecode(output.day2_facts.subnet_ids_json) == { "region-a" = "172.30.1.0/24", "region-b" = "172.30.2.0/24" } && jsondecode(output.day2_facts.security_group_ids_json) == { "region-a" = "", "region-b" = "" }
+    error_message = "CLD-173: the network and subnet facts must map each region code to the machine network and the region's /24; the security groups are empty."
+  }
+  assert {
+    condition     = jsondecode(output.day2_facts.k3s_server_url) == { "region-a" = "https://172.30.1.10:6443", "region-b" = "https://172.30.2.10:6443" }
+    error_message = "CLD-173: k3s_server_url must map each region code to its control-plane machine, port 6443."
+  }
+  assert {
+    condition     = output.day2_facts.keypair_name == "" && output.day2_facts.image_ref == "sha256:0000000000000000000000000000000000000000000000000000000000000000" && output.day2_facts.name_prefix == "catalyst-sov-example-test-01234567"
+    error_message = "CLD-173: keypair_name is empty, and image_ref and name_prefix are the machine image and the name prefix of the machines."
+  }
+}

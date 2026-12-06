@@ -194,8 +194,18 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154: first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
+  }
+
+  # CLD-173: the join Secret of the node pools. The plain file k3s-join.yaml
+  # (mode 0600) declares Namespace catalyst-infra and Secret
+  # catalyst-infra/k3s-join, whose key token is the region's agent token; the
+  # apply above applies it and shred removes it. The token appears nowhere
+  # else in clear but on the k3s server line.
+  assert {
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n\n") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
+    error_message = "CLD-173: first boot must write k3s-join.yaml with Namespace catalyst-infra and Secret catalyst-infra/k3s-join holding the agent token, apply it with the bootstrap Secrets and shred it, and carry the token in clear only on the k3s server line."
   }
 
   assert {
@@ -296,7 +306,7 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = jsonencode(output.seal.profile) == jsonencode({ apiVersion = "v1", kind = "ConfigMap", metadata = { name = "sovereign-seal-profile", namespace = "flux-system" }, data = { kind = "static-node-file", stanza = "seal \"static\" {\n  current_key_id = \"0123456789abcdef\"\n  current_key    = \"file:///openbao/seal/openbao-seal-0123456789abcdef.key\"\n}\n" } }) && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && ") && length(regexall("sovereign-seal-profile\\.yaml", output.rendered_cloud_init)) == 2
+    condition     = jsonencode(output.seal.profile) == jsonencode({ apiVersion = "v1", kind = "ConfigMap", metadata = { name = "sovereign-seal-profile", namespace = "flux-system" }, data = { kind = "static-node-file", stanza = "seal \"static\" {\n  current_key_id = \"0123456789abcdef\"\n  current_key    = \"file:///openbao/seal/openbao-seal-0123456789abcdef.key\"\n}\n" } }) && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && ") && length(regexall("sovereign-seal-profile\\.yaml", output.rendered_cloud_init)) == 2
     error_message = "SEC-152: /var/lib/catalyst/sovereign-seal-profile.yaml must be ConfigMap flux-system/sovereign-seal-profile with data.kind and data.stanza of the hook, applied by the server-side apply of the cloud-credentials Secret and not shredded."
   }
 
@@ -471,8 +481,18 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154 (huawei branch): first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
+  }
+
+  # CLD-173: the join Secret of the node pools. The plain file k3s-join.yaml
+  # (mode 0600) declares Namespace catalyst-infra and Secret
+  # catalyst-infra/k3s-join, whose key token is the region's agent token; the
+  # apply above applies it and shred removes it. The token appears nowhere
+  # else in clear but on the k3s server line.
+  assert {
+    condition     = strcontains(output.rendered_cloud_init, "\n  - path: /var/lib/catalyst/k3s-join.yaml\n    permissions: '0600'\n    content: |\n      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}\n      ---\n      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode("render-test-agent-token")}}}\n\n") && length(regexall("k3s-join", output.rendered_cloud_init)) == 4 && length(regexall("render-test-agent-token", output.boot_text)) == 1
+    error_message = "CLD-173 (huawei branch): first boot must write k3s-join.yaml with Namespace catalyst-infra and Secret catalyst-infra/k3s-join holding the agent token, apply it with the bootstrap Secrets and shred it, and carry the token in clear only on the k3s server line."
   }
 
   assert {
@@ -572,7 +592,7 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = output.seal.key == "render-test-seal-key-32-bytes-ok" && output.seal.profile.data.kind == "static-node-file" && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && ")
+    condition     = output.seal.key == "render-test-seal-key-32-bytes-ok" && output.seal.profile.data.kind == "static-node-file" && strcontains(output.rendered_cloud_init, "\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && ")
     error_message = "SEC-152 (huawei branch): the seal key file and the seal profile must be written and applied as in the hetzner branch."
   }
 

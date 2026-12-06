@@ -85,7 +85,7 @@ A module whose cloud cannot span cloud regions adds its own validation that all 
 
 ### 2. Outputs
 
-Every module emits these seven. An output is in the contract only when shared code reads it.
+Every module emits these eight. An output is in the contract only when shared code reads it.
 
 | Name | Type | Meaning | Reader |
 |---|---|---|---|
@@ -96,8 +96,7 @@ Every module emits these seven. An output is in the contract only when shared co
 | `control_plane_ips_per_region` | map(string) | Region code to control-plane address | The provisioning engine |
 | `network_registry` | string (JSON) | The network registry of the Sovereign, section 2.1 | `scripts/check-network-registry.py` and the module tests |
 | `seal_kind` | string | The kind of the pack's seal hook (contract C8): `module.seal.kind`, `static-node-file` or `cloud-key-service` | The conformance test. It equals `spec.seal.kind` of the pack's profile |
-
-A further output, `day2_facts`, joins the contract in work package CLD-173, which adds its reader.
+| `day2_facts` | map(string) | The facts a unit module needs, section 2.2 | The post-hand-over step, which writes ConfigMap `catalyst-infra/infrastructure-facts` in every region (`products/catalyst/bootstrap/api/internal/lifecycle/infrastructure_facts.go`), and the conformance test |
 
 These names are reserved. Each joins the contract in the work package that adds its reader.
 
@@ -142,6 +141,22 @@ The rules. A violation prints one line that starts with the rule name.
 | `supernet-excludes-nodes-and-services` | no `nodeCIDR` or `serviceCIDR` intersects `podSupernet` |
 | `mesh-endpoint-when-multi-region` | with more than one region, every region has `meshEndpoint` |
 | `no-any-source` | no access list holds a range of prefix length 0 (`0.0.0.0/0`, `::/0`) |
+
+### 2.2 The facts of the unit modules (`day2_facts`)
+
+`day2_facts` is one object of literal keys and is not sensitive. Its values are identifiers, never a secret. A module may add keys. These seven it always gives (`lifecycle.InfrastructureFactKeys`; the conformance test holds every pack to them):
+
+| Key | Value | Empty |
+|---|---|---|
+| `network_ids_json` | JSON object: region code to the region's network | Refused |
+| `subnet_ids_json` | JSON object: region code to the region's subnet | Refused |
+| `security_group_ids_json` | JSON object: region code to the region's security group | Allowed: the pack's cloud has none |
+| `k3s_server_url` | JSON object: region code to the address the region's nodes join, `https://<address>:6443`. Each region is its own k3s cluster | Refused |
+| `keypair_name` | The key pair of the nodes | Allowed: the pack's cloud has none |
+| `image_ref` | The image of the bootstrap nodes | Refused |
+| `name_prefix` | The prefix of the module's resource names | Refused |
+
+A per-region fact has one entry for every region code. The post-hand-over step writes, in the cluster of each region, the key `facts.auto.tfvars.json` of ConfigMap `catalyst-infra/infrastructure-facts`: these keys as the module gives them, plus `region_code` (the code of the region whose cluster holds the ConfigMap: the one region of `network_registry` whose `clusterName` and `clusterID` are the cluster's own `CLUSTER_MESH_NAME` and `CLUSTER_MESH_ID`), `sovereign_fqdn` (the cluster's `SOVEREIGN_FQDN`) and `deployment_id`. It refuses a region whose code is not found exactly once, a per-region fact without an entry for that code, and a module that gives one of those three keys itself. The join token of the node pools is not a fact: first boot writes it into Secret `catalyst-infra/k3s-join`, key `token`.
 
 ### 3. Names, tags and labels
 

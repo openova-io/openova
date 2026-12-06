@@ -32,6 +32,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	_ "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers/all"
 )
@@ -308,6 +309,45 @@ func checkOutputs(c *contractFile, m *module) []string {
 	for _, want := range c.Outputs {
 		if _, declared := m.outputs[want.Name]; !declared {
 			problems = append(problems, fmt.Sprintf("output %q is not declared", want.Name))
+		}
+	}
+	return problems
+}
+
+// checkDay2Facts: rule 17. The output day2_facts is one object of literal
+// keys that holds every key the post-hand-over step requires of it
+// (lifecycle.InfrastructureFactKeys), and it is not sensitive: its values are
+// identifiers that every unit Workspace reads from a ConfigMap. A module may
+// add keys.
+func checkDay2Facts(m *module) []string {
+	block, declared := m.outputs["day2_facts"]
+	if !declared {
+		return nil // rule 6
+	}
+	var problems []string
+	if sensitive, ok := literalBool(block.Body, "sensitive"); sensitive || !ok {
+		problems = append(problems, "the output day2_facts is sensitive or not literally sensitive = false")
+	}
+	attr, has := block.Body.Attributes["value"]
+	var obj *hclsyntax.ObjectConsExpr
+	if has {
+		obj, _ = attr.Expr.(*hclsyntax.ObjectConsExpr)
+	}
+	if obj == nil {
+		return append(problems, "the output day2_facts is not written as one object of literal keys")
+	}
+	keys := map[string]bool{}
+	for _, item := range obj.Items {
+		key, diags := item.KeyExpr.Value(nil)
+		if diags.HasErrors() || key.Type() != cty.String || !key.IsKnown() || key.IsNull() {
+			problems = append(problems, "a key of the output day2_facts is not a literal name")
+			continue
+		}
+		keys[key.AsString()] = true
+	}
+	for _, want := range lifecycle.InfrastructureFactKeys() {
+		if !keys[want] {
+			problems = append(problems, fmt.Sprintf("the output day2_facts has no key %q", want))
 		}
 	}
 	return problems
@@ -990,6 +1030,7 @@ func TestProviderPacks(t *testing.T) {
 			}
 			t.Run("variables", func(t *testing.T) { report(t, checkVariables(&contract, m)) })
 			t.Run("outputs", func(t *testing.T) { report(t, checkOutputs(&contract, m)) })
+			t.Run("day2 facts", func(t *testing.T) { report(t, checkDay2Facts(m)) })
 			t.Run("tofu providers", func(t *testing.T) {
 				problems, err := checkTofuProviders(pack, m)
 				if err != nil {

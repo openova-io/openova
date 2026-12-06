@@ -183,3 +183,22 @@ output "region_separation" {
   description = "Region separation of the Sovereign: none, zone or site. The same value as regionSeparation in network_registry."
   value       = local.network_registry_separation
 }
+
+# CLD-173 — the facts a unit module needs (contract output day2_facts;
+# infra/providers/PROVIDER-INTERFACE.md section 2). Every key the
+# post-hand-over step requires, each from the resource or input the bootstrap
+# nodes use. A per-region fact is a JSON object from the region code to the
+# value of that region: every region has its own VPC, subnet and security
+# group and is its own k3s cluster, joined at the address its workers join.
+output "day2_facts" {
+  description = "Facts of the unit modules: VPC, subnet, security group and k3s server address per region code, the key pair, the image and the prefix of resource names."
+  value = {
+    network_ids_json        = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc.region[r.code].id })
+    subnet_ids_json         = jsonencode({ for r in var.regions : r.code => huaweicloud_vpc_subnet.region[r.code].id })
+    security_group_ids_json = jsonencode({ for r in var.regions : r.code => huaweicloud_networking_secgroup.region[r.code].id })
+    keypair_name            = huaweicloud_kps_keypair.main.name
+    image_ref               = var.image_id
+    k3s_server_url          = jsonencode({ for r in var.regions : r.code => "https://${local.cp_primary_private_ip_by_region[r.code]}:6443" })
+    name_prefix             = local.name_prefix
+  }
+}

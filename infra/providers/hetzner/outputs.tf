@@ -153,3 +153,25 @@ output "region_separation" {
   description = "Region separation of the Sovereign: none or site. The same value as regionSeparation in network_registry."
   value       = local.network_registry_separation
 }
+
+# CLD-173 — the facts a unit module needs (contract output day2_facts;
+# infra/providers/PROVIDER-INTERFACE.md section 2). Every key the
+# post-hand-over step requires, each from the resource or input the bootstrap
+# nodes use. A per-region fact is a JSON object from the region code to the
+# value of that region: every region has its own network and its own k3s
+# cluster. Hetzner has one firewall and one SSH key for every region.
+output "day2_facts" {
+  description = "Facts of the unit modules: network, subnet, firewall and k3s server address per region code, the SSH key, the image and the prefix of resource names."
+  value = {
+    network_ids_json        = jsonencode({ for k in local.all_region_keys : local.region_code[k] => hcloud_network.region[k].id })
+    subnet_ids_json         = jsonencode({ for k in local.all_region_keys : local.region_code[k] => hcloud_network_subnet.region[k].id })
+    security_group_ids_json = jsonencode({ for k in local.all_region_keys : local.region_code[k] => hcloud_firewall.main.id })
+    keypair_name            = hcloud_ssh_key.main.name
+    image_ref               = hcloud_server.control_plane[0].image
+    k3s_server_url = jsonencode(merge(
+      { (local.region_code["primary"]) = "https://${tolist(hcloud_server.control_plane[0].network)[0].ip}:6443" },
+      { for k, _ in local.secondary_regions : local.region_code[k] => "https://${tolist(hcloud_server.secondary_control_plane[k].network)[0].ip}:6443" },
+    ))
+    name_prefix = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}"
+  }
+}
