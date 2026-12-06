@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T05:30:05Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-06T05:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
+| 2026-12-06T05:37 | [#9806](https://github.com/openova-io/openova/pull/9806) | #9803 | feat(providers): command provider-identity mints, rotates, r |
 | 2026-12-06T04:31 | [#9802](https://github.com/openova-io/openova/pull/9802) | #7087 | docs(ledger): plan update |
 | 2026-12-06T03:49 | [#9800](https://github.com/openova-io/openova/pull/9800) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:34 | [#9799](https://github.com/openova-io/openova/pull/9799) | #9793 | feat(providers): the facts of the unit modules reach the clu |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T19:17 | [#9767](https://github.com/openova-io/openova/pull/9767) | #7087 | docs(ledger): plan update |
 | 2026-12-05T15:20 | [#9766](https://github.com/openova-io/openova/pull/9766) | #7067 | refactor(controllers): the application-controller runs on co |
 | 2026-12-06T01:56 | [#9765](https://github.com/openova-io/openova/pull/9765) | #9756 | refactor(kit): one Velero chart for every cloud, the checksu |
-| 2026-12-05T22:50 | [#9764](https://github.com/openova-io/openova/pull/9764) | #9744 | feat(access): the admission policy of the session pods and t |
 
 ---
 
