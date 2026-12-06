@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T08:00:03Z` |
+| Last refreshed | `2026-12-06T08:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
 | 2026-12-06T07:23 | [#9819](https://github.com/openova-io/openova/pull/9819) | #7087 | docs(ledger): plan update |
 | 2026-12-06T06:18 | [#9815](https://github.com/openova-io/openova/pull/9815) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T23:46 | [#9777](https://github.com/openova-io/openova/pull/9777) | #9774 | refactor(crossplane): the adoption Composition and the cloud |
 | 2026-12-05T21:56 | [#9776](https://github.com/openova-io/openova/pull/9776) | #7087 | docs(ledger): plan update |
 | 2026-12-05T22:55 | [#9775](https://github.com/openova-io/openova/pull/9775) | #9773 | feat(chargeback): the six provider modules follow one settin |
-| 2026-12-05T21:29 | [#9772](https://github.com/openova-io/openova/pull/9772) | #7087 | docs(ledger): plan update |
 
 ---
 
