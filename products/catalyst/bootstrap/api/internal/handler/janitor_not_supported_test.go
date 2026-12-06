@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
@@ -71,10 +72,12 @@ func TestJanitorDoesNotReapOnNotSupported(t *testing.T) {
 }
 
 // TestJanitorProbeKeepsRecordWhenHetznerCannotList — the registered Hetzner
-// adapter cannot list its servers yet. The production probe must report the
-// infrastructure as alive with an error that wraps providers.ErrNotSupported,
-// and a janitor pass must keep the failed record. Before CLD-109 the adapter
-// answered nil, nil and the record was reaped as if the cloud were empty.
+// adapter lists a deployment's servers by the contract's name prefix
+// (CLD-181). This record names no Sovereign FQDN and holds no token, so its
+// servers are not known: the production probe must report the
+// infrastructure as alive with that reason, and a janitor pass must keep the
+// failed record. Before CLD-109 the adapter answered nil, nil and the record
+// was reaped as if the cloud were empty.
 func TestJanitorProbeKeepsRecordWhenHetznerCannotList(t *testing.T) {
 	f := makeFailedReapFixture(t, "ee0109hcannot001", "failed")
 	v, _ := f.h.deployments.Load(f.id)
@@ -82,8 +85,8 @@ func TestJanitorProbeKeepsRecordWhenHetznerCannotList(t *testing.T) {
 	dep.Request.Regions = []provisioner.RegionSpec{{Provider: "hetzner"}}
 
 	alive, err := f.h.failedDeploymentInfraAlive(context.Background(), dep, f.work)
-	if !alive || !errors.Is(err, providers.ErrNotSupported) {
-		t.Fatalf("probe = (%v, %v); want alive=true and an error that wraps providers.ErrNotSupported", alive, err)
+	if !alive || err == nil || !strings.Contains(err.Error(), "are not known") {
+		t.Fatalf("probe = (%v, %v); want alive=true and an error that says the servers are not known", alive, err)
 	}
 	f.runPass()
 	if !f.recordPresent() {
