@@ -269,6 +269,11 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	if !h.checkOwnership(w, r, dep) {
 		return
 	}
+	// SOV-430: a released child's cloud resources are its owner's; the
+	// parent holds no credential or state to destroy them with.
+	if refuseReleased(w, dep) {
+		return
+	}
 
 	// #5193: an environment the platform created must always be wipeable,
 	// so a credential the body leaves out comes from the record, the
@@ -938,6 +943,9 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if refuseReleased(w, dep) {
+		return
+	}
 
 	dep.mu.Lock()
 	status := dep.Status

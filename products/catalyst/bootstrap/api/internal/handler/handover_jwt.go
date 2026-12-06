@@ -85,7 +85,7 @@ func (h *Handler) MintHandoverToken(w http.ResponseWriter, r *http.Request) {
 	// handover for someone else's Sovereign and impersonate the original
 	// owner during the cross-domain redirect. 404 (not 403) on mismatch
 	// preserves the never-leak-existence contract.
-	if !h.checkOwnership(w, r, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 
@@ -199,8 +199,8 @@ func (h *Handler) MintHandoverToken(w http.ResponseWriter, r *http.Request) {
 	// re-mint re-ships the archive, the child re-seals
 	// secret/catalyst/tofu-phase0-archive (PutKVv2 overwrites — idempotent),
 	// the cutover un-gates, and the tenant-Org funnel un-wedges. The
-	// mother keeps the tofu workdir until the synchronous FinaliseHandover
-	// later slims-and-deletes it, so this re-fire always has a source.
+	// mother keeps the tofu workdir until the child releases it
+	// (lifecycle.Custody.Finalise), so this re-fire always has a source.
 	go h.exportTofuArchiveToChild(id, fqdn)
 
 	writeJSON(w, http.StatusOK, map[string]string{

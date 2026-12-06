@@ -96,8 +96,8 @@ func (h *Handler) RetryJob(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
 		return
 	}
-	if !h.checkOwnership(w, r, dep) {
-		return // 404 already written
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+		return // 404 or 409 already written
 	}
 
 	// RBAC: operator tier or higher, 403 otherwise; nil claims (tests) pass.

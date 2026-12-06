@@ -171,7 +171,7 @@ func (h *Handler) ReconcilerAction(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dep := h.resolveReconcilerDeployment(w, r, depID)
-	if dep == nil {
+	if dep == nil || refuseReleased(w, dep) {
 		return
 	}
 	// RBAC: the operator-tier gate of jobs-retry (403 for viewers; nil claims pass).

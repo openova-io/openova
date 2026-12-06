@@ -228,6 +228,9 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
+	if val, ok := h.deployments.Load(body.DeploymentID); ok && refuseReleased(w, val.(*Deployment)) {
+		return
+	}
 	raw := strings.TrimSpace(body.KubeconfigYAML)
 	if raw == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{

@@ -488,6 +488,9 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if refuseReleased(w, dep) {
+		return
+	}
 
 	// Extract bearer token. RFC 6750 §2.1 — case-insensitive scheme,
 	// single space separator. We trim aggressively to tolerate

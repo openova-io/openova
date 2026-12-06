@@ -103,7 +103,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// Ownership check FIRST so a hostile probe walking ids can't tell
 	// "exists but not yours" from "doesn't exist" via timing or body
 	// differences. checkOwnership writes the 404 response for us.
-	if !h.checkOwnership(w, r, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 

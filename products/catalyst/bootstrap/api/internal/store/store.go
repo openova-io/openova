@@ -133,6 +133,29 @@ type Record struct {
 	// until the Sovereign confirms them all, after a restart too
 	// (retrycall.Log.Deliver). A Sovereign does not read it.
 	RetryCallsSent int `json:"retryCallsSent,omitempty"`
+
+	// Custody is what the parent keeps about its custody of the child and
+	// its release (SOV-430, lifecycle/custody.go).
+	Custody Custody `json:"custody,omitzero"`
+}
+
+// StatusReleased is the status of a child that released its parent. Its
+// record is a tombstone, and Save keeps it one.
+const StatusReleased = "released"
+
+// Custody is what the parent keeps about its custody of a child.
+type Custody struct {
+	// CloudAccount says which account the child lives in: written once, at
+	// creation, and never a credential.
+	CloudAccount string `json:"cloudAccount,omitempty"`
+	// ReleaseTokenHash is the SHA-256 (hex) of the child's release token,
+	// never the token. A tombstone holds none.
+	ReleaseTokenHash string `json:"releaseTokenHash,omitempty"`
+	// ReleasedAt, StateSerial and StateLineage are written by the release:
+	// when, and the OpenTofu state the child said it holds.
+	ReleasedAt   *time.Time `json:"releasedAt,omitempty"`
+	StateSerial  *int64     `json:"stateSerial,omitempty"`
+	StateLineage string     `json:"stateLineage,omitempty"`
 }
 
 // RetryCall is one accepted retry call of a deployment.
@@ -447,6 +470,40 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 type Store struct {
 	dir string
 	mu  sync.Mutex
+	// released holds, by id, the tombstone this Store saved or read with
+	// status released, encoded as Save writes it: Save refuses any other
+	// record for that id, so neither a late save of the full record nor a
+	// save that adds to the tombstone (an event, a field) changes it.
+	released map[string][]byte
+}
+
+// noteReleased keeps the tombstone of a released record. Called with s.mu
+// held. A record that does not encode keeps nil, which no saved record equals.
+func (s *Store) noteReleased(rec Record) {
+	if rec.Status != StatusReleased {
+		return
+	}
+	if s.released == nil {
+		s.released = map[string][]byte{}
+	}
+	s.released[rec.ID], _ = encode(rec)
+}
+
+// encode is rec as Save writes it. Encoder rather than MarshalIndent — we
+// disable HTML escaping so the redaction marker `<redacted>` lands
+// literally on disk instead of as `<redacted>`. The file is not
+// embedded in HTML; it's a flat JSON record consumed only by catalyst-api
+// itself, so HTML-escaping has no callers but breaks readability and grep
+// ergonomics.
+func encode(rec Record) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(rec); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // New returns a Store rooted at dir. The directory is created (with
@@ -512,21 +569,13 @@ func (s *Store) Save(rec Record) error {
 	if err != nil {
 		return err
 	}
-
-	// Encoder rather than MarshalIndent — we disable HTML escaping so
-	// the redaction marker `<redacted>` lands literally on disk
-	// instead of as `<redacted>`. The file is not embedded
-	// in HTML; it's a flat JSON record consumed only by catalyst-api
-	// itself, so HTML-escaping has no callers but breaks readability
-	// and grep ergonomics.
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetIndent("", "  ")
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode(rec); err != nil {
+	data, err := encode(rec)
+	if err != nil {
 		return fmt.Errorf("store: marshal deployment %q: %w", rec.ID, err)
 	}
-	data := buf.Bytes()
+	if tomb, ok := s.released[rec.ID]; ok && !bytes.Equal(data, tomb) {
+		return fmt.Errorf("store: deployment %q is released; only its tombstone is saved, not a record with status %q that differs from it", rec.ID, rec.Status)
+	}
 
 	tmp, err := os.CreateTemp(s.dir, "."+rec.ID+".*.json.tmp")
 	if err != nil {
@@ -551,6 +600,7 @@ func (s *Store) Save(rec Record) error {
 	if err := os.Rename(tmpName, final); err != nil {
 		return fmt.Errorf("store: rename %q to %q: %w", tmpName, final, err)
 	}
+	s.noteReleased(rec)
 	return nil
 }
 
@@ -608,6 +658,7 @@ func (s *Store) LoadAll(onErr func(path string, err error)) ([]Record, error) {
 			}
 			continue
 		}
+		s.noteReleased(rec)
 		out = append(out, rec)
 	}
 	return out, nil
@@ -632,6 +683,7 @@ func (s *Store) Load(id string) (Record, error) {
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return Record{}, fmt.Errorf("store: decode %q: %w", final, err)
 	}
+	s.noteReleased(rec)
 	return rec, nil
 }
 
@@ -648,5 +700,6 @@ func (s *Store) Delete(id string) error {
 	if err := os.Remove(final); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("store: remove %q: %w", final, err)
 	}
+	delete(s.released, id)
 	return nil
 }

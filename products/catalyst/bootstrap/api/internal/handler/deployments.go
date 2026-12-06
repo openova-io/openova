@@ -39,6 +39,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -221,6 +222,10 @@ type Deployment struct {
 	// one.
 	wipeInFlight bool
 
+	// custody is the record's custody fields (SOV-430): the account, the
+	// hash of the release token, the release. Guarded by mu.
+	custody store.Custody
+
 	// lastWipeReport — the most recent wipeResponse produced by an
 	// async wipe purge (#5193), surfaced via State() so GET
 	// /deployments/{id} carries the same detail the old synchronous
@@ -273,10 +278,10 @@ type Deployment struct {
 // All operational/runtime state (Result, TofuState, kubeconfig path on
 // Result.KubeconfigPath, PDM bearer hash, pdm reservation token,
 // component states, error string, finishedAt) is zeroed, but for the
-// name servers of a Sovereign whose pool delegation is owed (SOV-330). The slim
-// shape is what is persisted by FinaliseHandover (issue #453) instead
-// of deleting the record entirely — deletion would 404 the redirect
-// fetch and the customer console would never be reached.
+// name servers of a Sovereign whose pool delegation is owed (SOV-330). A
+// released child keeps a tombstone of the same purpose
+// (lifecycle.Tombstone) instead of losing its record — deletion would 404
+// the redirect fetch and the customer console would never be reached.
 //
 // Per docs/INVIOLABLE-PRINCIPLES.md §0 minimum-retention: Catalyst-Zero
 // keeps ONLY the structural breadcrumb required for the redirect to
@@ -404,6 +409,7 @@ func (d *Deployment) toRecord() store.Record {
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
+		Custody:              d.custody,
 	}
 }
 
@@ -448,6 +454,7 @@ func fromRecord(rec store.Record) *Deployment {
 		kubeconfigBearerHash: rec.KubeconfigBearerHash,
 		AdoptedAt:            rec.AdoptedAt,
 		OwnerEmail:           rec.OwnerEmail,
+		custody:              rec.Custody,
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
 
@@ -687,6 +694,9 @@ func (h *Handler) restoreFromStore() {
 	for _, rec := range records {
 		dep := fromRecord(rec)
 		h.deployments.Store(dep.ID, dep)
+		if dep.Status == lifecycle.StatusReleased {
+			continue // SOV-430: the parent runs nothing for a released child; its tombstone stays as it is
+		}
 		h.restored.Go(func() { deliverRetryCalls(h, dep) }) // FND-G02: send the retry calls the Sovereign never confirmed
 		if provisioner.DelegationOwed(dep.Request.ZoneDelegation, dep.Result) && dep.Status != "wiping" && dep.Status != "wiped" {
 			startDelegation(h, dep, dep.Result) // SOV-310: a delegation decided and not completed is taken up again
@@ -1466,9 +1476,11 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "operator-credentials-unreadable", "message": err.Error()})
 		return
 	}
+	operatorFilled := false // SOV-430: the child lives in the parent's account
 	for key, value := range operator {
 		if strings.TrimSpace(req.Credential(key)) == "" {
 			req.SetCredential(key, value)
+			operatorFilled = true // the files hold no blank value
 		}
 	}
 	if req.Provider == "huawei" {
@@ -1645,6 +1657,7 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		done:                 make(chan struct{}),
 		kubeconfigBearerHash: bearerHash,
 		OwnerEmail:           ownerEmail,
+		custody:              store.Custody{CloudAccount: lifecycle.CloudAccount(operatorFilled)}, // SOV-430: written once
 	}
 	dep.retries.Start()
 

@@ -167,6 +167,9 @@ func (n *NetworkRegistry) Serve(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "deployment-store-unavailable", "detail": err.Error()})
 		return
 	}
+	if RefuseReleased(w, rec.Status) {
+		return
+	}
 	if rec.Status != "ready" {
 		writeJSON(w, http.StatusConflict, map[string]string{
 			"error":  "deployment-not-ready",

@@ -12,7 +12,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -84,285 +83,6 @@ func seedDeployment(t *testing.T, h *Handler, id, fqdn string) *Deployment {
 	return dep
 }
 
-func TestFinaliseHandover_DryRunEmitsEventOnly(t *testing.T) {
-	h := newTestHandler(t)
-	dep := seedDeployment(t, h, "dep-dry", "tenant-x.omani.works")
-
-	r := chi.NewRouter()
-	r.Post("/api/v1/handover/finalise/{id}", h.FinaliseHandover)
-
-	body, _ := json.Marshal(finaliseRequest{DryRun: true})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/handover/finalise/dep-dry", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp finaliseResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !resp.Steps.HandoverEventEmitted {
-		t.Errorf("dry-run must still emit handover SSE event")
-	}
-	if resp.Steps.TofuArchiveSubmitted {
-		t.Errorf("dry-run must NOT submit tofu archive")
-	}
-	if resp.Steps.KubeconfigRemoved {
-		t.Errorf("dry-run must NOT remove kubeconfig")
-	}
-	if resp.ConsoleURL != "https://console.tenant-x.omani.works" {
-		t.Errorf("consoleURL wrong: %q", resp.ConsoleURL)
-	}
-
-	// Confirm the SSE event landed in the buffer
-	if len(dep.eventsBuf) == 0 || dep.eventsBuf[0].Phase != "handover" {
-		t.Errorf("expected handover event in buffer; got %+v", dep.eventsBuf)
-	}
-}
-
-func TestFinaliseHandover_FullFlow(t *testing.T) {
-	h := newTestHandler(t)
-	dep := seedDeployment(t, h, "dep-full", "tenant-y.omani.works")
-	_ = dep
-
-	// Pretend the OpenTofu workdir exists on disk with one file. The
-	// finalise handler builds the provisioner via provisioner.New() so
-	// it picks up the env-default workdir. We override via env var.
-	//
-	// Workdir is keyed by DeploymentID per PR #1487
-	// (provisioner.Request.workdirKey) — match what
-	// FinaliseHandover does with `filepath.Join(prov.WorkDir, id)`.
-	tmp := t.TempDir()
-	t.Setenv("CATALYST_TOFU_WORKDIR", tmp)
-	workdir := filepath.Join(tmp, "dep-full")
-	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		t.Fatalf("mkdir workdir: %v", err)
-	}
-	stateFile := filepath.Join(workdir, "terraform.tfstate")
-	if err := os.WriteFile(stateFile, []byte(`{"hello":"world"}`), 0o600); err != nil {
-		t.Fatalf("write tfstate: %v", err)
-	}
-
-	// Pretend the kubeconfig exists on disk.
-	kcDir := t.TempDir()
-	h.kubeconfigsDir = kcDir
-	kcPath := filepath.Join(kcDir, "dep-full.yaml")
-	if err := os.WriteFile(kcPath, []byte("apiVersion: v1\n"), 0o600); err != nil {
-		t.Fatalf("write kc: %v", err)
-	}
-
-	// Stand up a fake receiver and wire the handler to it.
-	recvr := &fakeReceiver{}
-	srv := httptest.NewServer(recvr.handler())
-	defer srv.Close()
-	h.SetHandoverTargetURL(srv.URL)
-	h.SetHandoverHTTPClient(srv.Client())
-
-	r := chi.NewRouter()
-	r.Post("/api/v1/handover/finalise/{id}", h.FinaliseHandover)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/handover/finalise/dep-full", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: %d body=%s", rec.Code, rec.Body.String())
-	}
-	var resp finaliseResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if !resp.Steps.HandoverEventEmitted {
-		t.Errorf("event not emitted: %+v", resp)
-	}
-	if !resp.Steps.TofuArchiveSubmitted {
-		t.Errorf("archive not submitted: %+v", resp)
-	}
-	if !resp.Steps.TofuWorkdirRemoved {
-		t.Errorf("workdir not removed: %+v errs=%v", resp, resp.Errors)
-	}
-	if !resp.Steps.KubeconfigRemoved {
-		t.Errorf("kubeconfig not removed: %+v errs=%v", resp, resp.Errors)
-	}
-
-	// Confirm the receiver actually saw the archive.
-	if recvr.called != 1 {
-		t.Fatalf("receiver called %d times, want 1", recvr.called)
-	}
-	if recvr.body.DeploymentID != "dep-full" {
-		t.Errorf("body.deploymentId: %q", recvr.body.DeploymentID)
-	}
-	if recvr.body.SovereignFQDN != "tenant-y.omani.works" {
-		t.Errorf("body.sovereignFqdn: %q", recvr.body.SovereignFQDN)
-	}
-	if len(recvr.body.Files) != 1 {
-		t.Fatalf("expected 1 file in archive, got %d", len(recvr.body.Files))
-	}
-	gotEncoded, ok := recvr.body.Files["terraform.tfstate"]
-	if !ok {
-		t.Fatalf("archive missing terraform.tfstate; keys=%v", keysOf(recvr.body.Files))
-	}
-	gotDecoded, err := base64.StdEncoding.DecodeString(gotEncoded)
-	if err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	if string(gotDecoded) != `{"hello":"world"}` {
-		t.Errorf("archive payload mismatch: %q", gotDecoded)
-	}
-
-	// Disk side-effects.
-	if _, err := os.Stat(workdir); !os.IsNotExist(err) {
-		t.Errorf("workdir not cleaned: %v", err)
-	}
-	if _, err := os.Stat(kcPath); !os.IsNotExist(err) {
-		t.Errorf("kubeconfig not cleaned: %v", err)
-	}
-
-	// Slim-record contract (#453): the deployment must NOT be deleted.
-	// Audit-minimum + redirect-essentials must remain on the in-memory
-	// row so a follow-up GET /api/v1/deployments/{id} hands the UI the
-	// `adoptedAt` + `sovereignFQDN` it needs to fire the redirect from
-	// console.openova.io/sovereign/<id> → console.<sovereign-fqdn>.
-	val, ok := h.deployments.Load("dep-full")
-	if !ok {
-		t.Fatalf("deployment record was deleted post-handover; #453 contract requires slim retention")
-	}
-	got := val.(*Deployment)
-	if got.AdoptedAt == nil {
-		t.Errorf("AdoptedAt nil after FinaliseHandover; redirect contract needs non-nil timestamp")
-	}
-	if got.Request.SovereignFQDN != "tenant-y.omani.works" {
-		t.Errorf("SovereignFQDN dropped from slim record: %q", got.Request.SovereignFQDN)
-	}
-	if got.ID != "dep-full" {
-		t.Errorf("ID drifted on slim record: %q", got.ID)
-	}
-	// Operational fields must be zeroed.
-	if got.Result != nil {
-		t.Errorf("Result not zeroed on slim record: %+v", got.Result)
-	}
-	if got.Error != "" {
-		t.Errorf("Error not zeroed on slim record: %q", got.Error)
-	}
-	if got.Request.Credentials["hcloud_token"] != "" || got.Request.DynadotAPIKey != "" {
-		t.Errorf("credential fields leaked into slim record: %+v", got.Request)
-	}
-	if got.Status != "adopted" {
-		t.Errorf("Status not transitioned to adopted: %q", got.Status)
-	}
-}
-
-func TestFinaliseHandover_ReceiverFailureKeepsLocalState(t *testing.T) {
-	h := newTestHandler(t)
-	seedDeployment(t, h, "dep-fail", "tenant-z.omani.works")
-
-	tmp := t.TempDir()
-	t.Setenv("CATALYST_TOFU_WORKDIR", tmp)
-	// Workdir keyed by DeploymentID per PR #1487.
-	workdir := filepath.Join(tmp, "dep-fail")
-	if err := os.MkdirAll(workdir, 0o700); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(filepath.Join(workdir, "terraform.tfstate"), []byte("x"), 0o600); err != nil {
-		t.Fatalf("write: %v", err)
-	}
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		_, _ = w.Write([]byte(`{"ok":false,"error":"openbao unreachable"}`))
-	}))
-	defer srv.Close()
-	h.SetHandoverTargetURL(srv.URL)
-	h.SetHandoverHTTPClient(srv.Client())
-
-	r := chi.NewRouter()
-	r.Post("/api/v1/handover/finalise/{id}", h.FinaliseHandover)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/handover/finalise/dep-fail", strings.NewReader("{}"))
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expect 200 with errors body; got %d", rec.Code)
-	}
-	var resp finaliseResponse
-	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
-	if resp.Steps.TofuArchiveSubmitted {
-		t.Errorf("archive should not be submitted on receiver failure")
-	}
-	if resp.Steps.TofuWorkdirRemoved {
-		t.Errorf("workdir must NOT be removed when archive submission failed")
-	}
-	if len(resp.Errors) == 0 {
-		t.Errorf("expected error in response")
-	}
-	if _, err := os.Stat(workdir); err != nil {
-		t.Errorf("workdir incorrectly cleaned: %v", err)
-	}
-}
-
-func TestFinaliseHandover_NotFound(t *testing.T) {
-	h := newTestHandler(t)
-	r := chi.NewRouter()
-	r.Post("/api/v1/handover/finalise/{id}", h.FinaliseHandover)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/handover/finalise/nope", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected 404; got %d", rec.Code)
-	}
-}
-
-// TestPostTofuArchive_DefaultClientToleratesUntrustedChildCert (#4543) is
-// the regression guard for the handover-submit TLS-verify fault: on a fresh
-// prov the child Sovereign's wildcard cert is LE-STAGING (untrusted by the
-// public CA bundle, the bootstrap default that dodges LE-prod rate limits).
-//
-// Before #4543, postTofuArchive's default http.Client (the production path,
-// used whenever no test client is injected via SetHandoverHTTPClient)
-// verified api.<fqdn> against the public CA bundle → x509 unknown-authority
-// → the archive POST failed → tofu-phase0-archive never sealed → the cutover
-// never armed. This test stands up an httptest.NewTLSServer (self-signed,
-// untrusted) and drives postTofuArchive with NO injected client, so the
-// PRODUCTION default client is exercised. It must reach the receiver and
-// return nil, proving the default client skips public-CA verification on the
-// mother→child internal hop.
-//
-// We point handoverTargetURL straight at the TLS server's URL (so the call
-// hits a real untrusted-cert endpoint) but deliberately leave
-// handoverHTTPClient nil. A regression (default client re-verifies against
-// the public bundle) makes httpc.Do fail with an x509 error and this fails.
-func TestPostTofuArchive_DefaultClientToleratesUntrustedChildCert(t *testing.T) {
-	recvr := &fakeReceiver{}
-	srv := httptest.NewTLSServer(recvr.handler())
-	defer srv.Close()
-
-	h := newTestHandler(t)
-	// Override the target URL so the call lands on the self-signed TLS
-	// server, but DO NOT call SetHandoverHTTPClient — that leaves
-	// handoverHTTPClient nil so postTofuArchive builds the production
-	// default client. If that default still verified against the public
-	// CA bundle (the pre-#4543 bug), this POST would x509-fail.
-	h.SetHandoverTargetURL(srv.URL)
-
-	err := h.postTofuArchive(context.Background(), "tenant-staging.omani.works", "dep-4543", map[string]string{
-		"terraform.tfstate": base64.StdEncoding.EncodeToString([]byte(`{"v":1}`)),
-	})
-	if err != nil {
-		t.Fatalf("postTofuArchive against an untrusted (LE-staging-class) child cert failed: %v — "+
-			"the production default client must skip public-CA verification on the mother→child "+
-			"handover-archive hop (#4543), else tofu-phase0-archive never seals and the cutover never arms", err)
-	}
-	if recvr.called != 1 {
-		t.Fatalf("receiver called %d times, want 1 (the archive POST never reached the child)", recvr.called)
-	}
-	if recvr.body.DeploymentID != "dep-4543" {
-		t.Errorf("body.deploymentId: %q", recvr.body.DeploymentID)
-	}
-}
-
 func TestReceiveTofuArchive_NoOpenBaoReturns503(t *testing.T) {
 	h := newTestHandler(t)
 	body, _ := json.Marshal(tofuArchiveRequest{
@@ -381,7 +101,7 @@ func TestReceiveTofuArchive_NoOpenBaoReturns503(t *testing.T) {
 // TestReceiveTofuArchive_IsOutsideRequireSession (#3379) — the handover
 // archive receiver MUST be reachable WITHOUT a catalyst_session cookie.
 //
-// Catalyst-Zero's postTofuArchive POSTs the sealed OpenTofu state to
+// Catalyst-Zero's exportTofuArchiveToChild POSTs the sealed OpenTofu state to
 // https://api.<sov-fqdn>/api/v1/handover/tofu-archive with ONLY a
 // Content-Type header — it is a server-to-server call, no browser, no
 // cookie. On Catalyst-Zero this slipped through because RequireSession is
@@ -496,12 +216,17 @@ func TestReceiveTofuArchive_SealsToOpenBao(t *testing.T) {
 		Files: map[string]string{
 			"terraform.tfstate": base64.StdEncoding.EncodeToString([]byte(`{"v":1}`)),
 		},
+		ReleaseToken: "the-release-token",
 	})
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/handover/tofu-archive", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
 	h.ReceiveTofuArchive(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status %d body=%s", rec.Code, rec.Body.String())
+	}
+	// SOV-430: the child seals the release token with the archive.
+	if gotData["releaseToken"] != "the-release-token" {
+		t.Errorf("the release token is not sealed with the archive: %v", gotData["releaseToken"])
 	}
 	var ack tofuArchiveResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &ack)
@@ -738,98 +463,9 @@ func keysOf[K comparable, V any](m map[K]V) []K {
 	return out
 }
 
-// TestFinaliseHandover_PreservesRedirectContract is the explicit guard
-// against the regression #453 fixed: handover-finalisation MUST leave a
-// reachable deployment row whose JSON shape carries `adoptedAt` +
-// `sovereignFQDN`, because that is what the UI router's beforeLoad
-// fetches to fire the post-handover redirect (issue #319 PR #451).
-//
-// We drive the same FinaliseHandover handler used in production, then
-// hit GET /api/v1/deployments/{id} (the canonical handler the UI
-// fetches) and assert the JSON response contains the redirect
-// contract. Anything else (404, missing adoptedAt, missing
-// sovereignFQDN) breaks the redirect.
-func TestFinaliseHandover_PreservesRedirectContract(t *testing.T) {
-	dir := t.TempDir()
-	st, err := store.New(dir)
-	if err != nil {
-		t.Fatalf("store.New: %v", err)
-	}
-	h := newTestHandler(t)
-	h.store = st
-
-	dep := seedDeployment(t, h, "dep-redir", "tenant-r.omani.works")
-	dep.Request.OrgEmail = "ops@tenant-r.example"
-	dep.Request.OrgName = "Tenant R"
-	// Seed an initial Save so on-disk state exists pre-handover.
-	h.persistDeployment(dep)
-
-	// Wire a fake receiver so the Tofu archive POST succeeds.
-	recvr := &fakeReceiver{}
-	srv := httptest.NewServer(recvr.handler())
-	defer srv.Close()
-	h.SetHandoverTargetURL(srv.URL)
-	h.SetHandoverHTTPClient(srv.Client())
-
-	r := chi.NewRouter()
-	r.Post("/api/v1/handover/finalise/{id}", h.FinaliseHandover)
-	r.Get("/api/v1/deployments/{id}", h.GetDeployment)
-
-	// Drive the finalise.
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/handover/finalise/dep-redir", strings.NewReader("{}"))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("finalise: status=%d body=%s", rec.Code, rec.Body.String())
-	}
-
-	// GET /api/v1/deployments/{id} — the path the UI router beforeLoad
-	// fetches. Per #319 PR #451 it expects {adoptedAt, sovereignFQDN}.
-	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/dep-redir", nil)
-	getRec := httptest.NewRecorder()
-	r.ServeHTTP(getRec, getReq)
-	if getRec.Code != http.StatusOK {
-		t.Fatalf("GET deployment after handover: status=%d body=%s — record was deleted! redirect cannot fire", getRec.Code, getRec.Body.String())
-	}
-
-	var body map[string]any
-	if err := json.Unmarshal(getRec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	adoptedAt, ok := body["adoptedAt"].(string)
-	if !ok || adoptedAt == "" {
-		t.Fatalf("adoptedAt missing/empty in GET response: %v", body)
-	}
-	if _, err := time.Parse(time.RFC3339, adoptedAt); err != nil {
-		t.Errorf("adoptedAt not RFC3339: %q (%v)", adoptedAt, err)
-	}
-	if got, _ := body["sovereignFQDN"].(string); got != "tenant-r.omani.works" {
-		t.Errorf("sovereignFQDN missing or wrong: %v", body)
-	}
-
-	// On-disk record must round-trip through the store with AdoptedAt set.
-	rec2, err := st.Load("dep-redir")
-	if err != nil {
-		t.Fatalf("store.Load post-handover: %v — on-disk record missing breaks redirect after Pod restart", err)
-	}
-	if rec2.AdoptedAt == nil {
-		t.Errorf("on-disk record AdoptedAt nil")
-	}
-	if rec2.Request.SovereignFQDN != "tenant-r.omani.works" {
-		t.Errorf("on-disk record SovereignFQDN: %q", rec2.Request.SovereignFQDN)
-	}
-	// Operational fields must be absent on disk.
-	if rec2.Result != nil {
-		t.Errorf("on-disk Result not zeroed: %+v", rec2.Result)
-	}
-	if rec2.Request.Credentials["hcloud_token"] != "" {
-		t.Errorf("on-disk credentials leaked: %q", rec2.Request.Credentials["hcloud_token"])
-	}
-}
-
 // TestSlimForHandover is a unit-level cover for the in-memory record
-// transform invoked by FinaliseHandover. We assert all four classes of
+// transform the wizard finalise used to invoke (only tests call it since the
+// child's release keeps a tombstone instead). We assert all four classes of
 // behaviour: audit fields kept, redirect field set, operational fields
 // zeroed, channels closed.
 func TestSlimForHandover(t *testing.T) {
