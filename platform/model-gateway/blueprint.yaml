@@ -7,7 +7,7 @@ kind: Blueprint
 metadata:
   name: bp-model-gateway
 spec:
-  version: 0.1.13
+  version: 0.1.14
   card:
     title: Model Gateway
     summary: The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.
