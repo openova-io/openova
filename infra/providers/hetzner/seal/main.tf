@@ -35,4 +35,4 @@ output "node_files_by_region" {
     content_b64 = random_bytes.seal[k].base64
   }] }
 }
-output "volume_device" { value = "" } # reference cloud. "" for a pack with no separate volume.
+output "volume_device" { value = "/dev/sdb" } # reference cloud. "" for a pack with no separate volume.

@@ -81,6 +81,17 @@ mock_provider "hcloud" {
       id = "1"
     }
   }
+  # CLD-183: the seal volume of every control-plane node and its attachment.
+  mock_resource "hcloud_volume" {
+    defaults = {
+      id = "1"
+    }
+  }
+  mock_resource "hcloud_volume_attachment" {
+    defaults = {
+      id = "1"
+    }
+  }
 }
 
 # The hashicorp/aws provider has Required attributes (region etc.) at
@@ -1511,8 +1522,8 @@ run "seal_hook_is_called_with_the_region_keys" {
   }
 
   assert {
-    condition     = module.seal.volume_device == ""
-    error_message = "SEC-150: this pack has no separate seal volume, so the hook's volume_device must be empty."
+    condition     = module.seal.volume_device == "/dev/sdb"
+    error_message = "CLD-183: every control-plane node of this pack carries a seal volume, so the hook's volume_device must be /dev/sdb, never empty."
   }
 }
 
@@ -1520,8 +1531,12 @@ run "seal_hook_is_called_with_the_region_keys" {
 # Contract C8, actions 1, 3 and 4: the primary and the secondary control
 # plane each stage the region's key file under /run and install it under
 # /var/lib/catalyst/seal before the k3s install, and write the seal profile.
-# This pack names no seal volume (volume_device ""), so no volume step
-# (exit 96) is rendered. The key is the override at the head of this file.
+# CLD-183: this pack names the seal volume /dev/sdb, so the volume step is
+# rendered before the key install: the provider prelude waits for the device,
+# a missing device stops the boot with exit 96, and the volume is formatted,
+# labelled catalyst-seal and mounted at /var/lib/catalyst/seal, so the key file
+# lands on the volume and not on the system disk. The key is the override at
+# the head of this file.
 run "seal_key_and_profile_in_each_control_plane" {
   command = plan
 
@@ -1553,9 +1568,15 @@ run "seal_key_and_profile_in_each_control_plane" {
       strcontains(ud, "\n  - path: /run/catalyst-seal-stage/openbao-seal-493ee6f33a535b93.key\n    permissions: '0400'\n    encoding: b64\n    content: dGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg5YWJjZGVmZ2g=\n")
       && strcontains(ud, "\n    install -m 0400 -o 100 -g 1000 /run/catalyst-seal-stage/openbao-seal-493ee6f33a535b93.key /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93.key\n")
       && strcontains(ud, "\n        kind: static-node-file\n        stanza: |\n          seal \"static\" {\n            current_key_id = \"493ee6f33a535b93\"\n")
-      && !strcontains(ud, "exit 96")
     ]) && length(local.secondary_region_cloud_init) == 1
-    error_message = "SEC-152: the control-plane cloud-init of each region must stage the region's seal key under /run (0400, b64), install it at /var/lib/catalyst/seal/openbao-seal-<key id>.key, write the seal profile with the hook's kind and stanza, and render no volume step."
+    error_message = "SEC-152: the control-plane cloud-init of each region must stage the region's seal key under /run (0400, b64), install it at /var/lib/catalyst/seal/openbao-seal-<key id>.key and write the seal profile with the hook's kind and stanza."
+  }
+
+  assert {
+    condition = alltrue([for ud in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      can(regex("(?s)\n    for i in \\$\\(seq 60\\); do \\[ -b /dev/sdb \\] && break; sleep 2; done\n.*\n  - \\|\n    \\[ -b /dev/sdb \\] \\|\\| exit 96\n    blkid /dev/sdb >/dev/null 2>&1 \\|\\| mkfs\\.ext4 -q -L catalyst-seal /dev/sdb\n    grep -q catalyst-seal /etc/fstab \\|\\| echo 'LABEL=catalyst-seal /var/lib/catalyst/seal ext4 defaults,nodev,nosuid,noexec 0 2' >>/etc/fstab\n    mkdir -p /var/lib/catalyst/seal && mount /var/lib/catalyst/seal\n    install -d -m 0700 -o 100 -g 1000 /var/lib/catalyst/seal\n    install -m 0400 [^\n]* /var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93\\.key\n", ud))
+    ])
+    error_message = "CLD-183: the control-plane cloud-init of each region must wait for the seal volume /dev/sdb, stop with exit 96 when it is missing, format it with the label catalyst-seal, mount it at /var/lib/catalyst/seal and only then install the key file there."
   }
 
   assert {
@@ -1706,5 +1727,253 @@ run "day2_facts_two_regions" {
   assert {
     condition     = output.day2_facts.keypair_name == "catalyst-test-example-com" && output.day2_facts.image_ref == "ubuntu-24.04" && output.day2_facts.name_prefix == "catalyst-test-example-com"
     error_message = "CLD-173: keypair_name, image_ref and name_prefix must be the SSH key, the image and the name prefix of the bootstrap nodes."
+  }
+}
+
+# ── CLD-183: one seal volume per control-plane node ──────────────────────
+# Contract C8, action 2. Every control-plane node carries one 10 GB volume of
+# its own in its own location, labelled with the Sovereign (a wipe sweeps it
+# by that label) and attached to that node with automount off (the template
+# formats and mounts it). A worker gets none. Three control planes in the
+# primary region (ha_enabled) and one in a secondary region give four
+# volumes; the mock gives every server the id "1", so the override gives the
+# secondary control plane the id "2" to tell the attachments apart.
+run "seal_volume_per_control_plane_node" {
+  command = plan
+
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "2"
+      ipv4_address = "203.0.113.30"
+    }
+  }
+
+  variables {
+    ha_enabled = true
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1", "cp2", "cp3", "hel1-1-cp1"]) && length(hcloud_server.control_plane) == 3 && length(hcloud_server.secondary_control_plane) == 1
+    error_message = "CLD-183: every control-plane node must get one seal volume (cp1, cp2 and cp3 in the primary region, hel1-1-cp1 in the secondary), and no other node."
+  }
+  assert {
+    condition     = alltrue([for k, v in hcloud_volume.seal : v.size == 10 && v.name == "catalyst-test-example-com-${k}-seal" && v.labels["catalyst.openova.io/sovereign"] == "test.example.com" && v.labels["catalyst.openova.io/role"] == "seal"])
+    error_message = "CLD-183: every seal volume must be 10 GB, be named after its node and carry the label catalyst.openova.io/sovereign of the Sovereign, the label a wipe sweeps volumes by."
+  }
+  assert {
+    condition     = hcloud_volume.seal["cp1"].location == hcloud_server.control_plane[0].location && hcloud_volume.seal["cp3"].location == hcloud_server.control_plane[2].location && hcloud_volume.seal["hel1-1-cp1"].location == hcloud_server.secondary_control_plane["hel1-1"].location && hcloud_volume.seal["hel1-1-cp1"].location == "hel1"
+    error_message = "CLD-183: a seal volume must be in the location of its node; a volume attaches only to a server of its own location."
+  }
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume_attachment.seal))) == jsonencode(["cp1", "cp2", "cp3", "hel1-1-cp1"]) && alltrue([for k, a in hcloud_volume_attachment.seal : a.automount == false && a.volume_id == 1 && a.server_id == (k == "hel1-1-cp1" ? 2 : 1)])
+    error_message = "CLD-183: every seal volume must be attached to its own control-plane node with automount off; the first-boot template formats and mounts it."
+  }
+}
+
+# An empty seal volume device is refused with a sentence; it would leave the
+# key on the system disk, because the template skips the volume step for "".
+# The hook is the text of contract C8, and with its outputs replaced it
+# makes no key, so its own key lookup cannot be read: the plan targets the
+# volumes, which read only the hook's volume_device.
+run "seal_volume_device_empty_is_refused" {
+  command = plan
+
+  plan_options {
+    target = [hcloud_volume.seal]
+  }
+
+  override_module {
+    target = module.seal
+    outputs = {
+      kind                 = "static-node-file"
+      stanza_by_region     = { primary = "seal \"static\" {\n  current_key_id = \"493ee6f33a535b93\"\n  current_key    = \"file:///openbao/seal/openbao-seal-493ee6f33a535b93.key\"\n}\n" }
+      node_files_by_region = { primary = [{ path = "/var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93.key", owner = "100:1000", permissions = "0400", content_b64 = "dGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg5YWJjZGVmZ2g=" }] }
+      volume_device        = ""
+    }
+  }
+
+  expect_failures = [hcloud_volume.seal]
+}
+
+# An absent (null) seal volume device is refused with the same sentence.
+run "seal_volume_device_absent_is_refused" {
+  command = plan
+
+  plan_options {
+    target = [hcloud_volume.seal]
+  }
+
+  override_module {
+    target = module.seal
+    outputs = {
+      kind                 = "static-node-file"
+      stanza_by_region     = { primary = "seal \"static\" {\n  current_key_id = \"493ee6f33a535b93\"\n  current_key    = \"file:///openbao/seal/openbao-seal-493ee6f33a535b93.key\"\n}\n" }
+      node_files_by_region = { primary = [{ path = "/var/lib/catalyst/seal/openbao-seal-493ee6f33a535b93.key", owner = "100:1000", permissions = "0400", content_b64 = "dGVzdC1zZWFsLWtleS0wMTIzNDU2Nzg5YWJjZGVmZ2g=" }] }
+      volume_device        = null
+    }
+  }
+
+  expect_failures = [hcloud_volume.seal]
+}
+
+# ── CLD-183: a Sovereign that already runs is not replaced ───────────────
+# The two runs below share one state. The first applies (with the mocks) the
+# control-plane servers of a two-region Sovereign and no volume, as a
+# Sovereign made before this change has them. The user data such a server
+# holds differs from the current render, which has the volume step. The test
+# cannot write the render of the code before this change: the seal hook is
+# the text of contract C8, and its key lookup fails when a test replaces its
+# outputs. So the stored user data differs from the current render by its
+# kubeconfig bearer token instead. The second run plans this module against
+# that state with the current render: each server keeps the user data it has
+# (the module ignores user_data after creation; on this cloud a changed
+# user_data replaces the server). user_data is the only argument of a server
+# whose value this change moves, so a server that keeps it has nothing to
+# change, and the plan only adds the volumes and their attachments to the
+# servers that run. The running node does not boot again and does not run
+# the volume step: its key stays on its system disk until it is moved by
+# hand (see main.tf); a node created after this change has the key on the
+# volume from its first boot.
+run "seal_volume_existing_sovereign_state" {
+  command = apply
+
+  plan_options {
+    target = [hcloud_server.control_plane, hcloud_server.secondary_control_plane]
+  }
+
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "2"
+      ipv4_address = "203.0.113.30"
+    }
+  }
+
+  variables {
+    deployment_id           = "63ccf96f83c59e51"
+    kubeconfig_bearer_token = "0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(hcloud_server.control_plane[0].user_data, "Bearer 0f1e2d3c4b5a6978") && strcontains(hcloud_server.secondary_control_plane["hel1-1"].user_data, "Bearer 0f1e2d3c4b5a6978") && hcloud_server.secondary_control_plane["hel1-1"].id == "2"
+    error_message = "CLD-183: the state of a running Sovereign must hold its control-plane servers with the user data they were made with."
+  }
+}
+
+run "seal_volume_existing_sovereign_plan" {
+  command = plan
+
+  # The mock gives computed values anew in a plan, so the override gives the
+  # secondary control plane the id "2" here too.
+  override_resource {
+    target = hcloud_server.secondary_control_plane
+    values = {
+      id           = "2"
+      ipv4_address = "203.0.113.30"
+    }
+  }
+
+  variables {
+    deployment_id           = "63ccf96f83c59e51"
+    kubeconfig_bearer_token = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = strcontains(local.control_plane_cloud_init, "[ -b /dev/sdb ] || exit 96") && strcontains(local.secondary_region_cloud_init["hel1-1"], "[ -b /dev/sdb ] || exit 96") && strcontains(local.control_plane_cloud_init, "Bearer a5936414e8f1193d") && strcontains(local.secondary_region_cloud_init["hel1-1"], "Bearer a5936414e8f1193d")
+    error_message = "CLD-183: the current control-plane render of each region must have the volume step."
+  }
+  assert {
+    condition     = strcontains(hcloud_server.control_plane[0].user_data, "Bearer 0f1e2d3c4b5a6978") && strcontains(hcloud_server.secondary_control_plane["hel1-1"].user_data, "Bearer 0f1e2d3c4b5a6978") && !strcontains(hcloud_server.control_plane[0].user_data, "Bearer a5936414e8f1193d") && !strcontains(hcloud_server.secondary_control_plane["hel1-1"].user_data, "Bearer a5936414e8f1193d")
+    error_message = "CLD-183: a running control-plane server must keep the user data it has; a changed user_data replaces the server on this cloud."
+  }
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1", "hel1-1-cp1"]) && hcloud_volume_attachment.seal["cp1"].server_id == 1 && hcloud_volume_attachment.seal["hel1-1-cp1"].server_id == 2
+    error_message = "CLD-183: the plan must add one seal volume per running control-plane server and attach it to that server."
+  }
+}
+
+# CLD-183: the volumes for the other shapes of control plane: one control
+# plane in one region (the shared variables) and one in each of three
+# regions. With the run seal_volume_per_control_plane_node (three in the
+# primary region, one in a secondary) every shape has one volume per node.
+run "seal_volume_one_region_one_control_plane" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1"]) && hcloud_volume.seal["cp1"].location == "nbg1" && hcloud_volume_attachment.seal["cp1"].server_id == 1
+    error_message = "CLD-183: one control plane in one region must get one seal volume, cp1, in its location and attached to it."
+  }
+}
+
+run "seal_volume_three_regions_one_control_plane_each" {
+  command = plan
+
+  variables {
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "fsn1", cloud_region = "fsn1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(hcloud_volume.seal))) == jsonencode(["cp1", "fsn1-2-cp1", "hel1-1-cp1"]) && hcloud_volume.seal["fsn1-2-cp1"].location == "fsn1" && hcloud_volume.seal["hel1-1-cp1"].location == "hel1" && hcloud_volume.seal["cp1"].location == "nbg1"
+    error_message = "CLD-183: one control plane in each of three regions must get three seal volumes, each in the location of its node."
+  }
+}
+
+# CLD-183: the bytes of the volume step are paid for in this pack, and the
+# lines that pay change no behaviour. The kubeconfig PUT-back rewrites
+# 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step read from metadata
+# earlier in the same script and stopped the boot (exit 87) when empty, in
+# place of a second metadata read. The providerID patch calls kubectl with the
+# KUBECONFIG the template exports before it, not a flag of its own. The
+# private-network wait names the public NIC eth0 in its search, where it read
+# the same name into a variable before.
+run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
+  command = plan
+
+  variables {
+    deployment_id           = "63ccf96f83c59e51"
+    kubeconfig_bearer_token = "a5936414e8f1193d572074048696a49118ca3947da6121e8aec6beae72acd741"
+    regions = [
+      { code = "nbg1", cloud_region = "nbg1", role = "primary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+      { code = "hel1", cloud_region = "hel1", role = "secondary", control_plane_size = "cpx22", worker_size = "cpx32", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
+    error_message = "CLD-183: the primary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step reads from metadata and checks earlier in the script."
+  }
+  assert {
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
+    error_message = "CLD-183: the secondary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP in both kubeconfig files."
+  }
+  assert {
+    condition = alltrue([for ud in [local.control_plane_cloud_init, local.secondary_region_cloud_init["hel1-1"]] :
+      can(regex("(?s)\n    export KUBECONFIG=/etc/rancher/k3s/k3s\\.yaml\n.*\n  - 'HCLOUD_SERVER_ID=[^\n]* do kubectl get node \"\\$NODE_NAME\" >/dev/null 2>&1 && kubectl patch node \"\\$NODE_NAME\" [^\n]*'\n", ud))
+      && !strcontains(ud, "CP_PUBLIC_IPV4")
+    ])
+    error_message = "CLD-183: the providerID patch must call kubectl with the KUBECONFIG the template exports before it, in each region."
+  }
+  assert {
+    condition = alltrue([for ud in [local.control_plane_cloud_init, local.secondary_region_cloud_init["hel1-1"]] :
+      strcontains(ud, "\n      EXTRA=$(ip -br link | awk '$1 != \"lo\" && $1 != \"eth0\" && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')\n")
+    ])
+    error_message = "CLD-183: the private-network wait must look for the extra NIC among the links other than lo, eth0 (the public NIC) and the virtual ones, in each region."
   }
 }
