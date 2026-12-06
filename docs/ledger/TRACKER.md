@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T10:45:04Z` |
+| Last refreshed | `2026-12-06T11:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-06T08:55 | [#9832](https://github.com/openova-io/openova/pull/9832) | #7087 | docs(ledger): plan update |
+| 2026-12-06T10:46 | [#9831](https://github.com/openova-io/openova/pull/9831) | #6058 | fix(handover): the standing loops of the parent end for good |
 | 2026-12-06T08:30 | [#9830](https://github.com/openova-io/openova/pull/9830) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:26 | [#9828](https://github.com/openova-io/openova/pull/9828) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T00:09 | [#9786](https://github.com/openova-io/openova/pull/9786) | #7087 | docs(ledger): plan update |
 | 2026-12-06T00:37 | [#9785](https://github.com/openova-io/openova/pull/9785) | #9517 | refactor(kit): each provider pack carries its own sovereign- |
 | 2026-12-05T23:59 | [#9784](https://github.com/openova-io/openova/pull/9784) | #7087 | docs(ledger): plan update |
-| 2026-12-05T23:53 | [#9782](https://github.com/openova-io/openova/pull/9782) | #7087 | docs(ledger): plan update |
 
 ---
 
