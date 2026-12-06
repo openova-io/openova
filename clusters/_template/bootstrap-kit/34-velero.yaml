@@ -95,7 +95,7 @@ spec:
   chart:
     spec:
       chart: bp-velero
-      version: 1.2.2
+      version: 1.2.3
       sourceRef:
         kind: HelmRepository
         name: bp-velero
