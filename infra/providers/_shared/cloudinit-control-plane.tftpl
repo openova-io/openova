@@ -242,6 +242,22 @@ write_files:
     encoding: gz+b64
     content: ${base64gzip(format("%s\n", chomp(replace(cloud_credentials_secret_yaml, "/(?m)^[ ]*#( |$).*\n/", ""))))}
 
+  # ── catalyst-infra/k3s-join: the join token of the day-2 node pools ───
+  # CLD-173: Secret catalyst-infra/k3s-join, key token, holds this region's
+  # agent token (SEC-020), the token its node pools join with. A unit
+  # Workspace takes a sensitive variable only from a Secret key: register
+  # entry k3s-join (class T, removal SEC-198). The token never leaves this
+  # region. The file also declares Namespace catalyst-infra, which kit slot 64
+  # declares again: first boot runs before Flux. Applied server-side with the
+  # bootstrap Secrets below, so no value lands in an annotation, and shredded
+  # with them.
+  - path: /var/lib/catalyst/k3s-join.yaml
+    permissions: '0600'
+    content: |
+      {apiVersion: v1, kind: Namespace, metadata: {name: catalyst-infra}}
+      ---
+      {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode(k3s_agent_token)}}}
+
 %{ if crossplane_provider_yaml != "" ~}
   # ── Crossplane Provider + ProviderConfig — PROVIDER-INJECTED ──────────
   # Applied (best-effort) after Flux brings up bp-crossplane core CRDs.
@@ -1372,6 +1388,8 @@ runcmd:
   # flux-system/bootstrap-seed from bootstrap-seed.env; create records no
   # last-applied state either. The Flux Kustomization bootstrap-secrets renders
   # six bootstrap Secrets from it.
+  # CLD-173: the same apply applies k3s-join.yaml, the join Secret of the
+  # node pools and its namespace, and shred -u removes that file too.
   # SEC-040: when the apply and the create succeed (&&), shred -u removes the
   # cloud-credentials file and the seed file, so no bootstrap secret stays on
   # the disk of the node. set -e (from the cilium item) ignores a failed command
@@ -1383,7 +1401,7 @@ runcmd:
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -
     cd /var/lib/catalyst
-    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env
+    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml
     (exit $?)
 
   # Hand the cluster to Flux. From here it pulls clusters/_template/ and

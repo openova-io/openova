@@ -2682,3 +2682,31 @@ run "cloud_api_insecure_tls_malformed_refused" {
   }
   expect_failures = [var.cloud_api_insecure_tls]
 }
+
+# CLD-173: output day2_facts. Every per-region fact is a JSON object whose keys
+# are exactly the region codes and whose values are the region's VPC, subnet,
+# security group and the address its workers join; the key pair, the image of
+# the bootstrap nodes and the prefix of resource names are plain strings.
+run "day2_facts_two_regions" {
+  command = plan
+
+  variables {
+    regions = [
+      { code = "region-a", cloud_region = "region-1", availability_zone = "region-1a", role = "primary", control_plane_size = "", worker_size = "", worker_count = 1 },
+      { code = "region-b", cloud_region = "region-1", availability_zone = "region-1a", role = "secondary", control_plane_size = "", worker_size = "", worker_count = 1 },
+    ]
+  }
+
+  assert {
+    condition     = jsondecode(output.day2_facts.network_ids_json) == { "region-a" = "vpc-mock-1", "region-b" = "vpc-mock-1" } && jsondecode(output.day2_facts.subnet_ids_json) == { "region-a" = "subnet-mock-1", "region-b" = "subnet-mock-1" } && jsondecode(output.day2_facts.security_group_ids_json) == { "region-a" = "sg-mock-1", "region-b" = "sg-mock-1" }
+    error_message = "CLD-173: the network, subnet and security group facts must map each region code to that region's VPC, subnet and security group."
+  }
+  assert {
+    condition     = jsondecode(output.day2_facts.k3s_server_url) == { "region-a" = "https://10.20.1.10:6443", "region-b" = "https://10.20.1.10:6443" }
+    error_message = "CLD-173: k3s_server_url must map each region code to the private address of its first control plane, port 6443."
+  }
+  assert {
+    condition     = output.day2_facts.keypair_name == "catalyst-t99-omani-works-deadbeef-key" && output.day2_facts.image_ref == "00000000-0000-4000-8000-000000000001" && output.day2_facts.name_prefix == "catalyst-t99-omani-works-deadbeef"
+    error_message = "CLD-173: keypair_name, image_ref and name_prefix must be the key pair, the image and the name prefix of the bootstrap nodes."
+  }
+}
