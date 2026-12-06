@@ -7,6 +7,7 @@
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
 //	ownci match   tells whether a path matches a filter pattern of GitHub (for the self-test)
+//	ownci hand    the jobs that run only on a start by hand, and whether a change requires one
 //
 // It uses only the standard library; it reads YAML through yq (yq -o=json).
 package main
@@ -19,7 +20,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|status|gate|supersede|match|hand [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -42,6 +43,8 @@ func main() {
 		err = runSupersede(os.Args[2:])
 	case "match":
 		err = runMatch(os.Args[2:])
+	case "hand":
+		err = runHand(os.Args[2:])
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
