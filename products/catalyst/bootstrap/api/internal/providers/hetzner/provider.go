@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"regexp"
 	"time"
 
@@ -46,7 +47,14 @@ const Name = "hetzner"
 // init-time registration does not pay the cost of building a fully
 // configured Provisioner that may never be used (e.g. when the catalyst-
 // api Pod only handles GETs against persisted records).
-type Provider struct{}
+type Provider struct {
+	// api is the base address of the Hetzner Cloud API that the server
+	// list reads (inventory.go); "" is defaultAPI. client is the HTTP
+	// client of those reads; nil is defaultClient. Tests set both to a
+	// fake server.
+	api    string
+	client *http.Client
+}
 
 // New returns a ready-to-use Hetzner adapter. Cheap; no I/O.
 func New() *Provider { return &Provider{} }
@@ -287,13 +295,6 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	}
 
 	return out, nil
-}
-
-// ListServers cannot list the Hetzner-side server inventory yet: it
-// returns providers.ErrNotSupported, which a caller treats as
-// "unknown", never as "empty".
-func (p *Provider) ListServers(ctx context.Context, deploymentID, sovereignFQDN string, creds providers.ProviderCreds) ([]providers.ServerInfo, error) {
-	return nil, providers.ErrNotSupported
 }
 
 // ValidateCreds confirms the Hetzner Cloud API token by issuing a
