@@ -535,12 +535,13 @@ func (rm *ReadModel) subjectDetail(cluster, namespace, kind, name string) (subje
 	return sc.subjectRow(j), findings, decided, nil
 }
 
-// decisionOf is the decision a finding row of the check names: the active
-// one, else a pending one, else the latest by name.
+// decisionOf is the waiver a finding row of the check names: the active
+// one, else a pending one, else the latest by name. A remediation request
+// changes no result, so a row never names it.
 func decisionOf(refs []DecisionRef, check string) (name, state string) {
 	best := -1
 	for _, d := range refs {
-		if r := map[string]int{"active": 2, "pending": 1}[d.State]; d.Check == check && r >= best {
+		if r := map[string]int{"active": 2, "pending": 1}[d.State]; d.Check == check && !d.Remediation && r >= best {
 			name, state, best = d.Name, d.State, r
 		}
 	}

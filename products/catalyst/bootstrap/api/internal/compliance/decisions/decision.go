@@ -1,8 +1,10 @@
 // Package decisions is the ComplianceDecision kind of the compliance plane
-// (CMP-081): a waiver of one check for one target, written to Git by the
-// routes of this package and read back from the informer cache. Its state is
-// derived, never stored (State); Source gives the read model the waived
-// results, and Expiry changes them by push at the end of a waiver.
+// (CMP-081): a waiver of one check for one target, or a request to remediate
+// one (CMP-085), written to Git by the routes of this package and read back
+// from the informer cache. Its state is derived, never stored (State,
+// RemediationState); Source gives the read model the waived results, and
+// Expiry changes them by push at the end of a waiver and sends a frame when a
+// remediation request falls due.
 package decisions
 
 import (
@@ -24,8 +26,15 @@ const (
 	// platform/kyverno-policies/chart/crds/compliancedecision.yaml.
 	APIVersion = "compliance.openova.io/v1alpha1"
 	Kind       = "ComplianceDecision"
-	// Waive is the one decision of this package (CMP-085 adds remediate).
+	// Waive is a waiver: the check of the target counts as waived while it
+	// is active.
 	Waive = "waive"
+	// Remediate is a request to fix the finding of the target by dueAt. It
+	// changes no result, needs no approval and is never active.
+	Remediate = "remediate"
+	// RemediationReason is the reason code of every remediation request: the
+	// codes of the model's waivers block are reasons to waive.
+	RemediationReason = "remediation"
 	// NamePrefix starts every decision name: "cd-" and the lower-cased
 	// change identifier of the commit that created it.
 	NamePrefix = "cd-"
@@ -33,13 +42,20 @@ const (
 	Dir = "decisions/"
 )
 
-// The states of a decision (State).
+// The states of a waiver (State).
 const (
 	StateRevoked  = "revoked"
 	StateRejected = "rejected"
 	StatePending  = "pending"
 	StateExpired  = "expired"
 	StateActive   = "active"
+)
+
+// The states of a remediation request (RemediationState).
+const (
+	StateOpen     = "open"
+	StateOverdue  = "overdue"
+	StateResolved = "resolved"
 )
 
 // The verdicts of an approval.
@@ -77,7 +93,8 @@ type Approval struct {
 	Note    string    `json:"note,omitempty"`
 }
 
-// Revocation ends a decision.
+// Revocation ends a decision. Of a remediation request it is the resolution
+// by a person, and its note is the stated reason.
 type Revocation struct {
 	By   Identity  `json:"by"`
 	At   time.Time `json:"at"`
@@ -92,7 +109,8 @@ type Spec struct {
 	Reason       Reason      `json:"reason"`
 	RequestedBy  Identity    `json:"requestedBy"`
 	RequestedAt  time.Time   `json:"requestedAt"`
-	ExpiresAt    *time.Time  `json:"expiresAt,omitempty"`
+	ExpiresAt    *time.Time  `json:"expiresAt,omitempty"` // a waiver's end; a remediation request has none
+	DueAt        *time.Time  `json:"dueAt,omitempty"`     // a remediation request's due instant, UTC; a waiver has none
 	Approvals    []Approval  `json:"approvals"`
 	Revoked      *Revocation `json:"revoked,omitempty"`
 }
@@ -214,8 +232,14 @@ func approvals(s Spec) int {
 //	pending   a waiver with fewer approvals than the policy requires
 //	active    a waiver, approved and in time
 //
-// A decision of another kind has no state of this package: "".
+// A remediation request has the state of RemediationState with its finding
+// not measured gone: a caller that holds the measurement of a region calls
+// RemediationState. A decision of another kind has no state of this
+// package: "".
 func State(s Spec, p Policy, now time.Time) string {
+	if s.Decision == Remediate {
+		return RemediationState(s, now, false)
+	}
 	switch {
 	case s.Revoked != nil:
 		return StateRevoked
@@ -235,6 +259,78 @@ func State(s Spec, p Policy, now time.Time) string {
 		return StatePending
 	}
 	return StateActive
+}
+
+// RemediationState is the state of a remediation request at now, the first
+// row that holds. It is the one table of a request:
+//
+//	resolved  spec.revoked is present: a person resolved it, with the reason
+//	          in its note. Final: a finding that returns needs a new request.
+//	resolved  gone: the region the state is read from measured the finding
+//	          gone (Gone). Not final: when the finding returns, the same
+//	          request is open again, or overdue.
+//	overdue   now is at or after dueAt (or the request has none)
+//	open      otherwise
+//
+// now is the clock of the API server, never the browser's, and dueAt an
+// instant in UTC: the API writes it in UTC to the second, and a request is
+// overdue from that second on, wherever its reader is. Overdue is derived
+// here, on every read; Expiry only sends a frame at dueAt (NextChange).
+func RemediationState(s Spec, now time.Time, gone bool) string {
+	switch {
+	case s.Revoked != nil, gone:
+		return StateResolved
+	case s.DueAt == nil || !now.Before(*s.DueAt):
+		return StateOverdue
+	}
+	return StateOpen
+}
+
+// Gone reports whether a region measured the finding of the remediation
+// request s gone. The measurement is the read model of that region: its
+// findings are delivered (compliance.ReadModel.Region), and either every
+// subject inside the target has the effective result pass or na for the
+// check (compliance.ReadModel.Subjects), or no subject inside the target is
+// left (the workload was deleted, so its reports were). A check a subject has
+// no result for (not measured), a waived one (the waiver hides what the
+// engine reports) and an exempt one keep the request: nothing measured is
+// not gone.
+func Gone(delivered bool, views []compliance.SubjectView, s Spec) bool {
+	if !delivered {
+		return false
+	}
+	for _, v := range views {
+		if !s.Covers(v.Subject.Key, s.Target.Check) {
+			continue
+		}
+		if r := resultOf(v, s.Target.Check); r != compliance.Pass && r != compliance.NA {
+			return false
+		}
+	}
+	return true
+}
+
+// Failing reports whether a subject inside the target of s fails or warns on
+// its check in the views of a region: a remediation request is made of a
+// finding that is there.
+func Failing(views []compliance.SubjectView, s Spec) bool {
+	for _, v := range views {
+		if r := resultOf(v, s.Target.Check); s.Covers(v.Subject.Key, s.Target.Check) && (r == compliance.Fail || r == compliance.Warn) {
+			return true
+		}
+	}
+	return false
+}
+
+// resultOf is the effective result of the check on the subject of v, ""
+// when it has none.
+func resultOf(v compliance.SubjectView, check string) compliance.Result {
+	for _, r := range v.Results {
+		if r.Check == check {
+			return r.Result
+		}
+	}
+	return ""
 }
 
 // Final reports whether no request changes the state any more.
@@ -267,18 +363,23 @@ func (s Spec) sameSubjects(o Spec) bool {
 	return a.Check == b.Check && a.Namespace == b.Namespace && strings.EqualFold(a.Kind, b.Kind) && a.Name == b.Name
 }
 
-// Admit applies the four rules of the admission policy
+// sameInstant reports whether two optional instants are both absent or equal.
+func sameInstant(a, b *time.Time) bool {
+	return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
+}
+
+// Admit applies the six rules of the admission policy
 // catalyst-compliance-decision (templates/decision-admission.yaml of the
 // policy chart) to a write of next over old (nil for a create).
 func Admit(old *Spec, next Spec) error {
 	if old != nil {
 		same := old.Decision == next.Decision && old.Organization == next.Organization && old.Target == next.Target &&
 			old.Reason == next.Reason && old.RequestedBy == next.RequestedBy && old.RequestedAt.Equal(next.RequestedAt) &&
-			(old.ExpiresAt == nil) == (next.ExpiresAt == nil) && (old.ExpiresAt == nil || old.ExpiresAt.Equal(*next.ExpiresAt)) &&
+			sameInstant(old.ExpiresAt, next.ExpiresAt) && sameInstant(old.DueAt, next.DueAt) &&
 			(old.Revoked == nil || (next.Revoked != nil && old.Revoked.By == next.Revoked.By &&
 				old.Revoked.At.Equal(next.Revoked.At) && old.Revoked.Note == next.Revoked.Note))
 		if !same {
-			return fmt.Errorf("immutable: decision, organization, target, reason, requestedBy, requestedAt and expiresAt never change, nor does a revocation once present")
+			return fmt.Errorf("immutable: decision, organization, target, reason, requestedBy, requestedAt, expiresAt and dueAt never change, nor does a revocation once present")
 		}
 		if len(next.Approvals) < len(old.Approvals) {
 			return fmt.Errorf("append-only: the old approvals must be a prefix of the new ones")
@@ -298,19 +399,84 @@ func Admit(old *Spec, next Spec) error {
 	if next.Decision == Waive && (next.ExpiresAt == nil || !next.ExpiresAt.After(next.RequestedAt)) {
 		return fmt.Errorf("expiry: a waiver needs expiresAt later than requestedAt")
 	}
+	if next.Decision == Remediate && (next.DueAt == nil || !next.DueAt.After(next.RequestedAt)) {
+		return fmt.Errorf("due: a remediation request needs dueAt later than requestedAt")
+	}
+	if next.Decision == Remediate && (next.ExpiresAt != nil || len(next.Approvals) > 0) || next.Decision != Remediate && next.DueAt != nil {
+		return fmt.Errorf("remediation: a remediation request has no expiresAt and no approval, and only a remediation request has dueAt")
+	}
 	return nil
+}
+
+// Measure is what the read model measured in each region: whether the
+// findings of the region are delivered, and the view of each of its subjects
+// with the effective result of each check. *compliance.ReadModel is one.
+type Measure interface {
+	Region(cluster string) compliance.RegionAnswer
+	Subjects(cluster string) []compliance.SubjectView
+}
+
+// measured is the measurement of one region a remediation request's state
+// is read with: delivered and the views (Gone).
+type measured struct {
+	delivered bool
+	views     []compliance.SubjectView
+}
+
+// measureOf reads the measurement of the cluster from m; nothing is
+// delivered without one.
+func measureOf(m Measure, cluster string) measured {
+	if m == nil {
+		return measured{}
+	}
+	if m.Region(cluster).State != compliance.RegionDelivered {
+		return measured{}
+	}
+	return measured{delivered: true, views: m.Subjects(cluster)}
+}
+
+// stateIn is the state of d at now in a region; measure gives that region's
+// measurement, read once and only for a remediation request.
+func stateIn(d Decision, p Policy, now time.Time, measure func() measured) string {
+	if d.Spec.Decision != Remediate {
+		return State(d.Spec, p, now)
+	}
+	m := measure()
+	return RemediationState(d.Spec, now, Gone(m.delivered, m.views, d.Spec))
+}
+
+// once returns f's value, calling f the first time only.
+func once(f func() measured) func() measured {
+	var v measured
+	done := false
+	return func() measured {
+		if !done {
+			v, done = f(), true
+		}
+		return v
+	}
 }
 
 // Source reads the decisions and the model of each cluster from the informer
 // store. It is the compliance.Waivers of the read model.
 type Source struct {
-	store compliance.Lister
+	store   compliance.Lister
+	measure Measure // the state of a remediation request on route R5; nil: its finding is never measured gone
 }
 
 var _ compliance.Waivers = (*Source)(nil)
 
 // NewSource returns a Source over store (the informer cache).
 func NewSource(store compliance.Lister) *Source { return &Source{store: store} }
+
+// Into is the one wiring of s and the read model rm, for catalyst-api and
+// its tests alike: s is the source of rm's waivers, and rm the measurement
+// the state of a remediation request is read with on route R5 (About). It
+// returns rm.
+func (s *Source) Into(rm *compliance.ReadModel) *compliance.ReadModel {
+	s.measure = rm
+	return rm.WaiversFrom(s)
+}
 
 // Policy returns the policy of the cluster's model object named default.
 func (s *Source) Policy(cluster string) Policy {
@@ -379,16 +545,25 @@ func (s *Source) Covers(cluster string, now time.Time) compliance.Covers {
 	}
 }
 
-// NextChange is the nearest instant after now at which the state of a
-// waiver of the cluster changes a result with no new object: the expiresAt
-// of a waiver active at now (the end of a pending one changes no result).
-// Zero when there is none.
+// NextChange is the nearest instant after now at which a decision of the
+// cluster changes with no new object: the expiresAt of a waiver active at now
+// (it changes a result; the end of a pending one changes none), and the
+// dueAt of a remediation request open at now (it falls due: Expiry sends a
+// frame, so a reader sees it overdue with no timer of its own). Zero when
+// there is none.
 func (s *Source) NextChange(cluster string, now time.Time) time.Time {
 	p := s.Policy(cluster)
 	var next time.Time
 	for _, d := range s.Decisions(cluster) {
-		if State(d.Spec, p, now) == StateActive && (next.IsZero() || d.Spec.ExpiresAt.Before(next)) {
-			next = *d.Spec.ExpiresAt
+		var at *time.Time
+		switch State(d.Spec, p, now) {
+		case StateActive:
+			at = d.Spec.ExpiresAt
+		case StateOpen:
+			at = d.Spec.DueAt
+		}
+		if at != nil && (next.IsZero() || at.Before(next)) {
+			next = *at
 		}
 	}
 	return next

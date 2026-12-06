@@ -1,8 +1,9 @@
 package decisions
 
 // Routes R8 to R11 of the compliance plane, under compliance.BaseSovereign
-// (Register). R8 reads the informer cache: each decision once, from the first
-// cluster in name order that holds it. R9 to R11 commit the same file to every
+// (Register). R8 reads the informer cache: each waiver once, from the first
+// cluster in name order that holds it, and each remediation request in the
+// cluster of the request (list). R9 to R11 commit the same file to every
 // region (write) and nothing to the cluster; R10 and R11 change the file of
 // the first region with compare-and-swap (change), so two approvers never
 // overwrite each other. The approval that makes a waiver active on an
@@ -62,10 +63,28 @@ func (rt *Routes) Register(r chi.Router) {
 	r.Post(base+"/{name}/revocation", rt.revoke)
 }
 
-// target is the cluster of the request and the subjects of each cluster in
-// the read model (none without one), or false after it answered 503
-// not-wired, as R1 to R5 do when the compliance aggregator is not wired.
-func (rt *Routes) target(w http.ResponseWriter, r *http.Request) (string, func(string) []compliance.Subject, bool) {
+// view is the read model of a request: the subjects of each cluster (none
+// without a model) and what it measured there (nothing delivered without one).
+type view struct{ model *compliance.ReadModel }
+
+func (v view) subjects(cluster string) []compliance.Subject {
+	if v.model == nil {
+		return nil
+	}
+	return v.model.Current(cluster)
+}
+
+func (v view) measure(cluster string) measured {
+	if v.model == nil {
+		return measured{}
+	}
+	return measureOf(v.model, cluster)
+}
+
+// target is the cluster of the request and its read model, or false after
+// it answered 503 not-wired, as R1 to R5 do when the compliance aggregator is
+// not wired.
+func (rt *Routes) target(w http.ResponseWriter, r *http.Request) (string, view, bool) {
 	var t compliance.Target
 	ok := rt.Target != nil
 	if ok {
@@ -73,39 +92,41 @@ func (rt *Routes) target(w http.ResponseWriter, r *http.Request) (string, func(s
 	}
 	if !ok {
 		refuse(w, http.StatusServiceUnavailable, "not-wired", "the compliance aggregator is not wired", nil)
-		return "", nil, false
+		return "", view{}, false
 	}
-	return t.Cluster, func(cluster string) []compliance.Subject {
-		if t.Model == nil {
-			return nil
-		}
-		return t.Model.Current(cluster)
-	}, true
+	return t.Cluster, view{model: t.Model}, true
 }
 
-// usable reports whether p gives the state of a waiver, or answers 503:
-// without a loaded model, or without its waivers block, State reads an
-// approved waiver as pending.
-func usable(w http.ResponseWriter, p Policy) bool {
+// unusable is the 503 of a policy that does not give the state of a waiver,
+// nil when it does: without a loaded model, or without its waivers block,
+// State reads an approved waiver as pending.
+func unusable(p Policy) *refusal {
 	switch {
 	case !p.Loaded:
-		refuse(w, http.StatusServiceUnavailable, "model-not-loaded", compliance.ReasonModelNotLoaded, nil)
-		return false
+		return &refusal{status: http.StatusServiceUnavailable, code: "model-not-loaded", msg: compliance.ReasonModelNotLoaded}
 	case !p.Configured:
-		refuse(w, http.StatusServiceUnavailable, "waivers-not-configured", "the model of the cluster has no waivers block", nil)
+		return &refusal{status: http.StatusServiceUnavailable, code: "waivers-not-configured", msg: "the model of the cluster has no waivers block"}
+	}
+	return nil
+}
+
+// usable reports whether p gives the state of a waiver, or answers 503.
+func usable(w http.ResponseWriter, p Policy) bool {
+	if e := unusable(p); e != nil {
+		refuse(w, e.status, e.code, e.msg, nil)
 		return false
 	}
 	return true
 }
 
-// policy is the cluster of the request and its policy, or false after a 503.
+// policy is the cluster of the request and its policy, or false after a 503
+// not-wired.
 func (rt *Routes) policy(w http.ResponseWriter, r *http.Request) (string, Policy, bool) {
 	cluster, _, ok := rt.target(w, r)
 	if !ok {
 		return "", Policy{}, false
 	}
-	p := rt.Source.Policy(cluster)
-	return cluster, p, usable(w, p)
+	return cluster, rt.Source.Policy(cluster), true
 }
 
 func (rt *Routes) now() time.Time { return rt.instant().Truncate(time.Second) }
@@ -153,6 +174,14 @@ func Approver(c *auth.Claims) bool {
 	return tier == "admin" || tier == "owner" || c.HasRealmRole("catalyst-admin") || c.HasRealmRole("catalyst-owner")
 }
 
+// Requester reports whether a session may request a remediation: an
+// Approver, or an Organization admin (tier auth.OrgScopedTier), whom R9 then
+// keeps inside its own Organization (the forbidden-scope rule). No other
+// session may: not a viewer, a developer or an operator of the Sovereign.
+func Requester(c *auth.Claims) bool {
+	return Approver(c) || (c != nil && strings.EqualFold(strings.TrimSpace(c.Tier), auth.OrgScopedTier) && strings.TrimSpace(c.Org) != "")
+}
+
 // session returns the claims of the request, or answers 401.
 func session(w http.ResponseWriter, r *http.Request) (*auth.Claims, bool) {
 	c := auth.ClaimsFromContext(r.Context())
@@ -178,6 +207,7 @@ type row struct {
 	RequestedBy     Identity    `json:"requestedBy"`
 	RequestedAt     time.Time   `json:"requestedAt"`
 	ExpiresAt       *time.Time  `json:"expiresAt"`
+	DueAt           *time.Time  `json:"dueAt"`
 	Approvals       []Approval  `json:"approvals"`
 	Revoked         *Revocation `json:"revoked"`
 	SubjectsCovered int         `json:"subjectsCovered"`
@@ -185,9 +215,17 @@ type row struct {
 	Cluster         string      `json:"cluster"`
 }
 
-var states = map[string]bool{StatePending: true, StateRejected: true, StateActive: true, StateExpired: true, StateRevoked: true}
+var states = map[string]bool{StatePending: true, StateRejected: true, StateActive: true, StateExpired: true, StateRevoked: true,
+	StateOpen: true, StateOverdue: true, StateResolved: true}
 
-// R8 GET /decisions?state=&mine=true&toDecide=true
+// R8 GET /decisions?state=&mine=true&toDecide=true. A waiver is read from
+// the first cluster in name order that holds it, and its state needs the
+// model of that region. A remediation request is read in the cluster of the
+// request, the one R9 measured its finding failing in and route R5 of its
+// workload reads: its state is measured there (Gone) and its row names it,
+// never a region that only sorts first (a secondary is named
+// <deployment id>-<region>, before sovereign-<fqdn>). Its file is taken from
+// that cluster when the cluster holds it.
 func (rt *Routes) list(w http.ResponseWriter, r *http.Request) {
 	c, ok := session(w, r)
 	if !ok {
@@ -196,11 +234,11 @@ func (rt *Routes) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	state := q.Get("state")
 	if state != "" && !states[state] {
-		refuse(w, http.StatusBadRequest, "invalid-parameter", "state is one of pending, rejected, active, expired, revoked", map[string]any{"parameter": "state"})
+		refuse(w, http.StatusBadRequest, "invalid-parameter", "state is one of pending, rejected, active, expired, revoked, open, overdue, resolved", map[string]any{"parameter": "state"})
 		return
 	}
 	mine, toDecide := q.Get("mine") == "true", q.Get("toDecide") == "true"
-	_, subjectsOf, ok := rt.target(w, r)
+	own, v, ok := rt.target(w, r)
 	if !ok {
 		return
 	}
@@ -210,20 +248,33 @@ func (rt *Routes) list(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Strings(clusters)
 	now := rt.now()
+	ownSubjects := v.subjects(own)
+	ownMeasure := once(func() measured { return v.measure(own) })
+	held := map[string]bool{} // the remediation requests the cluster of the request holds
+	if slices.Contains(clusters, own) {
+		for _, d := range rt.Source.Decisions(own) {
+			held[d.Name] = d.Spec.Decision == Remediate
+		}
+	}
 	seen := map[string]bool{}
 	items := []row{}
 	for _, cl := range clusters {
 		p := rt.Source.Policy(cl)
-		subjects := subjectsOf(cl)
+		subjects := v.subjects(cl)
+		measure := once(func() measured { return v.measure(cl) })
 		for _, d := range rt.Source.Decisions(cl) {
-			if seen[d.Name] {
+			if seen[d.Name] || (cl != own && held[d.Name]) {
 				continue
 			}
-			if !usable(w, p) { // the state of d needs the model of its cluster
+			from, in, m := cl, subjects, measure
+			switch {
+			case d.Spec.Decision == Remediate:
+				from, in, m = own, ownSubjects, ownMeasure
+			case !usable(w, p): // the state of a waiver needs the model of its cluster
 				return
 			}
 			seen[d.Name] = true
-			st := State(d.Spec, p, now)
+			st := stateIn(d, p, now, m)
 			switch {
 			case state != "" && st != state:
 				continue
@@ -232,7 +283,7 @@ func (rt *Routes) list(w http.ResponseWriter, r *http.Request) {
 			case toDecide && (st != StatePending || !Approver(c) || sameEmail(d.Spec.RequestedBy.Email, c.Email) || decidedBy(d.Spec, c.Email)):
 				continue
 			}
-			items = append(items, rowOf(d, st, subjects, cl))
+			items = append(items, rowOf(d, st, in, from))
 		}
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
@@ -254,19 +305,23 @@ func rowOf(d Decision, st string, subjects []compliance.Subject, cluster string)
 	}
 	return row{Name: d.Name, Decision: d.Spec.Decision, State: st, Organization: d.Spec.Organization, Target: d.Spec.Target,
 		Reason: d.Spec.Reason, RequestedBy: d.Spec.RequestedBy, RequestedAt: d.Spec.RequestedAt, ExpiresAt: d.Spec.ExpiresAt,
-		Approvals: approvals, Revoked: d.Spec.Revoked, SubjectsCovered: covered, ChangeID: d.ChangeID, Cluster: cluster}
+		DueAt: d.Spec.DueAt, Approvals: approvals, Revoked: d.Spec.Revoked, SubjectsCovered: covered, ChangeID: d.ChangeID, Cluster: cluster}
 }
 
 // About is the compliance.Waivers lookup of route R5: the decisions of the
 // cluster whose target holds k, for any check, in name order, each with its
-// state at now and its DecisionRow.
+// state at now and its DecisionRow. A remediation request's state is read
+// with the measurement Into gave s; it is marked, so that a finding row
+// never names it as its waiver.
 func (s *Source) About(cluster string, k compliance.SubjectKey, all []compliance.Subject, now time.Time) []compliance.DecisionRef {
 	p := s.Policy(cluster)
+	measure := once(func() measured { return measureOf(s.measure, cluster) })
 	var out []compliance.DecisionRef
 	for _, d := range s.Decisions(cluster) {
 		if d.Spec.Covers(k, d.Spec.Target.Check) {
-			st := State(d.Spec, p, now)
-			out = append(out, compliance.DecisionRef{Check: d.Spec.Target.Check, Name: d.Name, State: st, Row: rowOf(d, st, all, cluster)})
+			st := stateIn(d, p, now, measure)
+			out = append(out, compliance.DecisionRef{Check: d.Spec.Target.Check, Name: d.Name, State: st, Row: rowOf(d, st, all, cluster),
+				Remediation: d.Spec.Decision == Remediate})
 		}
 	}
 	return out
@@ -289,6 +344,7 @@ type createRequest struct {
 	Target       Target     `json:"target"`
 	Reason       Reason     `json:"reason"`
 	ExpiresAt    *time.Time `json:"expiresAt"`
+	DueAt        *time.Time `json:"dueAt"`
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -305,7 +361,10 @@ func badParameter(w http.ResponseWriter, parameter, message string) {
 	refuse(w, http.StatusBadRequest, "invalid-parameter", message, map[string]any{"parameter": parameter})
 }
 
-// R9 POST /decisions
+// R9 POST /decisions: a waiver (CMP-081) or a remediation request
+// (CMP-085). Every refusal is a sentence; the rules of a remediation request
+// that its object cannot carry (dueAt later than the server's now, a finding
+// that is there, one open request per subjects) are kept here.
 func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 	c, ok := session(w, r)
 	if !ok {
@@ -315,12 +374,31 @@ func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	if in.Decision != Waive {
-		badParameter(w, "decision", "decision is waive")
+	waive := in.Decision == Waive
+	switch {
+	case !waive && in.Decision != Remediate:
+		badParameter(w, "decision", "decision is waive or remediate")
+		return
+	case waive && in.DueAt != nil:
+		badParameter(w, "dueAt", "only a remediation request has dueAt")
+		return
+	case !waive && in.ExpiresAt != nil:
+		badParameter(w, "expiresAt", "a remediation request has dueAt, never expiresAt")
+		return
+	case !waive && !Requester(c):
+		refuse(w, http.StatusForbidden, "not-requester", "a fix is requested by a sovereign-admin of tier admin or owner, or by an Organization admin inside its own Organization", nil)
 		return
 	}
-	cluster, p, ok := rt.policy(w, r)
+	cluster, v, ok := rt.target(w, r)
 	if !ok {
+		return
+	}
+	p := rt.Source.Policy(cluster)
+	switch {
+	case waive && !usable(w, p):
+		return
+	case !waive && !p.Loaded: // the check must be one of the model
+		refuse(w, http.StatusServiceUnavailable, "model-not-loaded", compliance.ReasonModelNotLoaded, nil)
 		return
 	}
 	now := rt.now()
@@ -334,7 +412,7 @@ func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 	case !known:
 		badParameter(w, "target.check", "no check of the model has the id "+t.Check)
 		return
-	case !rule.Waivable:
+	case waive && !rule.Waivable:
 		refuse(w, http.StatusUnprocessableEntity, "check-not-waivable", "the check "+t.Check+" is not waivable", nil)
 		return
 	case t.Namespace == "" && in.Organization != "":
@@ -344,38 +422,100 @@ func (rt *Routes) create(w http.ResponseWriter, r *http.Request) {
 		badParameter(w, "target.name", "kind and name are given together or not at all")
 		return
 	case auth.ClaimsAreOrgScoped(c) && (in.Organization != c.Org || org != c.Org):
-		refuse(w, http.StatusForbidden, "forbidden-scope", "an Organization user requests a waiver inside its own Organization only", nil)
+		refuse(w, http.StatusForbidden, "forbidden-scope", "an Organization user requests a decision inside its own Organization only", nil)
 		return
-	case !slices.Contains(p.ReasonCodes, in.Reason.Code):
+	case waive && !slices.Contains(p.ReasonCodes, in.Reason.Code):
 		refuse(w, http.StatusUnprocessableEntity, "reason-code-unknown", "the reason code is one of "+strings.Join(p.ReasonCodes, ", "), nil)
+		return
+	case !waive && in.Reason.Code != RemediationReason:
+		refuse(w, http.StatusUnprocessableEntity, "reason-code-unknown", "the reason code of a remediation request is "+RemediationReason, nil)
 		return
 	case utf8.RuneCountInString(in.Reason.Text) < 20 || utf8.RuneCountInString(in.Reason.Text) > 2000:
 		badParameter(w, "reason.text", "the reason has 20 to 2000 characters")
 		return
-	case in.ExpiresAt == nil || !in.ExpiresAt.After(now):
-		badParameter(w, "expiresAt", "expiresAt is later than now")
-		return
-	case in.ExpiresAt.Sub(now) > time.Duration(p.MaxDays)*24*time.Hour:
-		refuse(w, http.StatusUnprocessableEntity, "expiry-too-far", "a waiver ends at most maxDays after its request", map[string]any{"maxDays": p.MaxDays})
-		return
 	}
 	changeID := gitwrite.NewChangeID()
-	expires := in.ExpiresAt.UTC().Truncate(time.Second)
-	d := Decision{Name: NamePrefix + strings.ToLower(changeID), Spec: Spec{Decision: Waive, Organization: org, Target: t,
-		Reason: in.Reason, RequestedBy: identityOf(c), RequestedAt: now, ExpiresAt: &expires, Approvals: []Approval{}}}
-	for _, live := range rt.Source.Decisions(cluster) {
-		if st := State(live.Spec, p, now); (st == StatePending || st == StateActive) && live.Spec.sameSubjects(d.Spec) {
-			refuse(w, http.StatusConflict, "duplicate", "a "+st+" waiver holds the same subjects", map[string]any{"existing": live.Name})
-			return
-		}
+	d := Decision{Name: NamePrefix + strings.ToLower(changeID), Spec: Spec{Decision: in.Decision, Organization: org, Target: t,
+		Reason: in.Reason, RequestedBy: identityOf(c), RequestedAt: now, Approvals: []Approval{}}}
+	if waive && !rt.waiverOf(w, &d, in, p, cluster, now) || !waive && !rt.remediationOf(w, &d, in, v, p, cluster, now) {
+		return
 	}
 	if err := Admit(nil, d.Spec); err != nil {
 		refuse(w, http.StatusUnprocessableEntity, "invalid-decision", err.Error(), nil)
 		return
 	}
-	rt.write(w, r, changeID, "Request waiver "+d.Name, identityOf(c), func(context.Context) (Decision, string, []policyFile, error) {
+	summary := "Request waiver " + d.Name
+	if !waive {
+		summary = "Request remediation " + d.Name
+	}
+	rt.write(w, r, changeID, func(Decision) string { return summary }, identityOf(c), func(context.Context) (Decision, string, []policyFile, error) {
 		return d, gitwrite.AbsentSHA, nil, nil
 	})
+}
+
+// waiverOf completes the waiver d of in with its end, or answers a refusal:
+// expiresAt later than now and at most maxDays after it, no pending or active
+// waiver of the same subjects.
+func (rt *Routes) waiverOf(w http.ResponseWriter, d *Decision, in createRequest, p Policy, cluster string, now time.Time) bool {
+	switch {
+	case in.ExpiresAt == nil || !in.ExpiresAt.After(now):
+		badParameter(w, "expiresAt", "expiresAt is later than now")
+		return false
+	case in.ExpiresAt.Sub(now) > time.Duration(p.MaxDays)*24*time.Hour:
+		refuse(w, http.StatusUnprocessableEntity, "expiry-too-far", "a waiver ends at most maxDays after its request", map[string]any{"maxDays": p.MaxDays})
+		return false
+	}
+	expires := in.ExpiresAt.UTC().Truncate(time.Second)
+	d.Spec.ExpiresAt = &expires
+	for _, live := range rt.Source.Decisions(cluster) {
+		if st := State(live.Spec, p, now); (st == StatePending || st == StateActive) && live.Spec.sameSubjects(d.Spec) {
+			refuse(w, http.StatusConflict, "duplicate", "a "+st+" waiver holds the same subjects", map[string]any{"existing": live.Name})
+			return false
+		}
+	}
+	return true
+}
+
+// remediationOf completes the remediation request d of in with its due
+// instant, or answers a refusal: dueAt given and later than now on the
+// server's clock (UTC, to the second; the browser's clock is never read),
+// the findings of the request's region delivered, a subject inside the
+// target failing or warning on the check there, and no open or overdue
+// request of the same subjects.
+func (rt *Routes) remediationOf(w http.ResponseWriter, d *Decision, in createRequest, v view, p Policy, cluster string, now time.Time) bool {
+	if in.DueAt == nil {
+		badParameter(w, "dueAt", "a remediation request needs dueAt, the day the fix is due")
+		return false
+	}
+	due := in.DueAt.UTC().Truncate(time.Second)
+	if !due.After(now) {
+		badParameter(w, "dueAt", "dueAt is later than now ("+now.Format(time.RFC3339)+" on the server's clock, UTC)")
+		return false
+	}
+	d.Spec.DueAt = &due
+	a := compliance.RegionAnswer{Cluster: cluster, State: compliance.RegionNotKnown, Reason: "the read model is not wired"}
+	if v.model != nil {
+		a = v.model.Region(cluster)
+	}
+	if a.State != compliance.RegionDelivered {
+		refuse(w, http.StatusServiceUnavailable, "region-"+a.State, "the findings of "+cluster+" are "+a.State+": "+a.Reason, map[string]any{"cluster": cluster})
+		return false
+	}
+	m := once(func() measured { return v.measure(cluster) })
+	if !Failing(m().views, d.Spec) {
+		refuse(w, http.StatusUnprocessableEntity, "nothing-to-remediate", "no workload inside the target fails or warns on the check "+d.Spec.Target.Check+" in "+cluster, nil)
+		return false
+	}
+	for _, live := range rt.Source.Decisions(cluster) {
+		if live.Spec.Decision != Remediate || !live.Spec.sameSubjects(d.Spec) {
+			continue
+		}
+		if st := stateIn(live, p, now, m); st == StateOpen || st == StateOverdue {
+			refuse(w, http.StatusConflict, "duplicate", "an "+st+" remediation request holds the same subjects", map[string]any{"existing": live.Name})
+			return false
+		}
+	}
+	return true
 }
 
 // refusal is a 4xx answer that a change step decided.
@@ -396,7 +536,9 @@ type verdictRequest struct {
 
 // open reads the session and the body in of R10 or R11, refuses a note of
 // more than 500 characters and reads the cluster of the request and its
-// policy; false after it answered.
+// policy; false after it answered. The step of a waiver answers 503 when
+// the policy does not give its state (unusable); a remediation request's
+// steps need no waivers block.
 func (rt *Routes) open(w http.ResponseWriter, r *http.Request, in any, note *string) (*auth.Claims, string, Policy, bool) {
 	c, ok := session(w, r)
 	if !ok || !decode(w, r, in) {
@@ -430,7 +572,13 @@ func (rt *Routes) approve(w http.ResponseWriter, r *http.Request) {
 		summary = "Reject waiver "
 	}
 	name := chi.URLParam(r, "name")
-	rt.change(w, r, name, summary+name, me, func(_ context.Context, cur Decision) (Decision, []policyFile, error) {
+	rt.change(w, r, name, func(Decision) string { return summary + name }, me, func(_ context.Context, cur Decision) (Decision, []policyFile, error) {
+		if cur.Spec.Decision == Remediate {
+			return cur, nil, &refusal{status: http.StatusConflict, code: "no-approval", msg: "a remediation request takes no verdict: it is resolved when its finding is measured gone, or by hand with a reason"}
+		}
+		if e := unusable(p); e != nil {
+			return cur, nil, e
+		}
 		now := rt.now()
 		switch st := State(cur.Spec, p, now); {
 		case sameEmail(cur.Spec.RequestedBy.Email, me.Email):
@@ -452,7 +600,8 @@ type revocationRequest struct {
 	Note string `json:"note"`
 }
 
-// R11 POST /decisions/{name}/revocation
+// R11 POST /decisions/{name}/revocation: a waiver's withdrawal or
+// revocation, or a remediation request's resolution by hand (resolve).
 func (rt *Routes) revoke(w http.ResponseWriter, r *http.Request) {
 	var in revocationRequest
 	c, _, p, ok := rt.open(w, r, &in, &in.Note)
@@ -461,7 +610,19 @@ func (rt *Routes) revoke(w http.ResponseWriter, r *http.Request) {
 	}
 	me := identityOf(c)
 	name := chi.URLParam(r, "name")
-	rt.change(w, r, name, "Revoke waiver "+name, me, func(ctx context.Context, cur Decision) (Decision, []policyFile, error) {
+	summary := func(d Decision) string {
+		if d.Spec.Decision == Remediate {
+			return "Resolve remediation request " + name
+		}
+		return "Revoke waiver " + name
+	}
+	rt.change(w, r, name, summary, me, func(ctx context.Context, cur Decision) (Decision, []policyFile, error) {
+		if cur.Spec.Decision == Remediate {
+			return resolve(c, me, cur, in.Note, rt.now())
+		}
+		if e := unusable(p); e != nil {
+			return cur, nil, e
+		}
 		now := rt.now()
 		st := State(cur.Spec, p, now)
 		requester := sameEmail(cur.Spec.RequestedBy.Email, me.Email)
@@ -478,10 +639,32 @@ func (rt *Routes) revoke(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// resolve is the step of R11 on a remediation request: a person resolves it
+// by hand with a stated reason, recorded as spec.revoked (who, when, note).
+// The requester or a sovereign-admin of tier admin or owner may; the note
+// has 20 to 500 characters; a request resolved by hand is final, and a
+// finding that returns needs a new request. A request is never an engine
+// exception, so the commit holds its file only.
+func resolve(c *auth.Claims, me Identity, cur Decision, note string, now time.Time) (Decision, []policyFile, error) {
+	switch {
+	case cur.Spec.Revoked != nil:
+		return cur, nil, &refusal{status: http.StatusConflict, code: "already-final", msg: "the remediation request is resolved by hand already",
+			extra: map[string]any{"state": StateResolved}}
+	case !Approver(c) && !sameEmail(cur.Spec.RequestedBy.Email, me.Email):
+		return cur, nil, &refusal{status: http.StatusForbidden, code: "not-resolver", msg: "a remediation request is resolved by hand by its requester or by a sovereign-admin of tier admin or owner"}
+	case utf8.RuneCountInString(strings.TrimSpace(note)) < 20:
+		return cur, nil, &refusal{status: http.StatusBadRequest, code: "invalid-parameter", msg: "the reason a remediation request is resolved by hand has 20 to 500 characters",
+			extra: map[string]any{"parameter": "note"}}
+	}
+	next := cur
+	next.Spec.Revoked = &Revocation{By: me, At: now, Note: note}
+	return next, nil, nil
+}
+
 // change reads the decision file from the first region, applies step, checks
-// the four admission rules and writes the result, and the files step adds,
+// the six admission rules and writes the result, and the files step adds,
 // with compare-and-swap.
-func (rt *Routes) change(w http.ResponseWriter, r *http.Request, name, summary string, author Identity, step func(context.Context, Decision) (Decision, []policyFile, error)) {
+func (rt *Routes) change(w http.ResponseWriter, r *http.Request, name string, summary func(Decision) string, author Identity, step func(context.Context, Decision) (Decision, []policyFile, error)) {
 	if !nameRE.MatchString(name) {
 		refuse(w, http.StatusNotFound, "decision-not-found", "no decision has the name "+name, nil)
 		return
@@ -564,7 +747,8 @@ func (rt *Routes) read(ctx context.Context, name string) (Decision, string, erro
 // files the build adds, to every region; on a conflict it aligns again,
 // builds again and commits once more. A commit that adds an engine
 // exception moves the sweep's timer to the end of the waiver (expiry.go).
-func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID, summary string, author Identity, build func(context.Context) (Decision, string, []policyFile, error)) {
+// summary names the commit after the decision built.
+func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID string, summary func(Decision) string, author Identity, build func(context.Context) (Decision, string, []policyFile, error)) {
 	if rt.Git == nil || rt.FQDN == "" {
 		refuse(w, http.StatusServiceUnavailable, "git-unavailable", "the commit library is not configured", nil)
 		return
@@ -591,7 +775,7 @@ func (rt *Routes) write(w http.ResponseWriter, r *http.Request, changeID, summar
 			break
 		}
 		res, err = rt.commit(ctx, files, gitwrite.Change{
-			Summary: summary, ChangeID: changeID, Via: gitwrite.ViaAPI,
+			Summary: summary(d), ChangeID: changeID, Via: gitwrite.ViaAPI,
 			Author: gitwrite.Identity{Name: author.Name, Email: author.Email}, Trailers: map[string]string{"Decision": d.Name}})
 		if !gitwrite.IsConflict(err) {
 			break

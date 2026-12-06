@@ -11,18 +11,24 @@
  * waiver holds it, which the row names (read from the workload's own region
  * by R5) and opens in Decisions, or the compliance model makes the check not
  * waivable.
+ *
+ * A failing or warning row also offers "Request fix" (CMP-085), a
+ * remediation request with the day the fix is due, unless an open or
+ * overdue request holds the check, which the row names with its due day and
+ * opens in Decisions.
  */
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { colsOf } from './state'
-import { errorSentence, useChecks, useSubject, type CheckRow, type FindingRow } from './api'
+import { errorSentence, useChecks, useSubject, type CheckRow, type DecisionRow, type FindingRow } from './api'
 import type { Hub } from './PostureLayout'
-import { policyFor, useWaiverModel, waiverText, type PolicyAnswer } from './decisions'
+import { fixOf, fixText, policyFor, useWaiverModel, waiverText, type PolicyAnswer } from './decisions'
 import { DataTable } from './kit/DataTable'
 import { Drawer } from './kit/Drawer'
 import { Tile, Tiles } from './kit/Tile'
 import type { Column } from './kit/table'
 import { RequestWaiverDialog, WaiverAction, type WaiverTarget } from './RequestWaiverDialog'
+import { FixAction, RequestFixDialog, type FixTarget } from './RequestFixDialog'
 
 const owner = (side: string) => (side === 'sovereign' ? 'sovereign-admin' : 'Organization')
 
@@ -32,6 +38,7 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
   const checks = useChecks(sov, scope, region)
   const model = useWaiverModel(sov)
   const [asking, setAsking] = useState<WaiverTarget | null>(null)
+  const [fixing, setFixing] = useState<FixTarget | null>(null)
   const byId = new Map((checks.data ?? []).map((c) => [c.id, c]))
   const d = detail.data
   if (detail.error) return <p data-testid="posture-workload-error" className="text-sm text-[var(--color-text-dim)]">{errorSentence(detail.error)}</p>
@@ -44,6 +51,9 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
     policy: policyFor(model),
     onAsk: (f) => setAsking({ check: f.check, title: byId.get(f.check)?.title ?? '', subject: sub.subject, organization: sub.organization }),
     onOpen: (name) => go({ view: '', tile: '', check: '', sort: '', group: '', cols: '', open: name }, 'decisions'),
+    decisions: d.decisions ?? [],
+    onFix: (f) =>
+      setFixing({ check: f.check, title: byId.get(f.check)?.title ?? '', found: f.message, fix: f.remediation, subject: sub.subject, organization: sub.organization }),
   }
   return (
     <div data-testid="posture-workload" data-wl={s.wl}>
@@ -75,15 +85,22 @@ export function WorkloadPanel({ hub }: { hub: Hub }) {
         </Drawer>
       ) : null}
       {asking ? <RequestWaiverDialog sov={sov} target={asking} onClose={() => setAsking(null)} /> : null}
+      {fixing ? <RequestFixDialog sov={sov} target={fixing} onClose={() => setFixing(null)} /> : null}
     </div>
   )
 }
 
-/** The waiver cell of the rows: the model that judges a request, the dialog a failing row opens, the decision a held row opens. */
+/**
+ * The waiver and fix cells of the rows: the model that judges a waiver, the
+ * dialogs a failing row opens, the decisions R5 lists for the workload, the
+ * decision a held row opens.
+ */
 interface WaiverCell {
   policy: PolicyAnswer | undefined
   onAsk: (f: FindingRow) => void
   onOpen: (name: string) => void
+  decisions: DecisionRow[]
+  onFix: (f: FindingRow) => void
 }
 
 function checkColumns(byId: Map<string, CheckRow>, w: WaiverCell): Column<FindingRow>[] {
@@ -98,6 +115,12 @@ function checkColumns(byId: Map<string, CheckRow>, w: WaiverCell): Column<Findin
     { id: 'source', label: 'Source', value: (f) => byId.get(f.check)?.source ?? null },
     { id: 'owner', label: 'Who fixes', value: (f) => owner(f.ownerSide) },
     { id: 'waiver', label: 'Waiver', value: (f) => waiverText(f, w.policy), render: (f) => <WaiverAction f={f} policy={w.policy} onAsk={() => w.onAsk(f)} onOpen={w.onOpen} /> },
+    {
+      id: 'request',
+      label: 'Fix request',
+      value: (f) => fixText(f, fixOf(w.decisions, f.check)),
+      render: (f) => <FixAction f={f} held={fixOf(w.decisions, f.check)} onAsk={() => w.onFix(f)} onOpen={w.onOpen} />,
+    },
   ]
 }
 

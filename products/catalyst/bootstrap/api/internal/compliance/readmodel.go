@@ -121,10 +121,13 @@ type Waivers interface {
 }
 
 // DecisionRef is a decision whose target holds a subject: its check, name and
-// state, and its row of route R8.
+// state, and its row of route R8. Remediation marks a remediation request
+// (CMP-085): it is listed with the subject's decisions, and a finding row
+// never names it as its waiver.
 type DecisionRef struct {
 	Check, Name, State string
 	Row                any
+	Remediation        bool
 }
 
 // WaiversFrom makes w the source of the waivers of every cluster, and

@@ -476,7 +476,7 @@ func NewComplianceHandler(
 		lister = k8sCache
 	}
 	resolver := compliance.NewCacheResolver(lister)
-	model := compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister).WaiversFrom(decisions.NewSource(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports)
+	model := decisions.NewSource(lister).Into(compliance.NewReadModel(log.Warn, resolver, adapters.PolicyReport{}, adapters.Evaluator{}, adapters.Vulnerability{Store: lister}, adapters.ConfigAudit{}, adapters.ExposedSecret{Store: lister}, adapters.RBAC{}).ReadModelsFrom(lister)).BenchmarksFrom(adapters.Benchmark{Store: lister}.NativeReports) // the decisions also measure a remediation request on route R5 (CMP-085)
 	resolver.ModelsFrom(model.Model) // rule E and the deadlines of rule V read each cluster's model (CMP-091)
 	c := &ComplianceHandler{
 		cfg:              cfg,
