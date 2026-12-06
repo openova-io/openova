@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T13:30:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-06T13:45:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9467](https://github.com/openova-io/openova/issues/9467) | CTL-132 Ten-minute safety interval | Other |
 | [#9468](https://github.com/openova-io/openova/issues/9468) | CTL-162 Batch A: Application intent from Git | Other |
 | [#9472](https://github.com/openova-io/openova/issues/9472) | SEC-233 Roll-out: platform/gitea | Other |
 | [#9477](https://github.com/openova-io/openova/issues/9477) | CMP-121 Framework mappings, native benchmarks and per-framework scores | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9838](https://github.com/openova-io/openova/issues/9838) | CMP-123 Frameworks screen | Other |
 | [#9840](https://github.com/openova-io/openova/issues/9840) | CLD-183 Second provider: dedicated seal volume on control-plane nodes | Other |
 | [#9847](https://github.com/openova-io/openova/issues/9847) | CMP-170 Efficiency measure | Other |
+| [#9854](https://github.com/openova-io/openova/issues/9854) | SOV-410 ownership-pivot, part 1: own key, encrypted state push, plan gate | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T13:45 | [#9853](https://github.com/openova-io/openova/pull/9853) | #7087 | docs(ledger): plan update |
+| 2026-12-06T13:30 | [#9852](https://github.com/openova-io/openova/pull/9852) | #7087 | docs(ledger): plan update |
 | 2026-12-06T13:07 | [#9849](https://github.com/openova-io/openova/pull/9849) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:44 | [#9846](https://github.com/openova-io/openova/pull/9846) | #7087 | docs(ledger): plan update |
 | 2026-12-06T12:40 | [#9845](https://github.com/openova-io/openova/pull/9845) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-06T05:15 | [#9809](https://github.com/openova-io/openova/pull/9809) | #7087 | docs(ledger): plan update |
 | 2026-12-06T04:51 | [#9807](https://github.com/openova-io/openova/pull/9807) | #7087 | docs(ledger): plan update |
 | 2026-12-06T05:37 | [#9806](https://github.com/openova-io/openova/pull/9806) | #9803 | feat(providers): command provider-identity mints, rotates, r |
-| 2026-12-06T04:31 | [#9802](https://github.com/openova-io/openova/pull/9802) | #7087 | docs(ledger): plan update |
-| 2026-12-06T06:22 | [#9801](https://github.com/openova-io/openova/pull/9801) | #9794 | fix(providers): the Hetzner adapter lists the servers of a d |
 
 ---
 
