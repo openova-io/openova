@@ -29,6 +29,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
@@ -263,4 +264,10 @@ func refContains(list []string, v string) bool {
 		}
 	}
 	return false
+}
+
+// EnvironmentGVR — the cluster-scoped Environment CRD shipped at
+// products/catalyst/chart/crds/environment.yaml.
+func EnvironmentGVR() schema.GroupVersionResource {
+	return schema.GroupVersionResource{Group: "catalyst.openova.io", Version: "v1", Resource: "environments"}
 }

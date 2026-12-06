@@ -1722,6 +1722,13 @@ const consolePostureClustersRoute = createRoute({
   path: '/posture/clusters',
   component: () => <PostureLayout tab="clusters" />,
 })
+// CMP-072 — Policies (S11): the mode of every policy in every region, from
+// each region's engine, and the switch, one commit to every region.
+const consolePosturePoliciesRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/policies',
+  component: () => <PostureLayout tab="policies" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2407,6 +2414,7 @@ const routeTree = rootRoute.addChildren([
     consolePostureRuntimeRoute,
     consolePostureDecisionsRoute,
     consolePostureClustersRoute,
+    consolePosturePoliciesRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains

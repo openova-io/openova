@@ -254,8 +254,8 @@ PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
 PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2
 PUT /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationUpdate-fm 2
+PUT /api/v1/sovereigns/{id}/compliance/policies/{name}/mode compliance.(*Modes).put-fm 2
 PUT /api/v1/sovereigns/{id}/console-ui/sidebar-overrides handler.(*Handler).HandleConsoleUISidebarOverridesPut-fm 2
-PUT /api/v1/sovereigns/{id}/environments/{env}/policy handler.(*Handler).HandleEnvironmentPolicyMode-fm 2
 PUT /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name} handler.(*Handler).HandleK8sResourcePut-fm 2
 PUT /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/scale handler.(*Handler).HandleK8sResourceScale-fm 2
 PUT /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsUpdate-fm 2

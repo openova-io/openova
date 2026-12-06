@@ -2,6 +2,7 @@ package main
 
 import (
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/topologyread"
 )
@@ -101,6 +103,10 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// `policy-rollup` for replayable history.
 	rg.Get("/api/v1/sovereigns/{id}/compliance/scorecard", h.HandleComplianceScorecard)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/policies", h.HandleCompliancePolicies)
+	// R6 gives each policy's mode in every region, and route R7 switches it by
+	// one commit to every region (CMP-072).
+	modes := newPolicyModes(d.log, h, os.Getenv)
+	modes.Register(rg)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/policies/{name}", h.HandleCompliancePolicyByName)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/violations", h.HandleComplianceViolations)
 	// #4085 — per-resource compliance findings for the resource
@@ -127,13 +133,6 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/networking/clustermesh", h.HandleNetworkingClusterMesh)
 	rg.Get("/api/v1/sovereigns/{id}/networking/netbird", h.HandleNetworkingNetBird)
 	rg.Get("/api/v1/sovereigns/{id}/networking/hubble", h.HandleNetworkingHubble)
-	// EPIC-1 #1096 slice X — EnvironmentPolicy mode toggle backend
-	// for the slice U PolicyModeToggle widget. Writes
-	// EnvironmentPolicy.spec.compliance.modes; the EnvironmentPolicy
-	// controller (separately reconciled) flips Kyverno's per-namespace
-	// validationFailureAction. Requires tier-admin or higher per
-	// INVIOLABLE-PRINCIPLES #5.
-	rg.Put("/api/v1/sovereigns/{id}/environments/{env}/policy", h.HandleEnvironmentPolicyMode)
 
 	// Marketplace mode toggle (issue #710 wave 3b). The Sovereign
 	// Settings → Marketplace page POSTs here to enable/disable the
@@ -291,6 +290,32 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	rg.Get("/api/v1/sovereigns/{id}/continuum/{name}/settings", h.HandleContinuumSettingsGet)
 	rg.Get("/api/v1/sovereigns/{id}/dr/quorum/status", h.HandleDRQuorumStatus)
 	rg.Get("/api/v1/sovereigns/{id}/dr/replication-status", h.HandleDRReplicationStatus)
+}
+
+// policyModesHost is the part of the handler that newPolicyModes wires.
+type policyModesHost interface {
+	CompliancePosture() compliance.Deps
+	SetPolicyModes(func(*http.Request, []string) map[string]compliance.ModeView)
+}
+
+// newPolicyModes builds route R7 and the mode view of route R6 (CMP-072) over
+// the target of the posture routes, gives R6 that view, and uses the commit
+// library of package intent (intentGitConfig); without it a switch answers
+// 503. Who may switch is who may approve a waiver: decisions.Approver.
+func newPolicyModes(log *slog.Logger, h policyModesHost, getenv func(string) string) *compliance.Modes {
+	m := &compliance.Modes{FQDN: strings.TrimSpace(getenv("SOVEREIGN_FQDN")), Target: h.CompliancePosture().Target, May: decisions.Approver, Log: log}
+	h.SetPolicyModes(m.View)
+	cfg, err := intentGitConfig(getenv)
+	if err == nil {
+		var w *gitwrite.Client
+		if w, err = gitwrite.New(cfg); err == nil {
+			m.Git = w
+		}
+	}
+	if err != nil {
+		log.Warn("compliance modes: the commit library is not configured; a switch answers 503", "err", err)
+	}
+	return m
 }
 
 // newIntentProbe builds the probe route of journey J6 (CTL-130) on the fleet

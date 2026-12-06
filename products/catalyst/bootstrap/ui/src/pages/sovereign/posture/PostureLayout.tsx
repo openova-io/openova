@@ -2,7 +2,8 @@
  * PostureLayout — the posture hub of the sovereign-admin console (CMP-052),
  * routes /posture (Overview), /posture/readiness (Readiness),
  * /posture/security/runtime (Security › Runtime, CMP-101), /posture/decisions
- * (Decisions, CMP-082) and /posture/clusters (Clusters, CMP-150).
+ * (Decisions, CMP-082), /posture/clusters (Clusters, CMP-150) and /posture/policies
+ * (Policies, CMP-072).
  *
  * The grammar every screen shares: a header with the question the screen
  * answers and its oldest input; one filter bar; one tab bar; then the
@@ -22,6 +23,7 @@ import { OverviewTab } from './OverviewTab'
 import { ReadinessTab } from './ReadinessTab'
 import { ClustersTab, PRODUCER_TITLES } from './ClustersTab'
 import { DecisionsTab } from './DecisionsTab'
+import { PoliciesTab } from './PoliciesTab'
 import { RuntimeView } from './security/RuntimeView'
 import { WorkloadPanel } from './WorkloadPanel'
 
@@ -41,6 +43,7 @@ const QUESTIONS = {
   runtime: 'What happened inside containers?',
   decisions: 'What have I asked for, and what waits for me?',
   clusters: 'Is every region equipped and reporting?',
+  policies: 'Which guardrails are on, and what would enforcing one break?',
   workload: 'Why does this workload score what it scores?',
 }
 
@@ -51,6 +54,7 @@ const PATHS: Record<PostureTab, string> = {
   runtime: '/posture/security/runtime',
   decisions: '/posture/decisions',
   clusters: '/posture/clusters',
+  policies: '/posture/policies',
 }
 
 const TABS: Array<[PostureTab, string]> = [
@@ -59,6 +63,7 @@ const TABS: Array<[PostureTab, string]> = [
   ['runtime', 'Security › Runtime'],
   ['decisions', 'Decisions'],
   ['clusters', 'Clusters'],
+  ['policies', 'Policies'],
 ]
 
 /** The keys of one screen, left behind when the tab changes. */
@@ -109,7 +114,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }

@@ -62,7 +62,6 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
@@ -171,6 +170,9 @@ type PolicyView struct {
 	Rules       []string `json:"rules,omitempty"`    // ClusterPolicy spec.rules[].name
 	Title       string   `json:"title,omitempty"`    // human label from policies.kyverno.io/title
 	Category    string   `json:"category,omitempty"` // policies.kyverno.io/category
+
+	// The mode in every region and the requested one (route R6, CMP-072).
+	compliance.ModeView
 }
 
 // policyMeta carries per-policy metadata read by policyMetaFrom from a
@@ -1076,10 +1078,25 @@ func (h *Handler) HandleCompliancePolicies(w http.ResponseWriter, r *http.Reques
 	if views == nil {
 		views = []PolicyView{}
 	}
+	if h.policyModes != nil { // each row's mode view (CMP-072)
+		names := make([]string, 0, len(views))
+		for _, v := range views {
+			names = append(names, v.Name)
+		}
+		byName := h.policyModes(r, names)
+		for i := range views {
+			views[i].ModeView = byName[views[i].Name]
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"items": views,
 		"count": len(views),
 	})
+}
+
+// SetPolicyModes sets what route R6 adds to each row: compliance.Modes.View.
+func (h *Handler) SetPolicyModes(f func(*http.Request, []string) map[string]compliance.ModeView) {
+	h.policyModes = f
 }
 
 // policiesFor returns one PolicyView per known policy of the cluster: every
@@ -1382,6 +1399,7 @@ func (h *Handler) CompliancePosture() compliance.Deps {
 			Model:     c.model,
 			Stream:    c.stream,
 			Modes:     func() map[string]string { return c.policyModes(cluster) },
+			ModesIn:   c.policyModes,
 			Snapshot:  func() any { return c.snapshot(cluster) },
 			Heartbeat: c.cfg.SSEHeartbeatInterval,
 		}
@@ -1453,16 +1471,6 @@ var (
 		Help:      "Total per-policy fail observations per (policy, environment, sovereign).",
 	}, []string{"policy", "environment", "sovereign"})
 
-	// catalyst_compliance_policy_mode — 1 for the active mode, 0
-	// for the inactive one. Lets PromQL `topk(1, by_policy)` pick
-	// the current setting cheaply.
-	metricCompliancePolicyMode = promauto.NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: "catalyst",
-		Subsystem: "compliance",
-		Name:      "policy_mode",
-		Help:      "1 for the active mode, 0 for inactive, per (policy, environment, sovereign, mode).",
-	}, []string{"policy", "environment", "sovereign", "mode"})
-
 	// catalyst_compliance_nats_publish_failures_total — counts every
 	// NATS JetStream KV publish failure from the rollup publisher
 	// (internal/natspub/compliance_rollup_publisher.go). Wave 5.44
@@ -1498,29 +1506,4 @@ func complianceObserve(s Score, sovereignID string) {
 			}
 		}
 	}
-}
-
-// ObservePolicyMode lets the resolver-wiring layer record mode
-// gauges off the EnvironmentPolicy.spec.compliance.modes map. Called
-// by the resolver implementation in main.go on every successful
-// Resolve(). Exposed so tests can verify the mode-gauge contract.
-func ObservePolicyMode(policy, environment, sovereignID, activeMode string) {
-	for _, m := range []string{"permissive", "enforcing"} {
-		v := 0.0
-		if m == activeMode {
-			v = 1
-		}
-		metricCompliancePolicyMode.WithLabelValues(policy, environment, sovereignID, m).Set(v)
-	}
-}
-
-// ── EnvironmentPolicy GVR — read by policy_mode.go ───────────────────────
-
-// EnvironmentPolicyGVR is the GroupVersionResource for the
-// `EnvironmentPolicy.catalyst.openova.io/v1` CRD shipped by
-// products/catalyst/chart/crds/environmentpolicy.yaml.
-var EnvironmentPolicyGVR = schema.GroupVersionResource{
-	Group:    "catalyst.openova.io",
-	Version:  "v1",
-	Resource: "environmentpolicies",
 }

@@ -123,7 +123,6 @@
       "products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/phase1_watch.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/pinstore.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/policy_mode.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go": 1,
@@ -168,7 +167,7 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 88571
+      "products/catalyst/bootstrap/api/internal/handler": 87764
     },
     "handler_methods": {
       "products/catalyst/bootstrap/api/internal/handler": 587

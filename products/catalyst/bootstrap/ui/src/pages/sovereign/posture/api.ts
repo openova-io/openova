@@ -440,3 +440,52 @@ export function useClusters(sov: string) {
     retry: false,
   })
 }
+
+/** One region of a policy on route R6 (CMP-072): every answer read from that region. */
+export interface ModeRegion {
+  region: string
+  /** The mode the region's engine carries: the only source of "in force"; null: modeReason. */
+  mode: 'enforce' | 'audit' | null
+  modeReason?: string
+  state: 'in-force' | 'requested' | 'default' | 'not-known'
+  pendingChangeId?: string
+  /** The region's subjects whose finding fails: refused on their next change under enforce; null: failingReason. */
+  failing: number | null
+  failingReason?: string
+  subjects: SubjectRef[]
+}
+
+/** A policy of route R6 with the mode the values document in Git requests. */
+export interface PolicyRow {
+  name: string
+  title?: string
+  valuesKey: string
+  switchable: boolean
+  requested: 'enforce' | 'audit' | null
+  requestedReason?: string
+  changeId?: string
+  etag?: string
+  regions: ModeRegion[] | null
+}
+
+/** R6: the policies, pushed by the compliance stream (a frame of kind policy when an engine's policy object changes). */
+export function usePolicies(sov: string) {
+  return useRoute(sov, ['policies'], SOVEREIGN, async () => (await getJSON<{ items: PolicyRow[] }>(`${base(sov)}/policies`)).items, true)
+}
+
+/** R7: one commit of the mode to every region, compare-and-swap on the document read (etag). */
+export async function putMode(sov: string, name: string, mode: 'enforce' | 'audit', etag: string): Promise<{ changeId: string; noop: boolean }> {
+  const res = await authedFetch(`${base(sov)}/policies/${encodeURIComponent(name)}/mode`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(etag ? { 'If-Match': `"${etag}"` } : {}) },
+    body: JSON.stringify({ mode }),
+  })
+  const body = (await res.json().catch(() => null)) as { error?: string; detail?: string; changeId?: string; noop?: boolean } | null
+  if (!res.ok) throw new PostureError(res.status, body?.error ?? '', body?.detail ?? '')
+  return { changeId: body?.changeId ?? '', noop: body?.noop === true }
+}
+
+/** The mode a switch sets: the other of what the document requests, or of the first region's engine. */
+export function targetOf(p: PolicyRow): 'enforce' | 'audit' {
+  return (p.requested ?? p.regions?.[0]?.mode) === 'enforce' ? 'audit' : 'enforce'
+}

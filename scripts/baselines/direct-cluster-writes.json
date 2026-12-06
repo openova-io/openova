@@ -111,7 +111,6 @@
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_actions.go": 5,
       "products/catalyst/bootstrap/api/internal/handler/k8s_resource_put_apply.go": 6,
       "products/catalyst/bootstrap/api/internal/handler/org_users.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/policy_mode.go": 2,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/sovereign_anthropic_seed_mothership.go": 1,

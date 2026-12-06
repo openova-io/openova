@@ -887,12 +887,13 @@ checks:
 - id: CMP-G08
   title: A mode change is a commit, reaches every region and shows by push
   owner: CMP
-  state: not-built
+  state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A mode change is a commit, reaches every region and shows by push
+  implementation: tests/acceptance/sovereign/internal/suite/check_policy_mode_git.go
   delivered_by: CMP-072
 - id: CMP-G09
   title: A waiver needs a second person and ends at expiry by push
