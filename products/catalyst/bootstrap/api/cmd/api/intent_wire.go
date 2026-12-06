@@ -1,15 +1,20 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
@@ -173,4 +178,73 @@ func newIntentDeps(f *k8scache.Factory, clusterID string, getenv func(string) st
 		FQDN:      strings.TrimSpace(getenv("SOVEREIGN_FQDN")),
 		SyncWait:  wait,
 	}, nil
+}
+
+// entitlementRedeliver is how long a decision event that is not committed
+// waits before the stream delivers it again; a test of this package lowers it.
+var entitlementRedeliver = 30 * time.Second
+
+// startEntitlementConsumer starts, with CATALYST_NATS_URL set, the consumer
+// that commits every decision the billing engine publishes on
+// intent.EntitlementSubject (runEntitlementConsumer), with the dependencies
+// of the Organization routes as orgIntakeIntent hands them over (until
+// setK8sCache sets them, a decision waits on the stream); its refusals go to
+// bus. Without the URL it logs why, starts nothing and returns false.
+// registerPublicInternal calls it once, when main() builds the router;
+// getenv reads the environment (os.Getenv in production).
+func startEntitlementConsumer(ctx context.Context, log *slog.Logger, getenv func(string) string, bus *audit.Bus) bool {
+	url := strings.TrimSpace(getenv("CATALYST_NATS_URL"))
+	if url == "" {
+		log.Warn("entitlement: CATALYST_NATS_URL is empty; no decision the billing engine publishes is committed")
+		return false
+	}
+	go runEntitlementConsumer(ctx, log, url, orgIntakeIntent.deps, entitlementAudit(bus), entitlementRedeliver)
+	return true
+}
+
+// runEntitlementConsumer runs intent.ConsumeEntitlementDecisions on the bus
+// at url until ctx ends, a decision it does not commit coming again after
+// redeliver, and starts it again after a failure, with the waits of the offer
+// consumer.
+func runEntitlementConsumer(ctx context.Context, log *slog.Logger, url string, deps func(context.Context) (intent.Deps, error), refused intent.EntitlementRefused, redeliver time.Duration) {
+	nc, err := nats.Connect(url, nats.Name(intent.EntitlementDurable), nats.RetryOnFailedConnect(true), nats.MaxReconnects(-1), nats.ReconnectWait(2*time.Second))
+	if err != nil {
+		log.Error("entitlement: the decision consumer cannot connect to the bus", "err", err)
+		return
+	}
+	defer nc.Close()
+	js, err := jetstream.New(nc)
+	if err != nil {
+		log.Error("entitlement: the decision consumer has no JetStream", "err", err)
+		return
+	}
+	log.Info("entitlement: the decision consumer started", "subject", intent.EntitlementSubject, "durable", intent.EntitlementDurable)
+	wait := offerRetryFirst
+	for {
+		err := intent.ConsumeEntitlementDecisions(ctx, js, deps, log, refused, redeliver)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Warn("entitlement: the decision consumer stopped; it starts again", "wait", wait.String(), "err", err)
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		if wait *= 2; wait > offerRetryMax {
+			wait = offerRetryMax
+		}
+	}
+}
+
+// entitlementAudit publishes the refusal of a decision event on the audit
+// bus; with no bus the consumer's log line is the only record.
+func entitlementAudit(bus *audit.Bus) intent.EntitlementRefused {
+	return func(ctx context.Context, id, reason string) {
+		if bus != nil {
+			bus.Publish(ctx, audit.Event{AuditType: "entitlement-decision-refused", Actor: "catalyst-api", Result: "error", Detail: "decision event " + id + ": " + reason})
+		}
+	}
 }

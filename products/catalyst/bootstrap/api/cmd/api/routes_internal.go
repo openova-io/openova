@@ -1,6 +1,11 @@
 package main
 
-import "github.com/go-chi/chi/v5"
+import (
+	"context"
+	"os"
+
+	"github.com/go-chi/chi/v5"
+)
 
 func registerPublicInternal(r chi.Router, d routeDeps) {
 	h := d.h
@@ -74,6 +79,10 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// instant) and clearing it.
 	r.Post("/api/v1/internal/organizations/{id}/overage-stop", h.HandleInternalOverageStopOrganization)
 	r.Post("/api/v1/internal/organizations/{id}/overage-resume", h.HandleInternalOverageResumeOrganization)
+	// The same decisions arrive as events too (CTL-195): registering their
+	// routes starts the consumer for the life of the process, as
+	// registerPublicCommerce starts the offer consumer: main() may not grow.
+	startEntitlementConsumer(context.Background(), d.log, os.Getenv, h.AuditBus())
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,
