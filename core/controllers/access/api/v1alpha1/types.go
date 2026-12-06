@@ -63,6 +63,9 @@ type TargetPolicy struct {
 	Approval    ApprovalPolicy `json:"approval,omitempty"`
 	MaxDuration string         `json:"maxDuration,omitempty"`
 
+	// Read by the request route of the Catalyst API (ACC-121).
+	Requesters TierPolicy `json:"requesters,omitempty"`
+
 	// Read by the broker, which copies them into a session (ACC-107).
 	Recording  RecordingPolicy  `json:"recording,omitempty"`
 	Controls   ControlsPolicy   `json:"controls,omitempty"`
@@ -86,11 +89,29 @@ type BreakGlassPolicy struct {
 	Allowed *bool `json:"allowed,omitempty"`
 }
 
-// ApprovalPolicy says whether a grant needs approvals, and how many.
+// ApprovalPolicy says whether a grant needs approvals, how many, and of whom.
 type ApprovalPolicy struct {
 	Required *bool `json:"required,omitempty"`
 	Count    int32 `json:"count,omitempty"`
+
+	// Read by the approval routes of the Catalyst API (ACC-121).
+	Approvers TierPolicy `json:"approvers,omitempty"`
 }
+
+// TierPolicy names the lowest tier of the five (viewer, developer, operator,
+// admin, owner) that may do something; the definition's default is admin.
+type TierPolicy struct {
+	MinTier string `json:"minTier,omitempty"`
+}
+
+// DefaultMinTier is the tier the definition gives policy.requesters.minTier
+// and policy.approval.approvers.minTier when they are absent.
+const DefaultMinTier = "admin"
+
+// AnnotationApprovalForced on a grant: it needs the target's approvals even
+// when the target requires none. The Catalyst API sets it on a grant it
+// suspends, and on a request after a suspension within 30 days (ACC-121).
+const AnnotationApprovalForced = "access.openova.io/approval-forced"
 
 // AccessTargetStatus is written by the target reconciler.
 type AccessTargetStatus struct {
@@ -114,6 +135,23 @@ func (t *AccessTarget) ApprovalCount() int {
 		return 1
 	}
 	return int(t.Spec.Policy.Approval.Count)
+}
+
+// RequesterMinTier is the lowest tier that may request a grant on the target.
+func (t *AccessTarget) RequesterMinTier() string {
+	if v := t.Spec.Policy.Requesters.MinTier; v != "" {
+		return v
+	}
+	return DefaultMinTier
+}
+
+// ApproverMinTier is the lowest tier that may approve, reject, suspend or
+// resume a grant on the target.
+func (t *AccessTarget) ApproverMinTier() string {
+	if v := t.Spec.Policy.Approval.Approvers.MinTier; v != "" {
+		return v
+	}
+	return DefaultMinTier
 }
 
 // MaxDuration is the longest window a grant on the target may have.
@@ -200,6 +238,20 @@ type AccessGrantStatus struct {
 	Reason             string       `json:"reason,omitempty"`
 	ActivatedAt        *metav1.Time `json:"activatedAt,omitempty"`
 	EndedAt            *metav1.Time `json:"endedAt,omitempty"`
+}
+
+// ApprovalForced reports whether the grant carries AnnotationApprovalForced "true".
+func (g *AccessGrant) ApprovalForced() bool {
+	return g.Annotations[AnnotationApprovalForced] == "true"
+}
+
+// ApprovalsNeeded is the approvals the grant needs to be Active: the target's
+// count when the target or the grant's mark requires approval, else none.
+func (g *AccessGrant) ApprovalsNeeded(t *AccessTarget) int {
+	if t.ApprovalRequired() || g.ApprovalForced() {
+		return t.ApprovalCount()
+	}
+	return 0
 }
 
 // AccessGrantList is a list of grants.

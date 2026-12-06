@@ -137,6 +137,13 @@ const (
 	KindMachineRun    = "machinerun"
 )
 
+// The registry names of the access kinds of bp-guacamole (ACC-121), which the
+// access routes (internal/accessintent) read from the cache.
+const (
+	KindAccessTarget = "accesstarget"
+	KindAccessGrant  = "accessgrant"
+)
+
 // The fields of one entry of report.vulnerabilities that
 // TrimVulnerabilityReport keeps, and of one entry of report.secrets that
 // TrimExposedSecretReport keeps. The matched text of a secret (match) and
@@ -387,6 +394,11 @@ var DefaultKinds = []Kind{
 	{Name: KindMachine, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machines"}, Namespaced: true, Optional: true},
 	{Name: KindMachineSource, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machinesources"}, Namespaced: true, Optional: true},
 	{Name: KindMachineRun, GVR: schema.GroupVersionResource{Group: "machines.openova.io", Version: "v1alpha1", Resource: "machineruns"}, Namespaced: true, Optional: true},
+	// ACC-121 — AccessTarget and AccessGrant of bp-guacamole. Optional: a
+	// cluster without the Blueprint serves neither (CMP-016). Not sensitive:
+	// names, a person's e-mail, a reason and a window.
+	{Name: KindAccessTarget, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesstargets"}, Namespaced: true, Optional: true},
+	{Name: KindAccessGrant, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accessgrants"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//

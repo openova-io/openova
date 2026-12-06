@@ -20,8 +20,9 @@ import (
 
 // schemaBundle holds the openAPIV3Schema of every version of every
 // definition in products/catalyst/chart/crds/*.yaml,
-// products/continuum/chart/crds/continuum.yaml and
-// platform/crossplane-claims/chart/templates/crds/useraccess.yaml, keyed
+// products/continuum/chart/crds/continuum.yaml,
+// platform/crossplane-claims/chart/templates/crds/useraccess.yaml and
+// platform/guacamole/chart/crds/access{target,grant}.yaml, keyed
 // "<group>/<version>/<Kind>". Go cannot embed a file outside its module, so
 // the bundle is generated from those files; TestSchemasMatchSources fails
 // when it differs from them and rewrites it when INTENT_WRITE_SCHEMAS=1.

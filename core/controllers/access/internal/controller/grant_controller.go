@@ -84,7 +84,7 @@ func Phase(g *accessv1.AccessGrant, target *accessv1.AccessTarget, now time.Time
 		return accessv1.PhaseSuspended, "", nil
 	case !now.Before(w.NotAfter.Time):
 		return accessv1.PhaseExpired, "", nil
-	case target.ApprovalRequired() && len(g.Spec.Approvals) < target.ApprovalCount():
+	case len(g.Spec.Approvals) < g.ApprovalsNeeded(target):
 		return accessv1.PhasePending, "", nil
 	case now.Before(w.NotBefore.Time):
 		return accessv1.PhaseScheduled, "", nil

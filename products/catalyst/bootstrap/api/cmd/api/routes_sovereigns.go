@@ -121,6 +121,10 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
 	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)
+	// The routes of access targets and grants (ACC-121): every write is one
+	// commit to the intent repository; a grant is in force only when the
+	// primary region reports it Active. See internal/accessintent.
+	newAccessIntentRoutes(h.K8sCache, os.Getenv).Register(rg)
 	// The probe of journey J6 (CTL-130): the owner commits one label change of
 	// the placeholder intent-root, and J6 times its push to the writer cluster.
 	rg.Post("/api/v1/sovereigns/{id}/intent/probe", newIntentProbe(d.log, os.Getenv).ServeHTTP)

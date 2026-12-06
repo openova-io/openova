@@ -10,6 +10,8 @@ DELETE /api/v1/org/users/{uuid} handler.(*Handler).HandleDeleteOrgUser-fm 2
 DELETE /api/v1/organizations/{id} handler.(*Handler).HandleDeleteOrganization-fm 2
 DELETE /api/v1/organizations/{id}/model-keys/{name} modelkeys.(*Route).Delete-fm 2
 DELETE /api/v1/sovereign/parent-domains/{name} handler.(*Handler).DeleteParentDomain-fm 2
+DELETE /api/v1/sovereigns/{id}/access/grants/{namespace}/{name} accessintent.(*Routes).remove-fm 2
+DELETE /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).deleteTarget-fm 2
 DELETE /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationDelete-fm 2
 DELETE /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name} handler.(*Handler).HandleK8sResourceDelete-fm 2
 DELETE /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsDelete-fm 2
@@ -89,6 +91,8 @@ GET /api/v1/sovereign/self sovself.(*Route).Serve-fm 1
 GET /api/v1/sovereign/simulation-credential modelsim.(*Route).Status-fm 2
 GET /api/v1/sovereign/status handler.(*Handler).HandleSovereignStatus-fm 2
 GET /api/v1/sovereign/users handler.(*Handler).HandleSovereignUsers-fm 2
+GET /api/v1/sovereigns/{id}/access/grants accessintent.(*Routes).listGrants-fm 2
+GET /api/v1/sovereigns/{id}/access/targets accessintent.(*Routes).listTargets-fm 2
 GET /api/v1/sovereigns/{id}/applications handler.(*Handler).HandleApplicationList-fm 2
 GET /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationGet-fm 2
 GET /api/v1/sovereigns/{id}/applications/{name}/placement handler.(*Handler).HandleApplicationPlacement-fm 2
@@ -219,6 +223,10 @@ POST /api/v1/sovereign/cutover/start handler.(*Handler).HandleCutoverStart-fm 2
 POST /api/v1/sovereign/parent-domains handler.(*Handler).AddParentDomain-fm 2
 POST /api/v1/sovereign/rbac/assign handler.(*Handler).HandleSovereignRBACAssign-fm 2
 POST /api/v1/sovereign/secondary-kubeconfig handler.(*Handler).HandleSovereignSecondaryKubeconfig-fm 1
+POST /api/v1/sovereigns/{id}/access/grants accessintent.(*Routes).request-fm 2
+POST /api/v1/sovereigns/{id}/access/grants/{namespace}/{name}/approvals accessintent.(*Routes).approve-fm 2
+POST /api/v1/sovereigns/{id}/access/grants/{namespace}/{name}/resume accessintent.(*Routes).resume-fm 2
+POST /api/v1/sovereigns/{id}/access/grants/{namespace}/{name}/suspend accessintent.(*Routes).suspend-fm 2
 POST /api/v1/sovereigns/{id}/applications handler.(*Handler).HandleApplicationInstall-fm 2
 POST /api/v1/sovereigns/{id}/applications/preview handler.(*Handler).HandleApplicationPreview-fm 2
 POST /api/v1/sovereigns/{id}/applications/{name}/topology/preview handler.(*Handler).HandleApplicationTopologyPreview-fm 2
@@ -255,6 +263,7 @@ PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
 PUT /api/v1/sovereign/release lifecycle.(*ReleaseRoute).Request-fm 2
 PUT /api/v1/sovereign/simulation-credential modelsim.(*Route).Put-fm 2
+PUT /api/v1/sovereigns/{id}/access/targets/{namespace}/{name} accessintent.(*Routes).putTarget-fm 2
 PUT /api/v1/sovereigns/{id}/applications/{name} handler.(*Handler).HandleApplicationUpdate-fm 2
 PUT /api/v1/sovereigns/{id}/compliance/policies/{name}/mode compliance.(*Modes).put-fm 2
 PUT /api/v1/sovereigns/{id}/console-ui/sidebar-overrides handler.(*Handler).HandleConsoleUISidebarOverridesPut-fm 2

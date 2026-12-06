@@ -69,6 +69,10 @@ spec:
                       properties:
                         required: {type: boolean, default: true, description: Whether a grant needs approvals before it is Active.}
                         count: {type: integer, minimum: 1, maximum: 3, default: 1, description: The number of approvals a grant needs.}
+                        # ACC-121: the approval route of the Catalyst API reads it.
+                        approvers: {type: object, default: {}, properties: {minTier: {type: string, enum: [operator, admin, owner], default: admin, description: 'The lowest tier that may approve, reject, suspend or resume a grant on the target.'}}}
+                    # ACC-121: the request route of the Catalyst API reads it.
+                    requesters: {type: object, default: {}, properties: {minTier: {type: string, enum: [developer, operator, admin, owner], default: admin, description: The lowest tier that may request a grant on the target.}}}
                     maxDuration:
                       type: string
                       default: 1h
