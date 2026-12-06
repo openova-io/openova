@@ -52,6 +52,17 @@ mock_provider "hcloud" {
       id = "1"
     }
   }
+  # CLD-183: the seal volume of every control-plane node and its attachment.
+  mock_resource "hcloud_volume" {
+    defaults = {
+      id = "1"
+    }
+  }
+  mock_resource "hcloud_volume_attachment" {
+    defaults = {
+      id = "1"
+    }
+  }
 }
 
 # The hashicorp/aws provider has Required attributes (region etc.) at

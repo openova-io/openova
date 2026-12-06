@@ -713,7 +713,7 @@ locals {
   # providerID patch — runcmd list-item. hcloud://<server-id> from metadata.
   # Non-fatal: bp-hcloud-ccm may set it later. Plain POSIX (dash -n clean).
   provider_id_cmd_hetzner = <<-EOT
-    - 'HCLOUD_SERVER_ID=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/instance-id) && NODE_NAME=$(hostname) && for i in $(seq 1 30); do kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get node "$NODE_NAME" >/dev/null 2>&1 && kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml patch node "$NODE_NAME" --type=merge -p "{\"spec\":{\"providerID\":\"hcloud://$HCLOUD_SERVER_ID\"}}" && break || sleep 5; done || echo "providerID patch failed after 30 retries (non-fatal — bp-hcloud-ccm may set it later)"'
+    - 'HCLOUD_SERVER_ID=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/instance-id) && NODE_NAME=$(hostname) && for i in $(seq 1 30); do kubectl get node "$NODE_NAME" >/dev/null 2>&1 && kubectl patch node "$NODE_NAME" --type=merge -p "{\"spec\":{\"providerID\":\"hcloud://$HCLOUD_SERVER_ID\"}}" && break || sleep 5; done || echo "[provider-id] patch failed (non-fatal)"'
   EOT
 
   # No Crossplane provider package of its own: provider-opentofu, which the
@@ -728,17 +728,25 @@ locals {
   # item (2-space indented `- |`). cp_private_ip is injected via the shared
   # template's interpolation, so this prelude references it as a shell var
   # baked at render time. Plain POSIX (dash -n clean).
+  # The extra NIC is any link but lo, eth0 (the public NIC) and the virtual
+  # ones. CLD-183: the last line waits up to 120 s for the seal volume, which
+  # this cloud attaches only after the server exists; the template's volume
+  # step after this prelude stops the boot with code 96 if it never comes.
+  # The bytes it and the volume step add are paid for in this pack: the
+  # providerID patch reads the KUBECONFIG the template exports before it, the
+  # PUT-back reuses the template's NODE_EXTERNAL_IP (read from metadata by
+  # node_external_ip_cmd_hetzner and checked non-empty) instead of a second
+  # metadata read, and three log lines are shorter.
   provider_prelude_hetzner = <<-EOT
     - |
       EXPECTED_PRIVATE_IP="10.0.1.2"
-      PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
-      echo "[private-nic] waiting for $${EXPECTED_PRIVATE_IP} on any interface (primary=$${PRIMARY_NIC})..."
+      echo "[private-nic] waiting for $${EXPECTED_PRIVATE_IP}..."
       for i in $(seq 1 60); do
         if ip -4 addr show | grep -qE "inet $${EXPECTED_PRIVATE_IP}/"; then
           echo "[private-nic] $${EXPECTED_PRIVATE_IP} is up (iter $${i})"
           break
         fi
-        EXTRA=$(ip -br link | awk -v primary="$${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
+        EXTRA=$(ip -br link | awk '$1 != "lo" && $1 != "eth0" && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
         if [ -n "$${EXTRA}" ] && ! grep -q "$${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
           echo "[private-nic] generating netplan stanza for $${EXTRA}"
           cat >/etc/netplan/60-private-network.yaml <<NETPLAN
@@ -757,15 +765,17 @@ locals {
         sleep 2
       done
       if ! ip -4 addr show | grep -qE "inet $${EXPECTED_PRIVATE_IP}/"; then
-        echo "[private-nic] FATAL: $${EXPECTED_PRIVATE_IP} never appeared after 120s; k3s would crashloop" >&2
+        echo "[private-nic] FATAL: $${EXPECTED_PRIVATE_IP} not up after 120s" >&2
         ip -br addr >&2
         exit 1
       fi
+      for i in $(seq 60); do [ -b ${module.seal.volume_device} ] && break; sleep 2; done
   EOT
 
   # kubeconfig PUT-back — Hetzner. Rewrites, in place, the 127.0.0.1 of the
   # parent-bootstrap kubeconfig (written by the shared template just before
-  # this block, SOV-140) to the CP's PUBLIC IPv4 (from metadata) so the
+  # this block, SOV-140) to the CP's PUBLIC IPv4 (NODE_EXTERNAL_IP, which the
+  # template's k3s step read from metadata earlier in the same script) so the
   # cross-cloud mothership can reach the apiserver on 6443, then PUTs it with a
   # Bearer header (issue #183 Option D). The node's administrator file
   # /etc/rancher/k3s/k3s.yaml is never sent; the shared template deletes the
@@ -774,7 +784,7 @@ locals {
   # Primary region → no `?region=` suffix (stored at <id>.yaml). Plain POSIX.
   # The `kubeconfig_put_region_suffix_*` differs primary("") vs secondary("?region=<k>").
   kubeconfig_put_block_hetzner_primary = <<-EOT
-    - 'CP_PUBLIC_IPV4=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4) && sed -i "s|https://127.0.0.1:6443|https://$${CP_PUBLIC_IPV4}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
+    - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
     - |
       curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
         -X PUT \
@@ -970,7 +980,7 @@ locals {
     # exist so user pods don't schedule on the CP.
     k3s_extra_args = "--kube-apiserver-arg=oidc-issuer-url=https://auth.${var.sovereign_fqdn}/realms/sovereign --kube-apiserver-arg=oidc-client-id=kubectl --kube-apiserver-arg=oidc-username-claim=preferred_username --kube-apiserver-arg=oidc-username-prefix=oidc: --kube-apiserver-arg=oidc-groups-claim=groups --kube-apiserver-arg=oidc-groups-prefix=oidc: --disable-cloud-controller ${var.worker_count > 0 ? "--node-taint node-role.kubernetes.io/control-plane=true:NoSchedule" : ""}"
     # PUT-back: primary region → no ?region= suffix (catalyst-api stores at
-    # <id>.yaml). Public IP from Hetzner metadata (rewrite 127.0.0.1→public).
+    # <id>.yaml). Public IP: NODE_EXTERNAL_IP (rewrite 127.0.0.1→public).
     kubeconfig_put_block = local.kubeconfig_put_block_hetzner_primary
 
     # CLD-132 — the provider tests of the shared template, as inputs. No
@@ -1596,12 +1606,12 @@ locals {
       CREDS
       # kubeconfig PUT-back — secondary region appends `?region=<k>` so
       # catalyst-api stores at <id>-<k>.yaml + phase1Watch spawns a per-region
-      # helmwatch.Bridge. Public IP from Hetzner metadata. runcmd 0-indent items.
+      # helmwatch.Bridge. Public IP: NODE_EXTERNAL_IP. runcmd 0-indent items.
       # Sends the parent-bootstrap kubeconfig, never k3s.yaml (SOV-140). Then
       # posts it once more to the per-region channel with the handover-peer
       # kubeconfig under the key peerKubeconfig (SOV-141).
       kubeconfig_put_block = <<-PUT
-        - 'CP_PUBLIC_IPV4=$(curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4) && sed -i "s|https://127.0.0.1:6443|https://$${CP_PUBLIC_IPV4}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
+        - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig /var/lib/catalyst/handover-peer.kubeconfig'
         - |
           curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors \
             -X PUT \
@@ -1967,4 +1977,58 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.all_region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── Seal volume (contract C8, CLD-183) ────────────────────────────────────
+# One 10 GB volume (the smallest this cloud sells) per control-plane node,
+# keyed by the node's name suffix (cp1..cp3 in the primary region, <region
+# key>-cp1 in a secondary one). The hook names the device the node sees it
+# as (module.seal.volume_device); the first-boot template formats it and
+# mounts it at /var/lib/catalyst/seal, where the OpenBao seal key rests. This
+# cloud attaches a volume only after its server exists, so the attachment
+# follows the server and the provider prelude waits for the device before
+# the template's volume step (which stops the boot with code 96 when the
+# device is missing). The volume carries the purge label of a wipe.
+#
+# A Sovereign already running: the plan adds the volume and its attachment
+# and changes nothing on the server (user_data is ignored after creation, so
+# no replacement and no reboot). The volume is attached empty; the key of
+# that node stays on its system disk until someone moves it (format with
+# label catalyst-seal, copy /var/lib/catalyst/seal, add the fstab line,
+# mount, shred the old copy). Only a node created after this change has the
+# key on the volume from its first boot.
+locals {
+  seal_volume_location = merge(
+    { for i in range(local.control_plane_count) : "cp${i + 1}" => var.region },
+    { for k, r in local.secondary_regions : "${k}-cp1" => r.cloud_region },
+  )
+  seal_volume_server_id = merge(
+    { for i, s in hcloud_server.control_plane : "cp${i + 1}" => s.id },
+    { for k, s in hcloud_server.secondary_control_plane : "${k}-cp1" => s.id },
+  )
+}
+
+resource "hcloud_volume" "seal" {
+  for_each = local.seal_volume_location
+  name     = "catalyst-${replace(var.sovereign_fqdn, ".", "-")}-${each.key}-seal"
+  size     = 10
+  location = each.value
+  labels = {
+    "catalyst.openova.io/sovereign" = var.sovereign_fqdn
+    "catalyst.openova.io/role"      = "seal"
+  }
+
+  lifecycle {
+    precondition {
+      condition     = can(regex("^/dev/[a-z]", module.seal.volume_device))
+      error_message = "The seal hook of this pack gave no seal volume device. Every control-plane node of this pack carries a seal volume, and an empty or absent device would leave the OpenBao seal key on the system disk, so the plan is refused."
+    }
+  }
+}
+
+resource "hcloud_volume_attachment" "seal" {
+  for_each  = hcloud_volume.seal
+  volume_id = each.value.id
+  server_id = local.seal_volume_server_id[each.key]
+  automount = false
 }
