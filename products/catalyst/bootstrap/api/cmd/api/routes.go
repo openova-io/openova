@@ -15,6 +15,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/oidcprovider"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providersapi"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sovself"
 )
@@ -38,6 +39,9 @@ type routeDeps struct {
 	// modelKeys serves the virtual-key routes of Organization Applications
 	// (internal/modelkeys). buildRouter makes it.
 	modelKeys *modelkeys.Route
+	// orgIntake serves the internal create route of the storefront
+	// (internal/orgintake, CTL-205). buildRouter makes it.
+	orgIntake *orgintake.Route
 }
 
 // buildRouter builds the router of catalyst-api: the middleware of every
@@ -53,6 +57,7 @@ func buildRouter(d routeDeps) chi.Router {
 	d.tokens = agenttoken.New(h.GetHandoverSigner(), jobauth.InCluster, h.AuditBus(), log)
 	d.providers = providersapi.New(cloudprofile.DefaultDir, providersapi.FromCluster(jobauth.InCluster))
 	d.modelKeys = modelkeys.New(log, os.Getenv("CATALYST_OPENBAO_ADDR"), (&intentOnce{factory: h.K8sCache, getenv: os.Getenv}).get)
+	d.orgIntake = orgintake.New(log, jobauth.InCluster, orgIntakeIntent.deps, h.InstallInitialApplications, os.Getenv)
 
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)

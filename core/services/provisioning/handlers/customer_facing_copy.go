@@ -45,7 +45,7 @@ import (
 // ─────────────────────────────────────────────────────────────────────────────
 
 var (
-	// k8sAPIErrorRE matches the error k8sRequest emits on a >=400 response:
+	// k8sAPIErrorRE matches the error k8sGet emits on a >=400 response:
 	// `k8s <METHOD> <path>: status <code>`. The path carries the object name,
 	// which is exactly what must not reach the customer. The status code is
 	// genuinely useful, so it is kept.

@@ -101,6 +101,15 @@ spec:
         empty default = literal catalyst-api (host install). */}}
         - name: {{ .Values.ingress.gateway.backendServiceApi | default "catalyst-api" }}
           port: 8080
+    # CTL-205 — /api/v1/internal/organizations (and the routes under it) is
+    # not for a browser: the provisioning service and the chargeback
+    # application call it inside the cluster on catalyst-api's Service. This
+    # rule, the longest prefix that matches, has no backendRefs, so the
+    # gateway forwards nothing under it.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: "/api/v1/internal/organizations"
     - matches:
         - path:
             type: PathPrefix
@@ -167,6 +176,15 @@ spec:
   hostnames:
     - {{ $apiHost | quote }}
   rules:
+    # CTL-205 — /api/v1/internal/organizations (and the routes under it) is
+    # not for a browser: the provisioning service and the chargeback
+    # application call it inside the cluster on catalyst-api's Service. This
+    # rule, the longest prefix that matches, has no backendRefs, so the
+    # gateway forwards nothing under it.
+    - matches:
+        - path:
+            type: PathPrefix
+            value: "/api/v1/internal/organizations"
     - matches:
         - path:
             type: PathPrefix

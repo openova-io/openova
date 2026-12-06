@@ -601,6 +601,7 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 			SpendLimitMonth: t.SpendLimitMonth,
 			PrepaidAmount:   t.PrepaidAmount,
 		})
+	tenantCreatedPayload.Apps = t.Apps // CTL-205: provisioning names what it installs from the cart
 	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload); err == nil {
 		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {

@@ -118,12 +118,7 @@
       "products/catalyst/bootstrap/api/internal/k8scache/sar.go": 1,
       "products/catalyst/bootstrap/api/internal/provisioner/provisioner.go": 1
     },
-    "R": {
-      "core/services/provisioning/handlers/consumer.go": 4,
-      "core/services/provisioning/handlers/handlers.go": 3,
-      "core/services/provisioning/handlers/organization_create.go": 1,
-      "core/services/provisioning/handlers/tenant_public_patch.go": 1
-    }
+    "R": {}
   },
   "schema": "openova.io/guard-baseline/v1"
 }
