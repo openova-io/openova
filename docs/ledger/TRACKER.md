@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T20:45:04Z` |
+| Last refreshed | `2026-12-06T21:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -311,6 +311,7 @@ flowchart LR
 | 2026-12-06T20:14 | [#9884](https://github.com/openova-io/openova/pull/9884) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
+| 2026-12-06T20:48 | [#9877](https://github.com/openova-io/openova/pull/9877) | fix(tests): four tests that fail only on a loaded machine wa |  |
 | 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
 | 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T15:14 | [#9842](https://github.com/openova-io/openova/pull/9842) | #9838 | feat(posture): Frameworks screen on route R15: every framewo |
 | 2026-12-06T11:52 | [#9841](https://github.com/openova-io/openova/pull/9841) | #7087 | docs(ledger): plan update |
 | 2026-12-06T11:50 | [#9839](https://github.com/openova-io/openova/pull/9839) | #7087 | docs(ledger): plan update |
-| 2026-12-06T11:40 | [#9837](https://github.com/openova-io/openova/pull/9837) | #7087 | docs(ledger): plan update |
 
 ---
 
