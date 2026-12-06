@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-06T08:30:06Z` |
+| Last refreshed | `2026-12-06T08:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-06T08:30 | [#9830](https://github.com/openova-io/openova/pull/9830) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:26 | [#9828](https://github.com/openova-io/openova/pull/9828) | #7087 | docs(ledger): plan update |
 | 2026-12-06T08:11 | [#9826](https://github.com/openova-io/openova/pull/9826) | #7087 | docs(ledger): plan update |
 | 2026-12-06T07:49 | [#9822](https://github.com/openova-io/openova/pull/9822) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-05T23:53 | [#9782](https://github.com/openova-io/openova/pull/9782) | #7087 | docs(ledger): plan update |
 | 2026-12-05T23:10 | [#9779](https://github.com/openova-io/openova/pull/9779) | #7087 | docs(ledger): plan update |
 | 2026-12-05T23:54 | [#9778](https://github.com/openova-io/openova/pull/9778) | fix(api): the Phase-1 watcher judges the kit only after its  |  |
-| 2026-12-05T23:46 | [#9777](https://github.com/openova-io/openova/pull/9777) | #9774 | refactor(crossplane): the adoption Composition and the cloud |
 
 ---
 
