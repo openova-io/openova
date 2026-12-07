@@ -216,6 +216,7 @@ func withModelRun(ctx context.Context, cc *CheckContext) context.Context {
 type modelProbeMemo struct {
 	once                    sync.Once
 	organization, id, alias string
+	entry                   modelcontract.Entry // the meter's entry of the call, which check BSS-G09 reads
 	err                     error
 }
 
@@ -254,6 +255,7 @@ func ModelUsageProbe(ctx context.Context) (organization, alias, requestID string
 		}
 		e, err := s.entry(ctx, r.RequestID)
 		if m.err = err; err == nil {
+			m.entry = e
 			m.organization, m.err = e.Organization, e.Metered(m.alias, false, *r.Usage)
 		}
 	})

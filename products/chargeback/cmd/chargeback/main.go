@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -309,7 +310,9 @@ func main() {
 	// with the adapter on and NATS_URL set: every writer of the outbox sits
 	// behind the adapter. Otherwise no connection is opened and no goroutine
 	// starts. A bus that is down fails no request: the events wait.
-	stopBus := startBus(ctx, cfg, adapterOn, st)
+	// BSS-131 — the model usage consumer rides the same condition: the
+	// durable consumer of the usage subject books each event once.
+	stopBus := startBus(ctx, cfg, adapterOn, st, modelUsageConsumer(st))
 	defer stopBus()
 
 	srv := &http.Server{
@@ -334,11 +337,22 @@ func main() {
 	slog.Info("chargeback stopped")
 }
 
+// consumer is a durable consumer startBus runs on the bus.
+type consumer struct {
+	subject, durable string
+	handle           func(context.Context, []bus.Message) []int
+}
+
+// modelUsageConsumer books the model usage events (BSS-131).
+func modelUsageConsumer(st *store.Store) consumer {
+	return consumer{subject: openova.ModelUsageSubject, durable: openova.ModelUsageDurable, handle: openova.ModelUsageHandler(st)}
+}
+
 // startBus connects the bus and starts the relay of the event outbox when
 // the adapter is on and NATS_URL is set, and does nothing otherwise: no
 // connection, no goroutine. The function it returns stops the relay and
 // closes the connection.
-func startBus(ctx context.Context, cfg config.Config, adapterOn bool, out bus.Outbox) func() {
+func startBus(ctx context.Context, cfg config.Config, adapterOn bool, out bus.Outbox, consumers ...consumer) func() {
 	if !busOn(cfg, adapterOn) {
 		slog.Info("bus off: the adapter is off or NATS_URL is empty", "adapter", adapterOn, "nats_url_set", cfg.NATSURL != "")
 		return func() {}
@@ -355,9 +369,19 @@ func startBus(ctx context.Context, cfg config.Config, adapterOn bool, out bus.Ou
 		(&bus.Relay{Store: out, Bus: b}).Run(relayCtx)
 	}()
 	slog.Info("bus relay started", "source", cfg.EventSource, "creds_file", cfg.NATSCredsFile != "")
+	var subscribed sync.WaitGroup
+	for _, c := range consumers {
+		subscribed.Add(1)
+		go func() {
+			defer subscribed.Done()
+			_ = b.Subscribe(relayCtx, c.subject, c.durable, c.handle)
+		}()
+		slog.Info("bus consumer started", "subject", c.subject, "durable", c.durable)
+	}
 	return func() {
 		cancel()
 		<-done
+		subscribed.Wait()
 		b.Close()
 	}
 }
@@ -383,6 +407,7 @@ func (v verifier) VerifyProject(ctx context.Context, region, projectID, accessKe
 func housekeeping(ctx context.Context, st *store.Store, notificationRetention time.Duration) {
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
+	modelUsageHousekeeping(ctx, st)
 	for {
 		select {
 		case <-ctx.Done():
@@ -397,7 +422,19 @@ func housekeeping(ctx context.Context, st *store.Store, notificationRetention ti
 			if err := st.PurgeNotificationDeliveries(ctx, notificationRetention); err != nil {
 				slog.Warn("housekeeping: notification deliveries", "error", err)
 			}
+			modelUsageHousekeeping(ctx, st)
 		}
+	}
+}
+
+// modelUsageHousekeeping books the held model usage events whatever cleared
+// them since (an Organization synchronised, a source enabled again, the
+// time of an event come, a newer mapping), at start and every hour, and
+// purges the booked events past their retention (BSS-131).
+func modelUsageHousekeeping(ctx context.Context, st *store.Store) {
+	openova.RebookModelUsage(ctx, st)
+	if _, err := st.PurgeUsageEvents(ctx); err != nil {
+		slog.Warn("housekeeping: usage events", "error", err)
 	}
 }
 

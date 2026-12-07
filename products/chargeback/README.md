@@ -312,6 +312,7 @@ highest-power binding.
 | Invites (public by token) | `GET /invites/{token}` · `POST /invites/{token}/activate` |
 | Sources | `GET /sources[?internal=true]` (operator-wide) · `GET/POST /customers/{id}/sources` · `GET/PATCH /customers/{id}/sources/{sid}` · `GET/PATCH /sources/{id}` (region, project_id, scope_token, domain_id, **price_book_id**) · `POST /sources/{id}/credential` (rotate + verify) · `POST /sources/{id}/verify` · `DELETE /sources/{id}` |
 | Usage | `GET /customers/{id}/usage?from&to&group_by=sku\|resource\|day` · `GET /customers/{id}/inventory` |
+| Model usage events (`metering.read` at the Sovereign or a partner) | `GET /usage-events/{id}?source=` (one event of `catalyst.usage.recorded.v1`: each measure booked — with its SKU, quantity in `1k-token` and hour — or held with its reason; `unpriced_skus` are the booked SKUs the source's book has no item for) · `GET /usage-events?reason&limit` (the events with a held part, newest first, and the sentence of every reason). Each event is booked once by its source and id; an event the engine cannot book is held, never dropped or booked at zero, and booked by the hourly re-book once what it lacked arrives |
 | Price books | `GET/POST /pricebooks` (**`scope`**: cloud \| platform) · `GET /pricebooks/template.csv` · `GET/PUT /pricebooks/{id}` · `GET /pricebooks/{id}/coverage` · `PUT /pricebooks/{id}/items` · `POST /pricebooks/{id}/import` · **`PUT /pricebooks/{id}/public`** `{public}` (`rating.manage`; one public book at a time — a second is `409`, a platform book `400`) |
 | Public calculator (**unauthenticated**, rate-limited, DESIGN.md §12) | `GET /public/catalog` (the designated public list book + the catalog plans + the pay-per-use rates + regions + tax rate; every entry carries its product `family`, `service`, `display_name` and, where the SKU name says so, `vcpu` / `memory_gb` / `deployment` / `size` — the facts the `/estimate` service catalogue and its configurators are built from) · `POST /public/estimates` (`?preview=1` prices without saving) · `GET /public/estimates/{id}` (the shareable link). List prices only — never a negotiated book, a discount or a partner rate; no session is read and no cookie is set |
 | Leads | `GET /leads[?limit]` (`customers.manage`) — the estimates a prospect left an address on, newest first |
@@ -580,7 +581,7 @@ Price book CSV columns: `sku,unit,annual_price,description` (template at
 
 ```
 make test                        # go vet + unit tests (no database needed)
-make dev-db                      # local Postgres in a container
+make dev-db                      # local Postgres in a container, for tests: no disk syncs
 make integration                 # unit + integration tests against CHARGEBACK_TEST_DATABASE_URL, one package at a time
 make key                         # fresh APP_ENCRYPTION_KEY
 APP_ENCRYPTION_KEY=... OPERATOR_EMAILS=you@example.com make run

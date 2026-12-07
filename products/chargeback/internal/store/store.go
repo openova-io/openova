@@ -614,6 +614,10 @@ ALTER TABLE cost_sources ADD CONSTRAINT cost_sources_status_check CHECK (status 
 	// very END: migrations are positional. Located by content as
 	// MigrationModules (modules.go).
 	modulesMigrationSQL,
+	// BSS-131 — the received model usage events: the key that books each
+	// one once, and the held ones with their reasons (modelusage.go).
+	// Appended at the very END: migrations are positional.
+	usageEventsMigrationSQL,
 }
 
 // MigrationBackfillIssuedInvoices is the schema_migrations version of the
