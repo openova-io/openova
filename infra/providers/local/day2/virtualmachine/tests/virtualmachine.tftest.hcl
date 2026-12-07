@@ -1,0 +1,229 @@
+# Runs of the unit module virtualmachine of the local pack against a mock of
+# the container engine: no container is made. Run from the module directory:
+#   tofu init -backend=false && tofu test
+#
+# The runs share one state: the plan runs come first, on an empty state, so
+# each plans a new machine; the apply runs follow.
+
+mock_provider "docker" {}
+
+variables {
+  machine_name      = "ledger-db-1"
+  machine_namespace = "acme"
+  flavor            = "small"
+  image             = "ubuntu-24.04-20261101"
+  root_disk_gib     = 40
+  implementation    = "native"
+  machine_images = {
+    "ubuntu-24.04-20261101" = { refs = { native = "registry.example.test/vm/ubuntu:24.04-20261101", kubevirt = "registry.example.test/kv/ubuntu:24.04-20261101" }, os_family = "ubuntu", os_version = "24.04", arch = "x86_64", default_user = "ubuntu" }
+    "debian-12-kubevirt"    = { refs = { kubevirt = "registry.example.test/kv/debian:12" }, os_family = "debian", os_version = "12", arch = "x86_64", default_user = "debian" }
+  }
+
+  region_code      = "local-1"
+  network_ids_json = "{\"local-1\":\"5d2f0c1e9a7b\",\"local-2\":\"8e41aa07c3d9\"}"
+  name_prefix      = "catalyst-t01-omani-works-0123abcd"
+}
+
+# ── Plan runs ────────────────────────────────────────────────────────────────
+
+# The machine runs the image's native reference under its own name, on the
+# region's network, at an address the engine gives, with no port published on
+# the host, started and started again after a reboot, with an empty
+# cloud-config and a seed that names it.
+run "one_machine" {
+  command = plan
+
+  assert {
+    condition     = [docker_container.vm.name, docker_container.vm.hostname, docker_container.vm.image] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1", "registry.example.test/vm/ubuntu:24.04-20261101"]
+    error_message = "The machine is not named <name_prefix>-vm-<machine_namespace>-<machine_name> or does not run the native reference of the image."
+  }
+  assert {
+    condition     = [for n in docker_container.vm.networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm.networks_advanced).ipv4_address == null
+    error_message = "The machine is not on exactly the region's network 5d2f0c1e9a7b at an address the engine gives."
+  }
+  assert {
+    condition     = length(docker_container.vm.ports) == 0 && docker_container.vm.publish_all_ports != true && docker_container.vm.network_mode != "host"
+    error_message = "The machine publishes a port on the host or shares the host's network."
+  }
+  assert {
+    condition     = [docker_container.vm.start, docker_container.vm.restart, docker_container.vm.must_run] == [true, "always", false]
+    error_message = "A Running machine is not created started and restarted by the engine (start true, restart always, must_run false)."
+  }
+  assert {
+    condition     = { for u in docker_container.vm.upload : u.file => u.content } == { "/var/lib/cloud/seed/nocloud/user-data" = "#cloud-config\n", "/var/lib/cloud/seed/nocloud/meta-data" = "instance-id: catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1\nlocal-hostname: catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1\n" }
+    error_message = "The seed of a machine without user data is not an empty cloud-config and a meta-data that names the machine."
+  }
+  assert {
+    condition     = length(docker_volume.data) == 0 && length(docker_container.vm.volumes) == 0
+    error_message = "A machine without data disks has a volume."
+  }
+}
+
+run "user_data_is_the_seed" {
+  command = plan
+  variables { user_data = "#cloud-config\nhostname: ledger\n" }
+  assert {
+    condition     = one([for u in docker_container.vm.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]) == "#cloud-config\nhostname: ledger\n"
+    error_message = "The seed's user-data is not the user data given."
+  }
+}
+
+# The fields this pack does not honour (UNSUPPORTED) are accepted and change
+# nothing.
+run "unsupported_fields_are_ignored" {
+  command = plan
+  variables {
+    zone            = "zone-b"
+    private_address = "172.30.1.240"
+    ingress         = [{ protocol = "tcp", port = 5432, from = "10.20.0.0/16" }]
+  }
+  assert {
+    condition     = [for n in docker_container.vm.networks_advanced : n.name] == ["5d2f0c1e9a7b"] && one(docker_container.vm.networks_advanced).ipv4_address == null && length(docker_container.vm.ports) == 0
+    error_message = "A field this pack does not honour (zone, private_address, ingress) changed the machine."
+  }
+}
+
+run "second_region" {
+  command = plan
+  variables { region_code = "local-2" }
+  assert {
+    condition     = one(docker_container.vm.networks_advanced).name == "8e41aa07c3d9"
+    error_message = "The machine of local-2 is not on the network of local-2."
+  }
+}
+
+# The name rule, as in the other packs. The expected names were computed
+# outside the module with sha256sum.
+run "name_of_63_characters_is_kept" {
+  command = plan
+  variables { machine_name = "ledger-database-pri-1" }
+  assert {
+    condition     = docker_container.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-database-pri-1"
+    error_message = "A machine name of 63 characters is not kept as it is."
+  }
+}
+
+run "name_of_64_characters_is_shortened" {
+  command = plan
+  variables { machine_name = "ledger-database-prim-1" }
+  assert {
+    condition     = docker_container.vm.name == "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-5cddcefc"
+    error_message = "A machine name of 64 characters is not shortened to its first 54 characters, a dash and 5cddcefc."
+  }
+}
+
+run "name_of_70_characters_is_shortened" {
+  command = plan
+  variables {
+    machine_name = "ledger-database-primary-0001"
+    data_disks   = [{ name = "data", size_gib = 10 }]
+  }
+  assert {
+    condition     = [docker_container.vm.name, docker_container.vm.hostname, docker_volume.data["data"].name] == ["catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc", "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-datab-375535fc-data"]
+    error_message = "A machine name of 70 characters is not shortened to its first 54 characters, a dash and 375535fc, for the container, its host name and its volume."
+  }
+}
+
+# Stopped: created and left stopped, not started again by the engine.
+run "power_stopped_is_created_stopped" {
+  command = plan
+  variables { power_state = "Stopped" }
+  assert {
+    condition     = [docker_container.vm.start, docker_container.vm.restart, docker_container.vm.must_run] == [false, "no", false]
+    error_message = "A Stopped machine is not created stopped and left so (start false, restart no, must_run false)."
+  }
+}
+
+# Two data disks: one volume each, named after the machine and the disk,
+# mounted at /mnt/<name>.
+run "two_data_disks" {
+  command = plan
+  variables {
+    data_disks = [{ name = "wal", size_gib = 20 }, { name = "data", size_gib = 200 }]
+  }
+  assert {
+    condition     = { for k, v in docker_volume.data : k => v.name } == { wal = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-wal", data = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-data" }
+    error_message = "The data disks are not one volume each named <machine name>-<disk name>."
+  }
+  assert {
+    condition     = { for v in docker_container.vm.volumes : v.container_path => v.volume_name } == { "/mnt/wal" = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-wal", "/mnt/data" = "catalyst-t01-omani-works-0123abcd-vm-acme-ledger-db-1-data" }
+    error_message = "The data disk volumes are not mounted at /mnt/wal and /mnt/data."
+  }
+}
+
+# The errors of the inputs: each run breaks one rule only.
+run "unknown_image" {
+  command = plan
+  variables { image = "ubuntu-20.04" }
+  expect_failures = [docker_container.vm]
+}
+
+run "image_without_reference_for_the_implementation" {
+  command = plan
+  variables { image = "debian-12-kubevirt" }
+  expect_failures = [docker_container.vm]
+}
+
+run "unknown_region" {
+  command = plan
+  variables { region_code = "local-3" }
+  expect_failures = [docker_container.vm]
+}
+
+run "power_state_neither_running_nor_stopped" {
+  command = plan
+  variables { power_state = "Paused" }
+  expect_failures = [var.power_state]
+}
+
+run "data_disk_names_repeated" {
+  command = plan
+  variables {
+    data_disks = [{ name = "data", size_gib = 10 }, { name = "data", size_gib = 20 }]
+  }
+  expect_failures = [var.data_disks]
+}
+
+# ── Apply runs ───────────────────────────────────────────────────────────────
+
+# The outputs are the engine's report: the container's identifier, local:
+# and the identifier, the address on the machine network, and the power
+# state from whether the engine gave the container an address.
+run "running_machine_reports_its_address" {
+  override_resource {
+    target = docker_container.vm
+    values = {
+      id           = "c0ffee0123456789"
+      network_data = [{ network_name = "5d2f0c1e9a7b", ip_address = "172.30.0.5", ip_prefix_length = 16, gateway = "172.30.0.1", global_ipv6_address = "", global_ipv6_prefix_length = 0, ipv6_gateway = "", mac_address = "02:42:ac:1e:00:05" }]
+    }
+  }
+  assert {
+    condition     = [output.cloud_id, output.provider_id, output.private_address, output.power_state] == ["c0ffee0123456789", "local:c0ffee0123456789", "172.30.0.5", "Running"]
+    error_message = "A container with the address 172.30.0.5 is not reported as cloud_id c0ffee0123456789, provider_id local:c0ffee0123456789, private_address 172.30.0.5 and power_state Running."
+  }
+}
+
+run "stopped_machine_has_no_address" {
+  variables { power_state = "Stopped" }
+  override_resource {
+    target = docker_container.vm
+    values = {
+      network_data = [{ network_name = "5d2f0c1e9a7b", ip_address = "", ip_prefix_length = 0, gateway = "", global_ipv6_address = "", global_ipv6_prefix_length = 0, ipv6_gateway = "", mac_address = "" }]
+    }
+  }
+  assert {
+    condition     = [output.private_address, output.power_state] == ["", "Stopped"]
+    error_message = "A container without an address is not reported as private_address empty and power_state Stopped."
+  }
+}
+
+run "no_network_is_unknown" {
+  override_resource {
+    target = docker_container.vm
+    values = { network_data = [] }
+  }
+  assert {
+    condition     = [output.private_address, output.power_state] == ["", "Unknown"]
+    error_message = "A container the engine reports no network for is not reported as private_address empty and power_state Unknown."
+  }
+}
