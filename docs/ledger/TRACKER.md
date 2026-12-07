@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T04:15:04Z` |
+| Last refreshed | `2026-12-07T04:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T04:26 | [#9921](https://github.com/openova-io/openova/pull/9921) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:59 | [#9920](https://github.com/openova-io/openova/pull/9920) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:37 | [#9919](https://github.com/openova-io/openova/pull/9919) | #7087 | docs(ledger): plan update |
+| 2026-12-07T04:19 | [#9918](https://github.com/openova-io/openova/pull/9918) | #8835 | fix(catalog): the speech chart is published, so it leaves th |
 | 2026-12-07T03:26 | [#9917](https://github.com/openova-io/openova/pull/9917) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:07 | [#9916](https://github.com/openova-io/openova/pull/9916) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:26 | [#9915](https://github.com/openova-io/openova/pull/9915) | #9914 | feat(providers): unit module nodepool for the local and Huaw |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-06T21:57 | [#9882](https://github.com/openova-io/openova/pull/9882) | #9879 | refactor(k3s): Kubernetes 1.35 with the feature gates of the |
 | 2026-12-06T20:04 | [#9880](https://github.com/openova-io/openova/pull/9880) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
-| 2026-12-06T20:48 | [#9877](https://github.com/openova-io/openova/pull/9877) | fix(tests): four tests that fail only on a loaded machine wa |  |
-| 2026-12-06T21:55 | [#9876](https://github.com/openova-io/openova/pull/9876) | #9871 | feat(catalyst-api): entitlement decisions arrive as events a |
 
 ---
 
