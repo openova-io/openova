@@ -335,6 +335,16 @@ handoverReaders:
   - velero/s3-secret-key
   - cluster-autoscaler/cloud-credential
 
+# ─── Signing keys of a product's process (PRD-512) ────────────────────────
+# Entries <namespace>/<service account>/<key name>. The reconciler writes key
+# transit/keys/<namespace>.<service account>.<key name> for each, RSA 3072,
+# never exportable; the process itself holds no right to create a key. Taking
+# an entry out of the list never deletes its key. An entry that is not of that
+# form, one listed twice, or one that names the state key or its config fails
+# the render, and so does a list without engines.transit or a value that is
+# not a list.
+transitKeys: []
+
 # ─── Producer identities (SEC-192, ADR-0018 S20) ──────────────────────────
 # A party that puts a value into another namespace's path of mounted/ gets one
 # policy and one auth role, both named producer-<name>: create and update on
