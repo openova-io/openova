@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T03:15:05Z` |
+| Last refreshed | `2026-12-07T03:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T03:26 | [#9917](https://github.com/openova-io/openova/pull/9917) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:07 | [#9916](https://github.com/openova-io/openova/pull/9916) | #7087 | docs(ledger): plan update |
+| 2026-12-07T03:26 | [#9915](https://github.com/openova-io/openova/pull/9915) | #9914 | feat(providers): unit module nodepool for the local and Huaw |
 | 2026-12-07T02:25 | [#9913](https://github.com/openova-io/openova/pull/9913) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:21 | [#9912](https://github.com/openova-io/openova/pull/9912) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:15 | [#9911](https://github.com/openova-io/openova/pull/9911) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-06T21:55 | [#9876](https://github.com/openova-io/openova/pull/9876) | #9871 | feat(catalyst-api): entitlement decisions arrive as events a |
 | 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
 | 2026-12-06T19:37 | [#9873](https://github.com/openova-io/openova/pull/9873) | #7087 | docs(ledger): plan update |
-| 2026-12-06T23:50 | [#9872](https://github.com/openova-io/openova/pull/9872) | #9863 | feat(access): intent routes for access targets and grants, e |
-| 2026-12-06T18:22 | [#9869](https://github.com/openova-io/openova/pull/9869) | #7087 | docs(ledger): plan update |
 
 ---
 
