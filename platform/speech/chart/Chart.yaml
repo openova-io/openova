@@ -9,7 +9,7 @@ description: |
   POST /v1/audio/transcriptions on a ClusterIP Service; the platform's
   model gateway is the one caller. See README.md.
 type: application
-version: 1.0.0
+version: 1.0.1
 appVersion: "0.8.3"
 keywords: [catalyst, blueprint, transcription, speech, whisper, ai]
 maintainers:
