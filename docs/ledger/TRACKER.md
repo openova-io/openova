@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T01:45:05Z` |
+| Last refreshed | `2026-12-07T02:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9502](https://github.com/openova-io/openova/issues/9502) | SEC-343 Upstream pods to injection: Harbor | Other |
 | [#9510](https://github.com/openova-io/openova/issues/9510) | AIP-159 The workspace Pod passes the baseline pod-security level | Other |
 | [#9513](https://github.com/openova-io/openova/issues/9513) | CTL-224 Batch D3: ad-hoc schedules from Git | Other |
 | [#9521](https://github.com/openova-io/openova/issues/9521) | CTL-190 Batch B2: suspend, resume and overage by commit | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9889](https://github.com/openova-io/openova/issues/9889) | CMP-053 Delete the old compliance pages and the old stream frames | Other |
 | [#9894](https://github.com/openova-io/openova/issues/9894) | CTL-710 Push for the Organization console and the storefront | Other |
 | [#9905](https://github.com/openova-io/openova/issues/9905) | CLD-176 Bootstrap unit provisioner-access: the provisioner's API-port rule leave | Other |
+| [#9909](https://github.com/openova-io/openova/issues/9909) | SEC-292 Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databa | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T01:51 | [#9908](https://github.com/openova-io/openova/pull/9908) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:55 | [#9906](https://github.com/openova-io/openova/pull/9906) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:50 | [#9904](https://github.com/openova-io/openova/pull/9904) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:44 | [#9903](https://github.com/openova-io/openova/pull/9903) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T17:39 | [#9865](https://github.com/openova-io/openova/pull/9865) | #7087 | docs(ledger): plan update |
 | 2026-12-06T18:47 | [#9864](https://github.com/openova-io/openova/pull/9864) | #9860 | feat(catalyst-api): the parent releases a handed-over Sovere |
 | 2026-12-06T16:40 | [#9862](https://github.com/openova-io/openova/pull/9862) | #7087 | docs(ledger): plan update |
-| 2026-12-06T15:34 | [#9861](https://github.com/openova-io/openova/pull/9861) | #7087 | docs(ledger): plan update |
 
 ---
 
