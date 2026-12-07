@@ -36221,7 +36221,7 @@ packages:
   size: M
   lane: SUBSTRATE
   depends_on: [BSS-106, BSS-107, BSS-124]
-  after: [FND-011, CLD-107, CLD-165, SOV-151, SOV-240, SOV-760, SVC-040, SVC-220, CTL-041, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, BSS-020, BSS-040, BSS-111, BSS-113, BSS-131, BSS-141, BSS-150, BSS-201, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121]
+  after: [FND-011, CLD-107, CLD-165, SOV-151, SOV-240, SOV-760, SVC-040, SVC-220, CTL-041, CTL-130, CTL-162, CTL-180, CTL-190, CTL-205, CTL-210, CTL-224, CTL-231, CTL-232, CTL-345, CMP-072, CMP-081, CMP-131, BSS-020, BSS-040, BSS-111, BSS-113, BSS-131, BSS-133, BSS-141, BSS-150, BSS-201, AIP-120, AIP-160, AIP-227, AIP-270, ACC-109, ACC-121]
   touches:
   - products/chargeback/internal/adapter/openova/billinghook.go
   - products/chargeback/internal/settle/**
@@ -36479,26 +36479,34 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-131, AIP-111]
-  after: [BSS-201]
+  after: []
   touches:
+  - products/chargeback/README.md
+  - products/chargeback/chart/Chart.yaml
   - products/chargeback/internal/adapter/openova/modelusage.go
+  - products/chargeback/internal/adapter/openova/modelusage_integration_test.go
   - products/chargeback/internal/adapter/openova/modelusage_test.go
-  - products/chargeback/internal/store/events.go
-  - products/chargeback/internal/store/models.go
+  - products/chargeback/internal/store/modelusage.go
   resources: []
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "echo \"$(grep -c -F '\"llm.audio.seconds\"' products/chargeback/internal/adapter/openova/modelusage.go) $(grep -c -F '\"llm.audio.seconds\"' core/services/model-meter/meter/event.go)\""
+    expect: "0 1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail; cd products/chargeback && go vet ./... && n=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestDecodeModelUsage_ReadsTheContractEvent|TestDecodeModelUsage_ReadsAnAudioEvent|TestModelMeters_TheMapping|TestDecodeModelUsage_HeldEvents)$' ./internal/adapter/openova | grep -c -E '^--- PASS: Test')\" && test \"$n\" = 4"
+  - id: A2
+    run: "set -o pipefail; cd products/chargeback && n=\"$(go test -count=1 -list '^TestModelUsageDB_RequestsAndAudioSecondsBooked$' ./internal/adapter/openova | grep -c -x -F TestModelUsageDB_RequestsAndAudioSecondsBooked)\" && test \"$n\" = 1"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 0
+  ticket_rev: 1
   dropped: false
-  delivers: 'Two more rows in the mapping of the usage consumer: measure llm.requests to SKU llm.<alias>.requests (unit request), and the audio-seconds measure to SKU llm.<alias>.audio_seconds (unit second). Priced by price items like every platform meter. Holds lock billing-engine. Also waits for the agent-plane package that meters the three task routes (not named yet); ticket_rev 0 until then.'
+  delivers: The billing engine's model usage mapping 2 books the meter llm.requests on llm.<alias>.requests in request and llm.audio.seconds on llm.<alias>.audio_seconds in second, priced by the items of the source's price book, and its re-book pass books the requests an earlier mapping held.
 - id: BSS-141
   title: The cost-source credential is never a Kubernetes Secret
   area: BSS
@@ -36823,7 +36831,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-202]
-  after: [FND-037, CLD-010, CLD-023, CLD-030, CLD-146, CLD-165, SOV-035, NET-221, SVC-161, CTL-204, CTL-347, BSS-150]
+  after: [FND-037, CLD-010, CLD-023, CLD-030, CLD-146, CLD-165, SOV-035, NET-221, SVC-161, CTL-204, CTL-347, BSS-133, BSS-150]
   touches:
   - products/chargeback/internal/store/store.go
   - products/chargeback/internal/store/cost.go
@@ -36927,7 +36935,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [BSS-302]
-  after: [FND-011, FND-063, CLD-165, BSS-020, BSS-141]
+  after: [FND-011, FND-063, CLD-165, BSS-020, BSS-133, BSS-141]
   touches:
   - products/chargeback/chart/tests/standalone-profile.sh
   - products/chargeback/internal/federation/standalone_integration_test.go
