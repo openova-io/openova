@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T08:45:06Z` |
+| Last refreshed | `2026-12-07T09:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9537](https://github.com/openova-io/openova/issues/9537) | CTL-126 One robot per Organization as committer | Other |
 | [#9540](https://github.com/openova-io/openova/issues/9540) | CTL-182 Batch B3: Environment objects from Git | Other |
 | [#9547](https://github.com/openova-io/openova/issues/9547) | FND-209 The ruler evaluates every declared objective | Other |
 | [#9552](https://github.com/openova-io/openova/issues/9552) | CTL-176 Remove lookup from the platform Application templates | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9934](https://github.com/openova-io/openova/issues/9934) | CLD-177 Admission rule on the module address of a Workspace | Other |
 | [#9937](https://github.com/openova-io/openova/issues/9937) | AIP-285 A usage record lands in the billing engine | Other |
 | [#9941](https://github.com/openova-io/openova/issues/9941) | INF-220 Unit module day2/virtualmachine for the reference and local packs | Other |
+| [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
 
 ---
 
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T08:55 | [#9942](https://github.com/openova-io/openova/pull/9942) | #7087 | docs(ledger): plan update |
+| 2026-12-07T08:47 | [#9940](https://github.com/openova-io/openova/pull/9940) | #7087 | docs(ledger): plan update |
 | 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:05 | [#9938](https://github.com/openova-io/openova/pull/9938) | #9937 | test(acceptance): a usage record lands in the billing engine |
 | 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T00:50 | [#9904](https://github.com/openova-io/openova/pull/9904) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:44 | [#9903](https://github.com/openova-io/openova/pull/9903) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:26 | [#9902](https://github.com/openova-io/openova/pull/9902) | #7087 | docs(ledger): plan update |
-| 2026-12-07T00:11 | [#9901](https://github.com/openova-io/openova/pull/9901) | #7087 | docs(ledger): plan update |
-| 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
 
 ---
 
