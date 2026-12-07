@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T15:15:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-07T15:30:08Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
 | 2026-12-07T14:52 | [#9970](https://github.com/openova-io/openova/pull/9970) | #7087 | docs(ledger): plan update |
 | 2026-12-07T14:45 | [#9969](https://github.com/openova-io/openova/pull/9969) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:56 | [#9967](https://github.com/openova-io/openova/pull/9967) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T12:58 | [#9935](https://github.com/openova-io/openova/pull/9935) | #9934 | feat(crossplane): admission rule on the module address of a  |
 | 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:03 | [#9932](https://github.com/openova-io/openova/pull/9932) | #7087 | docs(ledger): plan update |
-| 2026-12-07T05:58 | [#9931](https://github.com/openova-io/openova/pull/9931) | #7087 | docs(ledger): plan update |
 
 ---
 
