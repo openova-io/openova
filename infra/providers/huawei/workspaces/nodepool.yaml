@@ -1,0 +1,54 @@
+# The unit Workspace of an additional node pool, template of the unit module
+# day2/nodepool (contract C6, sections Workspace object, Inputs and Single
+# writer). The writer fills __NAME__ (pool name), __FLAVOR__, __REPLICAS__,
+# __ZONE__ (empty: the region's zone), GITOPS_REPO_URL and GITOPS_REVISION and
+# commits it in the infrastructure workspaces of the region of the fact
+# region_code. The variable files are the module's; the second carries the
+# cloud credential. Deleting it destroys the pool's instances, never the
+# bootstrap workers, which the base Workspace writes.
+apiVersion: opentofu.m.upbound.io/v1beta1
+kind: Workspace
+metadata:
+  name: __NAME__
+  namespace: catalyst-infra
+  labels:
+    compose.openova.io/workspace-class: unit
+  annotations:
+    crossplane.io/external-name: catalyst-infra-__NAME__
+spec:
+  providerConfigRef:
+    kind: ClusterProviderConfig
+    name: cloud
+  forProvider:
+    source: Remote
+    module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/nodepool?ref=${GITOPS_REVISION}
+    vars:
+      - key: pool_name
+        value: "__NAME__"
+      - key: flavor
+        value: "__FLAVOR__"
+      - key: replicas
+        value: "__REPLICAS__"
+      - key: zone
+        value: "__ZONE__"
+    varFiles:
+      - source: ConfigMapKey
+        format: JSON
+        configMapKeyRef:
+          name: infrastructure-facts
+          key: facts.auto.tfvars.json
+      - source: SecretKey
+        format: JSON
+        secretKeyRef:
+          name: sovereign-base-secret-inputs
+          key: secret.auto.tfvars.json
+      - source: ConfigMapKey
+        format: JSON
+        configMapKeyRef:
+          name: sovereign-base-inputs
+          key: inputs.auto.tfvars.json
+    env:
+      - name: TF_VAR_k3s_token
+        secretKeyRef:
+          name: k3s-join
+          key: token
