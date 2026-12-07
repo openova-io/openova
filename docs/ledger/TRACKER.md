@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T21:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-07T22:00:07Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9584](https://github.com/openova-io/openova/issues/9584) | CTL-210 Batch C: access grants from Git | Other |
 | [#9590](https://github.com/openova-io/openova/issues/9590) | CTL-372 Second-rank polls: resources pages | Other |
 | [#9595](https://github.com/openova-io/openova/issues/9595) | NET-163 Allow rules and enforcement, ring 2 (platform services) | Other |
 | [#9596](https://github.com/openova-io/openova/issues/9596) | SEC-300 Dynamic database users for one first-party service | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9987](https://github.com/openova-io/openova/issues/9987) | CMP-074 Lock stage policy to deny | Other |
 | [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
 | [#9994](https://github.com/openova-io/openova/issues/9994) | BSS-202 Bill file collector (FOCUS) | Other |
+| [#9997](https://github.com/openova-io/openova/issues/9997) | PRD-511 Keycloak chart option and its kit key | Other |
 
 ---
 
@@ -307,7 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T22:00 | [#9996](https://github.com/openova-io/openova/pull/9996) | #7087 | docs(ledger): plan update |
 | 2026-12-07T20:33 | [#9995](https://github.com/openova-io/openova/pull/9995) | fix(ci): the integration job gets a time limit with margin f |  |
+| 2026-12-07T21:56 | [#9993](https://github.com/openova-io/openova/pull/9993) | #7087 | docs(ledger): plan update |
+| 2026-12-07T21:56 | [#9992](https://github.com/openova-io/openova/pull/9992) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:46 | [#9989](https://github.com/openova-io/openova/pull/9989) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:42 | [#9986](https://github.com/openova-io/openova/pull/9986) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:34 | [#9985](https://github.com/openova-io/openova/pull/9985) | #7087 | docs(ledger): plan update |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-07T11:41 | [#9958](https://github.com/openova-io/openova/pull/9958) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:28 | [#9957](https://github.com/openova-io/openova/pull/9957) | #7087 | docs(ledger): plan update |
 | 2026-12-07T12:47 | [#9956](https://github.com/openova-io/openova/pull/9956) | #9953 | refactor(chargeback): every source kind through one collecto |
-| 2026-12-07T17:57 | [#9955](https://github.com/openova-io/openova/pull/9955) | #9948 | feat(crossplane-claims): NodePool definition with its two Co |
-| 2026-12-07T11:04 | [#9954](https://github.com/openova-io/openova/pull/9954) | #7087 | docs(ledger): plan update |
-| 2026-12-07T10:26 | [#9952](https://github.com/openova-io/openova/pull/9952) | #7087 | docs(ledger): plan update |
 
 ---
 
