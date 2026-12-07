@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T08:00:03Z` |
+| Last refreshed | `2026-12-07T08:15:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
+| 2026-12-07T08:05 | [#9938](https://github.com/openova-io/openova/pull/9938) | #9937 | test(acceptance): a usage record lands in the billing engine |
 | 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
 | 2026-12-07T06:03 | [#9932](https://github.com/openova-io/openova/pull/9932) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T00:26 | [#9902](https://github.com/openova-io/openova/pull/9902) | #7087 | docs(ledger): plan update |
 | 2026-12-07T00:11 | [#9901](https://github.com/openova-io/openova/pull/9901) | #7087 | docs(ledger): plan update |
 | 2026-12-06T23:35 | [#9899](https://github.com/openova-io/openova/pull/9899) | fix(provisioner): a failed tofu command always carries its e |  |
-| 2026-12-07T01:41 | [#9898](https://github.com/openova-io/openova/pull/9898) | fix(speech): the chart's documents name the kit key that rea |  |
 
 ---
 
