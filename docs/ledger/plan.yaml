@@ -47437,10 +47437,14 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [PRD-501, PRD-512, SEC-250]
-  after: [SVC-040]
+  after: [FND-011, CLD-114, SOV-330, SEC-205, NET-170, NET-191, NET-195, NET-226, SVC-040, CTL-122, CTL-126, CTL-132, CTL-182, CTL-202, CTL-203, CTL-204, CTL-205, CTL-250, CTL-260, CTL-420, AIP-041]
   touches:
   - products/fingate/cmd/fingate-registrar/**
   - products/fingate/internal/registrar/**
+  - core/controllers/organization/internal/controller/keycloak.go
+  - core/controllers/organization/internal/controller/sa_client.go
+  - core/controllers/organization/internal/controller/*_test.go
+  - products/catalyst/chart/templates/organization-controller-*.yaml
   resources: []
   flips: []
   implements: []
@@ -47450,7 +47454,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 60
+    lines: 3600
   repeatable: false
   ticket_rev: 0
   dropped: false
@@ -47659,13 +47665,18 @@ packages:
   size: S
   lane: SUBSTRATE
   depends_on: [PRD-503, SEC-221, SOV-110, SOV-760]
-  after: [FND-011, CLD-144, CLD-162, CLD-171, SOV-151, SOV-240, SOV-330, SOV-510, SOV-761, SEC-061, SEC-292, SEC-341, NET-110, NET-131, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, CTL-172, CTL-174, CTL-176, PRD-208, PRD-306]
+  after: [FND-011, CLD-114, CLD-144, CLD-162, CLD-171, SOV-151, SOV-240, SOV-330, SOV-510, SOV-761, SEC-061, SEC-205, SEC-292, SEC-341, NET-110, NET-131, NET-170, NET-191, NET-195, NET-226, SVC-040, SVC-041, SVC-130, SVC-220, CTL-041, CTL-122, CTL-126, CTL-132, CTL-172, CTL-174, CTL-176, CTL-182, CTL-202, CTL-203, CTL-204, CTL-205, CTL-250, CTL-260, CTL-420, AIP-041, PRD-208, PRD-306]
   touches:
   - platform/keycloak/chart/templates/fapi-*.yaml
   - platform/keycloak/chart/values.yaml
   - clusters/_template/bootstrap-kit/09-keycloak.yaml
   - docs/contracts/c5-kit-keys.txt
   - docs/contracts/c5-kit-keys-settable.txt
+  - core/controllers/organization/internal/controller/keycloak.go
+  - core/controllers/organization/internal/controller/per_org_realm.go
+  - core/controllers/organization/internal/controller/organization_controller.go
+  - core/controllers/organization/internal/controller/*_test.go
+  - products/catalyst/chart/templates/organization-controller-*.yaml
   resources: []
   flips: []
   implements: []
@@ -47675,7 +47686,9 @@ packages:
   rollback: revert
   adr: null
   due: null
-  budget: null
+  budget:
+    files: 30
+    lines: 1500
   repeatable: false
   ticket_rev: 0
   dropped: false
@@ -47689,11 +47702,12 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [SEC-190, SEC-250]
-  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SEC-310, SVC-040, SVC-041, INF-160, INF-410, ACC-105]
+  after: [FND-011, SEC-080, SEC-180, SEC-181, SEC-192, SEC-196, SEC-197, SEC-200, SEC-225, SEC-229, SEC-254, SEC-259, SEC-290, SEC-291, SEC-310, SEC-344, SVC-040, SVC-041, SVC-270, CTL-126, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
   - tests/e2e/bp-openbao-config-live.sh
+  - platform/openbao/chart/values.yaml
   resources: []
   flips: []
   implements: []
@@ -47926,11 +47940,12 @@ packages:
   size: S
   lane: CHARTS
   depends_on: [PRD-510, SEC-190]
-  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SEC-310, INF-160, INF-410, ACC-105]
+  after: [FND-011, SEC-180, SEC-181, SEC-196, SEC-197, SEC-229, SEC-291, SEC-310, SEC-344, CTL-126, CTL-172, CTL-176, AIP-270, INF-160, INF-410, ACC-105]
   touches:
   - platform/openbao/chart/templates/_config.tpl
   - platform/openbao/chart/tests/policy-templates-render.sh
   - tests/e2e/bp-openbao-config-live.sh
+  - platform/openbao/chart/values.yaml
   resources: []
   flips: []
   implements: []
