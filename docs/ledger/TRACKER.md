@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T22:00:07Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T22:15:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T22:01 | [#9998](https://github.com/openova-io/openova/pull/9998) | #7087 | docs(ledger): plan update |
 | 2026-12-07T22:00 | [#9996](https://github.com/openova-io/openova/pull/9996) | #7087 | docs(ledger): plan update |
 | 2026-12-07T20:33 | [#9995](https://github.com/openova-io/openova/pull/9995) | fix(ci): the integration job gets a time limit with margin f |  |
 | 2026-12-07T21:56 | [#9993](https://github.com/openova-io/openova/pull/9993) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T11:45 | [#9959](https://github.com/openova-io/openova/pull/9959) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:41 | [#9958](https://github.com/openova-io/openova/pull/9958) | #7087 | docs(ledger): plan update |
 | 2026-12-07T11:28 | [#9957](https://github.com/openova-io/openova/pull/9957) | #7087 | docs(ledger): plan update |
-| 2026-12-07T12:47 | [#9956](https://github.com/openova-io/openova/pull/9956) | #9953 | refactor(chargeback): every source kind through one collecto |
 
 ---
 
