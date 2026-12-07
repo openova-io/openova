@@ -25,19 +25,19 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 11:31 UTC on 7 Dec):
+**Today in five lines** (the 24 hours to 12:01 UTC on 7 Dec):
 
 1. **Fires:** none in the last 24 hours.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 26**, 109 points: SOV-230, SEC-247, PRD-208, SOV-152, SOV-410, SOV-405, CLD-183, ACC-107, CMP-152, CTL-205, CMP-123, CMP-170, SOV-430, CMP-085 and 12 more.
+4. **Plan tasks merged: 24**, 99 points: PRD-208, SOV-152, SOV-410, SOV-405, CLD-183, ACC-107, CMP-152, CTL-205, CMP-123, CMP-170, SOV-430, CMP-085, CTL-195, SOV-724 and 10 more.
 5. **On the environment:** no candidate, no wipe and no restore.
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 11:31 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 12:01 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
@@ -875,25 +875,25 @@ hw307 runs candidate `rc/20261128T193956Z-2a14ae1` (commit 2a14ae1) since 28 Nov
 
 ## Right now
 
-Measured from GitHub at 11:31 UTC on 7 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 12:01 UTC on 7 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
 | **Overall completion** | **74.8%** of the tasks are merged (818 of 1094). By effort that is 73.9% (608 of 824 agent-hours). Proven on a live environment: 3 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
-| **Estimated time still needed** | About **331 running hours** until every task is merged (about 14 days if the agents run day and night). About **331 running hours** until every task is also proven on an environment. Agent effort still to spend: about 215 agent-hours. |
-| How the estimate is made | Merged: 276 tasks are left; the last 12 hours merged 0.8 tasks an hour, lab results not counted, which gives 331 hours; the longest row of tasks that must follow one another is 16 long, at about 2 hours each, which gives 32 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
-| **Tokens used so far** | **80.5 billion** tokens, nearly all of them since 11 November: 3.2 billion to design the plan and 77.4 billion to carry it out so far. Of the total, 76.8 billion are re-reads of text the models had already read once, which is the cheap kind; 3442 million are text read for the first time and 326 million are text the models wrote. By model: Opus 5.5 67.5 billion, Fable 5.2 13.0 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $41,200. |
+| **Estimated time still needed** | About **414 running hours** until every task is merged (about 17 days if the agents run day and night). About **414 running hours** until every task is also proven on an environment. Agent effort still to spend: about 215 agent-hours. |
+| How the estimate is made | Merged: 276 tasks are left; the last 12 hours merged 0.7 tasks an hour, lab results not counted, which gives 414 hours; the longest row of tasks that must follow one another is 16 long, at about 2 hours each, which gives 32 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
+| **Tokens used so far** | **80.6 billion** tokens, nearly all of them since 11 November: 3.2 billion to design the plan and 77.5 billion to carry it out so far. Of the total, 76.9 billion are re-reads of text the models had already read once, which is the cheap kind; 3448 million are text read for the first time and 326 million are text the models wrote. By model: Opus 5.5 67.6 billion, Fable 5.2 13.0 billion, haiku 0.0 billion. At the published pay-as-you-go prices these tokens would cost about $41,200. |
 | **Tokens still expected** | About **27 billion** more until every task is merged, which makes about 108 billion in all; 75% of that is spent. Basis: carrying out the plan has used 127 million tokens for each agent-hour of merged work, and 215 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **7%** of this week's allowance, 19 hours into the week (the week runs from 6 Dec 17:00 to 13 Dec 17:00 UTC). Over the last 2.0 hours the usage meter rose by 5 points. At that rise this account's allowance is used up around **9 Dec 00:00 UTC**, 5 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **5 accounts**; measured from the tokens of the last 24 hours it is 1.4. The two do not agree: the tokens counted on this machine explain about 34% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 1.3 weekly allowances by the token measure. |
-| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 43 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **11%** of this week's allowance, 19 hours into the week (the week runs from 6 Dec 17:00 to 13 Dec 17:00 UTC). Over the last 2.5 hours the usage meter rose by 9 points. At that rise this account's allowance is used up around **8 Dec 12:00 UTC**, 5 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **6 accounts**; measured from the tokens of the last 24 hours it is 1.0. The two do not agree: the tokens counted on this machine explain about 21% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 1.0 weekly allowances by the token measure. |
+| How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 28 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
 | Tasks merged to the main branch | **818 of 1094** |
 | Tasks with a written ticket | 789 |
-| Being worked on by an agent now | ACC-111, AIP-321, BSS-201 ([#9956](https://github.com/openova-io/openova/pull/9956)), CLD-175 ([#9955](https://github.com/openova-io/openova/pull/9955)), CLD-177 ([#9935](https://github.com/openova-io/openova/pull/9935)), CMP-076, CMP-113, CMP-131 ([#9924](https://github.com/openova-io/openova/pull/9924)), CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-224, FND-107, FND-192, INF-220 ([#9944](https://github.com/openova-io/openova/pull/9944)), NET-055, PRD-306 ([#9883](https://github.com/openova-io/openova/pull/9883)), PRD-307, PRD-800, SEC-127, SEC-292 ([#9910](https://github.com/openova-io/openova/pull/9910)), SOV-240 ([#9900](https://github.com/openova-io/openova/pull/9900)), SOV-338 |
+| Being worked on by an agent now | ACC-111, AIP-203, AIP-321, BSS-201 ([#9956](https://github.com/openova-io/openova/pull/9956)), CLD-175 ([#9955](https://github.com/openova-io/openova/pull/9955)), CLD-177 ([#9935](https://github.com/openova-io/openova/pull/9935)), CMP-076, CMP-113, CMP-131 ([#9924](https://github.com/openova-io/openova/pull/9924)), CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-224, FND-107, FND-192, INF-220 ([#9944](https://github.com/openova-io/openova/pull/9944)), NET-055, NET-310, PRD-306 ([#9883](https://github.com/openova-io/openova/pull/9883)), PRD-307, PRD-800, SEC-127, SEC-292 ([#9910](https://github.com/openova-io/openova/pull/9910)), SOV-240 ([#9900](https://github.com/openova-io/openova/pull/9900)), SOV-338 |
 | Lab-test results waiting to merge | none |
 | Lab tests started, each on its own branch in CI | 32: ACC-020, ACC-030, AIP-010, AIP-020, AIP-030, CLD-050, CLD-055, CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, CTL-050, CTL-055, INF-030, MIG-020, MIG-050, NET-270, PRD-040, PRD-060, PRD-070, PRD-080, SEC-130, SEC-140, SEC-280, SEC-335, SOV-060, SOV-722, SVC-120, SVC-210, SVC-340 |
 | Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 54, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 14 |
 | Proven on the live environment hw307 | **3** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261128T193956Z-2a14ae1`, which holds 610 of the 818 merged tasks. |
-| Milestone: replacement mothership on Hetzner (SOV-920) | 23 tasks before it are not merged yet. The three proofs it needs: SOV-810 open, SOV-820 open, CLD-182 open. The founder is told on issue #7087 when it starts. |
+| Milestone: replacement mothership on Hetzner (SOV-920) | 22 tasks before it are not merged yet. The three proofs it needs: SOV-810 open, SOV-820 open, CLD-182 open. The founder is told on issue #7087 when it starts. |
 | Board with every task as a card | [github.com/orgs/openova-io/projects/2](https://github.com/orgs/openova-io/projects/2) |
 
 ### Burndown in story points
@@ -907,7 +907,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | **Work left** | **948 points**. Not yet merged, of 3,448 points in the plan; 2,500 merged. |
 | **Tasks not yet merged** | **276**. Of 1,094 tasks in the plan; 818 merged. |
 | **Scope growth** | **+39% in 25 days**. +961 points since the start, from 2,487 to 3,448; 267 tasks added, +722 points; 16 dropped, -50 points; 125 open tasks re-sized, +289 points; 34 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,439 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 7 Dec 11:31 UTC; not merged: 276 tasks, 948 points; merged, not deployed: 208 tasks, 808 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
+| **Not yet validated on the environment** | **3,439 points**. 1,091 tasks, deployed meaning in the commit the environment runs (candidate rc/20261128T193956Z-2a14ae1), measured at 7 Dec 12:01 UTC; not merged: 276 tasks, 948 points; merged, not deployed: 208 tasks, 808 points; deployed, not validated: 607 tasks, 1,683 points; validated: 3 tasks. |
 | **Projected end** | **16 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
 | **Velocity, last 3 days** | **101 points a day**. 303 points (70 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
@@ -941,7 +941,7 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 4 Dec | 3,383 | 1,135 | 0 | 28 | 115 | 1 | +36 |
 | 5 Dec | 3,398 | 1,069 | 0 | 19 | 81 | 0 | +15 |
 | 6 Dec | 3,445 | 979 | 0 | 31 | 137 | 0 | +47 |
-| 7 Dec, to 11:31 | 3,448 | 948 | 0 | 8 | 34 | 0 | +3 |
+| 7 Dec, to 12:01 | 3,448 | 948 | 0 | 8 | 34 | 0 | +3 |
 
 <details><summary>Rises of the scope by 10 points or more: 34 (the dots on the grey line)</summary>
 
@@ -1017,15 +1017,15 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 4 Dec | 24 | 28 | 115 | 5.952 | 22,658 | 212.6 | 51.8 |
 | 5 Dec | 24 | 19 | 81 | 3.367 | 11,238 | 177.2 | 41.6 |
 | 6 Dec | 24 | 31 | 137 | 4.090 | 27,877 | 131.9 | 29.9 |
-| 7 Dec, so far | 12 | 8 | 34 | 1.945 | 13,981 | 243.2 | 57.2 |
+| 7 Dec, so far | 12 | 8 | 34 | 2.040 | 14,899 | 255.0 | 60.0 |
 | Average of the last 72 hours | 72 | 70 | 101 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
-How it is measured. Scope is the published plan on main as it stood at each of its 681 commits so far, the last at 7 Dec 11:04 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
+How it is measured. Scope is the published plan on main as it stood at each of its 684 commits so far, the last at 7 Dec 11:56 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 11:31 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 11:31 UTC on 7 December.
+Read from git and the gate records on main at 12:01 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261128T193956Z-2a14ae1` since 28 Nov 21:22 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 12:01 UTC on 7 December.
 
 | | Tasks |
 |---|---|
@@ -1082,7 +1082,7 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 | Acceptance commands of merged tasks, run again on main (2026-11-13 19:00 UTC, commit b44ef5300) | **842 of 891** still pass. 49 do not: 45 replaced on purpose by a later task, 4 broken by a later merge, 0 not yet explained. 30 more compare a change with its base and can only run on the pull request. | A command that passed on its pull request and fails on today's main was either replaced by plan or broken by a later merge. Each failure is explained by name. |
 | Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 16 red of 1371 (1.2%); 30 Nov: 89 red of 1571 (5.7%); 1 Dec: 37 red of 844 (4.4%); 2 Dec: 7 red of 493 (1.4%); 3 Dec: 0 red of 0 (0.0%); 4 Dec: 0 red of 0 (0.0%); 5 Dec: 0 red of 0 (0.0%); 6 Dec: 0 red of 0 (0.0%); 7 Dec: 0 red of 0 (0.0%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
 | Times an executor stopped and reported a ticket or main as wrong | 71 reports on 60 tasks, against 818 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
-| Lines changed on main since the plan started | Product code and configuration: +318,615 −169,516; Tests: +323,157 −46,358; Checks and tooling: +75,140 −20,257; Plan, tickets and documents: +1,558,478 −37,682; Other: +26,940 −2,587 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
+| Lines changed on main since the plan started | Product code and configuration: +318,615 −169,516; Tests: +323,157 −46,358; Checks and tooling: +75,140 −20,257; Plan, tickets and documents: +1,558,911 −38,097; Other: +26,940 −2,587 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
 | Fresh install from main: did it start, how long, how many releases ready | **11 fires from candidates of main**: fire 1 at 14 Nov 22:19 UTC, fire 1 failed at 22:22; fire 2 at 15 Nov 04:53 UTC, fire 2 stuck at 05:42; fire 3 at 15 Nov 15:58 UTC; fire 4 at 19 Nov 17:36 UTC, fire 4 chain stuck at 20:28; test install 1 (hw308) at 20 Nov 09:20 UTC, hw308 cutover stopped at step 3 at 11:30; test install 2 (hw309) at 20 Nov 14:21 UTC; test install 3 (hw310) at 20 Nov 19:51 UTC, hw310 chain stopped at step 8 at 22:31; test install 4 (hw311) at 21 Nov 00:40 UTC; test install 5 (hw312) at 21 Nov 09:38 UTC, hw312 cutover stuck at step 3 at 12:06; hw307 fresh install (candidate 22) at 21 Nov 15:38 UTC; hw307 fresh install (candidate 34) at 28 Nov 21:22 UTC. None finished by itself; the events are at the top of this page. | The only proof that the merged first-boot changes work together. |
 | Acceptance suite and walk on that install | **not run twice on the running installation yet** | That a person can do the thing: the five pillars. |
 
@@ -1402,8 +1402,8 @@ Against the target of this plan, that work stands at **24% built** across the 14
 | Tasks of the plan delivered since | **818 of 1094** |
 | Epics in the backlog | 101, plus single fixes in 14 areas |
 | Still to spend | about 215 agent-hours and 216 million tokens |
-| Last feature done, six agents in parallel | about 27 Nov (220 running hours at 16 a day) |
-| Releases | 37 updates of the environment and 9 fresh installs |
+| Last feature done, six agents in parallel | about 24 Nov (172 running hours at 16 a day) |
+| Releases | 37 updates of the environment and 7 fresh installs |
 
 ## Where we started and where we are, to scale
 
@@ -1446,17 +1446,17 @@ The number for now is the start score plus the share of the remaining distance t
 
 | Product area (start → now) | At the start | Target | Epics | Tasks | Agent-hours to do | Tokens to do, M | Done by |
 |---|---|---|---:|---:|---:|---:|---|
-| **Independent Sovereign** (25 → 78) | Installs and runs in two regions, but still depends on its parent after hand-over. | Local from first boot, owns its keys, upgrades in place, can create a child Sovereign. | 9 | 120 | 26 | 27 | 27 Nov |
+| **Independent Sovereign** (25 → 78) | Installs and runs in two regions, but still depends on its parent after hand-over. | Local from first boot, owns its keys, upgrades in place, can create a child Sovereign. | 9 | 120 | 26 | 27 | 24 Nov |
 | **Multi-cloud** (29 → 87) | Runs on the National Cloud and one other cloud by special cases in shared code. | A cloud is a pack of files behind one contract. A second cloud and a hyperscaler proven. Managed Kubernetes as an option. | 13 | 92 | 13 | 13 | 23 Nov |
-| **Security and secrets** (10 → 87) | The vault runs, but every application credential is still stored in etcd. | Credentials are mounted from the vault into the running workload. Urgent holes closed first. | 7 | 113 | 12 | 12 | 25 Nov |
-| **Network and zones** (42 → 88) | The data plane is sound. The network is open by default. | Deny by default, mesh declared in Git, edge nodes and a load balancer per region. | 6 | 99 | 15 | 15 | 25 Nov |
-| **Console and change through Git** (25 → 91) | Delivery goes through Git. Most console actions write straight to the cluster. | Every change is a commit. Screens update by push. | 2 | 92 | 8 | 8 | 25 Nov |
+| **Security and secrets** (10 → 87) | The vault runs, but every application credential is still stored in etcd. | Credentials are mounted from the vault into the running workload. Urgent holes closed first. | 7 | 113 | 12 | 12 | 22 Nov |
+| **Network and zones** (42 → 88) | The data plane is sound. The network is open by default. | Deny by default, mesh declared in Git, edge nodes and a load balancer per region. | 6 | 99 | 15 | 15 | 22 Nov |
+| **Console and change through Git** (25 → 91) | Delivery goes through Git. Most console actions write straight to the cluster. | Every change is a commit. Screens update by push. | 2 | 92 | 8 | 8 | 22 Nov |
 | **Service catalogue** (35 → 93) | The bootstrap kit is real. Users cannot choose a cloud's native service. | Every Blueprint has a class. Object storage and PostgreSQL offered as native or self-hosted. | 3 | 52 | 5 | 5 | 17 Nov |
 | **Compliance** (28 → 89) | 24 policies and one proven score. | Posture hub, waivers, scanner reports, runtime and resilience views, frameworks. | 8 | 74 | 8 | 8 | 17 Nov |
 | **Billing** (60 → 80) | The strongest area. Works on the live environment, structurally tangled. | One plan source, metered model usage, collectors per cloud, standalone option for a cloud operator. | 7 | 43 | 17 | 17 | 17 Nov |
 | **AI and agents** (22 → 79) | Four model gateways, one agent workspace, no usable metering. | One gateway with Axon as simulator, an agent runtime, metering, service-management agents. | 7 | 79 | 16 | 16 | 21 Nov |
 | **Machines and virtual machines** (17 → 56) | No virtual-machine service exists. | Virtual machines, machine operations over SSH, golden images. | 8 | 64 | 25 | 25 | 22 Nov |
-| **Privileged access** (17 → 54) | Access control, approval and recording are not in place yet. | Controlled sessions with approval, recording and review. | 7 | 41 | 18 | 18 | 23 Nov |
+| **Privileged access** (17 → 54) | Access control, approval and recording are not in place yet. | Controlled sessions with approval, recording and review. | 7 | 41 | 18 | 18 | 21 Nov |
 | **Migration** (0 → 9) | Nothing exists. | A migration engine with landing on the National Cloud and network extension. | 4 | 34 | 23 | 23 | 20 Nov |
 | **AI hub and open banking** (5 → 55) | Scaffolds only. | AI hub with knowledge search and chat. Open banking sandbox, payments, portal. | 7 | 65 | 24 | 24 | 18 Nov |
 | **Delivery engine** (23 → 96) | The acceptance suite exists. Very little is proven on the live environment. | Every feature proven by automatic checks on a real environment, twice, before it counts. | 13 | 126 | 5 | 5 | 18 Nov |
@@ -1469,7 +1469,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 ## The backlog: every epic
 
-<details><summary><b>Independent Sovereign</b>: 9 epics, 120 tasks, 26 agent-hours, done by 27 Nov</summary>
+<details><summary><b>Independent Sovereign</b>: 9 epics, 120 tasks, 26 agent-hours, done by 24 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1477,12 +1477,12 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Hand-over in one short ordered step | 11 | 7 | 3.4 | 3.5 | 15 Nov | 16 Nov |
 | Release channel and in-place upgrade | 7 | 4 | 2.2 | 2.2 | 17 Nov | 18 Nov |
 | Sovereign: single fixes and lab tests | 23 | 20 | 1.8 | 1.8 | 16 Nov | 18 Nov |
-| Ties to the parent cut at boot | 17 | 16 | 0.9 | 0.9 | 25 Nov | 25 Nov |
-| Independence proven and frozen | 2 | 0 | 1.6 | 1.6 | 25 Nov | 26 Nov |
-| Mothership mode: a Sovereign creates a child | 2 | 0 | 1.8 | 1.9 | 25 Nov | 26 Nov |
-| The Sovereign owns its own infrastructure state | 9 | 3 | 4.2 | 4.2 | 15 Nov | 27 Nov |
-| Daily operation with the parent switched off | 10 | 5 | 4.1 | 4.2 | 15 Nov | 27 Nov |
-| Decommission, mothership rebuild, add a region | 7 | 0 | 5.5 | 5.6 | 25 Nov | 27 Nov |
+| Ties to the parent cut at boot | 17 | 16 | 0.9 | 0.9 | 22 Nov | 22 Nov |
+| Independence proven and frozen | 2 | 0 | 1.6 | 1.6 | 23 Nov | 23 Nov |
+| Mothership mode: a Sovereign creates a child | 2 | 0 | 1.8 | 1.9 | 22 Nov | 23 Nov |
+| The Sovereign owns its own infrastructure state | 9 | 3 | 4.2 | 4.2 | 15 Nov | 23 Nov |
+| Daily operation with the parent switched off | 10 | 5 | 4.1 | 4.2 | 15 Nov | 23 Nov |
+| Decommission, mothership rebuild, add a region | 7 | 0 | 5.5 | 5.6 | 23 Nov | 24 Nov |
 
 </details>
 
@@ -1507,7 +1507,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 </details>
 
-<details><summary><b>Security and secrets</b>: 7 epics, 113 tasks, 12 agent-hours, done by 25 Nov</summary>
+<details><summary><b>Security and secrets</b>: 7 epics, 113 tasks, 12 agent-hours, done by 22 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1518,11 +1518,11 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Injection rolled out: identity | 4 | 3 | 0.9 | 0.9 | 16 Nov | 16 Nov |
 | Injection rolled out: remaining charts | 6 | 5 | 0.5 | 0.5 | 16 Nov | 16 Nov |
 | External Secrets upgrade | 3 | 1 | 1.6 | 1.6 | 18 Nov | 18 Nov |
-| Security: urgent fixes and hardening, one by one | 73 | 62 | 8.4 | 8.5 | 15 Nov | 25 Nov |
+| Security: urgent fixes and hardening, one by one | 73 | 62 | 8.4 | 8.5 | 15 Nov | 22 Nov |
 
 </details>
 
-<details><summary><b>Network and zones</b>: 6 epics, 99 tasks, 15 agent-hours, done by 25 Nov</summary>
+<details><summary><b>Network and zones</b>: 6 epics, 99 tasks, 15 agent-hours, done by 22 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1530,19 +1530,19 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Managed Kubernetes (CCE) as a cluster class | 10 | 7 | 2.5 | 2.5 | 13 Nov | 15 Nov |
 | Deny by default in every platform namespace | 7 | 6 | 0.9 | 0.9 | 16 Nov | 16 Nov |
 | Placement without the old tiers | 7 | 6 | 0.7 | 0.7 | 16 Nov | 16 Nov |
-| Network: port closures, clean-up and single fixes | 55 | 52 | 2.2 | 2.2 | 16 Nov | 16 Nov |
-| Edge nodes and a load balancer per region | 7 | 1 | 5.0 | 5.1 | 17 Nov | 23 Nov |
-| A web application firewall in the path | 9 | 4 | 3.8 | 3.8 | 19 Nov | 25 Nov |
+| Network: port closures, clean-up and single fixes | 55 | 52 | 2.2 | 2.2 | 13 Nov | 16 Nov |
+| Edge nodes and a load balancer per region | 7 | 1 | 5.0 | 5.1 | 15 Nov | 21 Nov |
+| A web application firewall in the path | 9 | 4 | 3.8 | 3.8 | 16 Nov | 22 Nov |
 
 </details>
 
-<details><summary><b>Console and change through Git</b>: 2 epics, 92 tasks, 8 agent-hours, done by 25 Nov</summary>
+<details><summary><b>Console and change through Git</b>: 2 epics, 92 tasks, 8 agent-hours, done by 22 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
 | Epic: the intent lock | 3 | 2 | 0.7 | 0.7 | 13 Nov | 13 Nov |
 | One pipeline for an Organization, every change through Git | 8 | 5 | 2.1 | 2.1 | 15 Nov | 15 Nov |
-| Control plane: every screen writes through Git, one by one | 81 | 73 | 5.2 | 5.0 | 15 Nov | 25 Nov |
+| Control plane: every screen writes through Git, one by one | 81 | 73 | 5.2 | 5.0 | 15 Nov | 22 Nov |
 
 </details>
 
@@ -1619,7 +1619,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 </details>
 
-<details><summary><b>Privileged access</b>: 7 epics, 41 tasks, 18 agent-hours, done by 23 Nov</summary>
+<details><summary><b>Privileged access</b>: 7 epics, 41 tasks, 18 agent-hours, done by 21 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1630,7 +1630,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Privileged access: web and graphical workbenches | 3 | 0 | 2.2 | 2.2 | 15 Nov | 15 Nov |
 | Privileged access: Windows and RDP | 2 | 0 | 1.6 | 1.6 | 15 Nov | 15 Nov |
 | Privileged access: session review | 5 | 0 | 4.1 | 4.2 | 14 Nov | 15 Nov |
-| Privileged access: urgent fixes and lab tests | 12 | 6 | 4.3 | 4.3 | 14 Nov | 23 Nov |
+| Privileged access: urgent fixes and lab tests | 12 | 6 | 4.3 | 4.3 | 14 Nov | 21 Nov |
 
 </details>
 
@@ -1688,7 +1688,7 @@ A product change ships in an **update** of the running environment (R). A change
 
 How tickets are proven: 108 in a browser as an end user (Playwright with a screenshot), 574 by a test on the environment, 246 by a fresh install, 166 in CI only.
 
-<details><summary><b>R-001</b> Update of hw307 · 12 tickets · about 13 Nov</summary>
+<details><summary><b>R-001</b> Update of hw307 · 13 tickets · about 13 Nov</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1701,6 +1701,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | FND-900 | Topology soak fixes (standing package) | test on the environment |
 | MIG-020 | Spike: the disk-library read path and change tracking | test on the environment |
 | MIG-040 | Spike: address preservation while a subnet is split | test on the environment |
+| NET-310 | Cilium 1.20 | test on the environment |
 | NET-326 | A managed cluster joins the mesh of a Sovereign | test on the environment |
 | PRD-506 | Gate checks for slice B1 | test on the environment |
 | PRD-512 | OpenBao: partner client-certificate role and its policy line | test on the environment |
@@ -1757,7 +1758,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>F-01</b> Fresh install, creates hw308 · 7 tickets · about 15 Nov</summary>
+<details><summary><b>F-01</b> Fresh install, creates hw308 · 8 tickets · about 15 Nov</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1765,6 +1766,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | CLD-177 | Admission rule on the module address of a Workspace | fresh install |
 | CLD-182 | Re-prove Hetzner, single region | fresh install |
 | INF-220 | Unit module day2/virtualmachine for the reference and local packs | fresh install |
+| NET-181 | Edge node pool, added beside the current entry | fresh install |
 | PRD-306 | Transcription in the model plane: slot 85, kit key, alias | fresh install |
 | SEC-292 | Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared database with the credentials of the engine | fresh install |
 | SOV-240 | The upstream-flip step; steps 5, 6, 7, 9 and 10 deleted | fresh install |
@@ -1851,7 +1853,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>F-02</b> Fresh install, creates hw309 · 25 tickets · about 16 Nov · waits for R-001, R-002, R-003, R-007, R-009, R-010 and 1 earlier</summary>
+<details><summary><b>F-02</b> Fresh install, creates hw309 · 26 tickets · about 16 Nov · waits for R-001, R-002, R-003, R-007, R-009, R-010 and 1 earlier</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -1870,6 +1872,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | INF-230 | VirtualMachine definition, two Compositions, catalogue format | fresh install |
 | NET-140 | Delete mesh establishment from the API | fresh install |
 | NET-166 | Enforce everywhere and delete the old policy charts | fresh install |
+| NET-182 | Gateway listeners bind on edge nodes only | fresh install |
 | NET-228 | Cutover branches, generator branch and stale comments | fresh install |
 | PRD-403 | GPU runtime in the kit: slot 84, two kit keys, check | fresh install |
 | PRD-511 | Keycloak chart option and its kit key | fresh install |
@@ -1907,7 +1910,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | INF-250 | Image catalogue routes | test on the environment |
 | MIG-101 | Module skeleton and API types | test on the environment |
 | NET-171 | Organization fence: two labelled exceptions for the open-banking product (conditional, dropped until epic PRD- | test on the environment |
-| NET-310 | Cilium 1.20 | test on the environment |
+| NET-254 | The Coraza filter file on every edge node, read by cilium-envoy from a read-only host path | test on the environment |
 | PRD-301 | MCP tools for agents | test on the environment |
 | PRD-303 | Chat front end with the user's identity | test on the environment |
 | PRD-308 | Route that stores a user-supplied credential for an Application | test on the environment |
@@ -1982,7 +1985,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | INF-260 | Console: Virtual machines | fresh install |
 | INF-320 | Sources declared and cloud-account; remaining rules; check INF-G04 | fresh install |
 | MIG-124 | Landing contract on the `local` pack | fresh install |
-| NET-181 | Edge node pool, added beside the current entry | fresh install |
+| NET-183 | Close the old entry | fresh install |
 | SEC-274 | Delete the second image verifier: kit slot 32 and platform/sigstore | fresh install |
 | SOV-153 | The gz+b64 packing of the control-plane user data is removed | fresh install |
 | SOV-520 | release-sync: closure first, then the local tag | fresh install |
@@ -2062,7 +2065,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | CLD-201 | AWS bootstrap module | fresh install |
 | INF-330 | Account source on by default, coverage rule; flip INF-G04 | fresh install |
 | INF-420 | Runner SSH mode, trust on declared machines, identity rules; check INF-G05 | fresh install |
-| NET-182 | Gateway listeners bind on edge nodes only | fresh install |
+| NET-184 | A load balancer per region | fresh install |
 
 </details>
 
@@ -2076,7 +2079,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-025</b> Update of hw311 · 5 tickets · about 19 Nov · waits for F-04, R-001, R-016, R-024</summary>
+<details><summary><b>R-025</b> Update of hw311 · 4 tickets · about 19 Nov · waits for F-04, R-001, R-016, R-024</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2084,7 +2087,6 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | MIG-133 | Live journeys on the reference cloud | test on the environment |
 | MIG-152 | Console: Sources and Plans pages | browser, as an end user |
 | MIG-156 | Intent round-trip check | test on the environment |
-| NET-254 | The Coraza filter file on every edge node, read by cilium-envoy from a read-only host path | test on the environment |
 
 </details>
 
@@ -2130,17 +2132,21 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>F-05</b> Fresh install, creates hw312 · 7 tickets · about 21 Nov · waits for R-001, R-003, R-013, R-014, R-027, R-028 and 1 earlier</summary>
+<details><summary><b>F-05</b> Fresh install, creates hw312 · 11 tickets · about 21 Nov · waits for R-003, R-005, R-013, R-014, R-027, R-028 and 3 earlier</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
 | ACC-245 | Machines as SSH targets | fresh install |
+| ACC-250 | Regional brokers | fresh install |
 | AIP-293 | Delete Axon, slot 82, the credential routes and their guard entries | fresh install |
 | CLD-202 | AWS profile, adapter and overlay | fresh install |
 | INF-465 | Adoption of discovered machines | fresh install |
 | INF-470 | VirtualMachineSnapshot and pre-patch snapshots | fresh install |
 | INF-620 | Kind MachineImage, capture module, catalogue commit | fresh install |
-| NET-183 | Close the old entry | fresh install |
+| NET-186 | DNS front end on the edge pool | fresh install |
+| NET-200 | Entry failover by DNS | fresh install |
+| NET-256 | The native firewall's unit module for the reference pack, proven as a plain unit Workspace | fresh install |
+| SEC-252 | A secondary region's issuers are signed by the primary | fresh install |
 
 </details>
 
@@ -2152,42 +2158,21 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>F-06</b> Fresh install, creates hw313 · 4 tickets · about 22 Nov · waits for F-01, F-05, R-027</summary>
+<details><summary><b>F-06</b> Fresh install, creates hw313 · 7 tickets · about 22 Nov · waits for F-01, F-05, R-001, R-013, R-027</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
 | CLD-203 | AWS unit module nodepool and its Composition | fresh install |
+| CTL-802 | Promotion: a writer lease on the witness and a one-commit writer value | fresh install |
 | INF-630 | Node pools from a baked image | fresh install |
 | INF-640 | Engine image-rotation; check INF-G08 | fresh install |
-| NET-184 | A load balancer per region | fresh install |
-
-</details>
-
-<details><summary><b>F-07</b> Fresh install, creates hw314 · 6 tickets · about 23 Nov · waits for F-01, F-06, R-005</summary>
-
-| Ticket | What it does | Proven by |
-|---|---|---|
-| ACC-250 | Regional brokers | fresh install |
-| CLD-204 | AWS live walk | fresh install |
-| NET-186 | DNS front end on the edge pool | fresh install |
-| NET-200 | Entry failover by DNS | fresh install |
-| NET-256 | The native firewall's unit module for the reference pack, proven as a plain unit Workspace | fresh install |
-| SEC-252 | A secondary region's issuers are signed by the primary | fresh install |
-
-</details>
-
-<details><summary><b>F-08</b> Fresh install, creates hw315 · 4 tickets · about 25 Nov · waits for F-01, F-07, R-001, R-025</summary>
-
-| Ticket | What it does | Proven by |
-|---|---|---|
-| CTL-802 | Promotion: a writer lease on the witness and a one-commit writer value | fresh install |
 | NET-257 | The WebApplicationFirewall definition with waf-coraza and waf-native, and the Gateway's port move | fresh install |
 | SEC-330 | TLS on the OpenBao listener | fresh install |
 | SOV-311 | The central DNS provider's key and endpoint are deleted from the kit, the modules and the Sovereign's engine | fresh install |
 
 </details>
 
-<details><summary><b>R-031</b> Update of hw315 · 5 tickets · about 25 Nov · waits for F-01, F-08, R-001, R-008</summary>
+<details><summary><b>R-031</b> Update of hw313 · 5 tickets · about 22 Nov · waits for F-01, F-06, R-001, R-008</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2199,7 +2184,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-032</b> Update of hw315 · 4 tickets · about 25 Nov · waits for F-01, R-001, R-009, R-013, R-031</summary>
+<details><summary><b>R-032</b> Update of hw313 · 4 tickets · about 23 Nov · waits for F-01, R-001, R-009, R-013, R-031</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2210,7 +2195,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-033</b> Update of hw315 · 3 tickets · about 26 Nov · waits for R-009, R-031, R-032</summary>
+<details><summary><b>R-033</b> Update of hw313 · 3 tickets · about 23 Nov · waits for R-009, R-031, R-032</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2220,7 +2205,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-034</b> Update of hw315 · 1 tickets · about 26 Nov · waits for R-033</summary>
+<details><summary><b>R-034</b> Update of hw313 · 1 tickets · about 23 Nov · waits for R-033</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2228,7 +2213,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-035</b> Update of hw315 · 1 tickets · about 26 Nov · waits for R-034</summary>
+<details><summary><b>R-035</b> Update of hw313 · 1 tickets · about 23 Nov · waits for R-034</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2236,17 +2221,18 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>F-09</b> Fresh install, creates hw316 · 3 tickets · about 27 Nov · waits for F-01, R-001, R-031</summary>
+<details><summary><b>F-07</b> Fresh install, creates hw314 · 4 tickets · about 23 Nov · waits for F-01, F-06, R-001, R-031</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
+| CLD-204 | AWS live walk | fresh install |
 | SOV-436 | No static SSH key on a Sovereign's nodes | fresh install |
 | SOV-450 | Read-only adoption and the parent's post-hand-over hooks are deleted | fresh install |
 | SOV-730 | Cloud credential rotation on schedule and on request | fresh install |
 
 </details>
 
-<details><summary><b>R-036</b> Update of hw316 · 1 tickets · about 27 Nov · waits for F-01, R-035</summary>
+<details><summary><b>R-036</b> Update of hw314 · 1 tickets · about 23 Nov · waits for F-01, R-035</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2254,7 +2240,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>R-037</b> Update of hw316 · 1 tickets · about 27 Nov · waits for R-033, R-036</summary>
+<details><summary><b>R-037</b> Update of hw314 · 1 tickets · about 24 Nov · waits for R-033, R-036</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
@@ -2279,8 +2265,8 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | CTL-264 | Lock stage flux to deny | 15 Nov |
 | SVC-350 | Promote proven Blueprints to supported | 15 Nov |
 | CTL-209 | Lock stage organizations to deny | 15 Nov |
-| SEC-248 | Census limit lowered after the chart roll-out | 16 Nov |
 | PRD-505 | Authorisation conformance workflow | 16 Nov |
+| SEC-248 | Census limit lowered after the chart roll-out | 16 Nov |
 | MIG-102 | Definitions, chart skeleton, Blueprint file | 16 Nov |
 | SOV-265 | Lock stage flux to deny | 18 Nov |
 | CLD-164 | Installation-literal check | 18 Nov |
@@ -2289,7 +2275,7 @@ How tickets are proven: 108 in a browser as an end user (Playwright with a scree
 | MIG-180 | Runbook and status | 20 Nov |
 | INF-540 | Lock stage machine-ops to deny | 20 Nov |
 | INF-530 | Rules of engagement and provider terms in the runbook | 20 Nov |
-| SOV-620 | Freeze the proven lifecycle paths | 26 Nov |
+| SOV-620 | Freeze the proven lifecycle paths | 23 Nov |
 
 </details>
 
