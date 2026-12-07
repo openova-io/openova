@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T03:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-07T04:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T03:59 | [#9920](https://github.com/openova-io/openova/pull/9920) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:37 | [#9919](https://github.com/openova-io/openova/pull/9919) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:26 | [#9917](https://github.com/openova-io/openova/pull/9917) | #7087 | docs(ledger): plan update |
 | 2026-12-07T03:07 | [#9916](https://github.com/openova-io/openova/pull/9916) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-06T20:00 | [#9878](https://github.com/openova-io/openova/pull/9878) | #7087 | docs(ledger): plan update |
 | 2026-12-06T20:48 | [#9877](https://github.com/openova-io/openova/pull/9877) | fix(tests): four tests that fail only on a loaded machine wa |  |
 | 2026-12-06T21:55 | [#9876](https://github.com/openova-io/openova/pull/9876) | #9871 | feat(catalyst-api): entitlement decisions arrive as events a |
-| 2026-12-06T20:09 | [#9875](https://github.com/openova-io/openova/pull/9875) | #7087 | docs(ledger): plan update |
 
 ---
 
