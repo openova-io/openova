@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T21:00:03Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T21:15:05Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -318,6 +318,7 @@ flowchart LR
 | 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:38 | [#9977](https://github.com/openova-io/openova/pull/9977) | #9976 | fix(openbao): partner client-certificate role and its policy |
 | 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
+| 2026-12-07T21:14 | [#9974](https://github.com/openova-io/openova/pull/9974) | #5520 | The generated Blueprint catalogue changes its date line on e |
 | 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:50 | [#9972](https://github.com/openova-io/openova/pull/9972) | #9971 | feat(chargeback): the engine books the request count and the |
 | 2026-12-07T14:52 | [#9970](https://github.com/openova-io/openova/pull/9970) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T17:57 | [#9955](https://github.com/openova-io/openova/pull/9955) | #9948 | feat(crossplane-claims): NodePool definition with its two Co |
 | 2026-12-07T11:04 | [#9954](https://github.com/openova-io/openova/pull/9954) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:26 | [#9952](https://github.com/openova-io/openova/pull/9952) | #7087 | docs(ledger): plan update |
-| 2026-12-07T10:01 | [#9951](https://github.com/openova-io/openova/pull/9951) | #7087 | docs(ledger): plan update |
 
 ---
 
