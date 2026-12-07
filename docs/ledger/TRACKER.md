@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T10:15:05Z` |
+| Last refreshed | `2026-12-07T10:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9547](https://github.com/openova-io/openova/issues/9547) | FND-209 The ruler evaluates every declared objective | Other |
 | [#9552](https://github.com/openova-io/openova/issues/9552) | CTL-176 Remove lookup from the platform Application templates | Other |
 | [#9557](https://github.com/openova-io/openova/issues/9557) | SEC-290 Database engine: mount, binder, static and dynamic roles | Other |
 | [#9558](https://github.com/openova-io/openova/issues/9558) | SOV-330 The pool-domain manager is used only when a parent allocates a child | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9941](https://github.com/openova-io/openova/issues/9941) | INF-220 Unit module day2/virtualmachine for the reference and local packs | Other |
 | [#9943](https://github.com/openova-io/openova/issues/9943) | BSS-132 Delete the money path of model usage in order capture | Other |
 | [#9948](https://github.com/openova-io/openova/issues/9948) | CLD-175 NodePool definition with its two Compositions | Other |
+| [#9953](https://github.com/openova-io/openova/issues/9953) | BSS-201 Collector interface and registry; the existing collector behind it | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T10:26 | [#9952](https://github.com/openova-io/openova/pull/9952) | #7087 | docs(ledger): plan update |
 | 2026-12-07T10:01 | [#9951](https://github.com/openova-io/openova/pull/9951) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:15 | [#9950](https://github.com/openova-io/openova/pull/9950) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:14 | [#9949](https://github.com/openova-io/openova/pull/9949) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T03:26 | [#9915](https://github.com/openova-io/openova/pull/9915) | #9914 | feat(providers): unit module nodepool for the local and Huaw |
 | 2026-12-07T02:25 | [#9913](https://github.com/openova-io/openova/pull/9913) | #7087 | docs(ledger): plan update |
 | 2026-12-07T02:21 | [#9912](https://github.com/openova-io/openova/pull/9912) | #7087 | docs(ledger): plan update |
-| 2026-12-07T02:15 | [#9911](https://github.com/openova-io/openova/pull/9911) | #7087 | docs(ledger): plan update |
 
 ---
 
