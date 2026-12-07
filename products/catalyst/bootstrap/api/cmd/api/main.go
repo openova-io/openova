@@ -393,15 +393,13 @@ func main() {
 			h.SetExecStreamFactory(newExecStreamFactory(k8sFactory, log))
 			// EPIC-1 #1096 slice S — compliance score aggregator. Wired
 			// AFTER k8sCache because runWatch subscribes to the
-			// Factory's SSE fanout. A nil publisher is fine: the handler
-			// runs in best-effort mode (SSE + Prometheus only). NATS KV is
-			// operator-overridable via env vars per
-			// docs/INVIOLABLE-PRINCIPLES.md #4.
+			// Factory's SSE fanout. Its outputs are the stream and the
+			// Prometheus gauges; the history is the daily snapshot in Git
+			// (CMP-131, wired with the posture routes).
 			compliance := handler.NewComplianceHandler(
 				handler.ComplianceConfig{RuntimeNATSURL: os.Getenv("CATALYST_NATS_URL"), UsageURL: env("CATALYST_MIMIR_URL", defaultMimirURL)}, // rule R (CMP-101), memory-efficiency (CMP-170)
 				log,
 				k8sFactory,
-				newCompliancePolicyRollupPublisherFromEnv(log),
 			)
 			startCompliance(ctx, log, compliance, os.Getenv)
 			h.SetComplianceHandler(compliance)
@@ -793,6 +791,7 @@ func main() {
 		corsOrigin:   corsOrigin,
 		log:          log,
 		h:            h,
+		ctx:          ctx,
 		pprofEnabled: pprofEnabled,
 		oidcProv:     oidcProv,
 	})
@@ -1527,41 +1526,4 @@ func mustHomeDynamicClient(log *slog.Logger) dynamic.Interface {
 		return nil
 	}
 	return c
-}
-
-// newCompliancePolicyRollupPublisherFromEnv returns a NATS JetStream
-// KV publisher when CATALYST_NATS_URL is set, OR nil when it's unset
-// (best-effort mode — the aggregator publishes to SSE + Prometheus
-// only). The catalyst-api ships without a hard NATS dependency in
-// the Go module so this slice does not import nats.go directly; the
-// production wiring goes through a thin in-binary HTTP shim against
-// the NATS REST API. When the env is unset, callers fall back to
-// nil and the aggregator runs in best-effort mode.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #4 every URL/credential is env-
-// driven. Per ADR-0001 §3 the bucket name is fixed at
-// `policy-rollup` (declared via slice H4 in bp-nats-jetstream).
-func newCompliancePolicyRollupPublisherFromEnv(log *slog.Logger) handler.PolicyRollupPublisher {
-	url := os.Getenv("CATALYST_NATS_URL")
-	if url == "" {
-		// No NATS wired — that's fine. The aggregator's other
-		// outputs (SSE + Prometheus) still work, and an operator
-		// can re-roll the Pod once NATS is reachable.
-		return nil
-	}
-	bucket := env("CATALYST_NATS_KV_POLICY_ROLLUP_BUCKET", "policy-rollup")
-	source := env("CATALYST_SOURCE_FQDN", env("HOSTNAME", "catalyst-api"))
-	// Wave 5.44 (#2251) wired the real NATS JetStream KV publisher via
-	// internal/natspub — replacing the prior nil-returning stub. nats.go
-	// landed in catalyst-api's go.mod via TBD-D35c PR #1918.
-	p, err := natspub.NewComplianceRollupPublisher(url, bucket, source, log,
-		handler.IncrementComplianceNATSPublishFailure)
-	if err != nil {
-		log.Warn("compliance: NATS KV publisher init failed — falling back to best-effort (SSE+Prometheus only)",
-			"url", url, "bucket", bucket, "err", err)
-		return nil
-	}
-	log.Info("compliance: NATS KV publisher wired",
-		"url", url, "bucket", bucket, "source", source)
-	return p
 }

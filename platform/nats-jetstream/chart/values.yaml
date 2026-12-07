@@ -166,13 +166,13 @@ nats:
 # CATALYST_ORG (subjects `catalyst.>`), the stream of contract C3
 # (docs/contracts/C3-event-subjects.yaml). Its configuration is fixed in
 # that template and in the Go code that binds to it, so it has no values
-# here. templates/kv-buckets.yaml declares the KeyValue buckets
-# dr-leases and policy-rollup.
+# here. templates/kv-buckets.yaml declares the KeyValue bucket
+# dr-leases.
 catalystStreams:
-  # Renders the Stream and the KeyValue buckets. The services under
+  # Renders the Stream and the KeyValue bucket. The services under
   # core/services fail at start while CATALYST_ORG is absent, so a
-  # Sovereign keeps this true. The compliance scorer and the DR-lease
-  # witness (Continuum) use the KeyValue buckets.
+  # Sovereign keeps this true. The DR-lease witness (Continuum) uses the
+  # KeyValue bucket.
   enabled: true
   # JetStream replication factor. R=3 is the bank-tier default for
   # in-region quorum; the DR Mirror to a second region is a separate
@@ -185,11 +185,6 @@ catalystStreams:
     # 60 seconds — matches Continuum.spec.leaseClient.config.ttlSeconds
     # default. DR-quorum lease path; Cloudflare-KV path bypasses this.
     ttl: "60s"
-  policyRollup:
-    # 7 days. Replayable window for the compliance scorer.
-    ttl: "168h"
-    # 1 GiB upper bound.
-    maxBytes: 1073741824
 
 # ─── nack subchart values (Wave 5.45 #2254) ──────────────────────────────
 # Installs the JetStream Controller + KeyValue/Stream/Consumer/ObjectStore

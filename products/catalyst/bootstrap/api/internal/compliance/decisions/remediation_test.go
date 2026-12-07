@@ -136,6 +136,63 @@ func TestStateInMeasure(t *testing.T) {
 	}
 }
 
+// TestSourceStates: the state of each decision of a cluster at now, by
+// name, read with the policy of that cluster's model; a remediation request
+// is resolved only by a delivered measurement of that cluster.
+func TestSourceStates(t *testing.T) {
+	revoked := waiver(approve(omar))
+	revoked.Revoked = &Revocation{By: omar, At: t0}
+	due := remediation()
+	due.Target.Name = "db"
+	st := store{}
+	st.put("c1", k8scache.KindComplianceModel, object(t, modelYAML))
+	st.put("c1", k8scache.KindComplianceDecision,
+		decisionObject(t, "cd-a", waiver(approve(omar))), decisionObject(t, "cd-b", waiver()),
+		decisionObject(t, "cd-c", revoked), decisionObject(t, "cd-d", remediation()), decisionObject(t, "cd-e", due))
+	st.put("c2", k8scache.KindComplianceDecision) // read: no decision
+	src := NewSource(st)
+	gone := measures{state: compliance.RegionDelivered, views: []compliance.SubjectView{viewOf("web", compliance.Pass), viewOf("db", compliance.Fail)}}
+	for name, c := range map[string]struct {
+		cluster string
+		m       Measure
+		now     time.Time
+		want    string
+	}{
+		"no measurement":                {"c1", nil, t0, "active,pending,revoked,open,open"},
+		"web measured gone":             {"c1", gone, t0, "active,pending,revoked,resolved,open"},
+		"web gone, not delivered":       {"c1", measures{state: compliance.RegionNotKnown, views: gone.views}, t0, "active,pending,revoked,open,open"},
+		"at the waivers' end, past due": {"c1", gone, t0.Add(time.Hour), "expired,expired,revoked,resolved,overdue"},
+		"a cluster with no decision":    {"c2", gone, t0, ""},
+	} {
+		states, err := src.States(c.cluster, c.m, c.now)
+		if got := strings.Join(states, ","); err != nil || got != c.want {
+			t.Errorf("%s: %s (%v), want %s", name, got, err, c.want)
+		}
+	}
+	noModel := store{}
+	noModel.put("c1", k8scache.KindComplianceDecision, decisionObject(t, "cd-a", waiver(approve(omar))))
+	if got, err := NewSource(noModel).States("c1", nil, t0); err != nil || len(got) != 1 || got[0] != StatePending {
+		t.Errorf("a waiver of a cluster with no model: %v (%v), want pending", got, err)
+	}
+	// Decisions not read are an error, never a cluster with none: a cluster
+	// the store does not hold, no store at all, and a decision that does not
+	// parse (Decisions still lists the others).
+	bad := decisionObject(t, "cd-x", waiver())
+	bad.Object["spec"] = map[string]any{"approvals": "not a list"}
+	st.put("c4", k8scache.KindComplianceDecision, decisionObject(t, "cd-a", waiver()), bad)
+	for name, c := range map[string]struct {
+		s       *Source
+		cluster string
+	}{"a cluster the store does not hold": {src, "c3"}, "no store": {NewSource(nil), "c3"}, "a decision that does not parse": {src, "c4"}} {
+		if got, err := c.s.States(c.cluster, gone, t0); err == nil || got != nil {
+			t.Errorf("%s: %v, %v; want an error", name, got, err)
+		}
+	}
+	if got := src.Decisions("c4"); len(got) != 1 || got[0].Name != "cd-a" {
+		t.Errorf("the decisions of c4: %v, want cd-a alone", got)
+	}
+}
+
 // TestFailing: a request is made of a finding that is there.
 func TestFailing(t *testing.T) {
 	for name, c := range map[string]struct {

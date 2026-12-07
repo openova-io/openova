@@ -124,9 +124,10 @@ func TestComplianceConfig_SubscribesToTheModelKind(t *testing.T) {
 // deleted model makes the score null again.
 func TestCompliance_ModelEvent_CMP042(t *testing.T) {
 	f := newComplianceFactory(t)
-	nats := newFakeNATS()
+	scores := newScoreLog()
 	log := &recordingLogger{}
-	c := NewComplianceHandler(ComplianceConfig{}, log, f, nats)
+	c := NewComplianceHandler(ComplianceConfig{}, log, f)
+	c.scored = scores.record
 	c.Start(context.Background())
 	t.Cleanup(c.Stop)
 	wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -136,7 +137,7 @@ func TestCompliance_ModelEvent_CMP042(t *testing.T) {
 	}
 	web := compliance.SubjectKey{Cluster: "acme", Namespace: "ns1", Kind: "Deployment", Name: "web"}
 	score := func() Score {
-		body, _ := nats.Get("resource.deployment/ns1/web")
+		body, _ := scores.Get("resource.deployment/ns1/web")
 		var s Score
 		_ = json.Unmarshal(body, &s)
 		return s
@@ -145,11 +146,11 @@ func TestCompliance_ModelEvent_CMP042(t *testing.T) {
 	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "web", []map[string]any{
 		goldenResult("require-probes", "r", "pass", "", "Deployment", "ns1", "web"),
 		goldenResult("require-requests", "r", "fail", "", "Deployment", "ns1", "web")}))
-	waitFor(t, time.Second, func() bool { _, ok := nats.Get("resource.deployment/ns1/web"); return ok })
+	waitFor(t, time.Second, func() bool { _, ok := scores.Get("resource.deployment/ns1/web"); return ok })
 	if s := score(); s.Total != nil || s.Score != nil || s.Denominator != 0 || reason() != compliance.ReasonModelNotLoaded {
 		t.Fatalf("before the model: %+v, reason %q", s, reason())
 	}
-	if sov, _ := nats.Get("sovereign.acme"); !strings.Contains(string(sov), `"total":null`) {
+	if sov, _ := scores.Get("sovereign.acme"); !strings.Contains(string(sov), `"total":null`) {
 		t.Fatalf("the sovereign rollup before the model: %s", sov)
 	}
 
@@ -186,7 +187,7 @@ func TestCompliance_ModelEvent_CMP042(t *testing.T) {
 // flux-managed (high, of the evaluator here). The result is the committed
 // testdata/golden/cmp-041-after.json; UPDATE_GOLDEN=1 writes it.
 func TestCompliance_GoldenScorecard_CMP041(t *testing.T) {
-	h, _, nats, f := newComplianceTestRig(t)
+	h, _, scores, f := newComplianceTestRig(t)
 	m := testComplianceModel(goldenChecks(), 1)
 	_ = unstructured.SetNestedField(m.Object, map[string]any{"critical": int64(8), "high": int64(4), "medium": int64(2), "low": int64(1)}, "spec", "severityWeights")
 	checks, _, _ := unstructured.NestedSlice(m.Object, "spec", "checks")
@@ -197,7 +198,7 @@ func TestCompliance_GoldenScorecard_CMP041(t *testing.T) {
 	}
 	_ = unstructured.SetNestedSlice(m.Object, checks, "spec", "checks")
 	publishModel(f, k8scache.EventAdded, m)
-	got := goldenScorecard(t, h, nats, f)
+	got := goldenScorecard(t, h, scores, f)
 	const file = "testdata/golden/cmp-041-after.json"
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(file, got, 0o600); err != nil {
@@ -219,7 +220,7 @@ func TestCompliance_GoldenScorecard_CMP041(t *testing.T) {
 // and the default subscription asks the Factory for them; the benchmark
 // reports give no finding.
 func TestComplianceReadModelTakesTheScannerReports(t *testing.T) {
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil, nil)
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil)
 	for kind, want := range map[string]bool{"configauditreport": true, "exposedsecretreport": true, "rbacassessmentreport": true,
 		"clusterrbacassessmentreport": true, "vulnerabilityreport": true, "clustercompliancereport": false} {
 		if got := c.model.Handles(kind); got != want {
@@ -239,7 +240,7 @@ func TestComplianceReadModelTakesTheScannerReports(t *testing.T) {
 // does not hold answers the cache's own error, never "no reader" and never
 // an empty list.
 func TestComplianceReadModelReadsTheBenchmarkReports(t *testing.T) {
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), newComplianceFactory(t), nil)
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), newComplianceFactory(t))
 	got, err := c.model.Benchmarks("cmp-no-such-cluster")
 	if err == nil || got != nil || !strings.HasPrefix(err.Error(), "k8scache:") {
 		t.Fatalf("benchmarks of a cluster the cache does not hold: %v %v, want the error of the cache", got, err)

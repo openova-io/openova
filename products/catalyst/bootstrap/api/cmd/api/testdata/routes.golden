@@ -109,6 +109,7 @@ GET /api/v1/sovereigns/{id}/compliance/decisions decisions.(*Routes).list-fm 2
 GET /api/v1/sovereigns/{id}/compliance/findings compliance.Deps.findings-fm 2
 GET /api/v1/sovereigns/{id}/compliance/frameworks compliance.Deps.frameworks-fm 2
 GET /api/v1/sovereigns/{id}/compliance/frameworks/{fid} compliance.Deps.framework-fm 2
+GET /api/v1/sovereigns/{id}/compliance/history compliance.Deps.history-fm 2
 GET /api/v1/sovereigns/{id}/compliance/policies handler.(*Handler).HandleCompliancePolicies-fm 2
 GET /api/v1/sovereigns/{id}/compliance/policies/{name} handler.(*Handler).HandleCompliancePolicyByName-fm 2
 GET /api/v1/sovereigns/{id}/compliance/posture compliance.Deps.posture-fm 2
@@ -238,6 +239,7 @@ POST /api/v1/sovereigns/{id}/blueprints/publish handler.(*Handler).HandleBluepri
 POST /api/v1/sovereigns/{id}/compliance/decisions decisions.(*Routes).create-fm 2
 POST /api/v1/sovereigns/{id}/compliance/decisions/{name}/approvals decisions.(*Routes).approve-fm 2
 POST /api/v1/sovereigns/{id}/compliance/decisions/{name}/revocation decisions.(*Routes).revoke-fm 2
+POST /api/v1/sovereigns/{id}/compliance/snapshot compliance.Deps.snapshot-fm 2
 POST /api/v1/sovereigns/{id}/intent/probe intent.(*Probe).ServeHTTP-fm 2
 POST /api/v1/sovereigns/{id}/k8s/apply handler.(*Handler).HandleK8sMultiApply-fm 2
 POST /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/apply handler.(*Handler).HandleK8sResourceApply-fm 2

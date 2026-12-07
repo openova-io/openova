@@ -81,7 +81,7 @@ func TestComplianceUsageWiring(t *testing.T) {
 			reads.Store(0)
 			f := usageFactory(t, c.without, model.DeepCopy(), report.DeepCopy(),
 				obj("apps/v1", "Deployment", "x", "", ""), obj("apps/v1", "ReplicaSet", "x-r", "Deployment", "x"), obj("v1", "Pod", "x-r-1", "ReplicaSet", "x-r"))
-			ch := NewComplianceHandler(ComplianceConfig{UsageURL: c.url, SSEHeartbeatInterval: time.Second, SSEEventBuffer: 64}, quietComplianceLogger(), f, nil)
+			ch := NewComplianceHandler(ComplianceConfig{UsageURL: c.url, SSEHeartbeatInterval: time.Second, SSEEventBuffer: 64}, quietComplianceLogger(), f)
 			frames, unsub := ch.stream.Subscribe("acme")
 			defer unsub()
 			ch.Start(context.Background())

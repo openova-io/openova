@@ -46,7 +46,7 @@ func TestCompliance_RemediationMeasuredOnTheSubjectRoute_CMP085(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(f.Stop)
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f, newFakeNATS())
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
 	c.Start(context.Background())
 	t.Cleanup(c.Stop)
 	wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)

@@ -13,7 +13,7 @@
 //     - HTTP /scorecard returns the rolled shape
 //     - HTTP /policies returns weight + violation tally + the engine's mode
 //     - HTTP /violations returns paginated rows, filtered by policy
-//     - NATS publisher receives one Put per scope on each event
+//     - publishScore writes one score per changed scope on each event
 //
 // Pre-existing CI failures noted in canon §7 are unaffected — this
 // file does not import from the failing test files.
@@ -37,7 +37,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
@@ -50,27 +52,30 @@ func quietComplianceLogger() *slog.Logger {
 	return slog.New(slog.NewJSONHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError}))
 }
 
-// fakeNATS records every Put for assertion.
-type fakeNATS struct {
+// scoreLog records every score publishScore writes (the scored hook of the
+// handler), as JSON under the key scope.id.
+type scoreLog struct {
 	mu      sync.Mutex
 	entries map[string][]byte
-	puts    map[string]int // the puts of each key since the last takePuts
+	puts    map[string]int // the writes of each key since the last takePuts
 }
 
-func newFakeNATS() *fakeNATS { return &fakeNATS{entries: map[string][]byte{}, puts: map[string]int{}} }
+func newScoreLog() *scoreLog { return &scoreLog{entries: map[string][]byte{}, puts: map[string]int{}} }
 
-func (f *fakeNATS) Put(_ context.Context, key string, value []byte) error {
+func (f *scoreLog) record(_ string, s Score) {
+	body, err := json.Marshal(s)
+	if err != nil {
+		panic(err)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	cp := make([]byte, len(value))
-	copy(cp, value)
-	f.entries[key] = cp
+	key := s.Scope + "." + s.ID
+	f.entries[key] = body
 	f.puts[key]++
-	return nil
 }
 
-// takePuts returns the puts of each key since the last call.
-func (f *fakeNATS) takePuts() map[string]int {
+// takePuts returns the writes of each key since the last call.
+func (f *scoreLog) takePuts() map[string]int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := f.puts
@@ -78,14 +83,14 @@ func (f *fakeNATS) takePuts() map[string]int {
 	return out
 }
 
-func (f *fakeNATS) Get(key string) ([]byte, bool) {
+func (f *scoreLog) Get(key string) ([]byte, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	v, ok := f.entries[key]
 	return v, ok
 }
 
-func (f *fakeNATS) Keys() []string {
+func (f *scoreLog) Keys() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := make([]string, 0, len(f.entries))
@@ -136,15 +141,16 @@ func mkSyntheticReport(policy, result, kind, ns, name string) *unstructured.Unst
 // newComplianceTestRig starts a compliance handler on a factory of its own. No
 // cluster has a model: a test that needs scores publishes the model of the
 // checks it reports first (CMP-042: a cluster with no model has no score).
-func newComplianceTestRig(t *testing.T) (*Handler, *ComplianceHandler, *fakeNATS, *k8scache.Factory) {
+func newComplianceTestRig(t *testing.T) (*Handler, *ComplianceHandler, *scoreLog, *k8scache.Factory) {
 	t.Helper()
 	f := newComplianceFactory(t)
-	nats := newFakeNATS()
+	scores := newScoreLog()
 	c := NewComplianceHandler(ComplianceConfig{
 		SSEHeartbeatInterval: 100 * time.Millisecond,
 		ViolationsPageSize:   10,
 		ViolationsMaxPage:    100,
-	}, quietComplianceLogger(), f, nats)
+	}, quietComplianceLogger(), f)
+	c.scored = scores.record
 
 	h := NewWithPDM(quietComplianceLogger(), &fakePDM{})
 	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
@@ -156,7 +162,7 @@ func newComplianceTestRig(t *testing.T) (*Handler, *ComplianceHandler, *fakeNATS
 	if err := c.WaitReady(wctx); err != nil {
 		t.Fatalf("compliance handler not ready: %v", err)
 	}
-	return h, c, nats, f
+	return h, c, scores, f
 }
 
 // newComplianceFactory is a factory with the minimal registry of the
@@ -218,7 +224,7 @@ func waitFor(t *testing.T, dur time.Duration, cond func() bool) {
 }
 
 func TestCompliance_IngestPolicyReportAndPublish(t *testing.T) {
-	_, c, nats, f := newComplianceTestRig(t)
+	_, c, scores, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(kyverno("probes-present", "flux-managed"), 1))
 
 	// First seed a Deployment so the resolver knows its labels.
@@ -261,10 +267,10 @@ func TestCompliance_IngestPolicyReportAndPublish(t *testing.T) {
 	publishToFactory(f, "policyreport", report)
 
 	waitFor(t, 1*time.Second, func() bool {
-		return len(nats.Keys()) >= 4 // resource + app + env + org + sovereign
+		return len(scores.Keys()) >= 4 // resource + app + env + org + sovereign
 	})
 
-	keys := nats.Keys()
+	keys := scores.Keys()
 	want := []string{
 		"resource.deployment/ns1/billing",
 		"application.billing",
@@ -273,13 +279,13 @@ func TestCompliance_IngestPolicyReportAndPublish(t *testing.T) {
 		"sovereign.acme",
 	}
 	for _, k := range want {
-		if _, ok := nats.Get(k); !ok {
-			t.Errorf("missing NATS key %q (got: %v)", k, keys)
+		if _, ok := scores.Get(k); !ok {
+			t.Errorf("missing score key %q (got: %v)", k, keys)
 		}
 	}
 
 	// Verify resource score = 50 (1 of 2 checks of weight 1 passes).
-	body, _ := nats.Get("resource.deployment/ns1/billing")
+	body, _ := scores.Get("resource.deployment/ns1/billing")
 	var s Score
 	if err := json.Unmarshal(body, &s); err != nil {
 		t.Fatalf("unmarshal score: %v", err)
@@ -294,17 +300,17 @@ func TestCompliance_IngestPolicyReportAndPublish(t *testing.T) {
 }
 
 func TestCompliance_IngestSyntheticReport(t *testing.T) {
-	_, _, nats, f := newComplianceTestRig(t)
+	_, _, scores, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(map[string]compliance.Source{"flux-managed": compliance.SourceEvaluator}, 1))
 
 	report := mkSyntheticReport("flux-managed", "fail", "Deployment", "ns1", "billing")
 	publishToFactory(f, k8scache.KindComplianceEvaluator, report)
 
 	waitFor(t, 1*time.Second, func() bool {
-		_, ok := nats.Get("resource.deployment/ns1/billing")
+		_, ok := scores.Get("resource.deployment/ns1/billing")
 		return ok
 	})
-	body, _ := nats.Get("resource.deployment/ns1/billing")
+	body, _ := scores.Get("resource.deployment/ns1/billing")
 	var s Score
 	_ = json.Unmarshal(body, &s)
 	if s.PolicyResults["flux-managed"] != "fail" {
@@ -340,7 +346,7 @@ func complianceScoreSeriesExists(id string) bool {
 // handler ignored ev.Type, so every churning pod/job left a permanent gauge
 // series → unbounded registry growth → catalyst-api OOM (28× on hw288).
 func TestCompliance_PruneOnPolicyReportDelete_5352(t *testing.T) {
-	_, c, nats, f := newComplianceTestRig(t)
+	_, c, scores, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(kyverno("probes-present"), 1))
 
 	const key = "pod/ns1/pod-xyz" // resourceKey(Pod, ns1, pod-xyz), kind lower-cased
@@ -360,7 +366,7 @@ func TestCompliance_PruneOnPolicyReportDelete_5352(t *testing.T) {
 
 	// Scored → subject + gauge series both exist.
 	waitFor(t, 1*time.Second, func() bool {
-		_, ok := nats.Get("resource." + key)
+		_, ok := scores.Get("resource." + key)
 		return ok
 	})
 	if !complianceScoreSeriesExists(key) {
@@ -1006,6 +1012,28 @@ func TestCompliance_PoliciesCarryTheModeView(t *testing.T) {
 	}
 }
 
+// TestCompliance_SovereignTargetOfTheSnapshot — the target of the daily
+// posture snapshot (CMP-131) is the cluster the empty Sovereign id resolves
+// to, read through the aggregator's read model; none before it is wired.
+func TestCompliance_SovereignTargetOfTheSnapshot(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "t99.omani.works")
+	f, err := k8scache.NewFactory(k8scache.Config{Logger: quietComplianceLogger(), Registry: k8scache.NewRegistry(),
+		Clusters: []k8scache.ClusterRef{{ID: "sovereign-t99", DynamicClient: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Stop)
+	h := NewWithPDM(quietComplianceLogger(), &fakePDM{})
+	h.SetK8sCache(f, k8scache.NewSARCache(), "X-Forwarded-User")
+	if _, ok := h.CompliancePosture().Sovereign(); ok {
+		t.Fatal("a snapshot target before the aggregator is wired")
+	}
+	h.SetComplianceHandler(NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f))
+	if tg, ok := h.CompliancePosture().Sovereign(); !ok || tg.Cluster != "sovereign-t99" || tg.Model == nil || tg.Model != h.ComplianceHandler().model {
+		t.Fatalf("the snapshot target: %+v, %v; want the cluster sovereign-t99 and the aggregator's read model", tg, ok)
+	}
+}
+
 // TestCompliance_PoliciesIgnoreBaselineParameter — the policies route has
 // no baseline filter: `?baseline=true` lists every policy and the answer
 // carries no baseline keys.
@@ -1201,7 +1229,7 @@ func TestCompliance_PolicyByNameFromCache(t *testing.T) {
 // report, and a check takes its weight from the model (1 for every check of
 // the test model) with no read of a cluster.
 func TestCompliance_PolicyRoutesReadNoClusterPerRequest(t *testing.T) {
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil, nil)
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil)
 	loadTestModel(t, c, "acme", kyverno("weighted"))
 	c.policyMetaByName["acme"] = map[string]policyMeta{"only-object": {mode: "enforce"}}
 	h := NewWithPDM(quietComplianceLogger(), &fakePDM{})
@@ -1344,12 +1372,12 @@ func goldenEvents() []goldenEvent {
 
 // goldenScorecard feeds the fixture events through the rig and returns the
 // scorecard without its time fields, as one line of JSON.
-func goldenScorecard(t *testing.T, h *Handler, nats *fakeNATS, f *k8scache.Factory) []byte {
+func goldenScorecard(t *testing.T, h *Handler, scores *scoreLog, f *k8scache.Factory) []byte {
 	t.Helper()
 	for _, e := range goldenEvents() {
 		publishToFactory(f, e.kind, e.obj)
 	}
-	waitFor(t, 2*time.Second, func() bool { _, ok := nats.Get("resource.deployment/ns9/sentinel"); return ok })
+	waitFor(t, 2*time.Second, func() bool { _, ok := scores.Get("resource.deployment/ns9/sentinel"); return ok })
 	r := chi.NewRouter()
 	r.Get("/api/v1/sovereigns/{id}/compliance/scorecard", h.HandleComplianceScorecard)
 	rec := httptest.NewRecorder()
@@ -1377,7 +1405,7 @@ func goldenScorecard(t *testing.T, h *Handler, nats *fakeNATS, f *k8scache.Facto
 // Deployment, the worst wins, the Pod is no subject of its own, and the
 // resource route of the Pod shows its Deployment.
 func TestCompliance_PodVerdictJudgedOnItsController(t *testing.T) {
-	h, _, nats, f := newComplianceTestRig(t)
+	h, _, scores, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(kyverno("disallow-latest-tag"), 1))
 	lbls := map[string]any{"catalyst.openova.io/application": "web"}
 	publishToFactory(f, "deployment", goldenObj("apps/v1", "Deployment", "ns1", "web", lbls, "", ""))
@@ -1392,8 +1420,8 @@ func TestCompliance_PodVerdictJudgedOnItsController(t *testing.T) {
 	if v := c.violationsFor("acme", "", ""); v[0].Resource != "deployment/ns1/web" || v[0].Rule != "latest" || v[0].Application != "web" {
 		t.Fatalf("the Pod verdict must count for its Deployment: %+v", v)
 	}
-	if _, ok := nats.Get("resource.pod/ns1/web-1-a"); ok {
-		t.Fatalf("the Pod was published as a subject of its own: %v", nats.Keys())
+	if _, ok := scores.Get("resource.pod/ns1/web-1-a"); ok {
+		t.Fatalf("the Pod was published as a subject of its own: %v", scores.Keys())
 	}
 	if got := c.resourceComplianceFor("acme", "pod", "ns1", "web-1-a"); !got.Found || got.Violations != 1 || len(got.Findings) != 1 {
 		t.Fatalf("the resource route of the Pod shows its Deployment: %+v", got)
@@ -1404,9 +1432,9 @@ func TestCompliance_PodVerdictJudgedOnItsController(t *testing.T) {
 // committed testdata/golden/cmp-032-after.json; cmp-032-before.json is the
 // scorecard of the code before CMP-032. UPDATE_GOLDEN=1 writes the after file.
 func TestCompliance_GoldenScorecard_CMP032(t *testing.T) {
-	h, _, nats, f := newComplianceTestRig(t)
+	h, _, scores, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(goldenChecks(), 1))
-	got := goldenScorecard(t, h, nats, f)
+	got := goldenScorecard(t, h, scores, f)
 	const file = "testdata/golden/cmp-032-after.json"
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(file, got, 0o600); err != nil {

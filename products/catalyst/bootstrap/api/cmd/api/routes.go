@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"log/slog"
 	"os"
 	"strings"
@@ -25,9 +26,12 @@ import (
 // routeDeps holds every value of main() that a route registration reads,
 // in the order main() declares them, and self, which buildRouter makes.
 type routeDeps struct {
-	corsOrigin   string
-	log          *slog.Logger
-	h            *handler.Handler
+	corsOrigin string
+	log        *slog.Logger
+	h          *handler.Handler
+	// ctx is the process's context: a timer a route registration starts
+	// ends with it (nil: context.Background()).
+	ctx          context.Context
 	pprofEnabled bool
 	oidcProv     *oidcprovider.Provider
 	// self serves GET /api/v1/sovereign/self and its MothershipOnly
