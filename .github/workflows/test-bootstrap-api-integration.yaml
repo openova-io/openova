@@ -39,7 +39,12 @@ jobs:
   integration:
     name: integration (kind + gitea)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # 15 minutes was too short on a busy runner: on 7 December the runner ended this job at
+    # 15m29s-15m30s (limit 15m0s) on pull requests 9907, 9955 and 9974, and its passing runs
+    # that day took 7m53s to 15m28s (9897). The test step alone is "go test -timeout=10m" on a
+    # package of about 610 s on 8 loaded cores (scripts/ci-runner/heavy-workflows.txt), after
+    # kind, Gitea, go vet and the -race build; 30 is about twice the slowest passing run.
+    timeout-minutes: 30
     services:
       gitea:
         image: gitea/gitea:1.22
