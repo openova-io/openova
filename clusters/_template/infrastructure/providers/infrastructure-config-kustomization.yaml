@@ -47,6 +47,9 @@ spec:
   dependsOn:
     - name: infrastructure-providers
     - name: sovereign-tls
+    # CLD-177: the rule on the module address of a Workspace is applied, at
+    # this source's revision, before this layer applies a Workspace.
+    - name: infrastructure-admission
   wait: false
   timeout: 5m
   postBuild:

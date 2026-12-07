@@ -25,6 +25,8 @@
 # access-session-pods of bp-guacamole (platform/guacamole/chart) in the same
 # way, from core/cmd/cert-manager-dynadot-webhook/accesssessionpods: its table
 # of requests on pods, and a mutant per rule.
+#
+# The job evaluate also runs workspacemodule, the module-address rule (CLD-177).
 name: remote-key-scope-cel
 
 on:
@@ -34,6 +36,8 @@ on:
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
       - 'platform/guacamole/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
+      - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
+      - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'core/cmd/cert-manager-dynadot-webhook/go.mod'
       - 'core/cmd/cert-manager-dynadot-webhook/go.sum'
       - 'clusters/_template/**'
@@ -65,6 +69,10 @@ jobs:
       - name: Render the chart and evaluate the rule
         working-directory: core/cmd/cert-manager-dynadot-webhook
         run: go test -count=1 -v ./remotekeyscope/
+
+      - name: Evaluate the module-address rule of the kit layer
+        working-directory: core/cmd/cert-manager-dynadot-webhook
+        run: go test -count=1 -v ./workspacemodule/
 
   session-pods:
     name: session-pod rule on the admission CEL evaluator
