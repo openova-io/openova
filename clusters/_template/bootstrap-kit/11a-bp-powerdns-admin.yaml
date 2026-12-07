@@ -207,8 +207,25 @@ spec:
     # that turns slot 16c ON: PDA then reads username/password/uri straight
     # from the reflector-PUSHED pda-shared-database-secret hub (shared-pg-b's
     # `pda` Context) — also a direct read, no mirror hop, no reflects: pull.
+    #
+    # SEC-292: with OWN_CLUSTER=false PDA no longer reads the hub Secret: it
+    # logs in to shared-pg-b's `pda` database as pda_app, the static role of
+    # OpenBao's database engine that slot 16c declares
+    # (databaseCredentials.static, a member of the owner pda), with the role's
+    # name and password mounted as files from this region's store
+    # (platform/powerdns-admin/chart, templates/_database-static.tpl). Slot
+    # 16c's bp-postgres-shared-retire then takes the owner's login and the
+    # hub Secret away. topology mirrors slot 16c's, so the host is the one
+    # bp-postgres gives its consumers: shared-pg-b-mesh-rw when the pair is on
+    # or both regions are set, else shared-pg-b-rw. Recreate, one replica:
+    # PDA is down while Reloader rolls it after a rotation or a region switch.
     postgres:
       cluster:
         enabled: ${SOVEREIGN_PDA_PG_OWN_CLUSTER:=true}
     databaseSecret:
       name: ${SOVEREIGN_PDA_PG_SECRET:=pda-pg-app}
+    sharedDatabase:
+      topology:
+        crossRegion: ${SOVEREIGN_ENABLE_CNPG_PAIR:-false}
+        primaryRegion: '${SOVEREIGN_PRIMARY_REGION:-}'
+        replicaRegion: '${SOVEREIGN_REPLICA_REGION:-}'

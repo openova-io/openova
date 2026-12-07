@@ -96,6 +96,22 @@ reloader:
     # on catalyst-api work as advertised.
     reloadStrategy: "annotations"
 
+    # CSI integration (SEC-292). Keycloak, Harbor, Grafana and
+    # PowerDNS-Admin read their database login as files the Secrets Store
+    # CSI driver mounts from OpenBao, and OpenBao rotates that login (a
+    # static role, every 720h). With this on, Reloader watches the
+    # SecretProviderClassPodStatus objects the driver updates when a mounted
+    # object changes (its rotation poll, platform/secrets-store-csi/chart
+    # values.yaml rotationPollInterval) and rolls each workload annotated
+    # secretproviderclass.reloader.stakater.com/reload: <SecretProviderClass>,
+    # so a pod never keeps a password the database has rotated away. The
+    # upstream chart then passes --enable-csi-integration=true
+    # (templates/deployment.yaml lines 249 and 250) and lets the controller
+    # list, get and watch secretproviderclasses and
+    # secretproviderclasspodstatuses (templates/clusterrole.yaml lines 109
+    # to 119).
+    enableCSIIntegration: true
+
     # ServiceMonitor — DEFAULT FALSE per docs/BLUEPRINT-AUTHORING.md §11.2.
     serviceMonitor:
       enabled: false

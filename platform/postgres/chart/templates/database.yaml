@@ -34,6 +34,7 @@ goes back to false.
 */ -}}
 {{- if and (ne (toString .Values.enabled) "false") (.Capabilities.APIVersions.Has "postgresql.cnpg.io/v1") (not (include "bp-postgres.renderReplicaHalf" .)) (not (include "bp-postgres.primaryDemoted" .)) }}
 {{- $ctx := . }}
+{{- $test := include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
 {{- range .Values.databases }}
 ---
 apiVersion: postgresql.cnpg.io/v1
@@ -67,5 +68,12 @@ spec:
   # default reclaim of `retain` so pruning a binding never destroys data;
   # destructive teardown is an explicit operator action.
   databaseReclaimPolicy: retain
+  {{- if and $test (eq .name $test.database) }}
+  # SEC-292: the one schema role function_test owns, where the function test
+  # writes its table (bp-postgres.functionTestRole).
+  schemas:
+    - name: function_test
+      owner: function_test
+  {{- end }}
 {{- end }}
 {{- end }}

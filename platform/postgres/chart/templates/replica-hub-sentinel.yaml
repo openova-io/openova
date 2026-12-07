@@ -113,10 +113,11 @@ Cluster, which is exactly the render `renderReplicaHalf` does NOT cover.
        chart would have rendered on the PRIMARY side. On the replica these
        arrive only from the primary's values (the ExternalSecrets of
        role-secrets.yaml, or the cross-mesh sync), so their absence is the
-       signal. */ -}}
+       signal. Retired (SEC-292, bp-postgres.rolesRetired): none, as
+       role-secrets.yaml then writes none of them; the reap above stays. */ -}}
 {{- $ctx := . }}
 {{- $expected := dict }}
-{{- range .Values.databases }}
+{{- range (ternary list .Values.databases (eq (include "bp-postgres.rolesRetired" .) "true")) }}
 {{- $db := . }}
 {{- $_ := set $expected (include "bp-postgres.roleSecretName" (dict "ctx" $ctx "db" $db)) true }}
 {{- if and $db.reflect $db.reflect.secretName }}

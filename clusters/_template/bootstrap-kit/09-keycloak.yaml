@@ -386,6 +386,32 @@ spec:
                 value:
                   configMapRef:
                     name: keycloak-admin-file
+          # SEC-292 — with the shared database (own-cluster-false), Keycloak
+          # logs in as its static role keycloak_app and reads the password as
+          # file db-password of SecretProviderClass keycloak-admin (ConfigMap
+          # keycloak-admin-file sets KC_DB_USERNAME and KC_DB_PASSWORD_FILE).
+          # The owner's hub Secret keycloak-database-secret, the source the
+          # first patch leaves in the projected volume, becomes optional:
+          # slot 16c's bp-postgres-shared-retire takes it away once the pods
+          # run on the static role, and a pod that starts after that must not
+          # wait for it. Runs after the first patch (kustomize applies the
+          # patches in order), which leaves the database source at index 0.
+          - target:
+              group: apps
+              version: v1
+              kind: StatefulSet
+              name: keycloak
+              annotationSelector: bp-keycloak.openova.io/database=own-cluster-false
+            patch: |
+              - op: test
+                path: /spec/template/spec/volumes/1/name
+                value: keycloak-secrets
+              - op: test
+                path: /spec/template/spec/volumes/1/projected/sources/0/secret/name
+                value: keycloak-database-secret
+              - op: add
+                path: /spec/template/spec/volumes/1/projected/sources/0/secret/optional
+                value: true
   # Per-Sovereign overrides — issue #387 + #604 + qa-loop iter-12 Fix #53A:
   # Wire the per-Sovereign hostname into the HTTPRoute template and
   # sovereign realm ConfigMap (catalyst-ui redirect URIs). The HTTPRoute
@@ -489,6 +515,14 @@ spec:
       # the chart refuses it outside sovereign mode.
       statefulsetAnnotations:
         bp-keycloak.openova.io/admin-password-mount: keycloak-admin
+        # SEC-292: annotation database selects the second patch of the
+        # post-render above (own-cluster-false: the shared database); the
+        # Reloader annotation rolls Keycloak when the CSI driver mounts a new version
+        # of an object of SecretProviderClass keycloak-admin (the database
+        # password after a rotation or a region switch). bp-reloader runs with
+        # its CSI integration on. One replica: Keycloak is down for the roll.
+        bp-keycloak.openova.io/database: "own-cluster-${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}"
+        secretproviderclass.reloader.stakater.com/reload: keycloak-admin
       postgresql:
         enabled: ${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
       externalDatabase:

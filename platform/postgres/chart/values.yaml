@@ -523,20 +523,65 @@ databases: []
 # eso-reader, SecretStore openbao), one per namespace: set false on every
 # release but one that shares the namespace (kit slots 16c and 16d, beside
 # slot 16a in shared-data).
+#
+# retired (SEC-292): the consumers log in as static roles of the engine
+# (databaseCredentials.static), so the owners need no login. True renders no
+# object of templates/role-secrets.yaml, the owners of managed.roles with
+# login false and no passwordSecret, and the initdb bootstrap without a
+# secret. Kit slots 16a, 16c and 16d never set it by hand: they read it from
+# the ConfigMap the retire gate writes (retireGate below) once the consumers
+# run on their static roles.
 rolePasswords:
   registerId: shared-pg-role-passwords
   epoch: 1
   namespaceStores: true
+  retired: false
+
+# ── Retire gate (SEC-292) ───────────────────────────────────────────────
+# templates/retire-gate.yaml: kit slot 16c installs this chart a second time
+# (release bp-postgres-shared-retire, ordered in dependsOn after the three
+# instances, Keycloak and Harbor; Grafana and PowerDNS-Admin are rings that may
+# be off, so for those two the order is the hook's own check) with enabled
+# false and retireGate.enabled true. Its pre-install
+# and pre-upgrade hook Job passes when, in this region, each consumer
+# workload has rolled out, its pod template names its static login and
+# requires none of its old Secrets, and no client session of a database owner
+# is open on a primary instance of the namespace (consumers of other regions
+# dial the primary). Then the release writes the marker ConfigMap, which
+# slots 16a, 16c and 16d read as values (rolePasswords.retired true). A failed
+# check fails the hook with a sentence naming the workload or the owner; the
+# release retries.
+#   consumers[]  {namespace, kind (Deployment or StatefulSet), name,
+#                 secrets: the names of the Secrets its old template read,
+#                 static: a string only its new pod template holds, such as
+#                 the role of annotation secrets.openova.io/db-login}
+#   marker       the ConfigMap; kept when the release goes (resource-policy)
+retireGate:
+  enabled: false
+  consumers: []
+  marker:
+    name: bp-postgres-shared-retired
+    namespace: flux-system
+  image:
+    repository: harbor.openova.io/proxy-dockerhub/alpine/k8s
+    tag: "1.31.4"
+    pullPolicy: IfNotPresent
 
 # ── Database credentials from OpenBao (SEC-290) ─────────────────────────
 # The roles that OpenBao's database engine owns on this instance, through the
 # one binder of platform/secrets-lib (templates/openbao-db-bind-job.yaml):
-#   static[]   {serviceAccount, database, role, setRole}: a role this
-#              Cluster declares in managed.roles with login and no
+#   static[]   {serviceAccount, namespace, database, role, setRole}: a role
+#              this Cluster declares in managed.roles with login and no
 #              passwordSecret; OpenBao sets and rotates its password (720h),
 #              the pods of serviceAccount read it at
 #              db/static-creds/<namespace>.<serviceAccount>.<database>;
-#              setRole (optional) is the role its sessions take at login
+#              setRole (optional) is the role its sessions take at login.
+#              namespace (SEC-292, optional, default this release's) is the
+#              namespace of those pods: another namespace reads the copy the
+#              library writes into its region's store,
+#              secret/data/openova/apps/<this namespace>/db.static/
+#              <namespace>/<serviceAccount>/<database>, even in one region
+#              (platform/secrets-lib, openova.dbCopyKey)
 #   dynamic[]  {serviceAccount, database, mode, ttl}: users made on a read of
 #              db/creds/<namespace>.<serviceAccount>.<database>.<mode> (mode
 #              ro or rw), members of group role <database>_<mode>; ttl
@@ -546,9 +591,18 @@ rolePasswords:
 # instance is primary, and the pods of every region read its copy in their
 # own region's store; dynamic users are issued in the primary region only
 # (templates/openbao-db-bind-job.yaml says where the primary comes from).
+# functionTest (SEC-292): true declares the function test's own static role
+# beside static[] (bp-postgres.functionTestRole: function_test of service
+# account <release>-function-test on the first database, owner of schema
+# function_test only), and the test logs in with it, read as a file, before
+# and after the owners retire; false, the default, leaves the test at
+# pg_isready, with no login. Kit slots 16a, 16c and 16d set it: their
+# namespace is the one OpenBao reaches on 5432 (platform/network-policies,
+# the flow shared-data <- openbao).
 databaseCredentials:
   static: []
   dynamic: []
+  functionTest: false
 
 # ── Regions of the role passwords (SEC-231) ─────────────────────────────
 # bp-postgres.secretRegions: the primary side births each role password and

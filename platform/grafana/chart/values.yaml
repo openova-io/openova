@@ -242,8 +242,22 @@ grafana:
   # grafana.ini. Both objects render when sso.enabled is true; an overlay
   # that sets it false also clears envFromConfigMaps, extraVolumes and
   # extraVolumeMounts.
+  #
+  # SEC-292: ConfigMap grafana-database-settings (templates/database-static.yaml,
+  # database.staticLogin below) comes last, so its GF_DATABASE_ variables win
+  # over those of a Secret of envFromSecrets (the kit's grafana-database-env).
+  # optional: it renders only with database.staticLogin; kit slot 25's
+  # post-render makes it required when the shared database is on.
   envFromConfigMaps:
     - name: grafana-sso-settings
+    - name: grafana-database-settings
+      optional: true
+  # SEC-292: Reloader rolls the Deployment when the CSI driver mounts a new
+  # version of an object of SecretProviderClass grafana-sso (the database
+  # password after a rotation or a region switch, the sign-on client secret);
+  # bp-reloader runs with its CSI integration on.
+  annotations:
+    secretproviderclass.reloader.stakater.com/reload: grafana-sso
   extraVolumes:
     - name: openova-secrets
       csi:
@@ -359,6 +373,31 @@ sso:
   # shipped by bp-keycloak 1.4.9+ (PR #2730). Per-Sovereign overlay may
   # override (e.g. set to empty string to disable defense-in-depth).
   idpHint: catalyst-pin
+
+# ─── Login to the shared database (SEC-292) ───────────────────────────────
+# staticLogin true (kit slot 25: the Sovereign's shared database is on):
+# Grafana logs in to database `name` of instance `instance` (namespace
+# `namespace`) as `role`, the static role of OpenBao's database engine that
+# bp-postgres declares for this namespace and serviceAccount (kit slot 16c,
+# databaseCredentials.static). The password is the file db-password that the
+# Secrets Store CSI driver mounts from this region's store (the copy of the
+# role, SecretProviderClass grafana-sso); ConfigMap grafana-database-settings
+# points Grafana at it with $__file{}. serviceAccount is the account of the
+# grafana pods (the upstream chart's, named after the release). topology:
+# the host is <instance>-mesh-rw, the write alias of the cluster mesh, when
+# crossRegion is not false or both regions are set, else <instance>-rw (the
+# rule bp-postgres gives its consumers, templates/role-secrets.yaml).
+database:
+  staticLogin: false
+  namespace: shared-data
+  instance: shared-pg-b
+  name: grafana
+  role: grafana_app
+  serviceAccount: grafana
+  topology:
+    crossRegion: "false"
+    primaryRegion: ""
+    replicaRegion: ""
 
 # ─── Catalyst HTTPRoute (Cilium Gateway API, issue #387) ──────────────────
 # Replaces the upstream chart's networking.k8s.io/v1.Ingress on Sovereigns.

@@ -159,6 +159,34 @@ databaseSecret:
   # key straight through — see deployment.yaml DB-wiring comment. Refs #3189.
   uriKey: uri
 
+# ─── Login to the shared database (SEC-292) ──────────────────────────────
+# With postgres.cluster.enabled false (kit slot 11a: the Sovereign's shared
+# database is on) PDA logs in to database `database` of instance `instance`
+# (namespace `namespace`) as the static role of OpenBao's database engine that
+# bp-postgres declares for this namespace and the Pod's service account (kit
+# slot 16c, databaseCredentials.static: role, a member of the owner pda).
+# SecretProviderClass powerdns-admin mounts the role's name and password as
+# the files db-username and db-password from the copy in this region's store,
+# and the container's shim builds SQLALCHEMY_DATABASE_URI from them
+# (templates/_database-static.tpl); databaseSecret above is not read. role is
+# also the Pod's annotation secrets.openova.io/db-login, which the retire gate
+# of bp-postgres reads. entrypoint is the image's ENTRYPOINT and CMD
+# (pda-legacy 0.4.2, docker/Dockerfile 96-97 of PowerDNS-Admin v0.4.2), which
+# the shim runs once the URI is exported. topology: the host is
+# <instance>-mesh-rw, the write alias of the cluster mesh, when crossRegion is
+# not false or both regions are set, else <instance>-rw (the rule bp-postgres
+# gives its consumers).
+sharedDatabase:
+  namespace: shared-data
+  instance: shared-pg-b
+  database: pda
+  role: pda_app
+  entrypoint: ["/usr/bin/entrypoint.sh", "gunicorn", "powerdnsadmin:create_app()"]
+  topology:
+    crossRegion: "false"
+    primaryRegion: ""
+    replicaRegion: ""
+
 # ─── PowerDNS backend endpoint ───────────────────────────────────────────
 # Where the running PDA container reaches the authoritative server.
 # Per-Sovereign overlay sets these or accepts the in-cluster default.

@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# bp-network-policies: the store reaches the shared databases (SEC-292).
+#
+# Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared databases
+# of namespace shared-data as static roles of OpenBao's database engine. The
+# OpenBao server of the region dials the instance pods on 5432
+# (platform/secrets-lib/chart/templates/_db-binder.tpl, the connection_url of
+# db/config). Under default deny that is one flow, written in two allow files:
+#   F1  allow-shared-data admits it: a spec for the pods with label
+#       cnpg.io/podRole=instance admits, on 5432 and on no other port, exactly
+#       the OpenBao server pods (namespace openbao, app.kubernetes.io/name
+#       openbao, component server).
+#   F2  allow-openbao lets it out: the spec of the server pods lets them dial,
+#       on 5432 and on no other port, exactly the instance pods of namespace
+#       shared-data.
+#   F3  Neither object admits it any wider: no rule of allow-shared-data
+#       admits a peer of namespace openbao that is not the server pods, and
+#       no rule of allow-openbao lets a pod dial namespace shared-data other
+#       than the server pods' rule of F2.
+#   F4  With either namespace not enforced its object is not rendered at all.
+#   F5  With shared-data enforced and openbao not, allow-shared-data still
+#       admits the server pods on 5432 as in F1: the flow does not depend on
+#       the store's namespace being enforced.
+#
+# Usage: bash tests/shared-data-store-flow.sh [CHART_DIR]
+# Needs: bash, helm, yq v4. No cluster.
+export KUBECONFIG=/dev/null
+set -euo pipefail
+
+CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+SCRATCH="${TMPDIR:-/tmp}"
+TMP="$(mktemp -d "$SCRATCH/np-store-flow.XXXXXX")"
+trap 'rm -rf "$TMP"' EXIT
+
+fails=0
+fail() { printf 'FAIL: %s\n' "$*"; fails=$((fails + 1)); }
+pass() { printf 'ok   %s\n' "$*"; }
+
+render() {
+  if ! helm template np "$CHART_DIR" --skip-tests --set enabled=true \
+      --set "enforcedNamespaces={$1}" > "$2" 2> "$2.err"; then
+    printf 'FAIL: the chart does not render with enforcedNamespaces={%s}: %s\n' "$1" "$(tail -3 "$2.err")"
+    exit 1
+  fi
+}
+
+render "shared-data,openbao" "$TMP/both.yaml"
+
+# The expected peers, written out here: never read from the render.
+server='{"app.kubernetes.io/name":"openbao","component":"server","io.kubernetes.pod.namespace":"openbao"}'
+instance='{"cnpg.io/podRole":"instance","io.kubernetes.pod.namespace":"shared-data"}'
+ports='[{"port":"5432","protocol":"TCP"}]'
+
+# F1 — the instance pods admit the server pods on 5432.
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-shared-data") | .specs[] | select(.endpointSelector.matchLabels."cnpg.io/podRole" == "instance") | .ingress[] | select(.fromEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "openbao")]' "$TMP/both.yaml")"
+want="[{\"fromEndpoints\":[{\"matchLabels\":$server}],\"toPorts\":[{\"ports\":$ports}]}]"
+if [ "$(printf '%s' "$got" | yq -o=json -I=0 'sort_keys(..)')" = "$(printf '%s' "$want" | yq -o=json -I=0 'sort_keys(..)')" ]; then
+  pass "F1 allow-shared-data admits the OpenBao server pods to the instance pods on 5432"
+else
+  fail "F1 allow-shared-data does not admit exactly the OpenBao server pods to the instance pods on 5432: got $got, want $want"
+fi
+sel="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-shared-data") | .specs[] | select(.endpointSelector.matchLabels."cnpg.io/podRole" == "instance") | .endpointSelector.matchLabels] | .[0] // {}' "$TMP/both.yaml" | yq -o=json -I=0 'sort_keys(.)')"
+if [ "$sel" = "$(printf '%s' "$instance" | yq -o=json -I=0 'sort_keys(.)')" ]; then
+  pass "F1 that rule selects the instance pods of shared-data and no other pod"
+else
+  fail "F1 the rule admitting OpenBao selects $sel, not the instance pods of shared-data"
+fi
+
+# F2 — the server pods may dial the instance pods on 5432.
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-openbao") | .specs[] | select(.endpointSelector.matchLabels.component == "server") | .egress[] | select(.toEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "shared-data")]' "$TMP/both.yaml")"
+want="[{\"toEndpoints\":[{\"matchLabels\":$instance}],\"toPorts\":[{\"ports\":$ports}]}]"
+if [ "$(printf '%s' "$got" | yq -o=json -I=0 'sort_keys(..)')" = "$(printf '%s' "$want" | yq -o=json -I=0 'sort_keys(..)')" ]; then
+  pass "F2 allow-openbao lets the server pods dial the instance pods of shared-data on 5432"
+else
+  fail "F2 allow-openbao does not let the server pods dial exactly the instance pods of shared-data on 5432: got $got, want $want"
+fi
+
+# F3 — nothing wider: every rule naming the other namespace is the one of F1 / F2.
+n="$(yq ea '[select(.metadata.name == "allow-shared-data") | .. | select(tag == "!!map") | select(has("fromEndpoints")) | .fromEndpoints[] | select(.matchLabels."io.kubernetes.pod.namespace" == "openbao")] | length' "$TMP/both.yaml")"
+if [ "$n" = "1" ]; then
+  pass "F3 allow-shared-data names namespace openbao in one peer only"
+else
+  fail "F3 allow-shared-data names namespace openbao in $n peers: it must name it once, for the OpenBao server pods only"
+fi
+n="$(yq ea '[select(.metadata.name == "allow-openbao") | .. | select(tag == "!!map") | select(has("toEndpoints")) | .toEndpoints[] | select(.matchLabels."io.kubernetes.pod.namespace" == "shared-data")] | length' "$TMP/both.yaml")"
+if [ "$n" = "1" ]; then
+  pass "F3 allow-openbao names namespace shared-data in one peer only"
+else
+  fail "F3 allow-openbao names namespace shared-data in $n peers: it must name it once, in the rule of the OpenBao server pods only"
+fi
+# (With F2, which finds that one peer in the spec of the server pods, no rule
+# of another spec, the whole namespace's among them, dials shared-data.)
+
+# F4 — not enforced, not rendered.
+render "openbao" "$TMP/one.yaml"
+if [ "$(yq ea '[select(.metadata.name == "allow-shared-data")] | length' "$TMP/one.yaml")" = "0" ] \
+   && [ "$(yq ea '[select(.metadata.name == "allow-openbao")] | length' "$TMP/one.yaml")" = "1" ]; then
+  pass "F4 shared-data not enforced: allow-shared-data is not rendered, allow-openbao is"
+else
+  fail "F4 with only openbao enforced the render does not hold exactly allow-openbao of the two"
+fi
+
+# F5 — shared-data enforced, openbao not: allow-shared-data still admits the
+# server pods on 5432 exactly as in F1 (the server's egress is open, the
+# instances' ingress is not), and allow-openbao is not rendered.
+render "shared-data" "$TMP/sd.yaml"
+got="$(yq ea -o=json -I=0 '[select(.metadata.name == "allow-shared-data") | .specs[] | select(.endpointSelector.matchLabels."cnpg.io/podRole" == "instance") | .ingress[] | select(.fromEndpoints[].matchLabels."io.kubernetes.pod.namespace" == "openbao")]' "$TMP/sd.yaml")"
+want="[{\"fromEndpoints\":[{\"matchLabels\":$server}],\"toPorts\":[{\"ports\":$ports}]}]"
+if [ "$(printf '%s' "$got" | yq -o=json -I=0 'sort_keys(..)')" = "$(printf '%s' "$want" | yq -o=json -I=0 'sort_keys(..)')" ] \
+   && [ "$(yq ea '[select(.metadata.name == "allow-openbao")] | length' "$TMP/sd.yaml")" = "0" ]; then
+  pass "F5 only shared-data enforced: allow-shared-data admits the OpenBao server pods on 5432, allow-openbao is not rendered"
+else
+  fail "F5 with only shared-data enforced allow-shared-data admits '$got' from namespace openbao (want $want), or allow-openbao renders"
+fi
+
+if [ "$fails" -ne 0 ]; then
+  printf '%d check(s) failed: the store does not reach the shared databases by exactly one flow\n' "$fails"
+  exit 1
+fi
+printf 'all checks passed\n'

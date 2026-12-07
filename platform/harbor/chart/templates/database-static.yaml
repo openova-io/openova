@@ -1,0 +1,88 @@
+{{- /*
+SEC-292 — Harbor core logs in to the shared database as its static role.
+
+bp-harbor.dbStatic is "true" on the shared database, when the chart neither
+runs its own harbor-pg (postgres.cluster.enabled false) nor renames that
+cluster's Secret (postgres.databaseSecretSync.enabled false): kit slot 19
+sets both from SOVEREIGN_HARBOR_PG_OWN_CLUSTER. The host-bridge placement
+(cluster false, sync true) keeps its own harbor-pg and its owner login.
+
+The core pods run as ServiceAccount harbor.core.serviceAccountName (the
+upstream chart's value; this template renders the account), because the copy
+of the static role's password is per namespace and account. On the shared
+database SecretProviderClass <account>-db mounts that copy, in this region's
+store, as the file db-password: bp-harbor.dbCopyPath, the path bp-postgres
+writes it at (kit slot 16a, databaseCredentials.static; platform/secrets-lib,
+openova.dbCopyKey), logging in at OpenBao as the pod's own account (role
+workload, policy workload of bp-openbao). The role is harbor_app (the static
+entry of kit slot 16a and POSTGRESQL_USERNAME of slot 19's post-render), a
+member of the owner harbor, so the objects its sessions create belong to the
+owner.
+
+The upstream chart has no value for the core's command, volumes or the
+password's source: the post-render of kit slot 19 mounts the class, starts the
+core through the shim of platform/secrets-lib (openova.envFromFiles: variable
+POSTGRESQL_PASSWORD from the file, then /harbor/entrypoint.sh), removes the
+variable that read Secret harbor-database-secret and sets POSTGRESQL_USERNAME
+to the role. tests/database-static-login.sh holds the post-render to this
+template.
+*/ -}}
+{{- define "bp-harbor.dbStatic" -}}
+{{- $p := .Values.postgres | default dict -}}
+{{- if and (ne (toString (($p.cluster | default dict).enabled)) "true") (ne (toString (($p.databaseSecretSync | default dict).enabled)) "true") }}true{{ end -}}
+{{- end -}}
+
+{{- define "bp-harbor.dbCopyPath" -}}
+{{- include "openova.dbCopyPath" (dict "dbNamespace" (toString ((.Values.sharedDatabase | default dict).namespace)) "namespace" .Release.Namespace "serviceAccount" (toString .Values.harbor.core.serviceAccountName) "database" (toString .Values.harbor.database.external.coreDatabase)) -}}
+{{- end -}}
+
+{{- $sa := toString (.Values.harbor.core.serviceAccountName | default "") }}
+{{- $label := "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" }}
+{{- if $sa }}
+{{- if not (regexMatch $label $sa) }}
+{{- fail (printf "bp-harbor: harbor.core.serviceAccountName %q is not a DNS label" $sa) }}
+{{- end }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    app.kubernetes.io/name: harbor-core
+automountServiceAccountToken: false
+{{- end }}
+{{- if include "bp-harbor.dbStatic" . }}
+{{- if not $sa }}
+{{- fail "bp-harbor: harbor.core.serviceAccountName is empty on the shared database: the core pods would run as the namespace's default account, and the copy of the static role's password is read per account (SEC-292)" }}
+{{- end }}
+{{- $ns := toString ((.Values.sharedDatabase | default dict).namespace | default "") }}
+{{- if not (regexMatch $label $ns) }}
+{{- fail (printf "bp-harbor: sharedDatabase.namespace %q is not a DNS label: the static login of the core needs it (SEC-292)" $ns) }}
+{{- end }}
+{{- $ext := .Values.harbor.database.external }}
+{{- range $k, $v := dict "harbor.database.external.username" (toString $ext.username) "harbor.database.external.coreDatabase" (toString $ext.coreDatabase) }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_]*$" $v) }}
+{{- fail (printf "bp-harbor: %s %q is not [a-z_][a-z0-9_]*: the static login of the core needs it (SEC-292)" $k $v) }}
+{{- end }}
+{{- end }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+---
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $sa }}-db
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+spec:
+  provider: openbao
+  parameters:
+    openbaoAddress: {{ $bao | quote }}
+    roleName: workload
+    audience: openbao
+    objects: |
+      - objectName: db-password
+        secretPath: {{ include "bp-harbor.dbCopyPath" . }}
+        secretKey: password
+{{- end }}

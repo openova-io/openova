@@ -1,3 +1,4 @@
+{{- $static := include "bp-powerdns-admin.dbStatic" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -7,6 +8,14 @@ metadata:
     app.kubernetes.io/name: bp-powerdns-admin
     app.kubernetes.io/instance: {{ .Release.Name }}
     catalyst.openova.io/blueprint: bp-powerdns-admin
+  {{- if $static }}
+  annotations:
+    # SEC-292: bp-reloader (CSI integration on) rolls PDA when the Secrets
+    # Store CSI driver mounts a new version of an object of
+    # SecretProviderClass powerdns-admin: the static role's password after a
+    # rotation or a region switch. Strategy Recreate: PDA is down for the roll.
+    secretproviderclass.reloader.stakater.com/reload: powerdns-admin
+  {{- end }}
 spec:
   replicas: {{ .Values.replicas | default 1 }}
   strategy:
@@ -32,6 +41,11 @@ spec:
         # SEC-236: the store path of the mounted Flask key; raising its
         # epoch changes this annotation, so the Pod rolls onto the new value.
         secrets.openova.io/flask-secret-key: {{ include "bp-powerdns-admin.flaskKeyPath" . | quote }}
+        {{- if $static }}
+        # SEC-292: the static role this Pod logs in as; the retire gate of
+        # bp-postgres reads it before it takes the owner's login away.
+        secrets.openova.io/db-login: {{ .Values.sharedDatabase.role | quote }}
+        {{- end }}
     spec:
       # SEC-236: the identity the mounted Flask key is bound to
       # (templates/generated-secrets.yaml).
@@ -48,6 +62,13 @@ spec:
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
           securityContext:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+          {{- if $static }}
+          # SEC-292: the shim of platform/secrets-lib exports PDA_DB_USER and
+          # PDA_DB_PASSWORD from the mounted copy of the static role, builds
+          # SQLALCHEMY_DATABASE_URI from them and runs the image's entrypoint
+          # (templates/_database-static.tpl).
+          {{- include "openova.envFromFiles" (dict "map" (dict "PDA_DB_USER" "db-username" "PDA_DB_PASSWORD" "db-password") "compose" (list (include "bp-powerdns-admin.dbUri" .)) "exec" .Values.sharedDatabase.entrypoint) | nindent 10 }}
+          {{- end }}
           ports:
             - name: http
               containerPort: {{ .Values.service.targetPort | default 9191 }}
@@ -68,12 +89,16 @@ spec:
             # the provisioned CNPG `pda-pg` cluster (instead of silently
             # falling back to on-disk SQLite) we MUST set the full
             # `SQLALCHEMY_DATABASE_URI` from the CNPG-generated `uri` key.
-            # Refs #3189.
+            # Refs #3189. SEC-292: on the shared database the shim above
+            # exports it, built from the static role's mounted files, and no
+            # Secret is read.
+            {{- if not $static }}
             - name: SQLALCHEMY_DATABASE_URI
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.databaseSecret.name | default "pda-database-secret" }}
                   key: {{ .Values.databaseSecret.uriKey | default "uri" }}
+            {{- end }}
             # ─── SQLAlchemy connection resilience (#3374) ────────────────
             # CNPG/PostgreSQL recycle idle SSL connections server-side. Without
             # pool_pre_ping, PDA hands out a dead pooled connection on the next
@@ -95,7 +120,9 @@ spec:
             {{- end }}
             # The SQLA_DB_* vars below are retained for documentation +
             # forward/backward compatibility with the older ngoduykhanh
-            # image; pda-legacy ignores them but they are harmless.
+            # image; pda-legacy ignores them but they are harmless. SEC-292:
+            # only with the chart's own pda-pg, whose Secret they read.
+            {{- if not $static }}
             - name: SQLA_DB_TYPE
               value: "postgres"
             - name: SQLA_DB_HOST
@@ -114,6 +141,7 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.databaseSecret.name | default "pda-database-secret" }}
                   key: {{ .Values.databaseSecret.passwordKey | default "password" }}
+            {{- end }}
             # ─── Flask SECRET_KEY (SEC-236) ───────────────────────────
             # Route 2 of injection: the image's settings loader
             # (powerdnsadmin/lib/settings.py load_environment) reads

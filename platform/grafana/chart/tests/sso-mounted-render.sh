@@ -9,7 +9,8 @@
 #   2. grafana.ini reads the client secret from the mounted file.
 #   3. The grafana container mounts the CSI volume of SecretProviderClass
 #      grafana-sso read-only at /var/run/secrets/openova, and its envFrom is
-#      exactly ConfigMap grafana-sso-settings.
+#      exactly ConfigMap grafana-sso-settings and the optional ConfigMap
+#      grafana-database-settings of the static database login (SEC-292).
 #   4. SecretProviderClass grafana-sso: provider openbao, role workload,
 #      audience openbao, one object client-secret from key client_secret of
 #      mounted/data/<namespace>/shared/sso-oidc/e1, no secretObjects.
@@ -64,9 +65,9 @@ check "3 the grafana container mounts volume openova-secrets read-only at /var/r
 check "3 volume openova-secrets is the CSI volume of SecretProviderClass grafana-sso" \
   "$(q "${dep}"' | .volumes[] | select(.name == "openova-secrets") | .csi.driver + " " + (.csi.readOnly | tostring) + " " + .csi.volumeAttributes.secretProviderClass' "${f}")" \
   "secrets-store.csi.k8s.io true grafana-sso"
-check "3 the grafana container takes its environment from ConfigMap grafana-sso-settings only" \
+check "3 the grafana container takes its environment from ConfigMap grafana-sso-settings and the optional grafana-database-settings only" \
   "$(q "${dep}"' | .containers[] | select(.name == "grafana") | .envFrom | to_json(0)' "${f}")" \
-  '[{"configMapRef":{"name":"grafana-sso-settings","optional":false}}]'
+  '[{"configMapRef":{"name":"grafana-sso-settings","optional":false}},{"configMapRef":{"name":"grafana-database-settings","optional":true}}]'
 
 check "4 one SecretProviderClass grafana-sso in namespace grafana" "$(q "${spc}"' | length' "${f}")" 1
 check "4 its provider, role, audience and address" \

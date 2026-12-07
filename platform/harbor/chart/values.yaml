@@ -314,6 +314,10 @@ harbor:
     # the same Secret as secretName above.
     podAnnotations:
       secret.reloader.stakater.com/reload: "harbor-token-key"
+    # SEC-292: the core pods' own account, which templates/database-static.yaml
+    # renders. On the shared database the core reads the copy of its static
+    # role's password, which is per namespace and account, as this account.
+    serviceAccountName: harbor-core
 
   jobservice:
     image:
@@ -807,6 +811,16 @@ postgres:
   # SOVEREIGN_HARBOR_PG_OWN_CLUSTER=false flip.
   databaseSecretSync:
     enabled: true
+
+# ─── Login to the shared database (SEC-292) ───────────────────────────────
+# With postgres.cluster.enabled and postgres.databaseSecretSync.enabled both
+# false (the Sovereign's shared database, kit slot 19), the core logs in as
+# <harbor.database.external.username>_app, the static role of OpenBao's
+# database engine, and reads its password as a file from the copy the
+# engine's store writes in this region, under the namespace of the shared
+# database's data instance (templates/database-static.yaml).
+sharedDatabase:
+  namespace: shared-data
 
 objectStorage:
   # When false, no credentials Secret is rendered (contabo, local dev,

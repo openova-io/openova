@@ -233,7 +233,7 @@ spec:
       where it matters — primary and singleton, the sides that mint the role
       Secret and hand it to real consumers.
       */}}
-      {{- if and $first (not (include "bp-postgres.isReplicaSide" $)) }}
+      {{- if and $first (not (include "bp-postgres.isReplicaSide" $)) (not (include "bp-postgres.rolesRetired" $)) }}
       {{- /*
       #5504: the initdb OWNER must be born holding the SAME Secret the
       managed.roles entry below declares for it.
@@ -258,6 +258,18 @@ spec:
 
       Naming the same Secret in both places makes the role have ONE source of
       truth from creation rather than two that CNPG silently ranks.
+
+      SEC-292: once the owners are retired (bp-postgres.rolesRetired) no
+      Secret of that name is written any more, and a named initdb Secret that
+      is missing would stop the initdb Job of a re-created Cluster (CNPG
+      v1.29.0 pkg/specs/jobs.go 412-425: APP_USERNAME from it, optional
+      false). Unnamed, CNPG mints <cluster>-app for the owner
+      (internal/controller/cluster_create.go 217-235, api/v1/cluster_funcs.go
+      843-847), and the instance manager only sets that password on the owner
+      (internal/management/controller/instance_controller.go 1278-1320), whose
+      login managed.roles below turns off. The webhook does not refuse the
+      change on a running Cluster: no check of an update reads bootstrap
+      (internal/webhook/v1/cluster_webhook.go 213-236).
       */}}
       secret:
         name: {{ include "bp-postgres.roleSecretName" (dict "ctx" $ "db" $first) | quote }}
@@ -329,8 +341,15 @@ spec:
   {{- /* SEC-291: the static roles of databaseCredentials (the database
        engine) are declared here too, beside the owners: login and no
        passwordSecret, so OpenBao sets the password and the operator leaves it
-       alone (spike SEC-280, step 3), a member of setRole when one is given. */ -}}
-  {{- $dbStatic := (.Values.databaseCredentials | default dict).static | default list }}
+       alone (spike SEC-280, step 3), a member of setRole when one is given.
+       SEC-292: none on a pre-flip secondary (bp-postgres.staticRoles); once
+       the owners are retired (bp-postgres.rolesRetired) each owner is
+       declared with login false and no passwordSecret: nobody logs in with
+       it, it only owns the objects its static role's sessions create. With
+       no passwordSecret CNPG leaves the password alone (CNPG v1.29.0
+       internal/management/controller/roles/roles.go 85-89). */ -}}
+  {{- $dbStatic := (include "bp-postgres.staticRoles" . | fromJson).static }}
+  {{- $retired := include "bp-postgres.rolesRetired" . }}
   {{- $mgdRoles := and (or .Values.databases $dbStatic) (not $demoted) $writer }}
   {{- if or $mgdRoles $meshSvc }}
   managed:
@@ -342,9 +361,13 @@ spec:
       {{- $_ := set $seenOwners .owner true }}
       - name: {{ .owner | quote }}
         ensure: present
+        {{- if $retired }}
+        login: false
+        {{- else }}
         login: true
         passwordSecret:
           name: {{ include "bp-postgres.roleSecretName" (dict "ctx" $ "db" .) | quote }}
+        {{- end }}
       {{- end }}
       {{- end }}
       {{- range $dbStatic }}

@@ -73,6 +73,9 @@ spec:
     # bp-postgres.
     - name: bp-external-secrets-stores
       namespace: flux-system
+    # SEC-292: the function test's SecretProviderClass (see 16a).
+    - name: bp-secrets-store-csi
+      namespace: flux-system
   chart:
     spec:
       chart: bp-postgres
@@ -240,6 +243,14 @@ spec:
       name: platform-placement
       valuesKey: bp-postgres-shared-b.yaml
       optional: true
+    # SEC-292: rolePasswords.retired true once the retire gate (slot 16c,
+    # release bp-postgres-shared-retire) wrote it: the owners lose their
+    # login, their role Secrets and the hub copies. Absent until then
+    # (optional). Lockstep 16a/16c/16d.
+    - kind: ConfigMap
+      name: bp-postgres-shared-retired
+      valuesKey: values.yaml
+      optional: true
   values:
     # Same master gate as 16a — one switch for all three instances.
     enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
@@ -401,3 +412,97 @@ spec:
         reflect:
           secretName: pda-shared-database-secret
           namespaces: [powerdns-admin]
+    # SEC-292: Grafana and PowerDNS-Admin log in as static roles of OpenBao's
+    # database engine, <owner>_app, a member of the owner, so the objects
+    # their sessions create belong to the owner. Each pod reads its role's
+    # password as a file, from the copy the binder writes into its own
+    # region's store (platform/secrets-lib, openova.dbCopyKey: another
+    # namespace reads the copy, in one region too); the consumer's service
+    # account is the one reader. PowerDNS runs its own database: its entry
+    # above keeps the owner only. The owner logins, their role Secrets and
+    # the hub copies retire once the consumers run on these roles: the retire
+    # gate below. functionTest: the function test (spec.test) logs in as its
+    # own static role, function_test, before and after that retirement
+    # (lockstep 16a/16c/16d).
+    databaseCredentials:
+      functionTest: true
+      static:
+        - {serviceAccount: grafana, namespace: grafana, database: grafana, role: grafana_app, setRole: grafana}
+        - {serviceAccount: powerdns-admin, namespace: powerdns-admin, database: pda, role: pda_app, setRole: pda}
+---
+# ── The retire gate of the owner logins (SEC-292) ─────────────────────────
+# Keycloak and Harbor (slot 16a), Grafana and PowerDNS-Admin (above) log in
+# as static roles of OpenBao's database engine. This second release of the
+# same chart retires the owner logins once they do: enabled false (no
+# instance object), retireGate.enabled from the one enable_shared_pg flag.
+# Its pre-install and pre-upgrade hook Job passes when, in this region, each
+# consumer below has rolled out, its pod template names its static login
+# (static) and requires none of the Secrets its old template read (secrets),
+# and no client session of a database owner is open on a primary of
+# shared-data; then the release writes ConfigMap
+# flux-system/bp-postgres-shared-retired, which slots 16a, 16c and 16d read
+# through valuesFrom (rolePasswords.retired true): the owners lose their
+# login, their role Secrets and the hub copies. A failed check fails the
+# hook with a sentence naming the workload or the owner, and Flux retries
+# (retries -1). dependsOn orders it after the three instances and the
+# consumers of the foundation ring, Keycloak and Harbor, so the removal never
+# reconciles before one of them is Ready. Grafana (ring observability) and
+# PowerDNS-Admin (ring operations) are rings a sovereign-admin may switch off, and
+# a foundation release may not depend on them (ADR-0020, check-service-model
+# G8): for those two the order is the hook's own check, which fails while
+# their Deployment runs a template without its static login and passes only
+# when the Deployment is absent (the ring is off) or rolled out on it
+# (platform/postgres/chart/tests/retire-order.sh holds both). Nothing
+# depends on this release: the instances and the consumers of a fresh
+# install never wait on it. It lives in this slot, not in 16a: the reduced
+# kits of the local pack and of the hand-over scenario keep slot 16a without
+# this slot, and a release there would wait for ever on bp-postgres-shared-b,
+# which they do not hold.
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-postgres-shared-retire
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "16c"
+    catalyst.openova.io/ring: foundation
+spec:
+  interval: 15m
+  releaseName: shared-pg-retire
+  targetNamespace: shared-data
+  dependsOn:
+    - name: bp-postgres-shared
+      namespace: flux-system
+    - name: bp-postgres-shared-b
+      namespace: flux-system
+    - name: bp-postgres-shared-c
+      namespace: flux-system
+    - name: bp-keycloak
+      namespace: flux-system
+    - name: bp-harbor
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-postgres
+      version: 0.2.44
+      sourceRef:
+        kind: HelmRepository
+        name: bp-postgres
+        namespace: flux-system
+  install:
+    timeout: 15m
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    remediation:
+      retries: -1
+  values:
+    enabled: false
+    retireGate:
+      enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
+      consumers:
+        - {namespace: keycloak, kind: StatefulSet, name: keycloak, secrets: [keycloak-database-secret], static: keycloak_app}
+        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app}
+        - {namespace: grafana, kind: Deployment, name: grafana, secrets: [grafana-database-env], static: grafana_app}
+        - {namespace: powerdns-admin, kind: Deployment, name: powerdns-admin-bp-powerdns-admin, secrets: [pda-shared-database-secret], static: pda_app}

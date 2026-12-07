@@ -17,9 +17,18 @@ PowerDNS-Admin of namespace powerdns-admin (pda-shared-database-secret, slot
 the pods of this namespace in the peer region (the replica streams from the
 primary, the dr-promoter and dr-failback probe the peer's mesh Services).
 The CNPG operator reads the status of each instance on 8000; the kubelet
-probes 8000.
+probes 8000. The OpenBao server of this region (labels
+app.kubernetes.io/name=openbao, component=server) dials the instance pods
+(label cnpg.io/podRole=instance, CNPG v1.29.0 pkg/utils/labels_annotations.go
+lines 92 and 340) on 5432: its database engine logs in as openbao_dbadmin and
+rotates the static roles Keycloak, Harbor, Grafana, PowerDNS-Admin and the
+function test of each instance log in with (the connection_url $DB_CLUSTER-rw.$DB_NAMESPACE.svc:5432 of
+platform/secrets-lib/chart/templates/_db-binder.tpl lines 606 and 607,
+SEC-292); the pods entry admits that one flow and nothing else of namespace
+openbao.
 Out: the same pods of the peer region on 5432; OpenBao on 8200 (the seed
 Jobs); the API server (the dr-promoter and dr-failback, the seed Jobs, the
+retire gate Job of slot 16c, templates/retire-gate.yaml of bp-postgres, the
 CNPG instances).
 */ -}}
 {{- define "allow.shared-data.rules" }}
@@ -37,5 +46,10 @@ egress:
     toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+pods:
+  - matchLabels: {cnpg.io/podRole: instance}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
+        toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

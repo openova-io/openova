@@ -103,6 +103,55 @@ once so the predicate is not re-derived in prose at each use site.
 {{- end -}}
 
 {{/*
+bp-postgres.rolesRetired (SEC-292) — true once rolePasswords.retired is true:
+every consumer of this instance logs in as a static role of the database
+engine (databaseCredentials.static), so the owners are kept only to own the
+objects. Then cluster.yaml declares each owner with login false and no
+passwordSecret and names no bootstrap.initdb.secret, and role-secrets.yaml
+renders no role Secret and no hub connection copy. Kit slots 16a, 16c and 16d
+set it from ConfigMap flux-system/bp-postgres-shared-retired, which the retire
+gate (templates/retire-gate.yaml) writes only after the consumers run on their
+static roles.
+*/}}
+{{- define "bp-postgres.rolesRetired" -}}
+{{- if eq (toString (dig "retired" false (.Values.rolePasswords | default dict))) "true" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+bp-postgres.staticRoles (SEC-292) — databaseCredentials.static, or none on a
+pre-flip secondary (bp-postgres.preFlipSecondary): that region's placeholder
+Cluster is thrown away at the cross-region flip and no consumer logs in to it
+(they read the copies the primary region writes into this region's store), so
+it gets no static role and no binder. As JSON {"static": [...]}.
+The list also holds bp-postgres.functionTestRole when there is one.
+*/}}
+{{- define "bp-postgres.staticRoles" -}}
+{{- $static := list -}}
+{{- if not (include "bp-postgres.preFlipSecondary" .) -}}
+{{- $static = (.Values.databaseCredentials | default dict).static | default list -}}
+{{- end -}}
+{{- with include "bp-postgres.functionTestRole" . }}{{ $static = append $static (fromJson .) }}{{ end -}}
+{{- dict "static" $static | toJson -}}
+{{- end -}}
+
+{{/*
+bp-postgres.functionTestRole (SEC-292) — the static entry of the function test
+(templates/tests/function-test.yaml), as JSON, with
+databaseCredentials.functionTest, a database and no pre-flip secondary: role
+function_test of service account <release>-function-test of this namespace on
+the first database, no setRole. It owns schema function_test there
+(database.yaml), where the test writes, and holds no other privilege (CONNECT
+is PUBLIC's). The same entry before and after the owners retire; it owns no
+database, so the retire gate never counts its sessions.
+*/}}
+{{- define "bp-postgres.functionTestRole" -}}
+{{- if and (.Values.databaseCredentials | default dict).functionTest .Values.databases (not (include "bp-postgres.preFlipSecondary" .)) -}}
+{{- if ne (include "bp-postgres.namespace" .) .Release.Namespace }}{{ fail (printf "bp-postgres: databaseCredentials.functionTest needs the instance in the release's namespace %s, not %s: the test reads its role in the database's own namespace" .Release.Namespace (include "bp-postgres.namespace" .)) }}{{ end -}}
+{{- dict "serviceAccount" (printf "%s-function-test" .Release.Name) "database" (index .Values.databases 0).name "role" "function_test" | toJson -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
 Region-B automatic DR promotion — active? (chart 0.2.18, #5623)
 
 The shared-pg data instances render the EXACT bp-cnpg-pair split-side replica

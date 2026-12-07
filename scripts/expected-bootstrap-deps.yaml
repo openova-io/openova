@@ -333,7 +333,9 @@ slots:
     # peer stores). No cycle: bp-external-secrets-stores ←
     # {bp-external-secrets ← bp-cert-manager, bp-openbao ← bp-gateway-api,
     # bp-cnpg}; none of those reaches bp-postgres-shared.
-    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
+    # bp-secrets-store-csi dep (SEC-292): the function test's
+    # SecretProviderClass; 15b waits only for bp-openbao.
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
   # bp-cnpg-pair (slot 16b) — Pillar-3 cross-region DR primitive (#3195,
   # Refs #3189). Depends on bp-cnpg (slot 16) which provides the
@@ -353,14 +355,28 @@ slots:
   # (flipped, slot 25) + powerdns/powerdns-admin (ready-to-adopt); C
   # (shared-pg-c) carries the Organization mesh (ready-to-adopt). Same edges as
   # 16a: bp-cnpg (operator + CRDs), bp-reflector (hub-Secret push),
-  # bp-external-secrets-stores (the role passwords, SEC-231).
+  # bp-external-secrets-stores (the role passwords, SEC-231),
+  # bp-secrets-store-csi (the function test's SecretProviderClass, SEC-292).
   - slot: 16c
     name: bp-postgres-shared-b
-    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
+  # bp-postgres-shared-retire (slot 16c, second release, SEC-292): retires
+  # the owner logins of the three shared instances once Keycloak, Harbor,
+  # Grafana and PowerDNS-Admin log in as static roles of OpenBao's database
+  # engine. Its edges are the upgrade order of the foundation ring: after
+  # the three instances, Keycloak and Harbor, so the removal never
+  # reconciles before one of them is Ready. Grafana and PowerDNS-Admin are
+  # rings a sovereign-admin may switch off, which a foundation release may not
+  # depend on (ADR-0020): the gate's hook orders them by its own check
+  # (platform/postgres/chart/tests/retire-order.sh). Nothing depends on it.
+  - slot: 16c
+    name: bp-postgres-shared-retire
+    depends_on: [bp-postgres-shared, bp-postgres-shared-b, bp-postgres-shared-c, bp-keycloak, bp-harbor]
+    wave: present
   - slot: 16d
     name: bp-postgres-shared-c
-    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores]
+    depends_on: [bp-cnpg, bp-reflector, bp-external-secrets-stores, bp-secrets-store-csi]
     wave: W2.K1
   - slot: 17
     name: bp-valkey

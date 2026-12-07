@@ -13,8 +13,14 @@ The other settings are not secret. The ConfigMap sets them as GF_ variables
 client id, and, when sso.sovereignFqdn is set, the realm's endpoints (the
 authorize URL carries ?kc_idp_hint=<sso.idpHint> unless the hint is empty)
 and root_url, from which Grafana derives its redirect_uri (#3061).
+
+SEC-292: with database.staticLogin the same class also mounts db-password,
+the password of Grafana's static role of the shared database, from the copy
+of that role in this region's store (templates/database-static.yaml), so it
+renders when either is on.
 */ -}}
-{{- if .Values.sso.enabled }}
+{{- $static := eq (toString (.Values.database | default dict).staticLogin) "true" }}
+{{- if or .Values.sso.enabled $static }}
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
@@ -29,9 +35,18 @@ spec:
     roleName: workload
     audience: openbao
     objects: |
+      {{- if .Values.sso.enabled }}
       - objectName: client-secret
         secretPath: mounted/data/{{ .Release.Namespace }}/shared/sso-oidc/e1
         secretKey: client_secret
+      {{- end }}
+      {{- if $static }}
+      - objectName: db-password
+        secretPath: {{ include "bp-grafana.dbCopyPath" . }}
+        secretKey: password
+      {{- end }}
+{{- end }}
+{{- if .Values.sso.enabled }}
 ---
 apiVersion: v1
 kind: ConfigMap
