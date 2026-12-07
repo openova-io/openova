@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T06:15:04Z` |
+| Last refreshed | `2026-12-07T06:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -312,6 +312,7 @@ flowchart LR
 | 2026-12-07T05:58 | [#9931](https://github.com/openova-io/openova/pull/9931) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:36 | [#9930](https://github.com/openova-io/openova/pull/9930) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:29 | [#9929](https://github.com/openova-io/openova/pull/9929) | #7087 | docs(ledger): plan update |
+| 2026-12-07T06:17 | [#9928](https://github.com/openova-io/openova/pull/9928) | #9926 | refactor(sovereign): the login of the pool-domain manager le |
 | 2026-12-07T05:19 | [#9927](https://github.com/openova-io/openova/pull/9927) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:15 | [#9925](https://github.com/openova-io/openova/pull/9925) | #7087 | docs(ledger): plan update |
 | 2026-12-07T05:01 | [#9922](https://github.com/openova-io/openova/pull/9922) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T01:41 | [#9898](https://github.com/openova-io/openova/pull/9898) | fix(speech): the chart's documents name the kit key that rea |  |
 | 2026-12-06T22:08 | [#9896](https://github.com/openova-io/openova/pull/9896) | #7087 | docs(ledger): plan update |
 | 2026-12-06T23:56 | [#9895](https://github.com/openova-io/openova/pull/9895) | #9889 | refactor(compliance): delete the old compliance pages and th |
-| 2026-12-06T21:58 | [#9893](https://github.com/openova-io/openova/pull/9893) | #7087 | docs(ledger): plan update |
 
 ---
 
