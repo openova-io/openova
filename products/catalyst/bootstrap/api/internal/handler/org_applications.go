@@ -59,7 +59,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/appmanage"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 )
 
 // perOrgAppRouteComponents — the `catalyst.openova.io/component` label values
@@ -231,9 +230,6 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 		// No in-cluster client (e.g. CI) — return an empty-but-valid estate
 		// rather than a 500, mirroring HandleSovereignApps' best-effort
 		// posture. The customer sees the empty-state affordance, not an error.
-		if gen, gErr := catalog.GeneratedAt(); gErr == nil {
-			resp.GeneratedAt = gen
-		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
@@ -520,8 +516,5 @@ func (h *Handler) HandleOrgApplications(w http.ResponseWriter, r *http.Request) 
 	}
 
 	resp.Apps = rows
-	if gen, gErr := catalog.GeneratedAt(); gErr == nil {
-		resp.GeneratedAt = gen
-	}
 	writeJSON(w, http.StatusOK, resp)
 }

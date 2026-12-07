@@ -549,7 +549,6 @@ type sovereignAppItem struct {
 
 type sovereignAppsResponse struct {
 	Apps         []sovereignAppItem `json:"apps"`
-	GeneratedAt  string             `json:"generatedAt,omitempty"`
 	BootstrapKit []string           `json:"bootstrapKit"`
 
 	// ApplicationEstateUnreadable — the Application-CR List that sources the
@@ -1180,10 +1179,8 @@ func (h *Handler) HandleSovereignApps(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	gen, _ := catalog.GeneratedAt()
 	writeJSON(w, http.StatusOK, sovereignAppsResponse{
 		Apps:         apps,
-		GeneratedAt:  gen,
 		BootstrapKit: bootstrapList,
 	})
 }

@@ -169,7 +169,6 @@ type BootstrapKitEntry struct {
 
 // catalogFile mirrors the JSON wrapper emitted by build-catalog.mjs.
 type catalogFile struct {
-	GeneratedAt  string              `json:"generatedAt"`
 	Blueprints   []Blueprint         `json:"blueprints"`
 	BootstrapKit []BootstrapKitEntry `json:"bootstrapKit"`
 }
@@ -264,16 +263,4 @@ func BootstrapKit() ([]BootstrapKitEntry, error) {
 	out := make([]BootstrapKitEntry, len(c.BootstrapKit))
 	copy(out, c.BootstrapKit)
 	return out, nil
-}
-
-// GeneratedAt returns the timestamp the embedded JSON was generated at.
-// Callers can surface this in a /api/v1/sovereign/apps?meta=true response
-// so an operator (or automated drift-check) can see when the catalog
-// was last rebuilt.
-func GeneratedAt() (string, error) {
-	c, err := load()
-	if err != nil {
-		return "", err
-	}
-	return c.GeneratedAt, nil
 }
