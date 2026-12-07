@@ -32,8 +32,8 @@ import (
 // Safety: unrecoverable outcomes (flux-not-reconciling, kubeconfig-missing,
 // watcher-start-failed, flux-crds-absent) are excluded; the census requires
 // BOTH an absolute floor and a 90% ratio of Ready HelmReleases, so a half-dead
-// cluster never rescues. Every downstream step (fireHandover, job sweep,
-// policy flip) is idempotent and self-guarding.
+// cluster never rescues. Every downstream step (fireHandover, job sweep)
+// is idempotent and self-guarding.
 //
 // #5253 extends the same rescue to failed+OutcomeReady — the pre-#5253
 // console-downgrade signature (hw276): the primary fully converged
@@ -233,11 +233,10 @@ func (h *Handler) runConvergedLateRescue(dep *Deployment) {
 	// The full OutcomeReady chain, each step idempotent/self-guarding:
 	// fireHandover mints + exports the record AND fans out the secondary
 	// kubeconfigs (deployment_handover_export.go); the sweep stamps
-	// stale install rows; the policy flip restores kyverno Enforce
-	// targets. Mesh reconcile is level-triggered separately on startup.
+	// stale install rows. Mesh reconcile is level-triggered separately on
+	// startup.
 	h.fireHandover(dep)
 	h.runHandoverJobSweep(dep)
-	go h.runPostHandoverPolicyEnforceFlip(dep)
 	// #4212 — apply the real-id Observe-first CloudAdoption claims on the
 	// converged-late path too (idempotent server-side-apply). See
 	// post_handover_adoption_apply.go.

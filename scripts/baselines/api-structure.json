@@ -125,7 +125,6 @@
       "products/catalyst/bootstrap/api/internal/handler/pinstore.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_adoption_apply.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_gateway_elb.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/post_handover_policy_enforce.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/rbac_assign.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/rbac_audit.go": 1,
@@ -167,10 +166,10 @@
       "products/catalyst/bootstrap/api/internal/handler/wipe_drain.go": 1
     },
     "handler_lines": {
-      "products/catalyst/bootstrap/api/internal/handler": 87420
+      "products/catalyst/bootstrap/api/internal/handler": 87175
     },
     "handler_methods": {
-      "products/catalyst/bootstrap/api/internal/handler": 585
+      "products/catalyst/bootstrap/api/internal/handler": 583
     },
     "main_lines": {
       "products/catalyst/bootstrap/api/cmd/api/main.go": 823
