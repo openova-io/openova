@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T16:45:06Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-07T17:00:06Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T16:46 | [#9980](https://github.com/openova-io/openova/pull/9980) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:40 | [#9979](https://github.com/openova-io/openova/pull/9979) | #9968 | test(release): the release train switches transcription on a |
 | 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T12:11 | [#9944](https://github.com/openova-io/openova/pull/9944) | #9941 | feat(providers): unit module day2/virtualmachine for the loc |
 | 2026-12-07T08:55 | [#9942](https://github.com/openova-io/openova/pull/9942) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:47 | [#9940](https://github.com/openova-io/openova/pull/9940) | #7087 | docs(ledger): plan update |
-| 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
 
 ---
 
