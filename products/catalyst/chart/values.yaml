@@ -2931,6 +2931,7 @@ intentLock:
     topology: audit
     flux: audit
     machine-ops: audit
+    infrastructure: audit
   resources:
     applications:
       - apiGroup: apps.openova.io
@@ -2965,3 +2966,10 @@ intentLock:
     machine-ops:
       - apiGroup: machines.openova.io
         resources: [machinesources, maintenancewindows, patchpolicies, scanpolicies, hardeningbaselines, testscopes, machineimages]
+    # The composite resources of bp-crossplane-claims that are born in Git.
+    # Crossplane writes spec.crossplane of each (the Composition it chose,
+    # the resources it composed); policy.yaml admits that writer for that
+    # field alone.
+    infrastructure:
+      - apiGroup: compose.openova.io
+        resources: [nodepools]

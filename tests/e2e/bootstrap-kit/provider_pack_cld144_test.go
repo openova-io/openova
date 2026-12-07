@@ -4,10 +4,13 @@ package bootstrapkit
 // provider-pack. Slots 50, 55, 55a and 55b are each split in the kit folder:
 // the source part <slot>-source.yaml, listed by the kit, and the release part
 // <slot>.yaml, listed only by the overlay of its pack as
-// ../../bootstrap-kit/<slot>.yaml. The overlays are built as
-// kustomize-controller v1.8.5 builds them (fluxcd/pkg/kustomize v1.27.2,
-// kustomize api v0.21.1: LoadRestrictionsNone, spec.components appended to
-// the folder's kustomization.yaml, one generated for a folder without one).
+// ../../bootstrap-kit/<slot>.yaml. CLD-175: an overlay also lists the
+// Compositions of its pack (contract C6), each compositions/<name>.yaml with
+// one Composition named <contract>-<implementation> as its file. The overlays
+// are built as kustomize-controller v1.8.5 builds them (fluxcd/pkg/kustomize
+// v1.27.2, kustomize api v0.21.1: LoadRestrictionsNone, spec.components
+// appended to the folder's kustomization.yaml, one generated for a folder
+// without one).
 
 import (
 	"bytes"
@@ -37,7 +40,10 @@ const (
 	ppPack      = ppTree + "/root/base-primary/provider-pack.yaml"
 )
 
-var ppSlotFile = regexp.MustCompile(`^([0-9]+[a-z]?)-[^/]+\.yaml$`)
+var (
+	ppSlotFile        = regexp.MustCompile(`^([0-9]+[a-z]?)-[^/]+\.yaml$`)
+	ppCompositionFile = regexp.MustCompile(`^compositions/([a-z0-9]+(?:-[a-z0-9]+)*)\.yaml$`)
+)
 
 // ppRead reads every file below clusters/_template of the repository.
 func ppRead(t *testing.T) fstest.MapFS {
@@ -178,15 +184,16 @@ func ppGet(d map[string]any, keys ...string) any {
 }
 
 // TestProviderPack_OverlaysBuildAsFlux: each overlay builds with the load
-// option and the component of provider-pack into exactly the HelmReleases of
-// its pack; without the load option an overlay that names a kit file fails.
+// option and the component of provider-pack into exactly the HelmReleases
+// and Compositions of its pack; without the load option an overlay that
+// names a kit file fails.
 func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
 		"hetzner": {"HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi"},
-		"huawei":  {"HelmRelease flux-system/bp-huawei-evs-csi"},
-		"local":   nil,
+		"huawei":  {"Composition <nil>/nodepool-native", "HelmRelease flux-system/bp-huawei-evs-csi"},
+		"local":   {"Composition <nil>/nodepool-native"},
 	}
 	for pack, ids := range want {
 		docs, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsNone)
@@ -202,7 +209,7 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 		if strings.Join(got, "|") != strings.Join(ids, "|") {
 			t.Errorf("%s builds %v; want %v", pack, got, ids)
 		}
-		if len(ids) == 0 {
+		if !strings.Contains(strings.Join(ids, "|"), "HelmRelease ") {
 			continue
 		}
 		if _, err := ppFluxBuild(ppMem(t, tree), "./"+ppProviders+"/"+pack, components, types.LoadRestrictionsRootOnly); err == nil || !strings.Contains(err.Error(), "is not in or below") {
@@ -214,14 +221,16 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 // TestProviderPack_FailsClosed: the path provider-pack takes from the kit key
 // builds nothing unless it names an overlay. An empty key names the folder
 // of its default, which does not exist; a path that is not an overlay has no
-// component overlay-check, or is that component.
+// component overlay-check, or is that component. The parent of the overlays
+// fails before the component is read: two packs hold the Composition
+// nodepool-native.
 func TestProviderPack_FailsClosed(t *testing.T) {
 	tree := ppRead(t)
 	spec, components := ppPackSpec(t)
 	cases := map[string]struct{ value, want string }{
 		"the key empty or unset":      {"", "PROVIDER_OVERLAY_PATH-is-empty"},
 		"the kit":                     {"./" + ppKit, "overlay-check"},
-		"the parent of the overlays":  {"./" + ppProviders, "overlay-check"},
+		"the parent of the overlays":  {"./" + ppProviders, "already registered id: Composition.v1.apiextensions.crossplane.io/nodepool-native"},
 		"a root folder of an overlay": {"./" + ppProviders + "/hetzner/root/primary", "overlay-check"},
 		"the kit of the local pack":   {"./" + ppProviders + "/local/kit", "overlay-check"},
 		"the mark of an overlay":      {"./" + ppProviders + "/hetzner/overlay-check", "overlay-check"},
@@ -300,14 +309,26 @@ func ppOverlayProblems(fsys fs.FS) []string {
 		if err != nil || len(mark) != 1 || mark[0]["kind"] != "Component" || len(mark[0]) != 3 || fmt.Sprint(mark[0]["resources"]) != "[]" {
 			bad("the overlay %s holds no overlay-check/kustomization.yaml that is a Component adding nothing (%v)", pack, err)
 		}
+		compositions := map[string]int{}
 		for _, e := range list {
+			if m := ppCompositionFile.FindStringSubmatch(e); m != nil {
+				compositions[e]++
+				problems = append(problems, ppComposition(fsys, pack, dir+"/"+e, m[1])...)
+				continue
+			}
 			file := strings.TrimPrefix(e, "../../bootstrap-kit/")
 			if file == e || strings.Contains(file, "/") || !ppSlotFile.MatchString(file) || strings.HasSuffix(file, "-source.yaml") {
-				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml", pack, e)
+				bad("the overlay %s lists %q: an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition of the pack, compositions/<contract>-<implementation>.yaml", pack, e)
 				continue
 			}
 			listedBy[file] = append(listedBy[file], pack)
 			problems = append(problems, ppReleasePart(fsys, pack, file, inKit)...)
+		}
+		files, _ := fs.ReadDir(fsys, dir+"/compositions")
+		for _, f := range files {
+			if e := "compositions/" + f.Name(); compositions[e] != 1 {
+				bad("the overlay %s lists %s %d times: each file of compositions/ is listed once", pack, e, compositions[e])
+			}
 		}
 	}
 	files, _ := fs.Glob(fsys, ppKit+"/*.yaml")
@@ -345,6 +366,38 @@ func ppOverlayProblems(fsys fs.FS) []string {
 		}
 	}
 	sort.Strings(problems)
+	return problems
+}
+
+// ppComposition holds the rules of one Composition entry of the overlay pack
+// (contract C6): the file is one Composition of a compose.openova.io type in
+// Pipeline mode, named as the file, whose labels compose.openova.io/contract
+// and compose.openova.io/implementation make that name.
+func ppComposition(fsys fs.FS, pack, file, stem string) []string {
+	var problems []string
+	bad := func(format string, a ...any) {
+		problems = append(problems, fmt.Sprintf(pack+" "+file+": "+format, a...))
+	}
+	docs, err := ppReadDocs(fsys, file)
+	if err != nil || len(docs) != 1 || docs[0]["apiVersion"] != "apiextensions.crossplane.io/v1" || docs[0]["kind"] != "Composition" {
+		bad("a Composition file holds one apiextensions.crossplane.io/v1 Composition and nothing else (%d documents, %v)", len(docs), err)
+		return problems
+	}
+	c := docs[0]
+	if name := ppGet(c, "metadata", "name"); name != stem {
+		bad("the Composition is named %v: a Composition is named as its file, %s", name, stem)
+	}
+	contract, _ := ppGet(c, "metadata", "labels", "compose.openova.io/contract").(string)
+	impl, _ := ppGet(c, "metadata", "labels", "compose.openova.io/implementation").(string)
+	if contract == "" || impl == "" || contract+"-"+impl != stem {
+		bad("the labels compose.openova.io/contract %q and compose.openova.io/implementation %q do not make the name %s", contract, impl, stem)
+	}
+	if api, _ := ppGet(c, "spec", "compositeTypeRef", "apiVersion").(string); !strings.HasPrefix(api, "compose.openova.io/") {
+		bad("spec.compositeTypeRef.apiVersion is %q: a Composition of a pack composes a compose.openova.io type", api)
+	}
+	if mode := ppGet(c, "spec", "mode"); mode != "Pipeline" {
+		bad("spec.mode is %v: a Composition of a pack runs in mode Pipeline", mode)
+	}
 	return problems
 }
 
@@ -422,25 +475,35 @@ func TestProviderPack_OverlayRules(t *testing.T) {
 		}
 	}
 	hz, hw := ppProviders+"/hetzner/kustomization.yaml", ppProviders+"/huawei/kustomization.yaml"
+	hwc, lc := ppProviders+"/huawei/compositions/nodepool-native.yaml", ppProviders+"/local/compositions/nodepool-native.yaml"
 	cases := map[string]struct {
 		change func(fstest.MapFS)
 		want   string
 	}{
-		"an extra entry the kit lists": {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit/01-cilium.yaml\n"), "01-cilium.yaml: the kit lists it too"},
-		"an extra entry of a root":     {edit(hz, "resources:\n", "resources:\n  - root/primary\n"), `lists "root/primary"`},
-		"an extra entry of the kit":    {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit\n"), `lists "../../bootstrap-kit"`},
-		"a source part as an entry":    {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), "-source.yaml\": an entry is the release part"},
-		"a field beside resources":     {edit(hz, "resources:\n", "namePrefix: x-\nresources:\n"), "an overlay lists resources and nothing else"},
-		"a release listed nowhere":     {edit(hw, "  - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml\n", ""), "55b-bp-huawei-evs-csi.yaml is listed 0 times"},
-		"a release listed twice":       {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml is listed 2 times"},
-		"a release the kit lists too":  {edit(ppKit+"/kustomization.yaml", "  - 55a-bp-hcloud-csi-source.yaml\n", "  - 55a-bp-hcloud-csi-source.yaml\n  - 55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml: the kit lists it too"},
-		"a suspended release":          {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  interval: 15m\n", "  suspend: ${HCLOUD_HR_SUSPEND:=false}\n  interval: 15m\n"), "spec.suspend is ${HCLOUD_HR_SUSPEND:=false}"},
-		"a driver turned off":          {edit(ppKit+"/55a-bp-hcloud-csi.yaml", "    enabled: true\n", "    enabled: false\n"), "spec.values.enabled is false"},
-		"the prune annotation lost":    {edit(ppKit+"/50-cluster-autoscaler.yaml", "    kustomize.toolkit.fluxcd.io/prune: disabled\n", ""), "prune: disabled is not kept"},
-		"the ring label lost":          {edit(ppKit+"/55b-bp-huawei-evs-csi.yaml", "    catalyst.openova.io/ring: provider\n", ""), "ring provider are not kept"},
-		"a source part not listed":     {edit(ppKit+"/kustomization.yaml", "  - 55-bp-hcloud-ccm-source.yaml\n", ""), "the kit does not list its source part 55-bp-hcloud-ccm-source.yaml"},
-		"a release in a source part":   {edit(ppKit+"/50-cluster-autoscaler-source.yaml", "kind: HelmRepository\n", "kind: HelmRelease\n"), "holds a release"},
-		"an overlay without its mark":  {func(m fstest.MapFS) { delete(m, ppProviders+"/local/overlay-check/kustomization.yaml") }, "the overlay local holds no overlay-check"},
+		"an extra entry the kit lists":            {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit/01-cilium.yaml\n"), "01-cilium.yaml: the kit lists it too"},
+		"an extra entry of a root":                {edit(hz, "resources:\n", "resources:\n  - root/primary\n"), `lists "root/primary"`},
+		"an extra entry of the kit":               {edit(hz, "resources:\n", "resources:\n  - ../../bootstrap-kit\n"), `lists "../../bootstrap-kit"`},
+		"a source part as an entry":               {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55b-bp-huawei-evs-csi-source.yaml\n"), "-source.yaml\": an entry is the release part"},
+		"a field beside resources":                {edit(hz, "resources:\n", "namePrefix: x-\nresources:\n"), "an overlay lists resources and nothing else"},
+		"a release listed nowhere":                {edit(hw, "  - ../../bootstrap-kit/55b-bp-huawei-evs-csi.yaml\n", ""), "55b-bp-huawei-evs-csi.yaml is listed 0 times"},
+		"a release listed twice":                  {edit(hw, "resources:\n", "resources:\n  - ../../bootstrap-kit/55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml is listed 2 times"},
+		"a release the kit lists too":             {edit(ppKit+"/kustomization.yaml", "  - 55a-bp-hcloud-csi-source.yaml\n", "  - 55a-bp-hcloud-csi-source.yaml\n  - 55a-bp-hcloud-csi.yaml\n"), "55a-bp-hcloud-csi.yaml: the kit lists it too"},
+		"a suspended release":                     {edit(ppKit+"/55-bp-hcloud-ccm.yaml", "  interval: 15m\n", "  suspend: ${HCLOUD_HR_SUSPEND:=false}\n  interval: 15m\n"), "spec.suspend is ${HCLOUD_HR_SUSPEND:=false}"},
+		"a driver turned off":                     {edit(ppKit+"/55a-bp-hcloud-csi.yaml", "    enabled: true\n", "    enabled: false\n"), "spec.values.enabled is false"},
+		"the prune annotation lost":               {edit(ppKit+"/50-cluster-autoscaler.yaml", "    kustomize.toolkit.fluxcd.io/prune: disabled\n", ""), "prune: disabled is not kept"},
+		"the ring label lost":                     {edit(ppKit+"/55b-bp-huawei-evs-csi.yaml", "    catalyst.openova.io/ring: provider\n", ""), "ring provider are not kept"},
+		"a source part not listed":                {edit(ppKit+"/kustomization.yaml", "  - 55-bp-hcloud-ccm-source.yaml\n", ""), "the kit does not list its source part 55-bp-hcloud-ccm-source.yaml"},
+		"a release in a source part":              {edit(ppKit+"/50-cluster-autoscaler-source.yaml", "kind: HelmRepository\n", "kind: HelmRelease\n"), "holds a release"},
+		"an overlay without its mark":             {func(m fstest.MapFS) { delete(m, ppProviders+"/local/overlay-check/kustomization.yaml") }, "the overlay local holds no overlay-check"},
+		"a Composition not listed":                {edit(hw, "  - compositions/nodepool-native.yaml\n", ""), "lists compositions/nodepool-native.yaml 0 times"},
+		"a Composition listed twice":              {edit(ppProviders+"/local/kustomization.yaml", "resources:\n", "resources:\n  - compositions/nodepool-native.yaml\n"), "lists compositions/nodepool-native.yaml 2 times"},
+		"a Composition in a sub-folder":           {edit(hw, "  - compositions/nodepool-native.yaml\n", "  - compositions/x/nodepool-native.yaml\n"), `lists "compositions/x/nodepool-native.yaml": an entry is the release part of a slot file, ../../bootstrap-kit/<slot>.yaml, or a Composition`},
+		"a Composition named otherwise":           {edit(hwc, "  name: nodepool-native\n", "  name: nodepool-huawei\n"), "the Composition is named nodepool-huawei: a Composition is named as its file, nodepool-native"},
+		"a Composition without implementation":    {edit(lc, "    compose.openova.io/implementation: native\n", ""), `compose.openova.io/implementation "" do not make the name nodepool-native`},
+		"a Composition of another implementation": {edit(hwc, "    compose.openova.io/implementation: native\n", "    compose.openova.io/implementation: managed\n"), `implementation "managed" do not make the name nodepool-native`},
+		"a Composition of a foreign type":         {edit(hwc, "    apiVersion: compose.openova.io/v1alpha1\n", "    apiVersion: example.org/v1alpha1\n"), `spec.compositeTypeRef.apiVersion is "example.org/v1alpha1"`},
+		"a Composition without a pipeline":        {edit(lc, "  mode: Pipeline\n", "  mode: Resources\n"), "spec.mode is Resources: a Composition of a pack runs in mode Pipeline"},
+		"a second document beside it":             {edit(hwc, "apiVersion: apiextensions.crossplane.io/v1\n", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: x\n---\napiVersion: apiextensions.crossplane.io/v1\n"), "a Composition file holds one apiextensions.crossplane.io/v1 Composition and nothing else (2 documents"},
 	}
 	for name, c := range cases {
 		changed := fstest.MapFS{}

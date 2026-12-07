@@ -1,11 +1,18 @@
-# bp-crossplane-claims has one input of the core compose.openova.io/v1alpha1
-# family, cloudApi below; its XRDs are static manifests. This file exists so
-# `helm template` and the CI smoke render have an explicit defaults
-# document; future per-Sovereign overrides (e.g. defaultCompositionRef
-# swaps for a non-Hetzner cloud) would land here.
+# bp-crossplane-claims has two inputs of the core compose.openova.io/v1alpha1
+# family: cloudApi and defaults below. This file exists so `helm template` and
+# the CI smoke render have an explicit defaults document.
 
 catalystBlueprint:
   upstream: null
+
+# The default Composition of each definition of contract C6
+# (docs/contracts/c6-crossplane-conventions.md, section Compositions and
+# selection): defaults.<contract> is spec.defaultCompositionRef of the
+# definition. nodepool names the Composition every provider overlay installs
+# (clusters/_template/providers/<pack>/compositions/nodepool-native.yaml). A
+# value that is empty or not a DNS label refuses the render with a sentence.
+defaults:
+  nodepool: nodepool-native
 
 # The cloud API of the installation, read by the adoption Composition
 # (templates/compositions/cloudadoption.yaml): every endpoint of its huawei

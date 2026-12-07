@@ -1,0 +1,138 @@
+# Composition nodepool-native of the Huawei pack (contract C6, sections
+# Compositions and selection, Workspace object and Inputs; CLD-175): a
+# NodePool (platform/crossplane-claims/chart/templates/xrds/nodepool.yaml)
+# becomes one unit Workspace of the module infra/providers/huawei/day2/nodepool,
+# named as the pool in the pool's namespace, external name
+# <namespace>-<name>. The overlay of the pack lists this file; the Flux
+# Kustomization provider-pack substitutes GITOPS_REPO_URL and GITOPS_REVISION.
+#
+# The pool's fields go in spec.forProvider.vars: labels and taints as JSON,
+# which OpenTofu reads as HCL for the module's map and list variables (the
+# definition's patterns keep `$`, `%`, `{` and `\` out of every value). The
+# variable files are the module's, in its order: the facts, the bootstrap
+# module's secret inputs (the cloud credential) and inputs. The join token is
+# Secret k3s-join of the pool's namespace. A node takes labels, taints and the
+# token when it joins: the definition refuses a change of labels or taints,
+# and a new token reaches only the nodes that join after it. The pool's
+# outputs node_names and cloud_ids become status.nodeNames and
+# status.cloudIds. Deleting the NodePool deletes the Workspace, which destroys
+# the pool's instances, never the bootstrap workers.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: nodepool-native
+  labels:
+    compose.openova.io/contract: nodepool
+    compose.openova.io/implementation: native
+spec:
+  compositeTypeRef:
+    apiVersion: compose.openova.io/v1alpha1
+    kind: NodePool
+  mode: Pipeline
+  pipeline:
+    - step: patch-and-transform
+      functionRef:
+        name: function-patch-and-transform
+      input:
+        apiVersion: pt.fn.crossplane.io/v1beta1
+        kind: Resources
+        resources:
+          - name: workspace
+            base:
+              apiVersion: opentofu.m.upbound.io/v1beta1
+              kind: Workspace
+              metadata:
+                labels:
+                  compose.openova.io/workspace-class: unit
+              spec:
+                providerConfigRef:
+                  kind: ClusterProviderConfig
+                  name: cloud
+                forProvider:
+                  source: Remote
+                  module: git::${GITOPS_REPO_URL}//infra/providers/huawei/day2/nodepool?ref=${GITOPS_REVISION}
+                  vars:
+                    - key: pool_name
+                      value: ""
+                    - key: flavor
+                      value: ""
+                    - key: replicas
+                      value: ""
+                    - key: zone
+                      value: ""
+                    - key: node_labels
+                      value: "{}"
+                    - key: node_taints
+                      value: "[]"
+                  varFiles:
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: infrastructure-facts
+                        key: facts.auto.tfvars.json
+                    - source: SecretKey
+                      format: JSON
+                      secretKeyRef:
+                        name: sovereign-base-secret-inputs
+                        key: secret.auto.tfvars.json
+                    - source: ConfigMapKey
+                      format: JSON
+                      configMapKeyRef:
+                        name: sovereign-base-inputs
+                        key: inputs.auto.tfvars.json
+                  env:
+                    - name: TF_VAR_k3s_token
+                      secretKeyRef:
+                        name: k3s-join
+                        key: token
+            patches:
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: metadata.name
+              - type: CombineFromComposite
+                combine:
+                  variables:
+                    - fromFieldPath: metadata.namespace
+                    - fromFieldPath: metadata.name
+                  strategy: string
+                  string:
+                    fmt: "%s-%s"
+                toFieldPath: metadata.annotations[crossplane.io/external-name]
+              - type: FromCompositeFieldPath
+                fromFieldPath: metadata.name
+                toFieldPath: spec.forProvider.vars[0].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.flavor
+                toFieldPath: spec.forProvider.vars[1].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.replicas
+                toFieldPath: spec.forProvider.vars[2].value
+                transforms:
+                  - type: convert
+                    convert:
+                      toType: string
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.zone
+                toFieldPath: spec.forProvider.vars[3].value
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.labels
+                toFieldPath: spec.forProvider.vars[4].value
+                transforms:
+                  - type: string
+                    string:
+                      type: Convert
+                      convert: ToJson
+              - type: FromCompositeFieldPath
+                fromFieldPath: spec.taints
+                toFieldPath: spec.forProvider.vars[5].value
+                transforms:
+                  - type: string
+                    string:
+                      type: Convert
+                      convert: ToJson
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.node_names
+                toFieldPath: status.nodeNames
+              - type: ToCompositeFieldPath
+                fromFieldPath: status.atProvider.outputs.cloud_ids
+                toFieldPath: status.cloudIds

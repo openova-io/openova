@@ -1,0 +1,38 @@
+# The CustomResourceDefinition Crossplane v2 derives from a rendered
+# namespaced CompositeResourceDefinition (crossplane internal/xcrd, function
+# ForCompositeResource): the version's schema with metadata.name's maxLength
+# (at most 63), spec's and status's properties, required lists and rules,
+# spec.crossplane and status.conditions, which Crossplane adds and this model
+# leaves open, storage on the referenceable version and the status
+# subresource. The API-server tests (tests/nodepool-apiserver.sh and
+# products/catalyst/chart/tests/intent-lock.sh) install it with
+# `yq --from-file`, so that the API server, not a reading of the file, judges
+# every rule of the definition. It is a model: it is not Crossplane's code.
+{
+  "apiVersion": "apiextensions.k8s.io/v1",
+  "kind": "CustomResourceDefinition",
+  "metadata": {"name": .metadata.name},
+  "spec": {
+    "group": .spec.group,
+    "names": (.spec.names * {"categories": ["composite"]}),
+    "scope": .spec.scope,
+    "versions": [.spec.versions[] | {
+      "name": .name,
+      "served": .served,
+      "storage": .referenceable,
+      "subresources": {"status": {}},
+      "schema": {"openAPIV3Schema": {
+        "type": "object",
+        "required": ["spec"],
+        "description": (.schema.openAPIV3Schema.description // ""),
+        "properties": {
+          "apiVersion": {"type": "string"},
+          "kind": {"type": "string"},
+          "metadata": {"type": "object", "properties": {"name": {"type": "string", "maxLength": ([(.schema.openAPIV3Schema.properties.metadata.properties.name.maxLength // 63), 63] | sort | .[0])}}},
+          "spec": (.schema.openAPIV3Schema.properties.spec * {"properties": {"crossplane": {"type": "object", "x-kubernetes-preserve-unknown-fields": true}}}),
+          "status": ((.schema.openAPIV3Schema.properties.status // {"type": "object"}) * {"properties": {"conditions": {"type": "array", "items": {"type": "object", "x-kubernetes-preserve-unknown-fields": true}}}})
+        }
+      }}
+    }]
+  }
+}
