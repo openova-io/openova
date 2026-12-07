@@ -142,7 +142,11 @@ version: 0.1.88
 # registry; a kind no collector serves is kept and marked failed with
 # "unknown source kind". Migration: cost_sources loses its kind CHECK and its
 # layer becomes a plain column. No chart template changed.
-appVersion: 0.1.79
+# 0.1.80 (BSS-133): the model usage mapping 2 books the request count of a
+# call (llm.<alias>.requests, unit request) and the seconds of a transcribed
+# recording (llm.<alias>.audio_seconds, unit second); the re-book pass books
+# the requests an engine of mapping 1 held. No chart template changed.
+appVersion: 0.1.80
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

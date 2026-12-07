@@ -28,12 +28,16 @@ const (
 
 // ModelUsageMapping is the version of modelMeters. Raise it with every row
 // added: the re-book pass then reads again, once, every event an older
-// mapping held for a meter it did not know.
-const ModelUsageMapping = 1
+// mapping held for a meter it did not know. Version 2 added the request
+// count and the audio seconds.
+const ModelUsageMapping = 2
 
 // modelMeters maps a meter to the SKU suffix (llm.<alias>.<suffix>), its
 // unit, and the thousandths of the unit one measured quantity is. A meter
-// absent here is held as store.HoldUnknownMeter, never booked at zero.
+// absent here is held as store.HoldUnknownMeter, never booked at zero. A
+// token is a thousandth of the 1k-token unit; a request and a second of a
+// transcribed recording are each one whole unit. Every SKU is priced by the
+// items of the source's book, like a platform meter.
 var modelMeters = map[string]struct {
 	suffix, unit string
 	milliPer     int64
@@ -42,6 +46,8 @@ var modelMeters = map[string]struct {
 	"llm.tokens.cache_read":  {"cached", store.UnitKiloToken, 1},
 	"llm.tokens.cache_write": {"cache_write", store.UnitKiloToken, 1},
 	"llm.tokens.output":      {"output", store.UnitKiloToken, 1},
+	"llm.requests":           {"requests", store.UnitRequest, 1000},
+	"llm.audio.seconds":      {"audio_seconds", store.UnitSecond, 1000},
 }
 
 // modelSKU is the SKU of a meter of an alias, "" when the meter has none.
@@ -60,9 +66,12 @@ var (
 	modelAliasPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 )
 
-// maxModelQuantity bounds one measure: far above any call, and low enough
-// that no hour of the ledger can overflow its column.
-const maxModelQuantity = 1_000_000_000_000
+// maxModelMilli bounds what one measure books, in thousandths of its unit:
+// far above any call, and low enough that no hour of the ledger can overflow
+// its column. A meter of whole units (a request, a second) therefore takes
+// at most a thousandth of the quantity a token meter takes; a meter with no
+// SKU is bounded as if its quantity were thousandths.
+const maxModelMilli = 1_000_000_000_000
 
 type modelUsageData struct {
 	Organization string `json:"organization"`
@@ -102,15 +111,19 @@ func DecodeModelUsage(source, id, subject string, data json.RawMessage) store.Mo
 		if modelAliasPattern.MatchString(d.Resource.ID) {
 			sku, unit, per = modelSKU(d.Resource.ID, m.Meter)
 		}
-		ev.Measures = append(ev.Measures, store.ModelMeasure{Meter: m.Meter, Quantity: m.Quantity, SKU: sku, Unit: unit, Milli: m.Quantity * per})
+		limit := maxModelMilli / max(per, 1)
+		measure := store.ModelMeasure{Meter: m.Meter, Quantity: m.Quantity, SKU: sku, Unit: unit}
 		switch {
 		case seen[m.Meter]:
 			dup = append(dup, m.Meter)
 		case m.Quantity < 0:
 			negative = append(negative, m.Meter)
-		case m.Quantity > maxModelQuantity:
-			tooLarge = append(tooLarge, m.Meter)
+		case m.Quantity > limit:
+			tooLarge = append(tooLarge, fmt.Sprintf("%s has a quantity above %d", m.Meter, limit))
+		default:
+			measure.Milli = m.Quantity * per
 		}
+		ev.Measures = append(ev.Measures, measure)
 		seen[m.Meter] = true
 	}
 	switch {
@@ -132,7 +145,7 @@ func DecodeModelUsage(source, id, subject string, data json.RawMessage) store.Mo
 	case len(negative) > 0:
 		return bad("the meter %s has a negative quantity", strings.Join(negative, ", "))
 	case len(tooLarge) > 0:
-		return bad("the meter %s has a quantity above %d", strings.Join(tooLarge, ", "), int64(maxModelQuantity))
+		return bad("the meter %s", strings.Join(tooLarge, "; the meter "))
 	}
 	return ev
 }
