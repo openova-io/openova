@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T15:45:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
+| Last refreshed | `2026-12-07T16:00:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -307,8 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
+| 2026-12-07T15:50 | [#9972](https://github.com/openova-io/openova/pull/9972) | #9971 | feat(chargeback): the engine books the request count and the |
 | 2026-12-07T14:52 | [#9970](https://github.com/openova-io/openova/pull/9970) | #7087 | docs(ledger): plan update |
 | 2026-12-07T14:45 | [#9969](https://github.com/openova-io/openova/pull/9969) | #7087 | docs(ledger): plan update |
 | 2026-12-07T13:56 | [#9967](https://github.com/openova-io/openova/pull/9967) | #7087 | docs(ledger): plan update |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-07T07:38 | [#9939](https://github.com/openova-io/openova/pull/9939) | #7087 | docs(ledger): plan update |
 | 2026-12-07T08:05 | [#9938](https://github.com/openova-io/openova/pull/9938) | #9937 | test(acceptance): a usage record lands in the billing engine |
 | 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
-| 2026-12-07T12:58 | [#9935](https://github.com/openova-io/openova/pull/9935) | #9934 | feat(crossplane): admission rule on the module address of a  |
-| 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
 
 ---
 
