@@ -1681,10 +1681,11 @@ run "variables_refuses_a_value_with_a_control_character" {
   expect_failures = [var.variables]
 }
 
-# NET-011 — the Kubernetes API port 6443 admits only var.admin_cidrs,
-# var.provisioner_cidrs, every region's node subnet and pod range and the
-# Sovereign's own public addresses. No rule is 0.0.0.0/0. The network
-# registry carries the two lists as controlPlaneAccess.
+# NET-011 — the Kubernetes API port 6443 admits only var.admin_cidrs, every
+# region's node subnet and pod range and the Sovereign's own public
+# addresses. No rule is 0.0.0.0/0. The network registry carries the two lists
+# as controlPlaneAccess. CLD-176 — var.provisioner_cidrs gets no rule here:
+# the bootstrap unit day2/provisioner-access opens it.
 run "api_port_limited" {
   command = plan
 
@@ -1713,11 +1714,15 @@ run "api_port_limited" {
     ]
   }
 
-  # 2 target regions x (4 public addresses + 1 sovereign-admin range + 1
-  # provisioner range + 4 node/pod ranges).
+  # 2 target regions x (4 public addresses + 1 sovereign-admin range + 4
+  # node/pod ranges); the provisioner range is the bootstrap unit's.
   assert {
-    condition     = length(huaweicloud_networking_secgroup_rule.ingress_6443) == 20
-    error_message = "Port 6443 must have one rule per target region and per source: 2 x (4 public addresses + 1 sovereign-admin range + 1 provisioner range + 4 node/pod ranges) = 20."
+    condition     = length(huaweicloud_networking_secgroup_rule.ingress_6443) == 18
+    error_message = "Port 6443 must have one rule per target region and per source: 2 x (4 public addresses + 1 sovereign-admin range + 4 node/pod ranges) = 18."
+  }
+  assert {
+    condition     = alltrue([for k in keys(huaweicloud_networking_secgroup_rule.ingress_6443) : !endswith(k, "|192.0.2.10/32")]) && alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_6443 : r.remote_ip_prefix != "192.0.2.10/32"])
+    error_message = "The bootstrap module must not open port 6443 to a provisioner range: the bootstrap unit day2/provisioner-access owns that rule (CLD-176)."
   }
   assert {
     condition     = alltrue([for r in huaweicloud_networking_secgroup_rule.ingress_6443 : r.remote_ip_prefix != "0.0.0.0/0" && r.remote_ip_prefix != "::/0"])
@@ -1728,9 +1733,9 @@ run "api_port_limited" {
     error_message = "Every rule of ingress_6443 must be TCP 6443."
   }
   assert {
-    condition = alltrue([for k in ["198.51.100.0/28", "192.0.2.10/32", "cp|me-east-215-a", "cp|me-east-215-b", "nat|me-east-215-a", "nat|me-east-215-b"] :
+    condition = alltrue([for k in ["198.51.100.0/28", "cp|me-east-215-a", "cp|me-east-215-b", "nat|me-east-215-a", "nat|me-east-215-b"] :
     contains(keys(huaweicloud_networking_secgroup_rule.ingress_6443), "me-east-215-a|${k}") && contains(keys(huaweicloud_networking_secgroup_rule.ingress_6443), "me-east-215-b|${k}")])
-    error_message = "Each region's port 6443 must admit the sovereign-admin range, the provisioner range and every region's control-plane and NAT address."
+    error_message = "Each region's port 6443 must admit the sovereign-admin range and every region's control-plane and NAT address."
   }
   assert {
     condition     = alltrue([for c in local.mesh_ingress_cidrs : contains(keys(huaweicloud_networking_secgroup_rule.ingress_6443), "me-east-215-a|${c}")])
@@ -1796,7 +1801,7 @@ run "api_port_limited_duplicate_range_one_rule" {
 
   assert {
     condition     = length(huaweicloud_networking_secgroup_rule.ingress_6443) == 5
-    error_message = "A range in both lists must get one rule: 2 public addresses + 1 range + 2 node/pod ranges = 5."
+    error_message = "A range in both lists must get one rule here, the sovereign-admin one (the provisioner list adds none, CLD-176): 2 public addresses + 1 range + 2 node/pod ranges = 5."
   }
 }
 
