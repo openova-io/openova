@@ -9681,6 +9681,7 @@ packages:
   - clusters/_template/providers/huawei/kustomization.yaml
   - clusters/_template/providers/local/compositions/nodepool-native.yaml
   - clusters/_template/providers/local/kustomization.yaml
+  - core/cmd/cert-manager-dynadot-webhook/workspacemodule/workspace_module_test.go
   - infra/providers/huawei/day2/nodepool/versions.tf
   - infra/providers/huawei/workspaces/nodepool.yaml
   - infra/providers/local/day2/nodepool/versions.tf
@@ -9726,7 +9727,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
   delivers: A node pool is a NodePool object of bp-crossplane-claims, judged at admission by the API server, which each pack's Composition makes the unit Workspace of its module day2/nodepool; the pack templates become NodePool objects, the intent lock covers NodePool with the one Crossplane exemption, and gate check CLD-G04 walks a NodePool, left expected-fail.
 - id: CLD-176
