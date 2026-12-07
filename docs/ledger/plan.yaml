@@ -6206,7 +6206,7 @@ packages:
   size: S
   lane: RAILS
   depends_on: []
-  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, NET-324, SVC-150, SVC-270, CTL-331, CTL-332, BSS-090, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, ACC-107, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-501, PRD-513]
+  after: [FND-022, FND-052, FND-056, FND-204, FND-209, CLD-090, SOV-120, SOV-121, SOV-131, NET-324, SVC-150, SVC-270, CTL-331, CTL-332, CTL-710, BSS-090, AIP-101, AIP-104, AIP-108, AIP-111, AIP-113, AIP-114, AIP-221, AIP-229, AIP-275, INF-110, ACC-107, PRD-101, PRD-102, PRD-103, PRD-202, PRD-203, PRD-206, PRD-208, PRD-501, PRD-513]
   touches:
   - '**/go.mod'
   - '**/go.sum'
@@ -31300,21 +31300,28 @@ packages:
   - core/console/src/components/AppsPage.svelte
   - core/console/src/components/JobsPage.svelte
   - core/console/src/lib/orgStream.ts
+  - core/marketplace/package-lock.json
+  - core/marketplace/package.json
   - core/marketplace/playwright/customer-journey.spec.ts
   - core/marketplace/src/components/CheckoutStep.svelte
   - core/marketplace/src/components/LaunchingStep.svelte
+  - core/marketplace/src/components/streamPages.test.ts
   - core/marketplace/src/lib/orgStream.test.ts
   - core/marketplace/src/lib/orgStream.ts
+  - core/marketplace/vitest.config.ts
   - core/services/gateway/main.go
   - core/services/gateway/proxy.go
   - core/services/gateway/stream.go
   - core/services/gateway/stream_test.go
+  - docs/contracts/C3-event-subjects.yaml
   - docs/ledger/plan/found/CTL-710.md
   - platform/network-policies/chart/templates/allow/catalyst-system.yaml
   - platform/network-policies/chart/templates/allow/org-services.yaml
   - products/catalyst/bootstrap/api/cmd/api/routes.go
   - products/catalyst/bootstrap/api/cmd/api/routes_internal.go
   - products/catalyst/bootstrap/api/cmd/api/testdata/routes.golden
+  - products/catalyst/bootstrap/api/internal/orgstream/bus.go
+  - products/catalyst/bootstrap/api/internal/orgstream/bus_test.go
   - products/catalyst/bootstrap/api/internal/orgstream/orgstream.go
   - products/catalyst/bootstrap/api/internal/orgstream/orgstream_test.go
   - products/catalyst/chart/templates/network-policies/gateway-org-stream-ingress.yaml
@@ -31333,21 +31340,23 @@ packages:
     expect: "2"
   acceptance:
   - id: A1
-    run: "cd core/services/gateway && go vet ./... && go test -count=1 ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestStreamRelaysTheOrganizationStream|TestStreamEndsWhenTheTokenExpires|TestStreamRefusals|TestStreamNeverLogsTheToken)$' .)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 4"
+    run: "cd core/services/gateway && go vet ./... && go test -count=1 ./... && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestStreamRelaysTheOrganizationStream|TestStreamEndsWhenTheTokenExpires|TestStreamRefusals|TestStreamNeverLogsTheToken|TestStreamRelayIsBounded|TestRouteTable)$' .)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 6"
   - id: A2
-    run: "cd products/catalyst/bootstrap/api && go vet ./internal/orgstream/ ./cmd/api/ && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestRefusals|TestStreamCarriesOnlyTheOrganization|TestStreamDefaultsAndPings|TestKindsOf|TestRoutesGolden)$' ./internal/orgstream/ ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 5"
+    run: "cd products/catalyst/bootstrap/api && go vet ./internal/orgstream/ ./cmd/api/ && out=\"$(NO_COLOR=1 go test -count=1 -v -run '^(TestRefusals|TestStreamCarriesOnlyTheOrganization|TestStreamDefaultsAndPings|TestKindsOf|TestRoutesGolden|TestBusEventsReachTheStreamOfTheirOrganization)$' ./internal/orgstream/ ./cmd/api/)\" && n=\"$(grep -c -E '^--- PASS: Test' <<<\"$out\")\" && test \"$n\" = 6"
   - id: A3
     run: "bash products/catalyst/chart/tests/gateway-org-stream-ingress.sh && cd tests/e2e/bootstrap-kit && out=\"$(NO_COLOR=1 go test -count=1 -timeout 40m -v -run '^TestNetworkPolicies_Ring3$' .)\" && n=\"$(grep -c -E '^--- PASS: TestNetworkPolicies_Ring3 ' <<<\"$out\")\" && test \"$n\" = 1"
   - id: A4
     run: "python3 scripts/check-no-new-polling.py && python3 scripts/check-network-guards.py && test \"$(grep -c -E '\"core/(console/src/components/(AppsPage|JobsPage)|marketplace/src/components/CheckoutStep)\\.svelte\"' scripts/baselines/polling.json)\" = 0 && test \"$(grep -c -E '^products/catalyst/chart/templates/network-policies/gateway-org-stream-ingress\\.yaml[[:space:]]CTL-710[[:space:]]' scripts/network-guards-exceptions.tsv)\" = 1"
   - id: A5
-    run: "cmp core/console/src/lib/orgStream.ts core/marketplace/src/lib/orgStream.ts && cd core/marketplace && npm ci && npx vitest run src/lib/orgStream.test.ts"
+    run: "cmp core/console/src/lib/orgStream.ts core/marketplace/src/lib/orgStream.ts && cd core/marketplace && npm ci && out=\"$(NO_COLOR=1 npx vitest run src/lib/orgStream.test.ts src/components/streamPages.test.ts)\" && n=\"$(grep -c -E '^ +Tests +21 passed \\(21\\)$' <<<\"$out\")\" && test \"$n\" = 1"
+  - id: A6
+    run: "out=\"$(grep -c -E '^  - \\{subject: catalyst\\.(provision\\.[a-z_]+|tenant\\.app_(un)?install_requested), .*consumers: \\[catalyst-api[],]' docs/contracts/C3-event-subjects.yaml)\" && test \"$out\" = 13"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: The Organization gateway serves GET /api/stream/organizations/{id}, the state stream of an Organization relayed from catalyst-api to a signed-in member, and the Organization console and the storefront read their state again on its changes instead of on four timers.
 - id: CTL-800
@@ -34407,7 +34416,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [CMP-045, CMP-052, CMP-071, CTL-045]
-  after: [FND-011, FND-088, FND-204, CLD-106, CLD-107, CLD-162, SOV-190, SVC-040, SVC-041, SVC-180, SVC-230, CTL-195, CTL-202, CTL-203, CTL-204, CTL-210, CTL-300, CTL-320, CMP-022, CMP-023, CMP-024, CMP-053, CMP-062, CMP-072, CMP-075, CMP-081, CMP-082, CMP-085, CMP-091, CMP-092, CMP-093, CMP-101, CMP-111, CMP-121, CMP-123, CMP-150, CMP-152, CMP-170, BSS-106, BSS-111, BSS-131, AIP-111, AIP-120, ACC-101, ACC-103, ACC-107]
+  after: [FND-011, FND-088, FND-204, CLD-106, CLD-107, CLD-162, SOV-190, SVC-040, SVC-041, SVC-180, SVC-230, CTL-195, CTL-202, CTL-203, CTL-204, CTL-210, CTL-300, CTL-320, CTL-710, CMP-022, CMP-023, CMP-024, CMP-053, CMP-062, CMP-072, CMP-075, CMP-081, CMP-082, CMP-085, CMP-091, CMP-092, CMP-093, CMP-101, CMP-111, CMP-121, CMP-123, CMP-150, CMP-152, CMP-170, BSS-106, BSS-111, BSS-131, AIP-111, AIP-120, ACC-101, ACC-103, ACC-107]
   touches:
   - products/catalyst/bootstrap/api/internal/compliance/snapshot.go
   - products/catalyst/bootstrap/api/internal/compliance/routes.go
@@ -36076,7 +36085,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [BSS-122, CTL-331]
-  after: [FND-088, FND-204, CLD-107, SVC-040, CTL-195, CMP-101, BSS-111, BSS-113, BSS-131, BSS-141, AIP-111, ACC-103, ACC-107]
+  after: [FND-088, FND-204, CLD-107, SVC-040, CTL-195, CTL-710, CMP-101, BSS-111, BSS-113, BSS-131, BSS-141, AIP-111, ACC-103, ACC-107]
   touches:
   - core/services/billing/store/store.go
   - core/services/billing/handlers/outbox_relay.go
@@ -36163,7 +36172,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [AIP-111, BSS-131]
-  after: [FND-088, FND-204, CTL-195, CMP-101, BSS-121, BSS-124, ACC-103, ACC-107]
+  after: [FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-121, BSS-124, ACC-103, ACC-107]
   touches:
   - core/services/billing/handlers/metering_consumer.go
   - core/services/billing/handlers/metering_consumer_test.go
@@ -43107,7 +43116,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [MIG-123, CTL-300, CTL-320]
-  after: [CTL-045, FND-088, FND-204, CTL-195, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111, ACC-103, ACC-107]
+  after: [CTL-045, FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111, ACC-103, ACC-107]
   touches:
   - products/vm-migration/internal/hooks/**
   - products/vm-migration/internal/events/**
@@ -44572,7 +44581,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-030, ACC-107, SVC-270]
-  after: [FND-011, FND-088, FND-204, SEC-103, NET-222, NET-227, CTL-172, CTL-176, CTL-195, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111, ACC-010, ACC-050, ACC-121]
+  after: [FND-011, FND-088, FND-204, SEC-103, NET-222, NET-227, CTL-172, CTL-176, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111, ACC-010, ACC-050, ACC-121]
   touches:
   - platform/guacamole/chart/crds/accesssession.yaml
   - platform/guacamole/chart/crds/accesstarget.yaml
@@ -44615,7 +44624,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-111]
-  after: [FND-088, FND-204, CTL-195, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111]
+  after: [FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111]
   touches:
   - core/controllers/access/internal/broker/recordings.go
   - core/controllers/access/web/src/player.ts
@@ -44997,7 +45006,7 @@ packages:
   size: M
   lane: CONTROL
   depends_on: [ACC-133, ACC-201]
-  after: [FND-011, FND-088, FND-204, CTL-195, CMP-101, BSS-106, BSS-111, BSS-131, ACC-121]
+  after: [FND-011, FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, ACC-121]
   touches:
   - platform/guacamole/chart/files/review-rules.yaml
   - platform/guacamole/chart/templates/review-rules-configmap.yaml
@@ -45064,7 +45073,7 @@ packages:
   size: M
   lane: CONSOLE
   depends_on: [ACC-122, ACC-203]
-  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, CTL-180, CTL-190, CTL-195, CTL-205, CTL-210, CTL-224, CTL-345, CMP-022, CMP-052, CMP-053, CMP-072, CMP-081, CMP-082, CMP-093, CMP-101, CMP-123, CMP-150, BSS-040, BSS-106, BSS-111, BSS-131, AIP-160, AIP-227, AIP-270, ACC-109]
+  after: [FND-088, FND-204, SOV-190, SOV-760, SVC-180, SVC-230, CTL-180, CTL-190, CTL-195, CTL-205, CTL-210, CTL-224, CTL-345, CTL-710, CMP-022, CMP-052, CMP-053, CMP-072, CMP-081, CMP-082, CMP-093, CMP-101, CMP-123, CMP-150, BSS-040, BSS-106, BSS-111, BSS-131, AIP-160, AIP-227, AIP-270, ACC-109]
   touches:
   - core/controllers/access/internal/review/action.go
   - core/controllers/access/internal/broker/sessions.go
@@ -45292,7 +45301,7 @@ packages:
   size: S
   lane: CONTROL
   depends_on: [ACC-112, ACC-122]
-  after: [FND-088, FND-204, CTL-195, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111]
+  after: [FND-088, FND-204, CTL-195, CTL-710, CMP-101, BSS-106, BSS-111, BSS-131, AIP-111]
   touches:
   - core/controllers/access/internal/broker/recordings.go
   - core/controllers/access/web/src/player.ts
