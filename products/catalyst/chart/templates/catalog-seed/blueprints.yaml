@@ -93,7 +93,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.23
+  version: 0.1.24
   card:
     title: Axon
     summary: The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.
@@ -114,7 +114,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-axon
-    version: 0.1.23
+    version: 0.1.24
   topology:
     supported: [singleton]
     defaults:
