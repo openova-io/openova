@@ -445,6 +445,27 @@ func stateIn(d Decision, p Policy, now time.Time, measure func() measured) strin
 	return RemediationState(d.Spec, now, Gone(m.delivered, m.views, d.Spec))
 }
 
+// States returns the state at now of each decision of the cluster, in the
+// order of Decisions, read with the cluster's policy and, for a remediation
+// request, the measurement m of that cluster (nil: none). It returns the
+// error of the store when the decisions of the cluster are not read (no
+// store, a cluster or a kind the store does not hold), and the error of a
+// decision that does not parse: no decision read is not the same as none,
+// nor one left out of a count.
+func (s *Source) States(cluster string, m Measure, now time.Time) ([]string, error) {
+	ds, err := s.decisionsOf(cluster)
+	if err != nil {
+		return nil, err
+	}
+	p := s.Policy(cluster)
+	measure := once(func() measured { return measureOf(m, cluster) })
+	out := make([]string, len(ds))
+	for i, d := range ds {
+		out[i] = stateIn(d, p, now, measure)
+	}
+	return out, nil
+}
+
 // once returns f's value, calling f the first time only.
 func once(f func() measured) func() measured {
 	var v measured
@@ -505,21 +526,31 @@ func (s *Source) OrgOf(cluster, namespace string) string {
 // object that does not parse is left out; a cluster whose store does not
 // hold the kind has none.
 func (s *Source) Decisions(cluster string) []Decision {
+	out, _ := s.decisionsOf(cluster)
+	return out
+}
+
+// decisionsOf is Decisions with the error of a read that did not happen, or
+// of the last object that does not parse (the others are returned).
+func (s *Source) decisionsOf(cluster string) ([]Decision, error) {
 	if s == nil || s.store == nil {
-		return nil
+		return nil, fmt.Errorf("compliance decisions: no informer store")
 	}
 	objs, _, err := s.store.List(cluster, k8scache.KindComplianceDecision, nil)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	out := make([]Decision, 0, len(objs))
 	for _, o := range objs {
-		if d, err := Parse(o); err == nil {
-			out = append(out, d)
+		d, perr := Parse(o)
+		if perr != nil {
+			err = perr
+			continue
 		}
+		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
-	return out
+	return out, err
 }
 
 // Covers is the compliance.Covers of the cluster at now: waived for a subject

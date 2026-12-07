@@ -1046,12 +1046,13 @@ checks:
 - id: CMP-G22
   title: A snapshot is one commit, is read back and cannot be written twice
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: running
   asserts: A snapshot is one commit, is read back and cannot be written twice
+  implementation: tests/acceptance/sovereign/internal/suite/check_snapshot.go
   delivered_by: CMP-131
 - id: CMP-G23
   title: An Organization session sees only its own posture

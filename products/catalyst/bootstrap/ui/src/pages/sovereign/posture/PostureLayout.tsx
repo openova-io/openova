@@ -5,8 +5,8 @@
  * Vulnerabilities, Hardening, Network and secrets, CMP-093),
  * /posture/security/runtime (Security › Runtime, CMP-101), /posture/frameworks and
  * /posture/frameworks/$fid (Frameworks and one framework, CMP-123), /posture/decisions
- * (Decisions, CMP-082), /posture/clusters (Clusters, CMP-150) and /posture/policies
- * (Policies, CMP-072).
+ * (Decisions, CMP-082), /posture/clusters (Clusters, CMP-150), /posture/policies
+ * (Policies, CMP-072) and /posture/history (History, CMP-131).
  *
  * The grammar every screen shares: a header with the question the screen
  * answers and its oldest input; one filter bar; one tab bar; then the
@@ -28,6 +28,7 @@ import { ClustersTab, PRODUCER_TITLES } from './ClustersTab'
 import { DecisionsTab } from './DecisionsTab'
 import { FrameworksTab } from './FrameworksTab'
 import { PoliciesTab } from './PoliciesTab'
+import { HistoryTab } from './HistoryTab'
 import { RuntimeView } from './security/RuntimeView'
 import { VulnerabilitiesView } from './security/VulnerabilitiesView'
 import { HardeningView } from './security/HardeningView'
@@ -58,6 +59,7 @@ const QUESTIONS = {
   decisions: 'What have I asked for, and what waits for me?',
   clusters: 'Is every region equipped and reporting?',
   policies: 'Which guardrails are on, and what would enforcing one break?',
+  history: 'How has the posture of this scope moved day by day, and what changed between two days?',
   workload: 'Why does this workload score what it scores?',
 }
 
@@ -73,6 +75,7 @@ const PATHS: Record<PostureTab, string> = {
   decisions: '/posture/decisions',
   clusters: '/posture/clusters',
   policies: '/posture/policies',
+  history: '/posture/history',
 }
 
 const TABS: Array<[PostureTab, string]> = [
@@ -86,10 +89,11 @@ const TABS: Array<[PostureTab, string]> = [
   ['decisions', 'Decisions'],
   ['clusters', 'Clusters'],
   ['policies', 'Policies'],
+  ['history', 'History'],
 ]
 
 /** The keys of one screen, left behind when the tab changes. */
-const SCREEN_KEYS: Partial<PostureState> = { view: '', tile: '', open: '', check: '', sort: '', group: '', cols: '' }
+const SCREEN_KEYS: Partial<PostureState> = { view: '', tile: '', open: '', check: '', sort: '', group: '', cols: '', from: '', to: '' }
 
 export function PostureLayout({ tab }: { tab: PostureTab }) {
   const { deploymentId } = useResolvedDeploymentId()
@@ -141,7 +145,7 @@ export function PostureLayout({ tab }: { tab: PostureTab }) {
         ))}
       </nav>
       {unscoped ? <p data-testid="posture-scope-error" className="text-sm text-[var(--color-text-dim)]">{unscoped}</p> : null}
-      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'frameworks' ? <FrameworksTab hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
+      {unscoped ? null : tab === 'readiness' ? <ReadinessTab hub={hub} /> : tab === 'vulnerabilities' ? <VulnerabilitiesView hub={hub} /> : tab === 'runtime' ? <RuntimeView hub={hub} /> : tab === 'hardening' ? <HardeningView hub={hub} /> : tab === 'network-secrets' ? <NetworkSecretsView hub={hub} /> : tab === 'frameworks' ? <FrameworksTab hub={hub} /> : tab === 'decisions' ? <DecisionsTab hub={hub} /> : tab === 'clusters' ? <ClustersTab hub={hub} /> : tab === 'policies' ? <PoliciesTab hub={hub} /> : tab === 'history' ? <HistoryTab hub={hub} /> : state.wl ? <WorkloadPanel hub={hub} /> : <OverviewTab hub={hub} />}
     </div>
   )
 }

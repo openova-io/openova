@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
 	"net/http"
@@ -100,8 +101,8 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// Kyverno PolicyReports + 5 custom evaluators + EnvironmentPolicy
 	// weights into per-resource + per-Application + per-Org +
 	// per-Sovereign weighted scores. SSE for live updates, REST for
-	// snapshots, Prometheus /metrics + NATS JetStream KV
-	// `policy-rollup` for replayable history.
+	// snapshots, Prometheus /metrics; the history is the daily posture
+	// snapshot in Git (routes R16 and R20 below).
 	rg.Get("/api/v1/sovereigns/{id}/compliance/scorecard", h.HandleComplianceScorecard)
 	rg.Get("/api/v1/sovereigns/{id}/compliance/policies", h.HandleCompliancePolicies)
 	// R6 gives each policy's mode in every region, and route R7 switches it by
@@ -117,7 +118,11 @@ func registerSessionSovereigns(rg chi.Router, d routeDeps) {
 	// The posture routes R1 to R5, the runtime detections R13 (CMP-101) and the
 	// stream R19 (CMP-045).
 	// Route R18 carries the break-glass uses of the console (CMP-152).
-	compliance.Register(rg, newBreakGlassPosture(context.Background(), d.log, h, os.Getenv))
+	// Route R16 reads the daily posture snapshots and R20 commits the one of
+	// the day (CMP-131).
+	posture := newBreakGlassPosture(context.Background(), d.log, h, os.Getenv)
+	posture.Snapshots = newSnapshots(cmp.Or(d.ctx, context.Background()), d.log, h, os.Getenv)
+	compliance.Register(rg, posture)
 	// The decision routes R8 to R11 (CMP-081): a waiver is listed, requested,
 	// approved and revoked by a commit to every region. See internal/compliance/decisions.
 	newDecisionRoutes(d.log, h, os.Getenv).Register(rg)

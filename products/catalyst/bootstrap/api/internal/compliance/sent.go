@@ -1,7 +1,6 @@
 package compliance
 
 import (
-	"context"
 	"reflect"
 	"sync"
 	"time"
@@ -23,8 +22,7 @@ const DefaultSentMaxAge = 10 * time.Minute
 // time.Time field of a struct value is zeroed: the instant a value was
 // computed is not a change of it. A value counts as delivered for MaxAge
 // only: an equal value recorded longer ago is a change again, so a
-// destination that lost a value or let it expire (the KV bucket
-// policy-rollup keeps a key 168h) receives it again, and the values recorded
+// destination that lost a value receives it again, and the values recorded
 // longer ago are dropped, so the keys of a removed cluster, or of a subject
 // whose removal was never seen, do not stay. The zero Sent is ready; it is
 // safe for concurrent use.
@@ -46,20 +44,6 @@ type Sent struct {
 func (s *Sent) Batch() (end func()) {
 	s.batch.Lock()
 	return s.batch.Unlock
-}
-
-// Put writes a value Changed recorded to a destination: it calls put with a
-// context that ends after timeout and, when put fails, forgets the value of
-// the key in the cluster, so the next value of the key, equal or not, is a
-// change and is put again. It returns the error of put.
-func (s *Sent) Put(ctx context.Context, timeout time.Duration, cluster, key string, put func(context.Context) error) error {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	err := put(ctx)
-	if err != nil {
-		s.Forget(cluster, key)
-	}
-	return err
 }
 
 // sentValue is a recorded value and the instant it was recorded.

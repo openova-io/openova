@@ -34,9 +34,7 @@ description: |
   Wave 5.45 (#2254) added `nack` to close the Wave 5.44 audit gap that
   surfaced live on hw01: the broker was Running but no JetStream CRDs
   were registered with the apiserver, so the Catalyst-curated KeyValue
-  CRs in templates/kv-buckets.yaml (policy-rollup / idempotency /
-  dr-leases) were silently un-reconciled — Wave 5.44's NATS publisher
-  could connect but never find a bucket.
+  CRs in templates/kv-buckets.yaml were silently un-reconciled.
 
   Catalyst overlay templates in templates/ (NetworkPolicy, ExternalSecret,
   ServiceMonitor, kv-buckets, streams) sit alongside both upstream

@@ -66,10 +66,16 @@ func (t Target) regions() []string {
 // wired; false answers 503 not-wired.
 type Deps struct {
 	Target func(r *http.Request) (Target, bool)
+	// Sovereign is the target with no request: the Sovereign itself, which the daily posture snapshot reads.
+	Sovereign func() (Target, bool)
+
+	// Snapshots is the daily posture snapshot of the history R16 and of R20 (CMP-131); nil: both answer 503.
+	Snapshots *Snapshots
 }
 
-// Register registers the read routes R1 to R5, R12 to R15, R18 and the stream
-// R19 under BaseSovereign. None of them writes.
+// Register registers the read routes R1 to R5, R12 to R16, R18 and the stream
+// R19 under BaseSovereign, and R20, which commits the posture snapshot of the
+// day (snapshot.go). No other writes.
 func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/posture", d.posture)
 	r.Get(BaseSovereign+"/checks", d.checks)
@@ -82,6 +88,8 @@ func Register(r chi.Router, d Deps) {
 	r.Get(BaseSovereign+"/frameworks", d.frameworks)
 	r.Get(BaseSovereign+"/frameworks/{fid}", d.framework)
 	r.Get(BaseSovereign+"/clusters", d.clusters)
+	r.Get(BaseSovereign+"/history", d.history)
+	r.Post(BaseSovereign+"/snapshot", d.snapshot)
 	r.Get(BaseSovereign+"/stream", d.stream)
 }
 

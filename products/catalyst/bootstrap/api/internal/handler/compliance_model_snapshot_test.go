@@ -111,8 +111,9 @@ func TestCompliance_ModelHydratedFromSnapshot(t *testing.T) {
 	if got := hydrated(t); got != before+1 {
 		t.Fatalf("the restart did not hydrate the model from the snapshot (hydrated %v, before %v)", got, before)
 	}
-	nats := newFakeNATS()
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f, nats)
+	scores := newScoreLog()
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
+	c.scored = scores.record
 	c.Start(context.Background())
 	t.Cleanup(c.Stop)
 	wctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -125,7 +126,7 @@ func TestCompliance_ModelHydratedFromSnapshot(t *testing.T) {
 	publishToFactory(f, "policyreport", mkPolicyReport("ns1", "web-report", []map[string]any{
 		goldenResult("probes-present", "probes-present", "pass", "", "Deployment", "ns1", "web"),
 		goldenResult("forbid-nodeport-service", "forbid-nodeport-service", "fail", "", "Deployment", "ns1", "web")}))
-	waitFor(t, 2*time.Second, func() bool { _, ok := nats.Get("resource.deployment/ns1/web"); return ok })
+	waitFor(t, 2*time.Second, func() bool { _, ok := scores.Get("resource.deployment/ns1/web"); return ok })
 
 	spec := obj.Object["spec"].(map[string]any)
 	severity := spec["severityWeights"].(map[string]any)

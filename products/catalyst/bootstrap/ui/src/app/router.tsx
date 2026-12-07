@@ -1721,6 +1721,14 @@ const consolePostureFrameworkRoute = createRoute({
   path: '/posture/frameworks/$fid',
   component: () => <PostureLayout tab="frameworks" />,
 })
+// CMP-131 — History (S13): the posture of the scope in each daily snapshot
+// committed to Git (route R16), two snapshots compared, and the snapshot of
+// the day taken now by a sovereign-admin (route R20).
+const consolePostureHistoryRoute = createRoute({
+  getParentRoute: () => consoleLayoutRoute,
+  path: '/posture/history',
+  component: () => <PostureLayout tab="history" />,
+})
 
 /**
  * Standalone notifications surface for sovereign mode (TC-160 / 2026-05-07).
@@ -2407,6 +2415,7 @@ const routeTree = rootRoute.addChildren([
     consolePosturePoliciesRoute,
     consolePostureFrameworksRoute,
     consolePostureFrameworkRoute,
+    consolePostureHistoryRoute,
     consoleNotificationsRoute,
     // Organizations menu (issue #3378) — ONE menu replacing BSS+OSS.
     // Directory (parent-first) + internal door + moved billing/domains

@@ -53,7 +53,7 @@ func TestComplianceRuleRWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(f.Stop)
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f, nil)
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), f)
 	// The runtime block of the chart's model: this cache holds no model.
 	c.runtime.Rules = func(string) *compliance.RuntimeRules {
 		return &compliance.RuntimeRules{MinPriority: "warning", OpenDays: 7}

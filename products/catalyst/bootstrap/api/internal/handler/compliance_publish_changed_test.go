@@ -1,10 +1,7 @@
 package handler
 
 import (
-	"context"
-	"errors"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -12,14 +9,14 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
-// A report that changes no score writes no score to NATS KV, and a changed one
-// writes each changed score once; the stream sends change frames only, no
+// A report that changes no score writes no score (the gauges), and a changed
+// one writes each changed score once; the stream sends change frames only, no
 // score frame (CMP-053). Before, every report sent the resource score of its
 // subject and every rollup of the cluster again: with the rows of the
 // evaluator engine (CMP-111) the compliance stream of the pre-merge install
 // read 33,000 to 45,000 frames in two minutes.
 func TestCompliance_ScorePutOnlyForAChangedScore(t *testing.T) {
-	_, c, nats, f := newComplianceTestRig(t)
+	_, c, scores, f := newComplianceTestRig(t)
 	publishModel(f, k8scache.EventAdded, testComplianceModel(map[string]compliance.Source{"flux-managed": compliance.SourceEvaluator}, 1))
 	ch, unsub := c.stream.Subscribe("acme")
 	defer unsub()
@@ -38,7 +35,7 @@ func TestCompliance_ScorePutOnlyForAChangedScore(t *testing.T) {
 					t.Fatalf("the stream sent the %s frame %s; want change frames only", fr.Event, fr.Data)
 				}
 				if strings.Contains(string(fr.Data), `"id":"acme/ns1/Deployment/billing"`) {
-					return nats.takePuts()
+					return scores.takePuts()
 				}
 			case <-deadline:
 				t.Fatalf("no change frame named acme/ns1/Deployment/billing within 3s of the %s row", result)
@@ -71,37 +68,25 @@ func TestCompliance_ScorePutOnlyForAChangedScore(t *testing.T) {
 	}
 }
 
-// flakyNATS fails the first fail puts, then stores each put key.
-type flakyNATS struct {
-	mu   sync.Mutex
-	fail int
-	puts []string
-}
-
-func (f *flakyNATS) Put(_ context.Context, key string, _ []byte) error {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if f.fail > 0 {
-		f.fail--
-		return errors.New("nats: timeout")
+// The same score three times is written once, a changed one again, and a
+// score without a scope or an id never (CMP-131: the gauges are the only
+// output of publishScore).
+func TestCompliance_SameScoreWrittenOnce(t *testing.T) {
+	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil)
+	scores := newScoreLog()
+	c.scored = scores.record
+	v, w := 80, 90
+	for _, s := range []Score{
+		{Scope: "sovereign", ID: "acme", Total: &v, Score: &v},
+		{Scope: "sovereign", ID: "acme", Total: &v, Score: &v},
+		{Scope: "sovereign", ID: "acme", Total: &v, Score: &v},
+		{Scope: "sovereign", ID: "acme", Total: &w, Score: &w},
+		{Scope: "", ID: "acme", Total: &w},
+		{Scope: "sovereign", ID: "", Total: &w},
+	} {
+		c.publishScore("acme", s)
 	}
-	f.puts = append(f.puts, key)
-	return nil
-}
-
-// A score whose KV put failed is not counted as sent: the next publish of
-// the same score puts it again, and only then is it suppressed. Before, the
-// score counted as sent before the put and KV kept the stale value until the
-// score changed.
-func TestCompliance_FailedPutIsSentAgain(t *testing.T) {
-	pub := &flakyNATS{fail: 1}
-	c := NewComplianceHandler(ComplianceConfig{}, quietComplianceLogger(), nil, pub)
-	v := 80
-	s := Score{Scope: "sovereign", ID: "acme", Total: &v, Score: &v}
-	for range 3 {
-		c.publishScore(context.Background(), "acme", s)
-	}
-	if strings.Join(pub.puts, ",") != "sovereign.acme" {
-		t.Fatalf("a put that failed, then the same score twice: puts %v, want sovereign.acme once (the retry), then none", pub.puts)
+	if got := scores.takePuts(); len(got) != 1 || got["sovereign.acme"] != 2 {
+		t.Fatalf("the writes %v, want sovereign.acme twice (the first score and the changed one)", got)
 	}
 }

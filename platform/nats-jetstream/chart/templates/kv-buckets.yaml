@@ -6,8 +6,9 @@ Per docs/EPICS-1-6-unified-design.md §3.9 row 7:
   - dr-leases    : DR lease witness for Continuum (#1101) when the
                    leaseClient.kind is dns-quorum (Cloudflare-KV path
                    uses CF KV instead of this bucket).
-  - policy-rollup: Compliance scorer (#1096) per-Application + per-Org
-                   weighted-score snapshots. Replayable for 7 days.
+
+The compliance score history is the daily posture snapshot committed to
+Git (CMP-131); no bucket keeps it.
 
 KeyValue buckets are JetStream Streams under the hood, so they
 inherit replicas + storage from the same R=3 settings unless
@@ -29,20 +30,4 @@ spec:
   history: 5
   ttl: {{ .Values.catalystStreams.drLeases.ttl | default "60s" | quote }}
   storage: memory
----
-apiVersion: jetstream.nats.io/v1beta2
-kind: KeyValue
-metadata:
-  name: catalyst-policy-rollup
-  labels: {{- include "catalyst-nats.labels" . | nindent 4 }}
-    catalyst.openova.io/kv: policy-rollup
-spec:
-  bucket: policy-rollup
-  servers:
-    - {{ include "catalyst-nats.servers" . }}
-  replicas: {{ .Values.catalystStreams.replicas | default 3 }}
-  history: 10
-  ttl: {{ .Values.catalystStreams.policyRollup.ttl | default "168h" | quote }}
-  maxBytes: {{ .Values.catalystStreams.policyRollup.maxBytes | default 1073741824 }}
-  storage: file
 {{- end -}}
