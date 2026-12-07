@@ -9701,6 +9701,7 @@ packages:
   - scripts/secret-guard-baselines/secret-object-register.yaml
   - tests/acceptance/sovereign/internal/suite/check_cld_g04.go
   - tests/acceptance/sovereign/internal/suite/check_cld_g04_test.go
+  - tests/acceptance/sovereign/internal/suite/check_inf_g03_test.go
   - tests/e2e/bootstrap-kit/provider_pack_cld144_test.go
   resources: []
   flips: [CLD-G04]
@@ -9725,7 +9726,7 @@ packages:
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
   delivers: A node pool is a NodePool object of bp-crossplane-claims, judged at admission by the API server, which each pack's Composition makes the unit Workspace of its module day2/nodepool; the pack templates become NodePool objects, the intent lock covers NodePool with the one Crossplane exemption, and gate check CLD-G04 walks a NodePool, left expected-fail.
 - id: CLD-176
@@ -20129,9 +20130,9 @@ packages:
   - id: A1
     run: "set -o pipefail; c=platform/secrets-lib/chart && out=\"$(bash \"$c/tests/db-cross-namespace.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  C[1-6] ')\" && test \"$n\" = 36 && bash \"$c/tests/db-regions.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-binder.sh\" \"$c\" > /dev/null"
   - id: A2
-    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && o1=\"$(bash \"$c/tests/owner-roles-retired.sh\" \"$c\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok    ')\" && test \"$n1\" = 21 && o2=\"$(bash \"$c/tests/retire-order.sh\" \"$c\")\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^ok   O[1-6] ')\" && test \"$n2\" = 20 && o3=\"$(bash \"$c/tests/retire-gate.sh\" \"$c\")\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok    ')\" && test \"$n3\" = 69 && bash \"$c/tests/role-passwords-store.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-engine-regions.sh\" \"$c\" > /dev/null"
+    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && o1=\"$(bash \"$c/tests/owner-roles-retired.sh\" \"$c\")\" && n1=\"$(printf '%s\\n' \"$o1\" | grep -c -E '^  ok    ')\" && test \"$n1\" = 24 && o2=\"$(bash \"$c/tests/retire-order.sh\" \"$c\")\" && n2=\"$(printf '%s\\n' \"$o2\" | grep -c -E '^ok   O[1-6] ')\" && test \"$n2\" = 20 && o3=\"$(bash \"$c/tests/retire-gate.sh\" \"$c\")\" && n3=\"$(printf '%s\\n' \"$o3\" | grep -c -E '^  ok    ')\" && test \"$n3\" = 72 && bash \"$c/tests/role-passwords-store.sh\" \"$c\" > /dev/null && bash \"$c/tests/db-engine-regions.sh\" \"$c\" > /dev/null"
   - id: A3
-    run: "set -o pipefail; c=platform/keycloak/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/admin-password-mounted.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  M11 ')\" && test \"$n\" = 11 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'PASS: SEC-341 admin password mounted'"
+    run: "set -o pipefail; c=platform/keycloak/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/admin-password-mounted.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  PASS  M11 ')\" && test \"$n\" = 12 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'PASS: SEC-341 admin password mounted'"
   - id: A4
     run: "set -o pipefail; c=platform/harbor/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 26 && bash \"$c/tests/roll-strategy.sh\" \"$c\" > /dev/null"
   - id: A5
@@ -20143,7 +20144,7 @@ packages:
   - id: A8
     run: "set -o pipefail; f=scripts/secret-guard-baselines/secret-object-register.yaml && test -f \"$f\" && n=\"$(grep -c -E '^  - id: (shared-pg-role-passwords|binding-[a-z-]+)$' \"$f\" || true)\" && test \"$n\" = 0 && bash scripts/check-secret-object-register.sh > /dev/null"
   - id: A9
-    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/function-test-render.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 7 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'function-test-render: all cases passed'"
+    run: "set -o pipefail; c=platform/postgres/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/function-test-render.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    ')\" && test \"$n\" = 8 && last=\"$(printf '%s\\n' \"$out\" | tail -n 1)\" && test \"$last\" = 'function-test-render: all cases passed'"
   - id: A10
     run: "set -o pipefail; c=platform/harbor/chart && bash scripts/helm-dep.sh build \"$c\" > /dev/null && out=\"$(bash \"$c/tests/database-static-login.sh\" \"$c\")\" && n=\"$(printf '%s\\n' \"$out\" | grep -c -E '^  ok    (own: the census|shared: the census|the names outside the entry)')\" && test \"$n\" = 3 && bash scripts/check-secret-object-register.sh > /dev/null"
   rollback: revert
@@ -20153,7 +20154,7 @@ packages:
     files: 55
     lines: 4000
   repeatable: false
-  ticket_rev: 3
+  ticket_rev: 4
   dropped: false
   delivers: Keycloak, Harbor, Grafana and PowerDNS-Admin log in to the shared database as static roles of the OpenBao database engine, which now serves a consumer of another namespace, each a member of its owner role and each reading its password as a file from its own region's store; once every consumer of a region runs that login, a retire gate turns the owner logins off, no managed role of bp-postgres names a passwordSecret, the role Secrets and their hub copies end, and the register entries shared-pg-role-passwords and binding-* are gone, while Gitea, PowerDNS, the Organization services and newapi keep their own databases and openova-flow has no chart.
 - id: SEC-300
