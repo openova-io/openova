@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T15:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T15:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9562](https://github.com/openova-io/openova/issues/9562) | NET-162 Allow rules and enforcement, ring 1 (observability and scanners) | Other |
 | [#9568](https://github.com/openova-io/openova/issues/9568) | NET-132 Mesh authentication mode cluster | Other |
 | [#9574](https://github.com/openova-io/openova/issues/9574) | NET-324 First boot on a managed cluster: the platform installs and owns Cilium | Other |
 | [#9577](https://github.com/openova-io/openova/issues/9577) | CMP-052 Posture hub: Overview, Workload, Readiness | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#9963](https://github.com/openova-io/openova/issues/9963) | CMP-076 Delete the parent's enforce patch | Other |
 | [#9968](https://github.com/openova-io/openova/issues/9968) | PRD-307 The release train switches transcription on and declares model-transcrip | Other |
 | [#9971](https://github.com/openova-io/openova/issues/9971) | BSS-133 The engine books request counts and audio seconds | Other |
+| [#9976](https://github.com/openova-io/openova/issues/9976) | PRD-512 OpenBao: partner client-certificate role and its policy line | Other |
 
 ---
 
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
 | 2026-12-07T14:52 | [#9970](https://github.com/openova-io/openova/pull/9970) | #7087 | docs(ledger): plan update |
 | 2026-12-07T14:45 | [#9969](https://github.com/openova-io/openova/pull/9969) | #7087 | docs(ledger): plan update |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-07T07:33 | [#9936](https://github.com/openova-io/openova/pull/9936) | #7087 | docs(ledger): plan update |
 | 2026-12-07T12:58 | [#9935](https://github.com/openova-io/openova/pull/9935) | #9934 | feat(crossplane): admission rule on the module address of a  |
 | 2026-12-07T06:11 | [#9933](https://github.com/openova-io/openova/pull/9933) | #7087 | docs(ledger): plan update |
-| 2026-12-07T06:03 | [#9932](https://github.com/openova-io/openova/pull/9932) | #7087 | docs(ledger): plan update |
 
 ---
 
