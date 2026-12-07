@@ -5,7 +5,7 @@ metadata:
   annotations:
     catalyst.openova.io/provider: hetzner
 spec:
-  version: 1.3.1
+  version: 1.3.2
   card:
     title: Cluster Autoscaler (Hetzner)
     summary: Kubernetes Cluster Autoscaler with the Hetzner Cloud provider — scales worker node pools up/down to match scheduled-Pod demand on hcloud-backed Sovereigns.
