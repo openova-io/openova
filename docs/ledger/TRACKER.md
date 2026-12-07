@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-07T18:30:08Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 6m ago) |
+| Last refreshed | `2026-12-07T18:45:04Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 8m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,8 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#9574](https://github.com/openova-io/openova/issues/9574) | NET-324 First boot on a managed cluster: the platform installs and owns Cilium | Other |
-| [#9577](https://github.com/openova-io/openova/issues/9577) | CMP-052 Posture hub: Overview, Workload, Readiness | Other |
 | [#9581](https://github.com/openova-io/openova/issues/9581) | INF-170 Console: Machines | Other |
 | [#9584](https://github.com/openova-io/openova/issues/9584) | CTL-210 Batch C: access grants from Git | Other |
 | [#9590](https://github.com/openova-io/openova/issues/9590) | CTL-372 Second-rank polls: resources pages | Other |
@@ -300,6 +298,8 @@ flowchart LR
 | [#9971](https://github.com/openova-io/openova/issues/9971) | BSS-133 The engine books request counts and audio seconds | Other |
 | [#9976](https://github.com/openova-io/openova/issues/9976) | PRD-512 OpenBao: partner client-certificate role and its policy line | Other |
 | [#9982](https://github.com/openova-io/openova/issues/9982) | CMP-113 Continuity and the Resilience screen | Other |
+| [#9987](https://github.com/openova-io/openova/issues/9987) | CMP-074 Lock stage policy to deny | Other |
+| [#9988](https://github.com/openova-io/openova/issues/9988) | NET-310 Cilium 1.20 | Other |
 
 ---
 
@@ -307,11 +307,14 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-07T18:42 | [#9986](https://github.com/openova-io/openova/pull/9986) | #7087 | docs(ledger): plan update |
+| 2026-12-07T18:34 | [#9985](https://github.com/openova-io/openova/pull/9985) | #7087 | docs(ledger): plan update |
 | 2026-12-07T18:03 | [#9984](https://github.com/openova-io/openova/pull/9984) | #7087 | docs(ledger): plan update |
 | 2026-12-07T17:13 | [#9981](https://github.com/openova-io/openova/pull/9981) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:46 | [#9980](https://github.com/openova-io/openova/pull/9980) | #7087 | docs(ledger): plan update |
 | 2026-12-07T16:40 | [#9979](https://github.com/openova-io/openova/pull/9979) | #9968 | test(release): the release train switches transcription on a |
 | 2026-12-07T15:51 | [#9978](https://github.com/openova-io/openova/pull/9978) | #7087 | docs(ledger): plan update |
+| 2026-12-07T18:38 | [#9977](https://github.com/openova-io/openova/pull/9977) | #9976 | fix(openbao): partner client-certificate role and its policy |
 | 2026-12-07T15:33 | [#9975](https://github.com/openova-io/openova/pull/9975) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:21 | [#9973](https://github.com/openova-io/openova/pull/9973) | #7087 | docs(ledger): plan update |
 | 2026-12-07T15:50 | [#9972](https://github.com/openova-io/openova/pull/9972) | #9971 | feat(chargeback): the engine books the request count and the |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-07T10:01 | [#9951](https://github.com/openova-io/openova/pull/9951) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:15 | [#9950](https://github.com/openova-io/openova/pull/9950) | #7087 | docs(ledger): plan update |
 | 2026-12-07T09:14 | [#9949](https://github.com/openova-io/openova/pull/9949) | #7087 | docs(ledger): plan update |
-| 2026-12-07T09:08 | [#9947](https://github.com/openova-io/openova/pull/9947) | #7087 | docs(ledger): plan update |
-| 2026-12-07T10:06 | [#9946](https://github.com/openova-io/openova/pull/9946) | #9943 | refactor(billing): delete the legacy usage consumer, RecordU |
-| 2026-12-07T09:01 | [#9945](https://github.com/openova-io/openova/pull/9945) | #7087 | docs(ledger): plan update |
 
 ---
 
