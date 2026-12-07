@@ -83,6 +83,12 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// routes starts the consumer for the life of the process, as
 	// registerPublicCommerce starts the offer consumer: main() may not grow.
 	startEntitlementConsumer(context.Background(), d.log, os.Getenv, h.AuditBus())
+	// The state stream of one Organization (CTL-710): the Organization
+	// gateway, once it has checked that its User is a member, reads here the
+	// changes of the Organization and of its namespace, authenticated like
+	// the routes above (TokenReview + an allow-list naming its
+	// ServiceAccount), and passes them to the console and the storefront.
+	r.Get("/api/v1/internal/organizations/{id}/stream", d.orgStream.HandleStream)
 	// Agent tokens (docs/contracts/model-contract.md section 2.2). A
 	// workload named in CATALYST_AGENT_TOKEN_CALLERS presents its projected
 	// ServiceAccount token, judged by a TokenReview like the routes above,

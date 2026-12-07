@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -47,6 +48,12 @@ func main() {
 	billingURL := getEnv("BILLING_URL", "http://billing:8085")
 	domainURL := getEnv("DOMAIN_URL", "http://domain:8086")
 	notificationURL := getEnv("NOTIFICATION_URL", "http://notification:8087")
+	// CTL-710 — catalyst-api, whose internal stream of an Organization the
+	// stream route relays, and the gateway's projected ServiceAccount token
+	// it presents there (products/catalyst/chart/templates/org-services/
+	// gateway.yaml).
+	catalystAPIURL := getEnv("CATALYST_API_URL", "http://catalyst-api.catalyst-system.svc.cluster.local:8080")
+	catalystAPITokenFile := getEnv("CATALYST_API_TOKEN_FILE", "/var/run/secrets/catalyst-api/token")
 
 	routes := []Route{
 		// Auth routes are public (auth handles its own validation).
@@ -123,7 +130,16 @@ func main() {
 
 	rl := NewRateLimiter(valkeyClient, rateLimit, redeemRateLimit, redeemRateWindow, trustedProxies)
 	proxy := NewProxyHandler(routes, []byte(jwtSecret), trustedProxies)
+	stream := NewStreamHandler([]byte(jwtSecret), tenantURL, catalystAPIURL, catalystAPITokenFile)
 
+	// A header-read limit and no write limit: a state stream stays open.
+	srv := &http.Server{Addr: ":" + port, Handler: newMux(proxy, stream, rl, corsOrigin), ReadHeaderTimeout: 10 * time.Second}
+	log.Printf("gateway listening on :%s", port)
+	log.Fatal(srv.ListenAndServe())
+}
+
+// newMux is the route table of the gateway.
+func newMux(proxy, stream http.Handler, rl *RateLimiter, corsOrigin string) *http.ServeMux {
 	// Build handler chain: outermost listed first.
 	handler := middleware.Chain(
 		proxy,
@@ -134,12 +150,23 @@ func main() {
 		rl.Middleware,
 	)
 
+	// The state stream of an Organization (CTL-710, stream.go) holds its
+	// connection open and flushes each frame: it is served outside
+	// middleware.Logger, whose response writer cannot flush, and its query
+	// carries the User's token, which nothing on this route logs.
+	streamed := middleware.Chain(
+		stream,
+		middleware.Recovery,
+		middleware.RequestID,
+		middleware.CORS(corsOrigin),
+		rl.Middleware,
+	)
+
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", health.Handler())
+	mux.Handle(streamPrefix, streamed)
 	mux.Handle("/", handler)
-
-	log.Printf("gateway listening on :%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, mux))
+	return mux
 }
 
 func getEnv(key, fallback string) string {

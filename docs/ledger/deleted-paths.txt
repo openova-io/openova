@@ -351,6 +351,8 @@ products/catalyst/bootstrap/ui/src/lib/compliance.api.ts
 products/catalyst/bootstrap/ui/src/lib/useComplianceStream.ts
 products/catalyst/bootstrap/ui/src/lib/useComplianceStream.test.ts
 products/catalyst/bootstrap/ui/e2e/compliance-dashboards.spec.ts
+core/services/billing/handlers/metering_consumer.go
+core/services/billing/handlers/metering_consumer_test.go
 platform/self-sovereign-cutover/chart/templates/05-flux-gitrepository-patch-job.yaml
 platform/self-sovereign-cutover/chart/templates/06-helmrepository-patches-job.yaml
 platform/self-sovereign-cutover/chart/templates/07-catalyst-api-env-patch-job.yaml

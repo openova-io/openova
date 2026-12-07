@@ -37,7 +37,11 @@ which must resolve to a public address, the Sovereign's own front door: by
 the names under each parent domain of the value parentDomains and through
 the gateway, the entities ingress, host and remote-node; on 8080, catalyst-api
 of namespace catalyst-system, the Organization create POST
-/api/v1/internal/organizations (CATALYST_API_URL, CTL-205).
+/api/v1/internal/organizations (CATALYST_API_URL, CTL-205). From the gateway
+only (label app=org-gateway, the list pods), on 8080: catalyst-api of
+namespace catalyst-system, the state stream of an Organization the gateway
+relays, GET /api/v1/internal/organizations/{id}/stream (CATALYST_API_URL of
+templates/org-services/gateway.yaml, CTL-710).
 */ -}}
 {{- define "allow.org-services.rules" }}
 ingress:
@@ -91,5 +95,9 @@ pods:
           {{- end }}
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
+  - matchLabels: {app: org-gateway}
+    egress:
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

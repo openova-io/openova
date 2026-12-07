@@ -17,6 +17,19 @@ spec:
     spec:
       serviceAccountName: gateway
       automountServiceAccountToken: false
+      # CTL-710 — the gateway's own ServiceAccount token, and nothing else of
+      # the Kubernetes API: the gateway presents it to catalyst-api to relay
+      # the state stream of an Organization (GET /api/v1/internal/
+      # organizations/{id}/stream), which admits only this ServiceAccount
+      # after a TokenReview. The kubelet rotates it; the gateway reads it at
+      # every connection.
+      volumes:
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
       imagePullSecrets:
         - name: ghcr-pull
       containers:
@@ -115,6 +128,16 @@ spec:
             # XFF headers are ignored so they cannot rotate rate-limit buckets.
             - name: GATEWAY_TRUSTED_PROXIES
               value: "10.42.0.0/16"
+            # CTL-710 — the state stream of an Organization: catalyst-api,
+            # and the token the gateway presents there (volume below).
+            - name: CATALYST_API_URL
+              value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
+          volumeMounts:
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
           resources:
             requests:
               cpu: 25m

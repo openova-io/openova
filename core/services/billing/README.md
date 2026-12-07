@@ -5,7 +5,7 @@
 settles the order from credit or opens a Stripe Checkout Session, records
 the order row and the subscription, and emits `order.placed`. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
-NewAPI metering ledger and the settlement-launch reconciler (#6242).
+billing engine's debit port and the settlement-launch reconciler (#6242).
 
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the BSS
@@ -149,9 +149,6 @@ route is the only way it does so (ADR-0028 B4).
 | 409 | `{"error": "request-id-conflict"}`: another customer's row holds this `request_id` (unique across the Sovereign); nothing was debited, and neither that customer nor its row is named |
 | 500 | `{"error": "failed to debit the wallet"}`: the database failed; nothing was debited |
 | 502 | `{"error": "token-review-failed"}`: the TokenReview call itself failed |
-
-The NATS metering consumer does not use this route; it books through
-`Store.RecordUsage`.
 
 ### Overage mode — capped or grow
 
