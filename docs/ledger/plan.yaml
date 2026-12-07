@@ -12724,7 +12724,7 @@ packages:
     files: 120
     lines: 8000
   repeatable: false
-  ticket_rev: 5
+  ticket_rev: 6
   dropped: false
   delivers: Cutover step 05 runs upstream-flip of sovereign-ops, which gives the Flux source controller of every region the certificate chain of its own registry, sets SOVEREIGN_CONSUME, REGISTRY_HOST and REGISTRY_SCHEME in the variables document of every region in one commit, waits until no Flux source or Crossplane package names the origin registry and then until every chart on the local registry has been fetched again; the chart sources of the kit and the OpenTofu provider mirror follow those variables; the steps flux-gitrepository-patch, helmrepository-patches, catalyst-api-env-patch, vcluster-registry-pivot and crossplane-provider-pivot are deleted with their tests; and the egress test no longer stops on the local-path provisioner source or on an absent org-tenants Kustomization. It still stops on the two sources the variables do not move, the catalogue and the loft chart repository, until the package that copies them moves both.
 - id: SOV-241
