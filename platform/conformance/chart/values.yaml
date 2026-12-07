@@ -1,0 +1,26 @@
+# bp-conformance: the Job that runs the conformance suite in the run mode self.
+# Kit slot 99 sets every value below; at these defaults the chart renders nothing.
+
+# The Sovereign's domain: the run's --env, and https://console.<sovereignFQDN>
+# its --console. Empty: the chart renders nothing.
+sovereignFQDN: ""
+# The id of the region this release runs in: the run's --region-a.
+region: ""
+# The release the Sovereign runs (RELEASE_RUNNING_VERSION). The report
+# carries it as its label catalyst.openova.io/release; empty, it carries no
+# such label and gate check FND-G15 does not take it for any candidate's.
+release: ""
+
+# The conformance image, by tag and digest: the digest is the run's
+# --suite-image-digest, which the record carries.
+image:
+  repository: ghcr.io/openova-io/openova/conformance
+  tag: ""
+  digest: ""
+
+# Minutes the run waits until every HelmRelease runs the chart version its
+# spec names (step D0.12) before its checks. A fresh install converges in
+# about an hour.
+waitForReleaseMinutes: 90
+# The Job's bound: the wait above plus the checks. It must exceed the wait.
+activeDeadlineSeconds: 7200

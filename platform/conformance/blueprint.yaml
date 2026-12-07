@@ -1,0 +1,24 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-conformance
+spec:
+  version: 0.1.0
+  card:
+    title: Conformance
+    summary: The Sovereign runs the conformance suite on itself after each install and each release, and writes the report that gate check FND-G15 reads.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  manifests:
+    chart: ./chart
+  topology:
+    supported:
+      - singleton
+    defaults:
+      multi-region: singleton
+      single-region: singleton

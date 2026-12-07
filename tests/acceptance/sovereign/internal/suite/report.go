@@ -26,8 +26,19 @@ const ReportAPIVersion = "wgpolicyk8s.io/v1alpha2"
 // its label app.kubernetes.io/managed-by.
 const ReportSource = "catalyst-conformance"
 
-// reportRunIDLabel is the label of the report that holds the run identifier.
-const reportRunIDLabel = "catalyst.openova.io/run-id"
+// The labels of the report: the run identifier, the release the Sovereign
+// runs (--release) and the result of the run (PASS or FAIL). Gate check
+// FND-G15 (check_self_conformance.go) reads the release and the result.
+const (
+	reportRunIDLabel   = "catalyst.openova.io/run-id"
+	reportReleaseLabel = "catalyst.openova.io/release"
+	reportResultLabel  = "catalyst.openova.io/result"
+)
+
+// labelValue is the form of a Kubernetes label value that is not empty: at
+// most 63 characters, alphanumeric at both ends, with - _ and . between. A
+// release version (1.4.0) and a candidate id (20261120T060000Z-4be7a11) have it.
+var labelValue = regexp.MustCompile(`^[0-9A-Za-z]([0-9A-Za-z._-]{0,61}[0-9A-Za-z])?$`)
 
 // suiteImageDigest is the form of --suite-image-digest.
 var suiteImageDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
@@ -100,11 +111,18 @@ func (r *runner) waitForReleases(ctx context.Context, region kube.Region, timeou
 	})
 }
 
-// BuildReport is the report of a finished run in self, one result per check:
-// pass, fail (a required check failed), warn (an expected-fail check failed)
-// or skip, with the severity high for a required check and low otherwise.
-func BuildReport(name string, run *Run) map[string]any {
-	labels := map[string]any{"app.kubernetes.io/managed-by": ReportSource, reportRunIDLabel: run.RunID}
+// BuildReport is the report of a finished run in self on the release release,
+// one result per check: pass, fail (a required check failed), warn (an
+// expected-fail check failed) or skip, with the severity high for a required
+// check and low otherwise. Its labels carry the run's result and, when the run
+// names one, the release; a report without the release label is never the
+// report of a candidate for FND-G15.
+func BuildReport(name, release string, run *Run) map[string]any {
+	labels := map[string]any{"app.kubernetes.io/managed-by": ReportSource, reportRunIDLabel: run.RunID,
+		reportResultLabel: run.Result}
+	if release != "" {
+		labels[reportReleaseLabel] = release
+	}
 	summary := map[string]any{"pass": 0, "fail": 0, "warn": 0, "error": 0, "skip": 0}
 	results := []any{}
 	for _, c := range run.Checks {

@@ -237,6 +237,8 @@ func executeSelf(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		return nil, errors.New("--manifest is required in a run in self")
 	case cfg.ReportName == "":
 		return nil, errors.New("--report-name must not be empty in a run in self")
+	case cfg.Release != "" && !labelValue.MatchString(cfg.Release):
+		return nil, fmt.Errorf("--release must be a label value of at most 63 characters; it is %q", cfg.Release)
 	case cfg.WaitForReleaseMinutes < 0:
 		return nil, errors.New("--wait-for-release must be 0 or more minutes")
 	}
@@ -274,7 +276,7 @@ func executeSelf(ctx context.Context, cfg Config, out io.Writer) (*Run, error) {
 		}
 		_, _ = fmt.Fprintf(out, "recorded %s\n", p)
 	}
-	if err := applyReport(ctx, region, BuildReport(cfg.ReportName, r.run)); err != nil {
+	if err := applyReport(ctx, region, BuildReport(cfg.ReportName, cfg.Release, r.run)); err != nil {
 		return r.run, fmt.Errorf("report: %w", err)
 	}
 	_, _ = fmt.Fprintf(out, "report ClusterPolicyReport/%s applied\n", cfg.ReportName)

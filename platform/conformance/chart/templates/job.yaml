@@ -1,0 +1,125 @@
+{{- /*
+The Job of a run in self (tests/acceptance/sovereign/README.md): the suite
+waits until every HelmRelease runs the chart version its spec names, runs the
+gate checks that run in self and writes the ClusterPolicyReport conformance,
+labelled with the release it ran on.
+
+The Job's name ends in a hash of its pod template. A new release, region or
+image renders a new Job, which Helm creates while it deletes the old one, so
+the suite runs again after each release; the same values render the same Job,
+which an upgrade leaves as it is. The Job is no hook: the release does not
+wait for it (kit slot 99 sets disableWait), as the run itself waits for the
+releases.
+
+It runs as catalyst-system/catalyst-conformance, the account that
+bp-catalyst-platform creates with its ClusterRole and binding; this chart
+creates no account. The suite exits 0 when it ran, whatever its checks gave,
+and the Job fails only when the suite could not run. The record goes into the
+Job's log, between the lines "--- record <file>" and "--- end of record".
+Every input reaches the suite as an environment variable, never inside the
+command.
+*/}}
+{{- define "bp-conformance.pod" -}}
+metadata:
+  labels:
+    app.kubernetes.io/name: catalyst-conformance
+spec:
+  serviceAccountName: catalyst-conformance
+  restartPolicy: Never
+  imagePullSecrets:
+    - name: ghcr-pull
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65534
+    runAsGroup: 65534
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: conformance
+      image: {{ printf "%s:%s@%s" .Values.image.repository .Values.image.tag .Values.image.digest | quote }}
+      command:
+        - /bin/sh
+        - -c
+        - >-
+          sovereign-acceptance run --run-in self --report-name conformance
+          --manifest /opt/conformance/gates.json --repo-root /opt/conformance
+          --record --record-dir /tmp/record; rc=$?;
+          for f in /tmp/record/*.json; do [ -f "$f" ] || continue;
+          echo "--- record $f"; cat "$f"; echo "--- end of record"; done; exit $rc
+      env:
+        - name: HOME
+          value: /tmp
+        - name: ACCEPT_ENV
+          value: {{ .Values.sovereignFQDN | quote }}
+        - name: ACCEPT_CONSOLE
+          value: {{ printf "https://console.%s" .Values.sovereignFQDN | quote }}
+        - name: ACCEPT_REGION_A
+          value: {{ .Values.region | quote }}
+        - name: ACCEPT_SUITE_IMAGE_DIGEST
+          value: {{ .Values.image.digest | quote }}
+        - name: ACCEPT_WAIT_FOR_RELEASE
+          value: {{ toString .Values.waitForReleaseMinutes | quote }}
+        - name: ACCEPT_RELEASE
+          value: {{ .Values.release | quote }}
+        - name: ACCEPT_JOB_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+        - name: ACCEPT_JOB_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+        - name: ACCEPT_JOB_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+      resources:
+        requests:
+          cpu: 50m
+          memory: 64Mi
+        limits:
+          cpu: 500m
+          memory: 512Mi
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+  volumes:
+    - name: tmp
+      emptyDir: {}
+{{- end -}}
+{{- if .Values.sovereignFQDN }}
+{{- if not .Values.region }}
+{{- fail "bp-conformance: region is required: the id of the region this release runs in" }}
+{{- end }}
+{{- if not .Values.image.tag }}
+{{- fail "bp-conformance: image.tag is required" }}
+{{- end }}
+{{- if not (regexMatch "^sha256:[0-9a-f]{64}$" .Values.image.digest) }}
+{{- fail (printf "bp-conformance: image.digest must be sha256:<64 hex>, not %q" .Values.image.digest) }}
+{{- end }}
+{{- if not (regexMatch "^[0-9]+$" (toString .Values.waitForReleaseMinutes)) }}
+{{- fail (printf "bp-conformance: waitForReleaseMinutes must be a whole number of minutes, not %v" .Values.waitForReleaseMinutes) }}
+{{- end }}
+{{- if le (int .Values.activeDeadlineSeconds) (mul (int .Values.waitForReleaseMinutes) 60) }}
+{{- fail (printf "bp-conformance: activeDeadlineSeconds %v must exceed the wait of %v minutes" .Values.activeDeadlineSeconds .Values.waitForReleaseMinutes) }}
+{{- end }}
+{{- $pod := include "bp-conformance.pod" . }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "conformance-%s" ($pod | sha256sum | trunc 10) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: catalyst-conformance
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ int .Values.activeDeadlineSeconds }}
+  template:
+    {{- $pod | nindent 4 }}
+{{- end }}

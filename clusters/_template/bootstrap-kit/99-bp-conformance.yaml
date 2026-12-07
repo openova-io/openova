@@ -1,0 +1,81 @@
+# bp-conformance — bootstrap-kit slot 99 (FND-152; chart platform/conformance/chart):
+# the Sovereign runs the conformance suite on itself. One bounded Job of the
+# conformance image, in the run mode self, after each install and each release:
+# it waits until every HelmRelease runs the chart version its spec names, runs
+# the gate checks that run in self and writes the ClusterPolicyReport
+# conformance, which gate check FND-G15 reads. 99 is the last slot: the run
+# judges the whole kit.
+#
+# release is RELEASE_RUNNING_VERSION of the ConfigMap flux-system/sovereign-
+# release, which the kit of a release writes (SOV-510). It is absent at the
+# kit's first apply, so a first Job runs without a release; the next apply
+# names the release, the chart renders a Job of another name and Helm replaces
+# the first. On a Sovereign that runs no release the report has no release
+# label and FND-G15 takes it for no candidate.
+#
+# An upgrade repeats this one release later. The Kustomization bootstrap-kit
+# reads the ConfigMap before it applies the new kit's copy, so its first apply
+# of the new kit still names the previous release: the Job then (the earlier
+# one, or a new one when the image changed) labels its report with the
+# previous release. The next apply, one interval of bootstrap-kit later (5m),
+# names the new release, and Helm replaces that Job with one of another name.
+# Until the new Job writes its report, FND-G15 reads the report of the
+# previous release, takes it for not yet and reads again within its wait.
+#
+# disableWait on install and upgrade: the release never waits for its Job,
+# which itself waits for the releases (waitForReleaseMinutes). The Job runs as
+# catalyst-system/catalyst-conformance, which bp-catalyst-platform (slot 13)
+# creates with its ClusterRole and binding: dependsOn bp-catalyst-platform.
+# No slot depends on this one. Primary region only, like slot 13.
+#
+# Ring operations: the suite checks the Sovereign and is no part of its kernel,
+# the foundation ring. A Sovereign whose operations ring is switched off writes
+# no report, and FND-G15 fails on the missing report.
+#
+# image is the newest conformance image that .github/workflows/
+# build-conformance.yaml pushed on main, by its tag and its digest.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-conformance
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "99"
+    catalyst.openova.io/ring: operations
+    catalyst.openova.io/component: conformance
+    catalyst.openova.io/region-role: primary
+spec:
+  suspend: ${SECONDARY_HR_SUSPEND:=false}
+  interval: 15m
+  releaseName: conformance
+  targetNamespace: catalyst-system
+  dependsOn:
+    - name: bp-catalyst-platform
+      namespace: flux-system
+  chart:
+    spec:
+      chart: bp-conformance
+      version: 0.1.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  install:
+    timeout: 5m
+    disableWait: true
+    remediation:
+      retries: 3
+  upgrade:
+    timeout: 5m
+    disableWait: true
+    remediation:
+      retries: 3
+  values:
+    sovereignFQDN: ${SOVEREIGN_FQDN}
+    region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+    release: '${RELEASE_RUNNING_VERSION:-}'
+    image:
+      repository: ghcr.io/openova-io/openova/conformance
+      tag: "3cdd10a"
+      digest: sha256:5ea3550073317e5756c04e23a7f811fc314b27e141678c296e3aeb903c25195b
