@@ -75,14 +75,20 @@ func (e *muEnv) org(slug string) (store.Customer, store.CostSource) {
 	return store.Customer{}, store.CostSource{}
 }
 
-// msg is one event of the meter: input and output tokens and the request.
+// muUnmapped is a meter no mapping of this engine has a row for. Every meter
+// the gateway sends today has a row, so the cases of a measure held for its
+// meter use this one.
+const muUnmapped = "llm.tool_calls"
+
+// msg is one event: input and output tokens and one measure of muUnmapped,
+// held as unknown-meter while the tokens are booked.
 func msg(id, org, at string, in, out int64) bus.Message {
 	return bus.Message{ID: id, Source: muSource, Subject: org, Data: modelEvent(func(m map[string]any) {
 		m["organization"], m["occurredAt"] = org, at
 		m["measures"] = []any{
 			map[string]any{"meter": "llm.tokens.input", "quantity": in},
 			map[string]any{"meter": "llm.tokens.output", "quantity": out},
-			map[string]any{"meter": "llm.requests", "quantity": 1},
+			map[string]any{"meter": muUnmapped, "quantity": 1},
 		}
 	})}
 }
@@ -112,11 +118,13 @@ func (e *muEnv) ledger() map[string]string {
 		if err := rows.Scan(&src, &sku, &hour, &q, &res, &unit, &model, &hourLong); err != nil {
 			e.t.Fatal(err)
 		}
-		// Tokens are booked per thousand; the requests SKU of the newer
-		// mapping a test builds counts requests.
-		wantUnit := store.UnitKiloToken
-		if strings.HasSuffix(sku, ".requests") {
-			wantUnit = "request"
+		// The unit of the mapping's row; the SKU of muUnmapped that the
+		// newer mapping of a test builds counts calls.
+		wantUnit := "call"
+		for _, row := range modelMeters {
+			if strings.HasSuffix(sku, "."+row.suffix) {
+				wantUnit = row.unit
+			}
 		}
 		if res != store.ModelResourceID(model) || unit != wantUnit || !hourLong {
 			e.t.Fatalf("row %s %s: resource %q, unit %q, model %q, one hour %v", sku, hour, res, unit, model, hourLong)
@@ -321,7 +329,7 @@ func TestModelUsageDB_TwoRebooksAtOnce(t *testing.T) {
 	e.wantLedger(map[string]string{
 		src.ID + "|llm.agent-default.input|2026-12-02T08": "60",
 	})
-	// A third pass, later: the requests measure waits for a mapping, so it
+	// A third pass, later: the muUnmapped measure waits for a mapping, so it
 	// is not looked at again and nothing is added.
 	e.clock.set(e.clock.get().Add(time.Hour))
 	if res := e.rebook(ModelUsageMapping, DecodeModelUsage); res.Checked != 0 {
@@ -420,14 +428,14 @@ func TestModelUsageDB_UnknownMeterHeldUntilMapped(t *testing.T) {
 	if res := e.rebook(ModelUsageMapping, DecodeModelUsage); res.Checked != 0 {
 		t.Fatalf("the same mapping re-reads %+v", res)
 	}
-	// A newer engine maps llm.requests: the request is booked, the tokens
-	// booked before are not added again.
+	// A newer engine maps muUnmapped: the call is booked, the tokens booked
+	// before are not added again.
 	newer := func(source, id, subject string, data json.RawMessage) store.ModelUsage {
 		ev := DecodeModelUsage(source, id, subject, data)
 		ev.Mapping = ModelUsageMapping + 1
 		for i, ms := range ev.Measures {
-			if ms.Meter == "llm.requests" {
-				ev.Measures[i].SKU, ev.Measures[i].Unit, ev.Measures[i].Milli = "llm."+ev.Model+".requests", "request", ms.Quantity*1000
+			if ms.Meter == muUnmapped {
+				ev.Measures[i].SKU, ev.Measures[i].Unit, ev.Measures[i].Milli = "llm."+ev.Model+".tool_calls", "call", ms.Quantity*1000
 			}
 		}
 		return ev
@@ -444,9 +452,67 @@ func TestModelUsageDB_UnknownMeterHeldUntilMapped(t *testing.T) {
 		t.Fatalf("ledger %v", got)
 	}
 	ev := e.event(m.ID)
-	if ev.State != store.UsageEventBooked || ev.Reason != "" || ev.BookedAt == nil || ev.Lines[2].SKU != "llm.agent-default.requests" {
+	if ev.State != store.UsageEventBooked || ev.Reason != "" || ev.BookedAt == nil || ev.Lines[2].SKU != "llm.agent-default.tool_calls" {
 		t.Fatalf("event %+v", ev)
 	}
+}
+
+// TestModelUsageDB_RequestsAndAudioSecondsBooked books what the gateway's
+// meter sends: the request of every call, and the seconds of a transcribed
+// recording, each into its own SKU of the alias in whole units. An event an
+// engine of the first mapping held for the request is booked by the re-book
+// pass of this one, its tokens not added again.
+func TestModelUsageDB_RequestsAndAudioSecondsBooked(t *testing.T) {
+	e := newMuEnv(t)
+	_, src := e.org("acme")
+	chat := msg("01JMU0000000000000000000R1", "acme", "2026-12-02T08:10:00Z", 1200, 7)
+	chat.Data = json.RawMessage(strings.Replace(string(chat.Data), `"`+muUnmapped+`"`, `"llm.requests"`, 1))
+	audio := bus.Message{ID: "01JMU0000000000000000000R2", Source: muSource, Subject: "acme", Data: modelEvent(func(m map[string]any) {
+		m["resource"] = map[string]any{"kind": "llm-model", "id": "agent-transcribe"}
+		m["occurredAt"] = "2026-12-02T08:20:00Z"
+		m["measures"] = []any{
+			map[string]any{"meter": "llm.audio.seconds", "quantity": 754},
+			map[string]any{"meter": "llm.requests", "quantity": 1},
+		}
+	})}
+	e.book(chat, audio)
+	for _, id := range []string{chat.ID, audio.ID} {
+		if ev := e.event(id); ev.State != store.UsageEventBooked || ev.Reason != "" {
+			t.Fatalf("event %s is not booked whole: %+v", id, ev)
+		}
+	}
+	if l := e.event(audio.ID).Lines[0]; l.SKU != "llm.agent-transcribe.audio_seconds" || l.Unit != store.UnitSecond || string(l.Booked) != "754.000" {
+		t.Fatalf("the audio line %+v", l)
+	}
+	// The first mapping had no row for the request: its engine held it.
+	first := func(source, id, subject string, data json.RawMessage) store.ModelUsage {
+		ev := DecodeModelUsage(source, id, subject, data)
+		ev.Mapping = 1
+		for i, ms := range ev.Measures {
+			if ms.Meter == "llm.requests" {
+				ev.Measures[i].SKU, ev.Measures[i].Unit, ev.Measures[i].Milli = "", "", 0
+			}
+		}
+		return ev
+	}
+	old := bus.Message{ID: "01JMU0000000000000000000R3", Source: muSource, Subject: "acme", Data: chat.Data}
+	if _, err := e.st.BookModelUsage(e.ctx, []store.ModelUsage{first(old.Source, old.ID, old.Subject, old.Data)}); err != nil {
+		t.Fatal(err)
+	}
+	if ev := e.event(old.ID); ev.Reason != store.HoldUnknownMeter {
+		t.Fatalf("the first mapping's event %+v", ev)
+	}
+	e.clock.set(e.clock.get().Add(time.Hour))
+	if res := e.rebook(ModelUsageMapping, DecodeModelUsage); res.Checked != 1 || res.Booked != 1 || res.Rows != 1 {
+		t.Fatalf("the re-book of the current mapping %+v", res)
+	}
+	e.wantLedger(map[string]string{
+		src.ID + "|llm.agent-default.input|2026-12-02T08":            "2.4",
+		src.ID + "|llm.agent-default.output|2026-12-02T08":           "0.014",
+		src.ID + "|llm.agent-default.requests|2026-12-02T08":         "2",
+		src.ID + "|llm.agent-transcribe.audio_seconds|2026-12-02T08": "754",
+		src.ID + "|llm.agent-transcribe.requests|2026-12-02T08":      "1",
+	})
 }
 
 func TestModelUsageDB_InFutureBookedWhenItsTimeComes(t *testing.T) {
@@ -511,7 +577,7 @@ func TestModelUsageDB_NulMeterHeldNotTheBatch(t *testing.T) {
 	e := newMuEnv(t)
 	_, src := e.org("acme")
 	nul := msg("01JMU0000000000000000000N1", "acme", "2026-12-02T09:10:00Z", 100, 0)
-	nul.Data = json.RawMessage(strings.Replace(string(nul.Data), `"llm.requests"`, `"llm.requests\u0000"`, 1))
+	nul.Data = json.RawMessage(strings.Replace(string(nul.Data), `"`+muUnmapped+`"`, `"llm.requests\u0000"`, 1))
 	e.book(nul, msg("01JMU0000000000000000000N2", "acme", "2026-12-02T09:20:00Z", 300, 0))
 	if ev := e.event("01JMU0000000000000000000N1"); ev.Reason != store.HoldUnknownMeter || len(ev.Lines) != 3 || ev.Lines[2].Meter != "llm.requests�" || ev.Lines[2].State != store.UsageEventHeld {
 		t.Fatalf("a meter with NUL %+v", ev)

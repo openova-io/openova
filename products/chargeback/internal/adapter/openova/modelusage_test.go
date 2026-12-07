@@ -53,35 +53,61 @@ func TestDecodeModelUsage_ReadsTheContractEvent(t *testing.T) {
 		{Meter: "llm.tokens.cache_read", Quantity: 300, SKU: "llm.agent-default.cached", Unit: "1k-token", Milli: 300},
 		{Meter: "llm.tokens.cache_write", Quantity: 50, SKU: "llm.agent-default.cache_write", Unit: "1k-token", Milli: 50},
 		{Meter: "llm.tokens.output", Quantity: 7, SKU: "llm.agent-default.output", Unit: "1k-token", Milli: 7},
-		// No SKU yet: the store holds this measure as unknown-meter.
-		{Meter: "llm.requests", Quantity: 1},
+		// One request is one whole unit: a thousand thousandths.
+		{Meter: "llm.requests", Quantity: 1, SKU: "llm.agent-default.requests", Unit: "request", Milli: 1000},
 	}
 	if !reflect.DeepEqual(ev.Measures, want) {
 		t.Fatalf("measures =\n%+v\nwant\n%+v", ev.Measures, want)
 	}
 }
 
-// TestModelMeters_TheMapping pins the meters this engine books and the SKU
-// each becomes; a row added here raises ModelUsageMapping.
+// TestDecodeModelUsage_ReadsAnAudioEvent reads the event of a transcription:
+// the meter sends the whole seconds of the recording and the request.
+func TestDecodeModelUsage_ReadsAnAudioEvent(t *testing.T) {
+	ev := DecodeModelUsage("model-gateway/t1.omani.works/r1", "01JDEV0000000000000000000B", "acme", modelEvent(func(m map[string]any) {
+		m["resource"] = map[string]any{"kind": "llm-model", "id": "agent-transcribe"}
+		m["measures"] = []any{
+			map[string]any{"meter": "llm.audio.seconds", "quantity": 754},
+			map[string]any{"meter": "llm.requests", "quantity": 1},
+		}
+	}))
+	if ev.Reason != "" {
+		t.Fatalf("an audio event is held: %s %s", ev.Reason, ev.Detail)
+	}
+	want := []store.ModelMeasure{
+		{Meter: "llm.audio.seconds", Quantity: 754, SKU: "llm.agent-transcribe.audio_seconds", Unit: "second", Milli: 754_000},
+		{Meter: "llm.requests", Quantity: 1, SKU: "llm.agent-transcribe.requests", Unit: "request", Milli: 1000},
+	}
+	if !reflect.DeepEqual(ev.Measures, want) {
+		t.Fatalf("measures =\n%+v\nwant\n%+v", ev.Measures, want)
+	}
+}
+
+// TestModelMeters_TheMapping pins the meters this engine books, the SKU each
+// becomes, its unit and the thousandths of the unit one measured quantity
+// is; a row added here raises ModelUsageMapping.
 func TestModelMeters_TheMapping(t *testing.T) {
-	got := map[string]string{}
+	type row struct {
+		sku, unit string
+		per       int64
+	}
+	got := map[string]row{}
 	for meter := range modelMeters {
 		sku, unit, per := modelSKU("agent-fast", meter)
-		if unit != store.UnitKiloToken || per != 1 {
-			t.Fatalf("%s: unit %q per %d", meter, unit, per)
-		}
-		got[meter] = sku
+		got[meter] = row{sku, unit, per}
 	}
-	want := map[string]string{
-		"llm.tokens.input":       "llm.agent-fast.input",
-		"llm.tokens.cache_read":  "llm.agent-fast.cached",
-		"llm.tokens.cache_write": "llm.agent-fast.cache_write",
-		"llm.tokens.output":      "llm.agent-fast.output",
+	want := map[string]row{
+		"llm.tokens.input":       {"llm.agent-fast.input", "1k-token", 1},
+		"llm.tokens.cache_read":  {"llm.agent-fast.cached", "1k-token", 1},
+		"llm.tokens.cache_write": {"llm.agent-fast.cache_write", "1k-token", 1},
+		"llm.tokens.output":      {"llm.agent-fast.output", "1k-token", 1},
+		"llm.requests":           {"llm.agent-fast.requests", "request", 1000},
+		"llm.audio.seconds":      {"llm.agent-fast.audio_seconds", "second", 1000},
 	}
-	if !reflect.DeepEqual(got, want) || ModelUsageMapping != 1 {
-		t.Fatalf("mapping %d = %v, want 1 %v", ModelUsageMapping, got, want)
+	if !reflect.DeepEqual(got, want) || ModelUsageMapping != 2 {
+		t.Fatalf("mapping %d = %v, want 2 %v", ModelUsageMapping, got, want)
 	}
-	for _, meter := range []string{"llm.requests", "llm.audio.seconds", "llm.tokens.unknown"} {
+	for _, meter := range []string{"llm.tool_calls", "llm.tokens.unknown"} {
 		if sku, _, _ := modelSKU("agent-fast", meter); sku != "" {
 			t.Fatalf("%s maps to %q; a meter without a row has no SKU", meter, sku)
 		}
@@ -121,8 +147,19 @@ func TestDecodeModelUsage_HeldEvents(t *testing.T) {
 			m["measures"] = []any{measure("llm.tokens.output", -1)}
 		}), store.HoldBadEvent, "negative"},
 		{"a quantity no call has", "acme", modelEvent(func(m map[string]any) {
-			m["measures"] = []any{measure("llm.tokens.output", maxModelQuantity+1)}
-		}), store.HoldBadEvent, "above"},
+			m["measures"] = []any{measure("llm.tokens.output", maxModelMilli+1)}
+		}), store.HoldBadEvent, "llm.tokens.output has a quantity above 1000000000000"},
+		// A request is a thousand thousandths, so its bound is a thousandth
+		// of the token bound: the booked figure is bounded, not the count.
+		{"a request count no hour holds", "acme", modelEvent(func(m map[string]any) {
+			m["measures"] = []any{measure("llm.requests", maxModelMilli/1000+1)}
+		}), store.HoldBadEvent, "llm.requests has a quantity above 1000000000"},
+		{"audio seconds no recording has", "acme", modelEvent(func(m map[string]any) {
+			m["measures"] = []any{measure("llm.audio.seconds", maxModelMilli/1000+1), measure("llm.requests", 1)}
+		}), store.HoldBadEvent, "llm.audio.seconds has a quantity above 1000000000"},
+		{"a meter with no SKU", "acme", modelEvent(func(m map[string]any) {
+			m["measures"] = []any{measure("llm.tool_calls", maxModelMilli+1)}
+		}), store.HoldBadEvent, "llm.tool_calls has a quantity above 1000000000000"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -141,9 +178,13 @@ func TestDecodeModelUsage_HeldEvents(t *testing.T) {
 	}
 	// The edges that read: a quantity of exactly the bound, no subject.
 	ev := DecodeModelUsage("src", "id-2", "", modelEvent(func(m map[string]any) {
-		m["measures"] = []any{measure("llm.tokens.output", maxModelQuantity), measure("llm.tokens.input", 0)}
+		m["measures"] = []any{
+			measure("llm.tokens.output", maxModelMilli), measure("llm.tokens.input", 0),
+			measure("llm.requests", maxModelMilli/1000), measure("llm.audio.seconds", maxModelMilli/1000),
+		}
 	}))
-	if ev.Reason != "" || ev.Measures[0].Milli != maxModelQuantity || ev.Measures[1].Milli != 0 {
+	if ev.Reason != "" || ev.Measures[0].Milli != maxModelMilli || ev.Measures[1].Milli != 0 ||
+		ev.Measures[2].Milli != maxModelMilli || ev.Measures[3].Milli != maxModelMilli {
 		t.Fatalf("the bound itself or a zero is held: %+v", ev)
 	}
 }

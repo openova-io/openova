@@ -42,8 +42,14 @@ import (
 // resource_id is ModelResourceID of the model alias.
 const ResourceKindModel = "llm-model"
 
-// UnitKiloToken is the unit of the token SKUs: one thousand tokens.
-const UnitKiloToken = "1k-token"
+// The units of the model SKUs: UnitKiloToken of the token SKUs (one
+// thousand tokens), UnitRequest of the request count (one call) and
+// UnitSecond of the audio seconds (one second of a transcribed recording).
+const (
+	UnitKiloToken = "1k-token"
+	UnitRequest   = "request"
+	UnitSecond    = "second"
+)
 
 // ModelResourceID is the ledger's resource id of one model alias.
 func ModelResourceID(alias string) string { return "model:" + alias }
@@ -115,7 +121,8 @@ type ModelMeasure struct {
 	// SKU and Unit are empty when the mapping has no SKU for the meter.
 	SKU, Unit string
 	// Milli is the quantity in thousandths of Unit (a token count is the
-	// thousandths of a thousand tokens), so the booked figure is exact.
+	// thousandths of a thousand tokens, a request count is a thousand times
+	// the number of requests), so the booked figure is exact.
 	Milli int64
 }
 
