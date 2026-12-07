@@ -557,12 +557,13 @@ checks:
 - id: BSS-G09
   title: Model usage is booked and rated
   owner: BSS
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Model usage is booked and rated
+  implementation: tests/acceptance/sovereign/internal/suite/check_bss_model_usage.go
   delivered_by: BSS-131
 - id: BSS-G10
   title: Provider modules follow the setting

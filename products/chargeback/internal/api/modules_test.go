@@ -41,6 +41,7 @@ var alwaysOn = []string{
 	// Customers, their sources, usage and costs.
 	"/api/v1/customers", "/api/v1/sources", "/api/v1/resources", "/api/v1/resources.csv", "/api/v1/cost-centres",
 	"/api/v1/allocation", "/api/v1/overview", "/api/v1/cost", "/api/v1/budgets", "/api/v1/anomalies", "/api/v1/recommendations", "/api/v1/reports",
+	"/api/v1/usage-events",
 	// Rating: price books, packages, discounts, tax and currencies.
 	"/api/v1/pricebooks", "/api/v1/features", "/api/v1/feature-groups", "/api/v1/icons", "/api/v1/discounts", "/api/v1/tax", "/api/v1/currencies",
 	// Statements, payments and collections, and their settings.

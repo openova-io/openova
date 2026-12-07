@@ -420,6 +420,10 @@ func build(d Deps) (http.Handler, *routeTable) {
 	// Usage + inventory.
 	mux.HandleFunc("GET /api/v1/customers/{id}/usage", h.customerUsage)
 	mux.HandleFunc("GET /api/v1/customers/{id}/inventory", h.customerInventory)
+	// BSS-131 — the received model usage events: how one was booked, and
+	// the held ones with their reasons (usage_events.go).
+	mux.HandleFunc("GET /api/v1/usage-events", h.usageEvents)
+	mux.HandleFunc("GET /api/v1/usage-events/{id}", h.usageEvent)
 
 	// Resources with cost (#6867, DESIGN.md §3.4). A resource id may itself
 	// contain slashes (k8s "namespace/pod"), hence the rest-of-path wildcard.

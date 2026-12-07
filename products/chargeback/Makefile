@@ -23,7 +23,7 @@ integration:
 	CHARGEBACK_TEST_DATABASE_URL=$(PG_URL) go test -p 1 -count=1 ./...
 
 dev-db:
-	docker run -d --name chargeback-pg -e POSTGRES_USER=chargeback -e POSTGRES_PASSWORD=chargeback -e POSTGRES_DB=chargeback -p 127.0.0.1:5432:5432 postgres:16-alpine
+	docker run -d --name chargeback-pg -e POSTGRES_USER=chargeback -e POSTGRES_PASSWORD=chargeback -e POSTGRES_DB=chargeback -p 127.0.0.1:5432:5432 postgres:16-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off
 
 dev-db-stop:
 	docker rm -f chargeback-pg

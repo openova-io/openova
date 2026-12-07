@@ -99,6 +99,23 @@ jobs:
           npm run build
           npm test
 
+      # A database that lives for one job needs no durability. Without disk syncs
+      # the TRUNCATE between tests no longer waits on the runner's disk (it
+      # synced 253 rebuilt indexes one by one, 31 to 41 ms each on a busy
+      # runner, and ran past its 30 s). A service takes no server arguments, so
+      # the settings go over its port; all three apply on a reload, which the
+      # server takes before it accepts the next connection.
+      - name: The test database without disk syncs
+        env:
+          PGPASSWORD: chargeback
+        run: |
+          set -euo pipefail
+          q() { psql -h 127.0.0.1 -p 15432 -U chargeback -d chargeback -v ON_ERROR_STOP=1 -At "$@"; }
+          q -c 'ALTER SYSTEM SET fsync = off' -c 'ALTER SYSTEM SET synchronous_commit = off' -c 'ALTER SYSTEM SET full_page_writes = off' -c 'SELECT pg_reload_conf()'
+          got="$(q -c "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('fsync', 'full_page_writes', 'synchronous_commit')")"
+          echo "$got"
+          [ "$got" = 'fsync=off full_page_writes=off synchronous_commit=off' ] || { echo "the test database still syncs to disk"; exit 1; }
+
       - name: Run the module tests
         # The tests that need a database (internal/testdb) run against the
         # postgres service above; in CI they fail, not skip, without it. -p 1:

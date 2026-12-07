@@ -135,7 +135,10 @@ version: 0.1.86
 # without it; slot 13f builds it from the Sovereign's CLOUD_API_DOMAIN), and
 # CLOUD_API_INSECURE_TLS defaults to false. Values config.cloudApiEndpointTemplate
 # and config.cloudApiInsecureTls replace the two keys named after a cloud.
-appVersion: 0.1.77
+# 0.1.78 (BSS-131): with NATS_URL set the engine books each model usage event
+# (catalyst.usage.recorded.v1) once into the hourly ledger, or holds it with its
+# reason (GET /api/v1/usage-events) until it can. No chart template changed.
+appVersion: 0.1.78
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`
